@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartFontOptions, ChartModel } from '../../domain/model'
 import type { RenderRect, TextCommand } from '../../rendering/contracts'
 import type { ChartLayout } from './chart-engine'
@@ -19,7 +20,7 @@ export function chartAxisTitleSpace(chart: Pick<ChartModel, 'options'>, axis: Ti
 
 /** Fixed wke positions start/end against the physical title box, independently
  * of data-axis reversal. The Office-style rotated text stays inside that span. */
-export function chartAxisTitleCommand(chart: ChartModel, axis: TitleAxis, start: ChartVector, end: ChartVector,
+export function chartAxisTitleCommand(chart: ChartRenderInput, axis: TitleAxis, start: ChartVector, end: ChartVector,
   color: string, rotation = 0, clip?: RenderRect): TextCommand | undefined {
   if (!axis.title) return undefined
   const font = chartAxisTitleFont(chart, axis), alignment = axis.titleAlignment ?? 'center'
@@ -37,7 +38,7 @@ export function chartAxisTitleCommand(chart: ChartModel, axis: TitleAxis, start:
 
 /** Shared chrome geometry for native content and common Canvas content. It
  * binds the category/value axes to their real sides, including horizontal Bar. */
-export function chartRectangularAxisTitleCommands(chart: ChartModel,
+export function chartRectangularAxisTitleCommands(chart: ChartRenderInput,
   layout: Pick<ChartLayout, 'frame' | 'plot' | 'horizontal' | 'rightMin' | 'rightMax'>, color: string): TextCommand[] {
   const { plot, frame } = layout, horizontal = layout.horizontal
   const bottom = horizontal ? chart.yAxis : chart.xAxis, side = horizontal ? chart.xAxis : chart.yAxis

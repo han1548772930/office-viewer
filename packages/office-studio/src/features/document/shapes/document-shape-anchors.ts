@@ -4,6 +4,7 @@ import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from '../model/document-block-host'
 import { normalizeDocumentDrawingHost, normalizeDocumentShape, normalizeDocumentShapes } from './document-shape-model'
+import {reconcileDocumentDrawingOwners} from './document-drawing-state'
 
 export const DOCUMENT_SHAPE_ATOM = '\uFFFC'
 export interface DocumentShapePlaceholder {
@@ -111,5 +112,6 @@ export function reconcileDocumentShapesAfterTextEdit(before: DocumentModel, afte
       rootOrder: after.drawingState.rootOrder.filter(member => member.kind === 'shape' ? !removed.has(member.id) : member.kind !== 'group' || !empty.has(member.id)),
       revision: after.drawingState.revision + 1 }
   }
+  reconcileDocumentDrawingOwners(before,after)
   return { removedShapeIds, movedShapeIds }
 }

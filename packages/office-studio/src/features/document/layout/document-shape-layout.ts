@@ -1,15 +1,17 @@
 import type { DocumentModel } from '../../../domain/model'
-import type { DocumentDrawingShapeDTO } from '../../../domain/document-shapes'
+import type { DocumentDrawingShapeDTO,DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
 import { drawingAffineBounds, multiplyDrawingAffine } from '../../../domain/drawing-affine'
 import { documentShapeAtom, documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { drawingDescendants, indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
 import type { DocumentTextLayoutDisplay, DocumentLayout, LayoutGlyph, LayoutLine, LayoutRect } from './document-layout-types'
 import { documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import {documentDrawingGroupLayoutContext,documentLayoutGroupInstances,documentGroupMemberGeometry,type DocumentGroupImage} from './document-drawing-group-layout'
 
 export interface DocumentShapeBox extends LayoutRect { scale: number; left: number; top: number }
-export interface DocumentShapeLayoutGroup { id: string; primaryId: string; frame: DrawingAffineGeometry }
+export interface DocumentShapeLayoutGroup { id: string; primaryId: string;primaryRef:DocumentDrawingRef;frame:DrawingAffineGeometry;placement:DocumentShapePlacement;shapes:DocumentDrawingShapeDTO[];images:DocumentGroupImage[];charts:DocumentDrawingChartDTO[] }
 export interface DocumentShapeGlyph {
   shapeId: string; shape: DocumentDrawingShapeDTO; box: DocumentShapeBox
   group?: DocumentShapeLayoutGroup
@@ -21,31 +23,18 @@ export interface DocumentLayoutShape extends LayoutRect {
   key: string; shape: DocumentDrawingShapeDTO; geometry: DrawingAffineGeometry; page: number
   host?: LayoutLine['host']; clip?: LayoutRect; line: LayoutLine; glyph: LayoutGlyph; layer: number
   placementOrigin?: { x: number; y: number }
+  drawingGroupId?:string
 }
 export interface DocumentFloatingShape { shapeId: string; rectangle: LayoutRect; pageX: number; paragraphY: number; obstacle?: DocumentImageObstacle }
 
 /** Layout-only maps reference the sole author model; they never enter snapshots. */
-export function documentShapeLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'shapes' | 'shapeGroups'> {
-  const shapes = new Map((model.shapes ?? []).map(shape => [shape.id, shape])), shapeGroups = new Map<string, DocumentShapeLayoutGroup>()
-  if (model.drawingState) {
-    const state = readDrawingState(model.drawingState), index = indexDrawingState(state), atoms = documentShapePlaceholderIndex(model)
-    for (const root of state.rootOrder) {
-      if (root.kind !== 'group') continue
-      const group = model.drawingState.groups.find(group => group.id === root.id)!, refs = drawingDescendants(index, [root]).filter(ref => ref.kind !== 'group')
-      if (!refs.length || refs.some(ref => ref.kind !== 'shape')) continue
-      const members = refs.map(ref => shapes.get(ref.id)!), first = members[0]!
-      if (members.some(shape => !shape || shape.placement.anchor.paragraphId !== first.placement.anchor.paragraphId
-        || !sameDocumentBlockHost(shape.placement.host, first.placement.host) || shape.placement.wrappingStyle !== first.placement.wrappingStyle)) continue
-      const primaryId = [...members].sort((a, b) => (atoms.get(a.id)?.offset ?? 0) - (atoms.get(b.id)?.offset ?? 0))[0]!.id
-      const value = { id: group.id, primaryId, frame: group.frame }
-      for (const member of members) shapeGroups.set(member.id, value)
-    }
-  }
-  return { shapes, shapeGroups }
+export function documentShapeLayoutContext(model: DocumentModel): Pick<DocumentTextLayoutDisplay, 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> {
+  const shapes=new Map((model.shapes??[]).map(shape=>[shape.id,shape])),drawingGroups=documentDrawingGroupLayoutContext(model),shapeGroups=new Map([...drawingGroups].filter(([key])=>key.startsWith('shape:')).map(([key,value])=>[key.slice(6),value]))
+  return {shapes,shapeGroups,drawingGroups,charts:new Map((model.charts??[]).map(chart=>[chart.id,chart]))}
 }
 export function documentShapeBox(shape: DocumentDrawingShapeDTO, available: number, maximumHeight: number, group?: DocumentShapeLayoutGroup): DocumentShapeBox {
   const bounds = drawingAffineBounds(group?.frame ?? shape.geometry)
-  const scale = shape.placement.wrappingStyle === 'inline' ? Math.max(1e-7, Math.min(1, Math.max(1, available) / Math.max(1e-7, bounds.width), Math.max(1, maximumHeight) / Math.max(1e-7, bounds.height))) : 1
+  const scale = (group?.placement??shape.placement).wrappingStyle === 'inline' ? Math.max(1e-7, Math.min(1, Math.max(1, available) / Math.max(1e-7, bounds.width), Math.max(1, maximumHeight) / Math.max(1e-7, bounds.height))) : 1
   return { x: 0, y: 0, width: bounds.width * scale, height: bounds.height * scale, scale, left: bounds.left, top: bounds.top }
 }
 export function documentShapeGlyph(run: LayoutGlyph['run'], display: Pick<DocumentTextLayoutDisplay, 'shapes' | 'shapeGroups'> | undefined,
@@ -58,14 +47,16 @@ export function documentShapeGlyph(run: LayoutGlyph['run'], display: Pick<Docume
   return { shapeId: shape.id, shape, box: documentShapeBox(shape, available, maximumHeight, group), ...(group ? { group } : {}) }
 }
 export function documentShapeInlinePrimary(atom: DocumentShapeGlyph): boolean {
-  return atom.shape.placement.wrappingStyle === 'inline' && (!atom.group || atom.group.primaryId === atom.shapeId)
+  return (atom.group?.placement??atom.shape.placement).wrappingStyle === 'inline' && (!atom.group || atom.group.primaryRef.kind==='shape'&&atom.group.primaryId === atom.shapeId)
 }
 export function positionDocumentFloatingShape(atom: DocumentShapeGlyph, page: Parameters<typeof positionDocumentImage>[1], column: Parameters<typeof positionDocumentImage>[2], paragraphY: number): DocumentFloatingShape {
-  const rectangle = { ...positionDocumentImage(atom.shape.placement, page, column, paragraphY, atom.box), width: atom.box.width, height: atom.box.height }
-  return { shapeId: atom.shapeId, rectangle, pageX: page.x, paragraphY, ...(!atom.group || atom.group.primaryId === atom.shapeId ? { obstacle: documentImageObstacle(rectangle, atom.shape.placement) } : {}) }
+  const placement=atom.group?.placement??atom.shape.placement,rectangle = { ...positionDocumentImage(placement, page, column, paragraphY, atom.box), width: atom.box.width, height: atom.box.height }
+  return { shapeId: atom.shapeId, rectangle, pageX: page.x, paragraphY, ...(!atom.group || atom.group.primaryRef.kind==='shape'&&atom.group.primaryId === atom.shapeId ? { obstacle: documentImageObstacle(rectangle,placement) } : {}) }
 }
 export function bindDocumentFloatingShapeOrigins(line: LayoutLine, floating: readonly DocumentFloatingShape[]): void {
   for (const glyph of line.glyphs) {
+    if(glyph.imageAtom?.group){const placed=floating.find(item=>item.shapeId==='image:'+glyph.imageAtom!.imageId);if(placed)glyph.imageAtom={...glyph.imageAtom,origin:{dx:placed.rectangle.x-glyph.x,dy:placed.rectangle.y-glyph.y}}}
+    if(glyph.chartAtom){const placed=floating.find(item=>item.shapeId==='chart:'+glyph.chartAtom!.chartId);if(placed)glyph.chartAtom={...glyph.chartAtom,origin:{dx:placed.rectangle.x-glyph.x,dy:placed.rectangle.y-glyph.y}}}
     const atom = glyph.shapeAtom
     if (!atom) continue
     const placed = floating.find(item => item.shapeId === atom.shapeId)
@@ -86,7 +77,7 @@ export function documentLayoutShapes(layout: DocumentLayout): DocumentLayoutShap
     seen.add(line)
     for (const glyph of line.glyphs) {
       const atom = glyph.shapeAtom
-      if (!atom || atom.shape.visible === false) continue
+      if (!atom || atom.group || atom.shape.visible === false) continue
       const origin = atom.origin ? { x: glyph.x + atom.origin.dx, y: glyph.y + atom.origin.dy } : atom.group ? primary.get(key(line, atom)) : { x: glyph.x, y: glyph.y }
       if (!origin) continue
       const matrix = multiplyDrawingAffine({ a: atom.box.scale, b: 0, c: 0, d: atom.box.scale,
@@ -98,5 +89,7 @@ export function documentLayoutShapes(layout: DocumentLayout): DocumentLayoutShap
         ...(atom.reference ? { placementOrigin: { x: glyph.x + atom.reference.pageDx, y: glyph.y + atom.reference.paragraphDy } } : {}) })
     }
   }
+  for(const instance of documentLayoutGroupInstances(layout))for(const shape of instance.group.shapes){if(shape.visible===false)continue;const geometry=documentGroupMemberGeometry(instance,shape.geometry),bounds=drawingAffineBounds(geometry),{line,glyph}=instance
+    output.push({key:`group:${instance.group.id}:${line.page}:${shape.id}:${glyph.offset}`,shape:{...shape,placement:{...shape.placement,...instance.group.placement,anchor:shape.placement.anchor}},geometry,x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,page:line.page,host:line.host,clip:line.clip,line,glyph,layer:shape.placement.layer??0,drawingGroupId:instance.group.id})}
   return output
 }

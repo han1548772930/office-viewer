@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartModel } from '../../domain/model'
 import { measureSpreadsheetText as measureCanvasText } from '../../rendering/spreadsheet/text-metrics'
@@ -12,7 +13,7 @@ import { chartSunburstCenterText, chartSunburstLabelAnchor, chartSunburstLabelFi
 
 /** Both native and common Canvas consume the same semantic hierarchy and
  * prepared ring geometry. Labels keep full content; they are never compressed. */
-export function drawChartSunburst(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout,
+export function drawChartSunburst(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout,
   color: string, palette: string[], background = '#ffffff'): void {
   const sectors = layout.sunburst
   if (!sectors) throw new TypeError('旭日图绘制需要匹配的完整层级布局。')

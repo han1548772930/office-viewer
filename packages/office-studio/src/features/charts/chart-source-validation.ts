@@ -1,3 +1,4 @@
+import type {ChartRenderInput} from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { ChartData } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
@@ -11,16 +12,16 @@ import { CHART_PREPARATION_CHUNK, consumeChartPreparation, consumeChartPreparati
 /** Source validation is shared by synchronous small-source calls and the
  * Studio's queued authoring lifecycle. Date scene admission is a later stage
  * for asynchronous edits, after the final statistical vectors exist. */
-export function validateChartSourceData(chart: ChartModel, data: ChartData): void {
+export function validateChartSourceData(chart: ChartRenderInput, data: ChartData): void {
   consumeChartPreparationSync(chartSourceValidationSteps(chart, data, true))
 }
 
-export function validateChartSourceDataAsync(chart: ChartModel, data: ChartData,
+export function validateChartSourceDataAsync(chart: ChartRenderInput, data: ChartData,
   context: ChartComputePreparationContext = {}): Promise<void> {
   return consumeChartPreparation(chartSourceValidationSteps(chart, data, false), context)
 }
 
-export function* chartSourceValidationSteps(chart: ChartModel, source: ChartData, validateDates = false): Generator<void, void, void> {
+export function* chartSourceValidationSteps(chart: ChartRenderInput, source: ChartData, validateDates = false): Generator<void, void, void> {
   const data = validateDates ? prepareChartDateSource(source, chart) : source
   validateChartNamedSeriesBindings(chart.options, data.series)
   const type = chart.type, descriptor = resolveChartType(type), axis = chart.yAxis

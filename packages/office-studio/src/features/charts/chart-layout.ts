@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartModel, ChartPlotAreaOptions } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartConfig, ChartData, ChartLayout, ChartPoint, ChartSeriesLayout } from './chart-engine'
@@ -68,11 +69,11 @@ export function resolveChartPlotAreaForEditing(chart: ChartPlotFrameSource, sour
   return chartPlotAreaFromFrame(frame, plot)
 }
 
-export function layoutChartData(data: ChartData, chart: ChartModel, computed?: ChartComputedStatistics, palette = chartPalette(chart)): ChartLayout {
+export function layoutChartData(data: ChartData, chart: ChartRenderInput, computed?: ChartComputedStatistics, palette = chartPalette(chart)): ChartLayout {
   return layoutDerivedChartData(deriveChartData(data, chart, computed), chart, palette)
 }
 
-export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartModel, palette = chartPalette(chart)): ChartLayout {
+export function layoutDerivedChartData(derived: ChartDerivedData, chart: ChartRenderInput, palette = chartPalette(chart)): ChartLayout {
   const data = derived.data, descriptor = resolveChartType(chart.type), { frame, plot } = chartPlotFrame(chart, derived.boxes ?? data.series,
     chartLegendDataCount(data, chart), pivotChartCategoryAxisDepth(data, chart))
   if (derived.waterfallLayout) return layoutChartWaterfall(data, chart, derived.waterfallLayout, frame, plot, palette)

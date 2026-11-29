@@ -194,7 +194,7 @@ const objectActions = useChartObjectActions({
   notify: message => { pointerError.value = message },
 })
 
-const sheetCharts = computed(() => (props.workbook.charts ?? []).filter(chart => chart.sheetId === props.activeSheetId
+const sheetCharts = computed(() => (props.workbook.charts ?? []).filter(chart => chart.visible !== false && chart.sheetId === props.activeSheetId
   && (props.drawingVisible?.({ kind: 'chart', id: chart.id }) ?? true)))
 const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : toChartWorkbook(props.workbook))
 const { statistics, snapshots, pending, errors: computeErrors, diagnostics } = useChartStatistics({

@@ -518,7 +518,7 @@ pub(super) fn chart_xml(workbook: &WorkbookInput, chart: &ChartInput, chart_inde
     out.truncate(out.len() - closing.len());
     let (first_row, first_col, last_row, last_col) = context.bounds;
     let source = serde_json::json!({"version":1,"nativeSignature":signature,"authored":{
-        "type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
+        "id":chart.id,"drawingGeometry":chart.drawing_geometry,"type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
         "categoryField":chart.category_field,"valueFields":chart.value_fields,"seriesToCategory":chart.series_to_category,"options":chart.options,
         "title":chart.title,"subtitle":chart.subtitle,"palette":chart.palette,"xAxis":chart.x_axis,"yAxis":chart.y_axis,
         "legend":chart.legend.as_ref().map(|legend| serde_json::json!({"visible":legend.visible,"position":legend.position,"font":legend.font})),

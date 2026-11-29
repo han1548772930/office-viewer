@@ -14,6 +14,7 @@ import { assertDrawingEditable, drawingDescendants, drawingSelection } from '../
 import { sheetShapeDrawingGeometry, sheetShapeFrame, sheetShapeWithDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
 import { detachSheetShapeConnections } from '../sheet-shapes/sheet-shape-connectors.ts'
 import { sheetShapeDependencyRanges, sheetShapeDependentIds } from '../sheet-shapes/sheet-shape-dependencies.ts'
+import { readSheetDrawingAuthor } from './sheet-drawing-properties.ts'
 
 type ShapeSheet = SpreadsheetSheet & { shapes?: SheetDrawingShapeDTO[] }
 export interface SheetDrawingHostOptions {
@@ -31,6 +32,8 @@ function drawingSheet(workbook: WorkbookModel, sheetId: string): ShapeSheet {
 export function createSheetDrawingScene(workbook: WorkbookModel, sheetId: string, options: SheetDrawingHostOptions = {}): SheetDrawingScene {
   const sheet = drawingSheet(workbook, sheetId), axes = sheetClipboardObjectAxes(workbook, sheet), objects: SheetDrawingObject[] = []
   const add = (object: SheetDrawingObject) => {
+    const author = readSheetDrawingAuthor(workbook, sheetId, object.ref)
+    if (author) for (const key of ['name', 'description', 'visible', 'selectable'] as const) if (author[key] !== undefined) Object.assign(object, { [key]: author[key] })
     if (options.canEdit) object.editable = options.canEdit(object.ref, object.geometry)
     if (options.available) object.available = object.available !== false && options.available(object.ref)
     objects.push(object)

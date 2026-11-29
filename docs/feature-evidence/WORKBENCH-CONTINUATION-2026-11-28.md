@@ -181,6 +181,16 @@ Docs 第十二批作者水印、native投影、唯一 Duke parse 前核验和 de
 
 冻结常规Ribbon仍Sheets74/Docs55（形状新增入口还在途），唯一函数215/8类，所有65组未验收。此前大批在途文件已进入新基线，当前diff较小不表示丢失；本续接未重置用户/子任务文件、未自行提交。测试、类型、前端构建、Rust/WASM、OXC、dev、浏览器、Office、性能仍后置，不外推旧四WASM零警告。
 
+## 2026-11-29 形状首批冻结与原生组合续接
+
+Sheets [作者形状首批](SHEET-21-shapes-2026-11-29.md)已冻结，自有40声明运行0；常驻根+2、context13，常规根现Sheets76/Docs55，picker188/9、preset187和唯一函数215/8类分别计数。原子任务已继续Canvas adjustment/endpoint/route handles、键盘/取消/单历史，并查SmartArt有序parameters/scope与supportsAddAfter；后续草稿尚未冻结，不算完成。主线共享Native47条包含新group数学/身份/资源5条，不与子任务重复计数。
+
+Docs第十四批[宿主/祖先宽度](DOC-06-13-22-content-width-2026-11-29.md)已冻结13声明/32展开，累计263/389运行0。第十五批[形状](DOC-18-shapes-2026-11-29.md)继续Canvas/Ant/DTO/公共资源和真实复制；其清点2常驻/context12仍在途，不能先增加Docs冻结根数。root已接FDocument3方法、bindShapeEditor、7领域/10UI command、Before参数/owner/history/input/editor身份及单文档/实例释放。复制helper缺少shape author/runId/connector/group已交Docs补业务上下文；原生import身份独立由root接。
+
+主线[真实DOCX形状/原生组合](DOC-18-22-COMMON-05-native-shapes-2026-11-29.md)已接WPS/WPG、nested grpSp与正确nonvisual/connector标签、wp14百分比、媒体/Word文字链接、customXml当前证明和唯一Dukeparse前投影；同段同placement纯shape组写真实wpg，每成员原位置用空bookmark保留。外部改组按当前纯形状children/graph重建；unknown mixed容器保原继续适配。TS按真实body/story/note/decoration重绑；显式共用part产生独立owners/connectors/group，linkToPrevious继续共享原owner。原生source身份helper仅改身份，保geometry/paint/frame的变更差异，供复制复用。新增主线Docs27声明运行0，不冒称Office/Canvas等价或完整SmartArt已完成。
+
+两子任务仍原身份，root继续共享/native边界。完整DiagramML、混合/跨段组、未知原生编辑、复杂文字/RTL、全部性能和65组验收仍未完成。没有运行测试、类型、前端构建、Cargo/WASM、OXC、dev或浏览器，没有外推旧四WASM零警告。中途新基线进入5b94bb4，root未自行提交或重置，静态审阅改用`--since d01253c`覆盖本轮已入基线的实际改动。
+
 ## 检查记录
 
 默认运行验证继续后置。新增模型/命令/IO契约和浏览器测试均为未运行草稿；用户实际构建报错的WASM/OXC定向例外已在2026-11-29续批单列。以下旧快照仅记录只读语法、引用、源码路径、计数、文档链接与diff的实际范围，不以静态检查或构建成功提升功能验收状态。

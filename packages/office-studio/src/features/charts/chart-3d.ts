@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartLineOptions, ChartModel, ChartSeriesFillPattern } from '../../domain/model'
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import type { ChartData, ChartLayout, ChartPoint } from './chart-engine'
@@ -23,7 +24,7 @@ interface Chart3DSeriesPoint extends ChartLinePathPoint { value: number; base: n
 export interface Chart3DScene { commands: DrawCommand[]; points: ChartPoint[][] }
 
 /** Applies camera rotation and perspective to authored geometry; it does not change source values. */
-export function chart3DScene(data: ChartData, chart: ChartModel, layout: ChartLayout, textColor = '#64748b', palette = chartPalette(chart), emitCommands = true): Chart3DScene {
+export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: ChartLayout, textColor = '#64748b', palette = chartPalette(chart), emitCommands = true): Chart3DScene {
   const descriptor = resolveChartType(chart.type), { plot } = layout, project = chart3DProjector(plot, chart)
   const commands: DrawCommand[] = [], faces: Chart3DFace[] = [], points: ChartPoint[][] = data.series.map(() => [])
   if (!data.categories.length || !data.series.length) return { commands, points }
@@ -252,7 +253,7 @@ export function chart3DScene(data: ChartData, chart: ChartModel, layout: ChartLa
   return { commands, points }
 }
 
-function chart3DProjector(plot: RenderRect, chart: ChartModel): (point: ChartVector3) => ChartVector3 {
+function chart3DProjector(plot: RenderRect, chart: ChartRenderInput): (point: ChartVector3) => ChartVector3 {
   const view = chart.options?.threeD?.view, pitch = (view?.rotX ?? 28) * Math.PI / 180, yaw = (view?.rotY ?? 28) * Math.PI / 180
   const height = (view?.heightPercent ?? 100) / 100, depth = (view?.depthPercent ?? 100) / 100 * 0.65, perspective = view?.rightAngleAxes ? 0 : view?.perspective ?? 30
   const distance = 2 + 90 / Math.max(1, perspective)

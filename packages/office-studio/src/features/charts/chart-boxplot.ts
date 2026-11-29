@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
 import type { ChartLayout } from './chart-engine'
 import type { ChartDerivedData } from './chart-derived'
@@ -8,7 +9,7 @@ import { chartSeriesStyle } from './chart-options'
 export type ChartBoxplotDistribution = NonNullable<ChartDerivedData['boxes']>[number]
 
 /** Each raw numeric field owns one distribution. Sample dataPoints never style its summary. */
-export function chartBoxplotStyle(chart: ChartModel, box: ChartBoxplotDistribution, _categoryIndex: number, palette: readonly string[]): ChartSeriesOptions {
+export function chartBoxplotStyle(chart: ChartRenderInput, box: ChartBoxplotDistribution, _categoryIndex: number, palette: readonly string[]): ChartSeriesOptions {
   return chartSeriesStyle(chart, box.field, box.seriesPosition, palette, box.sourceName)
 }
 
@@ -34,7 +35,7 @@ export function chartBoxplotOutlierStyle(distributionStyle: ChartSeriesOptions, 
   return chartPointStyle(distributionStyle, sourceIndex, 'boxplot')
 }
 
-export function chartBoxplotAxis(chart: ChartModel, style: ChartSeriesOptions): ChartAxisOptions {
+export function chartBoxplotAxis(chart: ChartRenderInput, style: ChartSeriesOptions): ChartAxisOptions {
   return style.rightAxis ? chart.options?.rightYAxis ?? { scaleType: 'linear' } : chart.yAxis
 }
 
@@ -47,7 +48,7 @@ export function chartBoxplotSummaryDrawable(statistics: ChartBoxplotDistribution
   return Boolean(statistics && [statistics.min, statistics.q1, statistics.median, statistics.q3, statistics.max].every(value => chartBoxplotValueDrawable(value, axis)))
 }
 
-export function chartBoxplotGeometry(chart: ChartModel, layout: ChartLayout, style: ChartSeriesOptions, categoryIndex: number, count: number) {
+export function chartBoxplotGeometry(chart: ChartRenderInput, layout: ChartLayout, style: ChartSeriesOptions, categoryIndex: number, count: number) {
   const plot = layout.plot, step = layout.categoryBandwidth ?? plot.width / Math.max(1, count), width = step * 0.48
   const ratio = layout.categoryPositions ? layout.categoryPositions[categoryIndex] : (chart.xAxis.reverse ? count - categoryIndex - 0.5 : categoryIndex + 0.5) / Math.max(1, count)
   const x = ratio == null ? NaN : plot.x + ratio * plot.width

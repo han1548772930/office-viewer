@@ -989,9 +989,10 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
   assertDocumentPermission(before.permissionRules ?? [], context, 'edit', permissionTargets)
   for (const owner of targets) assertCellContentReplaceEditable(before, owner)
 
-  const copies = copyDocumentBlocksForPaste(sourceBlocks), incomingTable = sourceGrid ? tableForBlock(copies[0]!)! : undefined
+  const model = cloneModel(before)
+  const copies = copyDocumentBlocksForPaste(sourceBlocks,{source:before,destination:model,permission:context}), incomingTable = sourceGrid ? tableForBlock(copies[0]!)! : undefined
   const incomingGrid = incomingTable && documentTableGrid(incomingTable)
-  const model = cloneModel(before), destinationBlock = findDocumentBlock(model, view.tableId)!
+  const destinationBlock = findDocumentBlock(model, view.tableId)!
   const destinationTable = tableForBlock(destinationBlock)!, destinationGrid = documentTableGrid(destinationTable)
   if (singleCell) {
     const owner = destinationGrid.cellAt(first.row, first.column)!

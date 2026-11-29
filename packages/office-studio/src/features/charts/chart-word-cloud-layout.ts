@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartStatisticsParams, ChartStatisticsTask, ChartWordCloudGlyph } from '../../compute/chart-protocol'
@@ -65,7 +66,7 @@ async function rasterGlyph(word: ChartWordCloudPlan['words'][number], grid: numb
   } finally { owner.release() }
 }
 
-async function rasterMask(chart: ChartModel, width: number, height: number, grid: number,
+async function rasterMask(chart: ChartRenderInput, width: number, height: number, grid: number,
   context: ChartComputePreparationContext): Promise<Uint8Array> {
   assertChartPreparationMemory(width * height * (grid * grid * 8 + 1), context)
   const owner = createChartWordCloudCanvas(width * grid, height * grid)
@@ -96,7 +97,7 @@ async function rasterMask(chart: ChartModel, width: number, height: number, grid
   } finally { owner.release() }
 }
 
-export async function prepareChartWordCloudLayout(data: ChartData, chart: ChartModel,
+export async function prepareChartWordCloudLayout(data: ChartData, chart: ChartRenderInput,
   context: ChartComputePreparationContext): Promise<ChartData> {
   if (chart.type !== 'wordCloud') return data
   assertChartPreparationCurrent(context)

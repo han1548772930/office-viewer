@@ -102,7 +102,7 @@ export function documentModelForBlockHost(model: DocumentModel, host: DocumentAu
   return { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
     defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
     sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, watermark: undefined,
-    contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),
+    contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),charts:model.charts?.filter(chart=>sameDocumentBlockHost(chart.placement.host,view.sourceHost)),
     drawingState: documentDrawingStateForHost(model, view.sourceHost),
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
       documentEditingContentGeometry: geometry,
@@ -182,6 +182,7 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
     ...(model.shapes ?? []).filter(shape => !sameDocumentBlockHost(shape.placement.host, previous.sourceHost)), ...(scoped.shapes ?? []),
   ]
   if (drawingState) model.drawingState = drawingState
+  if(model.charts!==undefined||scoped.charts?.length)model.charts=[...(model.charts??[]).filter(chart=>!sameDocumentBlockHost(chart.placement.host,previous.sourceHost)),...(scoped.charts??[])]
 }
 
 export function cloneDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {

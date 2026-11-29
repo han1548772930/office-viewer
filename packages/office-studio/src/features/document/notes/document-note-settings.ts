@@ -1,7 +1,7 @@
 import type { DocumentContentControl, DocumentEndnoteSettings, DocumentFootnoteSettings, DocumentModel, DocumentNoteDecorations, DocumentSectionSetup } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from '../services/section-header-footer'
-import { appendDocumentNoteContentControls, assertDocumentNoteSerializable, prepareDocumentNoteContentWithControls, validateDocumentNoteContent } from './document-note-content'
+import { appendDocumentNoteContentControls, appendDocumentNoteDrawingContent, assertDocumentNoteSerializable, prepareDocumentNoteContentWithControls, validateDocumentNoteContent } from './document-note-content'
 import type { DocumentNoteDecorationControls, DocumentNoteKind } from './document-note-types'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, documentNoteDecorationSourceIdentity,
   DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
@@ -108,7 +108,8 @@ export function setDocumentNoteSettings(model: DocumentModel, kind: DocumentNote
       if (!changed) continue
       for (const id of assertDocumentNoteDecorationRemovable(candidate, { kind: 'noteDecoration', noteKind: kind, decoration: key })) removed.add(id)
       if (owned[key] !== undefined) {
-        const prepared = prepareDocumentNoteContentWithControls(candidate, kind, `${kind}:${key}`, owned[key], '', true, controls)
+        const prepared = prepareDocumentNoteContentWithControls(candidate, kind, `${kind}:${key}`, owned[key], '', true, controls,{kind:'noteDecoration',noteKind:kind,decoration:key})
+        appendDocumentNoteDrawingContent(candidate,prepared)
         owned[key] = preserveDocumentNoteDecorationSource(before?.[key], prepared.content)
         addedControls.push(...prepared.contentControls)
       }

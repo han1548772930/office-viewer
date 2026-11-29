@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartData, ChartLayout } from './chart-engine'
@@ -10,7 +11,7 @@ import { chartHeatmapCellRect, chartHeatmapExtent, chartHeatmapFieldNames, chart
 
 export interface ChartHeatmapPointerGeometry {
   data: ChartData
-  chart: ChartModel
+  chart: ChartRenderInput
   layout: ChartLayout
   fieldNames: string[]
   scale: ChartHeatmapScale
@@ -24,7 +25,7 @@ export type ChartHeatmapHit = { kind: 'cell'; seriesPosition: number; categoryIn
   | { kind: 'piece'; pieceIndex: number }
   | { kind: 'continuous'; ratio: number; value: number; lower: number; upper: number }
 
-export function createChartHeatmapPointerGeometry(data: ChartData, chart: ChartModel, layout: ChartLayout,
+export function createChartHeatmapPointerGeometry(data: ChartData, chart: ChartRenderInput, layout: ChartLayout,
   palette: readonly string[], color: string): ChartHeatmapPointerGeometry {
   const scale = createChartHeatmapScale(chartHeatmapExtent(data, chart), palette, chart.options?.heatmap?.visualMapType)
   const legend = createChartHeatmapLegend(chart, layout, scale, color), count = scale.type === 'piecewise' ? scale.pieces.length : 256

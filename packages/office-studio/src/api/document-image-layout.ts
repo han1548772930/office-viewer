@@ -10,6 +10,9 @@ import { documentImageEntries } from '../features/document/images/document-image
 export interface DocumentImageLayoutRead { source: DocumentModel; host?: DocumentAuxiliaryBlockHost; layout: DocumentLayout }
 export interface DocumentImageGeometryReadOptions { preferredPage?: number; measurer?: LayoutMeasurer }
 const owners = new WeakMap<DocumentModel, { read: () => DocumentImageLayoutRead | undefined }>()
+export function readBorrowedDocumentDrawingLayout(source:DocumentModel,host?:DocumentAuxiliaryBlockHost):DocumentLayout|undefined{
+  const borrowed=owners.get(source)?.read();return borrowed?.source===source&&sameDocumentBlockHost(borrowed.host,host)?borrowed.layout:undefined
+}
 
 /** A live editor can lend its current derived geometry; replacement owners have independent disposal. */
 export function bindDocumentImageLayout(source: DocumentModel, read: () => DocumentImageLayoutRead | undefined): { dispose(): void } {

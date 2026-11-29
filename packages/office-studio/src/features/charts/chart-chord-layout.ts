@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartChordData, ChartChordLink, ChartChordNode } from './chart-chord-data'
@@ -13,7 +14,7 @@ export interface ChartChordLayout {
 
 /** Only map authoritative normalized angles into the viewport. A layout change
  * requires a new source/config task rather than another renderer-owned engine. */
-export function chartChordLayout(data: ChartChordData, chart: ChartModel, plot: RenderRect): ChartChordLayout {
+export function chartChordLayout(data: ChartChordData, chart: ChartRenderInput, plot: RenderRect): ChartChordLayout {
   if (!data) throw new TypeError('和弦绘制需要匹配的计算结果。')
   const options = resolveChartChordLayout(chart.options?.chord)
   for (const key of ['startAngle', 'clockwise', 'padAngle', 'minAngle'] as const) {

@@ -4,6 +4,9 @@ import { cloneModel } from '../../../domain/serialization'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { imageForBlock, textTargets, type DocumentImage, type DocumentRun, type TextTarget } from '../model/document-model'
 import { documentImageAtom, setDocumentImageAtom } from './document-image-atom'
+import { normalizeDrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { patchDocumentImageGeometry } from './document-image-geometry'
+import {SHEET_IMAGE_MAX_FILE_BYTES} from '../../sheet-images/sheet-image-model'
 
 export const DOCUMENT_IMAGE_WRAPPING_STYLES = ['inline', 'behindText', 'inFrontOfText', 'wrapSquare', 'wrapTopAndBottom'] as const
 export type DocumentImageWrappingStyle = DocumentDrawingWrappingStyle
@@ -119,7 +122,7 @@ export function normalizeDocumentImagePosition(value: DocumentImagePosition, ver
 }
 export function normalizeDocumentImage(image: DocumentImage): DocumentImage {
   if (!image || typeof image !== 'object' || Array.isArray(image) || typeof image.src !== 'string' || !image.src.trim()
-    || image.src.length > 7_100_000 || !/^(?:https?:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,)/i.test(image.src.trim())) throw new TypeError('图片来源无效。')
+    || image.src.length > 4*Math.ceil(SHEET_IMAGE_MAX_FILE_BYTES/3)+256 || !/^(?:https?:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);base64,)/i.test(image.src.trim())) throw new TypeError('图片来源无效。')
   if (typeof image.alt !== 'string' || image.alt.length > 32_768) throw new RangeError('图片说明超过预算。')
   const width = finite(image.width, '图片宽度', 0.1, 100_000), height = finite(image.height, '图片高度', 0.1, 100_000)
   const result = { ...cloneModel(image), src: image.src.trim(), width, height }
@@ -135,19 +138,20 @@ export function normalizeDocumentImage(image: DocumentImage): DocumentImage {
   }
   if (image.distances) result.distances = box(image.distances, '图片文字间距', 100_000)
   if (image.layer !== undefined && (!Number.isSafeInteger(image.layer) || Math.abs(image.layer) > 1_000_000)) throw new RangeError('图片层级无效。')
-  for (const key of ['intrinsicWidth', 'intrinsicHeight', 'byteLength'] as const) if (image[key] !== undefined) finite(image[key], '图片资源尺寸', 1, key === 'byteLength' ? 5 * 1024 * 1024 : 100_000)
+  if(image.drawingGeometry!==undefined)result.drawingGeometry=normalizeDrawingAffineGeometry(image.drawingGeometry)
+  for (const key of ['intrinsicWidth', 'intrinsicHeight', 'byteLength'] as const) if (image[key] !== undefined) finite(image[key], '图片资源尺寸', 1, key === 'byteLength' ? SHEET_IMAGE_MAX_FILE_BYTES : 100_000)
   return result
 }
 
 export function patchDocumentImage(image: DocumentImage, patch: DocumentImagePatch): DocumentImage {
   if (patch && typeof patch === 'object' && 'src' in patch) throw new TypeError('替换图片来源必须经过异步资源读取。')
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || Object.keys(patch).some(key => ![
-    'alt', 'width', 'height', 'angle', 'flipX', 'flipY', 'keepAspectRatio', 'wrappingStyle', 'wrapSide', 'positionH', 'positionV', 'crop', 'distances', 'layer',
+    'alt', 'width', 'height', 'angle', 'flipX', 'flipY', 'keepAspectRatio', 'wrappingStyle', 'wrapSide', 'positionH', 'positionV', 'crop', 'distances', 'layer', 'drawingGeometry',
   ].includes(key))) throw new TypeError('图片修改字段无效。')
   const next = { ...image, ...cloneModel(patch) }
   if ((patch.keepAspectRatio ?? image.keepAspectRatio) !== false) {
     if (patch.width !== undefined && patch.height === undefined) next.height = patch.width * image.height / image.width
     else if (patch.height !== undefined && patch.width === undefined) next.width = patch.height * image.width / image.height
   }
-  return normalizeDocumentImage(next)
+  return normalizeDocumentImage(patchDocumentImageGeometry(image,{...patch,...(next.width!==image.width?{width:next.width}:{}),...(next.height!==image.height?{height:next.height}:{})}))
 }

@@ -33,13 +33,13 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   navigate(shape:DocumentDrawingShapeDTO):boolean}) {
   const selectedId=ref<string>(),formatOpen=ref(false),objectsOpen=ref(false),pickerOpen=ref(false),textOpen=ref(false),smartArtOpen=ref(false),toolbarVisible=ref(true),
     error=ref(''),textValue=ref(''),busy=ref(false),target=shallowRef<DocumentShapeCanvasTarget>()
-  let disposed=false,applying=false,controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
+  let disposed=false,applying=false,actor='',controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
   const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
     viewable=computed(()=> (environment.source().shapes??[]).filter(shape=>resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'view',documentShapePermissionTargets(environment.source(),shape.id)).allowed)),
     projection=computed(()=>selected.value&&environment.layout()?documentLayoutShapes(environment.layout()!).find(item=>item.shape.id===selectedId.value):undefined),
     graphics=computed<ShapeRenderInput|undefined>(()=>{if(!selected.value)return undefined;const {placement:_placement,...core}=selected.value;return {...core,geometry:projection.value?.geometry??core.geometry}})
   function capture(shapeId=selectedId.value):DocumentShapeCanvasTarget|undefined{return shapeId?captureDocumentShapeCanvasTarget(environment.source(),shapeId,environment.selection(),environment.host(),environment.session()):undefined}
-  function current(value=target.value):boolean{return !!value&&!disposed&&documentShapeCanvasTargetCurrent(value,{source:environment.source(),model:environment.model(),selection:environment.selection(),host:environment.host(),
+  function current(value=target.value):boolean{return !!value&&!disposed&&actor===environment.permission().userId&&documentShapeCanvasTargetCurrent(value,{source:environment.source(),model:environment.model(),selection:environment.selection(),host:environment.host(),
     session:environment.session(),requireSession:!!environment.api(),disabled:environment.inactive()})}
   function editable(id=selectedId.value):boolean{if(environment.inactive()||!id)return false;try{assertDocumentShapeEditable(environment.model(),id,environment.permission());return true}catch{return false}}
   const canInsert=computed(()=>{if(environment.inactive())return false;try{assertDocumentTextSelectionEditable(environment.model(),environment.selection());return resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'edit',permissionTargetsForSelection(environment.model(),environment.selection())).allowed}catch{return false}})
@@ -47,7 +47,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if(!shapeId){selectedId.value=undefined;return true}
     const shape=viewable.value.find(shape=>shape.id===shapeId);if(!shape)return false
     if(!sameDocumentBlockHost(shape.placement.host,environment.host())&&!environment.navigate(shape))return false
-    selectedId.value=shapeId;target.value=capture(shapeId);error.value='';return true
+    selectedId.value=shapeId;target.value=capture(shapeId);actor=environment.permission().userId;error.value='';return true
   }
   function close(){controller?.abort();busy.value=false;closing=target.value;formatOpen.value=objectsOpen.value=pickerOpen.value=textOpen.value=smartArtOpen.value=false}
   function closed(){const value=closing;closing=undefined;if(value&&current(value))void nextTick(()=>{if(current(value)&&!formatOpen.value&&!textOpen.value&&!objectsOpen.value&&!smartArtOpen.value)environment.focus()})}
@@ -65,7 +65,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if(shapeId&&!select(shapeId))return false
     if(mode!=='objects'&&mode!=='picker'&&!editable())return false
     if(mode==='picker'&&!canInsert.value)return false
-    target.value=capture();error.value=''
+    target.value=capture();actor=environment.permission().userId;error.value=''
     if(mode==='format')formatOpen.value=true
     else if(mode==='text'){if(selected.value?.shapeData?.connector)return false;textValue.value=selected.value?.shapeData?.text?.text??'';textOpen.value=true}
     else if(mode==='objects')objectsOpen.value=true
@@ -76,7 +76,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   function patch(value:SheetShapePatch):boolean{
     if(!selected.value)return false
     assertDocumentShapeRequestData(value)
-    const {placement:_placement,geometry,clear,...fields}=value,patch:DocumentShapePatch={...fields,...(clear?{clear:clear.filter((key):key is 'name'|'description'|'metadata'|'shapeData'=>['name','description','metadata','shapeData'].includes(key))}:{})}
+    const {placement:_placement,geometry,clear,...fields}=value,patch:DocumentShapePatch={...fields,...(clear?{clear:clear.filter((key):key is 'name'|'description'|'shapeData'=>['name','description','shapeData'].includes(key))}:{})}
     const projected=projection.value
     if(geometry&&projected){const command=documentShapeGestureCommand({target:capture()!,shape:projected,start:{x:0,y:0},pointerId:-1},geometry)
       if(command.id==='doc.command.update-shape-data')return commit({...command,patch:{...command.patch,...patch}})}
@@ -118,7 +118,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     return show(request.kind==='smart-art'?'smart-art':request.kind,request.shapeId)
   }
   watch(environment.api,(api,_previous,cleanup)=>{if(_previous&&api!==_previous)close();if(api){const owner=api.bindShapeEditor(accept);cleanup(()=>owner.dispose())}},{immediate:true})
-  watch(()=>[environment.source(),environment.host(),environment.selection(),environment.session()?.generation,environment.inactive()],()=>{if(applying)return
+  watch(()=>[environment.source(),environment.host(),environment.selection(),environment.session()?.generation,environment.permission().userId,environment.inactive()],()=>{if(applying)return
     if(selectedId.value&&!environment.source().shapes?.some(shape=>shape.id===selectedId.value))selectedId.value=undefined
     if((formatOpen.value||textOpen.value||smartArtOpen.value)&&!current()){controller?.abort();busy.value=false;error.value='形状或输入位置已变化，请重新打开。'}
   })

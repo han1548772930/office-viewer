@@ -1,7 +1,7 @@
-import type { SheetDrawingAffineGeometry, SheetDrawingLeafRef, SheetDrawingMatrix, SheetDrawingRef, SheetDrawingState } from '../../domain/sheet-drawings.ts'
+import type { SheetDrawingAffineGeometry, SheetDrawingLeafRef, SheetDrawingMatrix, SheetDrawingRef, SheetDrawingState, SheetDrawingProperties } from '../../domain/sheet-drawings.ts'
 
 /** Geometry is supplied by the leaf owner after projecting its real anchors to worksheet CSS pixels. */
-export interface SheetDrawingObject {
+export interface SheetDrawingObject extends SheetDrawingProperties {
   ref: SheetDrawingLeafRef
   sheetId: string
   geometry: SheetDrawingAffineGeometry

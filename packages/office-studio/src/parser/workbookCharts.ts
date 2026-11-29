@@ -4,6 +4,7 @@ import { cloneModel } from '../domain/serialization.ts'
 import { isChartType } from '../features/charts/chart-catalog.ts'
 import { validateChartAxis, validateChartFont, validateChartOptions, validateChartPalette } from '../features/charts/chart-options.ts'
 import { array, finite, record } from './validation.ts'
+import { normalizeDrawingAffineGeometry, drawingAffineFrame } from '../domain/drawing-affine.ts'
 
 interface ChartRange extends CellRange { sheetId: string }
 interface SeriesVectors {
@@ -65,6 +66,12 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         const geometry = drawingGeometry(raw, rows, columns)
         chart.position = geometry.position
         chart.size = geometry.size
+        const nativeGeometry = raw.drawingGeometry
+        if (nativeGeometry !== undefined) {
+          chart.drawingGeometry = normalizeDrawingAffineGeometry(nativeGeometry)
+          const frame = drawingAffineFrame(chart.drawingGeometry)
+          chart.position = { x: frame.left, y: frame.top }; chart.size = { width: frame.width, height: frame.height }
+        }
         restoreHelperOwnership(authored.helperSheets, chart, sheets)
         const source = sheets.find(sheet => sheet.id === chart.source.sheetId)
         if (source) {

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartErrorBarOptions, ChartModel, ChartSemanticOptions, ChartTrendlineOptions, ChartWaterfallStackType } from '../../domain/model'
 import { ComputeError } from '../../compute/errors'
 import type { ChartData, ChartSeriesData } from './chart-engine'
@@ -106,7 +107,7 @@ export function chartPareto(categories: readonly string[], samples: readonly (nu
 }
 
 /** Legacy single-series projection, never a second accumulation engine. */
-export function chartWaterfall(series: ChartSeriesData, chart: ChartModel, computed?: WaterfallLayoutData): WaterfallPoint[] {
+export function chartWaterfall(series: ChartSeriesData, chart: ChartRenderInput, computed?: WaterfallLayoutData): WaterfallPoint[] {
   validateChartOptions({ waterfall: chart.options?.waterfall })
   if (!computed) throw new ComputeError('COMPUTE_NOT_READY', '瀑布图布局需要先完成 Rust/WASM 计算。')
   const positions = computed.seriesFields.flatMap((field, position) => field === series.field ? [position] : [])

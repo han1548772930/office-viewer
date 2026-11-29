@@ -1,7 +1,8 @@
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import { inspectSheetSvgBytes } from './sheet-image-svg.ts'
 
 export const SHEET_IMAGE_MAX_PIXELS = 16_777_216
-export const SHEET_IMAGE_MAX_FILE_BYTES = 5 * 1024 * 1024
+export const SHEET_IMAGE_MAX_FILE_BYTES = 8 * 1024 * 1024
 export interface SheetImageHeader { mimeType: SheetImageResource['mimeType']; width: number; height: number; scaleX?: number; scaleY?: number }
 const matches = (bytes: Uint8Array, offset: number, values: readonly number[]) => values.every((value, index) => bytes[offset + index] === value)
 const resolution = (x: number, y: number, units: 'meter' | 'inch' | 'cm'): Pick<SheetImageHeader, 'scaleX' | 'scaleY'> => {
@@ -14,7 +15,7 @@ const resolution = (x: number, y: number, units: 'meter' | 'inch' | 'cm'): Pick<
 
 /** Inspect encoded dimensions before allocating a browser decode; shared by import, commands and rendering. */
 export function inspectSheetImageBytes(bytes: Uint8Array): SheetImageHeader {
-  if (!bytes.byteLength || bytes.byteLength > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('请选择非空且不超过 5 MiB 的图片。')
+  if (!bytes.byteLength || bytes.byteLength > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('请选择非空且不超过 8 MiB 的图片。')
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let header: SheetImageHeader | undefined
   if (bytes.length >= 33 && matches(bytes, 0, [137, 80, 78, 71, 13, 10, 26, 10]) && matches(bytes, 12, [73, 72, 68, 82])) {
@@ -75,19 +76,20 @@ export function inspectSheetImageBytes(bytes: Uint8Array): SheetImageHeader {
     }
     if (header) Object.assign(header, density)
   }
-  if (!header || header.width < 1 || header.height < 1) throw new TypeError('无法识别图片，请选择有效的 PNG、JPEG、GIF、BMP 或 WebP 文件。')
+  header ??= inspectSheetSvgBytes(bytes)
+  if (!header || header.width <= 0 || header.height <= 0) throw new TypeError('无法识别图片，请选择有效的 PNG、JPEG、GIF、BMP、WebP 或 SVG 文件。')
   if (header.width * header.height > SHEET_IMAGE_MAX_PIXELS) throw new RangeError('图片解码尺寸超过内存预算。')
   return header
 }
 
 /** A data URL's byte size and dimensions are established from its payload, never from author-supplied metadata. */
 export function decodeSheetImageDataUrl(source: string): { bytes: Uint8Array; header: SheetImageHeader } {
-  const prefix = /^data:image\/(png|jpeg|jpg|gif|bmp|webp);base64,/i.exec(source)
+  const prefix = /^data:image\/(png|jpeg|jpg|gif|bmp|webp|svg\+xml);base64,/i.exec(source)
   if (!prefix) throw new TypeError('图片 data URL 无效。')
   const encoded = source.slice(prefix[0].length)
   if (!encoded || encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new TypeError('图片 Base64 数据无效。')
   const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0, length = encoded.length / 4 * 3 - padding
-  if (length > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('图片超过 5 MiB 限制。')
+  if (length > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('图片超过 8 MiB 限制。')
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/', bytes = new Uint8Array(length)
   let destination = 0
   for (let offset = 0; offset < encoded.length; offset += 4) {

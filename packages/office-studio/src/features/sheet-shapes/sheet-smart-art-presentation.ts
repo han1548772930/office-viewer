@@ -1,8 +1,21 @@
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
-import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
+import type { ShapeRenderInput, SheetSmartArtTransform } from '../../domain/sheet-shapes.ts'
 import { drawingAffineFromFrame, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
 import { normalizeShapeRenderInput, SheetShapeError } from './sheet-shape-model.ts'
 import { sheetShapeGeometry } from './sheet-shape-geometry.ts'
+import { sheetSmartArtStableId } from './sheet-smart-art-id.ts'
+
+export function sheetSmartArtFrameGeometry(frame: SheetSmartArtTransform): ShapeRenderInput['geometry'] {
+  if (frame.matrix) return { width: frame.width, height: frame.height, matrix: { ...frame.matrix } }
+  const geometry = drawingAffineFromFrame(frame, frame.rotation ?? 0)
+  if (frame.flipX || frame.flipY) geometry.matrix = multiplyDrawingAffine(geometry.matrix, { a: frame.flipX ? -1 : 1, b: 0, c: 0, d: frame.flipY ? -1 : 1, e: frame.flipX ? geometry.width : 0, f: frame.flipY ? geometry.height : 0 })
+  return geometry
+}
+export function reframeSheetSmartArtTextGeometry(previous: { geometry: SheetSmartArtTransform; textGeometry?: SheetSmartArtTransform }, next: SheetSmartArtTransform): SheetSmartArtTransform | undefined {
+  if (!previous.textGeometry) return
+  const before = sheetSmartArtFrameGeometry(previous.geometry), after = sheetSmartArtFrameGeometry(next), text = sheetSmartArtFrameGeometry(previous.textGeometry), matrix = multiplyDrawingAffine(after.matrix, multiplyDrawingAffine({ a: after.width / before.width, b: 0, c: 0, d: after.height / before.height, e: 0, f: 0 }, multiplyDrawingAffine(invertDrawingAffine(before.matrix), text.matrix)))
+  return { left: matrix.e, top: matrix.f, width: text.width, height: text.height, matrix }
+}
 
 /** Native cached drawing, rendering and convert-to-shapes consume one resolved
  * presentation projection. This is separate from the editable DiagramML tree. */
@@ -12,13 +25,19 @@ export function sheetSmartArtPresentationShapes(parent: ShapeRenderInput, ids?: 
   const data = parent.shapeData?.smartArt
   if (!data) throw new SheetShapeError('SHEET_SHAPE_SMARTART', '目标形状不含SmartArt语义。')
   if (ids && (ids.length !== data.presentationOrder.length || new Set(ids).size !== ids.length)) throw new SheetShapeError('SHEET_SHAPE_SMARTART_ID', 'SmartArt呈现ID映射无效。')
-  const map = new Map(data.presentationOrder.map((id, index) => [id, ids?.[index] ?? `${parent.id}/${id}`])),
+  const map = new Map(data.presentationOrder.map((id, index) => [id, ids?.[index] ?? (parent.id.length + id.length < 1023 ? `${parent.id}/${id}` : sheetSmartArtStableId('presentation', parent.id, id))])),
     matrix = multiplyDrawingAffine(parent.geometry.matrix, { a: parent.geometry.width / data.viewport.width, b: 0, c: 0, d: parent.geometry.height / data.viewport.height, e: 0, f: 0 }),
     result = data.presentationOrder.map(id => {
-      const child = data.presentationShapes[id]!, geometry = drawingAffineFromFrame(child.geometry, child.geometry.rotation ?? 0)
-      if (child.geometry.flipX || child.geometry.flipY) geometry.matrix = multiplyDrawingAffine(geometry.matrix, { a: child.geometry.flipX ? -1 : 1, b: 0, c: 0, d: child.geometry.flipY ? -1 : 1, e: child.geometry.flipX ? geometry.width : 0, f: child.geometry.flipY ? geometry.height : 0 })
+      const child = data.presentationShapes[id]!, geometry = sheetSmartArtFrameGeometry(child.geometry)
       geometry.matrix = multiplyDrawingAffine(matrix, geometry.matrix)
-      const projected = normalizeShapeRenderInput({ id: map.get(id)!, source: { kind: 'preset', ...child.source }, geometry, shapeData: child.data,
+      const source: ShapeRenderInput['source'] = child.source.geometry ? { kind: 'custom', geometry: child.source.geometry, ...(child.source.adjustments ? { adjustments: child.source.adjustments } : {}) } : { kind: 'preset', preset: child.source.preset, ...(child.source.adjustments ? { adjustments: child.source.adjustments } : {}) }
+      let appearance = child.data
+      if (appearance.connector) { const connector = appearance.connector, endpoint = (value: typeof connector.start) => value.shapeId && map.has(value.shapeId) ? { ...value, shapeId: map.get(value.shapeId)! } : value; appearance = { ...appearance, connector: { ...connector, start: endpoint(connector.start), end: endpoint(connector.end) } } }
+      if (appearance.text && (child.textGeometry || child.textBodyPadding)) {
+        const textFrame = child.textGeometry ? sheetSmartArtFrameGeometry(child.textGeometry) : undefined
+        appearance = { ...appearance, text: { ...appearance.text, ...(child.textBodyPadding ? { padding: child.textBodyPadding } : {}), ...(textFrame ? { geometry: { width: textFrame.width, height: textFrame.height, matrix: multiplyDrawingAffine(invertDrawingAffine(geometry.matrix), multiplyDrawingAffine(matrix, textFrame.matrix)) } } : {}) } }
+      }
+      const projected = normalizeShapeRenderInput({ id: map.get(id)!, source, geometry, shapeData: appearance,
         ...(child.name ? { name: child.name } : {}), metadata: { smartArtSource: { shapeId: parent.id, presentationId: id, dataNodeIds: child.dataNodeIds,
           ...(child.textGeometry ? { textGeometry: child.textGeometry } : {}), ...(child.textBodyPadding ? { textBodyPadding: child.textBodyPadding } : {}) } } })
       if ('sheetId' in parent && typeof parent.sheetId === 'string') Object.assign(projected, { sheetId: parent.sheetId })

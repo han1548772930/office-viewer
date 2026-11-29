@@ -1,3 +1,4 @@
+import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { imageForBlock, tableForBlock, type TextTarget } from '../model/document-model'
 import { documentHorizontalLineBorder } from '../model/document-horizontal-line'
@@ -10,7 +11,7 @@ import { documentQuoteLineColor } from '../model/document-structured-appearance'
 import { appendListMarker, measureDocumentImageTextRow, measureDocumentParagraphLines, paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, positionLine } from './document-text-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
-import { appendDocumentInlineImages, documentImageBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { documentImageAtom } from '../images/document-image-atom'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets } from './document-structural-layout'
@@ -162,23 +163,27 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
         const floatingShapes: DocumentFloatingShape[] = []
         let sourceOffset = 0
         for (const run of paragraph.runs) {
+          const chart=documentChartGlyph(run,display,contentWidth,maximumImageHeight)
+          if(chart&&chart.chart.placement.wrappingStyle!=='inline'&&(!chart.group||chart.group.primaryRef.kind==='chart'&&chart.group.primaryId===chart.chartId)){const area={x:left,y:0,width:contentWidth,height:Number.isFinite(maximumObjectHeight)?maximumObjectHeight:cursor+chart.box.height},rectangle={...positionDocumentImage(chart.chart.placement,{...area,content:area,pageNumber:1},area,cursor,chart.box),width:chart.box.width,height:chart.box.height},obstacle=documentImageObstacle(rectangle,chart.chart.placement)
+            floatingShapes.push({shapeId:'chart:'+chart.chartId,rectangle,pageX:left,paragraphY:cursor});if(obstacle)obstacles.push(obstacle)}
           const shapeAtom = documentShapeGlyph(run, display, contentWidth, maximumImageHeight)
-          if (shapeAtom && shapeAtom.shape.placement.wrappingStyle !== 'inline') {
+          if (shapeAtom && (shapeAtom.group?.placement??shapeAtom.shape.placement).wrappingStyle !== 'inline' && (!shapeAtom.group||shapeAtom.group.primaryRef.kind==='shape'&&shapeAtom.group.primaryId===shapeAtom.shapeId)) {
             const area = { x: left, y: 0, width: contentWidth, height: Math.max(shapeAtom.box.height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + shapeAtom.box.height) }
             const placed = positionDocumentFloatingShape(shapeAtom, { ...area, content: area, pageNumber: 1 }, area, cursor)
             floatingShapes.push(placed)
             if (placed.obstacle) obstacles.push(placed.obstacle)
           }
-          const atom = documentImageAtom(run)
-          if (atom && (atom.image.wrappingStyle ?? 'inline') !== 'inline') {
-            const image = atom.image, box = documentImageBox(image, contentWidth, maximumImageHeight)
+          const atom = documentImageAtom(run),imageGroup=atom&&display?.drawingGroups?.get('image:'+atom.imageId)
+          if (atom && (imageGroup?.placement.wrappingStyle??atom.image.wrappingStyle ?? 'inline') !== 'inline' && (!imageGroup||imageGroup.primaryRef.kind==='image'&&imageGroup.primaryId===atom.imageId)) {
+            const image = imageGroup?{...atom.image,...imageGroup.placement}:atom.image, box = documentImageGroupBox(image, contentWidth, maximumImageHeight,imageGroup)
             const area = { x: left, y: 0, width: contentWidth, height: Math.max(box.height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + box.height) }
             const positioned: LayoutImage = { ...positionDocumentImage(image, { ...area, content: area, pageNumber: 1 }, area, cursor, box), ...box,
               blockId: atom.imageId, src: image.src, alt: image.alt, page: 0, objectImage: true,
               angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle, layer: image.layer ?? 0,
               ...(options.tableCellId ? { tableCellId: options.tableCellId } : {}),
               anchor: { target: target(paragraph.id), startOffset: sourceOffset, endOffset: sourceOffset + run.text.length } }
-            output.images.push(positioned)
+            if(!imageGroup)output.images.push(positioned)
+            else floatingShapes.push({shapeId:'image:'+atom.imageId,rectangle:positioned,pageX:area.x,paragraphY:cursor})
             const obstacle = documentImageObstacle(positioned, image)
             if (obstacle) obstacles.push(obstacle)
           }

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartSeriesFillPattern } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import type { ChartData } from './chart-engine'
@@ -38,7 +39,7 @@ export interface ChartSankeyScene {
 
 /** Fixed Gje source-node palette, inherited font and name labels. Authored
  * masks/positions/fonts are local extensions, resolved before any interaction. */
-export function createChartSankeyScene(data: ChartData, chart: ChartModel, layout: ChartSankeyLayout,
+export function createChartSankeyScene(data: ChartData, chart: ChartRenderInput, layout: ChartSankeyLayout,
   textColor: string, palette: readonly string[], labelBounds: RenderRect = layout.plot): ChartSankeyScene {
   const source = data.series[0]
   if (!source) return renderChartSankeyScene(layout, { nodes: [], textColor, labelBounds: { ...labelBounds } })

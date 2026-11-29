@@ -5,7 +5,7 @@ import type { DrawCommand, RenderRect } from '../../rendering/contracts.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import type { SheetDrawingScene } from '../../features/drawing-groups/index.ts'
 import { sheetDrawingPaneLayouts, sheetDrawingWorldPoint, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
-import { shapeAtEditHandle, shapeConnectionSites, shapeEditControls, shapeEditHandleId, type ShapeEditControl, type ShapeEditHandle } from '../../features/sheet-shapes/shape-edit-handles.ts'
+import { shapeAtEditHandle, searchShapeConnectionSites, shapeEditControls, shapeEditHandleId, type ShapeEditControl, type ShapeEditHandle } from '../../features/sheet-shapes/shape-edit-handles.ts'
 import type { SheetShapeCommandInput } from '../../api/sheet-shape-commands.ts'
 import { SHEET_SHAPE_COMMANDS } from '../../api/sheet-shape-commands.ts'
 
@@ -29,7 +29,7 @@ interface PositionedControl extends ShapeEditControl { point: { x: number; y: nu
 const inside = (point: { x: number; y: number }, clip: RenderRect) => point.x >= clip.x && point.y >= clip.y && point.x <= clip.x + clip.width && point.y <= clip.y + clip.height
 const sameView = (left: GridViewport, right: GridViewport) => (['width', 'height', 'zoom', 'scrollLeft', 'scrollTop', 'headerWidth', 'headerHeight'] as const).every(key => left[key] === right[key])
 export function useSheetShapeHandles(context: Context) {
-  const gesture = shallowRef<Gesture>(), focused = ref<string>(), error = ref('')
+  const gesture = shallowRef<Gesture>(), focused = ref<string>(), error = ref(''), siteWarning = ref('')
   let active = true, disposed = false
   const owners = computed<ShapeRenderInput[]>(() => context.shapes().map(shape => ({ ...shape, geometry: context.scene()?.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id)?.geometry ?? shape.geometry }))),
     owner = computed(() => { const selected = context.selection(); return selected.length === 1 && selected[0]?.kind === 'shape' ? owners.value.find(shape => shape.id === selected[0]!.id) : undefined }),
@@ -57,7 +57,8 @@ export function useSheetShapeHandles(context: Context) {
       }
       const state = gesture.value
       if (state?.handle.kind === 'endpoint') {
-        const view = context.viewport(), grid = context.geometry(), sites = shapeConnectionSites(owners.value, state.shape.id, context.canBind), panes = sheetDrawingPaneLayouts(grid, view, state.shape.geometry, true)
+        const view = context.viewport(), grid = context.geometry(), search = searchShapeConnectionSites(owners.value, state.shape.id, context.canBind), sites = search.sites, panes = sheetDrawingPaneLayouts(grid, view, state.shape.geometry, true)
+        siteWarning.value = search.unresolved.length ? `${search.unresolved.length}个对象的连接点无法解析：${search.unresolved.map(value => value.shapeId).join('、')}` : ''
         for (const pane of panes) for (const site of sites) {
           const x = grid.headerWidth + site.point.x * view.zoom - (pane.frozenX ? 0 : view.scrollLeft), y = grid.headerHeight + site.point.y * view.zoom - (pane.frozenY ? 0 : view.scrollTop)
           if (inside({ x, y }, pane.clip)) result.push({ kind: 'rect', x: x - 3, y: y - 3, width: 6, height: 6, fill: context.background(), stroke: context.connectedColor(), strokeWidth: 1, clip: pane.clip })
@@ -73,6 +74,7 @@ export function useSheetShapeHandles(context: Context) {
   function cancel(clearFocus = false): void {
     const pointerId = gesture.value?.pointerId
     gesture.value = undefined
+    siteWarning.value = ''
     if (clearFocus) focused.value = undefined
     if (pointerId !== undefined) context.release(pointerId)
     context.render()
@@ -132,6 +134,7 @@ export function useSheetShapeHandles(context: Context) {
   function keydown(event: KeyboardEvent): boolean {
     if (!active || disposed || event.isComposing || event.keyCode === 229 || context.blocked()) return false
     if (event.key === 'Escape' && (gesture.value || focused.value)) { cancel(true); event.preventDefault(); event.stopPropagation(); return true }
+    if (gesture.value?.mode === 'pointer' && ['Tab', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return true }
     if (event.key === 'Tab' && editable.value && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (gesture.value?.mode === 'keyboard') commit()
       const list = controls.value, index = list.findIndex(control => shapeEditHandleId(control.handle) === focused.value), next = index < 0 ? event.shiftKey ? list.length - 1 : 0 : index + (event.shiftKey ? -1 : 1), control = list[next]
@@ -153,6 +156,7 @@ export function useSheetShapeHandles(context: Context) {
     if (!gesture.value || gesture.value.mode !== 'keyboard' || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return false
     commit(); event.preventDefault(); event.stopPropagation(); return true
   }
+  function preparePointer(): void { if (gesture.value?.mode === 'keyboard') cancel(true); else if (!gesture.value) focused.value = undefined }
   watch(() => owner.value?.id, (id, previous) => { if (id !== previous) cancel(true) }, { flush: 'sync' })
   watch([signature, () => context.revision(), () => context.generation(), () => context.userId(), () => context.blocked(), () => context.unitId(), () => context.sheetId(), () => JSON.stringify(context.viewport())], () => {
     if (gesture.value && !current(gesture.value)) cancel()
@@ -161,6 +165,6 @@ export function useSheetShapeHandles(context: Context) {
   onActivated(() => { active = true })
   onDeactivated(() => { active = false; cancel(true) })
   onUnmounted(() => { disposed = true; active = false; cancel(true) })
-  return { commands, focusedLabel, error, begin, move, end, keydown, keyup, hit, cancel, hasGesture: () => !!gesture.value,
+  return { commands, focusedLabel, error, siteWarning, begin, move, end, keydown, keyup, hit, cancel, preparePointer, hasGesture: () => !!gesture.value,
     preview: (id: string) => gesture.value?.preview.id === id ? gesture.value.preview : undefined }
 }

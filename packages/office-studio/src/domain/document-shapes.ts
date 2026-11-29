@@ -48,6 +48,9 @@ export interface DocumentDrawingGroup {
   /** Frame in the same host drawing coordinate space as the members. */
   frame: DrawingAffineGeometry
   host?: DocumentDrawingHost
+  /** One real anchor owns the composed object's flow; member anchors remain
+   * available for ungroup, text edits and native/source correspondence. */
+  placement?: DocumentShapePlacement
   metadata?: Record<string, unknown>
 }
 export interface DocumentDrawingState {

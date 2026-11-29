@@ -99,7 +99,7 @@ export function documentRepeatingContentControlBlocksPermissionTargets(model: Do
 }
 
 function duplicateBlocks(before: DocumentModel, model: DocumentModel, source: RepeatingBlocksContext, ids: DocumentRepeatingContentControlCopyIds): string {
-  const range = resolveDocumentContentControlBlocks(model, source.item.blockRange!), copies = copyDocumentBlocksForPaste(range.blocks)
+  const range = resolveDocumentContentControlBlocks(model, source.item.blockRange!), copies = copyDocumentBlocksForPaste(range.blocks,{source:before,destination:model})
   indexDocumentRepeatingContentControlCopies(range.blocks, copies, ids)
   const bodyIds = new Set(ids.block.keys()), ancestorIds = new Set(source.ancestors.map(control => control.id))
   range.container.splice(range.endIndex + 1, 0, ...copies)

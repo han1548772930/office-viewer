@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartFontOptions, ChartLegendOptions, ChartLegendSelectMode, ChartModel, ChartType } from '../../domain/model'
 import type { ChartData, ChartLayout } from './chart-engine'
 import type { ChartDerivedData } from './chart-derived'
@@ -74,7 +75,7 @@ export interface ChartLegendItem {
 }
 
 /** Shared item semantics for Canvas commands and the native legend adapter. */
-export function chartLegendItems(derived: ChartDerivedData, chart: ChartModel, layout: ChartLayout, palette: string[] = chartPalette(chart)): ChartLegendItem[] {
+export function chartLegendItems(derived: ChartDerivedData, chart: ChartRenderInput, layout: ChartLayout, palette: string[] = chartPalette(chart)): ChartLegendItem[] {
   if (!chartHasLegend(chart.type) || chart.type === 'heatmap') return []
   const data = derived.data, family = resolveChartType(chart.type).family
   if (family === 'relation') return (data.graph?.categories ?? []).map((name, index) => {
@@ -143,7 +144,7 @@ export function chartLegendDataCount(data: ChartData, chart: Pick<ChartModel, 't
 
 /** Mask derived views; raw records, source identities, prepared statistics and
  * author options remain owned by their original task/document. No compute job is started. */
-export function chartLegendViewData(derived: ChartDerivedData, chart: ChartModel, selected: ChartLegendSelection, palette: string[]): ChartDerivedData {
+export function chartLegendViewData(derived: ChartDerivedData, chart: ChartRenderInput, selected: ChartLegendSelection, palette: string[]): ChartDerivedData {
   if (!Object.values(selected).some(value => value === false)) return derived
   const data = derived.data, family = resolveChartType(chart.type).family
   if (family === 'relation' || family === 'sankey') return derived
@@ -162,7 +163,7 @@ export function chartLegendViewData(derived: ChartDerivedData, chart: ChartModel
 
 /** Waterfall accumulation remains the authoritative cached Rust result. The
  * view removes role marks/adjacent connectors without erasing source axis labels. */
-export function chartLegendViewLayout(layout: ChartLayout, derived: ChartDerivedData, chart: ChartModel, selected: ChartLegendSelection, palette: string[]): ChartLayout {
+export function chartLegendViewLayout(layout: ChartLayout, derived: ChartDerivedData, chart: ChartRenderInput, selected: ChartLegendSelection, palette: string[]): ChartLayout {
   if (!layout.waterfall || !Object.values(selected).some(value => value === false)) return layout
   const data = derived.data, roles = data.series.map((source, index) => chartWaterfallRoleStyles(chart, source.field, index, palette, source.sourceName ?? source.name))
   const global = chartWaterfallRoleStyles(chart, undefined, 0, palette)

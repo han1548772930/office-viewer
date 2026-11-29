@@ -13,6 +13,7 @@ import { SHEET_SHAPE_COMMANDS } from './sheet-shape-commands.ts'
 import { SHEET_DRAWING_GROUP_COMMAND_IDS } from '../features/drawing-groups/index.ts'
 import { documentFromPublicInput } from './document-input.ts'
 import { createBlankDocument } from '../domain/model.ts'
+import { getSheetShapeEditorOwner } from './sheet-shape-editors.ts'
 export { FShape, FShapeText, FShapeRichTextValue } from './shapes.ts'
 export type { ShapeHandleHost, ShapeHandlePatch, SheetShapeTransform, SheetShapePublicCreateInput, SheetShapePublicUpdateInput, SheetShapeSvgOptions } from './shapes.ts'
 
@@ -30,7 +31,31 @@ function readShape(api: OfficeStudio, unitId: string, sheetId: string, shapeId: 
 }
 
 export function createSheetShapeHandleHost(api: OfficeStudio, unitId: string, sheetId: string): ShapeHandleHost {
+  const captures = new WeakSet<() => void>()
   return { hostType: 2, unitId, subUnitId: sheetId, userId: () => api.currentUserId,
+    capture() {
+      const workbook = api.getWorkbookModel(unitId), sheet = workbook?.sheets.find(value => value.id === sheetId)
+      if (api.isDisposed || !workbook || !sheet) throw new SheetShapeError('SHEET_SHAPE_STALE', '形状所在工作表已关闭。')
+      const revision = api.getWorkbookRevision(unitId), history = api.editor.history.units[unitId], savepoint = api.editor.history.captureSavepoint(unitId)
+      const user = api.currentUserId, active = api.activeWorkbookId, kind = api.editor.state.activeKind, activeSheet = workbook.activeSheetId
+      const editor = getSheetShapeEditorOwner(api, unitId)
+      const assertCurrent = () => {
+        const current = api.getWorkbookModel(unitId), latest = api.editor.history.captureSavepoint(unitId)
+        if (api.isDisposed || current !== workbook || current.sheets.find(value => value.id === sheetId) !== sheet
+          || api.getWorkbookRevision(unitId) !== revision || api.editor.history.units[unitId] !== history
+          || latest.generation !== savepoint.generation || latest.revision !== savepoint.revision
+          || api.currentUserId !== user || api.activeWorkbookId !== active || api.editor.state.activeKind !== kind
+          || current.activeSheetId !== activeSheet || getSheetShapeEditorOwner(api, unitId) !== editor) {
+          throw new SheetShapeError('SHEET_SHAPE_STALE', '准备图片期间形状内容、工作表或历史已改变，请重新操作。')
+        }
+      }
+      captures.add(assertCurrent)
+      return assertCurrent
+    },
+    assertCurrent(token) {
+      if (typeof token !== 'function' || !captures.has(token as () => void)) throw new SheetShapeError('SHEET_SHAPE_STALE', '形状准备凭据无效。')
+      ;(token as () => void)()
+    },
     read(id) { const state = readShape(api, unitId, sheetId, id); return state ? { ...state.shape, geometry: sheetShapeDrawingGeometry(state.shape, sheetClipboardObjectAxes(state.workbook, state.sheet)) } : null },
     list() { return getWorksheetShapes(api, unitId, sheetId).map(handle => this.read(handle.getId())).filter((shape): shape is NonNullable<typeof shape> => shape !== null) },
     patch(id, patch) { return api.executeCommandSync(SHEET_SHAPE_COMMANDS.update, { unitId, sheetId, shapeId: id, patch }) === true },

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartData } from './chart-engine'
@@ -27,7 +28,7 @@ export function chartPieOuterRadius(plot: RenderRect, explosion = 0): number {
   return Math.max(1, Math.min(plot.width, plot.height) * 0.43 / (1 + Math.max(0, explosion) / 100))
 }
 
-export function chartPieLayout(data: ChartData, chart: ChartModel, plot: RenderRect): ChartPieLayout {
+export function chartPieLayout(data: ChartData, chart: ChartRenderInput, plot: RenderRect): ChartPieLayout {
   const options = chart.options?.pie, compound = chart.type === 'pieOfPie' || chart.type === 'barOfPie'
   const result: ChartPieLayout = { sectors: [], bars: [], connectors: [] }
   if (!data.series.length || !data.categories.length) return result
@@ -86,7 +87,7 @@ export function chartPieLayout(data: ChartData, chart: ChartModel, plot: RenderR
 }
 
 /** Sorting changes drawing order while preserving each original data-point index. */
-export function chartFunnelLayout(data: ChartData, chart: ChartModel, plot: RenderRect): ChartFunnelStep[] {
+export function chartFunnelLayout(data: ChartData, chart: ChartRenderInput, plot: RenderRect): ChartFunnelStep[] {
   const source = data.series[0], options = chart.options?.funnel
   if (!source || !data.categories.length) return []
   const parts = data.categories.map((category, categoryIndex) => ({ category, categoryIndex, value: options?.useAbsoluteValue ? Math.abs(source.values[categoryIndex] ?? 0) : source.values[categoryIndex] ?? 0 }))

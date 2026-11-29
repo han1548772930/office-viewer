@@ -307,7 +307,7 @@ pub(crate) fn read(index: usize, source: &str, theme: &HashMap<String, String>) 
     let kinds = plots.iter().filter_map(|plot| plot_kind(plot)).collect::<std::collections::BTreeSet<_>>();
     let kind = if kinds.len() == 1 { kinds.into_iter().next().unwrap_or_else(|| "unknown".into()) }
         else if plots.len() > 1 { "combination".into() } else { "unknown".into() };
-    let payload = ChartPayload { index, kind, title: title_rows.first().cloned().or_else(|| title.map(plain_text).filter(|text| !text.is_empty())), subtitle: (title_rows.len() > 1).then(|| title_rows[1..].join("\n")),
+    let payload = ChartPayload { drawing_geometry: None, index, kind, title: title_rows.first().cloned().or_else(|| title.map(plain_text).filter(|text| !text.is_empty())), subtitle: (title_rows.len() > 1).then(|| title_rows[1..].join("\n")),
         legend: legend.is_some(), legend_position: legend.and_then(|legend| legend.value("legendPos")).and_then(|position| match position { "t" => Some("top"), "b" => Some("bottom"), "l" => Some("left"), "r" => Some("right"), _ => None }).map(str::to_owned),
         legend_font: read_font(legend.and_then(|legend| legend.child("txPr")), theme), data_labels: series.iter().any(|series| series.options.as_ref().and_then(|series| series.label.as_ref()).is_some_and(|label| label.visible == Some(true))),
         x_axis_title: x.and_then(|axis| axis.child("title")).map(plain_text).filter(|text| !text.is_empty()), y_axis_title: y.and_then(|axis| axis.child("title")).map(plain_text).filter(|text| !text.is_empty()),

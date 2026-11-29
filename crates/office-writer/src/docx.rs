@@ -337,6 +337,8 @@ impl<'a> WriteContext<'a> {
         let mut result = String::new();
         for run in runs {
             if let Some(shape) = shape_writer::run(self,run)? {result.push_str(&shape);continue;}
+            if let Some(image) = shape_writer::image_run(self,run)? {result.push_str(&image);continue;}
+            if let Some(chart) = shape_writer::chart_run(self,run)? {result.push_str(&chart);continue;}
             let text = string(get(run, "text")).unwrap_or_default();
             let formula = get(get(run, "metadata"), "latexFormula");
             let formula_source = string(get(formula, "latex"));
@@ -750,7 +752,7 @@ impl<'a> WriteContext<'a> {
         match string(get(block, "type")).unwrap_or_default().as_str() {
             "table" => self.table(block),
             "image" => {
-                let image = self.image(block)?;
+                let image = match shape_writer::image_block(self,block)? {Some(image)=>Some(image),None=>self.image(block)?};
                 let contents = image.unwrap_or_else(|| {
                     let metadata = get(block, "metadata");
                     let image = get(metadata, "image");
@@ -1541,6 +1543,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let auxiliary = block_hosts::auxiliary_contents(&model, blocks, &notes)?;
     let mut block_groups = vec![blocks.as_slice()];
     block_groups.extend(auxiliary.iter().map(|host| host.blocks));
+    for shape in get(&model,"shapes").as_array().into_iter().flatten(){
+        if let Some(blocks)=shape.get("shapeData").and_then(|data|data.get("text")).and_then(|text|text.get("document")).and_then(|document|document.get("blocks")).and_then(Value::as_array){block_groups.push(blocks.as_slice());}
+    }
     block_hosts::validate_ownership(&block_groups)?;
     for blocks in &block_groups { table_writer::validate_document_tables(blocks)?; }
     let (comment_entries, comment_anchors, comment_warnings) = collect_comments(&model)?;

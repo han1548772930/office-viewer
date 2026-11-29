@@ -4,6 +4,7 @@ use crate::{ExportError,ExportWarning,opc::Package};
 use office_io_common::{sheet_shape as contract,conditional_format_xml::{self as xml,Element}};
 use std::collections::{BTreeMap,BTreeSet};
 #[path="xlsx_shape_groups.rs"]mod groups;
+#[path="xlsx_retained_charts.rs"]mod retained_charts;
 fn retained(sheet:&SheetInput)->Result<Vec<contract::native::NativeAnchor>,ExportError>{
     let Some(value)=sheet.metadata.as_ref().and_then(|m|m.get("nativeDrawingAnchors"))else{return Ok(Vec::new());};
     serde_json::from_value(value.clone()).map_err(|e|ExportError::invalid(contract::invalid(&e.to_string())))
@@ -22,7 +23,7 @@ pub(super) fn merge_theme(workbook:&WorkbookInput,mut selected:Option<String>)->
         else{*selected=Some(theme.into());}Ok(())
     }
     for sheet in &workbook.sheets{
-        for shape in &sheet.shapes{if let Some(theme)=shape.metadata.as_ref().and_then(|m|m.get("officeShapeSource")).and_then(|m|m.get("themeXml")).and_then(serde_json::Value::as_str){merge(&mut selected,theme)?;}}
+        for shape in &sheet.shapes{for key in ["officeShapeSource","officeSmartArtSource"]{if let Some(theme)=shape.metadata.as_ref().and_then(|m|m.get(key)).and_then(|m|m.get("themeXml")).and_then(serde_json::Value::as_str){merge(&mut selected,theme)?;}}}
         for source in retained(sheet)?{if let Some(theme)=source.theme_xml{merge(&mut selected,&theme)?;}}
     }Ok(selected)
 }
@@ -79,6 +80,10 @@ pub(super) fn write_sheet(sheet:&SheetInput,sheet_index:usize,chart_count:usize,
     for shape in &sheet.shapes{allocate(shape,&mut allocation,&mut ids)?;}
     let mut out=String::new();let mut resource_proof=Vec::new();
     for shape in &sheet.shapes{
+        if let Some(smart_art)=crate::xlsx_smart_art::write_shape(package,path,shape,ids[&shape.id],&ids)?{
+            let native_id=ids[&shape.id];let theme_fingerprint=shape.metadata.as_ref().and_then(|metadata|metadata.get("officeSmartArtSource")).and_then(|source|source.get("themeXml")).and_then(serde_json::Value::as_str).map(xml::parse).transpose().map_err(ExportError::invalid)?.map(|node|node.fingerprint());source.projections.push(contract::Projection{office_sheet_id:(sheet_index+1)as u32,native_id,fingerprint:smart_art.fingerprint,author:shape.clone(),theme_fingerprint});
+            for code in smart_art.native.unmapped{warnings.push(ExportWarning::new("SHEET_SMART_ART_NATIVE_PROJECTION",format!("{}: {} ({code})",sheet.name,shape.id)));}out.push_str(&smart_art.native.anchor);continue;
+        }
         let native_id=ids[&shape.id];let mut native=contract::write(shape,native_id,&ids).map_err(ExportError::invalid)?;
         let mut anchor=xml::parse(&native.anchor).map_err(ExportError::invalid)?;
         let mapping=write_resources(package,path,native_id,&mut native.resources)?;rewrite_relationships(&mut anchor,&mapping);
@@ -102,10 +107,12 @@ pub(super) fn write_sheet(sheet:&SheetInput,sheet_index:usize,chart_count:usize,
     for(retained_source,anchor)in &mut raw{
         contract::native::remap_anchor_ids(anchor,&declared,&retained_source.native_id_to_shape_id,&ids).map_err(ExportError::invalid)?;
         let mut resources=std::mem::take(&mut retained_source.resources);
-        let mapping=write_resources(package,path,next_id,&mut resources)?;next_id=next_id.checked_add(1).ok_or_else(||ExportError::invalid(contract::limit("drawing ID overflow")))?;
+        if let Some(source)=&retained_source.package{let prefix=format!("xl/drawings/native{}Object{next_id}",path.rsplit('/').next().unwrap_or("drawing").replace('.','_'));let materialized=package.materialize_drawing_dependencies(path,anchor,source,&prefix,&format!("rIdNative{next_id}"))?;resources=materialized.image_resources().map_err(ExportError::invalid)?;retained_source.package=Some(materialized);}
+        else{let mapping=write_resources(package,path,next_id,&mut resources)?;rewrite_relationships(anchor,&mapping);}
+        next_id=next_id.checked_add(1).ok_or_else(||ExportError::invalid(contract::limit("drawing ID overflow")))?;
         for resource in &resources{resource_proof.push((resource.id.clone(),resource.fingerprint().map_err(ExportError::invalid)?));}
-        rewrite_relationships(anchor,&mapping);
         let mut preserved=retained_source.clone();preserved.anchor_xml=anchor.render();preserved.resources=resources;
+        preserved.native_id_to_shape_id=preserved.native_id_to_shape_id.into_iter().map(|(id,owner)|(id.parse::<u32>().ok().and_then(|id|declared.get(&id)).map(u32::to_string).unwrap_or(id),owner)).collect();
         let native_id=contract::native::anchor_ids(anchor).map_err(ExportError::invalid)?.first().copied().ok_or_else(||ExportError::invalid("retained group has no native ID"))?;
         let fingerprint=contract::fingerprint(anchor,&preserved.resources).map_err(ExportError::invalid)?;
         source.retained_anchors.push(contract::RetainedAnchorProjection{office_sheet_id:(sheet_index+1)as u32,native_id,fingerprint,source:preserved});
@@ -113,10 +120,41 @@ pub(super) fn write_sheet(sheet:&SheetInput,sheet_index:usize,chart_count:usize,
         warnings.push(ExportWarning::new("SHEET_SHAPE_NATIVE_GROUP_PENDING",format!("{}: grouped native drawings/resources retained; full Canvas/group editing remains pending",sheet.name)));
     }
     resource_proof.sort();
-    groups::compose(sheet,out,allocation.checked_add(u32::try_from(declared.len()).map_err(|_|ExportError::invalid("native group ID overflow"))?).ok_or_else(||ExportError::invalid("native group ID overflow"))?,resource_proof,source,sheet_index)
+    Ok(out)
+}
+pub(super) fn compose_groups(sheet:&SheetInput,drawing:String,sheet_index:usize,first_id:u32,source:&mut contract::Source,image_source:&office_io_common::sheet_image::Source,charts:&[(&super::ChartInput,usize)],package:&mut Package,path:&str)->Result<String,ExportError>{
+    let drawing=retained_charts::integrate(drawing,sheet_index,source,charts,package,path)?;
+    let Some(mut state)=sheet.drawing_state.clone()else{return Ok(drawing);};
+    for(index,group)in state.get_mut("groups").and_then(serde_json::Value::as_array_mut).into_iter().flatten().enumerate(){
+        let Some(native)=group.get_mut("metadata").and_then(|metadata|metadata.get_mut("officeSheetGroupSource"))else{continue;};
+        let mut container=Element::prefixed(contract::DRAWING_NS,"xdr","groupSource");
+        container.push(xml::parse(native.get("propertiesXml").and_then(serde_json::Value::as_str).ok_or_else(||ExportError::invalid("native group has no retained properties"))?).map_err(ExportError::invalid)?);
+        for extension in native.get("extensionsXml").and_then(serde_json::Value::as_array).into_iter().flatten(){container.push(xml::parse(extension.as_str().ok_or_else(||ExportError::invalid("native group extension must be XML"))?).map_err(ExportError::invalid)?);}
+        let native_id=first_id.checked_add(index as u32).ok_or_else(||ExportError::invalid("native group ID overflow"))?;
+        if let Some(value)=native.get("package"){
+            let retained:office_io_common::document_drawing_package::Package=serde_json::from_value(value.clone()).map_err(|error|ExportError::invalid(error.to_string()))?;
+            let retained=package.materialize_drawing_dependencies(path,&mut container,&retained,&format!("xl/drawings/group{}Object{native_id}",sheet_index+1),&format!("rIdGroup{native_id}"))?;
+            native["resources"]=serde_json::to_value(retained.image_resources().map_err(ExportError::invalid)?).map_err(|error|ExportError::invalid(error.to_string()))?;native["package"]=serde_json::to_value(retained).map_err(|error|ExportError::invalid(error.to_string()))?;
+        }else{
+            let mut retained:Vec<contract::Resource>=serde_json::from_value(native.get("resources").cloned().unwrap_or_else(||serde_json::json!([]))).map_err(|error|ExportError::invalid(error.to_string()))?;
+            let mapping=write_resources(package,path,native_id,&mut retained)?;rewrite_relationships(&mut container,&mapping);native["resources"]=serde_json::to_value(retained).map_err(|error|ExportError::invalid(error.to_string()))?;
+        }
+        native["propertiesXml"]=serde_json::json!(container.children[0].render());native["extensionsXml"]=serde_json::json!(container.children.iter().skip(1).map(Element::render).collect::<Vec<_>>());
+    }
+    let root=xml::parse(&drawing).map_err(ExportError::invalid)?;let dependencies=package.drawing_dependencies(path,&root)?;
+    let resources=dependencies.relationships.iter().map(|relationship|{
+        let value=serde_json::to_vec(&(relationship,&dependencies.parts)).map_err(|error|ExportError::invalid(error.to_string()))?;
+        Ok((relationship.id.clone(),office_io_common::sheet_watermark::media_fingerprint(&value)))
+    }).collect::<Result<Vec<_>,ExportError>>()?;
+    let mut drawing=groups::compose(&state,drawing,first_id,resources,source,image_source,charts,sheet_index)?;
+    if let Some(projection)=source.groups.last_mut().filter(|projection|projection.office_sheet_id==(sheet_index+1)as u32){
+        let root=xml::parse(&drawing).map_err(ExportError::invalid)?;let dependencies=package.drawing_dependencies(path,&root)?;
+        projection.resource_fingerprints=dependencies.relationships.iter().map(|relationship|Ok((relationship.id.clone(),office_io_common::sheet_watermark::media_fingerprint(&serde_json::to_vec(&(relationship,&dependencies.parts)).map_err(|error|ExportError::invalid(error.to_string()))?)))).collect::<Result<Vec<_>,ExportError>>()?;
+    }
+    Ok(std::mem::take(&mut drawing))
 }
 pub(super) fn finish(source:contract::Source,package:&mut Package)->Result<(),ExportError>{
-    if source.projections.is_empty()&&source.retained_anchors.is_empty(){return Ok(());}
+    if source.projections.is_empty()&&source.retained_anchors.is_empty()&&source.groups.is_empty(){return Ok(());}
     package.add_xml(contract::SOURCE_PART,"application/xml",source.to_xml().map_err(ExportError::invalid)?)?;
     package.add_relationship(Some("xl/workbook.xml"),"rIdOfficeSheetShapes",office_io_common::document_custom_xml::CUSTOM_XML_RELATIONSHIP,&format!("../{}",contract::SOURCE_PART),false)
 }

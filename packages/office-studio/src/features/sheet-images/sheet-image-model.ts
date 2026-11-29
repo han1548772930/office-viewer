@@ -4,10 +4,10 @@ import { normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { decodeSheetImageDataUrl, SHEET_IMAGE_MAX_FILE_BYTES, SHEET_IMAGE_MAX_PIXELS } from './sheet-image-bytes.ts'
 export { SHEET_IMAGE_MAX_FILE_BYTES, SHEET_IMAGE_MAX_PIXELS } from './sheet-image-bytes.ts'
 
-export const SHEET_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp'] as const
-export const SHEET_IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,.bmp,.webp'
+export const SHEET_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/bmp', 'image/webp', 'image/svg+xml'] as const
+export const SHEET_IMAGE_ACCEPT = '.png,.jpg,.jpeg,.gif,.bmp,.webp,.svg'
 export const SHEET_IMAGE_MAX_BATCH_BYTES = 32 * 1024 * 1024
-export const SHEET_IMAGE_MAX_COUNT = 1000
+export const SHEET_IMAGE_MAX_COUNT = 10000
 
 export function sheetImageRecord(value: unknown, label = '图片'): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${label}参数必须是对象。`)
@@ -33,11 +33,11 @@ export function sheetImageId(value: unknown): string {
 }
 export function normalizeSheetImageResource(value: unknown): SheetImageResource {
   const input = sheetImageRecord(value, '图片资源'), id = sheetImageId(input.id)
-  if (!SHEET_IMAGE_MIME_TYPES.includes(input.mimeType as SheetImageResource['mimeType'])) throw new TypeError('请选择 PNG、JPEG、GIF、BMP 或 WebP 图片。')
+  if (!SHEET_IMAGE_MIME_TYPES.includes(input.mimeType as SheetImageResource['mimeType'])) throw new TypeError('请选择 PNG、JPEG、GIF、BMP、WebP 或 SVG 图片。')
   const source = input.source
-  if (typeof source !== 'string' || !/^(?:data:image\/(?:png|jpeg|jpg|gif|bmp|webp);base64,|https?:\/\/)/i.test(source)) throw new TypeError('图片来源必须是受支持的 data URL 或 HTTP 图片地址。')
-  if (source.length > Math.ceil(SHEET_IMAGE_MAX_FILE_BYTES / 3) * 4 + 128) throw new RangeError('图片超过 5 MiB 限制。')
-  const width = sheetImageNumber(input.width, '图片宽度', 1), height = sheetImageNumber(input.height, '图片高度', 1)
+  if (typeof source !== 'string' || !/^(?:data:image\/(?:png|jpeg|jpg|gif|bmp|webp|svg\+xml);base64,|https?:\/\/)/i.test(source)) throw new TypeError('图片来源必须是受支持的 data URL 或 HTTP 图片地址。')
+  if (source.length > Math.ceil(SHEET_IMAGE_MAX_FILE_BYTES / 3) * 4 + 128) throw new RangeError('图片超过 8 MiB 限制。')
+  const width = sheetImageNumber(input.width, '图片宽度', Number.MIN_VALUE), height = sheetImageNumber(input.height, '图片高度', Number.MIN_VALUE)
   if (width * height > SHEET_IMAGE_MAX_PIXELS) throw new RangeError('图片解码尺寸超过内存预算。')
   const byteLength = sheetImageNumber(input.byteLength, '图片字节数', 0, SHEET_IMAGE_MAX_FILE_BYTES)
   if (!Number.isSafeInteger(byteLength)) throw new RangeError('图片字节数必须是整数。')
@@ -68,6 +68,8 @@ export function normalizeSheetFloatingImage(value: unknown): SheetFloatingImage 
     offsetX: sheetImageNumber(anchor.offsetX, '水平偏移', -Number.MAX_SAFE_INTEGER), offsetY: sheetImageNumber(anchor.offsetY, '垂直偏移', -Number.MAX_SAFE_INTEGER) },
     size: { ...cloneModel(size), width: sheetImageNumber(size.width, '图片宽度', 1, 100_000), height: sheetImageNumber(size.height, '图片高度', 1, 100_000) },
     opacity: sheetImageNumber(input.opacity, '图片不透明度', 0, 1), keepRatio: input.keepRatio }
+  for (const key of ['name', 'description'] as const) if (input[key] !== undefined) result[key] = sheetImageText(input[key], key)
+  for (const key of ['visible', 'selectable'] as const) if (input[key] !== undefined) { if (typeof input[key] !== 'boolean') throw new TypeError('图片可见/选择开关无效。'); result[key] = input[key] }
   const kind = input.anchorType ?? '0'
   if (kind !== '0' && kind !== '1' && kind !== '2') throw new TypeError('图片锚点类型无效。')
   result.anchorType = kind

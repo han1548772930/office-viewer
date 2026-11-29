@@ -27,6 +27,7 @@ interface ImageCanvasContext {
   drawingPreview?(id: string): SheetDrawingAffineGeometry | undefined
   selectionControls?(): boolean
   hitAllowed?(id: string, position: { x: number; y: number }): boolean
+  visible?(id: string): boolean
   revision(): number | undefined
   userId(): string
   editing(): boolean
@@ -75,7 +76,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     message => { if (active && !disposed) imageError.value = message })
   const visible = (row: number, column: number) => canViewWorksheetProtection(context.sheet(), context.userId()) && canViewProtectedRanges(context.sheet(),
     [{ startRow: row, endRow: row, startCol: column, endCol: column }], context.userId())
-  const floatingVisible = (image: SheetFloatingImage) => canViewWorksheetProtection(context.sheet(), context.userId())
+  const floatingVisible = (image: SheetFloatingImage) => image.visible !== false && (context.visible?.(image.id) ?? true) && canViewWorksheetProtection(context.sheet(), context.userId())
     && canViewProtectedRanges(context.sheet(), [sheetImageGeometryRange(context.geometry(), image)], context.userId())
   const selectedIds = computed(() => context.selectedIds?.() ?? (context.selectedId() ? [context.selectedId()!] : []))
   const selectedImages = computed(() => selectedIds.value.flatMap(id => {

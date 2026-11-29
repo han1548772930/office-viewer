@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { ChartStatisticsJob, ChartStatisticsParams, ChartStatisticsTask } from '../../compute/chart-protocol.ts'
 import { CHART_COMPUTE_LIMITS } from '../../compute/chart-protocol.ts'
@@ -34,11 +35,11 @@ interface ColumnSource { at(row: number): number | null }
 
 /** Encode only requested numeric series/X/error/total columns. All category
  * strings stay in this owner; the Worker receives dictionary IDs only. */
-export function prepareChartStatisticsTask(data: ChartData, chart: ChartModel, context: ChartComputePreparationContext = {}): Promise<ChartStatisticsPlan> {
+export function prepareChartStatisticsTask(data: ChartData, chart: ChartRenderInput, context: ChartComputePreparationContext = {}): Promise<ChartStatisticsPlan> {
   return consumeChartPreparation(chartStatisticsTaskSteps(data, chart, context), context)
 }
 
-function* chartStatisticsTaskSteps(data: ChartData, chart: ChartModel, context: ChartComputePreparationContext): Generator<void, ChartStatisticsPlan, void> {
+function* chartStatisticsTaskSteps(data: ChartData, chart: ChartRenderInput, context: ChartComputePreparationContext): Generator<void, ChartStatisticsPlan, void> {
   validateChartOptions(chart.options ?? {})
   validateChartNamedSeriesBindings(chart.options, data.series)
   const rowCount = data.categories.length, trendlineCount = chart.options?.trendlines?.length ?? 0, errorBarCount = chart.options?.errorBars?.length ?? 0

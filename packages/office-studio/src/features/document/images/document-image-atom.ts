@@ -1,5 +1,6 @@
 import type { InlineRun } from '../../../domain/model'
 import type { DocumentImage } from '../model/document-model'
+import { documentImageAuthorGeometry } from './document-image-geometry'
 
 export const DOCUMENT_IMAGE_ATOM = '\uFFFC'
 export interface DocumentImageAtom { version: 1; imageId: string; runId?: string; image: DocumentImage }
@@ -14,7 +15,8 @@ export function documentImageAtom(run: Pick<InlineRun, 'id' | 'text' | 'metadata
   if (run.text !== DOCUMENT_IMAGE_ATOM || !record(value) || value.version !== 1 || typeof value.imageId !== 'string' || !value.imageId
     || value.runId !== undefined && typeof value.runId !== 'string' || !imageRecord(value.image)) return undefined
   return { version: 1, imageId: value.runId !== undefined && value.runId !== run.id ? run.id : value.imageId,
-    ...(typeof value.runId === 'string' ? { runId: value.runId } : {}), image: value.image }
+    ...(typeof value.runId === 'string' ? { runId: value.runId } : {}), image: !value.image.drawingGeometry&&run.metadata?.officeDocumentImageGeometry
+      ? {...value.image,drawingGeometry:documentImageAuthorGeometry(value.image,run.metadata)} : value.image }
 }
 
 export function setDocumentImageAtom(run: InlineRun, imageId: string, image: DocumentImage): void {
@@ -27,6 +29,7 @@ export function setDocumentImageAtom(run: InlineRun, imageId: string, image: Doc
 export function clearDocumentImageAtomStyleMetadata(metadata: Record<string, unknown>): void {
   delete metadata.imageAtom
   delete metadata.shapeAtom
+  delete metadata.chartAtom
   delete metadata.univerBodyCustomBlock
   delete metadata.univerBodyDrawingSource
   delete metadata.univerBodyRawCustomBlock

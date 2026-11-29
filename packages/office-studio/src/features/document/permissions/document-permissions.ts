@@ -11,6 +11,7 @@ import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock } fro
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
 import { sameSectionStory, sectionStoryLinkedToPrevious } from '../model/document-section-stories'
 import { documentImageAtom } from '../images/document-image-atom'
+import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 
 export interface DocumentPermissionTarget {
@@ -158,8 +159,9 @@ export function permissionTargetsForRange(model: DocumentModel, startOffset: num
 function addInlineImagePermissionTargets(block: DocumentBlock, start: number, end: number, result: Map<string, DocumentPermissionTarget>): void {
   let offset = 0
   for (const run of block.runs) {
-    const next = offset + run.text.length, atom = documentImageAtom(run)
+    const next = offset + run.text.length, atom = documentImageAtom(run),shape=documentShapeAtom(run)
     if (atom && start < next && end > offset) result.set(`entity:${atom.imageId}`, { scope: 'entity', id: atom.imageId })
+    if (shape && start < next && end > offset) result.set(`entity:${shape.shapeId}`, { scope: 'entity', id: shape.shapeId })
     offset = next
   }
 }

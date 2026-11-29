@@ -23,6 +23,8 @@ import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometr
 import { parsedDocumentTextProjection, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
+import { setDocumentImageAtom } from '../features/document/images/document-image-atom'
+import { normalizeDocumentImage } from '../features/document/images/document-image-model'
 
 const pointToPixel = (value: number): number => value * 96 / 72
 const optionalNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -79,6 +81,23 @@ function normalizeRun(value: unknown, id: string): InlineRun {
       || typeof reference.runId !== 'string' || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档形状引用无效。')
     run.id = reference.runId
     run.metadata = { ...run.metadata, shapeAtom: { version: 1, shapeId: reference.shapeId, runId: run.id } }
+  }
+  if (raw.documentImageRef !== undefined) {
+    const reference = record(raw.documentImageRef)
+    if (raw.documentShapeRef !== undefined || reference.version !== 1 || typeof reference.imageId !== 'string' || !reference.imageId.trim()
+      || typeof reference.runId !== 'string' || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档图片引用无效。')
+    run.id = reference.runId
+    const image = normalizeDocumentImage(reference.image)
+    run.metadata = { ...run.metadata, ...record(reference.metadata), officeImportedImageId: reference.imageId }
+    setDocumentImageAtom(run, reference.imageId, image)
+  }
+  if (raw.documentChartRef !== undefined) {
+    const reference = record(raw.documentChartRef)
+    if (raw.documentShapeRef !== undefined || raw.documentImageRef !== undefined || reference.version !== 1
+      || typeof reference.chartId !== 'string' || !reference.chartId.trim() || typeof reference.runId !== 'string'
+      || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档图表引用无效。')
+    run.id = reference.runId
+    run.metadata = { ...run.metadata, chartAtom: { version: 1, chartId: reference.chartId, runId: run.id } }
   }
   if (raw.sourceFormat !== undefined) {
     validateStorySourceFormat(raw.sourceFormat)
@@ -570,7 +589,8 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, documentWatermark: _documentWatermark, ...source } = data
+  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, documentWatermark: _documentWatermark,
+    documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
   result.metadata = {
@@ -587,7 +607,9 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   const structures = normalizeDocumentStructures(result)
   if (structures) result.metadata.nativeStructureSource = structures
   if (data.documentWatermark !== undefined) applyImportedDocumentWatermark(result, data.documentWatermark)
-  if (data.documentShapes !== undefined) applyImportedDocumentShapes(result, data.documentShapes, data.documentDrawingState)
+  if (data.documentShapes !== undefined || data.documentCharts !== undefined || data.documentDrawingState !== undefined) applyImportedDocumentShapes(result, data.documentShapes, data.documentDrawingState, (value, shapeId) => normalizeDocument({ ...envelope,
+    payload: { ...envelope.payload, data: { ...record(value), documentId: `shape-text-${shapeId}`,
+      ...(data.officeSource === undefined ? {} : { officeSource: data.officeSource }), ...(data.defaultStyle === undefined ? {} : { defaultStyle: data.defaultStyle }) } } }), data.documentCharts)
   if (data.nativeDocumentDrawings !== undefined) result.metadata.nativeDocumentDrawings = JSON.parse(JSON.stringify(data.nativeDocumentDrawings))
   return result
 }

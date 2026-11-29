@@ -7,11 +7,20 @@ import { documentTextFieldRanges, documentTextFields, remapDocumentTextFieldIds 
 import { documentStructuredChildContainers, validateDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { normalizeDocumentImage } from '../images/document-image-model'
+import { documentShapeAtom, setDocumentShapeAtom } from '../shapes/document-shape-anchors'
+import { copyDocumentShapeAuthors, documentShapeClipboardSource, type DocumentShapeCopyContext } from '../shapes/document-shape-copy'
+import {documentChartAtom,setDocumentChartAtom} from '../charts/document-chart-model'
+import {rebindDocumentImageNativeSource} from '../shapes/document-shape-native-source'
 
 /** Clipboard blocks are borrowed input; IDs and continuation bindings belong to each new paste. */
-export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[]): DocumentBlock[] {
+export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shapeContext?:DocumentShapeCopyContext): DocumentBlock[] {
+  const payloads=blocks.map(block=>block.metadata?.documentClipboardDrawings).filter(value=>value!==undefined)
+  if(payloads.length>1)throw new TypeError('复制形状来源重复。')
+  if(shapeContext&&payloads.length)shapeContext={...shapeContext,source:documentShapeClipboardSource(payloads[0],shapeContext.source)}
   let blockCount = 0, cellCount = 0
   const sourceIds = new Set<string>(), imageIds = new Set<string>()
+  const shapeIds=new Map<string,string>(),copiedImageIds=new Map<string,string>()
+  const chartIds=new Map<string,string>()
   const inspect = (items: readonly DocumentBlock[], depth: number) => {
     if (depth > 64) throw new RangeError('粘贴内容超过文档嵌套预算')
     for (const block of items) {
@@ -23,6 +32,9 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[]): Do
         imageIds.add(block.id)
       }
       for (const run of block.runs) {
+        const chart=documentChartAtom(run);if(chart){if(chartIds.has(chart.chartId))throw new TypeError('复制范围含重复图表引用。');chartIds.set(chart.chartId,shapeContext?documentId('chart'):chart.chartId)}
+        const shape=documentShapeAtom(run)
+        if(shape){if(shapeIds.has(shape.shapeId))throw new TypeError('复制范围含重复的形状引用。');shapeIds.set(shape.shapeId,shapeContext?documentId('shape'):shape.shapeId)}
         const atom = documentImageAtom(run)
         if (run.metadata?.imageAtom !== undefined && !atom) throw new TypeError('复制范围含无效的图片原子。')
         if (atom) {
@@ -48,14 +60,18 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[]): Do
   const visit = (container: DocumentBlock[]) => {
     for (const block of container) {
       const nextId = documentId(block.type)
+      if(block.type==='image')copiedImageIds.set(block.id,nextId)
       blockIds.set(block.id, nextId)
       block.id = nextId
       block.runs = block.runs.map(run => {
-        const atom = documentImageAtom(run), copied = { ...run, id: documentId('run') }
-        if (atom) setDocumentImageAtom(copied, documentId('image'), cloneModel(atom.image))
+        const atom = documentImageAtom(run),shape=documentShapeAtom(run),chart=documentChartAtom(run), copied = { ...run, id: documentId('run') }
+        if (atom){const id=documentId('image');copiedImageIds.set(atom.imageId,id);setDocumentImageAtom(copied,id,cloneModel(atom.image))}
+        if(shape)setDocumentShapeAtom(copied,shapeIds.get(shape.shapeId)!)
+        if(chart)setDocumentChartAtom(copied,chartIds.get(chart.chartId)!)
         return copied
       })
       delete block.metadata.html
+      delete block.metadata.documentClipboardDrawings
       if (block.checklist) {
         const previous = block.checklist.listId
         if (!listIds.has(previous)) listIds.set(previous, documentId('checklist'))
@@ -79,9 +95,12 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[]): Do
     }
   }
   visit(copies)
+  const rebindImages=(items:DocumentBlock[])=>{for(const block of items){rebindDocumentImageNativeSource(block.metadata,copiedImageIds);for(const run of block.runs)if(run.metadata)rebindDocumentImageNativeSource(run.metadata,copiedImageIds);for(const content of documentStructuredChildContainers(block))rebindImages(content);const table=tableForBlock(block);if(table)for(const row of table.rows)for(const cell of row.cells)for(const content of documentTableCellContentContainers(cell))rebindImages(content)}}
+  rebindImages(copies)
   const fieldIds = new Map<string, string>()
   for (const block of paragraphs) for (const field of documentTextFields(block)) fieldIds.set(field.id, documentId('field'))
   for (const block of paragraphs) remapDocumentTextFieldIds(block, blockIds, fieldIds)
   documentTextFieldRanges({ blocks: copies })
+  if(shapeContext)copyDocumentShapeAuthors(shapeContext,copies,shapeIds,copiedImageIds,chartIds)
   return copies
 }

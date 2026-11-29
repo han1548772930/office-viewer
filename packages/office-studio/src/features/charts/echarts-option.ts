@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type {
   BarSeriesOption, BoxplotSeriesOption, CandlestickSeriesOption, FunnelSeriesOption, GaugeSeriesOption, GraphSeriesOption,
   HeatmapSeriesOption, LineSeriesOption, PieSeriesOption, RadarSeriesOption, SankeySeriesOption, ScatterSeriesOption, SunburstSeriesOption, TreemapSeriesOption,
@@ -73,7 +74,7 @@ export type ChartEChartsOption = ComposeOption<
 export type ChartEChartsTheme = ChartRenderTheme
 
 /** Converts authored semantics and derived statistics to a Canvas option without mutating the document. */
-export function chartEChartsOption(workbook: WorkbookModel, chart: ChartModel, theme: ChartEChartsTheme = {}, computed?: ChartComputedStatistics): ChartEChartsOption {
+export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderInput, theme: ChartEChartsTheme = {}, computed?: ChartComputedStatistics): ChartEChartsOption {
   assertChartSourcePresent(workbook, chart)
   const source = computed?.preparedData ?? readChartData(workbook, chart), derived = deriveChartData(source, chart, computed), data = derived.data
   const businessPercentages = derived.pareto ? chartParetoValuePercentages(derived.pareto.values) : undefined
@@ -269,7 +270,7 @@ function requiresGraphicLabel(label: ChartLabelOptions | undefined): boolean {
   return Boolean(label?.visible && (label.position === 'auto' || label.position === 'insideBase' || label.position === 'insideEnd'))
 }
 
-function requiresGraphicChart(chart: ChartModel, data: ChartData, boxes?: readonly ChartBoxplotDistribution[], cumulativePercent?: readonly number[]): boolean {
+function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: readonly ChartBoxplotDistribution[], cumulativePercent?: readonly number[]): boolean {
   // Marked hierarchy adapters provide complete labels/backgrounds and native
   // pattern tiles, retaining native hit/ancestor semantics for these styles.
   if (chart.type === 'treemap' || chart.type === 'sunburst') return false
@@ -384,7 +385,7 @@ function chartContentGraphics(commands: DrawCommand[], scene: ChartSankeyScene |
   return { elements, groupId, zOffset: start }
 }
 
-function radarComponent(data: ChartData, chart: ChartModel, context: ChartEChartsContext): RadarComponentOption {
+function radarComponent(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): RadarComponentOption {
   const { grid, color, axisColor, splitLineColor } = context
   const geometry = chartRadarGeometry(data, chart, { x: grid.left, y: grid.top, width: chart.size.width - grid.left - grid.right, height: chart.size.height - grid.top - grid.bottom })
   const label = chartRadarAxisLabel(chart), line = chartRadarAxisLine(chart), axis = chartEChartsAxisStyle({ ...chart.yAxis, line }, axisColor, splitLineColor, true, chart.options?.appearance?.font)
@@ -397,7 +398,7 @@ function radarComponent(data: ChartData, chart: ChartModel, context: ChartEChart
     splitLine: axis.splitLine, splitArea: { show: false } }
 }
 
-function radarSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): RadarSeriesOption[] {
+function radarSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): RadarSeriesOption[] {
   return data.series.map((source, index) => {
     const style = chartSeriesStyle(chart, source.field, index, context.palette, source.sourceName ?? source.name)
     return { type: 'radar', id: chartCanvasRuntimeSeriesId(chart.id, index), name: style.name ?? source.name, symbol: chartNativeMarkerSymbol(style.point?.shape, 'none'), symbolSize: style.point?.size ?? 4,
@@ -407,7 +408,7 @@ function radarSeries(data: ChartData, chart: ChartModel, context: ChartEChartsCo
   })
 }
 
-function legendPosition(position: ChartModel['legend']['position'], titles: ChartTitleGeometry['bands']): Pick<LegendComponentOption, 'top' | 'right' | 'bottom' | 'left' | 'orient'> {
+function legendPosition(position: ChartRenderInput['legend']['position'], titles: ChartTitleGeometry['bands']): Pick<LegendComponentOption, 'top' | 'right' | 'bottom' | 'left' | 'orient'> {
   const horizontal = titles.left || titles.right ? { left: 12 + titles.left, right: 12 + titles.right } : { left: 'center' as const }
   const vertical = titles.top || titles.bottom ? { top: 12 + titles.top, bottom: 12 + titles.bottom } : { top: 'middle' as const }
   switch (position) {
@@ -418,7 +419,7 @@ function legendPosition(position: ChartModel['legend']['position'], titles: Char
   }
 }
 
-function nativeChartLegend(chart: ChartModel, items: readonly Pick<ChartLegendItem, 'name'>[], theme: ChartEChartsTheme): LegendComponentOption {
+function nativeChartLegend(chart: ChartRenderInput, items: readonly Pick<ChartLegendItem, 'name'>[], theme: ChartEChartsTheme): LegendComponentOption {
   const inherited = chart.options?.appearance?.font, geometry = chartLegendGeometry(chart, items.length)
   const titles = chartTitleGeometry(chart, geometry.band).bands
   const color = inherited?.color ?? theme.textColor ?? '#334155'
@@ -457,7 +458,7 @@ function dateCategoryAxis(dates: ChartDateAxis, axis: ChartAxisOptions, axisColo
     axisLabel: { ...style.axisLabel, show: false }, axisTick: { ...style.axisTick, show: false }, splitLine: { show: false }, axisPointer: { show: false } }
 }
 
-function pieSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): PieSeriesOption {
+function pieSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): PieSeriesOption {
   const source = data.series[0]!, options = chart.options?.pie, { palette, color, grid } = context
   const scale = source.values.reduce<number>((max, value) => Math.max(max, value ?? 0), 0) || 1, total = source.values.reduce<number>((sum, value) => sum + Math.max(0, value ?? 0) / scale, 0), start = -(options?.startAngle ?? -90)
   const plot = { x: grid.left, y: grid.top, width: chart.size.width - grid.left - grid.right, height: chart.size.height - grid.top - grid.bottom }
@@ -476,7 +477,7 @@ function pieSeries(data: ChartData, chart: ChartModel, context: ChartEChartsCont
     }) }
 }
 
-function scatterSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): ScatterSeriesOption[] {
+function scatterSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): ScatterSeriesOption[] {
   let maxSize = 1
   for (const source of data.series) for (const size of source.sizeValues ?? []) if (size !== null) maxSize = Math.max(maxSize, size)
   return data.series.map((source, seriesIndex) => {
@@ -496,7 +497,7 @@ function scatterSeries(data: ChartData, chart: ChartModel, context: ChartECharts
   })
 }
 
-function categorySeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext, businessPercentages?: readonly number[]): Array<BarSeriesOption | LineSeriesOption> {
+function categorySeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext, businessPercentages?: readonly number[]): Array<BarSeriesOption | LineSeriesOption> {
   const horizontal = resolveChartType(chart.type).family === 'bar', grid = context.grid
   const plot = { x: grid.left, y: grid.top, width: chart.size.width - grid.left - grid.right, height: chart.size.height - grid.top - grid.bottom }
   return data.series.map((source, index) => {

@@ -1,10 +1,11 @@
 import type { DocumentModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
-import type { SheetShapeArrow, SheetShapeData, SheetShapeEffects, SheetShapeFill, SheetShapePresetGeometry, SheetShapeText, SheetShapeTextRun, SheetSmartArtData, SheetSmartArtInstruction } from '../../domain/sheet-shapes.ts'
-import { drawingAffineFromFrame, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
+import type { SheetShapeArrow, SheetShapeData, SheetShapeEffects, SheetShapeFill, SheetShapePresetGeometry, SheetShapeText, SheetShapeTextRun, SheetSmartArtData, SheetSmartArtInstruction, SheetSmartArtNode } from '../../domain/sheet-shapes.ts'
+import { drawingAffineFromFrame, multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetImageProjectAnchor } from '../sheet-images/sheet-image-placement.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
+import { normalizeSheetImageResource } from '../sheet-images/sheet-image-model.ts'
 import { assertSheetShapeGeometry, assertSheetShapeJson, normalizeSheetShape, normalizeSheetShapeData, SheetShapeError } from './sheet-shape-model.ts'
 import { SHEET_SHAPE_PLUGIN, type SheetShapePublicRecord } from './sheet-shape-public.ts'
 import { parseSheetShapeSvgPath } from './sheet-shape-svg.ts'
@@ -54,8 +55,10 @@ function publicFill(value: unknown): SheetShapeFill {
   if (kind === 'gradient') result.gradient = detached({ kind: ({ 1: 'linear', 2: 'radial', 3: 'angular', 4: 'diamond' } as const)[scalarNumber(fill.gradientType, 1) as 1], angle: fill.gradientAngle, stops: fill.gradientStops, path: fill.gradientPath, focus: fill.gradientFillToRect })
   if (kind === 'pattern') result.pattern = object(fill.officePattern, '图案来源') as SheetShapeFill['pattern']
   if (kind === 'picture') {
-    if (typeof fill.fillImageSource !== 'string' || !/^data:/i.test(fill.fillImageSource)) throw new SheetShapeError('SHEET_SHAPE_MEDIA_PREPARATION', '公开形状远程图片需要先读取实际尺寸与字节。')
-    result.picture = detached({ resource: sheetImageResourceFromDataUrl(fill.fillImageSource), mode: fill.imageFillMode === 2 ? 'tile' : 'stretch', crop: fill.srcRect, stretch: fill.stretchFillRect, tile: fill.imageTile, rotateWithShape: fill.imageRotateWithShape })
+    const resource = fill.officeImageResource === undefined ? undefined : normalizeSheetImageResource(fill.officeImageResource)
+    if (resource && fill.fillImageSource !== undefined && resource.source !== fill.fillImageSource) throw new SheetShapeError('SHEET_SHAPE_MEDIA_PREPARATION', '公开图片资源与来源不一致。')
+    if (!resource && (typeof fill.fillImageSource !== 'string' || !/^data:/i.test(fill.fillImageSource))) throw new SheetShapeError('SHEET_SHAPE_MEDIA_PREPARATION', '公开形状远程图片需要先读取实际尺寸与字节。')
+    result.picture = detached({ resource: resource ?? sheetImageResourceFromDataUrl(fill.fillImageSource as string), mode: fill.imageFillMode === 2 ? 'tile' : 'stretch', crop: fill.srcRect, stretch: fill.stretchFillRect, tile: fill.imageTile, rotateWithShape: fill.imageRotateWithShape })
     if (fill.imageOpacity !== undefined) result.opacity = scalarNumber(fill.imageOpacity)
   }
   return result
@@ -94,6 +97,23 @@ function publicText(value: unknown, options: SheetShapePublicInputOptions): Shee
     })
   }
   const effects = publicEffects(source); if (effects) result.effects = effects
+  if (source.officeTextGeometry !== undefined) result.geometry = normalizeDrawingAffineGeometry(source.officeTextGeometry)
+  return result
+}
+export function sheetShapeTextFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetShapeText { assertSheetShapeJson(value); return normalizeSheetShapeData({ version: 1, text: publicText(value, options) }).text! }
+export function sheetSmartArtNodeFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetSmartArtNode {
+  assertSheetShapeJson(value)
+  const source = object(value, 'SmartArt节点'), nodeId = optionalString(source.id), role = source.role === 'content' ? 'node' : source.role
+  if (!nodeId || !['node', 'assistant'].includes(String(role)) || !Array.isArray(source.childIds) || source.childIds.some(id => typeof id !== 'string')) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt节点ID、角色或子节点列表无效。')
+  const fontSizeMode = source.fontSizeMode === 'auto' ? 'automatic' : source.fontSizeMode
+  if (fontSizeMode !== undefined && fontSizeMode !== 'automatic' && fontSizeMode !== 'manual') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt字体模式无效。')
+  const result: SheetSmartArtNode = { id: nodeId, role: role === 'assistant' ? 'assistant' : 'node', childIds: source.childIds.map(id => String(id)), text: sheetShapeTextFromPublic(source.text, options),
+    ...(source.parentId === undefined ? {} : { parentId: optionalString(source.parentId)! }), ...(fontSizeMode === undefined ? {} : { fontSizeMode }) }
+  if (source.formatOverrides !== undefined) {
+    const overrides = object(source.formatOverrides, 'SmartArt直接文字格式'), mapped: NonNullable<SheetSmartArtNode['formatOverrides']> = {}
+    for (const [from, to] of [['fontColor', 'color'], ['fontFamily', 'family'], ['horizontalAlignment', 'alignment'], ['textWrap', 'wrap']] as const) if (overrides[from] !== undefined) { if (typeof overrides[from] !== 'boolean') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt直接文字格式开关无效。'); mapped[to] = overrides[from] }
+    result.formatOverrides = mapped
+  }
   return result
 }
 const publicArrow = (value: unknown): SheetShapeArrow | undefined => {
@@ -105,17 +125,17 @@ const publicArrow = (value: unknown): SheetShapeArrow | undefined => {
 function publicInstruction(value: unknown): SheetSmartArtInstruction {
   const source = object(value, 'SmartArt指令')
   if (!Array.isArray(source.parameters) || !Array.isArray(source.children)) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令缺少参数或子指令。')
-  const attributes = Object.fromEntries(source.parameters.map(value => { const parameter = record(value); if (typeof parameter.name !== 'string' || typeof parameter.value !== 'string') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令参数无效。'); return [parameter.name, parameter.value] }))
-  return detached({ operation: source.operation, scope: source.scope, attributes, text: source.text, children: source.children.map(publicInstruction) })
+  const parameters = source.parameters.map(value => { const parameter = record(value); if (typeof parameter.name !== 'string' || typeof parameter.value !== 'string' || parameter.scope !== undefined && typeof parameter.scope !== 'string') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令参数无效。'); return detached({ name: parameter.name, scope: parameter.scope, value: parameter.value }) }), attributes = Object.fromEntries(parameters.map(parameter => [parameter.name, parameter.value]))
+  return detached({ operation: source.operation, scope: source.scope, parameters, attributes, text: source.text, children: source.children.map(publicInstruction) })
 }
 export function sheetSmartArtFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetSmartArtData {
   assertSheetShapeJson(value); const source = object(value, '公开SmartArt'), viewport = record(source.viewport), layout = object(source.layout, 'SmartArt布局'), capabilities = record(layout.editCapabilities), style = record(source.style),
     nodes = object(source.nodes, 'SmartArt节点'), presentations = object(source.presentationShapes, 'SmartArt呈现对象'), overrides = (value: unknown) => { const data = record(value); return detached({ color: data.fontColor, family: data.fontFamily, alignment: data.horizontalAlignment, wrap: data.textWrap }) },
-    result: SheetSmartArtData = detached({ version: source.version, viewport: { width: viewport.width ?? 1000, height: viewport.height ?? 600 }, layout: { id: layout.id, category: layout.category, maxDepth: capabilities.maxDepth, supportsAssistant: capabilities.supportsAssistant },
+    result: SheetSmartArtData = detached({ version: source.version, viewport: { width: viewport.width ?? 1000, height: viewport.height ?? 600 }, layout: { id: layout.id, category: layout.category, maxDepth: capabilities.maxDepth, supportsAssistant: capabilities.supportsAssistant, supportsAddAfter: capabilities.supportsAddAfter },
       direction: source.direction === 'rightToLeft' ? 'rtl' : source.direction === 'leftToRight' ? 'ltr' : source.direction, rootNodeIds: source.rootNodeIds,
       nodes: Object.fromEntries(Object.entries(nodes).map(([key, value]) => { const node = record(value); return [key, detached({ id: node.id, parentId: node.parentId, childIds: node.childIds, role: node.role === 'content' ? 'node' : node.role, text: publicText(node.text, options), fontSizeMode: node.fontSizeMode === 'auto' ? 'automatic' : node.fontSizeMode, formatOverrides: node.formatOverrides ? overrides(node.formatOverrides) : undefined })] })),
       presentationOrder: source.presentationShapeOrder, presentationShapes: Object.fromEntries(Object.entries(presentations).map(([key, value]) => { const shape = record(value), data = record(shape.shapeData); return [key, detached({ id: shape.id, name: shape.name, role: shape.role, dataNodeIds: shape.dataNodeIds,
-        source: { preset: data.shapeType ?? 'rect', adjustments: data.adjustValues }, geometry: shape.transform, textGeometry: shape.textTransform, data: sheetShapeDataFromPublic(data, options), sourceId: shape.sourcePresentationShapeId, targetId: shape.targetPresentationShapeId,
+        source: { preset: data.customGeometry ? 'none' : data.shapeType ?? 'rect', adjustments: data.adjustValues, ...(data.customGeometry ? { geometry: sheetShapeGeometryFromPublic(data.customGeometry) } : {}) }, geometry: shape.transform, textGeometry: shape.textTransform, data: sheetShapeDataFromPublic(data, options), sourceId: shape.sourcePresentationShapeId, targetId: shape.targetPresentationShapeId,
         textBindings: Array.isArray(shape.textBindings) ? shape.textBindings.map(value => { const binding = record(value); return { nodeId: binding.dataNodeId, paragraphIndex: binding.paragraphIndex } }) : undefined,
         presentationPointId: shape.presentationPointId, textSource: shape.textSource, textBodyPadding: shape.textBodyPadding, styleReference: shape.styleReference ? publicInstruction(shape.styleReference) : undefined })] })),
       quickStyleId: style.quickStyleId, colorStyleId: style.colorStyleId, structureDirty: source.structureDirty })

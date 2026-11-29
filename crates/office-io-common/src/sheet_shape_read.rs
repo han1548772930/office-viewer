@@ -1,6 +1,7 @@
 //! Namespace-aware DrawingML shape reader. Uninterpreted native data stays
 //! attached to a baseline and can be replayed only while that baseline matches.
 use super::*;
+#[path="sheet_shape_native_merge.rs"]mod native_merge;
 pub fn drawing(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),DRAWING_NS|"http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing")}
 pub fn main(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),MAIN_NS|"http://purl.oclc.org/ooxml/drawingml/main")}
 pub fn child<'a>(node: &'a Element,name: &str)->Option<&'a Element>{node.children.iter().find(|n|main(n,name)||drawing(n,name))}
@@ -95,6 +96,7 @@ pub struct NativeAnchor {
     #[serde(default,skip_serializing_if="Option::is_none")]pub theme_xml:Option<String>,
     #[serde(default,skip_serializing_if="Vec::is_empty")]pub retained_authors:Vec<Shape>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub retained_drawing_state:Option<Value>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub package:Option<crate::document_drawing_package::Package>,
 }
 pub fn anchor_ids(anchor:&Element)->Result<Vec<u32>,String>{
     fn collect(node:&Element,ids:&mut Vec<u32>)->Result<(),String>{if drawing(node,"cNvPr"){let id=node.attribute_ns("","id").and_then(|s|s.parse::<u32>().ok()).filter(|v|*v>0).ok_or_else(||invalid("invalid retained drawing ID"))?;if ids.contains(&id){return Err(invalid("duplicate retained drawing ID"));}ids.push(id);}for child in &node.children{collect(child,ids)?;}Ok(())}
@@ -147,7 +149,7 @@ pub fn replay(shape:&Shape,id:u32,ids:&BTreeMap<String,u32>)->Result<Option<Nati
     let source:NativeSource=serde_json::from_value(value.clone()).map_err(|e|invalid(&e.to_string()))?;
     if source.version!=1{return Err(invalid("invalid native shape source version"));}
     if semantic(shape)?!=source.baseline{
-        if !source.unresolved.is_empty(){return Err(invalid("native shape contains unresolved semantics; this edit requires the corresponding native adapter"));}return Ok(None);
+        return native_merge::merge(shape,id,ids,&source).map(Some);
     }
     let mut anchor=xml::parse(&source.anchor_xml)?;
     fn update(node:&mut Element,id:u32,source:&NativeSource,ids:&BTreeMap<String,u32>)->Result<(),String>{

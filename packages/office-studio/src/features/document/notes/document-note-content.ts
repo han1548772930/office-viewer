@@ -12,6 +12,8 @@ import { validateDocumentContentControlRanges, type ContentControlPatch } from '
 import { createDocumentRepeatingContentControlCopyIds, indexDocumentRepeatingContentControlCopies, remapDocumentRepeatingContentControlMetadata,
   visitDocumentRepeatingContentControlBlocks, type DocumentRepeatingContentControlCopyIds } from '../services/repeating-content-control-copy'
 import type { DocumentNoteKind } from './document-note-types'
+import type { DocumentDrawingHost, DocumentDrawingShapeDTO, DocumentDrawingState } from '../../../domain/document-shapes'
+import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
 
 /** Runtime requests and snapshots contain JSON data, never functions or browser handles. */
 export function assertDocumentNoteSerializable(value: unknown): void {
@@ -63,6 +65,14 @@ export function validateDocumentNoteContent(content: DocumentStoryContent, kind:
 export interface PreparedDocumentNoteContent {
   content: DocumentStoryContent
   contentControls: DocumentContentControl[]
+  shapes?:DocumentDrawingShapeDTO[]
+  charts?:DocumentDrawingChartDTO[]
+  drawingState?:DocumentDrawingState
+}
+export function appendDocumentNoteDrawingContent(model:DocumentModel,prepared:PreparedDocumentNoteContent):void{
+  if(prepared.shapes?.length)model.shapes=[...(model.shapes??[]),...cloneModel(prepared.shapes)]
+  if(prepared.charts?.length)model.charts=[...(model.charts??[]),...cloneModel(prepared.charts)]
+  if(prepared.drawingState)model.drawingState=cloneModel(prepared.drawingState)
 }
 
 function noteControlModel(model: DocumentModel, blocks: NonNullable<DocumentStoryContent['blocks']>, contentControls: DocumentContentControl[]): DocumentModel {
@@ -114,14 +124,15 @@ function validateNoteCopyMetadata(metadata: Record<string, unknown> | undefined,
 
 /** Blocks and SDT wrappers use the same actual copy map and are published by one story transaction. */
 export function prepareDocumentNoteContentWithControls(model: DocumentModel, kind: DocumentNoteKind, id: string,
-  input?: DocumentStoryContent, text = '', copy = true, contentControls: readonly DocumentContentControl[] = []): PreparedDocumentNoteContent {
+  input?: DocumentStoryContent, text = '', copy = true, contentControls: readonly DocumentContentControl[] = [], destinationHost?:DocumentDrawingHost): PreparedDocumentNoteContent {
   const defaults = documentDefaultStyle(model)
   const source = input ?? { runs: [createRun(text, defaults.text)], paragraphs: documentStoryParagraphs(text, defaults.paragraph) }
   validateDocumentNoteContent(source, kind, id)
   const migrated = migrateDocumentStoryBlocks(cloneModel(source), [], { kind: 'note', noteKind: kind, noteId: id }, defaults)
   if (!migrated.blocks!.length) migrated.blocks = [createParagraph('', defaults.text)]
   const sourceControls = validateNoteContentControls(model, migrated.blocks!, contentControls)
-  const blocks = copy ? copyDocumentBlocksForPaste(migrated.blocks!) : migrated.blocks!
+  const drawings:DocumentModel={...model,shapes:cloneModel(model.shapes??[]),charts:cloneModel(model.charts??[]),...(model.drawingState?{drawingState:cloneModel(model.drawingState)}:{})}
+  const blocks = copy ? copyDocumentBlocksForPaste(migrated.blocks!,{source:model,destination:drawings,host:destinationHost??{kind:'note',noteKind:kind,noteId:id}}) : migrated.blocks!
   const ids = createDocumentRepeatingContentControlCopyIds()
   indexDocumentRepeatingContentControlCopies(migrated.blocks!, blocks, ids)
   for (const control of sourceControls) ids.control.set(control.id, copy ? documentId('content-control') : control.id)
@@ -144,7 +155,9 @@ export function prepareDocumentNoteContentWithControls(model: DocumentModel, kin
     }
   })
   validateDocumentContentControlRanges(noteControlModel(model, blocks, controls))
-  return { content: projectDocumentStoryBlocks({ ...migrated, blocks }, 'display').content, contentControls: controls }
+  const existing=new Set((model.shapes??[]).map(shape=>shape.id)),added=(drawings.shapes??[]).filter(shape=>!existing.has(shape.id)),oldCharts=new Set((model.charts??[]).map(chart=>chart.id)),newCharts=(drawings.charts??[]).filter(chart=>!oldCharts.has(chart.id))
+  return { content: projectDocumentStoryBlocks({ ...migrated, blocks }, 'display').content, contentControls: controls,
+    ...(added.length?{shapes:added}:{}),...(newCharts.length?{charts:newCharts}:{}),...(drawings.drawingState?{drawingState:drawings.drawingState}:{}) }
 }
 
 /** Compatibility wrapper for callers whose story contains no separate SDT ownership payload. */

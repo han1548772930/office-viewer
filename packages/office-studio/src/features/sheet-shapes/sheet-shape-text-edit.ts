@@ -11,6 +11,16 @@ function documentPoint(document: DocumentModel, offset: number): DocumentPoint {
   for (const [index, target] of targets.entries()) { const length = runText(runsForTarget(document, target)).length; if (remaining <= length || index === targets.length - 1) return { ...target, offset: Math.min(length, remaining) }; remaining -= length + 1 }
   throw new SheetShapeError('SHEET_SHAPE_TEXT_TARGET', '形状富文本没有可编辑段落。')
 }
+export function formatSheetShapeTextRange(previous: SheetShapeText, start: number, end: number, patch: RunPatch, userId = 'local-user'): SheetShapeText {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || end > previous.text.length) throw new SheetShapeError('SHEET_SHAPE_TEXT_RANGE', '形状文字格式范围无效。')
+  if (start === 0 && end === previous.text.length) return formatSheetShapeText(previous, patch, userId)
+  const result = normalizeSheetShapeData({ version: 1, text: previous }).text!, document = sheetShapeTextDocument(result)
+  if (sheetShapeDocumentPlainText(document) !== previous.text) throw new SheetShapeError('SHEET_SHAPE_TEXT_SUMMARY', '形状富文本摘要与文档不一致。')
+  executeDocumentCommand(document, { anchor: documentPoint(document, start), focus: documentPoint(document, end) }, { id: 'doc.command.format-text', patch }, { documentId: document.id ?? '', userId })
+  result.document = document
+  delete result.runs
+  return normalizeSheetShapeData({ version: 1, text: result }).text!
+}
 /** Whole-shape typography delegates real rich-text mutation and locked range
  * behavior to Docs. Unknown public text-style fields remain on each run. */
 export function formatSheetShapeText(previous: SheetShapeText, patch: RunPatch, userId = 'local-user', publicStyle?: Record<string, unknown>): SheetShapeText {

@@ -40,7 +40,7 @@ export function sheetImageRotationPoint(rect: RenderRect, rotation = 0, matrix?:
   return { x: rect.x + rect.width / 2 + Math.sin(angle) * distance, y: rect.y + rect.height / 2 - Math.cos(angle) * distance }
 }
 export function sheetImagePaneLayouts(geometry: SpreadsheetGeometry, viewport: GridViewport, images = geometry.sheet.images ?? []): SheetImagePaneLayout[] {
-  return images.flatMap(image => geometry.panes(viewport).flatMap(pane => {
+  return images.filter(image => image.visible !== false).flatMap(image => geometry.panes(viewport).flatMap(pane => {
     if (!pane.clip.width || !pane.clip.height) return []
     const frozenX = geometry.frozenColumns > 0 && pane.clip.x === geometry.headerWidth
     const frozenY = geometry.frozenRows > 0 && pane.clip.y === geometry.headerHeight
@@ -63,7 +63,7 @@ export function hitSheetFloatingImage(layouts: readonly SheetImagePaneLayout[], 
   const inside = (rect: RenderRect) => x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height
   // Selection controls are drawn above every image and receive the same hit priority.
   for (const layout of [...layouts].reverse()) {
-    if (!inside(layout.clip)) continue
+    if (!inside(layout.clip) || layout.image.selectable === false) continue
     if (layout.image.id === selectedId) {
       const rotation = sheetImageRotationPoint(layout.rect, layout.matrix ? 0 : layout.image.rotation, layout.matrix)
       if (allowRotation && Math.hypot(x - rotation.x, y - rotation.y) <= 7) return { layout, handle: 'rotate' }
@@ -73,7 +73,7 @@ export function hitSheetFloatingImage(layouts: readonly SheetImagePaneLayout[], 
     }
   }
   for (const layout of [...layouts].reverse()) {
-    if (!inside(layout.clip)) continue
+    if (!inside(layout.clip) || layout.image.selectable === false) continue
     const point = layout.matrix ? drawingAffinePoint(invertDrawingAffine(layout.matrix), x, y) : { x, y },
       angle = (layout.matrix ? 0 : (layout.image.rotation ?? 0) % 360) * Math.PI / 180, cx = layout.rect.x + layout.rect.width / 2, cy = layout.rect.y + layout.rect.height / 2,
       dx = point.x - cx, dy = point.y - cy, localX = dx * Math.cos(angle) + dy * Math.sin(angle), localY = -dx * Math.sin(angle) + dy * Math.cos(angle)

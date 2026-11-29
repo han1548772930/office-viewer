@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartAxisPointerOptions, ChartFontOptions, ChartModel } from '../../domain/model'
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import type { ChartData, ChartLayout } from './chart-engine'
@@ -28,7 +29,7 @@ interface RadarPointerGeometry {
 
 /** Cached view geometry. It is owned by the raster surface and never enters a snapshot. */
 export interface ChartAxisPointerGeometry {
-  chart: ChartModel
+  chart: ChartRenderInput
   data: ChartData
   layout: ChartLayout
   presentation: ChartAxisPointerPresentation
@@ -51,7 +52,7 @@ export function supportsChartAxisPointer(chart: Pick<ChartModel, 'type'>): boole
   return !descriptor.threeD && ['column', 'bar', 'line', 'area', 'combination', 'scatter', 'bubble', 'radar', 'waterfall', 'heatmap', 'boxplot', 'pareto'].includes(descriptor.family)
 }
 
-export function chartAxisPointerPresentation(chart: ChartModel, theme: ChartRenderTheme = {}): ChartAxisPointerPresentation {
+export function chartAxisPointerPresentation(chart: ChartRenderInput, theme: ChartRenderTheme = {}): ChartAxisPointerPresentation {
   const authored = chart.options?.axisPointer
   return {
     indicatorLineColor: normalizeChartColor(authored?.indicatorLineColor ?? chart.options?.appearance?.font?.color ?? theme.textColor ?? '#334155'),
@@ -63,7 +64,7 @@ export function chartAxisPointerPresentation(chart: ChartModel, theme: ChartRend
 }
 
 /** Build once with the content frame; hover only queries cached positions and emits guides. */
-export function chartAxisPointerGeometry(data: ChartData, chart: ChartModel, layout: ChartLayout, theme: ChartRenderTheme = {}): ChartAxisPointerGeometry {
+export function chartAxisPointerGeometry(data: ChartData, chart: ChartRenderInput, layout: ChartLayout, theme: ChartRenderTheme = {}): ChartAxisPointerGeometry {
   const categories: PointerCategory[] = []
   if (layout.xMin === undefined || layout.dateAxis) {
     const count = chart.type === 'heatmap' ? data.series.length : layout.categories.length

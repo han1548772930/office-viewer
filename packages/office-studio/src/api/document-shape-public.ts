@@ -30,7 +30,7 @@ function canonical(value: unknown): string {
 function publicContent(shape: DocumentDrawingShapeDTO): UniverBodyRecord {
   const definition = shape.source.kind === 'custom' ? shape.source.geometry : shape.source.kind === 'path' ? parseSheetShapeSvgPath(shape.source.path, shape.source.viewBox) : undefined
   return compact({ id: shape.id, name: shape.name, shapeType: shape.source.kind === 'preset' ? shape.source.preset : 'none',
-    shapeData: { ...sheetShapeDataToPublic(shape.shapeData ?? { version: 1 }, { encodeDocument: document => documentToPublicSnapshot(document) }), shapeType: shape.source.kind === 'preset' ? shape.source.preset : 'none',
+    shapeData: { ...sheetShapeDataToPublic(shape.shapeData ?? { version: 1 }, { encodeDocument: document => documentToPublicSnapshot({ ...document, id: document.id ?? 'shape-text' }) }), shapeType: shape.source.kind === 'preset' ? shape.source.preset : 'none',
       ...(shape.source.kind === 'path' ? {} : { adjustValues: shape.source.adjustments }),
       ...(definition ? { isCustom: true, customGeometry: sheetShapeGeometryToPublic(definition) } : {}) } })
 }

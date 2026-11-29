@@ -1,3 +1,4 @@
+import {documentChartGlyph} from './document-chart-layout'
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { createRun, runText, sliceRuns, type DocumentRun } from '../model/document-model'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -9,7 +10,7 @@ import { paragraphLineHeight, positionLine, runFont, wrapRuns, type RawLine } fr
 import { documentTocPageTab } from '../toc/document-toc-layout'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { documentImageAtom } from '../images/document-image-atom'
-import { appendDocumentInlineImages, documentImageBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 
 export interface ParagraphGeometry {
@@ -144,20 +145,24 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
     floating.length = 0; floatingFrame = flowKey()
     let sourceOffset = 0
     for (const run of block.runs) {
+      const chart=documentChartGlyph(run,display,flow.column.width,flow.fullPageContentHeight)
+      if(chart&&chart.chart.placement.wrappingStyle!=='inline'&&(!chart.group||chart.group.primaryRef.kind==='chart'&&chart.group.primaryId===chart.chartId)){const rectangle={...positionDocumentImage(chart.chart.placement,flow.page,flow.column,flow.cursor,chart.box),width:chart.box.width,height:chart.box.height},obstacle=documentImageObstacle(rectangle,chart.chart.placement)
+        floatingShapes.push({shapeId:'chart:'+chart.chartId,rectangle,pageX:flow.page.x,paragraphY:flow.cursor,...(obstacle?{obstacle}:{})});if(obstacle)flow.addImageObstacle(obstacle,chart.chartId)}
       const shapeAtom = documentShapeGlyph(run, display, flow.column.width, flow.fullPageContentHeight)
-      if (shapeAtom && shapeAtom.shape.placement.wrappingStyle !== 'inline') {
+      if (shapeAtom && (shapeAtom.group?.placement??shapeAtom.shape.placement).wrappingStyle !== 'inline' && (!shapeAtom.group||shapeAtom.group.primaryRef.kind==='shape'&&shapeAtom.group.primaryId===shapeAtom.shapeId)) {
         const placed = positionDocumentFloatingShape(shapeAtom, flow.page, flow.column, flow.cursor)
         floatingShapes.push(placed)
         if (placed.obstacle) flow.addImageObstacle(placed.obstacle, placed.shapeId)
       }
-      const atom = documentImageAtom(run)
-      if (atom && (atom.image.wrappingStyle ?? 'inline') !== 'inline') {
-        const image = atom.image, box = documentImageBox(image, flow.column.width, flow.fullPageContentHeight)
+      const atom = documentImageAtom(run),imageGroup=atom&&display?.drawingGroups?.get('image:'+atom.imageId)
+      if (atom && (imageGroup?.placement.wrappingStyle??atom.image.wrappingStyle ?? 'inline') !== 'inline' && (!imageGroup||imageGroup.primaryRef.kind==='image'&&imageGroup.primaryId===atom.imageId)) {
+        const image = imageGroup?{...atom.image,...imageGroup.placement}:atom.image, box = documentImageGroupBox(image, flow.column.width, flow.fullPageContentHeight,imageGroup)
         const positioned: LayoutImage = { ...positionDocumentImage(image, flow.page, flow.column, flow.cursor, box), ...box,
           blockId: atom.imageId, src: image.src, alt: image.alt, page: flow.page.index, ...flow.location, objectImage: true,
           angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle, layer: image.layer ?? 0,
           anchor: { target: { blockId: block.id }, startOffset: sourceOffset, endOffset: sourceOffset + run.text.length } }
-        result.images.push(positioned)
+        if(!imageGroup)result.images.push(positioned)
+        else floatingShapes.push({shapeId:'image:'+atom.imageId,rectangle:positioned,pageX:flow.page.x,paragraphY:flow.cursor})
         const obstacle = documentImageObstacle(positioned, image)
         if (obstacle) flow.addImageObstacle(obstacle, positioned.blockId)
         floating.push({ image: positioned, obstacle })

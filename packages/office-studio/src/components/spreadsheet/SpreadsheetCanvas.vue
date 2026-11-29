@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch, type VNode } from 'vue'
-import { Alert, AutoComplete, Button, Dropdown, Input, Tooltip, theme } from 'antdv-next'
+import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/model'
@@ -16,6 +16,9 @@ import { normalizeSheetPrintRange } from '../../features/sheet-print/sheet-print
 import { prepareSheetPrintShape } from '../../features/sheet-print/sheet-print-shapes.ts'
 import { useSheetShapeCanvas } from './use-sheet-shape-canvas.ts'
 import { useSheetShapeHandles } from './use-sheet-shape-handles.ts'
+import { useSheetSmartArtCanvas } from './use-sheet-smart-art-canvas.ts'
+import SheetShapeColor from './SheetShapeColor.vue'
+import { effectiveSheetDrawingProperties } from '../../features/sheet-drawings/sheet-drawing-properties.ts'
 import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
 import { shapeEditWorldBounds } from '../../features/sheet-shapes/shape-edit-handles.ts'
 import { sheetShapeDependentIds, sheetShapeReferencedIds } from '../../features/sheet-shapes/sheet-shape-dependencies.ts'
@@ -243,7 +246,7 @@ const scene = computed(() => {
     const watermark = watermarkCanvas.sceneOptions.value.watermarkImageSource
     result.commands.splice(watermark ? result.commands.length - 1 : result.commands.length, 0, ...grid)
   }
-  result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value)
+  result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
     axis: drag.axis, source: drag.interval, destination: drag.destination, allowed: drag.allowed,
@@ -535,6 +538,7 @@ const fillHandleStyle = computed(() => editLayout.value ? {
 const composing = ref(false)
 const drawingOrder = computed(() => props.drawingScene ? drawingPaintOrder(props.drawingScene) : undefined)
 function drawingVisible(ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry): boolean {
+  if (props.drawingScene && effectiveSheetDrawingProperties(props.drawingScene, ref).visible === false) return false
   if (ref.kind === 'shape' && props.sheet.shapes?.find(shape => shape.id === ref.id)?.visible === false) return false
   return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
     && canViewProtectedRanges(props.sheet, [sheetDrawingGeometryRange(geometry.value, frame)], props.currentUserId ?? 'local-user')
@@ -559,9 +563,10 @@ const drawingCanvas = useSheetDrawingCanvas({
   focus: () => root.value?.focus({ preventScroll: true }), capture: id => root.value?.setPointerCapture(id),
   release: id => { if (root.value?.hasPointerCapture(id)) root.value.releasePointerCapture(id) }, render: queueRender,
 })
+const smartArtChildMode = ref(false)
 const shapeHandles = useSheetShapeHandles({ unitId: () => props.workbookId, sheetId: () => props.sheet.id, shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
   geometry: () => geometry.value, viewport: () => viewport.value, selection: () => props.selectedDrawingRefs ?? [], revision: () => props.workbookRevision, generation: () => props.workbookHistoryGeneration,
-  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(smartArtChildMode.value || props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
   canEdit: shapeHandlesCanEdit, canBind: shape => drawingVisible({ kind: 'shape', id: shape.id }, shape.geometry),
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer, adjustmentColor: () => token.value.colorWarning, connectedColor: () => token.value.colorSuccess,
   command: (id, input) => emit('context-command', id, input), focus: () => root.value?.focus({ preventScroll: true }),
@@ -581,9 +586,19 @@ function shapeHandlesCanEdit(shape: ShapeRenderInput, candidate: ShapeRenderInpu
   }
   return canViewProtectedRanges(props.sheet, viewRanges, userId) && canEditProtectedRanges(props.sheet, ranges, userId)
 }
+const smartArtCanvas = useSheetSmartArtCanvas({ unitId: () => props.workbookId, sheetId: () => props.sheet.id,
+  parents: () => (props.sheet.shapes ?? []).map(shape => ({ ...shape, geometry: drawingCanvas.previewGeometry.value.get(`shape:${shape.id}`) ?? props.drawingScene?.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id)?.geometry ?? shape.geometry })),
+  selection: () => props.selectedDrawingRefs ?? [], geometry: () => geometry.value, viewport: () => viewport.value, revision: () => props.workbookRevision, generation: () => props.workbookHistoryGeneration,
+  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  canEdit: shapeHandlesCanEdit, color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer,
+  select: id => emit('select-drawing', { kind: 'shape', id }), command: (id, input) => emit('context-command', id, input), focus: () => root.value?.focus({ preventScroll: true }),
+  capture: id => root.value?.setPointerCapture(id), release: id => { if (root.value?.hasPointerCapture(id)) root.value.releasePointerCapture(id) }, render: queueRender,
+})
+watch(smartArtCanvas.parent, value => { smartArtChildMode.value = !!value }, { flush: 'sync' })
 const shapeCanvas = useSheetShapeCanvas({ shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
-  preview: () => drawingCanvas.previewGeometry.value, contentPreview: shapeHandles.preview, visible: drawingVisible, render: queueRender })
+  preview: () => drawingCanvas.previewGeometry.value, contentPreview: id => smartArtCanvas.contentPreview(id) ?? shapeHandles.preview(id), visible: drawingVisible, render: queueRender })
 const imageCanvas = useSheetImageCanvas({
+  visible: id => !props.drawingScene || effectiveSheetDrawingProperties(props.drawingScene, { kind: 'image', id }).visible !== false,
   geometry: () => geometry.value, viewport: () => viewport.value, sheet: () => props.sheet,
   selectedId: () => props.selectedImageId, revision: () => props.workbookRevision, userId: () => props.currentUserId ?? 'local-user',
   selectedIds: () => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []),
@@ -1307,13 +1322,15 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   })
 }
 function onPointerDown(event: PointerEvent) {
-  if (gesturePointerId !== undefined || shapeHandles.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
+  if (active && !disposed) shapeHandles.preparePointer()
+  if (gesturePointerId !== undefined || shapeHandles.hasGesture() || smartArtCanvas.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
   if ((event.target as HTMLElement).closest('input, textarea')) return
   closeSlicerLevel()
   const position = point(event)
   const selectedControl = props.selectedDrawingRefs?.length === 1 ? props.selectedDrawingRefs[0] : undefined
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
   if (shapeHandles.begin(position, event)) return
+  if (smartArtCanvas.begin(position, event)) return
   if (drawingCanvas.begin(position, event)) return
   if (imageCanvas.begin(position, event)) {
     event.preventDefault(); event.stopPropagation(); root.value?.focus({ preventScroll: true })
@@ -1403,6 +1420,7 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (gesturePointerId !== undefined) clearValidationHover()
   if (onSlicerAntScrollMove(event)) { clearValidationHover(); return }
+  if (smartArtCanvas.move(point(event), event)) { clearValidationHover(); return }
   if (shapeHandles.move(point(event), event)) { clearValidationHover(); return }
   if (!shapeHandles.hasGesture() && shapeHandles.hit(point(event))) { clearValidationHover(); if (root.value) root.value.style.cursor = 'crosshair'; return }
   if (drawingCanvas.move(point(event), event)) { clearValidationHover(); return }
@@ -1443,6 +1461,7 @@ function onPointerUp(event: PointerEvent) {
   // still owns the active fill. A bubbled child loss cannot end that gesture.
   if (event.type === 'lostpointercapture' && event.target !== root.value) return
   if (onSlicerAntScrollUp(event)) return
+  if (smartArtCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (shapeHandles.end(point(event), event)) { clearPointerGesture(); return }
   if (drawingCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (imageCanvas.end(point(event), event)) { clearPointerGesture(); return }
@@ -1583,6 +1602,7 @@ function clearPointerGesture() {
   slicerLevelPress = undefined
   cancelSlicerAntScroll()
   shapeHandles.cancel()
+  smartArtCanvas.cancel()
   drawingCanvas.cancel()
   imageCanvas.cancel()
   const pointerId = gesturePointerId
@@ -1613,7 +1633,7 @@ function onDoubleClick(event: MouseEvent) {
   const p = point(event)
   if (drawingCanvas.enterGroup(p)) { event.preventDefault(); event.stopPropagation(); return }
   const drawingHit = drawingCanvas.pick(p)
-  if (drawingHit?.leaf.kind === 'shape') { emit('select-drawing', drawingHit.leaf); shapeAction(SHEET_SHAPE_COMMANDS.editText, { shapeId: drawingHit.leaf.id }); event.preventDefault(); event.stopPropagation(); return }
+  if (drawingHit?.leaf.kind === 'shape') { const wasInside = !!smartArtCanvas.parent.value; if (smartArtCanvas.enter(drawingHit.leaf.id, p)) { if (wasInside) smartArtCanvas.openText(); event.preventDefault(); event.stopPropagation(); return }; emit('select-drawing', drawingHit.leaf); shapeAction(SHEET_SHAPE_COMMANDS.editText, { shapeId: drawingHit.leaf.id }); event.preventDefault(); event.stopPropagation(); return }
   if (drawingHit?.leaf.kind === 'chart') { emitChartEvent(event, drawingHit); return }
   if (imageCanvas.editAt(p)) { event.preventDefault(); event.stopPropagation(); return }
   const content = drawingContentPoint(p, drawingHit)
@@ -1772,6 +1792,7 @@ function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): voi
   else if (kind === 'cut') emit('cut', event)
   else emit('paste', event)
 }
+function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) shapeHandles.cancel(true) }
 function onWheel(event: WheelEvent) {
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
@@ -1833,6 +1854,7 @@ function onKeydown(event: KeyboardEvent) {
     const menu = drawingCanvas.menuPosition.value
     if (menu) { event.preventDefault(); event.stopPropagation(); drawingContextPosition.value = { x: menu.left, y: menu.top + 34 }; drawingContextOpen.value = true; return }
   }
+  if (smartArtCanvas.keydown(event)) return
   if (shapeHandles.keydown(event)) return
   if (drawingCanvas.keydown(event)) return
   if (imageCanvas.keydown(event)) return
@@ -2099,7 +2121,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="shapeHandles.keyup"
     @beforeinput.capture="nativeInput.capture($event, 'beforeinput')" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
-    @focusin.capture="onEditorSelectionCapture" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
+    @focusin.capture="onEditorSelectionCapture" @focusout="onShapeHandleFocusOut" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
     @pointerdown.capture="onEditorPointerDownCapture" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
     @pointercancel="onPointerUp" @lostpointercapture="onPointerUp" @dblclick="onDoubleClick" @contextmenu="onContextMenu"
     @pointerleave="clearValidationHover"
@@ -2117,7 +2139,13 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       @level-close="id => { if (timelineMenuId === id && slicerMenuPaneKey === pane.key) closeSlicerLevel(true) }"
       @scroll-pointer="beginSlicerAntScroll" @scroll-change="previewSlicerAntScroll" @scroll-complete="finishSlicerAntScroll"
       @scroll-leave="leaveSlicerAntScroll" @cancel="cancelSlicerControl" @retry="id => emit('slicer-retry', id)" />
-    <div v-if="drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
+    <div v-if="smartArtCanvas.menuPosition.value&&shapeToolbarVisible!==false" class="sheet-drawing-float-menu" role="toolbar" aria-label="SmartArt 对象工具" :style="{left:`${smartArtCanvas.menuPosition.value.left}px`,top:`${smartArtCanvas.menuPosition.value.top}px`,background:token.colorBgElevated,borderColor:token.colorBorder}" @pointerdown.stop @dblclick.stop @keydown.stop>
+      <Form layout="inline" :disabled="!smartArtCanvas.editable.value"><FormItem><SheetShapeColor :color="smartArtCanvas.presentation.value?.data.fill?.color" :disabled="!smartArtCanvas.editable.value" @select="color=>smartArtCanvas.patch({fill:{kind:'solid',color:String(color)}})" /></FormItem><FormItem><Button size="small" :disabled="!smartArtCanvas.editable.value||smartArtCanvas.presentation.value?.role==='image'||smartArtCanvas.presentation.value?.role==='connector'" @click="smartArtCanvas.openText">编辑文字</Button></FormItem><FormItem><Button size="small" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">SmartArt 设计</Button></FormItem><FormItem><Button size="small" @click="smartArtCanvas.cancel(true)">完成</Button></FormItem></Form>
+    </div>
+    <div v-if="smartArtCanvas.textEdit.value" class="sheet-smart-art-text-clip" :style="smartArtCanvas.textClip.value" @pointerdown.stop @dblclick.stop @keydown.stop="smartArtCanvas.keydown">
+      <Form class="sheet-smart-art-text-editor" :style="smartArtCanvas.textStyle.value" layout="vertical" :disabled="!smartArtCanvas.editable.value"><FormItem><Input.TextArea :ref="smartArtCanvas.setTextInput" v-model:value="smartArtCanvas.draft.value" :style="{width:'100%',height:'100%',resize:'none'}" @compositionstart="smartArtCanvas.composing.value=true" @compositionend="smartArtCanvas.composing.value=false" @blur="smartArtCanvas.confirmText" /></FormItem></Form>
+    </div>
+    <div v-if="!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
       <Button v-if="drawingMenuShape" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.format)">形状格式</Button>
@@ -2144,6 +2172,8 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     <Alert v-if="drawingCanvas.error.value" class="sheet-drawing-error" type="error" :title="drawingCanvas.error.value" show-icon closable @close="drawingCanvas.error.value = ''" @pointerdown.stop />
     <Alert v-if="shapeCanvas.errors.value.length" class="sheet-drawing-error" type="error" :title="shapeCanvas.errors.value.join('；')" show-icon @pointerdown.stop />
     <Alert v-if="shapeHandles.error.value" class="sheet-drawing-error" type="error" :title="shapeHandles.error.value" show-icon closable @close="shapeHandles.error.value = ''" @pointerdown.stop />
+    <Alert v-if="smartArtCanvas.error.value" class="sheet-drawing-error" type="error" :title="smartArtCanvas.error.value" show-icon closable @close="smartArtCanvas.error.value=''" @pointerdown.stop />
+    <Alert v-else-if="shapeHandles.siteWarning.value" class="sheet-drawing-error" type="warning" :title="shapeHandles.siteWarning.value" show-icon @pointerdown.stop />
     <div v-if="imageCanvas.menuPosition.value && selectedImageId" class="sheet-image-float-menu" role="toolbar" aria-label="图片工具"
       :style="{ left: `${imageCanvas.menuPosition.value.left}px`, top: `${imageCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
@@ -2258,6 +2288,9 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
 .canvas-surface-error { position: absolute; z-index: 4; top: 12px; inset-inline-start: 12px; max-width: calc(100% - 24px); }
 .sheet-image-float-menu { position: absolute; z-index: 5; display: flex; gap: 4px; padding: 3px; border: 1px solid; border-radius: 4px; }
 .sheet-drawing-float-menu { position: absolute; z-index: 6; display: flex; gap: 4px; padding: 3px; border: 1px solid; border-radius: 4px; }
+.sheet-smart-art-text-clip { position: absolute; z-index: 7; overflow: hidden; pointer-events: none; }
+.sheet-smart-art-text-editor { position: absolute; pointer-events: auto; }
+.sheet-smart-art-text-editor :deep(.ant-form-item), .sheet-smart-art-text-editor :deep(.ant-form-item-control), .sheet-smart-art-text-editor :deep(.ant-form-item-control-input), .sheet-smart-art-text-editor :deep(.ant-form-item-control-input-content) { height:100%; margin:0; }
 .sheet-drawing-context-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .sheet-drawing-context-anchor > span { display: block; width: 1px; height: 1px; }
 .sheet-drawing-error { position: absolute; z-index: 7; top: 32px; left: 48px; max-width: calc(100% - 70px); }

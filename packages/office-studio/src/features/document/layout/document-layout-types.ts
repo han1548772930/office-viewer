@@ -7,6 +7,8 @@ import type { DocumentNoteKind } from '../notes/document-note-types'
 import type { DocumentImageCrop, DocumentImageWrappingStyle } from '../images/document-image-model'
 import type { DocumentImageBox } from './document-image-layout'
 import type { DocumentDrawingShapeDTO } from '../../../domain/document-shapes'
+import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
+import type {DocumentChartGlyph} from './document-chart-layout'
 import type { DocumentShapeGlyph, DocumentShapeLayoutGroup } from './document-shape-layout'
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
@@ -20,11 +22,13 @@ export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: st
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
   shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
+  charts?:ReadonlyMap<string,DocumentDrawingChartDTO>
   shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
+  drawingGroups?:ReadonlyMap<string,DocumentShapeLayoutGroup>
   references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
 }
-export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
+export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
@@ -53,6 +57,8 @@ export interface LayoutCell extends LayoutRect, Partial<LayoutFlowLocation> {
   borders?: Record<DocumentTableBorderSide, DocumentTableBorder>; continuedBefore?: boolean; continuedAfter?: boolean; repeatedHeader?: boolean
 }
 export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
+  drawingGroupId?:string
+  localGeometry?:import('../../../domain/drawing-affine').DrawingAffineGeometry
   host?: DocumentAuxiliaryBlockHost
   blockId: string; src: string; alt: string; page: number; clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }

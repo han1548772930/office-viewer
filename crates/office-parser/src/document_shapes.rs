@@ -4,23 +4,27 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::io::{BufReader,Cursor,Read,Write};
 use serde_json::{Value,json};
 use zip::{ZipArchive,ZipWriter,write::FileOptions};
-use office_io_common::{document_shape as contract,document_custom_xml as opc,sheet_shape as shapes,conditional_format_xml::{self as xml,Element}};
+use office_io_common::{document_shape as contract,document_custom_xml as opc,document_drawing_package as native_package,sheet_shape as shapes,conditional_format_xml::{self as xml,Element}};
 use duke_pages::{DocModel,StructuredDocument,DocumentBlock,BlockDetails};
 use crate::document_story_source::{SourceAddress,stories,collect};
+#[path="document_shape_text.rs"] mod text;
+#[path="document_charts.rs"] mod charts;
+pub(crate) use text::restore_text_documents;
 #[derive(Default)]
-pub(crate) struct Restoration {pub sanitized_package:Option<Vec<u8>>,pub shapes:Vec<Value>,pub drawing_state:Option<Value>,pub retained_native:Vec<Value>,pub warnings:Vec<String>,pub markers:BTreeMap<String,Value>,fresh_count:usize,current_groups:Vec<Value>,current_roots:Vec<Value>}
+pub(crate) struct Restoration {pub sanitized_package:Option<Vec<u8>>,pub shapes:Vec<Value>,pub charts:Vec<Value>,pub drawing_state:Option<Value>,pub retained_native:Vec<Value>,pub warnings:Vec<String>,pub markers:BTreeMap<String,Value>,fresh_count:usize,current_groups:Vec<Value>,current_roots:Vec<Value>}
 fn invalid(message:&str)->String{format!("DOCUMENT_SHAPE_NATIVE_INVALID: {message}")}
 fn read(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str,maximum:usize)->Result<Vec<u8>,String>{let file=archive.by_name(path).map_err(|e|invalid(&e.to_string()))?;if file.size()>maximum as u64{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}let mut bytes=Vec::new();file.take(maximum as u64+1).read_to_end(&mut bytes).map_err(|e|invalid(&e.to_string()))?;if bytes.len()>maximum{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}Ok(bytes)}
 fn text(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str)->Result<String,String>{opc::decode_xml_text(&read(archive,path,16*1024*1024)?,16*1024*1024).map(|value|value.0)}
 fn relations(archive:&mut ZipArchive<Cursor<&[u8]>>,part:&str)->Result<Vec<opc::CustomXmlRelationship>,String>{let name=opc::relationship_part(part);let exists=match archive.by_name(&name){Ok(_)=>true,Err(zip::result::ZipError::FileNotFound)=>false,Err(e)=>return Err(invalid(&e.to_string()))};if exists{opc::relationships(&text(archive,&name)?)}else{Ok(Vec::new())}}
-fn resources(archive:&mut ZipArchive<Cursor<&[u8]>>,part:&str,drawing:&Element,relations:&[opc::CustomXmlRelationship])->Result<Vec<shapes::Resource>,String>{
-    fn collect(node:&Element,ids:&mut BTreeSet<String>){for(name,value)in &node.attrs{if node.attribute_namespaces.get(name).is_some_and(|ns|ns==shapes::REL_NS||ns=="http://purl.oclc.org/ooxml/officeDocument/relationships"){ids.insert(value.clone());}}for child in &node.children{collect(child,ids);}}
-    let mut used=BTreeSet::new();collect(drawing,&mut used);let mut result=Vec::new();let types=xml::parse(&text(archive,"[Content_Types].xml")?)?;
-    for id in used{let relationship=relations.iter().find(|r|r.id==id).ok_or_else(||invalid("missing native shape relationship"))?;let kind=relationship.kind.rsplit('/').next().unwrap_or("");if !["image","hyperlink"].contains(&kind){return Err(invalid("shape dependency needs an additional typed adapter"));}
-        if relationship.external{result.push(shapes::Resource{id,kind:kind.into(),target:Some(relationship.target.clone()),mime_type:None,data_base64:None});continue;}
-        let path=opc::resolve_target(part,&relationship.target)?;let mime=types.children.iter().find(|n|n.name=="Override"&&n.attribute_ns("","PartName").is_some_and(|name|name.trim_start_matches('/')==path)).or_else(||types.children.iter().find(|n|n.name=="Default"&&n.attribute_ns("","Extension").is_some_and(|ext|path.rsplit('.').next().is_some_and(|value|value.eq_ignore_ascii_case(ext))))).and_then(|n|n.attribute_ns("","ContentType")).ok_or_else(||invalid("shape image has no MIME type"))?;
-        let bytes=read(archive,&path,8*1024*1024)?;result.push(shapes::Resource{id,kind:kind.into(),target:None,mime_type:Some(mime.into()),data_base64:Some(opc::encode_resource(&bytes))});
-    }Ok(result)
+fn package(archive:&mut ZipArchive<Cursor<&[u8]>>,part:&str,drawing:&Element,relationships:&[opc::CustomXmlRelationship])->Result<native_package::Package,String>{
+    let types=xml::parse(&text(archive,"[Content_Types].xml")?)?;
+    let relationships=relationships.iter().cloned().map(native_package::Relationship::from).collect::<Vec<_>>();
+    native_package::capture(part,drawing,&relationships,|path|{
+        let mime=types.children.iter().find(|node|node.name=="Override"&&node.attribute_ns("","PartName").is_some_and(|name|name.trim_start_matches('/')==path)).or_else(||types.children.iter().find(|node|node.name=="Default"&&node.attribute_ns("","Extension").is_some_and(|extension|path.rsplit('.').next().is_some_and(|value|value.eq_ignore_ascii_case(extension))))).and_then(|node|node.attribute_ns("","ContentType")).ok_or_else(||invalid("native dependency has no MIME content type"))?;
+        let zip_name=opc::zip_part_name(path)?;let bytes=read(archive,&zip_name,native_package::MAX_PART_BYTES)?;
+        let relationships=relations(archive,path)?.into_iter().map(native_package::Relationship::from).collect();
+        Ok((mime.into(),bytes,relationships))
+    })
 }
 fn native_position(node:&Element,vertical:bool)->Result<Value,String>{
     let values=if vertical{["page","paragraph","line","margin","topMargin","bottomMargin","insideMargin","outsideMargin"]}else{["page","column","character","margin","insideMargin","outsideMargin","leftMargin","rightMargin"]};let basis=node.attribute_ns("","relativeFrom").and_then(|name|values.iter().position(|value|*value==name)).ok_or_else(||invalid("unknown native shape positioning basis"))?;let mut value=json!({"relativeFrom":basis});
@@ -31,16 +35,20 @@ fn to_xdr_shape(node:&Element,identity:Option<&Element>)->Result<Element,String>
     let mut props=node.children.iter().find(|n|n.name=="cNvPr").or(identity).ok_or_else(||invalid("native Word shape has no identity"))?.clone();props.name="cNvPr".into();props.namespace=shapes::DRAWING_NS.into();props.qualified_name="xdr:cNvPr".into();nv.push(props);
     if let Some(props)=node.children.iter().find(|n|if connector{n.name=="cNvCnPr"||n.name=="cNvCxnSpPr"}else{n.name=="cNvSpPr"}){let mut props=props.clone();props.namespace=shapes::DRAWING_NS.into();props.name=if connector{"cNvCxnSpPr"}else{"cNvSpPr"}.into();props.qualified_name=format!("xdr:{}",props.name);nv.push(props);}shape.push(nv);
     let mut props=node.children.iter().find(|n|n.name=="spPr").ok_or_else(||invalid("native WPS shape has no properties"))?.clone();props.namespace=shapes::DRAWING_NS.into();props.qualified_name="xdr:spPr".into();shape.push(props);
+    if let Some(style)=node.children.iter().find(|child|child.name=="style"){let mut style=style.clone();style.namespace=shapes::DRAWING_NS.into();style.qualified_name="xdr:style".into();shape.push(style);}
     if let Some(body)=node.children.iter().find(|n|n.name=="txbx").and_then(|n|n.children.iter().find(|n|n.name=="txbxContent")){
         let mut tx=Element::prefixed(shapes::DRAWING_NS,"xdr","txBody");if let Some(props)=node.children.iter().find(|n|n.name=="bodyPr"){let mut props=props.clone();props.namespace=shapes::MAIN_NS.into();props.qualified_name="a:bodyPr".into();tx.push(props);}
         for paragraph in body.children.iter().filter(|n|n.name=="p"){
-            let mut p=Element::prefixed(shapes::MAIN_NS,"a","p");for run in paragraph.children.iter().filter(|n|n.name=="r"){
+            let mut p=Element::prefixed(shapes::MAIN_NS,"a","p");if let Some(alignment)=paragraph.children.iter().find(|node|node.is(contract::WORD_NS,"pPr")).and_then(|props|props.children.iter().find(|node|node.is(contract::WORD_NS,"jc"))).and_then(|node|node.attribute_ns(contract::WORD_NS,"val")){let mut properties=Element::prefixed(shapes::MAIN_NS,"a","pPr");properties.set_attr("algn",match alignment{"center"=>"ctr","right"|"end"=>"r","both"=>"just","distribute"=>"dist",_=>"l"});p.push(properties);}
+            fn word_runs<'a>(node:&'a Element,link:Option<&'a str>,output:&mut Vec<(&'a Element,Option<&'a str>)>){if node.is(contract::WORD_NS,"r"){output.push((node,link));return;}let link=if node.is(contract::WORD_NS,"hyperlink"){node.attribute_ns(shapes::REL_NS,"id")}else{link};for child in &node.children{word_runs(child,link,output);}}
+            let mut runs=Vec::new();word_runs(paragraph,None,&mut runs);for(run,link)in runs{
                 let mut r=Element::prefixed(shapes::MAIN_NS,"a","r");let mut props=Element::prefixed(shapes::MAIN_NS,"a","rPr");if let Some(style)=run.children.iter().find(|n|n.name=="rPr"){
                     for(key,target)in[("b","b"),("i","i")]{if let Some(flag)=style.children.iter().find(|n|n.name==key){props.set_attr(target,if flag.attribute_ns(contract::WORD_NS,"val").is_some_and(|v|v=="0"||v=="false"){"0"}else{"1"});}}
+                    for(key,target,on,off)in[("u","u","sng","none"),("strike","strike","sngStrike","noStrike")]{if let Some(flag)=style.children.iter().find(|node|node.name==key){props.set_attr(target,if flag.attribute_ns(contract::WORD_NS,"val").is_some_and(|value|value=="0"||value=="false"||value=="none"){off}else{on});}}
                     if let Some(size)=style.children.iter().find(|n|n.name=="sz").and_then(|n|n.attribute_ns(contract::WORD_NS,"val")).and_then(|s|s.parse::<f64>().ok()){props.set_attr("sz",(size*50.0).round().to_string());}
                     if let Some(font)=style.children.iter().find(|n|n.name=="rFonts").and_then(|n|n.attribute_ns(contract::WORD_NS,"ascii")){let mut latin=Element::prefixed(shapes::MAIN_NS,"a","latin");latin.set_attr("typeface",font);props.push(latin);}
                     if let Some(color)=style.children.iter().find(|n|n.name=="color").and_then(|n|n.attribute_ns(contract::WORD_NS,"val")){let mut fill=Element::prefixed(shapes::MAIN_NS,"a","solidFill");let mut rgb=Element::prefixed(shapes::MAIN_NS,"a","srgbClr");rgb.set_attr("val",color);fill.push(rgb);props.push(fill);}
-                }r.push(props);for text in run.children.iter().filter(|n|n.name=="t"){let mut t=Element::prefixed(shapes::MAIN_NS,"a","t");t.set_text(&text.text);r.push(t);}p.push(r);
+                }if let Some(link)=link{let mut hyperlink=Element::prefixed(shapes::MAIN_NS,"a","hlinkClick");hyperlink.set_attr_ns(shapes::REL_NS,"r:id",link);props.push(hyperlink);}r.push(props);let mut content=String::new();for child in &run.children{if child.is(contract::WORD_NS,"t"){content.push_str(&child.text);}else if child.is(contract::WORD_NS,"tab"){content.push('\t');}else if child.is(contract::WORD_NS,"br")||child.is(contract::WORD_NS,"cr"){content.push('\n');}}let mut t=Element::prefixed(shapes::MAIN_NS,"a","t");t.set_text(content);r.push(t);p.push(r);
             }tx.push(p);
         }shape.push(tx);
     }Ok(shape)
@@ -50,7 +58,12 @@ fn to_xdr_group(node:&Element,identity:Option<&Element>)->Result<Element,String>
     let props=node.children.iter().find(|child|child.name=="cNvPr").or(identity).ok_or_else(||invalid("Word group has no native identity"))?;
     let mut props=props.clone();props.name="cNvPr".into();props.namespace=shapes::DRAWING_NS.into();props.qualified_name="xdr:cNvPr".into();nonvisual.push(props);nonvisual.push(Element::prefixed(shapes::DRAWING_NS,"xdr","cNvGrpSpPr"));group.push(nonvisual);
     let mut properties=node.children.iter().find(|child|child.name=="grpSpPr").ok_or_else(||invalid("Word group has no properties"))?.clone();properties.namespace=shapes::DRAWING_NS.into();properties.qualified_name="xdr:grpSpPr".into();group.push(properties);
-    for child in &node.children{if child.is(contract::WPS_NS,"wsp"){group.push(to_xdr_shape(child,None)?);}else if child.namespace==contract::WPG_NS&&["wgp","grpSp"].contains(&child.name.as_str()){group.push(to_xdr_group(child,None)?);}else if !["cNvPr","cNvGrpSpPr","grpSpPr"].contains(&child.name.as_str()){return Err(invalid("Word group member requires another native drawing adapter"));}}
+    for child in &node.children{if child.is(contract::WPS_NS,"wsp"){group.push(to_xdr_shape(child,None)?);}else if child.namespace==contract::WPG_NS&&["wgp","grpSp"].contains(&child.name.as_str()){group.push(to_xdr_group(child,None)?);}else if child.is("http://schemas.openxmlformats.org/drawingml/2006/picture","pic"){
+        fn picture(node:&mut Element){if node.namespace=="http://schemas.openxmlformats.org/drawingml/2006/picture"{node.namespace=shapes::DRAWING_NS.into();node.qualified_name=format!("xdr:{}",node.name);}for child in &mut node.children{picture(child);}}let mut child=node.detached_child(child);picture(&mut child);group.push(child);
+    }else if child.is(contract::WPG_NS,"graphicFrame"){
+        let mut frame=Element::prefixed(shapes::DRAWING_NS,"xdr","graphicFrame");let mut nv=Element::prefixed(shapes::DRAWING_NS,"xdr","nvGraphicFramePr");for name in ["cNvPr","cNvFrPr"]{if let Some(properties)=child.children.iter().find(|node|node.name==name){let mut properties=properties.clone();properties.namespace=shapes::DRAWING_NS.into();properties.name=if name=="cNvFrPr"{"cNvGraphicFramePr"}else{name}.into();properties.qualified_name=format!("xdr:{}",properties.name);nv.push(properties);}}frame.push(nv);
+        if let Some(transform)=child.children.iter().find(|node|node.name=="xfrm"){let mut transform=transform.clone();transform.namespace=shapes::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();frame.push(transform);}if let Some(graphic)=child.children.iter().find(|node|shapes::native::main(node,"graphic")){frame.push(graphic.clone());}group.push(frame);
+    }else if !["cNvPr","cNvGrpSpPr","grpSpPr"].contains(&child.name.as_str()){return Err(invalid("Word group member requires another native drawing adapter"));}}
     Ok(group)
 }
 fn current_placement(drawing:&Element,part:&str,id:u32)->Result<Value,String>{
@@ -62,23 +75,80 @@ fn current_placement(drawing:&Element,part:&str,id:u32)->Result<Value,String>{
     if let Some(wrap)=wp.children.iter().find(|node|node.name=="wrapSquare"){placement["wrapSide"]=json!(match wrap.attribute_ns("","wrapText"){Some("left")=>"left",Some("right")=>"right",Some("largest")=>"largest",_=>"both"});}
     placement["layer"]=json!(wp.attribute_ns("","relativeHeight").and_then(|value|value.parse::<u32>().ok()).unwrap_or(0).min(1_000_000));Ok(placement)
 }
-fn current_group(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resource>,previous:Option<&contract::GroupProjection>)->Result<shapes::native_groups::GroupRead,String>{
+fn unmapped_word_text(drawing:&Element)->Vec<String>{
+    fn inspect(node:&Element,unmapped:&mut bool){
+        if node.namespace!=contract::WORD_NS||!["txbxContent","p","r","pPr","rPr","t","tab","br","cr","hyperlink","b","i","u","strike","sz","rFonts","color","jc"].contains(&node.name.as_str()){*unmapped=true;}
+        if node.is(contract::WORD_NS,"u")&&node.attribute_ns(contract::WORD_NS,"val").is_some_and(|value|!["single","none","0","false"].contains(&value)){*unmapped=true;}
+        if node.is(contract::WORD_NS,"hyperlink")&&node.attribute_ns(shapes::REL_NS,"id").is_none(){*unmapped=true;}
+        if node.is(contract::WORD_NS,"color")&&node.attribute_ns(contract::WORD_NS,"val").is_none_or(|value|value.len()!=6||!value.bytes().all(|byte|byte.is_ascii_hexdigit())){*unmapped=true;}
+        for child in &node.children{inspect(child,unmapped);}
+    }
+    let mut unmapped=false;for content in drawing.descendants("txbxContent"){inspect(&content,&mut unmapped);}
+    if unmapped{vec!["DOCUMENT_SHAPE_NATIVE_STRUCTURED_TEXT_SOURCE".into()]}else{Vec::new()}
+}
+fn chart_frame(node:&Element)->Result<shapes::Affine,String>{
+    let transform=node.children.iter().find(|node|node.name=="xfrm").ok_or_else(||invalid("chart frame has no transform"))?;let position=shapes::native::child(transform,"off").ok_or_else(||invalid("chart frame has no offset"))?;let extent=shapes::native::child(transform,"ext").ok_or_else(||invalid("chart frame has no extent"))?;
+    let number=|node:&Element,key:&str,default:f64|node.attribute_ns("",key).map(|value|value.parse::<f64>().ok().filter(|value|value.is_finite()&&value.abs()<=1e16).ok_or_else(||invalid("invalid chart transform coordinate"))).transpose().map(|value|value.unwrap_or(default));
+    let(width,height)=(number(extent,"cx",0.0)?/9525.0,number(extent,"cy",0.0)?/9525.0);let(x,y)=(number(position,"x",0.0)?/9525.0,number(position,"y",0.0)?/9525.0);let(sin,cos)=(number(transform,"rot",0.0)?/60000.0).to_radians().sin_cos();let sx=if transform.attribute_ns("","flipH").is_some_and(|value|value=="1"||value=="true"){-1.0}else{1.0};let sy=if transform.attribute_ns("","flipV").is_some_and(|value|value=="1"||value=="true"){-1.0}else{1.0};let(a,b,c,d)=(cos*sx,sin*sx,-sin*sy,cos*sy);let frame=shapes::Affine{width,height,matrix:shapes::Matrix{a,b,c,d,e:x+width/2.0-a*width/2.0-c*height/2.0,f:y+height/2.0-b*width/2.0-d*height/2.0}};frame.validate()?;Ok(frame)
+}
+fn current_group(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resource>,previous:Option<&contract::GroupProjection>,archive:&mut ZipArchive<Cursor<&[u8]>>,theme_xml:Option<&String>)->Result<shapes::native_groups::GroupRead,String>{
     let source=drawing.descendants("wgp").into_iter().find(|node|node.namespace==contract::WPG_NS).ok_or_else(||invalid("Word group has no real root"))?;
     let identity=drawing.descendants("docPr").into_iter().find(|node|node.namespace==contract::WP_NS).ok_or_else(||invalid("Word group has no drawing identity"))?;
     let mut anchor=Element::prefixed(shapes::DRAWING_NS,"xdr","absoluteAnchor");anchor.push(to_xdr_group(&source,Some(&identity))?);
-    let mut ids=previous.map(|group|group.child_ids.iter().map(|(id,native_id)|(native_id.to_string(),id.clone())).collect::<BTreeMap<_,_>>()).unwrap_or_default();
+    let mut ids=previous.map(|group|group.child_ids.iter().chain(group.image_ids.iter()).chain(group.chart_ids.iter()).map(|(id,native_id)|(native_id.to_string(),id.clone())).collect::<BTreeMap<_,_>>()).unwrap_or_default();
     for native_id in shapes::native::anchor_ids(&anchor)?{ids.entry(native_id.to_string()).or_insert_with(||format!("office-shape-{part}-{native_id}"));}
-    let mut decoded=shapes::native_groups::read(&anchor,"native-docs",resources.clone(),&ids,&format!("office-doc-{part}-{id}"))?;
+    let mut embedded=BTreeMap::new();
+    for frame in source.descendants("graphicFrame").into_iter().filter(|frame|frame.is(contract::WPG_NS,"graphicFrame")){
+        let native_id=frame.children.iter().find(|node|node.name=="cNvPr").and_then(|node|node.attribute_ns("","id")).and_then(|id|id.parse::<u32>().ok()).ok_or_else(||invalid("Word graphic frame has no actual identity"))?;
+        let data=frame.children.iter().find(|node|shapes::native::main(node,"graphic")).and_then(|graphic|graphic.children.iter().find(|node|shapes::native::main(node,"graphicData"))).ok_or_else(||invalid("Word graphic frame has no data"))?;
+        if data.attribute_ns("","uri")==Some("http://schemas.openxmlformats.org/drawingml/2006/diagram"){
+            let transformed=anchor.descendants("graphicFrame").into_iter().find(|frame|frame.descendants("cNvPr").first().and_then(|node|node.attribute_ns("","id"))==Some(native_id.to_string().as_str())).ok_or_else(||invalid("Word diagram frame conversion is missing"))?;
+            let geometry=chart_frame(&transformed)?;if let Some(diagram)=crate::smart_art_package::read(archive,part,data,(geometry.width,geometry.height),theme_xml.cloned())?{
+                let shape:shapes::Shape=serde_json::from_value(json!({"id":ids.get(&native_id.to_string()).cloned().unwrap_or_else(||format!("office-shape-{part}-{native_id}")),"geometry":geometry,"source":{"kind":"preset","preset":"smartArt"},"shapeData":{"version":1,"smartArt":diagram.smart_art},"metadata":{"officeSmartArtSource":diagram.source}})).map_err(|error|invalid(&error.to_string()))?;embedded.insert(native_id,shape);
+            }
+        }
+    }
+    let mut decoded=shapes::native_groups::read_with_embedded_shapes(&anchor,"native-docs",resources.clone(),&ids,&format!("office-doc-{part}-{id}"),&embedded)?;
     for shape in &mut decoded.shapes{
         shape.sheet_id=None;let native_id=ids.iter().find_map(|(native_id,shape_id)|(shape_id==&shape.id).then(||native_id.parse::<u32>().ok()).flatten()).ok_or_else(||invalid("missing Word group member native ID"))?;
         let mut placement=current_placement(drawing,part,native_id)?;placement["anchor"]["runId"]=json!(format!("office-shape-run-{part}-{native_id}"));shape.placement=Some(placement);
         let baseline=shapes::semantic(shape)?;if let Some(source)=shape.metadata.as_mut().and_then(|metadata|metadata.get_mut("officeShapeSource")){source["baseline"]=baseline;}
+        if let Some(mut object)=source.descendants("wsp").into_iter().find(|node|node.is(contract::WPS_NS,"wsp")&&node.children.iter().find(|node|node.name=="cNvPr").and_then(|node|node.attribute_ns("","id"))==Some(native_id.to_string().as_str())){
+            object.replace_children(|node|node.is(contract::WPS_NS,"cNvPr"),Vec::new());
+            let mut standalone=drawing.clone();
+            if let Some(wp)=standalone.children.iter_mut().find(|node|node.namespace==contract::WP_NS&&["inline","anchor"].contains(&node.name.as_str())){
+                if let Some(identity)=wp.children.iter_mut().find(|node|node.is(contract::WP_NS,"docPr")){identity.set_attr("id",native_id.to_string());}
+                if let Some(graphic)=wp.children.iter_mut().find(|node|shapes::native::main(node,"graphic")){
+                    if let Some(data)=graphic.children.iter_mut().find(|node|shapes::native::main(node,"graphicData")){data.set_attr("uri",contract::WPS_NS);data.replace_children(|_|true,vec![object]);}
+                }
+            }
+            let value=serde_json::to_value(&*shape).map_err(|error|invalid(&error.to_string()))?;let baseline=contract::semantic(&value);
+            shape.metadata.get_or_insert_with(||json!({}))["officeDocumentShapeSource"]=json!({"version":1,"partName":part,"nativeId":native_id,"drawingXml":standalone.render(),"resources":resources,"baseline":baseline,"flattenedGroup":true,"unresolved":unmapped_word_text(&standalone)});
+        }
         if let Some(prior)=previous.and_then(|group|group.authors.iter().find(|author|author["id"].as_str()==Some(&shape.id))){shape.metadata.get_or_insert_with(||json!({}))["retainedShapeAuthors"]=json!([prior]);}
     }
+    for image in &mut decoded.images{
+        let frame=office_io_common::sheet_image::geometry(image)?;let native_id=image.get("metadata").and_then(|metadata|metadata.get("officeImageSource")).and_then(|source|source.get("anchorXml")).and_then(Value::as_str).map(xml::parse).transpose()?.and_then(|anchor|anchor.descendants("cNvPr").first().and_then(|node|node.attribute_ns("","id")).and_then(|id|id.parse::<u32>().ok())).ok_or_else(||invalid("group picture has no real native identity"))?;
+        let placement=current_placement(drawing,part,native_id)?;let(width,height)=(frame.width*frame.matrix.a.hypot(frame.matrix.b),frame.height*frame.matrix.c.hypot(frame.matrix.d));
+        let mut document=json!({"src":image["resource"]["source"],"alt":image["altText"],"width":width,"height":height,"drawingGeometry":frame,"angle":frame.matrix.b.atan2(frame.matrix.a).to_degrees().rem_euclid(360.0),"flipX":false,"flipY":frame.matrix.a*frame.matrix.d-frame.matrix.b*frame.matrix.c<0.0,"keepAspectRatio":image["keepRatio"],"wrappingStyle":placement["wrappingStyle"],"mimeType":image["resource"]["mimeType"],"resourceId":image["resource"]["id"],"byteLength":image["resource"]["byteLength"]});
+        if document["byteLength"].as_u64()==Some(0){document.as_object_mut().unwrap().remove("byteLength");}
+        for key in ["positionH","positionV","distances","wrapSide","layer"]{if let Some(value)=placement.get(key){document[key]=value.clone();}}
+        if let Some(crop)=image.get("crop"){let(left,right,top,bottom)=(crop["left"].as_f64().unwrap_or(0.0),crop["right"].as_f64().unwrap_or(0.0),crop["top"].as_f64().unwrap_or(0.0),crop["bottom"].as_f64().unwrap_or(0.0));document["crop"]=json!({"left":left/(frame.width+left+right),"right":right/(frame.width+left+right),"top":top/(frame.height+top+bottom),"bottom":bottom/(frame.height+top+bottom)});}
+        let current=image.clone();let id=image["id"].clone();*image=json!({"id":id,"image":document,"placement":placement,"metadata":{"officeDocumentImageGeometry":frame,"officeDocumentImageSource":{"version":1,"sheetImageSource":current["metadata"]["officeImageSource"],"baseline":document},"officeImportedImageId":id}});
+    }
+    for chart in &mut decoded.charts{
+        let native_id=chart["nativeId"].as_u64().and_then(|id|u32::try_from(id).ok()).ok_or_else(||invalid("Word group chart has no actual identity"))?;let frame=source.descendants("graphicFrame").into_iter().find(|frame|frame.children.iter().find(|node|node.name=="cNvPr").and_then(|node|node.attribute_ns("","id"))==Some(native_id.to_string().as_str())).ok_or_else(||invalid("Word group chart has no actual frame"))?;
+        let data=frame.descendants("graphicData").into_iter().find(|node|shapes::native::main(node,"graphicData")).ok_or_else(||invalid("Word group chart has no graphicData"))?;let geometry:shapes::Affine=serde_json::from_value(chart["geometry"].clone()).map_err(|error|invalid(&error.to_string()))?;
+        let previous=previous.and_then(|group|group.charts.iter().find(|author|author.get("id")==chart.get("id")));let mut author=charts::read(archive,part,&data,geometry,current_placement(drawing,part,native_id)?,previous,theme_xml)?;author["id"]=chart["id"].clone();let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;*chart=author;
+    }
     let root_id=decoded.root["id"].as_str().ok_or_else(||invalid("decoded group has no owner"))?.to_owned();
-    let baseline=json!({"authors":decoded.shapes.iter().map(|shape|Ok((shape.id.clone(),contract::semantic(&serde_json::to_value(shape).map_err(|error|invalid(&error.to_string()))?)))).collect::<Result<BTreeMap<_,_>,String>>()?,"groups":decoded.groups.iter().map(|group|{let mut group=group.clone();let key=group["id"].as_str().unwrap().to_owned();group.as_object_mut().unwrap().remove("metadata");group.as_object_mut().unwrap().remove("host");(key,group)}).collect::<BTreeMap<_,_>>()});
+    let mut baseline=json!({"authors":decoded.shapes.iter().map(|shape|Ok((shape.id.clone(),contract::semantic(&serde_json::to_value(shape).map_err(|error|invalid(&error.to_string()))?)))).collect::<Result<BTreeMap<_,_>,String>>()?,"groups":decoded.groups.iter().map(|group|{let mut group=group.clone();let key=group["id"].as_str().unwrap().to_owned();group.as_object_mut().unwrap().remove("metadata");group.as_object_mut().unwrap().remove("host");(key,group)}).collect::<BTreeMap<_,_>>()});
+    if !decoded.images.is_empty(){baseline["images"]=json!(decoded.images.iter().map(|image|(image["id"].as_str().unwrap().to_owned(),contract::semantic(image))).collect::<BTreeMap<_,_>>());}
+    if !decoded.charts.is_empty(){baseline["charts"]=json!(decoded.charts.iter().map(|chart|(chart["id"].as_str().unwrap().to_owned(),contract::semantic(chart))).collect::<BTreeMap<_,_>>());}
+    let image_ids=decoded.images.iter().map(|image|{let id=image["id"].as_str().unwrap();let native_id=ids.iter().find_map(|(native_id,domain_id)|(domain_id==id).then_some(native_id.clone())).unwrap();(native_id,id.to_owned())}).collect::<BTreeMap<_,_>>();
+    let chart_ids=decoded.charts.iter().map(|chart|{let id=chart["id"].as_str().unwrap();let native_id=ids.iter().find_map(|(native_id,domain_id)|(domain_id==id).then_some(native_id.clone())).unwrap();(native_id,id.to_owned())}).collect::<BTreeMap<_,_>>();
     let group_ids=decoded.groups.iter().filter_map(|group|Some((group["metadata"]["nativeGroupId"].as_u64()?.to_string(),group["id"].as_str()?.to_owned()))).collect::<BTreeMap<_,_>>();
-    if let Some(group)=decoded.groups.iter_mut().find(|group|group["id"].as_str()==Some(&root_id)){group["metadata"]["officeDocumentGroupSource"]=json!({"version":1,"drawingXml":drawing.render(),"resources":resources,"baseline":baseline,"childIds":ids,"groupIds":group_ids});}
+    if let Some(group)=decoded.groups.iter_mut().find(|group|group["id"].as_str()==Some(&root_id)){group["metadata"]["officeDocumentGroupSource"]=json!({"version":1,"drawingXml":drawing.render(),"resources":resources,"baseline":baseline,"childIds":ids,"imageIds":image_ids,"chartIds":chart_ids,"groupIds":group_ids,"unresolved":unmapped_word_text(drawing)});}
     Ok(decoded)
 }
 fn add_marker(output:&mut Restoration,author:Value)->Result<String,String>{
@@ -86,10 +156,32 @@ fn add_marker(output:&mut Restoration,author:Value)->Result<String,String>{
     if output.shapes.iter().any(|shape|shape["id"]==author["id"]){return Err(invalid("shape has multiple native owners"));}
     let token=format!("shape-{}",output.markers.len());output.shapes.push(author.clone());output.markers.insert(token.clone(),author);Ok(token)
 }
+fn add_image_marker(output:&mut Restoration,author:Value)->Result<String,String>{
+    if output.markers.len()>=shapes::MAX_SHAPES||output.markers.values().any(|current|current.get("image").is_some()&&current.get("id")==author.get("id")){return Err(invalid("duplicate or excessive actual picture owner"));}
+    let token=format!("shape-{}",output.markers.len());output.markers.insert(token.clone(),author);Ok(token)
+}
+fn add_chart_marker(output:&mut Restoration,author:Value)->Result<String,String>{
+    if output.markers.len()>=shapes::MAX_SHAPES||output.charts.iter().any(|current|current.get("id")==author.get("id")){return Err(invalid("duplicate or excessive actual chart owner"));}
+    let token=format!("shape-{}",output.markers.len());output.charts.push(author.clone());output.markers.insert(token.clone(),author);Ok(token)
+}
 fn marker_atom(token:&str)->Element{let mut atom=Element::prefixed(contract::WORD_NS,"w","t");atom.set_attr_ns(contract::SOURCE_NS,"osDocShape:shapeRef",token);atom.set_attr("xmlns:osDocShape",contract::SOURCE_NS);atom.set_text("\u{fffc}");atom}
 fn supported_word_group(node:&Element)->bool{
     if node.namespace!=contract::WPG_NS||!["wgp","grpSp"].contains(&node.name.as_str()){return false;}
-    node.children.iter().all(|child|child.is(contract::WPS_NS,"wsp")||child.namespace==contract::WPG_NS&&match child.name.as_str(){"wgp"|"grpSp"=>supported_word_group(child),"cNvPr"|"cNvGrpSpPr"=>true,"grpSpPr"=>child.children.iter().all(|property|shapes::native::main(property,"xfrm")),_=>false})
+    node.children.iter().all(|child|child.is(contract::WPS_NS,"wsp")||child.is("http://schemas.openxmlformats.org/drawingml/2006/picture","pic")||child.namespace==contract::WPG_NS&&match child.name.as_str(){"wgp"|"grpSp"=>supported_word_group(child),"graphicFrame"=>child.descendants("graphicData").iter().any(|node|shapes::native::main(node,"graphicData")&&node.attribute_ns("","uri").is_some_and(|uri|["http://schemas.openxmlformats.org/drawingml/2006/diagram","http://schemas.openxmlformats.org/drawingml/2006/chart"].contains(&uri))),"cNvPr"|"cNvGrpSpPr"=>true,"grpSpPr"=>child.children.iter().all(|property|shapes::native::main(property,"xfrm")),_=>false})
+}
+fn drawing_host(node:&Element)->bool{
+    node.is(contract::WORD_NS,"drawing")&&node.descendants("graphicData").iter().any(|data|shapes::native::main(data,"graphicData")&&data.attribute_ns("","uri").is_some_and(|uri|uri!="http://schemas.openxmlformats.org/drawingml/2006/picture"))
+}
+fn whole_native_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resource>,package:&native_package::Package,previous:Option<&Value>)->Result<Value,String>{
+    let wp=drawing.children.iter().find(|node|node.namespace==contract::WP_NS&&["inline","anchor"].contains(&node.name.as_str())).ok_or_else(||invalid("native Word drawing has no placement"))?;
+    let extent=wp.children.iter().find(|node|node.is(contract::WP_NS,"extent")).ok_or_else(||invalid("native Word drawing has no actual extent"))?;
+    let dimension=|name:&str|extent.attribute_ns("",name).and_then(|value|value.parse::<f64>().ok()).filter(|value|value.is_finite()&&*value>0.0&&*value<=9525.0*1e9).map(|value|value/9525.0).ok_or_else(||invalid("invalid native Word drawing extent"));
+    let identity=wp.children.iter().find(|node|node.is(contract::WP_NS,"docPr")).ok_or_else(||invalid("native Word drawing has no identity"))?;
+    let shape_id=previous.and_then(|author|author.get("id")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(||format!("office-native-drawing-{part}-{id}"));
+    let mut author=json!({"id":shape_id,"name":identity.attribute_ns("","name").unwrap_or("Native Word drawing"),"description":identity.attribute_ns("","descr").unwrap_or(""),"geometry":{"width":dimension("cx")?,"height":dimension("cy")?,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},"source":{"kind":"preset","preset":"rect"},"shapeData":{"version":1,"fill":{"kind":"none"}},"placement":current_placement(drawing,part,id)?,"metadata":{"officeNativeDrawing":{"version":1,"kind":"wordDrawing","nativeId":id,"partName":part}}});
+    let baseline=contract::semantic(&author);
+    author["metadata"]["officeDocumentShapeSource"]=json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":resources,"package":package,"baseline":baseline,"wholeNative":true,"unresolved":["DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED"]});
+    if let Some(previous)=previous{author["metadata"]["retainedShapeAuthors"]=json!([previous]);}Ok(author)
 }
 fn current_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resource>,previous:Option<&Value>)->Result<Value,String>{
     let wps=drawing.descendants("wsp").into_iter().find(|n|n.namespace==contract::WPS_NS).ok_or_else(||invalid("native group needs its full normalization adapter"))?;
@@ -98,25 +190,20 @@ fn current_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resour
     let extent=wp.children.iter().find(|n|n.name=="extent").ok_or_else(||invalid("shape has no native extent"))?;let mut ext=extent.clone();ext.namespace=shapes::DRAWING_NS.into();ext.qualified_name="xdr:ext".into();anchor.push(ext);let identity=wp.children.iter().find(|node|node.is(contract::WP_NS,"docPr")).ok_or_else(||invalid("Word shape has no drawing identity"))?;anchor.push(to_xdr_shape(&wps,Some(identity))?);
     let mut shape=shapes::native::read(&anchor,"native-docs",resources,&BTreeMap::new())?;shape.sheet_id=None;shape.id=previous.and_then(|p|p.get("id")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(||format!("office-shape-{part}-{id}"));
     let mut value=serde_json::to_value(&shape).map_err(|e|invalid(&e.to_string()))?;
-    let mut placement=json!({"anchor":{"paragraphId":"pending-native-paragraph","runId":format!("office-shape-run-{part}-{id}")},"wrappingStyle":"inline"});
-    if wp.name=="anchor"{
-        placement["wrappingStyle"]=json!(if wp.children.iter().any(|n|n.name=="wrapSquare"){"wrapSquare"}else if wp.children.iter().any(|n|n.name=="wrapTopAndBottom"){"wrapTopAndBottom"}else if wp.attribute_ns("","behindDoc").is_some_and(|v|v=="1"||v=="true"){"behindText"}else{"inFrontOfText"});
-        for(name,target,vertical)in[("positionH","positionH",false),("positionV","positionV",true)]{if let Some(node)=wp.children.iter().find(|n|n.name==name){placement[target]=native_position(node,vertical)?;}}
-    }
-    placement["distances"]=json!({});for(key,target)in[("distT","top"),("distB","bottom"),("distL","left"),("distR","right")]{placement["distances"][target]=json!(wp.attribute_ns("",key).and_then(|s|s.parse::<f64>().ok()).unwrap_or(0.0)/9525.0);}
-    placement["layer"]=json!(wp.attribute_ns("","relativeHeight").and_then(|s|s.parse::<u32>().ok()).unwrap_or(0).min(1_000_000));value["placement"]=placement;
+    value["placement"]=current_placement(drawing,part,id)?;
     value["metadata"].as_object_mut().unwrap().remove("officeShapeSource");
     let baseline=contract::semantic(&value);
-    value["metadata"]["officeDocumentShapeSource"]=json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":shape.metadata.as_ref().and_then(|m|m.get("officeShapeSource")).and_then(|m|m.get("resources")).cloned().unwrap_or_else(||json!([])),"baseline":baseline,"unresolved":shape.metadata.as_ref().and_then(|m|m.get("officeShapeSource")).and_then(|m|m.get("unresolved")).cloned().unwrap_or_else(||json!([]))});
+    let mut unresolved=shape.metadata.as_ref().and_then(|metadata|metadata.get("officeShapeSource")).and_then(|source|source.get("unresolved")).and_then(Value::as_array).cloned().unwrap_or_default();unresolved.extend(unmapped_word_text(drawing).into_iter().map(Value::String));
+    value["metadata"]["officeDocumentShapeSource"]=json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":shape.metadata.as_ref().and_then(|m|m.get("officeShapeSource")).and_then(|m|m.get("resources")).cloned().unwrap_or_else(||json!([])),"baseline":baseline,"unresolved":unresolved});
     if let Some(previous)=previous{value["metadata"]["retainedShapeAuthors"]=json!([previous]);}Ok(value)
 }
 pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
     let mut archive=ZipArchive::new(Cursor::new(bytes)).map_err(|e|invalid(&e.to_string()))?;
     let root=opc::relationships(&text(&mut archive,"_rels/.rels")?)?;let main=root.iter().find(|r|opc::relationship_is(&r.kind,"officeDocument")&&!r.external).ok_or_else(||invalid("missing document part"))?;let main=opc::resolve_target("",&main.target)?;
-    let main_relations=relations(&mut archive,&main)?;let mut parts=BTreeSet::from([main.clone()]);let mut saved=None;let mut theme=None;
+    let main_relations=relations(&mut archive,&main)?;let mut parts=BTreeSet::from([main.clone()]);let mut saved=None;let mut theme=None;let mut theme_xml=None;
     for relation in &main_relations{if relation.external{continue;}let target=opc::resolve_target(&main,&relation.target)?;
         if ["header","footer","footnotes","endnotes"].iter().any(|kind|opc::relationship_is(&relation.kind,kind)){parts.insert(target.clone());}
-        if opc::relationship_is(&relation.kind,"theme"){if theme.replace(xml::parse(&text(&mut archive,&target)?)?.fingerprint()).is_some(){return Err(invalid("multiple native themes"));}}
+        if opc::relationship_is(&relation.kind,"theme"){let source=text(&mut archive,&target)?;if theme.replace(xml::parse(&source)?.fingerprint()).is_some(){return Err(invalid("multiple native themes"));}theme_xml=Some(source);}
         if opc::relationship_is(&relation.kind,"customXml"){
             let mut file=archive.by_name(&target).map_err(|e|invalid(&e.to_string()))?;let mut prefix=[0u8;4096];let length=file.read(&mut prefix).map_err(|e|invalid(&e.to_string()))?;
             if target!=contract::SOURCE_PART&&!String::from_utf8_lossy(&prefix[..length]).contains(contract::SOURCE_NS){continue;}
@@ -128,40 +215,69 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
         let file=archive.by_name(&part).map_err(|e|invalid(&e.to_string()))?;
         if file.size()>512*1024*1024{return Err("DOCUMENT_SHAPE_LIMIT: native story scan exceeds 512 MiB".into());}
         let selected=xml::extract(BufReader::new(file),xml::XmlSelectionLimits::default(),|_,node|Ok(node.is(contract::WORD_NS,"drawing")))?;
-        if !selected.fragments.iter().any(|node|node.descendants("wsp").iter().any(|n|n.namespace==contract::WPS_NS)){continue;}
+        if !selected.fragments.iter().any(drawing_host){continue;}
         let source=text(&mut archive,&part)?;
-        if !source.contains(contract::WPS_NS)&&!source.contains(contract::WPG_NS){continue;}
         let mut root=xml::parse(&source)?;let part_relations=relations(&mut archive,&part)?;
         let mut bookmark_counts=BTreeMap::<String,usize>::new();for node in root.descendants("bookmarkStart"){if let Some(name)=node.attribute_ns(contract::WORD_NS,"name"){*bookmark_counts.entry(name.into()).or_default()+=1;}}
         let mut bookmark_tokens=BTreeMap::<String,String>::new();
-        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,String>)->Result<bool,String>{
-            if node.is(contract::WORD_NS,"drawing")&&node.descendants("wsp").iter().any(|n|n.namespace==contract::WPS_NS){
+        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,theme_xml:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,String>,inherited:&BTreeMap<String,String>)->Result<bool,String>{
+            let mut scope=inherited.clone();for(key,value)in &node.attrs{if key=="xmlns"||key.starts_with("xmlns:"){scope.insert(key.clone(),value.clone());}}
+            if drawing_host(node){
+                for(key,value)in &scope{if !node.attrs.contains_key(key){node.set_attr(key,value);}}
                 let identity=node.descendants("docPr").into_iter().find(|n|n.namespace==contract::WP_NS).ok_or_else(||invalid("shape is missing native docPr"))?;
                 let id=identity.attribute_ns("","id").and_then(|s|s.parse::<u32>().ok()).ok_or_else(||invalid("invalid native docPr ID"))?;
-                let resources=self::resources(archive,part,node,relations)?;let prior=saved.and_then(|s|s.projections.iter().find(|p|p.part_name==part&&p.native_id==id));
+                let package=self::package(archive,part,node,relations)?;let package_fingerprint=package.fingerprint()?;let resources=package.image_resources()?;let prior=saved.and_then(|s|s.projections.iter().find(|p|p.part_name==part&&p.native_id==id));
                 let fresh=prior.is_some_and(|p|shapes::fingerprint(node,&resources).is_ok_and(|fingerprint|fingerprint==p.fingerprint)
-                    &&p.theme_fingerprint.as_ref().is_none_or(|expected|Some(expected)==theme));
+                    &&p.theme_fingerprint.as_ref().is_none_or(|expected|Some(expected)==theme)&&p.package_fingerprint.as_ref().is_none_or(|expected|expected==&package_fingerprint));
                 if fresh{output.fresh_count+=1;}
-                if !fresh&&node.descendants("wgp").iter().any(|n|n.namespace==contract::WPG_NS){
+                if fresh&&prior.is_some_and(|projection|projection.author.get("data").is_some()){
+                    let author=prior.unwrap().author.clone();output.current_roots.push(json!({"kind":"chart","id":author["id"]}));let token=add_chart_marker(output,author)?;*node=marker_atom(&token);return Ok(true);
+                }
+                let top_graphic=node.children.iter().find(|child|child.namespace==contract::WP_NS&&["inline","anchor"].contains(&child.name.as_str())).and_then(|wp|wp.children.iter().find(|child|shapes::native::main(child,"graphic"))).and_then(|graphic|graphic.children.iter().find(|child|shapes::native::main(child,"graphicData")));
+                if let Some(graphic)=top_graphic.filter(|graphic|graphic.attribute_ns("","uri")==Some("http://schemas.openxmlformats.org/drawingml/2006/chart")){
+                    let author=if fresh&&prior.is_some_and(|projection|projection.author.get("data").is_some()){prior.unwrap().author.clone()}else{
+                        let frame=whole_native_author(node,part,id,resources.clone(),&package,None)?;let geometry:shapes::Affine=serde_json::from_value(frame["geometry"].clone()).map_err(|error|invalid(&error.to_string()))?;
+                        let mut author=match charts::read(archive,part,graphic,geometry,current_placement(node,part,id)?,prior.map(|projection|&projection.author),theme_xml){Ok(author)=>author,Err(error)=>{output.warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {part}/{id}; {error}; complete native chart and related data are retained"));let author=whole_native_author(node,part,id,resources.clone(),&package,prior.map(|projection|&projection.author))?;output.current_roots.push(json!({"kind":"shape","id":author["id"]}));let token=add_marker(output,author)?;*node=marker_atom(&token);return Ok(true);}};
+                        if prior.is_none(){author["id"]=json!(format!("office-chart-{part}-{id}"));let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;}author
+                    };output.current_roots.push(json!({"kind":"chart","id":author["id"]}));let token=add_chart_marker(output,author)?;*node=marker_atom(&token);return Ok(true);
+                }
+                if !fresh&&top_graphic.is_some_and(|graphic|graphic.attribute_ns("","uri")==Some(contract::WPG_NS)){
                     let previous=saved.and_then(|source|source.groups.iter().find(|group|group.part_name==part&&group.native_id==id));
-                    let group_fresh=previous.is_some_and(|group|shapes::fingerprint(node,&resources).is_ok_and(|fingerprint|fingerprint==group.fingerprint)&&group.theme_fingerprint.as_ref().is_none_or(|expected|Some(expected)==theme));
+                    let group_fresh=previous.is_some_and(|group|shapes::fingerprint(node,&resources).is_ok_and(|fingerprint|fingerprint==group.fingerprint)&&group.theme_fingerprint.as_ref().is_none_or(|expected|Some(expected)==theme)&&group.package_fingerprint.as_ref().is_none_or(|expected|expected==&package_fingerprint));
                     let group=node.descendants("wgp").into_iter().find(|group|group.namespace==contract::WPG_NS).unwrap();
-                    let(authors,groups,roots)=if group_fresh{let previous=previous.unwrap();output.fresh_count+=previous.authors.len();(previous.authors.clone(),previous.state["groups"].as_array().cloned().ok_or_else(||invalid("invalid native group source graph"))?,previous.state["rootOrder"].as_array().cloned().ok_or_else(||invalid("invalid native group roots"))?)}
-                        else if supported_word_group(&group){let decoded=current_group(node,part,id,resources,previous)?;(decoded.shapes.into_iter().map(|shape|serde_json::to_value(shape).map_err(|error|invalid(&error.to_string()))).collect::<Result<Vec<_>,_>>()?,decoded.groups,vec![decoded.root])}
-                        else{output.retained_native.push(json!({"version":1,"partName":part,"nativeId":id,"drawingXml":node.render(),"resources":resources,"retainedAuthor":prior.map(|projection|&projection.author),"retainedGroup":previous.map(|group|&group.state)}));output.warnings.push(format!("DOCUMENT_SHAPE_NATIVE_GROUP_PENDING: {part}/{id}; current complete Word group/resources retained, old author not applied"));return Ok(false);};
+                    let decoded=if !group_fresh&&supported_word_group(&group){match current_group(node,part,id,resources.clone(),previous,archive,theme_xml){Ok(group)=>Some(group),Err(error)=>{output.warnings.push(format!("DOCUMENT_NATIVE_GROUP_SOURCE: {part}/{id}; {error}; complete current native group and related parts are retained"));None}}}else{None};
+                    let(authors,images,charts,groups,roots)=if group_fresh{let previous=previous.unwrap();output.fresh_count+=previous.authors.len()+previous.images.len()+previous.charts.len();(previous.authors.clone(),previous.images.clone(),previous.charts.clone(),previous.state["groups"].as_array().cloned().ok_or_else(||invalid("invalid native group source graph"))?,previous.state["rootOrder"].as_array().cloned().ok_or_else(||invalid("invalid native group roots"))?)}
+                        else if let Some(mut decoded)=decoded{for shape in &mut decoded.shapes{if let Some(source)=shape.metadata.as_mut().and_then(|metadata|metadata.get_mut("officeDocumentShapeSource")){source["package"]=json!(package);}}for image in &mut decoded.images{image["metadata"]["officeDocumentImageSource"]["package"]=json!(package);}for entry in &mut decoded.groups{if entry["metadata"]["officeDocumentGroupSource"].is_object(){entry["metadata"]["officeDocumentGroupSource"]["package"]=json!(package);}}(decoded.shapes.into_iter().map(|shape|serde_json::to_value(shape).map_err(|error|invalid(&error.to_string()))).collect::<Result<Vec<_>,_>>()?,decoded.images,decoded.charts,decoded.groups,vec![decoded.root])}
+                        else{let author=whole_native_author(node,part,id,resources,&package,prior.map(|projection|&projection.author))?;output.current_roots.push(json!({"kind":"shape","id":author["id"]}));let token=add_marker(output,author)?;*node=marker_atom(&token);output.warnings.push(format!("DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED: {part}/{id}; complete editable native Word group and OPC dependencies remain bound to their actual reference"));return Ok(true);};
+                    let mut authors=authors;let mut groups=groups;
+                    if let Some(theme)=theme_xml{for author in &mut authors{if author["metadata"]["officeDocumentShapeSource"].is_object(){author["metadata"]["officeDocumentShapeSource"]["themeXml"]=json!(theme);}}for group in &mut groups{if group["metadata"]["officeDocumentGroupSource"].is_object(){group["metadata"]["officeDocumentGroupSource"]["themeXml"]=json!(theme);}}}
                     output.current_groups.extend(groups);output.current_roots.extend(roots);
-                    let use_bookmarks=previous.is_some_and(|group|authors.iter().all(|author|author["id"].as_str().and_then(|id|group.child_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1))));
+                    let use_bookmarks=previous.is_some_and(|group|authors.iter().all(|author|author["id"].as_str().and_then(|id|group.child_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1)))&&images.iter().all(|image|image["id"].as_str().and_then(|id|group.image_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1)))&&charts.iter().all(|chart|chart["id"].as_str().and_then(|id|group.chart_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1))));
                     let mut tokens=Vec::new();for author in authors{let native_id=previous.and_then(|group|author["id"].as_str().and_then(|id|group.child_ids.get(id))).copied();let token=add_marker(output,author)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
+                    for image in images{let native_id=previous.and_then(|group|image["id"].as_str().and_then(|id|group.image_ids.get(id))).copied();let token=add_image_marker(output,image)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
+                    for chart in charts{let native_id=previous.and_then(|group|chart["id"].as_str().and_then(|id|group.chart_ids.get(id))).copied();let token=add_chart_marker(output,chart)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
                     let mut atom=Element::prefixed(contract::WORD_NS,"w","t");if !tokens.is_empty(){atom.set_attr_ns(contract::SOURCE_NS,"osDocShape:shapeRefs",serde_json::to_string(&tokens).map_err(|error|invalid(&error.to_string()))?);atom.set_attr("xmlns:osDocShape",contract::SOURCE_NS);atom.set_text("\u{fffc}".repeat(tokens.len()));}*node=atom;return Ok(true);
                 }
-                let author=if fresh{prior.unwrap().author.clone()}else{current_author(node,part,id,resources,prior.map(|p|&p.author))?};
+                let mut author=if fresh{prior.unwrap().author.clone()}else if top_graphic.is_none_or(|graphic|graphic.attribute_ns("","uri")!=Some(contract::WPS_NS)){whole_native_author(node,part,id,resources,&package,prior.map(|projection|&projection.author))?}else{let mut author=current_author(node,part,id,resources,prior.map(|p|&p.author))?;author["metadata"]["officeDocumentShapeSource"]["package"]=json!(package);author};
+                if !fresh{
+                    let data=node.children.iter().find(|child|child.namespace==contract::WP_NS&&["inline","anchor"].contains(&child.name.as_str())).and_then(|wp|wp.children.iter().find(|child|shapes::native::main(child,"graphic"))).and_then(|graphic|graphic.children.iter().find(|child|shapes::native::main(child,"graphicData")));
+                    if let Some(data)=data.filter(|data|data.attribute_ns("","uri")==Some("http://schemas.openxmlformats.org/drawingml/2006/diagram")){
+                        let viewport=(author["geometry"]["width"].as_f64().unwrap_or(1.0),author["geometry"]["height"].as_f64().unwrap_or(1.0));
+                        if let Some(diagram)=crate::smart_art_package::read(archive,part,data,viewport,theme_xml.cloned())?{
+                            author["source"]=json!({"kind":"preset","preset":"smartArt"});author["shapeData"]=json!({"version":1,"smartArt":diagram.smart_art});author["metadata"]["officeSmartArtSource"]=serde_json::to_value(diagram.source).map_err(|error|invalid(&error.to_string()))?;
+                            author["metadata"].as_object_mut().unwrap().remove("officeNativeDrawing");let baseline=contract::semantic(&author);author["metadata"]["officeDocumentShapeSource"]["baseline"]=baseline;author["metadata"]["officeDocumentShapeSource"]["wholeNative"]=json!(false);author["metadata"]["officeDocumentShapeSource"]["unresolved"]=json!([]);
+                            output.warnings.extend(diagram.unmapped);
+                        }
+                    }
+                }
                 if !fresh&&prior.is_some(){output.warnings.push(format!("DOCUMENT_SHAPE_NATIVE_EDITS: {part}/{id}; current drawing takes precedence over previous author"));}
+                if let Some(theme)=theme_xml{if author["metadata"]["officeDocumentShapeSource"].is_object(){author["metadata"]["officeDocumentShapeSource"]["themeXml"]=json!(theme);}}
                 output.current_roots.push(json!({"kind":"shape","id":author["id"]}));let token=add_marker(output,author)?;*node=marker_atom(&token);return Ok(true);
             }
-            let mut changed=false;for child in &mut node.children{changed|=walk(child,part,archive,relations,saved,theme,output,bookmark_counts,bookmark_tokens)?;}Ok(changed)
+            let mut changed=false;for child in &mut node.children{changed|=walk(child,part,archive,relations,saved,theme,theme_xml,output,bookmark_counts,bookmark_tokens,&scope)?;}Ok(changed)
         }
-        if walk(&mut root,&part,&mut archive,&part_relations,saved.as_ref(),theme.as_ref(),&mut restoration,&bookmark_counts,&mut bookmark_tokens)?{
-            let known=saved.as_ref().map(|source|source.groups.iter().filter(|group|group.part_name==part).flat_map(|group|group.child_ids.values()).map(|id|id.to_string()).collect::<BTreeSet<_>>()).unwrap_or_default();
+        if walk(&mut root,&part,&mut archive,&part_relations,saved.as_ref(),theme.as_ref(),theme_xml.as_ref(),&mut restoration,&bookmark_counts,&mut bookmark_tokens,&BTreeMap::new())?{
+            let known=saved.as_ref().map(|source|source.groups.iter().filter(|group|group.part_name==part).flat_map(|group|group.child_ids.values().chain(group.image_ids.values()).chain(group.chart_ids.values())).map(|id|id.to_string()).collect::<BTreeSet<_>>()).unwrap_or_default();
             fn replace_bookmarks(node:&mut Element,tokens:&BTreeMap<String,String>,known:&BTreeSet<String>){
                 if node.is(contract::WORD_NS,"bookmarkStart"){
                     if let Some(token)=node.attribute_ns(contract::WORD_NS,"name").and_then(|name|tokens.get(name)){let mut run=Element::prefixed(contract::WORD_NS,"w","r");run.push(marker_atom(token));*node=run;return;}
@@ -172,7 +288,7 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
         }
     }
     if replacements.is_empty(){return Ok(restoration);}
-    if let Some(saved)=saved{let expected=saved.projections.len()+saved.groups.iter().map(|group|group.authors.len()).sum::<usize>();if restoration.fresh_count==expected&&restoration.shapes.len()==expected{restoration.drawing_state=saved.drawing_state;}else if saved.drawing_state.is_some(){restoration.warnings.push("DOCUMENT_SHAPE_NATIVE_GROUP_CHANGED: old drawing graph retained as source; current native shapes take precedence".into());}}
+    if let Some(saved)=saved{let expected=saved.projections.len()+saved.groups.iter().map(|group|group.authors.len()+group.images.len()+group.charts.len()).sum::<usize>();if restoration.fresh_count==expected&&restoration.markers.len()==expected{restoration.drawing_state=saved.drawing_state;}else if saved.drawing_state.is_some(){restoration.warnings.push("DOCUMENT_SHAPE_NATIVE_GROUP_CHANGED: old drawing graph retained as source; current native shapes take precedence".into());}}
     if restoration.drawing_state.is_none()&&!restoration.current_groups.is_empty(){restoration.drawing_state=Some(json!({"version":1,"revision":0,"groups":restoration.current_groups,"rootOrder":restoration.current_roots}));}
     let mut writer=ZipWriter::new(Cursor::new(Vec::new()));let options=FileOptions::<()>::default().compression_method(zip::CompressionMethod::Deflated);let mut total=0usize;
     for index in 0..archive.len(){let mut file=archive.by_index(index).map_err(|e|invalid(&e.to_string()))?;if file.is_dir(){continue;}let name=file.name().map_err(|e|invalid(&e.to_string()))?.into_owned();let bytes=if let Some(bytes)=replacements.remove(&name){bytes}else{if file.size()>256*1024*1024{return Err("DOCUMENT_SHAPE_LIMIT: native package part exceeds budget".into());}let mut bytes=Vec::new();file.read_to_end(&mut bytes).map_err(|e|invalid(&e.to_string()))?;bytes};total=total.saturating_add(bytes.len());if total>256*1024*1024{return Err("DOCUMENT_SHAPE_LIMIT: sanitized package exceeds 256 MiB".into());}writer.start_file(name,options).map_err(|e|invalid(&e.to_string()))?;writer.write_all(&bytes).map_err(|e|invalid(&e.to_string()))?;}
@@ -188,7 +304,7 @@ pub(crate) fn restore_markers(document:&mut StructuredDocument,source:&DocModel,
                 let root=crate::document_format_sidecar::parse_xml(source)?;let mut markers=Vec::<(usize,String)>::new();let mut offset=0usize;
                 fn walk(node:&crate::document_format_sidecar::Element,offset:&mut usize,markers:&mut Vec<(usize,String)>){if node.name=="t"{if let Some(id)=node.attribute("shapeRef"){markers.push((*offset,id.into()));}if let Some(ids)=node.attribute("shapeRefs").and_then(|value|serde_json::from_str::<Vec<String>>(value).ok()){for(index,id)in ids.into_iter().enumerate(){markers.push((*offset+index,id));}}*offset+=node.text.encode_utf16().count();}else if ["tab","br","cr"].contains(&node.name.as_str()){*offset+=1;}else{for child in &node.children{walk(child,offset,markers);}}}
                 walk(&root,&mut offset,&mut markers);let mut details=block.details.to_json_value();let mut result=Vec::new();let mut position=0usize;
-                for inline in details.get("inlines").and_then(Value::as_array).into_iter().flatten(){if !matches!(inline["type"].as_str(),Some("text"|"form_field")){result.push(inline.clone());continue;}let text=inline["text"].as_str().unwrap_or("");let start=inline["start"].as_u64().map(|v|v as usize).unwrap_or(position);let end=start+text.encode_utf16().count();let mut boundaries=vec![start,end];for(offset,_)in &markers{if *offset>=start&&*offset<end{boundaries.push(*offset);boundaries.push(*offset+1);}}boundaries.sort_unstable();boundaries.dedup();for pair in boundaries.windows(2){let mut item=inline.clone();item["text"]=json!(slice_utf16(text,pair[0]-start,pair[1]-start).ok_or_else(||invalid("shape marker splits a surrogate"))?);item["start"]=json!(pair[0]);item["end"]=json!(pair[1]);if let Some((_,token))=markers.iter().find(|(offset,_)|*offset==pair[0]&&pair[1]==pair[0]+1){let author=restoration.markers.get(token).ok_or_else(||invalid("unknown parser shape marker"))?;item["documentShapeRef"]=json!({"version":1,"shapeId":author["id"],"runId":author["placement"]["anchor"]["runId"]});}result.push(item);}position=end;}
+                for inline in details.get("inlines").and_then(Value::as_array).into_iter().flatten(){if !matches!(inline["type"].as_str(),Some("text"|"form_field")){result.push(inline.clone());continue;}let text=inline["text"].as_str().unwrap_or("");let start=inline["start"].as_u64().map(|v|v as usize).unwrap_or(position);let end=start+text.encode_utf16().count();let mut boundaries=vec![start,end];for(offset,_)in &markers{if *offset>=start&&*offset<end{boundaries.push(*offset);boundaries.push(*offset+1);}}boundaries.sort_unstable();boundaries.dedup();for pair in boundaries.windows(2){let mut item=inline.clone();item["text"]=json!(slice_utf16(text,pair[0]-start,pair[1]-start).ok_or_else(||invalid("shape marker splits a surrogate"))?);item["start"]=json!(pair[0]);item["end"]=json!(pair[1]);if let Some((_,token))=markers.iter().find(|(offset,_)|*offset==pair[0]&&pair[1]==pair[0]+1){let author=restoration.markers.get(token).ok_or_else(||invalid("unknown parser shape marker"))?;if author.get("data").is_some(){item["documentChartRef"]=json!({"version":1,"chartId":author["id"],"runId":author["placement"]["anchor"]["runId"]});}else if author.get("image").is_some(){item["documentImageRef"]=json!({"version":1,"imageId":author["id"],"runId":author["placement"]["anchor"]["runId"],"image":author["image"],"metadata":author["metadata"]});}else{item["documentShapeRef"]=json!({"version":1,"shapeId":author["id"],"runId":author["placement"]["anchor"]["runId"]});}}result.push(item);}position=end;}
                 details["inlines"]=json!(result);block.details=BlockDetails::Raw(details);
             }
         }visit(&mut block.children,note,paragraphs,restoration)?;}Ok(())

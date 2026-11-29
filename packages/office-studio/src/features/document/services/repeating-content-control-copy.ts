@@ -224,7 +224,7 @@ export function copyDocumentRepeatingContentControlNotes(before: DocumentModel, 
       copiedBlockCount += documentTableDescendantIds(source.blocks!).size
       copiedTextLength += runText(source.runs).length
       if (copiedBlockCount > 250_000 || copiedTextLength > 16 * 1024 * 1024) throw new RangeError('重复项目注释复制超过内容预算。')
-      const copies = copyDocumentBlocksForPaste(source.blocks!)
+      const copies = copyDocumentBlocksForPaste(source.blocks!,{source:before,destination:after,host:{kind:'note',noteKind:kind==='footnotes'?'footnote':'endnote',noteId:id}})
       indexDocumentRepeatingContentControlCopies(source.blocks!, copies, ids)
       copied.content = projectDocumentStoryBlocks({ ...source, blocks: copies }, 'display').content
       copied.text = runText(copied.content.runs)

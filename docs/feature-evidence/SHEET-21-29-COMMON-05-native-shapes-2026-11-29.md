@@ -30,6 +30,8 @@ Sheets 子任务持有 shape feature、Ant UI/Canvas、独立命令/Facade 文�
 
 SmartArt 随后补[同一 presentation helper](../../packages/office-studio/src/features/sheet-shapes/sheet-smart-art-presentation.ts) 的真实缓存输出：父 affine/viewport、子旋转/翻转、连接站点、文本、图片均生成对应 native presentation 对象，cached group 有独立真实 ID，按完整 grpSp/资源证明恢复唯一逻辑作者，外部修改缓存则只保当前组与旧作者来源。明确输出 `SHEET_SMARTART_NATIVE_PRESENTATION_ONLY`；这条缓存链不等于原生 DiagramML data/layout/quickStyle/colors 图，独立 textGeometry/padding 仍单列未映射，完整数据图继续开发。
 
+后续已接[两产品共用 native group decoder](../../crates/office-io-common/src/sheet_shape_group_read.rs)：标准纯形状/连接器嵌套组按 off/ext/chOff/chExt、旋转和翻转展开真实 world affine，connector ID 使用当前实际对象映射。外部修改的组、SmartArt presentation cache 不再一律退回 raw anchor；可解释的纯形状组成为当前可编辑 children/graph，旧作者/旧SmartArt只进 provenance，不恢复过时逻辑图。未知 group effects/mixed image/chart/slicer 仍保完整 native anchor，继续完整 adapter。组成员只携其实际使用资源，聚合作者32MiB；flattened group 来源回写真实 world transform，非正交 frame 仍须共享数值路径准备。5条新共享草稿未运行，既有15条ZIP草稿中3条按当前真实行为调整预期，没有伪造通过结果。Docs 的 WPS/WPG、同一decoder与真实owner接线另见[专项](DOC-18-22-COMMON-05-native-shapes-2026-11-29.md)。
+
 预算：最多 10000 形状/对象、作者与聚合来源 32 MiB、单媒体 8 MiB；沿用有界 XML 片段和 worksheet 流式 drawing 选择，不构造整张 sheetData 树。JSON 源、base64 与 ZIP 输出仍有必要复制；Worker 多了真实 JS parse/stringify，已计入 jsonConversions，不能声称零拷贝或已优化。峰值和真实大样本性能仍未测。
 
 ## 草稿与静态检查
@@ -39,12 +41,13 @@ SmartArt 随后补[同一 presentation helper](../../packages/office-studio/src/
 | [克隆前与快照/view](../../packages/office-studio/tests/sheet-shape-shared-input.contract.test.mjs) | 5 | 0 |
 | [共享命令、native DTO 与公共资源](../../packages/office-studio/tests/sheet-shape-shared-io.contract.test.mjs) | 9 | 0 |
 | [原生 XML 合同](../../crates/office-io-common/src/sheet_shape_tests.rs) | 13 | 0 |
+| [共享 native group 仿射/身份/媒体](../../crates/office-io-common/src/sheet_shape_group_tests.rs) | 5 | 0 |
 | [真实 ZIP writer/parser](../../crates/office-parser/src/sheet_shapes_roundtrip_tests.rs) | 15 | 0 |
-| 合计 | 42 | 0 |
+| 合计 | 47 | 0 |
 
 Docs shared table host 的 7 条草稿、Docs 子任务和 Sheets 自有草稿分别统计，不重复计入。中途只读快照 93 在途文件、49 scripts、1 template、1 style、1220 引用、1002 链接、28 Rust 语法，errors=[]、productExecutions=0；早于后续 Facade/3D/草稿和文档，不能作为最终检查。
 
-本阶段仍不执行测试、类型检查、前端构建、Cargo/WASM、OXC、dev、浏览器、Office 重开或性能基准。全部 65 功能组保持未验收，常规 Ribbon 数量先保此前冻结的 Sheets74/Docs55，直到 Sheets 新入口完整清点冻结后再更新；唯一函数仍 215 / 8 类。
+本阶段仍不执行测试、类型检查、前端构建、Cargo/WASM、OXC、dev、浏览器、Office 重开或性能基准。全部 65 功能组保持未验收。Sheets [作者形状首批](SHEET-21-shapes-2026-11-29.md)已冻结常驻根+2、context13，常规根由此前74/55更新为 **Sheets76/Docs55**；Docs第十五批仍在途，不提前计入，唯一函数仍215/8类。
 
 后续只读快照111文件、58 scripts、2模板/2样式、1471引用、1158链接和31 Rust语法读取 errors=[]，早于末轮来源预算/向量图片和文档更新，仍不是运行结果。
 

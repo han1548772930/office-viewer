@@ -1,9 +1,10 @@
 import type { ShapeRenderInput, SheetShapeConnector, SheetShapeEndpoint } from '../../domain/sheet-shapes.ts'
-import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine } from '../../domain/drawing-affine.ts'
+import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
 import { sheetShapeGeometry } from './sheet-shape-geometry.ts'
 import { resolveSheetShapeConnection, resolveSheetShapeConnectorRoute, type SheetShapeConnectorContext } from './sheet-shape-connectors.ts'
 import { shapeWithAdjustmentValues } from './shape-adjustments.ts'
 import { assertSheetShapeJson, SheetShapeError } from './sheet-shape-model.ts'
+import { sheetSmartArtPresentationShapes } from './sheet-smart-art-presentation.ts'
 
 export type ShapeEditHandle = { kind: 'adjust'; index: number } | { kind: 'endpoint'; end: 'start' | 'end' } | { kind: 'route'; index: number }
 export interface ShapeEditControl { handle: ShapeEditHandle; local: { x: number; y: number }; world: { x: number; y: number }; label: string; bound?: boolean }
@@ -21,11 +22,19 @@ export function shapeEditControls(shape: ShapeRenderInput, context: SheetShapeCo
   return result
 }
 export interface ShapeConnectionSite { shapeId: string; index: number; point: { x: number; y: number } }
-export function shapeConnectionSites(shapes: readonly ShapeRenderInput[], exclude: string, eligible: (shape: ShapeRenderInput) => boolean = () => true): ShapeConnectionSite[] {
-  const context = { shapes }
-  return shapes.filter(shape => shape.id !== exclude && shape.visible !== false && shape.selectable !== false && eligible(shape)).flatMap(shape =>
-    (sheetShapeGeometry(shape)?.connections ?? []).map((_site, index) => ({ shapeId: shape.id, index, point: resolveSheetShapeConnection(shape, index, context) })))
+export interface ShapeConnectionSiteSearch { sites: ShapeConnectionSite[]; unresolved: Array<{ shapeId: string; code: string; message: string }> }
+export function searchShapeConnectionSites(shapes: readonly ShapeRenderInput[], exclude: string, eligible: (shape: ShapeRenderInput) => boolean = () => true): ShapeConnectionSiteSearch {
+  const context = { shapes }, result: ShapeConnectionSiteSearch = { sites: [], unresolved: [] }
+  for (const shape of shapes) {
+    // Permission callbacks stay outside the geometry catch and cannot be hidden
+    // by an unrelated unsupported native shape.
+    if (shape.id === exclude || shape.visible === false || shape.selectable === false || !eligible(shape)) continue
+    try { const sites = (sheetShapeGeometry(shape)?.connections ?? []).map((_site, index) => ({ shapeId: shape.id, index, point: resolveSheetShapeConnection(shape, index, context) })); result.sites.push(...sites) }
+    catch (reason) { if (!(reason instanceof SheetShapeError)) throw reason; result.unresolved.push({ shapeId: shape.id, code: reason.code, message: reason.message }) }
+  }
+  return result
 }
+export function shapeConnectionSites(shapes: readonly ShapeRenderInput[], exclude: string, eligible: (shape: ShapeRenderInput) => boolean = () => true): ShapeConnectionSite[] { return searchShapeConnectionSites(shapes, exclude, eligible).sites }
 /** Bounded numerical inverse of the one DrawingML guide evaluator. A control
  * may drive up to two guides; limits are reevaluated after every candidate. */
 export function shapeAdjustmentAtPoint<T extends ShapeRenderInput>(shape: T, index: number, point: { x: number; y: number }): T {
@@ -35,6 +44,7 @@ export function shapeAdjustmentAtPoint<T extends ShapeRenderInput>(shape: T, ind
   if (!Number.isSafeInteger(index) || index < 0 || !initial || !handle || shape.source.kind === 'path') throw new SheetShapeError('SHEET_SHAPE_ADJUSTMENT', '形状调整点不存在。')
   const refs = [...new Set([handle.xGuide, handle.yGuide, handle.radiusGuide, handle.angleGuide].filter((name): name is string => name !== undefined))]
   if (!refs.length || refs.length > 2) throw new SheetShapeError('SHEET_SHAPE_ADJUSTMENT', '调整点必须控制一到两个实际guide。')
+  if (Math.hypot(handle.position.x - point.x, handle.position.y - point.y) < .01) return shape
   const score = (position: { x: number; y: number }) => Math.hypot(position.x - point.x, position.y - point.y), evaluate = (values: Record<string, number>) => {
     const candidate = shapeWithAdjustmentValues(shape, values), geometry = sheetShapeGeometry(candidate)!, position = geometry.handles[index]!.position
     return { shape: candidate, values: Object.fromEntries(refs.map(name => [name, geometry.guides[name]!])), position, error: score(position) }
@@ -75,8 +85,11 @@ export interface ShapeHandleEditOptions { snapDistance?: number; skipBinding?: b
 /** All pointer and keyboard changes return a detached preview. A host commits
  * its source/data patch once after checking versions, owner and permissions. */
 export function shapeAtEditHandle<T extends ShapeRenderInput>(shape: T, handle: ShapeEditHandle, world: { x: number; y: number }, context: SheetShapeConnectorContext, options: ShapeHandleEditOptions = {}): T {
-  assertSheetShapeJson(world)
+  assertSheetShapeJson(world); assertSheetShapeJson(handle)
   if (typeof world.x !== 'number' || typeof world.y !== 'number') throw new SheetShapeError('SHEET_SHAPE_CONNECTOR', '连接点必须包含有限坐标。')
+  if (!['adjust', 'endpoint', 'route'].includes(handle.kind) || handle.kind === 'endpoint' && !['start', 'end'].includes(handle.end)) throw new SheetShapeError('SHEET_SHAPE_CONNECTOR', '未知形状编辑控制点。')
+  const original = shapeEditControls(shape, context).find(control => shapeEditHandleId(control.handle) === shapeEditHandleId(handle))
+  if (original && Math.hypot(original.world.x - world.x, original.world.y - world.y) < 1e-8 && !(handle.kind === 'endpoint' && original.bound && options.skipBinding)) return shape
   const local = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), world.x, world.y)
   if (handle.kind === 'adjust') return shapeAdjustmentAtPoint(shape, handle.index, local)
   const connector = shape.shapeData?.connector
@@ -100,5 +113,8 @@ export function shapeEditWorldBounds(shape: ShapeRenderInput, context: SheetShap
     points = connector ? resolveSheetShapeConnectorRoute(shape, connector, context).map(point => drawingAffinePoint(shape.geometry.matrix, point.x, point.y)) : []
   let left = frame.left, top = frame.top, right = frame.left + frame.width, bottom = frame.top + frame.height
   for (const point of points) { left = Math.min(left, point.x); top = Math.min(top, point.y); right = Math.max(right, point.x); bottom = Math.max(bottom, point.y) }
+  const frames = shape.shapeData?.smartArt ? sheetSmartArtPresentationShapes(shape) : [], text = shape.shapeData?.text?.geometry
+  if (text) { const bounds = drawingAffineBounds({ ...text, matrix: multiplyDrawingAffine(shape.geometry.matrix, text.matrix) }); left = Math.min(left, bounds.left); top = Math.min(top, bounds.top); right = Math.max(right, bounds.left + bounds.width); bottom = Math.max(bottom, bounds.top + bounds.height) }
+  for (const child of frames) { const bounds = shapeEditWorldBounds(child, { shapes: frames }); left = Math.min(left, bounds.left); top = Math.min(top, bounds.top); right = Math.max(right, bounds.left + bounds.width); bottom = Math.max(bottom, bounds.top + bounds.height) }
   return { left, top, width: Math.max(.01, right - left), height: Math.max(.01, bottom - top) }
 }

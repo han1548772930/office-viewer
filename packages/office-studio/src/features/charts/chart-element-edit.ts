@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartDataPointOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
 import type { ChartConfig, ChartUpdatePatch } from './chart-engine'
 import type { ChartCanvasElement } from './chart-element-interaction'
@@ -120,7 +121,7 @@ export function chartCanvasElementAuthorSignature(config: ChartConfig, element: 
   const style = chartSeriesOverride(config.options, element.binding.selector)
   return JSON.stringify(element.kind === 'dataPoint' ? style?.dataPoints?.[element.dataIndex] : element.kind === 'dataLabel' ? style?.label : style) ?? ''
 }
-export function chartCanvasElementPatch(original: ChartModel, draft: ChartConfig, element: ChartCanvasElement): ChartUpdatePatch {
+export function chartCanvasElementPatch(original: ChartRenderInput, draft: ChartConfig, element: ChartCanvasElement): ChartUpdatePatch {
   if (element.kind === 'mark') return chartSpecialMarkPatch(original, draft, element.directEdit)
   if (chartCanvasElementAuthorSignature(original, element) === chartCanvasElementAuthorSignature(draft, element)) return {}
   if (element.kind === 'axisTitle' || element.kind === 'axis' || element.kind === 'gridLine' || element.kind === 'tick') {

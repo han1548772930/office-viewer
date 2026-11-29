@@ -9,10 +9,22 @@ import { documentTableValuesFromTsv, documentTableTextMatrix, documentTableValue
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { documentImageEntries } from '../images/document-image-model'
+import { documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
+import { documentShapePermissionTargets } from '../shapes/document-shape-permissions'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { permissionTargetsForImage, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 export interface DocumentClipboardData { text: string; html?: string }
+export function documentShapeClipboardPermissions(model:DocumentModel,shapeId:string,context:DocumentPermissionContext):{copy:boolean;cut:boolean}{
+  const targets=documentShapePermissionTargets(model,shapeId),rules=model.permissionRules??[],copy=resolveDocumentPermission(rules,context,'view',targets).allowed&&resolveDocumentPermission(rules,context,'copy',targets).allowed
+  return {copy,cut:copy&&resolveDocumentPermission(rules,context,'edit',targets).allowed}
+}
+export function documentShapeClipboardData(model:DocumentModel,shapeId:string):DocumentClipboardData{
+  const shape=model.shapes?.find(shape=>shape.id===shapeId),point=documentShapePlaceholderIndex(model).get(shapeId)
+  if(!shape||!point)throw new RangeError('复制形状已删除。')
+  const paragraph=createParagraph();paragraph.runs=[cloneModel(point.run)];paragraph.style=cloneModel(point.paragraph.style)
+  return {text:shape.shapeData?.text?.text??shape.name??'',html:documentHtml({...model,blocks:[paragraph]})}
+}
 export const DOCUMENT_PASTE_OPTIONS = [
   { value: 'source', label: '保留源格式' }, { value: 'destination', label: '匹配目标格式' }, { value: 'text', label: '仅保留文本' },
 ] as const

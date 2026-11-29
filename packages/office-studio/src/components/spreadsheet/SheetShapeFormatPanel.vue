@@ -6,7 +6,7 @@ import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-au
 import { drawingAffineFrame, drawingAffineWithFrame } from '../../domain/drawing-affine.ts'
 import SheetShapeColor from './SheetShapeColor.vue'
 const props = defineProps<{ open: boolean; shape?: ShapeRenderInput & { placement?: SheetShapePlacement }; showPlacement?: boolean; disabled?: boolean; error?: string; busy?: boolean }>()
-const emit = defineEmits<{ (event: 'patch', patch: SheetShapePatch): void; (event: 'text-patch', patch: Partial<SheetShapeText>): void; (event: 'placement-kind', kind: SheetShapePlacement['kind']): void; (event: 'close'): void; (event: 'closed'): void; (event: 'picture', files: readonly File[]): void; (event: 'rotate', angle: number): void; (event: 'text'): void }>()
+const emit = defineEmits<{ (event: 'patch', patch: SheetShapePatch): void; (event: 'text-patch', patch: Partial<SheetShapeText>): void; (event: 'placement-kind', kind: SheetShapePlacement['kind']): void; (event: 'close'): void; (event: 'closed'): void; (event: 'picture', files: readonly File[]): void; (event: 'rotate', angle: number): void; (event: 'text'): void; (event: 'smart-art'): void }>()
 const { token } = theme.useToken(), data = computed<SheetShapeData>(() => props.shape?.shapeData ?? { version: 1 }),
   fill = computed<SheetShapeFill>(() => data.value.fill ?? { kind: 'solid', color: '#156082' }),
   stroke = computed<SheetShapeStroke>(() => data.value.stroke ?? { fill: { kind: 'solid', color: '#000000' }, width: 1 }),
@@ -33,6 +33,7 @@ function shadow(enabled: boolean) { const effects = { ...data.value.effects }; i
   <Drawer :open="open" title="设置形状格式" :width="370" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
     <Alert v-if="error" type="error" :message="error" show-icon class="shape-error" />
     <Form v-if="shape" layout="vertical" :disabled="disabled || busy" class="shape-format-form">
+      <Button v-if="data.smartArt" block @click="emit('smart-art')">编辑 SmartArt</Button>
       <Tabs :items="[{ key: 'style', label: '形状选项' }, { key: 'text', label: '文字选项' }, { key: 'position', label: '大小与属性' }]">
         <template #contentRender="{ item: tab }">
         <template v-if="tab.key === 'style'">

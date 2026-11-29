@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { BoxplotSeriesOption, FunnelSeriesOption, GaugeSeriesOption, HeatmapSeriesOption, ScatterSeriesOption } from 'echarts/charts'
 import type { ChartModel } from '../../domain/model'
 import type { ChartDateAxis } from './chart-date-axis'
@@ -44,7 +45,7 @@ function chartGaugeEChartsLayers(series: GaugeSeriesOption, id: string): GaugeSe
   return layers
 }
 
-export function chartSpecialEChartsOption(data: ChartData, derived: ChartDerivedData, chart: ChartModel, context: ChartEChartsContext): Partial<ChartEChartsOption> | undefined {
+export function chartSpecialEChartsOption(data: ChartData, derived: ChartDerivedData, chart: ChartRenderInput, context: ChartEChartsContext): Partial<ChartEChartsOption> | undefined {
   if (!data.categories.length || !data.series.length) return { xAxis: undefined, yAxis: undefined, grid: undefined, legend: { show: false }, series: [],
     ...(data.hierarchyDiagnostic ? { graphic: { elements: [{ type: 'text', x: chart.size.width / 2, y: chart.size.height / 2,
       style: { text: data.hierarchyDiagnostic, fill: context.color, fontSize: 12, align: 'center', verticalAlign: 'middle' } }] } } : {}) }

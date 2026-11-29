@@ -85,6 +85,7 @@ import { getSheetDrawingSelection, getSheetDrawingSelectionGeneration } from './
 import { documentShapeFieldsFromInput } from './document-shape-input.ts'
 import { assertDocumentShapeRequestData, isDocumentShapeCommandId, resolveDocumentShapeEditorRequest } from './document-shape-command-host.ts'
 import { reconcileDocumentShapesAfterTextEdit, assertDocumentShapePlaceholders } from '../features/document/shapes/document-shape-anchors.ts'
+import { reconcileDocumentChartsAfterTextEdit, documentChartPermissionTargets } from '../features/document/charts/document-chart-model.ts'
 import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import type { SlicerCommandContext } from './slicer-command-context.ts'
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
@@ -673,6 +674,7 @@ export class OfficeStudio {
     const context = { documentId: unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
     assertDocumentPermission(model.permissionRules ?? [], context, action)
     for (const shape of model.shapes ?? []) assertDocumentPermission(model.permissionRules ?? [], context, 'view', documentShapePermissionTargets(model, shape.id))
+    for (const chart of model.charts ?? []) assertDocumentPermission(model.permissionRules ?? [], context, 'view', documentChartPermissionTargets(model, chart.id))
     assertDocumentPermission(model.permissionRules ?? [], context, 'view')
     // Physical-page print preparation checks its selected content scopes.
     // Office export includes every stored/hidden story and author watermark.
@@ -1035,9 +1037,6 @@ export class OfficeStudio {
     const before = cloneModel(current)
     const after = cloneModel(current)
     update(after)
-    Object.assign(after, documentShapeFieldsFromInput(after))
-    reconcileDocumentShapesAfterTextEdit(before, after)
-    assertDocumentShapePlaceholders(after)
     if (after.watermark !== undefined) after.watermark = normalizeSheetWatermark(after.watermark)
     if (after.printSettings !== undefined) after.printSettings = normalizeSheetPrintSettings(after.printSettings)
     for (const sheet of after.sheets) {
@@ -1190,6 +1189,10 @@ export class OfficeStudio {
     const before = cloneModel(current)
     const after = cloneModel(current)
     update(after)
+    Object.assign(after, documentShapeFieldsFromInput(after))
+    reconcileDocumentShapesAfterTextEdit(before, after)
+    reconcileDocumentChartsAfterTextEdit(before, after)
+    assertDocumentShapePlaceholders(after)
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')

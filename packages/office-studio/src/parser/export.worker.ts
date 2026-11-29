@@ -45,7 +45,7 @@ async function write(request: ExportRequest): Promise<void> {
     if (request.kind === 'workbook') {
       const model = JSON.parse(request.data) as WorkbookModel
       geometryConversions++
-      if (model.sheets.some(sheet => sheet.shapes?.length)) {
+      if (model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length)) {
         data = JSON.stringify(workbookWithOfficeShapeGeometry(model)); geometryConversions++
       }
     } else {

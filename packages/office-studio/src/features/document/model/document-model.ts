@@ -10,7 +10,9 @@ import type { DocumentImageCrop, DocumentImageDistances, DocumentImagePosition, 
 import { clearDocumentImageAtomStyleMetadata, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { assertDocumentWatermarkSections, normalizeDocumentWatermark } from '../watermark/document-watermark-model'
 import { normalizeDocumentDrawingState, normalizeDocumentShapes } from '../shapes/document-shape-model'
-import { assertDocumentShapePlaceholders, documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
+import { assertDocumentShapePlaceholders, documentShapeAtom, documentShapePlaceholderIndex, setDocumentShapeAtom } from '../shapes/document-shape-anchors'
+import { documentShapeClipboardProjection } from '../shapes/document-shape-copy'
+import {documentChartAtom,documentChartPlaceholderIndex,normalizeDocumentCharts,setDocumentChartAtom} from '../charts/document-chart-model'
 
 export interface DocumentRun extends InlineRun { highlight?: string; href?: string }
 export interface TextTarget { blockId: string; row?: number; col?: number; cellBlockId?: string }
@@ -99,6 +101,7 @@ export interface DocumentTable {
   rowStyles?: Array<Record<string, unknown>>
 }
 export interface DocumentImage {
+  drawingGeometry?: import('../../../domain/drawing-affine').DrawingAffineGeometry
   src: string; alt: string; width: number; height: number
   angle?: number; flipX?: boolean; flipY?: boolean; keepAspectRatio?: boolean; wrappingStyle?: DocumentImageWrappingStyle; wrapSide?: DocumentImageWrapSide
   positionH?: DocumentImagePosition; positionV?: DocumentImagePosition; crop?: DocumentImageCrop; distances?: DocumentImageDistances; layer?: number
@@ -197,15 +200,17 @@ export function cloneDocument(value: DocumentModel): DocumentModel {
   const property = Object.getOwnPropertyDescriptor(value, 'watermark')
   if (property && (!property.enumerable || !('value' in property))) throw new TypeError('文档作者水印必须是普通数据字段。')
   const watermark = property?.value === undefined ? undefined : normalizeDocumentWatermark(property.value)
-  for (const key of ['shapes','drawingState'] as const) {
+  for (const key of ['shapes','charts','drawingState'] as const) {
     const field = Object.getOwnPropertyDescriptor(value, key)
     if (field && (!field.enumerable || !('value' in field))) throw new TypeError('文档形状和绘图层级必须是普通数据字段。')
   }
   const shapes = value.shapes === undefined ? undefined : normalizeDocumentShapes(value.shapes)
+  const charts=value.charts===undefined?undefined:normalizeDocumentCharts(value.charts)
   const drawingState = normalizeDocumentDrawingState(value.drawingState)
   documentShapePlaceholderIndex(value)
+  documentChartPlaceholderIndex(value)
   return JSON.parse(JSON.stringify({ ...value, ...(watermark === undefined ? {} : { watermark }),
-    ...(shapes === undefined ? {} : { shapes }), ...(drawingState === undefined ? {} : { drawingState }) })) as DocumentModel
+    ...(shapes === undefined ? {} : { shapes }), ...(charts===undefined?{}:{charts}),...(drawingState === undefined ? {} : { drawingState }) })) as DocumentModel
 }
 export const defaultParagraphStyle = (): DocumentParagraphStyle => ({ align: 'left', indent: 0, lineHeight: 1.5, spaceBefore: 0, spaceAfter: 8 })
 export const createRun = (text = '', patch: RunPatch = {}): DocumentRun => applyRunPatch({ id: documentId('run'), text, ...createDocumentDefaultStyle().text }, patch)
@@ -329,14 +334,14 @@ export function reconcileDocumentLatexBlockMarker(block: DocumentBlock): void {
 export function compactRuns(runs: DocumentRun[]): DocumentRun[] {
   const result: DocumentRun[] = []
   for (const source of runs) {
-    const entity = documentRunHasNoteReference(source) || source.metadata?.latexFormula !== undefined || source.metadata?.shapeAtom !== undefined || documentImageAtom(source) !== undefined
+    const entity = documentRunHasNoteReference(source) || source.metadata?.latexFormula !== undefined || source.metadata?.shapeAtom !== undefined || source.metadata?.chartAtom!==undefined || documentImageAtom(source) !== undefined
     if (!source.text && !entity) continue
     const normalized = source.verticalAlign === 'baseline' ? applyRunPatch(source, { verticalAlign: 'baseline' }) : source
     const last = result.at(-1)
     const { id: _id, text: _text, ...marks } = normalized
     if (last) {
       const { id: _lastId, text: _lastText, ...lastMarks } = last
-      if (!entity && !documentRunHasNoteReference(last) && last.metadata?.latexFormula === undefined && last.metadata?.shapeAtom === undefined && documentImageAtom(last) === undefined
+      if (!entity && !documentRunHasNoteReference(last) && last.metadata?.latexFormula === undefined && last.metadata?.shapeAtom === undefined && last.metadata?.chartAtom===undefined && documentImageAtom(last) === undefined
         && JSON.stringify(marks) === JSON.stringify(lastMarks)) { last.text += normalized.text; continue }
     }
     result.push({ ...normalized })
@@ -457,6 +462,7 @@ export function normalizeDocument(model: DocumentModel): DocumentModel {
   if (result.watermark) assertDocumentWatermarkSections(result.watermark, ['first', ...result.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
   if (!textTargets(result).length) result.blocks.push(createParagraph())
   assertDocumentShapePlaceholders(result)
+  if(result.charts!==undefined)result.charts=normalizeDocumentCharts(result.charts,result)
   if (result.drawingState !== undefined) result.drawingState = normalizeDocumentDrawingState(result.drawingState, result)
   result.wordCount = textTargets(result).reduce((count, target) => count + runText(runsForTarget(result, target)).replace(/\s/g, '').length, 0)
   return result
@@ -671,7 +677,10 @@ export function blocksFromHtml(html: string): DocumentBlock[] {
     documentTableGrid(table)
     return block
   }
-  return parseChildren(root, {}, defaultParagraphStyle(), 0)
+  const blocks=parseChildren(root, {}, defaultParagraphStyle(), 0),payloads=root.querySelectorAll<HTMLElement>('[data-office-document-shapes]')
+  if(payloads.length>1)throw new TypeError('HTML复制形状来源重复。')
+  if(payloads[0]&&blocks[0]){const raw=payloads[0].getAttribute('data-office-document-shapes')!;if(raw.length>32*1024*1024)throw new RangeError('HTML复制形状来源超过预算。');blocks[0].metadata={...blocks[0].metadata,documentClipboardDrawings:JSON.parse(raw)}}
+  return blocks
 }
 
 function htmlCssPixels(value: string | null | undefined): number | undefined {
@@ -748,9 +757,13 @@ function inlineRunsFromElement(root: HTMLElement, defaults: RunPatch = {}): Docu
     if (node.nodeType === Node.TEXT_NODE) { if (node.textContent) runs.push(createRun(node.textContent, patch)); return }
     if (!(node instanceof HTMLElement) || ['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes(node.tagName)) return
     if (node.tagName === 'BR') { runs.push(createRun('\n', patch)); return }
+    if(node.dataset.officeShape==='v1'){
+      const id=node.getAttribute('data-office-shape-id');if(!id)throw new TypeError('HTML形状占位缺少身份。')
+      const run=createRun('\uFFFC',patch);setDocumentShapeAtom(run,id);runs.push(run);return
+    }
     if (node.tagName === 'IMG') {
       const source = node.getAttribute('src') ?? ''
-      if (!/^(?:https?:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|bmp);base64,)/i.test(source)) return
+      if (!/^(?:https?:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);base64,)/i.test(source)) return
       let retained: Partial<DocumentImage> = {}
       if (node.dataset.officeImage === 'v1' && node.dataset.officeImageData) {
         try { const value = JSON.parse(node.dataset.officeImageData); if (isRecord(value)) retained = value as Partial<DocumentImage> } catch { /* Ordinary IMG attributes remain usable. */ }
@@ -792,6 +805,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function runsHtml(runs: readonly InlineRun[]): string {
   return runs.map((source) => {
     const run = source as DocumentRun
+    const shape=documentShapeAtom(run)
+    if(shape)return `<span data-office-shape="v1" data-office-shape-id="${escapeHtml(shape.shapeId)}">${escapeHtml(run.text)}</span>`
     const image = documentImageAtom(run)?.image
     if (image) return `<img data-office-image="v1" data-office-image-data="${escapeHtml(JSON.stringify(image))}" src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}" width="${image.width}" height="${image.height}">`
     const formula = run.metadata?.latexFormula
@@ -813,7 +828,8 @@ function runsHtml(runs: readonly InlineRun[]): string {
 }
 
 export function documentHtml(model: DocumentModel): string {
-  return documentBlocksHtml(model.blocks)
+  const html=documentBlocksHtml(model.blocks),drawings=documentShapeClipboardProjection(model,model.blocks)
+  return drawings?`<div data-office-document-shapes="${escapeHtml(JSON.stringify(drawings))}">${html}</div>`:html
 }
 
 function documentTableHtml(table: DocumentTable): string {

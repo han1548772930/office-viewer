@@ -1,7 +1,7 @@
 import type { SheetAxisSpan } from './sheet-axis.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage } from './sheet-images.ts'
 import type { DrawingAffineGeometry } from './drawing-affine.ts'
-import type { SheetDrawingShapeDTO, SheetDrawingState } from './sheet-drawings.ts'
+import type { SheetDrawingProperties, SheetDrawingShapeDTO, SheetDrawingState } from './sheet-drawings.ts'
 import type { PivotRecordValue } from './record-value.ts'
 import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from './slicer-styles.ts'
 import type { ITimelineRange, ITimelineDateCondition } from './timeline-filters.ts'
@@ -11,6 +11,8 @@ import type { SheetWatermarkModel } from './sheet-watermark.ts'
 import type { SheetPrintSettings } from './sheet-print.ts'
 import type { DocumentWatermarkModel } from './document-watermark.ts'
 import type { DocumentDrawingShapeDTO, DocumentDrawingState } from './document-shapes.ts'
+import type { DocumentDrawingChartDTO } from './document-charts.ts'
+export type { DocumentDrawingChartDTO } from './document-charts.ts'
 export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig } from './sheet-print.ts'
 export type { DocumentWatermarkModel, DocumentWatermarkRule } from './document-watermark.ts'
 export type { SheetImageResource, SheetCellImage, SheetFloatingImage, SheetBackgroundImage } from './sheet-images.ts'
@@ -967,7 +969,7 @@ export interface PivotChartControls {
   showExpandCollapseButtons: boolean
 }
 
-export interface ChartModel {
+export interface ChartModel extends SheetDrawingProperties {
   id: string
   sheetId: string
   type: ChartType
@@ -1069,7 +1071,7 @@ export interface SlicerCacheModel {
 }
 
 /** A persisted filter drawing bound to a shared cache, with legacy source hints retained. */
-export interface SlicerModel {
+export interface SlicerModel extends SheetDrawingProperties {
   id: string
   unitId: string
   hostSheetId: string
@@ -1583,6 +1585,7 @@ export interface DocumentPermissionRule {
 export interface DocumentModel {
   /** Single author owner; body/story/note atoms contain stable references only. */
   shapes?: DocumentDrawingShapeDTO[]
+  charts?: DocumentDrawingChartDTO[]
   drawingState?: DocumentDrawingState
   kind: 'document'
   name: string

@@ -35,6 +35,20 @@ import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCu
 import DocumentLatexPanel from './document/DocumentLatexPanel.vue'
 import DocumentImagePanel from './document/DocumentImagePanel.vue'
 import { useDocumentImageEditor } from './document/use-document-image-editor'
+import { useDocumentShapes } from './document/use-document-shapes'
+import DocumentShapePanels from './document/DocumentShapePanels.vue'
+import { DOCUMENT_SHAPE_UI_COMMANDS } from '../api/document-shape-editors'
+import { isDocumentShapeCommand } from '../features/document/commands/document-shape-commands'
+import { documentShapeCanvasTargetCurrent, documentShapeCanvasCommandMatchesTarget, type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest } from '../features/document/controllers/document-shape-canvas'
+import { documentShapePlaceholderIndex } from '../features/document/shapes/document-shape-anchors'
+import type { DocumentDrawingShapeDTO } from '../domain/document-shapes'
+import type {DocumentDrawingRef} from '../domain/document-shapes'
+import {documentDrawingEditable,type DocumentDrawingCanvasRequest,type DocumentCanvasDrawing} from '../features/document/controllers/document-drawing-canvas'
+import {isDocumentChartCommand} from '../features/document/commands/document-chart-commands'
+import {isDocumentDrawingCommand} from '../features/document/commands/document-drawing-commands'
+import {useDocumentChartEditor} from './document/use-document-chart-editor'
+import DocumentChartPanel from './document/DocumentChartPanel.vue'
+import { documentShapeClipboardData, documentShapeClipboardPermissions } from '../features/document/services/document-clipboard'
 import { assertDocumentImageEditable, isDocumentImageCommand } from '../features/document/commands/document-image-commands'
 import { documentImageFromResource, prepareDocumentImageSource } from '../api/document-images'
 import { trackDocumentImageTask } from '../api/document-image-editors'
@@ -766,6 +780,7 @@ const ribbonTabs = computed(() => {
   const deleteItem = control && contentControlRepeatingItemCommandState(model.value,
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
+    shapes: {canInsert:shapeEditor.canInsert.value,shape:shapeEditor.selected.value,editable:shapeEditor.editable(),toolbarVisible:shapeEditor.toolbarVisible.value},
     latex: { visible: latexPanelOpen.value, disabled: latexReadOnly.value || latexComposing.value,
       reason: !latexTargetCurrent.value ? t('document.latex.stale') : undefined },
     structuredBlock: activeStructuredBlock.value && ['quote', 'callout', 'code', 'columns'].includes(activeStructuredBlock.value.type)
@@ -1234,7 +1249,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     && (command.id === 'doc.command.insert-page-break'
       || command.id === 'doc.command.insert-column-break'
       || command.id === 'doc.command.insert-section-break')) return false
-  if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentTableCommand(command)
+  if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentShapeCommand(command) || isDocumentChartCommand(command)||isDocumentDrawingCommand(command)|| isDocumentTableCommand(command)
     || ['doc.command.format-text', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
@@ -1260,7 +1275,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
-  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
+  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
   try {
     if (derivedFieldRefresh && !documentApi) {
       if (command.id !== 'doc.command.refresh-header-footer-fields') return false
@@ -2350,6 +2365,32 @@ const imageEditor = useDocumentImageEditor({ source: () => model.value, model: (
   layout: () => editingLayoutSource.value === model.value ? editingLayout.value : undefined, execute, focus: () => canvasRef.value?.focus(), notify })
 const { selectedId: selectedImageId, selectedIds: selectedImageIds, open: imagePanelOpen, mode: imagePanelMode, image: imagePanelImage, editorKey: imagePanelKey,
   busy: imagePanelBusy, error: imagePanelError, readOnly: imagePanelReadOnly, composing: imagePanelComposing } = imageEditor
+const shapeEditor=useDocumentShapes({source:()=>model.value,model:()=>editingModel.value,host:()=>editingHost.value,selection:()=>selection.value,
+  api:()=>props.documentApi,session:()=>captureInputSession(),permission:()=>permissionContext.value,inactive:()=>!inputStateActive||documentInputComposing.value||legacyStoryActive.value,
+  layout:()=>editingLayoutSource.value===model.value?editingLayout.value:undefined,execute,focus:()=>canvasRef.value?.focus(),navigate:navigateShapeOwner})
+const {selectedId:selectedShapeId,toolbarVisible:shapeToolbarVisible}=shapeEditor
+const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,
+  inactive:()=>!inputStateActive||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
+const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError}=chartEditor
+function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select()}}
+function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive||documentInputComposing.value
+  ||props.documentApi&&(!request.session?.valid||!session?.valid||request.session.generation!==session.generation||request.session.modelRevision!==session.modelRevision||!sameDocumentInputLocation(request.session.location,session.location)))return
+  execute({...request.command,...(request.host?{host:request.host}:{})});selectedDrawingRefs.value=[]}
+function onDrawingOperation(object:DocumentCanvasDrawing){if(object.ref.kind==='chart')chartEditor.show(object.ref.id)}
+function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
+  const point=documentShapePlaceholderIndex(model.value).get(shape.id),scoped=shape.placement.host?documentModelForBlockHost(model.value,shape.placement.host):model.value
+  const target=point&&textTargets(scoped).find(target=>(target.cellBlockId??target.blockId)===point.paragraph.id)
+  if(!point||!target)return false
+  activateNotePosition({host:shape.placement.host,selection:collapsedSelection({...target,offset:point.offset})})
+  return sameDocumentBlockHost(editingHost.value,shape.placement.host)
+}
+function shapeCanvasCurrent(target:DocumentShapeCanvasTarget):boolean{return documentShapeCanvasTargetCurrent(target,{source:model.value,model:editingModel.value,selection:selection.value,host:editingHost.value,
+  session:captureInputSession(),requireSession:!!props.documentApi,disabled:!inputStateActive||documentInputComposing.value||legacyStoryActive.value})}
+function onShapeSelection(target?:DocumentShapeCanvasTarget){if(!target){shapeEditor.select();return}if(shapeCanvasCurrent(target)){selectedImageId.value=undefined;shapeEditor.select(target.shapeId);documentContextMenu.value=undefined}}
+function onShapeCommand(request:DocumentShapeCanvasCommandRequest){if(shapeCanvasCurrent(request.target)&&documentShapeCanvasCommandMatchesTarget(request)&&shapeEditor.select(request.target.shapeId))shapeEditor.commit(request.command)}
+function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeCanvasCurrent(request.target)&&shapeEditor.select(request.target.shapeId))shapeEditor.show(request.mode==='text'?'text':'format')}
+watch(selectedShapeId,id=>{if(id){selectedImageId.value=undefined;activeTab.value='docs-shape-ui.ribbon.shape-format'}})
+watch(selectedImageId,id=>{if(id)shapeEditor.select()})
 watch(imagePanelOpen, open => { imageOverlayActive.value = open; if (open) inputStateEpoch++ }, { flush: 'sync' })
 function imageCanvasCurrent(target: DocumentImageCanvasTarget, requireImageSelection = false): boolean {
   return documentImageCanvasTargetCurrent(target, { source: model.value, model: editingModel.value, selection: selection.value, host: editingHost.value,
@@ -2663,6 +2704,7 @@ function replaceAll() {
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
+  : selectedShapeId.value ? documentShapeClipboardPermissions(editingModel.value,selectedShapeId.value,permissionContext.value)
   : documentClipboardPermissions(editingModel.value, selection.value, permissionContext.value, selectedImageIds.value,
     !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value)))
 const canPasteSelection = computed(() => !documentInputComposing.value && !imageOverlayActive.value && canEditContextSelection.value
@@ -2679,10 +2721,11 @@ const clipboardRibbonState = computed(() => {
 function captureClipboardTarget() {
   const request = ++clipboardRequest, scope = storyActionVersion.value, epoch = inputStateEpoch
   const api = props.documentApi, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
-  const permission = permissionContext.value, images = selectedImageIds.value
+  const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value
   return (clearedImages = false) => inputStateActive && !documentInputComposing.value && !imageOverlayActive.value
     && clipboardRequest === request && storyActionVersion.value === scope && inputStateEpoch === epoch
     && api === props.documentApi && permissionContext.value === permission && (clearedImages ? !selectedImageIds.value.length : selectedImageIds.value === images)
+    && selectedShapeId.value===shapeId
     && (!api || api.getModel() === source && api.getHistoryGeneration() === historyGeneration)
 }
 
@@ -2694,9 +2737,10 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
   }
   try {
     const images = selectedImageIds.value
+    const shapeId=selectedShapeId.value
     if (cut) for (const imageId of images) assertDocumentImageEditable(editingModel.value, imageId, true)
     const current = captureClipboardTarget()
-    const data = documentSelectionClipboardData(editingModel.value, selection.value, images)
+    const data = shapeId?documentShapeClipboardData(editingModel.value,shapeId):documentSelectionClipboardData(editingModel.value, selection.value, images)
     if (transfer) {
       transfer.setData('text/plain', data.text)
       if (data.html) transfer.setData('text/html', data.html)
@@ -2707,6 +2751,7 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     })
     if (!current()) { if (cut && inputStateActive) notify('文档或选区已变化，请重新剪切。'); return }
     if (cut && rich) {
+      if(shapeId){execute({id:'doc.command.remove-shapes',shapeIds:[shapeId]},!transfer);return}
       const imageId = images[0]
       execute(images.length > 1
         ? { id: 'doc.command.batch-images', commands: images.map(id => ({ id: 'doc.command.remove-image', imageId: id })) }
@@ -3268,6 +3313,8 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if(id==='doc.operation.open-chart-editor'){chartEditor.show(params&&typeof params==='object'&&'chartId'in params&&typeof params.chartId==='string'?params.chartId:undefined);return}
+  if(Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(value=>value===id)||isDocumentShapeCommand({id})){shapeEditor.dispatch(id,params);return}
   if (isDocumentHeaderFooterCommand(id)) { requestHeaderFooterOperation(id, params); return }
   if (id === DOCUMENT_LATEX_POPUP_OPERATIONS.open || id === DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen) { requestLatexPopup(params); return }
   if (id === DOCUMENT_LATEX_POPUP_OPERATIONS.close || id === DOCUMENT_LATEX_POPUP_OPERATIONS.localClose) { closeLatexPanel(false); return }
@@ -3576,6 +3623,8 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :model="model" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
+            :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
+            :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
             :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
             @note-navigation="onNoteCanvasNavigation"
@@ -3637,6 +3686,8 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
     </Modal>
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :inserting="chartInserting" :disabled="!chartEditor.current()" :error="chartError" @apply="chartEditor.apply" @remove="chartEditor.remove" @close="chartEditor.close" @closed="chartEditor.closed" />
+    <DocumentShapePanels :editor="shapeEditor" />
     <DocumentImagePanel :open="imagePanelOpen" :mode="imagePanelMode" :image="imagePanelImage" :editor-key="imagePanelKey" :busy="imagePanelBusy" :error="imagePanelError" :read-only="imagePanelReadOnly"
       @update:open="value => { if (!value) imageEditor.close() }" @apply="imageEditor.apply" @source="imageEditor.choose" @closed="imageEditor.closed" @composing="value => imagePanelComposing = value" />
     <DocumentWatermarkDialog :request="watermarkEditor.request.value" :busy="watermarkEditor.busy.value" :error="watermarkEditor.error.value"

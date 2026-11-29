@@ -101,7 +101,7 @@ function duplicateRows(before: DocumentModel, model: DocumentModel, source: Repe
     headerRowCount: Math.max(0, Math.min(rows.rowIds.length, (rows.table.headerRowCount ?? 0) - rows.startRow)),
     titleRow: rows.startRow === 0 && rows.table.titleRow === true }
   const shell: DocumentBlock = { ...rows.block, metadata: { ...rows.block.metadata, table: sourceTable } }
-  const copies = copyDocumentBlocksForPaste([shell]), copied = tableForBlock(copies[0]!)!
+  const copies = copyDocumentBlocksForPaste([shell],{source:before,destination:model}), copied = tableForBlock(copies[0]!)!
   indexCopies([shell], copies, ids)
   // The temporary shell is never inserted; anchors to the real outer table keep its existing identity.
   ids.block.delete(rows.block.id)

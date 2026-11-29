@@ -18,6 +18,30 @@ pub fn transform(frame: &Affine) -> Result<String,String> {
     let center_y = m.b*frame.width/2.0+m.d*frame.height/2.0+m.f;
     Ok(format!("<a:xfrm rot=\"{}\" flipV=\"{}\"><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>",angle(m.b.atan2(m.a).to_degrees()),u8::from(flip),emu(center_x-width/2.0)?,emu(center_y-height/2.0)?,emu(width)?,emu(height)?))
 }
+/// A nonsingular affine map is a rotation, signed scale and rotation. Office
+/// represents this with a group and one ordinary child, preserving real media.
+pub fn split_affine(frame:&Affine)->Result<(Affine,Option<Affine>),String>{
+    frame.validate()?;let m=&frame.matrix;let sx=m.a.hypot(m.b);let sy=m.c.hypot(m.d);
+    if (m.a*m.c+m.b*m.d).abs()<=1e-8*sx*sy{return Ok((frame.clone(),None));}
+    let(xx,yy,xy)=(m.a*m.a+m.b*m.b,m.c*m.c+m.d*m.d,m.a*m.c+m.b*m.d);
+    let phi=0.5*(2.0*xy).atan2(xx-yy);let(sin,cos)=phi.sin_cos();
+    let first=(m.a*cos+m.c*sin).hypot(m.b*cos+m.d*sin);let second=(m.a*m.d-m.b*m.c)/first;
+    if !first.is_finite()||!second.is_finite()||first<=0.0||second==0.0{return Err(invalid("affine cannot be represented in Office bounds"));}
+    let theta=(m.b*cos+m.d*sin).atan2(m.a*cos+m.c*sin);let(st,ct)=theta.sin_cos();
+    let parent=Affine{width:1024.0,height:1024.0,matrix:Matrix{a:ct*first,b:st*first,c:-st*second,d:ct*second,e:m.e,f:m.f}};
+    let child=Affine{width:frame.width,height:frame.height,matrix:Matrix{a:cos,b:-sin,c:sin,d:cos,e:0.0,f:0.0}};parent.validate()?;child.validate()?;Ok((child,Some(parent)))
+}
+pub fn inverse(matrix:&Matrix)->Result<Matrix,String>{
+    let determinant=matrix.a*matrix.d-matrix.b*matrix.c;
+    if !determinant.is_finite()||determinant.abs()<1e-12{return Err(invalid("native transform is singular"));}
+    Ok(Matrix{a:matrix.d/determinant,b:-matrix.b/determinant,c:-matrix.c/determinant,d:matrix.a/determinant,e:(matrix.c*matrix.f-matrix.d*matrix.e)/determinant,f:(matrix.b*matrix.e-matrix.a*matrix.f)/determinant})
+}
+pub fn affine_group(frame:&Affine,native_id:u32,body:&str)->Result<String,String>{
+    let mut transform=xml::parse(&format!("<a:root xmlns:a=\"{MAIN_NS}\">{}</a:root>",transform(frame)?))?.children.remove(0);
+    let mut offset=Element::prefixed(MAIN_NS,"a","chOff");offset.set_attr("x","0");offset.set_attr("y","0");transform.push(offset);
+    let mut extent=Element::prefixed(MAIN_NS,"a","chExt");extent.set_attr("cx",emu(frame.width)?.to_string());extent.set_attr("cy",emu(frame.height)?.to_string());transform.push(extent);
+    Ok(format!("<xdr:grpSp xmlns:xdr=\"{DRAWING_NS}\" xmlns:a=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><xdr:nvGrpSpPr><xdr:cNvPr id=\"{native_id}\" name=\"Affine drawing\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr>{}</xdr:grpSpPr>{body}</xdr:grpSp>",transform.render()))
+}
 fn guides(value: Option<&Value>,tag: &str,adjustments: Option<&serde_json::Map<String,Value>>) -> Result<String,String> {
     let mut entries = Vec::<(String,String)>::new();
     if let Some(value) = value {

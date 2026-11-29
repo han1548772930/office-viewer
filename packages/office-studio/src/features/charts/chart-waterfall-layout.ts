@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartModel } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartData, ChartLayout, ChartSeriesLayout, ChartWaterfallPointLayout } from './chart-engine'
@@ -9,7 +10,7 @@ import { chartWaterfallRole, chartWaterfallRoleStyles } from './chart-waterfall'
 
 /** Rust owns accumulation and visible/source identities. This adapter only
  * expands labels, resolves axes and maps authoritative tuples to Canvas. */
-export function layoutChartWaterfall(data: ChartData, chart: ChartModel, computed: WaterfallLayoutData,
+export function layoutChartWaterfall(data: ChartData, chart: ChartRenderInput, computed: WaterfallLayoutData,
   frame: RenderRect, plot: RenderRect, palette: readonly string[]): ChartLayout {
   const sourceStyles = data.series.map((source, index) => chartSeriesStyle(chart, source.field, index, palette, source.sourceName ?? source.name))
   const roles = data.series.map((source, index) => chartWaterfallRoleStyles(chart, source.field, index, palette, source.sourceName ?? source.name))

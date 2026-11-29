@@ -1,6 +1,7 @@
 import type { DocumentCustomXmlPart, DocumentPermissionRule, DocumentThreadComment } from '../domain/model'
 import type { DocumentWatermarkModel } from '../domain/document-watermark'
 import type { DocumentDrawingShapeDTO, DocumentDrawingState } from '../domain/document-shapes'
+import type { DocumentDrawingChartDTO } from '../domain/document-charts'
 import type { UniverBodyRecord } from './document-body-style'
 import type { UniverDocumentBodyData } from './document-body-types'
 import type { PublicDocumentEndnoteSettings, PublicDocumentFootnoteSettings, PublicDocumentNoteInput } from './document-note-body'
@@ -20,6 +21,7 @@ export interface OfficeDocumentSnapshotSource {
   version: 1
   watermark?: DocumentWatermarkModel
   shapes?: DocumentDrawingShapeDTO[]
+  charts?: DocumentDrawingChartDTO[]
   drawingState?: DocumentDrawingState
   metadata?: UniverBodyRecord
   permissionRules?: DocumentPermissionRule[]

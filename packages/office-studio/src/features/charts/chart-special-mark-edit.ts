@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartLineOptions, ChartModel, ChartParetoBarStyleOptions, ChartParetoLineStyleOptions,
   ChartPieAggregateStyleOptions, ChartSeriesOptions, ChartWaterfallSeriesStyle } from '../../domain/model'
 import type { ChartConfig, ChartUpdatePatch } from './chart-engine'
@@ -107,7 +108,7 @@ export function chartSpecialMarkAuthorSignature(config: ChartConfig, target: Cha
 /** Only the displayed author group is copied. In particular, generic series
  * overrides, sibling roles, source values and per-point maps are not replaced
  * by an unrelated dirty field in the draft. */
-export function chartSpecialMarkPatch(original: ChartModel, draft: ChartConfig, target: ChartCanvasMarkDirectEditTarget): ChartUpdatePatch {
+export function chartSpecialMarkPatch(original: ChartRenderInput, draft: ChartConfig, target: ChartCanvasMarkDirectEditTarget): ChartUpdatePatch {
   assertType(original, target)
   if (draft.type !== original.type) throw new TypeError('图表类型已变更，请重新选择图元。')
   if (chartSpecialMarkAuthorSignature(original, target) === chartSpecialMarkAuthorSignature(draft, target)) return {}

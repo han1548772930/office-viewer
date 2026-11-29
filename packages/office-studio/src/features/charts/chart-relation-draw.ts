@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartPointShape, ChartSeriesFillPattern, ChartSeriesOptions } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import { ComputeError } from '../../compute/errors'
@@ -26,7 +27,7 @@ export interface ChartRelationScene {
 /** Oje/HOe's category palette, source-colored curved edges, name labels and
  * explicit node symbol all use the retained Worker coordinate set. Local
  * series/point paint extensions pass through the same command scene. */
-export function createChartRelationScene(data: ChartData, chart: ChartModel, layout: ChartRelationGraphLayout,
+export function createChartRelationScene(data: ChartData, chart: ChartRenderInput, layout: ChartRelationGraphLayout,
   theme: ChartRenderTheme = {}, palette: readonly string[], labelBounds: RenderRect = layout.plot): ChartRelationScene {
   const source = data.series[0], textColor = chart.options?.appearance?.font?.color ?? theme.textColor ?? '#334155'
   let maximum = 0, total = 0

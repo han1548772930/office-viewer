@@ -45,6 +45,11 @@ import { codeBlockData, exitCodeBlock, updateCodeBlockWithSelection } from '../c
 import { executeDocumentLatexCommand, isDocumentLatexCommand, type DocumentLatexCommand } from './document-latex-commands'
 import { executeDocumentImageCommand, isDocumentImageCommand, type DocumentImageCommand } from './document-image-commands'
 import { executeDocumentShapeCommand, isDocumentShapeCommand, type DocumentShapeCommand } from './document-shape-commands'
+import {executeDocumentChartCommand,isDocumentChartCommand,type DocumentChartCommand} from './document-chart-commands'
+import {reconcileDocumentChartsAfterTextEdit} from '../charts/document-chart-model'
+import {executeDocumentDrawingCommand,isDocumentDrawingCommand,type DocumentDrawingCommand} from './document-drawing-commands'
+import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
+import { documentShapeMutationPermissionTargets } from '../shapes/document-shape-permissions'
 import { documentImageEntries, normalizeDocumentImage } from '../images/document-image-model'
 import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
@@ -65,6 +70,8 @@ export type DocumentBodyCommand =
   | DocumentLatexCommand
   | DocumentImageCommand
   | DocumentShapeCommand
+  | DocumentChartCommand
+  | DocumentDrawingCommand
   | DocumentHyperlinkCommand
   | DocumentWatermarkCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
@@ -416,11 +423,14 @@ export function executeDocumentCommand(
   const blockControls = (model.contentControls ?? []).some(control => control.blockRange)
   const pictureControls = (model.contentControls ?? []).some(control => control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string')
   const sectionWatermarks = !command.host && model.watermark?.rules.some(rule => rule.scope.kind === 'section')
-  if (!blockControls && !pictureControls && !sectionWatermarks && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
+  const shapeOwners = !!model.shapes?.length||!!model.charts?.length
+  if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
   const candidate = cloneModel(model)
   const result = executeDocumentCommandMutation(candidate, selection, command, permissionContext, sourceModel)
   if (sectionWatermarks) reconcileDocumentWatermarkSections(model, candidate)
   if (pictureControls) synchronizeDocumentPictureControlImages(model, candidate)
+  if (shapeOwners) reconcileDocumentShapesAfterTextEdit(model, candidate)
+  if(model.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
   if (blockControls) reconcileDocumentContentControlBlockEdits(model, candidate, { selection, activeControlId: command.activeContentControlId,
@@ -430,7 +440,7 @@ export function executeDocumentCommand(
       'doc.command.insert-section-break'].includes(command.id) })
   validateDocumentContentControlRanges(candidate)
   const context = permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' }
-  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', [...permissionTargetsForChangedBlocks(model, candidate), ...documentShapeMutationPermissionTargets(model, candidate)])
   Object.assign(model, candidate)
   return result
 }
@@ -487,13 +497,15 @@ function executeDocumentCommandMutation(
   if (command.id === 'doc.command.set-document-permission-rules') {
     if (!canManageDocumentPermissions(context)) throw new Error('Only the document permission administrator can update permission rules')
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
-    && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentHyperlinkCommand(command)
+    && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !isDocumentHyperlinkCommand(command)
     && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story)) {
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [{ scope: 'section', id: command.sectionId }] : permissionTargetsForSelection(model, selection))
   }
   if (isDocumentTableCommand(command)) return executeDocumentTableCommand(model, selection, command, context)
   if (isDocumentImageCommand(command)) return executeDocumentImageCommand(model, selection, command, context, replaceSelectionText)
   if (isDocumentShapeCommand(command)) return executeDocumentShapeCommand(model, selection, command, context, replaceSelectionText)
+  if(isDocumentChartCommand(command))return executeDocumentChartCommand(model,selection,command,context,replaceSelectionText)
+  if(isDocumentDrawingCommand(command))return executeDocumentDrawingCommand(model,selection,command,context,replaceSelectionText)
   if (isDocumentHyperlinkCommand(command)) return executeDocumentHyperlinkCommand(model, selection, command, context,
     (candidate, target, text) => replaceSelectionText(candidate, target, text, undefined, { activeControlId: command.activeContentControlId }), sourceModel)
   if (command.id === 'doc.command.exit-structured-block') {
@@ -790,7 +802,7 @@ function executeDocumentCommandMutation(
       return insertBlocks(model, selection, [divider], { activeControlId: command.activeContentControlId })
     }
     case 'doc.command.paste-blocks': {
-      const blocks = copyDocumentBlocksForPaste(command.blocks)
+      const blocks = copyDocumentBlocksForPaste(command.blocks,{source:sourceModel,destination:model,permission:context})
       const paragraph = blocks.length === 1 && blocks[0]?.type === 'paragraph' ? blocks[0] : undefined
       const text = paragraph && runText(paragraph.runs)
       if (paragraph && text !== undefined && !/[\r\n]/.test(text)) {

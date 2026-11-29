@@ -104,6 +104,7 @@ export type { DocumentNoteMutationRequest, DocumentNoteInsertOptions, DocumentNo
 export { decodeDocumentBody, encodeDocumentBody } from './api/document-body-codec'
 export { FDocumentLatex } from './api/document-latex'
 export { FDocumentImage } from './api/document-images'
+export type { DocumentDrawingChartDTO } from './domain/document-charts.ts'
 export { FDocumentShape, FDocumentConnectorShape } from './api/document-shapes'
 export type { DocumentShapePublicCreateInput } from './api/document-shapes'
 export { DOCUMENT_SHAPE_UI_COMMANDS } from './api/document-shape-editors'

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartFontOptions, ChartModel } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import type { ChartData, ChartLayout } from './chart-engine'
@@ -26,7 +27,7 @@ export interface ChartHeatmapLegend {
   commands: DrawCommand[]
 }
 
-export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, chart: ChartModel,
+export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput,
   layout: ChartLayout, color: string, theme: ChartRenderTheme): void {
   const { plot, frame } = layout, names = chartHeatmapFieldNames(data, chart)
   const axisColor = theme.axisColor ?? '#94a3b8', gridColor = theme.splitLineColor ?? '#e2e8f0'
@@ -58,7 +59,7 @@ export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, c
   for (const command of chartRectangularAxisTitleCommands(chart, layout, color)) commands.push(command)
 }
 
-export function drawChartHeatmapCells(commands: DrawCommand[], data: ChartData, chart: ChartModel,
+export function drawChartHeatmapCells(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput,
   layout: ChartLayout, color: string, palette: readonly string[], scale: ChartHeatmapScale): void {
   data.series.forEach((series, seriesPosition) => series.values.forEach((value, categoryIndex) => {
     if (value === null || !chartHeatmapValueVisible(scale, value)) return

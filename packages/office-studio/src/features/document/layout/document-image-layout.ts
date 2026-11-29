@@ -1,10 +1,19 @@
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentImagePosition } from '../images/document-image-model'
 import type { LayoutImage, LayoutLine, LayoutRect, LayoutPage, LayoutColumn } from './document-layout-types'
+import { drawingAffineBounds, drawingAffinePoint, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { documentImageAuthorGeometry, documentImageRelativeGeometry } from '../images/document-image-geometry'
+import type { DocumentShapeLayoutGroup } from './document-shape-layout'
+export function documentImageGroupBox(image:DocumentImage,available:number,maximumHeight:number,group?:DocumentShapeLayoutGroup):DocumentImageBox{
+  if(!group)return documentImageBox(image,available,maximumHeight)
+  const bounds=drawingAffineBounds(group.frame),scale=group.placement.wrappingStyle==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
+  return {width:bounds.width*scale,height:bounds.height*scale,paintWidth:bounds.width*scale,paintHeight:bounds.height*scale}
+}
 
-export interface DocumentImageBox { width: number; height: number; paintWidth: number; paintHeight: number }
-export type DocumentImageFrame = LayoutRect & { paintWidth?: number; paintHeight?: number; angle?: number }
+export interface DocumentImageBox { width: number; height: number; paintWidth: number; paintHeight: number; localGeometry?:DrawingAffineGeometry }
+export type DocumentImageFrame = LayoutRect & { paintWidth?: number; paintHeight?: number; angle?: number; localGeometry?:DrawingAffineGeometry }
 export function documentImageFrameCorners(image: DocumentImageFrame) {
+  if(image.localGeometry){const geometry=image.localGeometry;return ([['nw',0,0],['ne',1,0],['se',1,1],['sw',0,1]]as const).map(([corner,x,y])=>{const point=drawingAffinePoint(geometry.matrix,x*geometry.width,y*geometry.height);return {corner,x:image.x+point.x,y:image.y+point.y}})}
   const centerX = image.x + image.width / 2, centerY = image.y + image.height / 2, angle = (image.angle ?? 0) * Math.PI / 180
   const cosine = Math.cos(angle), sine = Math.sin(angle), width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height
   return ([['nw', -1, -1], ['ne', 1, -1], ['se', 1, 1], ['sw', -1, 1]] as const).map(([corner, dx, dy]) => ({ corner,
@@ -18,6 +27,8 @@ export function documentImageRotationHandle(image: DocumentImageFrame, zoom: num
   return { stemX, stemY, x: stemX + Math.sin(radians) * distance, y: stemY - Math.cos(radians) * distance }
 }
 export function documentImageBox(image: DocumentImage, available: number, maximumHeight: number): DocumentImageBox {
+  if(image.drawingGeometry){const geometry=documentImageAuthorGeometry(image),bounds=drawingAffineBounds(geometry),scale=(image.wrappingStyle??'inline')==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1
+    const width=bounds.width*scale,height=bounds.height*scale;return {width,height,paintWidth:image.width*scale,paintHeight:image.height*scale,localGeometry:documentImageRelativeGeometry(geometry,width,height)}}
   const angle = (image.angle ?? 0) * Math.PI / 180
   // Width/height describe the visible crop frame; fractions select source pixels inside it.
   const paintWidth = Math.max(1, image.width || 320)
@@ -33,7 +44,7 @@ export function documentImageBox(image: DocumentImage, available: number, maximu
 export function appendDocumentInlineImages(line: LayoutLine, images: LayoutImage[]): void {
   for (const glyph of line.glyphs) {
     const atom = glyph.imageAtom
-    if (!atom || (atom.image.wrappingStyle ?? 'inline') !== 'inline') continue
+    if (!atom || atom.group || (atom.image.wrappingStyle ?? 'inline') !== 'inline') continue
     const image = atom.image
     images.push({ blockId: atom.imageId, src: image.src, alt: image.alt, x: glyph.x, y: glyph.y, ...atom.box, page: line.page,
       sectionId: line.sectionId, sectionFragment: line.sectionFragment, column: line.column, host: line.host, clip: line.clip,

@@ -15,6 +15,10 @@ import { assertDocumentShapeRequestData } from './document-shape-command-host'
 import { sheetShapeDataFromPublic } from '../features/sheet-shapes/sheet-shape-public-input'
 import { documentFromPublicInput } from './document-input'
 import { drawingDescendants, indexDrawingState, readDrawingState } from '../features/drawing-groups/drawing-group-model'
+import {readBorrowedDocumentDrawingLayout} from './document-image-layout'
+import {documentLayoutShapes} from '../features/document/layout/document-shape-layout'
+import {documentShapeGestureCommand,captureDocumentShapeCanvasTarget} from '../features/document/controllers/document-shape-canvas'
+function liveProjection(document:FDocument,shape:DocumentDrawingShapeDTO){const layout=readBorrowedDocumentDrawingLayout(document.getModel(),shape.placement.host);return layout&&documentLayoutShapes(layout).find(item=>item.shape.id===shape.id)}
 
 export interface DocumentShapePublicCreateInput extends Omit<DocumentShapeCreateInput, 'shapeData'> { shapeData?: Record<string, unknown> }
 export { assertDocumentShapeRequestData } from './document-shape-command-host'
@@ -28,9 +32,9 @@ function positionOffsets(shape: DocumentDrawingShapeDTO): { x: number; y: number
   return { x: shape.placement.wrappingStyle === 'inline' ? 0 : shape.placement.positionH?.posOffset ?? 0,
     y: shape.placement.wrappingStyle === 'inline' ? 0 : shape.placement.positionV?.posOffset ?? 0 }
 }
-function graphics(shape: DocumentDrawingShapeDTO): ShapeRenderInput {
+function graphics(shape: DocumentDrawingShapeDTO,document:FDocument): ShapeRenderInput {
   const { placement: _placement, ...core } = shape, origin = positionOffsets(shape)
-  return cloneModel({ ...core, geometry: { ...core.geometry, matrix: multiplyDrawingAffine({ a: 1, b: 0, c: 0, d: 1, e: origin.x, f: origin.y }, core.geometry.matrix) } })
+  return cloneModel({ ...core, geometry:liveProjection(document,shape)?.geometry?? { ...core.geometry, matrix: multiplyDrawingAffine({ a: 1, b: 0, c: 0, d: 1, e: origin.x, f: origin.y }, core.geometry.matrix) } })
 }
 function execute(document: FDocument, shape: DocumentDrawingShapeDTO, command: Parameters<FDocument['executeCommand']>[0]): boolean {
   const segmentId = shape.placement.host ? documentSegmentIdForHost(document.getModel(), shape.placement.host) : '', scope = documentTableApiScope(document, segmentId)
@@ -40,12 +44,18 @@ function execute(document: FDocument, shape: DocumentDrawingShapeDTO, command: P
 export function createDocumentShapeHandleHost(document: FDocument, owner?: DocumentDrawingHost): ShapeHandleHost {
   const host: ShapeHandleHost = {
     hostType: 1, unitId: document.id, subUnitId: document.id, userId: () => document.getCurrentUserId(),
-    read(id) { const shape = requiredShape(document, id); return shape && sameDocumentBlockHost(shape.placement.host, owner) ? graphics(shape) : null },
-    list() { return (document.getModel().shapes ?? []).filter(shape => sameDocumentBlockHost(shape.placement.host, owner)).map(shape => { requiredShape(document, shape.id); return graphics(shape) }) },
+    capture(){const ownerToken=document.captureDrawingOwner();return {owner:ownerToken,host:cloneModel(owner)}} ,
+    assertCurrent(token){if(!token||typeof token!=='object'||typeof Reflect.get(token,'owner')?.assertCurrent!=='function'
+      ||!sameDocumentBlockHost(Reflect.get(token,'host'),owner))throw new RangeError('文档形状异步目标已变化。');Reflect.get(token,'owner').assertCurrent()},
+    read(id) { const shape = requiredShape(document, id); return shape && sameDocumentBlockHost(shape.placement.host, owner) ? graphics(shape,document) : null },
+    list() { return (document.getModel().shapes ?? []).filter(shape => sameDocumentBlockHost(shape.placement.host, owner)).map(shape => { requiredShape(document, shape.id); return graphics(shape,document) }) },
     patch(id, patch: ShapeHandlePatch) {
       assertDocumentShapeRequestData(patch)
       const shape = requiredShape(document, id)
       if (!shape || !sameDocumentBlockHost(shape.placement.host, owner)) return false
+      const projection=patch.geometry&&liveProjection(document,shape)
+      if(projection&&patch.geometry){const segment=shape.placement.host?documentSegmentIdForHost(document.getModel(),shape.placement.host):'',scope=documentTableApiScope(document,segment),selection=documentTableApiSelection(document,scope),command=documentShapeGestureCommand({target:captureDocumentShapeCanvasTarget(document.getModel(),id,selection,shape.placement.host),shape:projection,start:{x:0,y:0},pointerId:-1},patch.geometry)
+        if(command.id==='doc.command.update-shape-data')return execute(document,shape,{...command,patch:{...patch,...command.patch}})}
       const origin = positionOffsets(shape), local = patch.geometry && { ...patch.geometry,
         matrix: multiplyDrawingAffine({ a: 1, b: 0, c: 0, d: 1, e: -origin.x, f: -origin.y }, patch.geometry.matrix) }
       const clean = JSON.parse(JSON.stringify({ ...patch, ...(local ? { geometry: local } : {}) })) as ShapeHandlePatch

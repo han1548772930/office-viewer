@@ -16,7 +16,8 @@ import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
-import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState } from './workbookShapes.ts'
+import { applyImportedSheetShapes, applyImportedNativeDrawingAnchors, applyImportedShapeDrawingState, rebindImportedShapeChartOwners } from './workbookShapes.ts'
+import { applyImportedWorkbookImages } from './workbookImages.ts'
 import { initializeWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
 import { normalizeWorkbookNativeFormula } from './workbookNativeFormula.ts'
@@ -264,6 +265,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
   applyImportedSheetShapes(normalized, raw.shapes)
+  applyImportedWorkbookImages(normalized, raw.images, raw.backgroundImage)
   applyImportedNativeDrawingAnchors(normalized, raw.nativeDrawingAnchors)
   applyImportedShapeDrawingState(normalized, raw.drawingState)
   const outlineImport = applySheetOutlineImport(normalized, raw)
@@ -467,6 +469,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   applyWorkbookFormulaCalendarSource(workbook, data.sheets, data.tables, formulaCalendarSource)
   normalizeSlicerCaches(workbook)
   for (const reconcile of reconcileFilters) reconcile(workbook)
+  rebindImportedShapeChartOwners(workbook, data.sheets)
   initializeWorkbookDrawingStates(workbook)
   return workbook
 }

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartData, ChartLayout } from './chart-engine'
@@ -8,7 +9,7 @@ import { definedChartStyleFields } from './chart-options'
 
 /** Both HLC range marks and OHLC overlays submit the same clipped Canvas scene.
  * HLC has no synthetic open/body; missing prices preserve an empty sample slot. */
-export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout,
+export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout,
   palette: readonly string[], textColor: string): void {
   const source = data.series[0]
   if (!source) return

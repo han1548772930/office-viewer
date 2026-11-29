@@ -1,9 +1,10 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartLineOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
 import type { ChartData } from './chart-engine'
 import { chartCompoundPieData, chartPointStyle } from './chart-derived'
 import { chartSeriesStyle, definedChartStyleFields } from './chart-options'
 
-export function isChartCompoundPie(type: ChartModel['type']): boolean {
+export function isChartCompoundPie(type: ChartRenderInput['type']): boolean {
   return type === 'pieOfPie' || type === 'barOfPie'
 }
 

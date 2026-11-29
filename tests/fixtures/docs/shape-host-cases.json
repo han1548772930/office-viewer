@@ -1,0 +1,17 @@
+[
+  {"name":"body"},
+  {"name":"header","host":{"kind":"story","sectionId":"first","story":"header"}},
+  {"name":"footer","host":{"kind":"story","sectionId":"first","story":"footer"}},
+  {"name":"firstPageHeader","host":{"kind":"story","sectionId":"first","story":"firstPageHeader"}},
+  {"name":"firstPageFooter","host":{"kind":"story","sectionId":"first","story":"firstPageFooter"}},
+  {"name":"evenPageHeader","host":{"kind":"story","sectionId":"first","story":"evenPageHeader"}},
+  {"name":"evenPageFooter","host":{"kind":"story","sectionId":"first","story":"evenPageFooter"}},
+  {"name":"footnote","host":{"kind":"note","noteKind":"footnote","noteId":"fn"}},
+  {"name":"endnote","host":{"kind":"note","noteKind":"endnote","noteId":"en"}},
+  {"name":"footnoteSeparator","host":{"kind":"noteDecoration","noteKind":"footnote","decoration":"separator"}},
+  {"name":"footnoteContinuationSeparator","host":{"kind":"noteDecoration","noteKind":"footnote","decoration":"continuationSeparator"}},
+  {"name":"footnoteContinuationNotice","host":{"kind":"noteDecoration","noteKind":"footnote","decoration":"continuationNotice"}},
+  {"name":"endnoteSeparator","host":{"kind":"noteDecoration","noteKind":"endnote","decoration":"separator"}},
+  {"name":"endnoteContinuationSeparator","host":{"kind":"noteDecoration","noteKind":"endnote","decoration":"continuationSeparator"}},
+  {"name":"endnoteContinuationNotice","host":{"kind":"noteDecoration","noteKind":"endnote","decoration":"continuationNotice"}}
+]

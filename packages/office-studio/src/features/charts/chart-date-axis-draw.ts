@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel } from '../../domain/model'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartLayout } from './chart-engine'
@@ -9,7 +10,7 @@ import { normalizeChartColor } from './chart-color'
 import { tagChartCanvasElementCommands, withChartCanvasElement } from './chart-element-interaction'
 
 /** Shared date chrome leaves native content and the source date identities intact. */
-export function chartDateAxisCommands(chart: ChartModel, layout: ChartLayout, color: string, theme: ChartRenderTheme = {}): DrawCommand[] {
+export function chartDateAxisCommands(chart: ChartRenderInput, layout: ChartLayout, color: string, theme: ChartRenderTheme = {}): DrawCommand[] {
   if (!layout.dateAxis || layout.xMin === undefined || layout.xMax === undefined) return []
   const { plot } = layout, axis = chart.xAxis, horizontal = layout.horizontal, commands: DrawCommand[] = []
   for (const tick of layout.dateTicks ?? []) {

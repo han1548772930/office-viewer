@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import { ComputeError } from '../../compute/errors'
@@ -49,12 +50,12 @@ import { pivotChartCategoryAxis } from './chart-pivot-axis-layout.ts'
 
 export { drawChartSector } from './chart-sector-draw'
 
-export function drawChartData(source: ChartData, chart: ChartModel, theme: ChartRenderTheme = {}, computed?: ChartComputedStatistics): DrawCommand[] {
+export function drawChartData(source: ChartData, chart: ChartRenderInput, theme: ChartRenderTheme = {}, computed?: ChartComputedStatistics): DrawCommand[] {
   const palette = chartPalette(chart, theme.palette), derived = deriveChartData(source, chart, computed)
   return drawDerivedChartData(derived, chart, theme, palette)
 }
 
-export function drawDerivedChartData(derived: ChartDerivedData, chart: ChartModel, theme: ChartRenderTheme = {}, palette = chartPalette(chart, theme.palette), preparedLayout?: ChartLayout, preparedSankeyScene?: ChartSankeyScene, preparedChordScene?: ChartChordScene, preparedRelationScene?: ChartRelationScene): DrawCommand[] {
+export function drawDerivedChartData(derived: ChartDerivedData, chart: ChartRenderInput, theme: ChartRenderTheme = {}, palette = chartPalette(chart, theme.palette), preparedLayout?: ChartLayout, preparedSankeyScene?: ChartSankeyScene, preparedChordScene?: ChartChordScene, preparedRelationScene?: ChartRelationScene): DrawCommand[] {
   const data = derived.data, layout = preparedLayout ?? layoutDerivedChartData(derived, chart, palette), descriptor = resolveChartType(chart.type)
   const heatmapScale = chart.type === 'heatmap' ? createChartHeatmapScale(chartHeatmapExtent(data, chart), palette, chart.options?.heatmap?.visualMapType) : undefined
   const background = chart.options?.appearance?.background ?? theme.backgroundColor ?? '#ffffff', textColor = chart.options?.appearance?.font?.color ?? theme.textColor ?? (chart.type === 'heatmap' ? '#334155' : '#64748b')
@@ -126,7 +127,7 @@ function normalizeChartCommands(commands: DrawCommand[]): DrawCommand[] {
   return commands
 }
 
-function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, theme: ChartRenderTheme): void {
+function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, theme: ChartRenderTheme): void {
   if (chart.type === 'heatmap') { drawChartHeatmapAxes(commands, data, chart, layout, color, theme); return }
   const { plot } = layout, horizontal = layout.horizontal, descriptor = resolveChartType(chart.type), numericX = layout.xMin !== undefined
   const gridColor = theme.splitLineColor ?? '#e5e7eb', axisColor = theme.axisColor ?? '#64748b'
@@ -205,7 +206,7 @@ function drawAxes(commands: DrawCommand[], data: ChartData, chart: ChartModel, l
   for (const command of chartRectangularAxisTitleCommands(chart, layout, color)) commands.push(command)
 }
 
-function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, palette: string[]): void {
+function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, palette: string[]): void {
   const bindings = chart.type === 'pareto' ? [] : chartCanvasSeriesBindings(data, chart.options)
   const { plot } = layout, horizontal = layout.horizontal, categoryStep = layout.categoryBandwidth ?? (horizontal ? plot.height : plot.width) / Math.max(1, layout.categories.length)
   const bars = layout.series.filter(series => series.points.length && (series.type === 'column' || series.type === 'bar'))
@@ -293,11 +294,11 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartMod
   })
 }
 
-function connectedChartPoints(previous: ChartPoint, point: ChartPoint, chart: ChartModel): boolean {
+function connectedChartPoints(previous: ChartPoint, point: ChartPoint, chart: ChartRenderInput): boolean {
   return chartLinePointsConnected(previous, point, chart.options?.invalidValueStrategy)
 }
 
-function drawPointLabels(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[], businessPercentages?: readonly number[]): void {
+function drawPointLabels(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[], businessPercentages?: readonly number[]): void {
   const bindings = chart.type === 'pareto' ? [] : chartCanvasSeriesBindings(data, chart.options)
   for (const [index, series] of layout.series.entries()) {
     if (chart.type === 'pareto' && index >= data.series.length) continue
@@ -318,7 +319,7 @@ function drawPointLabels(commands: DrawCommand[], data: ChartData, chart: ChartM
   }
 }
 
-function drawParetoCumulative(commands: DrawCommand[], chart: ChartModel, layout: ChartLayout, textColor: string, palette: string[]): void {
+function drawParetoCumulative(commands: DrawCommand[], chart: ChartRenderInput, layout: ChartLayout, textColor: string, palette: string[]): void {
   const first = commands.length
   const series = layout.series.at(-1)!, style = chartParetoCumulativeStyle(chart, palette), bounds = chartSeriesGradientBounds(series)
   const reverse = chart.options?.rightYAxis?.reverse
@@ -342,7 +343,7 @@ function drawParetoCumulative(commands: DrawCommand[], chart: ChartModel, layout
   tagChartCanvasElementCommands(commands, first, { kind: 'mark', directEdit: { kind: 'paretoStyle', part: 'line' } })
 }
 
-function drawTrendlinesAndErrors(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[]): void {
+function drawTrendlinesAndErrors(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[]): void {
   const { plot } = layout
   const position = (x: number, y: number, seriesPosition: number): ChartVector => {
     const source = derived.data.series[seriesPosition]
@@ -383,7 +384,7 @@ function drawTrendlinesAndErrors(commands: DrawCommand[], derived: ChartDerivedD
   }
 }
 
-function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[], theme: ChartRenderTheme): void {
+function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[], theme: ChartRenderTheme): void {
   const bindings = chartCanvasSeriesBindings(data, chart.options)
   const { plot } = layout, count = data.categories.length, geometry = chartRadarGeometry(data, chart, plot), { center, radius, vertex } = geometry
   const axisLabel = chartRadarAxisLabel(chart), axisLine = chartRadarAxisLine(chart), tick = chart.yAxis.tick
@@ -432,7 +433,7 @@ function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartModel, 
   for (const command of chartRectangularAxisTitleCommands(chart, layout, color)) commands.push(command)
 }
 
-function drawPie(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[]): void {
+function drawPie(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[]): void {
   const pie = chartPieLayout(data, chart, layout.plot), source = data.series[0]!, field = source.field
   const binding = chartCanvasSeriesBindings(data, chart.options)[0]
   const aggregateIndex = data.categories.length
@@ -480,7 +481,7 @@ function drawPie(commands: DrawCommand[], data: ChartData, chart: ChartModel, la
   }
 }
 
-function drawBoxplot(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartModel, layout: ChartLayout, textColor: string, palette: string[]): void {
+function drawBoxplot(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartRenderInput, layout: ChartLayout, textColor: string, palette: string[]): void {
   const { plot } = layout, boxes = derived.boxes!, bindings = chartCanvasBoxplotBindings(boxes, chart.options)
   boxes.forEach((box, index) => {
     if (!box.statistics) return
@@ -523,7 +524,7 @@ function drawBoxplot(commands: DrawCommand[], derived: ChartDerivedData, chart: 
   })
 }
 
-function drawWaterfall(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, textColor: string, palette: string[]): void {
+function drawWaterfall(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, textColor: string, palette: string[]): void {
   const scene = layout.waterfall
   if (!scene) throw new ComputeError('COMPUTE_NOT_READY', '瀑布图绘制需要完整的计算布局。')
   const { plot } = layout, step = plot.width / Math.max(1, layout.categories.length)
@@ -558,7 +559,7 @@ function drawWaterfall(commands: DrawCommand[], data: ChartData, chart: ChartMod
   }
 }
 
-function drawWordCloud(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, palette: string[]): void {
+function drawWordCloud(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, palette: string[]): void {
   const words = layout.wordCloud ?? []
   for (const word of words) {
     const style = chartPointStyle(chartSeriesStyle(chart, data.series[0]!.field, word.categoryIndex, palette, data.series[0]!.sourceName ?? data.series[0]!.name), word.categoryIndex, chart.type)
@@ -566,7 +567,7 @@ function drawWordCloud(commands: DrawCommand[], data: ChartData, chart: ChartMod
   }
 }
 
-function drawGauge(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[], theme: ChartRenderTheme): void {
+function drawGauge(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[], theme: ChartRenderTheme): void {
   const authored = chart.options?.gauge, source = data.series[0]!
   for (const tile of chartGaugeTiles(data, layout.plot)) {
     const index = tile.categoryIndex, value = source.values[index]!, name = data.categories[index]!
@@ -615,7 +616,7 @@ function drawGauge(commands: DrawCommand[], data: ChartData, chart: ChartModel, 
   }
 }
 
-function drawFunnel(commands: DrawCommand[], data: ChartData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[]): void {
+function drawFunnel(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[]): void {
   const source = data.series[0]!
   const binding = chartCanvasSeriesBindings(data, chart.options)[0]
   for (const step of chartFunnelLayout(data, chart, layout.plot)) {
@@ -628,7 +629,7 @@ function drawFunnel(commands: DrawCommand[], data: ChartData, chart: ChartModel,
   }
 }
 
-function drawLegend(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartModel, layout: ChartLayout, color: string, palette: string[], heatmapScale?: ChartHeatmapScale): void {
+function drawLegend(commands: DrawCommand[], derived: ChartDerivedData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[], heatmapScale?: ChartHeatmapScale): void {
   if (!chart.legend.visible || !chartHasLegend(chart.type)) return
   if (heatmapScale) { for (const command of createChartHeatmapLegend(chart, layout, heatmapScale, color).commands) commands.push(command); return }
   const items = [...new Map(chartLegendItems(derived, chart, layout, palette).map(item => [item.name, item])).values()]

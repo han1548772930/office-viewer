@@ -51,6 +51,7 @@ pub(super) struct SourceStyles {
     used_ids: HashSet<String>,
     next_id: u32,
     theme_used: bool,
+    drawing_theme: Option<Theme>,
     numbering_resources: numbering_source::NumberingRegistry,
 }
 
@@ -302,7 +303,21 @@ impl SourceStyles {
         // with historical ODT resources still has its own native Word parts.
         let current_odt = get(get(resources, "origin"), "format").as_str() == Some("odt");
         let (source, source_error) = if resources.is_null() || current_odt { (None, None) } else { match read_source(resources) { Ok(source) => (Some(source), None), Err(error) => (None, Some(error)) } };
-        Ok(Self { generated, source, source_error, imported: BTreeMap::new(), remap: BTreeMap::new(), used_ids, next_id: 1, theme_used: false,
+        let mut drawing_theme:Option<Theme>=None;
+        let drawings=model.get("shapes").and_then(Value::as_array).into_iter().flatten()
+            .chain(model.get("charts").and_then(Value::as_array).into_iter().flatten())
+            .chain(model.get("drawingState").and_then(|state|state.get("groups")).and_then(Value::as_array).into_iter().flatten());
+        for shape in drawings{
+            for key in ["officeSmartArtSource","officeShapeSource","officeDocumentShapeSource","officeDocumentGroupSource","officeDocumentChartSource"]{
+                let Some(theme)=shape.get("metadata").and_then(|metadata|metadata.get(key)).and_then(|native|native.get("themeXml")).and_then(Value::as_str)else{continue;};
+                let parsed=read_theme(&serde_json::json!({"xml":theme})).map_err(ExportError::invalid)?.ok_or_else(||ExportError::invalid("Shape theme is missing"))?;
+                let fingerprint=office_io_common::conditional_format_xml::parse(&parsed.xml).map_err(ExportError::invalid)?.fingerprint();
+                let existing=drawing_theme.as_ref().or_else(||source.as_ref().and_then(|source|source.theme.as_ref().ok()).and_then(Option::as_ref));
+                if let Some(existing)=existing{if office_io_common::conditional_format_xml::parse(&existing.xml).map_err(ExportError::invalid)?.fingerprint()!=fingerprint{return Err(ExportError::invalid("DOCUMENT_SHAPE_NATIVE_THEME_CONFLICT: document and drawing require different authoritative themes"));}}
+                drawing_theme=Some(parsed);
+            }
+        }
+        Ok(Self { generated, source, source_error, imported: BTreeMap::new(), remap: BTreeMap::new(), used_ids, next_id: 1, theme_used: false, drawing_theme,
             numbering_resources: numbering_source::NumberingRegistry::default() })
     }
 
@@ -416,6 +431,6 @@ impl SourceStyles {
     }
 
     pub fn theme_xml(&self) -> Option<&str> {
-        self.theme_used.then(|| self.source.as_ref()?.theme.as_ref().ok()?.as_ref().map(|theme| theme.xml.as_str())).flatten()
+        self.drawing_theme.as_ref().map(|theme|theme.xml.as_str()).or_else(||self.theme_used.then(|| self.source.as_ref()?.theme.as_ref().ok()?.as_ref().map(|theme| theme.xml.as_str())).flatten())
     }
 }

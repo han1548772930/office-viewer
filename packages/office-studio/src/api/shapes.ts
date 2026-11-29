@@ -3,8 +3,8 @@ import type { ShapeRenderInput, SheetShapeData, SheetShapeFill, SheetShapePreset
 import { drawingAffinePoint, invertDrawingAffine } from '../domain/drawing-affine.ts'
 import { sheetShapeGeometry } from '../features/sheet-shapes/sheet-shape-geometry.ts'
 import { normalizeSheetShapeData, assertSheetShapeJson, SheetShapeError } from '../features/sheet-shapes/sheet-shape-model.ts'
-import { sheetShapeDataToPublic, sheetShapeGeometryToPublic, sheetShapeToPublicSnapshot, type SheetShapePublicRecord } from '../features/sheet-shapes/sheet-shape-public.ts'
-import { sheetShapeDataFromPublic, sheetShapeGeometryFromPublic } from '../features/sheet-shapes/sheet-shape-public-input.ts'
+import { sheetShapeDataToPublic, sheetShapeGeometryToPublic, sheetShapeToPublicSnapshot, sheetSmartArtToPublic, type SheetShapePublicRecord } from '../features/sheet-shapes/sheet-shape-public.ts'
+import { sheetShapeDataFromPublic, sheetShapeGeometryFromPublic, sheetShapeTextFromPublic, sheetSmartArtFromPublic, sheetSmartArtNodeFromPublic } from '../features/sheet-shapes/sheet-shape-public-input.ts'
 import { parseSheetShapeSvgPath } from '../features/sheet-shapes/sheet-shape-svg.ts'
 import { shapeAffineTransform, shapeWithAffineTransform } from '../features/sheet-shapes/shape-affine-transform.ts'
 import { shapeAdjustmentHandles, shapeWithAdjustmentValues } from '../features/sheet-shapes/shape-adjustments.ts'
@@ -16,6 +16,8 @@ import { documentFromPublicInput } from './document-input.ts'
 import { createBlankDocument } from '../domain/model.ts'
 import { editSheetShapeText, formatSheetShapeText, patchSheetShapeText } from '../features/sheet-shapes/sheet-shape-text-edit.ts'
 import { documentRunStyleFromBody } from './document-body-style.ts'
+import { sheetSmartArtOperationFromPublic } from '../features/sheet-shapes/sheet-smart-art-public-operation.ts'
+import { prepareSheetImageUrl } from '../features/sheet-images/sheet-image-io.ts'
 
 export interface ShapeHandlePatch {
   source?: ShapeRenderInput['source']; shapeData?: SheetShapeData; geometry?: ShapeRenderInput['geometry']
@@ -34,12 +36,14 @@ export interface ShapeHandleHost {
   arrange(id: string, type: 'front' | 'forward' | 'backward' | 'back', zOrder?: number): boolean
   convertSmartArt(id: string, ids: readonly string[]): boolean
   handle(id: string): FShape | null
+  capture?(): unknown
+  assertCurrent?(token: unknown): void
 }
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 export interface SheetShapeTransform { left: number; top: number; width: number; height: number; rotation: number; flipX: boolean; flipY: boolean }
 export interface SheetShapePublicCreateInput { shapeType: string; transform?: Partial<SheetShapeTransform>; shapeData?: SheetShapePublicRecord; name?: string; description?: string; visible?: boolean; selectable?: boolean }
-export interface SheetShapePublicUpdateInput extends Partial<SheetShapePublicCreateInput> { smartArtOperations?: readonly SheetSmartArtOperation[] }
+export interface SheetShapePublicUpdateInput extends Partial<SheetShapePublicCreateInput> { smartArtOperations?: readonly (SheetSmartArtOperation | SheetShapePublicRecord)[] }
 export interface SheetShapeSvgOptions { pathData: string; width?: number; height?: number; fill?: SheetShapePresetGeometry['paths'][number]['fill']; stroke?: boolean }
 const publicTextDirections = { horizontal: 'horz', vertical: 'vert', vertical270: 'vert270', stacked: 'wordArtVert', eastAsianVertical: 'eaVert', mongolianVertical: 'mongolianVert', wordArtVerticalRtl: 'wordArtVertRtl' } as const
 const publicAutoFits = { none: 'noAutoFit', shrink: 'normAutoFit', resize: 'spAutoFit' } as const
@@ -52,6 +56,11 @@ export interface ShapeTextBoxOptions {
 const encodeDocument = (document: DocumentModel): SheetShapePublicRecord => documentToPublicSnapshot({ ...document, id: document.id ?? 'shape-text' })
 const decodeDocument = (snapshot: SheetShapePublicRecord): DocumentModel => documentFromPublicInput(snapshot, createBlankDocument())
 const publicOptions = { encodeDocument }, inputOptions = { decodeDocument }
+const publicTextFields = ['dataModel', 'isRichText', 'isHorizontal', 'textDirection', 'autoFitType', 'textWrap', 'verticalOverflow', 'outerShadow', 'glow', 'reflection', 'softEdge', 'scene3d', 'shape3d', 'officeTextGeometry'] as const
+function smartArtInputText(value: unknown): SheetShapeText {
+  if (value && typeof value === 'object' && publicTextFields.some(key => Object.hasOwn(value, key))) return sheetShapeTextFromPublic(value, inputOptions)
+  return normalizeSheetShapeData({ version: 1, text: value }).text!
+}
 function transform(shape: ShapeRenderInput): SheetShapeTransform { return shapeAffineTransform(shape) }
 function required<T>(value: T | null | undefined): T { if (value === null || value === undefined) throw new SheetShapeError('SHEET_SHAPE_NOT_FOUND', '形状对象已移除。'); return value }
 function enumValue<T>(values: readonly T[], input: number, label: string): T { const value = values[input]; if (value === undefined) throw new SheetShapeError('SHEET_SHAPE_ENUM', `${label}无效。`); return value }
@@ -90,17 +99,40 @@ export class FShape {
   getShapeType(): string | null { const shape = this.read()?.shape; return shape ? shape.source.kind === 'preset' ? shape.source.preset : 'none' : null }
   getShapeData(): SheetShapePublicRecord | null { const shape = this.read()?.shape; return shape ? sheetShapeToPublicSnapshot(shape, publicOptions).shapeData : null }
   isSmartArt(): boolean { return !!this.read()?.shape.shapeData?.smartArt }
-  getSmartArtData(): SheetSmartArtData | null { const data = this.read()?.shape.shapeData?.smartArt; return data ? normalizeSheetSmartArt(data) : null }
-  setSmartArtData(data: SheetSmartArtData): this { return this.paint({ smartArt: normalizeSheetSmartArt(data) }) }
-  insertSmartArtNode(input: SheetSmartArtInsert): this { return this.smart({ kind: 'insert', input }) }
+  getSmartArtData(): SheetShapePublicRecord | null { const data = this.read()?.shape.shapeData?.smartArt; return data ? sheetSmartArtToPublic(data, publicOptions) : null }
+  setSmartArtData(data: SheetSmartArtData | SheetShapePublicRecord): this { assertSheetShapeJson(data); return this.paint({ smartArt: Object.hasOwn(data, 'presentationOrder') ? normalizeSheetSmartArt(data as SheetSmartArtData) : sheetSmartArtFromPublic(data, inputOptions) }) }
+  insertSmartArtNode(input: SheetSmartArtInsert | { node: SheetShapePublicRecord; targetNodeId?: string; position: SheetSmartArtInsert['position'] }): this {
+    assertSheetShapeJson(input)
+    const node = input.node, nodeText = node.text, publicNode = node.role === 'content' || node.fontSizeMode === 'auto' || nodeText && typeof nodeText === 'object' && publicTextFields.some(key => Object.hasOwn(nodeText, key))
+    return this.smart({ kind: 'insert', input: { ...input, node: publicNode ? sheetSmartArtNodeFromPublic(node, inputOptions) : { ...node as SheetSmartArtNode, text: smartArtInputText(nodeText) } } })
+  }
   deleteSmartArtNode(nodeId: string): this { return this.smart({ kind: 'delete', nodeId }) }
   moveSmartArtNode(input: SheetSmartArtMove): this { return this.smart({ kind: 'move', input }) }
   promoteSmartArtNode(nodeId: string): this { return this.smart({ kind: 'promote', nodeId }) }
   demoteSmartArtNode(nodeId: string): this { return this.smart({ kind: 'demote', nodeId }) }
-  updateSmartArtNode(nodeId: string, update: Partial<Pick<SheetSmartArtNode, 'fontSizeMode' | 'role' | 'text'>>): this { return this.smart({ kind: 'node', nodeId, update }) }
-  setSmartArtDirection(direction: 'leftToRight' | 'rightToLeft' | 'ltr' | 'rtl'): this { return this.smart({ kind: 'direction', direction: direction === 'rtl' || direction === 'rightToLeft' ? 'rtl' : 'ltr' }) }
-  setSmartArtLayout(id: string, category = this.data().smartArt?.layout.category ?? 'list'): this { return this.smart({ kind: 'layout', id, category }) }
-  updateSmartArtPresentationShape(id: string, update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry'>>): this { return this.smart({ kind: 'presentation', id, update }) }
+  updateSmartArtNode(nodeId: string, update: Partial<Pick<SheetSmartArtNode, 'fontSizeMode' | 'role' | 'text'>> | SheetShapePublicRecord): this {
+    assertSheetShapeJson(update)
+    const changed: Partial<Pick<SheetSmartArtNode, 'fontSizeMode' | 'role' | 'text'>> = {}
+    if (update.role !== undefined) { const role = update.role === 'content' ? 'node' : update.role; if (role !== 'node' && role !== 'assistant') throw new SheetShapeError('SHEET_SHAPE_ENUM', 'SmartArt节点角色无效。'); changed.role = role }
+    if (update.fontSizeMode !== undefined) { const mode = update.fontSizeMode === 'auto' ? 'automatic' : update.fontSizeMode; if (mode !== 'automatic' && mode !== 'manual') throw new SheetShapeError('SHEET_SHAPE_ENUM', 'SmartArt字体模式无效。'); changed.fontSizeMode = mode }
+    if (update.text !== undefined) changed.text = smartArtInputText(update.text)
+    return this.smart({ kind: 'node', nodeId, update: changed })
+  }
+  setSmartArtDirection(direction: 'leftToRight' | 'rightToLeft' | 'ltr' | 'rtl'): this { if (!['leftToRight', 'rightToLeft', 'ltr', 'rtl'].includes(direction)) throw new SheetShapeError('SHEET_SHAPE_ENUM', 'SmartArt方向无效。'); return this.smart({ kind: 'direction', direction: direction === 'rtl' || direction === 'rightToLeft' ? 'rtl' : 'ltr' }) }
+  setSmartArtLayout(id: string, category = ''): this { return this.smart({ kind: 'layout', id, category }) }
+  setSmartArtQuickStyle(id: string): this { return this.smart({ kind: 'quickStyle', id }) }
+  setSmartArtColorStyle(id: string): this { return this.smart({ kind: 'colorStyle', id }) }
+  updateSmartArtNodeText(nodeId: string, text: string): this { return this.smart({ kind: 'nodeText', nodeId, text }) }
+  updateSmartArtPresentationText(id: string, text: SheetShapePublicRecord, options: { fontSizeChanged?: boolean; fontSizeNodeId?: string } = {}): this { return this.smart(copy({ kind: 'presentationText', id, text: sheetShapeTextFromPublic(text, inputOptions), ...options })) }
+  replaceSmartArtPresentationImage(id: string, source: string): this { return this.smart({ kind: 'presentationImage', id, resource: sheetImageResourceFromDataUrl(source) }) }
+  resetSmartArt(): this { return this.smart({ kind: 'reset' }) }
+  async replaceSmartArtPresentationImageAsync(id: string, source: string, options: { signal?: AbortSignal } = {}): Promise<this> {
+    const token = this.host.capture?.(), signature = JSON.stringify(required(this.read()).shape), user = this.host.userId(), resource = await prepareSheetImageUrl(source, options)
+    this.host.assertCurrent?.(token)
+    if (options.signal?.aborted || this.host.userId() !== user || JSON.stringify(this.read()?.shape) !== signature) throw new SheetShapeError('SHEET_SHAPE_STALE', '图片准备期间SmartArt或宿主已变化。')
+    return this.smart({ kind: 'presentationImage', id, resource })
+  }
+  updateSmartArtPresentationShape(id: string, update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry'>> & { shapeData?: SheetShapePublicRecord; transform?: SheetSmartArtPresentationShape['geometry'] }): this { assertSheetShapeJson(update); if (update.data && update.shapeData || update.geometry && update.transform) throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt呈现对象不能同时提交两种数据或变换表示。'); return this.smart({ kind: 'presentation', id, update: copy({ data: update.shapeData ? sheetShapeDataFromPublic(update.shapeData, inputOptions) : update.data, geometry: update.transform ?? update.geometry }) }) }
   convertSmartArtToShapes(): FShape[] { const data = required(this.data().smartArt), ids = data.presentationOrder.map(() => crypto.randomUUID()); return this.host.convertSmartArt(this.shapeId, ids) ? ids.map(id => required(this.host.handle(id))) : [] }
   getSnapshot(): SheetShapePublicRecord | null { const state = this.read(); return state ? copy({ hostType: this.getHostType(), unitId: this.unitId, subUnitId: this.subUnitId, shapeId: this.shapeId, shapeType: this.getShapeType(), shapeData: this.getShapeData(), name: state.shape.name, description: state.shape.description, visible: state.shape.visible !== false, selectable: state.shape.selectable !== false, transform: this.getTransform() }) : null }
   getTransform(): SheetShapeTransform | null { const state = this.read(); return state ? transform(state.shape) : null }
@@ -131,6 +163,12 @@ export class FShape {
   setSolidFill(color: string, opacity = 1): this { return this.paint({ fill: { kind: 'solid', color, opacity } }) }
   setGradientFill(gradientType: number, stops: NonNullable<SheetShapeFill['gradient']>['stops'], angle = 0): this { return this.paint({ fill: { kind: 'gradient', gradient: { kind: enumValue(['linear', 'radial', 'angular', 'diamond'] as const, gradientType - 1, '渐变类型'), angle, stops } } }) }
   setImageFill(source: string, _sourceType?: string, options: SheetShapePublicRecord = {}): this { assertSheetShapeJson(options); return this.paint({ fill: sheetShapeDataFromPublic({ fill: { fillType: 5, fillImageSource: source, ...options } }).fill! }) }
+  async setImageFillAsync(source: string, options: { signal?: AbortSignal; name?: string } = {}): Promise<this> {
+    const token = this.host.capture?.(), signature = JSON.stringify(required(this.read()).shape), user = this.host.userId(), resource = await prepareSheetImageUrl(source, options)
+    this.host.assertCurrent?.(token)
+    if (options.signal?.aborted || this.host.userId() !== user || JSON.stringify(this.read()?.shape) !== signature) throw new SheetShapeError('SHEET_SHAPE_STALE', '图片准备期间形状或宿主已变化。')
+    return this.paint({ fill: { kind: 'picture', picture: { resource, mode: 'stretch' } } })
+  }
   setNoneFill(): this { return this.paint({ fill: { kind: 'none' } }) }
   setStroke(stroke: SheetShapePublicRecord): this { assertSheetShapeJson(stroke); const current = sheetShapeDataToPublic(this.data(), publicOptions).stroke; return this.paint({ stroke: sheetShapeDataFromPublic({ stroke: { ...current as SheetShapePublicRecord, ...stroke } }).stroke! }) }
   setStrokeColor(color: string): this { return this.setStroke({ color, officeFill: null }) }
@@ -160,7 +198,7 @@ export class FShape {
     }
     if (accepted.smartArtOperations) {
       let data = required((patch.shapeData ?? state.shape.shapeData)?.smartArt)
-      for (const operation of accepted.smartArtOperations) data = applySheetSmartArtOperation(data, operation)
+      for (const operation of accepted.smartArtOperations) data = applySheetSmartArtOperation(data, sheetSmartArtOperationFromPublic(operation, inputOptions))
       patch.shapeData = { ...patch.shapeData ?? state.shape.shapeData ?? { version: 1 }, smartArt: data.structureDirty ? layoutSheetSmartArt(data) : data }
     }
     if (accepted.transform) {
@@ -229,7 +267,13 @@ export class FShapeText extends FShape {
   setColor(color: string, opacity = 1): this { return this.textPatch({ color, fill: { kind: 'solid', color, opacity } }) }
   setNoneFill(): this { return this.textPatch({ fill: { kind: 'none' } }) }
   setGradientFill(type: number, stops: NonNullable<SheetShapeFill['gradient']>['stops'], angle = 0): this { return this.textPatch({ fill: { kind: 'gradient', gradient: { kind: enumValue(['linear', 'radial', 'angular', 'diamond'] as const, type - 1, '文字渐变'), stops, angle } } }) }
-  setImageFill(source: string, _sourceType?: string, options: SheetShapePublicRecord = {}): this { const resource = sheetImageResourceFromDataUrl(source); return this.textPatch({ fill: { kind: 'picture', picture: { resource, mode: options.imageFillMode === 2 ? 'tile' : 'stretch' } } }) }
+  setImageFill(source: string, _sourceType?: string, options: SheetShapePublicRecord = {}): this { assertSheetShapeJson(options); return this.textPatch({ fill: sheetShapeDataFromPublic({ fill: { fillType: 5, fillImageSource: source, ...options } }).fill! }) }
+  async setImageFillAsync(source: string, options: { signal?: AbortSignal; name?: string } = {}): Promise<this> {
+    const token = this.host.capture?.(), signature = JSON.stringify(required(this.read()).shape), user = this.host.userId(), resource = await prepareSheetImageUrl(source, options)
+    this.host.assertCurrent?.(token)
+    if (options.signal?.aborted || this.host.userId() !== user || JSON.stringify(this.read()?.shape) !== signature) throw new SheetShapeError('SHEET_SHAPE_STALE', '图片准备期间形状文字或宿主已变化。')
+    return this.textPatch({ fill: { kind: 'picture', picture: { resource, mode: 'stretch' } } })
+  }
   setFontSize(fontSize: number): this { return this.textPatch({ fontSize }) }
   setFontFamily(fontFamily: string): this { return this.textPatch({ fontFamily }) }
   setBold(bold: boolean): this { return this.textPatch({ bold }) }
@@ -253,4 +297,3 @@ export class FShapeText extends FShape {
     return this.textPatch(patch)
   }
 }
-

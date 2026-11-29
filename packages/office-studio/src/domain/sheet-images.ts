@@ -1,10 +1,11 @@
 import type { DrawingAffineGeometry } from './drawing-affine.ts'
+import type { SheetDrawingProperties } from './sheet-drawings.ts'
 
 /** Serializable media only. Decoded images, object URLs and Canvas handles belong to the render owner. */
 export interface SheetImageResource {
   id: string
   name: string
-  mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/bmp' | 'image/webp'
+  mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/bmp' | 'image/webp' | 'image/svg+xml'
   source: string
   width: number
   height: number
@@ -37,7 +38,7 @@ export type SheetImagePlacementInput = SheetImagePlacement | { kind: SheetDrawin
 /** CSS-pixel offsets around the visible frame, matching Univer srcRect. Negative values outcrop. */
 export interface SheetImageSourceRect { top: number; left: number; bottom: number; right: number }
 
-export interface SheetFloatingImage extends SheetCellImage {
+export interface SheetFloatingImage extends SheetCellImage, SheetDrawingProperties {
   anchor: SheetImageAnchor
   /** Position is the legacy default. Both uses anchor/endAnchor; None uses absolutePosition. */
   anchorType?: SheetDrawingAnchorType

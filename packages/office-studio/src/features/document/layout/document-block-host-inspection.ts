@@ -8,6 +8,7 @@ import { arrangeDocumentPages } from './document-page-arrangement'
 import { DocumentSectionFlow } from './document-section-flow'
 import type { DocumentLayout, LayoutMeasurer } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import {appendDocumentGroupImages} from './document-drawing-group-layout'
 
 /**
  * Explicit pages for orphan notes and stored separator stories. The same block
@@ -27,5 +28,6 @@ export function layoutDocumentBlockHostInspection(model: DocumentModel, host: Do
   result.headings = []; result.pageHeaderFooters = []; result.noteDecorations = []
   result.inspectionHost = { ...host }
   arrangeDocumentPages(result)
+  appendDocumentGroupImages(result)
   return result
 }

@@ -14,7 +14,7 @@ import { replaceDocumentRange } from '../services/document-facade'
 import { assertTextRangeEditable, transformContentControlsForBlockEdit, validateDocumentContentControlRanges } from '../services/content-controls'
 import { assertDocumentRepeatingNoteContentRemovable, removeDeletedDocumentRepeatingNoteScopes,
   visitDocumentRepeatingContentControlBlocks } from '../services/repeating-content-control-copy'
-import { appendDocumentNoteContentControls, assertDocumentNoteSerializable, documentNoteContentText, prepareDocumentNoteContentWithControls } from './document-note-content'
+import { appendDocumentNoteContentControls, appendDocumentNoteDrawingContent, assertDocumentNoteSerializable, documentNoteContentText, prepareDocumentNoteContentWithControls } from './document-note-content'
 import { documentNoteReferenceRecords } from './document-note-references'
 import { renumberDocumentNotes } from './document-note-reference-sync'
 import { setDocumentNoteSettings } from './document-note-settings'
@@ -112,6 +112,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     const id = noteId ?? documentId(kind)
     if (typeof id !== 'string' || !id.trim() || id.length > 4096 || Object.hasOwn(kind === 'footnote' ? candidate.footnotes ?? {} : candidate.endnotes ?? {}, id)) throw new RangeError('注释标识为空、重复或超过预算。')
     const prepared = prepareDocumentNoteContentWithControls(candidate, kind, id, properties.content, properties.text ?? '', true, properties.contentControls)
+    appendDocumentNoteDrawingContent(candidate,prepared)
     const content = prepared.content
     if (properties.content !== undefined && properties.text !== undefined && properties.text !== documentNoteContentText(content)) throw new TypeError('注释文字与块内容投影不一致。')
     const marks = marksAtPoint(candidate, point), reference = createRun(properties.customMark ?? '1', {
@@ -173,6 +174,7 @@ export function patchDocumentNote(model: DocumentModel, kind: DocumentNoteKind, 
     const before = cloneModel(candidate), original = requireNote(candidate, kind, id)
     if (patch.content !== undefined) {
       const prepared = prepareDocumentNoteContentWithControls(candidate, kind, id, patch.content, '', true, patch.contentControls)
+      appendDocumentNoteDrawingContent(candidate,prepared)
       const content = prepared.content
       if (patch.text !== undefined && patch.text !== documentNoteContentText(content)) throw new TypeError('注释文字与块内容投影不一致。')
       assertDocumentRepeatingNoteContentRemovable(candidate, original)

@@ -87,6 +87,7 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   // Install them after public U+FFFC references regain their current labels.
   if (extension?.comments !== undefined) candidate.comments = extension.comments
   if (extension?.shapes !== undefined) candidate.shapes = extension.shapes
+  if (extension?.charts !== undefined) candidate.charts = extension.charts
   if (extension?.drawingState !== undefined) candidate.drawingState = extension.drawingState
   readDocumentShapePublicSnapshot(candidate, input)
   validateDocumentContentControlRanges(candidate)

@@ -47,6 +47,8 @@ mod watermark;
 mod print;
 #[path = "xlsx_shapes.rs"]
 mod shapes;
+#[path = "xlsx_images.rs"]
+mod images;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -111,6 +113,8 @@ struct WorkbookInput {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
+    #[serde(default)] images: Vec<Value>,
+    #[serde(default)] background_image: Option<Value>,
     #[serde(default)] shapes: Vec<office_io_common::sheet_shape::Shape>,
     #[serde(default)] drawing_state: Option<Value>,
     #[serde(skip)] print_projection: Option<office_io_common::sheet_print::NativePrint>,
@@ -235,6 +239,8 @@ struct ConditionalFormatStyleInput {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ChartInput {
+    #[serde(default)]
+    drawing_geometry: Option<office_io_common::sheet_shape::Affine>,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -1420,7 +1426,27 @@ fn drawing_xml(charts: &[(&ChartInput, usize)]) -> Result<String, ExportError> {
         out.push_str(&format!("<xdr:absoluteAnchor><xdr:pos x=\"{}\" y=\"{}\"/><xdr:ext cx=\"{}\" cy=\"{}\"/><xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:id=\"rIdChart{}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor>", x, y, cx, cy, local_index + 1, local_index + 1, cx, cy, local_index + 1));
     }
     out.push_str("</xdr:wsDr>");
-    Ok(out)
+    let mut root=office_io_common::conditional_format_xml::parse(&out).map_err(ExportError::invalid)?;
+    for(local_index,(anchor,(chart,_)))in root.children.iter_mut().zip(charts).enumerate(){
+        let frame=if let Some(frame)=&chart.drawing_geometry{frame.clone()}else{office_io_common::sheet_shape::Affine{width:chart.size.width,height:chart.size.height,matrix:office_io_common::sheet_shape::Matrix{a:1.0,b:0.0,c:0.0,d:1.0,e:chart.position.x,f:chart.position.y}}};
+        let(child,parent)=office_io_common::sheet_shape::geometry::split_affine(&frame).map_err(ExportError::invalid)?;
+        if let Some(parent)=parent{
+            let graphic=anchor.children.iter().find(|node|node.name=="graphicFrame").ok_or_else(||ExportError::invalid("chart has no actual frame"))?;let mut graphic=anchor.detached_child(graphic);
+            let mut transform=office_io_common::conditional_format_xml::parse(&format!("<a:root xmlns:a=\"{}\">{}</a:root>",office_io_common::sheet_shape::MAIN_NS,office_io_common::sheet_shape::geometry::transform(&child).map_err(ExportError::invalid)?)).map_err(ExportError::invalid)?.children.remove(0);transform.namespace=office_io_common::sheet_shape::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();graphic.replace_children(|node|node.name=="xfrm",vec![transform]);
+            if let Some(properties)=graphic.children.iter_mut().find(|node|node.name=="nvGraphicFramePr").and_then(|node|node.children.iter_mut().find(|node|node.name=="cNvPr")){properties.set_attr("id",(0x80000000u32+(local_index+1)as u32).to_string());}
+            let group=office_io_common::sheet_shape::geometry::affine_group(&parent,(local_index+1)as u32,&graphic.render()).map_err(ExportError::invalid)?;
+            let author:office_io_common::sheet_shape::Shape=serde_json::from_value(serde_json::json!({"id":chart.id,"geometry":frame,"source":{"kind":"preset","preset":"rect"}})).map_err(|error|ExportError::invalid(error.to_string()))?;
+            *anchor=office_io_common::conditional_format_xml::parse(&office_io_common::sheet_shape::geometry::anchor(&author,&group,&frame).map_err(ExportError::invalid)?).map_err(ExportError::invalid)?;continue;
+        }
+        let transform=office_io_common::sheet_shape::geometry::transform(&frame).map_err(ExportError::invalid)?;let mut transform=office_io_common::conditional_format_xml::parse(&format!("<a:root xmlns:a=\"{}\">{transform}</a:root>",office_io_common::sheet_shape::MAIN_NS)).map_err(ExportError::invalid)?.children.remove(0);
+        let world=transform.children.iter().find(|node|node.name=="off").cloned().ok_or_else(||ExportError::invalid("chart transform has no offset"))?;let extent=transform.children.iter().find(|node|node.name=="ext").cloned().ok_or_else(||ExportError::invalid("chart transform has no extent"))?;
+        if let Some(position)=anchor.children.iter_mut().find(|node|node.name=="pos"){position.set_attr("x",world.attribute_ns("","x").unwrap_or("0"));position.set_attr("y",world.attribute_ns("","y").unwrap_or("0"));}
+        if let Some(size)=anchor.children.iter_mut().find(|node|node.name=="ext"){size.set_attr("cx",extent.attribute_ns("","cx").unwrap_or("1"));size.set_attr("cy",extent.attribute_ns("","cy").unwrap_or("1"));}
+        if let Some(offset)=transform.children.iter_mut().find(|node|node.name=="off"){offset.set_attr("x","0");offset.set_attr("y","0");}
+        transform.namespace=office_io_common::sheet_shape::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();
+        let graphic=anchor.children.iter_mut().find(|node|node.name=="graphicFrame").ok_or_else(||ExportError::invalid("chart has no actual native frame"))?;graphic.replace_children(|node|node.name=="xfrm",vec![transform]);
+    }
+    Ok(root.render())
 }
 
 fn cell_xml(
@@ -1882,7 +1908,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
     shapes::validate(&workbook)?;
+    images::validate(&workbook)?;
     let mut shape_source = office_io_common::sheet_shape::Source {version:1,..Default::default()};
+    let mut image_source = office_io_common::sheet_image::Source {version:1,..Default::default()};
     let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
     print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
@@ -1976,7 +2004,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             })
             .unwrap_or_default();
         let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| watermark.applies_to(sheet));
-        let drawing_rel_id = (!sheet_charts.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
+        let drawing_rel_id = (!sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
         let (mut content, hyperlinks) =
             worksheet_xml(sheet, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
         let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
@@ -2007,6 +2035,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             return Err(ExportError::invalid("CF_SOURCE_TOTAL_LIMIT: conditional-format worksheet output resources exceed the workbook budget"));
         }
         let path = format!("xl/worksheets/sheet{}.xml", index + 1);
+        if let Some(background)=images::background(sheet,index,package,&path,&mut image_source)? {
+            let insertion=content.find("<legacyDrawingHF").or_else(||content.find("<tableParts")).or_else(||content.find("<extLst")).unwrap_or_else(||content.find("</worksheet>").unwrap_or(content.len()));
+            content.insert_str(insertion,&background);
+        }
         package.add_xml(
             &path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
@@ -2023,24 +2055,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             package.add_relationship(Some(&path), &format!("rIdTable{}", table_index + 1), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table", &format!("../tables/table{}.xml", table_index + 1), false)?;
             let _ = table_path;
         }
-        if !sheet_charts.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet) {
+        if !sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet) {
             let drawing_path = format!("xl/drawings/drawing{}.xml", index + 1);
             let mut drawing_content = drawing_xml(&sheet_charts)?;
-            let shape_xml = shapes::write_sheet(sheet,index,sheet_charts.len(),package,&drawing_path,&mut shape_source,&mut warnings)?;
+            let picture_xml=images::write_sheet(sheet,index,u32::try_from(sheet_charts.len()+1).map_err(|_|ExportError::invalid("picture ID overflow"))?,package,&drawing_path,&mut image_source)?;
+            let insertion=drawing_content.rfind("</xdr:wsDr>").ok_or_else(||ExportError::invalid("picture drawing owner is incomplete"))?;
+            drawing_content.insert_str(insertion,&picture_xml);
+            let shape_xml = shapes::write_sheet(sheet,index,sheet_charts.len()+sheet.images.len(),package,&drawing_path,&mut shape_source,&mut warnings)?;
             let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_SHAPE_NATIVE_INVALID: drawing owner is incomplete"))?;
             drawing_content.insert_str(insertion,&shape_xml);
-            if let Some(watermark) = sheet_watermark {
-                let shape_id = u32::try_from(sheet_charts.len() + shapes::native_object_count(sheet)? + 1).map_err(|_| ExportError::invalid("SHEET_WATERMARK_LIMIT: too many drawing objects"))?;
-                let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
-                let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_WATERMARK_INVALID: drawing owner is incomplete"))?;
-                drawing_content.insert_str(insertion, &anchor); watermark_projections.push(projection);
-                package.add_relationship(Some(&drawing_path), "rIdWatermarkTile", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "../media/officeWatermark.png", false)?;
-            }
-            package.add_xml(
-                &drawing_path,
-                "application/vnd.openxmlformats-officedocument.drawing+xml",
-                drawing_content,
-            )?;
             package.add_relationship(
                 Some(&path),
                 "rIdDrawing",
@@ -2068,6 +2091,18 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                     false,
                 )?;
             }
+            let first_group_id=u32::try_from(sheet_charts.len()+sheet.images.len()+shapes::native_object_count(sheet)?+1).map_err(|_|ExportError::invalid("native group ID overflow"))?;
+            drawing_content=shapes::compose_groups(sheet,drawing_content,index,first_group_id,&mut shape_source,&image_source,&sheet_charts,package,&drawing_path)?;
+            images::bind_group_proofs(&drawing_content,index,&mut image_source,package,&drawing_path)?;
+            if let Some(watermark) = sheet_watermark {
+                let group_count=sheet.drawing_state.as_ref().and_then(|state|state.get("groups")).and_then(Value::as_array).map_or(0,Vec::len);
+                let shape_id=first_group_id.checked_add(u32::try_from(group_count).map_err(|_|ExportError::invalid("watermark ID overflow"))?).ok_or_else(||ExportError::invalid("watermark ID overflow"))?;
+                let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
+                let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_WATERMARK_INVALID: drawing owner is incomplete"))?;
+                drawing_content.insert_str(insertion, &anchor); watermark_projections.push(projection);
+                package.add_relationship(Some(&drawing_path), "rIdWatermarkTile", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "../media/officeWatermark.png", false)?;
+            }
+            package.add_xml(&drawing_path,"application/vnd.openxmlformats-officedocument.drawing+xml",drawing_content)?;
         }
         for (link_index, (_reference, target)) in hyperlinks.iter().enumerate() {
             if !target.starts_with('#') {
@@ -2108,6 +2143,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     if let Some(watermark) = prepared_watermark { watermark.finish(package, watermark_projections)?; }
     if let Some(print) = prepared_print { print.finish(package)?; }
     shapes::finish(shape_source,package)?;
+    images::finish(image_source,package)?;
     package.add_relationship(None, "rIdCore", REL_CORE, "docProps/core.xml", false)?;
     package.add_relationship(None, "rIdApp", REL_APP, "docProps/app.xml", false)?;
     package.add_relationship(

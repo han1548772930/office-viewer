@@ -4,12 +4,13 @@ import { cloneModel } from '../../domain/serialization.ts'
 import type { SheetDrawingObject, SheetDrawingScene, SheetDrawingSceneInput } from './drawing-group-types.ts'
 import { SheetDrawingError } from './drawing-group-types.ts'
 import { cloneDrawingGeometry, normalizeDrawingGeometry } from './drawing-group-geometry.ts'
+import type { SheetDrawingProperties } from '../../domain/sheet-drawings.ts'
 
 export const drawingRefKey = (ref: SheetDrawingRef): string => ref.kind + ':' + ref.id
 export const cloneDrawingRef = <T extends SheetDrawingRef>(ref: T): T => ({ ...ref })
 export function cloneDrawingState(state: SheetDrawingState): SheetDrawingState {
   return { version: 1, revision: state.revision, rootOrder: state.rootOrder.map(cloneDrawingRef), groups: state.groups.map(group => ({
-    id: group.id, members: group.members.map(cloneDrawingRef), frame: cloneDrawingGeometry(group.frame),
+    id: group.id, members: group.members.map(cloneDrawingRef), frame: cloneDrawingGeometry(group.frame), ...readProperties(group),
     ...(group.metadata === undefined ? {} : { metadata: cloneModel(group.metadata) }),
   })) }
 }
@@ -28,6 +29,13 @@ export function drawingId(value: unknown): string {
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SheetDrawingError('invalid-state', label + ' must be an object.')
   return value as Record<string, unknown>
+}
+function readProperties(input: unknown): SheetDrawingProperties {
+  const value = record(input, 'Drawing properties')
+  const properties: SheetDrawingProperties = {}
+  for (const key of ['name', 'description'] as const) if (value[key] !== undefined) { if (typeof value[key] !== 'string' || value[key].length > 16384) throw new SheetDrawingError('invalid-input', 'Invalid drawing property.'); properties[key] = value[key] }
+  for (const key of ['visible', 'selectable'] as const) if (value[key] !== undefined) { if (typeof value[key] !== 'boolean') throw new SheetDrawingError('invalid-input', 'Invalid drawing property.'); properties[key] = value[key] }
+  return properties
 }
 
 export function normalizeDrawingRef(value: unknown): SheetDrawingRef {
@@ -55,7 +63,7 @@ export function normalizeDrawingObjects(sheetId: string, values: readonly SheetD
     if (raw.revision !== undefined && (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0)) {
       throw new SheetDrawingError('invalid-input', 'Invalid drawing object revision.', ref)
     }
-    return { ref, sheetId, geometry: normalizeDrawingGeometry(raw.geometry),
+    return { ref, sheetId, geometry: normalizeDrawingGeometry(raw.geometry), ...readProperties(raw),
       ...(raw.revision === undefined ? {} : { revision: raw.revision as number }),
       ...(raw.editable === undefined ? {} : { editable: raw.editable as boolean }),
       ...(raw.groupable === undefined ? {} : { groupable: raw.groupable as boolean }),
@@ -75,7 +83,7 @@ export function readDrawingState(value: unknown): SheetDrawingState {
     const group = record(value, 'Drawing group')
     if (!Array.isArray(group.members) || !group.members.length) throw new SheetDrawingError('invalid-state', 'A persisted group must contain at least one member.')
     const metadata = group.metadata === undefined ? undefined : record(group.metadata, 'Drawing group metadata')
-    return { id: drawingId(group.id), members: group.members.map(normalizeDrawingRef), frame: normalizeDrawingGeometry(group.frame),
+    return { id: drawingId(group.id), members: group.members.map(normalizeDrawingRef), frame: normalizeDrawingGeometry(group.frame), ...readProperties(group),
       ...(metadata === undefined ? {} : { metadata: cloneModel(metadata) }),
     }
   }) }

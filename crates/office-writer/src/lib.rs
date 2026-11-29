@@ -23,3 +23,5 @@ pub fn export_docx_bytes(data: &str) -> Result<(Vec<u8>, Vec<ExportWarning>), Ex
     let warnings = docx::write(data, &mut package)?;
     Ok((package.finish()?, warnings))
 }
+mod smart_art_package;
+mod xlsx_smart_art;

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { SunburstSeriesOption } from 'echarts/charts'
 import type { GraphicComponentOption, TooltipComponentOption } from 'echarts/components'
 import type { ChartModel, ChartSeriesFillPattern } from '../../domain/model'
@@ -27,7 +28,7 @@ export interface ChartSunburstEChartsNode extends Omit<NativeSunburstItem, 'chil
 }
 export interface ChartSunburstPointerRuntime extends ChartHierarchyTooltipRuntime { mode: 'sunburst' }
 
-export function createChartSunburstPointerRuntime(data: ChartData, chart: ChartModel): ChartSunburstPointerRuntime {
+export function createChartSunburstPointerRuntime(data: ChartData, chart: ChartRenderInput): ChartSunburstPointerRuntime {
   const context = { fieldName: data.hierarchyValueFieldName ?? data.series[0]?.name ?? '',
     total: chartSunburstTotal(data.hierarchy ?? []), format: resolveChartSunburstLabel(chart).format, date1904: data.date1904 }
   return { mode: 'sunburst', contentTooltip: item => chartSunburstContentTooltip(item, context) }
@@ -35,7 +36,7 @@ export function createChartSunburstPointerRuntime(data: ChartData, chart: ChartM
 
 /** The option contains flat semantic facts and one native child tree. It does
  * not serialize a duplicate semantic subtree into every descendant. */
-export function chartSunburstEChartsData(data: ChartData, chart: ChartModel, context: ChartEChartsContext): ChartSunburstEChartsNode[] {
+export function chartSunburstEChartsData(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): ChartSunburstEChartsNode[] {
   const roots = chartSunburstRenderNodes(data.hierarchy ?? []), total = chartSunburstTotal(data.hierarchy ?? []), source = data.series[0]!
   const result = new Map<ChartSunburstRenderNode, ChartSunburstEChartsNode>(), pending = roots.map(node => ({ node, visited: false })).reverse()
   while (pending.length) {
@@ -65,7 +66,7 @@ export function chartSunburstEChartsData(data: ChartData, chart: ChartModel, con
 
 /** Residual tooltips show their own positive fact but retain the owning
  * parent's path and signed own/children facts, matching fixed XOe. */
-export function chartSunburstTooltip(data: ChartData, chart: ChartModel, context: ChartEChartsContext): TooltipComponentOption {
+export function chartSunburstTooltip(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): TooltipComponentOption {
   const pointer = createChartSunburstPointerRuntime(data, chart)
   return { show: true, showContent: false, trigger: 'item', triggerOn: 'none', renderMode: 'richText',
     showDelay: 0, hideDelay: 0, transitionDuration: 0, confine: true, backgroundColor: context.backgroundColor ?? '#ffffff',
@@ -75,7 +76,7 @@ export function chartSunburstTooltip(data: ChartData, chart: ChartModel, context
     } }
 }
 
-export function createChartSunburstEChartsSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): SunburstSeriesOption {
+export function createChartSunburstEChartsSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): SunburstSeriesOption {
   const { grid } = context, width = Math.max(0, chart.size.width - grid.left - grid.right), height = Math.max(0, chart.size.height - grid.top - grid.bottom)
   const radius = Math.min(width, height) / 2, label = resolveChartSunburstLabel(chart)
   const series: SunburstSeriesOption & { [CHART_SUNBURST_FIT_KEY]: boolean } = {
@@ -92,7 +93,7 @@ export function createChartSunburstEChartsSeries(data: ChartData, chart: ChartMo
   return series
 }
 
-export function chartSunburstCenterGraphic(data: ChartData, chart: ChartModel, context: ChartEChartsContext): GraphicComponentOption | undefined {
+export function chartSunburstCenterGraphic(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): GraphicComponentOption | undefined {
   const label = resolveChartSunburstCenterLabel(chart)
   if (!label.visible) return undefined
   const { grid } = context

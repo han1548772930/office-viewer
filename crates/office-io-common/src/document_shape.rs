@@ -11,10 +11,10 @@ pub const WPS_NS:&str="http://schemas.microsoft.com/office/word/2010/wordprocess
 pub const WPG_NS:&str="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 #[derive(Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub struct Projection {pub part_name:String,pub native_id:u32,pub fingerprint:String,pub resources:Vec<sheet_shape::Resource>,pub author:Value,#[serde(default,skip_serializing_if="Option::is_none")]pub theme_fingerprint:Option<String>}
+pub struct Projection {pub part_name:String,pub native_id:u32,pub fingerprint:String,pub resources:Vec<sheet_shape::Resource>,pub author:Value,#[serde(default,skip_serializing_if="Option::is_none")]pub theme_fingerprint:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]pub package_fingerprint:Option<String>}
 #[derive(Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub struct GroupProjection {pub part_name:String,pub native_id:u32,pub fingerprint:String,pub resources:Vec<sheet_shape::Resource>,pub authors:Vec<Value>,pub state:Value,pub child_ids:std::collections::BTreeMap<String,u32>,#[serde(default,skip_serializing_if="Option::is_none")]pub theme_fingerprint:Option<String>}
+pub struct GroupProjection {pub part_name:String,pub native_id:u32,pub fingerprint:String,pub resources:Vec<sheet_shape::Resource>,pub authors:Vec<Value>,pub state:Value,pub child_ids:std::collections::BTreeMap<String,u32>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub images:Vec<Value>,#[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]pub image_ids:std::collections::BTreeMap<String,u32>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub charts:Vec<Value>,#[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]pub chart_ids:std::collections::BTreeMap<String,u32>,#[serde(default,skip_serializing_if="Option::is_none")]pub theme_fingerprint:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]pub package_fingerprint:Option<String>}
 #[derive(Debug,Default,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct Source {pub version:u32,pub projections:Vec<Projection>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub groups:Vec<GroupProjection>,#[serde(default,skip_serializing_if="Option::is_none")]pub drawing_state:Option<Value>}

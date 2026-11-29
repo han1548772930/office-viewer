@@ -111,6 +111,8 @@ import { useSheetWatermark } from './spreadsheet/use-sheet-watermark.ts'
 import { useSheetPrint } from './spreadsheet/use-sheet-print.ts'
 import { useSheetShapes } from './spreadsheet/use-sheet-shapes.ts'
 import SheetShapeFormatPanel from './spreadsheet/SheetShapeFormatPanel.vue'
+import SheetSmartArtPanel from './spreadsheet/SheetSmartArtPanel.vue'
+import { effectiveSheetDrawingProperties } from '../features/sheet-drawings/sheet-drawing-properties.ts'
 import SheetShapeObjectList from './spreadsheet/SheetShapeObjectList.vue'
 import SheetShapeTextDialog from './spreadsheet/SheetShapeTextDialog.vue'
 import { SHEET_SHAPE_COMMANDS } from '../api/sheet-shape-commands.ts'
@@ -671,7 +673,7 @@ function drawingPermissionRange(frame: DrawingAffineGeometry) {
 }
 function canViewDrawing(ref: SheetDrawingRef): boolean {
   const object = drawingScene.value?.objects.find(object => object.ref.kind === ref.kind && object.ref.id === ref.id), sheet = activeSheet.value
-  return !!object && object.available !== false && !!sheet && canViewWorksheetProtection(sheet, userId.value)
+  return !!object && object.available !== false && !!sheet && !!drawingScene.value && effectiveSheetDrawingProperties(drawingScene.value, ref).visible !== false && canViewWorksheetProtection(sheet, userId.value)
     && canViewProtectedRanges(sheet, [drawingPermissionRange(object.geometry)], userId.value)
 }
 const drawingSelection = useSheetDrawingSelection({
@@ -3587,7 +3589,8 @@ onActivated(() => { workbenchActive.value = true })
       :global-override="watermarkInstanceOverride !== undefined" @confirm="watermarkUi.confirm" @cancel="watermarkUi.cancel" @closed="watermarkUi.afterClose"
       @prepare-image="watermarkUi.prepareImage" @use-workbook="watermarkUi.run(SHEET_INSTANCE_WATERMARK_COMMANDS.reset)" />
     <SheetShapeFormatPanel :open="shapeUi.panelOpen.value" :shape="shapeUi.shape.value" :disabled="!shapeUi.editable.value" :busy="shapeUi.busy.value" :error="shapeUi.error.value"
-      @patch="shapeUi.patch" @text-patch="shapeUi.run(SHEET_SHAPE_COMMANDS.text, {textPatch:$event})" @placement-kind="shapeUi.placement" @picture="shapeUi.picture" @text="shapeUi.openText()" @rotate="shapeUi.run(SHEET_SHAPE_COMMANDS.rotate, {angle:$event})" @close="shapeUi.panelOpen.value = false" @closed="shapeUi.afterClose" />
+      @patch="shapeUi.patch" @text-patch="shapeUi.run(SHEET_SHAPE_COMMANDS.text, {textPatch:$event})" @placement-kind="shapeUi.placement" @picture="shapeUi.picture" @text="shapeUi.openText()" @smart-art="shapeUi.openSmartArt()" @rotate="shapeUi.run(SHEET_SHAPE_COMMANDS.rotate, {angle:$event})" @close="shapeUi.panelOpen.value = false" @closed="shapeUi.afterClose" />
+    <SheetSmartArtPanel :open="shapeUi.smartArtOpen.value" :data="shapeUi.shape.value?.shapeData?.smartArt" :disabled="!shapeUi.editable.value||!shapeUi.smartArtCurrent.value" :error="shapeUi.error.value" @operation="shapeUi.smartArtOperation" @convert="shapeUi.convertSmartArt" @close="shapeUi.smartArtOpen.value=false" @closed="shapeUi.afterClose" />
     <SheetShapeObjectList :open="shapeUi.objectListOpen.value" :shapes="shapeUi.shapes.value" :selected="selectedDrawingRefs" :disabled="!shapeUi.editable.value"
       @select="(ref, additive) => selectDrawing(ref, additive)" @patch="(id, patch) => shapeUi.run(SHEET_SHAPE_COMMANDS.update, {shapeId:id,patch})"
       @arrange="(id, arrangeType) => runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange, {selection:[{kind:'shape',id}],arrangeType})" @close="shapeUi.objectListOpen.value = false" @closed="shapeUi.afterClose" />

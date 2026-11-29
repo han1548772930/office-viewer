@@ -1,6 +1,6 @@
 import type { DocumentModel, CellScalar } from './model.ts'
 import type { SheetImageResource } from './sheet-images.ts'
-import type { DrawingAffineGeometry } from './drawing-affine.ts'
+import type { DrawingAffineGeometry, DrawingAffineMatrix } from './drawing-affine.ts'
 
 /** Shape paint/behavior author data. The single SheetDrawingShapeDTO owns its
  * id, source geometry, affine frame, placement and this appearance payload. */
@@ -56,6 +56,9 @@ export interface SheetShapeEffects {
 export interface SheetShapeTextRun { text: string; fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; hyperlink?: string; fill?: SheetShapeFill }
 export interface SheetShapeText {
   text: string; runs?: SheetShapeTextRun[]; document?: DocumentModel
+  /** Independent text frame; its matrix maps local text pixels into the owning
+   * shape's local coordinate system. Canvas and Office conversion share it. */
+  geometry?: DrawingAffineGeometry
   fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; fill?: SheetShapeFill
   align?: 'left' | 'center' | 'right' | 'justify' | 'distributed'; verticalAlign?: 'top' | 'middle' | 'bottom'; direction?: 'horizontal' | 'vertical' | 'vertical270' | 'stacked' | 'eastAsianVertical' | 'mongolianVertical' | 'wordArtVerticalRtl'
   wrap?: boolean; autoFit?: 'none' | 'shrink' | 'resize'; overflow?: 'overflow' | 'clip' | 'ellipsis'; fontScale?: number; lineSpaceReduction?: number
@@ -67,17 +70,26 @@ export interface SheetShapeText {
 export interface SheetShapeEndpoint { shapeId?: string; connectionIndex?: number; x: number; y: number }
 export interface SheetShapeConnector { start: SheetShapeEndpoint; end: SheetShapeEndpoint; route?: Array<{ x: number; y: number }>; routing?: 'straight' | 'orthogonal' | 'curved'; startArrow?: SheetShapeArrow; endArrow?: SheetShapeArrow }
 export interface SheetShapeFormulaBinding { formula: string; animationEnabled?: boolean; numberFormat?: string; lastValue?: CellScalar; lastError?: string }
-export interface SheetSmartArtInstruction { operation: string; scope: string; attributes: Record<string, string>; text?: string; children: SheetSmartArtInstruction[] }
+export interface SheetSmartArtInstruction {
+  operation: string; scope: string
+  /** If present, the ordered list is authoritative; attributes is exactly its
+   * last-value-by-name projection, retained for older native adapters. */
+  parameters?: Array<{ name: string; scope?: string; value: string }>
+  attributes: Record<string, string>; text?: string; children: SheetSmartArtInstruction[]
+}
 export interface SheetSmartArtNode { id: string; parentId?: string; childIds: string[]; role: 'node' | 'assistant' | 'transition' | 'document'; text: SheetShapeText; fontSizeMode?: 'automatic' | 'manual'; formatOverrides?: { color?: boolean; family?: boolean; alignment?: boolean; wrap?: boolean } }
+/** matrix, when present, maps the local width/height basis into the SmartArt
+ * viewport. It is authoritative; rotation/flips are then projection hints. */
+export interface SheetSmartArtTransform { left: number; top: number; width: number; height: number; rotation?: number; flipX?: boolean; flipY?: boolean; matrix?: DrawingAffineMatrix }
 export interface SheetSmartArtPresentationShape {
   id: string; name?: string; role: 'node' | 'connector' | 'background' | 'decoration' | 'image' | 'text'; dataNodeIds: string[]
-  source: { preset: string; adjustments?: Record<string, number> }; geometry: { left: number; top: number; width: number; height: number; rotation?: number; flipX?: boolean; flipY?: boolean }
-  textGeometry?: { left: number; top: number; width: number; height: number; rotation?: number }; data: SheetShapeData
+  source: { preset: string; adjustments?: Record<string, number>; geometry?: SheetShapePresetGeometry }; geometry: SheetSmartArtTransform
+  textGeometry?: Omit<SheetSmartArtTransform, 'flipX' | 'flipY'>; data: SheetShapeData
   sourceId?: string; targetId?: string; textBindings?: Array<{ nodeId: string; paragraphIndex: number }>
   presentationPointId?: string; textSource?: 'dataNode' | 'presentation'; textBodyPadding?: NonNullable<SheetShapeText['padding']>; styleReference?: SheetSmartArtInstruction
 }
 export interface SheetSmartArtData {
-  version: 1; viewport: { width: number; height: number }; layout: { id: string; category: string; maxDepth?: number; supportsAssistant?: boolean }; direction: 'ltr' | 'rtl'
+  version: 1; viewport: { width: number; height: number }; layout: { id: string; category: string; maxDepth?: number; supportsAssistant?: boolean; supportsAddAfter?: boolean }; direction: 'ltr' | 'rtl'
   rootNodeIds: string[]; nodes: Record<string, SheetSmartArtNode>; presentationOrder: string[]; presentationShapes: Record<string, SheetSmartArtPresentationShape>
   quickStyleId?: string; colorStyleId?: string; structureDirty?: boolean
   topology?: { pointOrder: string[]; points: Record<string, { id: string; kind: string; properties: Record<string, string>; text?: SheetShapeText; program?: SheetSmartArtInstruction; connectionId?: string; layoutVariableOrder?: string[]; layoutVariables?: Record<string, Record<string, string>>; formatOverrides?: SheetSmartArtNode['formatOverrides']; data?: SheetShapeData }>; connectionOrder: string[]; connections: Record<string, { id: string; kind?: string; sourceId: string; targetId: string; sourceOrder: number; targetOrder: number; properties?: Record<string, string>; presentationId?: string }> }

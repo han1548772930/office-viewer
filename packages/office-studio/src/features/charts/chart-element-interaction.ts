@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartModel, ChartSemanticOptions, ChartSeriesSelector, ChartWaterfallStyleTarget } from '../../domain/model'
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import type { ChartData } from './chart-engine'
@@ -95,7 +96,7 @@ export function chartCanvasParetoMark(part: 'bar' | 'line', source?: Pick<ChartD
   return { kind: 'mark', directEdit: { kind: 'paretoStyle', part,
     ...(part === 'bar' && source ? { sourceField: source.field, sourceName: source.sourceName ?? source.name } : {}) } }
 }
-export function supportsChartSeriesStyleMark(type: ChartModel['type']): boolean {
+export function supportsChartSeriesStyleMark(type: ChartRenderInput['type']): boolean {
   const descriptor = resolveChartType(type)
   return !descriptor.threeD && ['line', 'column', 'bar', 'area', 'scatter', 'bubble', 'combination', 'radar', 'boxplot'].includes(descriptor.family)
 }
@@ -119,7 +120,7 @@ export function chartCanvasBoxplotBindings(boxes: NonNullable<ChartDerivedData['
 
 /** Shared with the scatter option builder. Both callers use the same
  * filtering predicate and order for painting and runtime point identities. */
-export function chartCanvasNativePointOrder(data: ChartData, chart: ChartModel, sourcePosition: number, dates?: ChartDateAxis): number[] {
+export function chartCanvasNativePointOrder(data: ChartData, chart: ChartRenderInput, sourcePosition: number, dates?: ChartDateAxis): number[] {
   const source = data.series[sourcePosition]
   if (!source) return []
   const order = dates ? chartDateSeriesOrder(dates, chart) : source.values.map((_value, index) => index)
@@ -134,7 +135,7 @@ export function chartCanvasNativePointOrder(data: ChartData, chart: ChartModel, 
   })
 }
 
-export function chartCanvasNativeElementRuntime(data: ChartData, chart: ChartModel, dates?: ChartDateAxis,
+export function chartCanvasNativeElementRuntime(data: ChartData, chart: ChartRenderInput, dates?: ChartDateAxis,
   axes?: { xAxis?: unknown; yAxis?: unknown }, derived?: ChartDerivedData): ChartCanvasElementRuntime {
   const bindings = chartCanvasSeriesBindings(data, chart.options), series: ChartCanvasNativeSeriesBinding[] = []
   if (chart.type === 'boxplot' && derived?.boxes) {
@@ -278,7 +279,7 @@ export function chartCanvasElementAsSeries(element: ChartCanvasElement): ChartCa
   if (element.kind === 'mark' && element.directEdit.kind === 'seriesStyle') return { kind: 'series', binding: element.directEdit.binding }
   return element.kind === 'dataPoint' || element.kind === 'dataLabel' ? { kind: 'series', binding: element.binding } : element
 }
-export function chartCanvasElementRoute(element: ChartCanvasElement, type?: ChartModel['type']): ChartEditPanelRoute {
+export function chartCanvasElementRoute(element: ChartCanvasElement, type?: ChartRenderInput['type']): ChartEditPanelRoute {
   if (element.kind === 'mark') {
     const target = element.directEdit
     if (target.kind === 'seriesStyle') return { tab: 'style', section: 'series', seriesId: target.binding.seriesId }

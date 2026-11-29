@@ -3861,6 +3861,21 @@ export class FDocument {
   getInputMarks(selection?: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): RunPatch { return this.api.getDocumentInputMarks(this.id, selection, story, host) }
   getModelRevision(): number { return this.api.getDocumentRevision(this.id) }
   getHistoryGeneration(): number { return this.api.editor.history.captureSavepoint(this.id).generation }
+  /** Async drawing preparation is bound to the same content and input owner. */
+  captureDrawingOwner(): { assertCurrent(): void } {
+    const api = this.api, id = this.id, source = api.getDocumentModel(id)
+    if (api.isDisposed || !source) throw new Error('文档已关闭。')
+    const revision = api.getDocumentRevision(id), history = api.editor.history.units[id], point = api.editor.history.captureSavepoint(id)
+    const user = api.currentUserId, active = api.activeDocumentId, kind = api.editor.state.activeKind
+    const generation = api.getDocumentInputState(id)?.generation
+    return { assertCurrent() {
+      const latest = api.editor.history.captureSavepoint(id)
+      if (api.isDisposed || api.getDocumentModel(id) !== source || api.getDocumentRevision(id) !== revision
+        || api.editor.history.units[id] !== history || latest.generation !== point.generation || latest.revision !== point.revision
+        || api.currentUserId !== user || api.activeDocumentId !== active || api.editor.state.activeKind !== kind
+        || api.getDocumentInputState(id)?.generation !== generation) throw new Error('准备绘图期间文档内容、输入目标或历史已改变，请重新操作。')
+    } }
+  }
   getFieldCacheAdapter() { return this.api.getDocumentFieldCacheAdapter(this.id) }
   getInputState() { return this.api.getDocumentInputState(this.id) }
   onInputStateChanged(listener: (event: ApiEventMap['DocumentInputStateChanged']) => void): Disposable {

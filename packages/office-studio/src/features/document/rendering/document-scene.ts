@@ -19,14 +19,24 @@ import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster
 import { drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import type { DocumentLayoutShape } from '../layout/document-shape-layout'
 import { documentShapeCanvasHandles } from '../controllers/document-shape-canvas'
+import {documentLayoutCharts} from '../layout/document-chart-layout'
+import {drawDocumentChart} from '../charts/document-chart-render'
+import {documentChartPermissionTargets} from '../charts/document-chart-model'
+import {resolveDocumentPermission,type DocumentPermissionContext} from '../permissions/document-permissions'
+import type {DocumentCanvasDrawing} from '../controllers/document-drawing-canvas'
+import type {DocumentDrawingRef} from '../../../domain/document-shapes'
+import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} from '../../drawing-groups/drawing-group-model'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
+export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
+export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
+  const drawingLayers=new Map<DrawCommand,{page:number;front:boolean}>(),pushDrawing=(command:DrawCommand,page:number,front:boolean)=>{commands.push(command);drawingLayers.set(command,{page,front})}
   const scale = viewport.zoom / 100
   const { x: pageOffsetX, y: pageOffsetY } = sceneOffset(layout, viewport)
   const x = (value: number) => pageOffsetX + value * scale
@@ -46,19 +56,26 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       ? { ...image, ...preview.rectangle, wrappingStyle: preview.wrappingStyle ?? image.wrappingStyle } : image
   }
   const appendImage = (image: LayoutImage, source: HTMLImageElement, clip: RenderRect) => {
+    if(image.localGeometry){const geometry=image.localGeometry,crop=image.crop;pushDrawing({kind:'image',x:0,y:0,width:geometry.width,height:geometry.height,source,clip,drawingRef:{kind:'image',id:image.blockId},
+      matrix:multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:x(image.x),f:y(image.y)},geometry.matrix),...(crop?{sourceRect:{x:crop.left,y:crop.top,width:1-crop.left-crop.right,height:1-crop.top-crop.bottom}}:{})},image.page,image.wrappingStyle==='inFrontOfText');return}
     const width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height, crop = image.crop
-    commands.push({ kind: 'image', x: x(image.x + (image.width - width) / 2), y: y(image.y + (image.height - height) / 2),
+    pushDrawing({ kind: 'image', x: x(image.x + (image.width - width) / 2), y: y(image.y + (image.height - height) / 2),drawingRef:{kind:'image',id:image.blockId},
       width: width * scale, height: height * scale, source, clip, rotation: image.angle, flipX: image.flipX, flipY: image.flipY,
-      ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) })
+      ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) },image.page,image.wrappingStyle==='inFrontOfText')
   }
   const appendShapes = (page: number, front: boolean) => {
+    for(const placed of documentLayoutCharts(layout).filter(chart=>chart.page===page&&(chart.chart.placement.wrappingStyle==='inFrontOfText')===front)){
+      if(!visible(placed)||options.permission&&!resolveDocumentPermission(model.permissionRules??[],options.permission,'view',documentChartPermissionTargets(model,placed.chart.id)).allowed)continue
+      const clip=placed.clip?intersectRect(rect(layout.pages[page]!),rect(placed.clip)):rect(layout.pages[page]!),matrix=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},placed.geometry.matrix)
+      for(const command of drawDocumentChart(placed.chart))pushDrawing({...command,drawingRef:{kind:'chart',id:placed.chart.id},clip,matrix:command.matrix?multiplyDrawingAffine(matrix,command.matrix):matrix,...(command.clip?{localClip:command.clip}:{})},page,front)
+    }
     for (const { shape, raster } of [...options.shapes?.values() ?? []].filter(entry => entry.shape.page === page
       && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
       if (!visible(shape) || raster.command.kind !== 'image') continue
       const clip = shape.clip ? intersectRect(rect(layout.pages[page]!), rect(shape.clip)) : rect(layout.pages[page]!)
       const command = raster.command, preview = options.shapePreview?.key === shape.key ? options.shapePreview : undefined
       const matrix = preview ? multiplyDrawingAffine(multiplyDrawingAffine(preview.geometry.matrix,invertDrawingAffine(shape.geometry.matrix)),command.matrix!) : command.matrix!
-      commands.push({ ...command, matrix: multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: pageOffsetX, f: pageOffsetY }, matrix), clip })
+      pushDrawing({ ...command, matrix: multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: pageOffsetX, f: pageOffsetY }, matrix), clip },page,front)
     }
   }
   const primary = parseColor(options.tocPrimaryColor ?? '#1677ff').slice(0, 3).map(value => Math.round(value * 255)).join(', ')
@@ -244,7 +261,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const font = glyph.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`)
       const codeOffset = glyph.offset + (line.codeBlock?.sourceOffset ?? 0)
       const token = codeData && codeTokens.get(codeKey)?.find((candidate) => codeOffset >= candidate.start && codeOffset < candidate.end)
-      if (glyph.imageAtom || glyph.shapeAtom) continue
+      if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       const text = glyph.tab ? glyph.tab.leaderText : glyph.text === '\t' ? '    ' : glyph.text
       if (text) commands.push({ kind: 'text', x: x(glyph.x), y: y(baseline), text, font, color: token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor,
         ...(glyph.tab ? { maxWidth: glyph.width * scale } : {}), clip })
@@ -301,6 +318,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   for (const frame of options.imageSelections ?? []) appendImageOutline(frame, false)
   if (options.imageSelection) appendImageOutline(options.imageSelection, options.imageHandles !== false)
+  const order=model.drawingState?drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)),model.drawingState.rootOrder).map(drawingRefKey):[],rank=new Map(order.map((key,index)=>[key,index]))
+  for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
+  if(options.drawingPreview){const preview=options.drawingPreview,graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),refs=new Set((graph?drawingDescendants(graph,preview.refs):preview.refs).map(drawingRefKey)),scene=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},multiplyDrawingAffine(preview.transform,{a:1/scale,b:0,c:0,d:1/scale,e:-pageOffsetX/scale,f:-pageOffsetY/scale}))
+    for(let i=0;i<commands.length;i++){const command=commands[i]!;if(command.drawingRef&&refs.has(drawingRefKey(command.drawingRef)))commands[i]={...command,matrix:command.matrix?multiplyDrawingAffine(scene,command.matrix):scene}}}
+  for(const selected of options.drawingSelection??[]){const geometry=options.drawingPreview?{...selected.geometry,matrix:multiplyDrawingAffine(options.drawingPreview.transform,selected.geometry.matrix)}:selected.geometry,corners=[[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy])=>drawingAffinePoint(geometry.matrix,cx!,cy!));for(const [i,point]of corners.entries()){const next=corners[(i+1)%4]!;commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:options.tocPrimaryColor??'#1677ff',width:1})}
+    if(options.drawingSelection?.length===1)for(const handle of documentShapeCanvasHandles({geometry},viewport.zoom))commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:options.imageHandleColor??'#ffffff',stroke:options.tocPrimaryColor??'#1677ff',strokeWidth:1})}
   return { width: viewport.width, height: viewport.height, background: '#eef1f5', commands }
 }
 

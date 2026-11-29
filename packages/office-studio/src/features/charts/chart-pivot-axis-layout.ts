@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { CellScalar, ChartModel } from '../../domain/model.ts'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts.ts'
 import type { ChartData } from './chart-engine.ts'
@@ -43,7 +44,7 @@ export function pivotChartCategoryAxisBand(chart: Pick<ChartModel, 'options' | '
 }
 
 /** Contiguous typed prefixes are authoritative. Equal displayed text cannot merge different members. */
-export function pivotChartCategoryAxis(data: ChartData, chart: ChartModel, frame: RenderRect, plot: RenderRect,
+export function pivotChartCategoryAxis(data: ChartData, chart: ChartRenderInput, frame: RenderRect, plot: RenderRect,
   color: string): PivotChartCategoryAxis | undefined {
   const depth = pivotChartCategoryAxisDepth(data, chart)
   if (!depth) return undefined

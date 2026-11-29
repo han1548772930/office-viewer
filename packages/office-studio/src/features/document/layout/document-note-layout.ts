@@ -10,6 +10,7 @@ import { createDocumentFlowResult, documentLayoutReferencePages, DocumentNoteDec
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import {appendDocumentGroupImages} from './document-drawing-group-layout'
 
 const MAX_NOTE_LAYOUT_PASSES = 64
 const EPSILON = 1e-6
@@ -102,5 +103,6 @@ export function layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMe
       message: `未识别注释编号格式 ${label.settings.numberFormat}，当前显示十进制；原始编号设置保留。` })
   }
   arrangeDocumentPages(output)
+  appendDocumentGroupImages(output)
   return output
 }

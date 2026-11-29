@@ -5,7 +5,7 @@ import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { readDrawingState, indexDrawingState, drawingDescendants, drawingRefKey } from '../../drawing-groups/drawing-group-model'
 import { documentImageEntries } from '../images/document-image-model'
 import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from '../model/document-block-host'
-import { normalizeDocumentDrawingHost, normalizeDocumentShapes } from './document-shape-model'
+import { normalizeDocumentDrawingHost, normalizeDocumentShapes, normalizeDocumentShapePlacement } from './document-shape-model'
 
 function documentRef(ref: SheetDrawingRef): DocumentDrawingRef {
   if (ref.kind !== 'image' && ref.kind !== 'shape' && ref.kind !== 'chart' && ref.kind !== 'group') throw new TypeError('文档绘图不能包含工作表专有对象。')
@@ -19,6 +19,7 @@ export function documentDrawingLeafOwners(model: DocumentModel): Map<string, { r
     owners.set(key, { ref, ...(host ? { host: { ...host } } : {}) })
   }
   for (const shape of normalizeDocumentShapes(model.shapes)) add({ kind: 'shape', id: shape.id }, shape.placement.host)
+  for(const chart of model.charts??[])add({kind:'chart',id:chart.id},chart.placement.host)
   const marker = model.metadata?.documentEditingBlockSourceHost
   const host = marker === undefined ? documentEditingBlockHost(model) : normalizeDocumentDrawingHost(marker)
   for (const image of documentImageEntries(model)) add({ kind: 'image', id: image.imageId }, host)
@@ -35,12 +36,12 @@ export function normalizeDocumentDrawingState(value: unknown, document?: Documen
   if (!Array.isArray(rawGroups) || rawGroups.length > 10000) throw new RangeError('文档绘图组合超过数量预算。')
   const rawHosts = new Map<string, DocumentDrawingHost>()
   for (const group of rawGroups) {
-    if (!group || typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some(key => !['id','members','frame','host','metadata'].includes(key))) throw new TypeError('文档组合字段无效。')
+    if (!group || typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some(key => !['id','members','frame','host','placement','metadata'].includes(key))) throw new TypeError('文档组合字段无效。')
     const host = Reflect.get(group, 'host')
     if (host !== undefined) rawHosts.set(String(Reflect.get(group, 'id')), normalizeDocumentDrawingHost(host))
   }
   const shared = readDrawingState(value), graph = indexDrawingState(shared)
-  const groups = shared.groups.map(group => ({ ...group, members: group.members.map(documentRef), ...(rawHosts.has(group.id) ? { host: rawHosts.get(group.id)! } : {}) }))
+  const groups = shared.groups.map(group => {const raw=rawGroups.find(value=>Reflect.get(value,'id')===group.id),placement=raw&&Reflect.get(raw,'placement');return ({ ...group, members: group.members.map(documentRef), ...(rawHosts.has(group.id) ? { host: rawHosts.get(group.id)! } : {}),...(placement?{placement:normalizeDocumentShapePlacement(placement)}:{}) })})
   const state: DocumentDrawingState = { version: 1, revision: shared.revision, rootOrder: shared.rootOrder.map(documentRef), groups }
   if (!document) return state
   const owners = documentDrawingLeafOwners(document)
@@ -55,6 +56,7 @@ export function normalizeDocumentDrawingState(value: unknown, document?: Documen
     const expected = group.host ?? children[0]?.host
     if (children.some(child => !sameDocumentBlockHost(child.host, expected))) throw new RangeError('文档组合的成员必须属于同一真实内容区。')
     if (expected) group.host = { ...expected }
+    if(group.placement&&!sameDocumentBlockHost(group.placement.host,expected))throw new RangeError('文档组合的排版锚点必须位于成员所属内容区。')
   }
   return state
 }
@@ -80,4 +82,15 @@ export function mergeDocumentDrawingHostState(before: DocumentModel, host: Docum
   const foreignGroups = source?.groups.filter(group => !oldGroups.has(group.id)) ?? [], foreignIds = new Set(foreignGroups.map(group => group.id))
   if (local?.groups.some(group => foreignIds.has(group.id))) throw new RangeError('文档组合标识不能跨内容区复用。')
   return { version: 1, revision: Math.max(source?.revision ?? 0, local?.revision ?? 0), rootOrder: remaining, groups: [...foreignGroups, ...(local?.groups ?? [])] }
+}
+export function reconcileDocumentDrawingOwners(before:DocumentModel,after:DocumentModel):void{
+  if(!after.drawingState)return
+  const old=documentDrawingLeafOwners(before),current=documentDrawingLeafOwners(after),removed=new Set([...old.keys()].filter(key=>!current.has(key))),state=after.drawingState,empty=new Set<string>()
+  for(const group of state.groups)group.members=group.members.filter(ref=>ref.kind==='group'||!removed.has(drawingRefKey(ref)))
+  let changed=true;while(changed){changed=false;for(const group of state.groups){group.members=group.members.filter(ref=>ref.kind!=='group'||!empty.has(ref.id));if(!group.members.length&&!empty.has(group.id)){empty.add(group.id);changed=true}}}
+  state.groups=state.groups.filter(group=>!empty.has(group.id));state.rootOrder=state.rootOrder.filter(ref=>ref.kind==='group'?!empty.has(ref.id):!removed.has(drawingRefKey(ref)))
+  if(removed.size||empty.size)state.revision++
+  for(const group of state.groups)if(group.placement){const placement=group.placement,shape=after.shapes?.find(shape=>shape.placement.anchor.runId===placement.anchor.runId),chart=after.charts?.find(chart=>chart.placement.anchor.runId===placement.anchor.runId)
+    if(shape||chart)group.placement={...placement,anchor:{...(shape??chart)!.placement.anchor}}
+    else{const graph=indexDrawingState(readDrawingState(state)),leaves=drawingDescendants(graph,[{kind:'group',id:group.id}]),firstShape=leaves.map(ref=>ref.kind==='shape'?after.shapes?.find(shape=>shape.id===ref.id):ref.kind==='chart'?after.charts?.find(chart=>chart.id===ref.id):undefined).find(Boolean);if(firstShape)group.placement={...placement,anchor:{...firstShape.placement.anchor}}}}
 }

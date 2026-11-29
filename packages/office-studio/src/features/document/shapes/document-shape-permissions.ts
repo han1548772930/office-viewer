@@ -4,6 +4,7 @@ import { drawingDescendants, drawingRefKey, indexDrawingState, readDrawingState 
 import { documentImageEntries } from '../images/document-image-model'
 import { documentStoredBlockHosts } from '../model/document-block-host'
 import { permissionTargetsForBlock, type DocumentPermissionTarget } from '../permissions/document-permissions'
+import {documentChartPermissionTargets} from '../charts/document-chart-model'
 
 const unique = (targets: readonly DocumentPermissionTarget[]) => [...new Map(targets.map(target => [`${target.scope}:${target.id}`, target])).values()]
 export function documentShapePermissionTargets(model: DocumentModel, shapeId: string): DocumentPermissionTarget[] {
@@ -12,6 +13,7 @@ export function documentShapePermissionTargets(model: DocumentModel, shapeId: st
 }
 function drawingTargets(model: DocumentModel, ref: DocumentDrawingRef): DocumentPermissionTarget[] {
   if (ref.kind === 'shape') return documentShapePermissionTargets(model, ref.id)
+  if(ref.kind==='chart')return documentChartPermissionTargets(model,ref.id)
   const targets: DocumentPermissionTarget[] = [{ scope: 'entity', id: ref.id }]
   if (ref.kind === 'image') {
     const entry = documentImageEntries(model).find(entry => entry.imageId === ref.id)
@@ -28,6 +30,8 @@ export function documentShapeMutationPermissionTargets(before: DocumentModel, af
     if (previous.has(id)) result.push(...documentShapePermissionTargets(before, id))
     if (current.has(id)) result.push(...documentShapePermissionTargets(after, id))
   }
+  const previousCharts=new Map((before.charts??[]).map(chart=>[chart.id,chart])),currentCharts=new Map((after.charts??[]).map(chart=>[chart.id,chart]))
+  for(const id of new Set([...previousCharts.keys(),...currentCharts.keys()]))if(JSON.stringify(previousCharts.get(id))!==JSON.stringify(currentCharts.get(id))){if(previousCharts.has(id))result.push(...documentChartPermissionTargets(before,id));if(currentCharts.has(id))result.push(...documentChartPermissionTargets(after,id))}
   if (JSON.stringify(before.drawingState) === JSON.stringify(after.drawingState)) return unique(result)
   const oldState = before.drawingState && readDrawingState(before.drawingState), newState = after.drawingState && readDrawingState(after.drawingState)
   const oldGraph = oldState && indexDrawingState(oldState), newGraph = newState && indexDrawingState(newState)

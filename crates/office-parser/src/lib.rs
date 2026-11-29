@@ -13,6 +13,9 @@ mod formula_calendar_sidecar;
 mod sheet_watermark_sidecar;
 mod sheet_print_sidecar;
 mod sheet_shapes;
+mod sheet_images;
+mod smart_art_package;
+mod sheet_smart_art;
 #[cfg(test)]
 mod sheet_shapes_roundtrip_tests;
 #[cfg(test)]

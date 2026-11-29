@@ -15,9 +15,10 @@ export const SHEET_DRAWING_ALIGN_TYPES = { default: '0', left: '1', center: '2',
 export type SheetDrawingAlignType = typeof SHEET_DRAWING_ALIGN_TYPES[keyof typeof SHEET_DRAWING_ALIGN_TYPES]
 /** Fixed Univer Direction values: UP, RIGHT, DOWN, LEFT. */
 export type SheetDrawingMoveDirection = 0 | 1 | 2 | 3
+export interface SheetDrawingProperties { name?: string; description?: string; visible?: boolean; selectable?: boolean }
 
 /** Members and roots are ordered from back to front. Leaf coordinates remain owned by their models. */
-export interface SheetDrawingGroup {
+export interface SheetDrawingGroup extends SheetDrawingProperties {
   id: string
   members: SheetDrawingRef[]
   /** World geometry for the group's frame, never a second cache of child geometry. */

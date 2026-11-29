@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartSeriesFillPattern, ChartSeriesOptions } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import { ComputeError } from '../../compute/errors'
@@ -27,7 +28,7 @@ export interface ChartChordScene {
 
 /** Resolve authors once. Hover uses this retained paint/geometry and never
  * reads source cells, formats numbers or invokes a second layout engine. */
-export function createChartChordScene(data: ChartData, chart: ChartModel, layout: ChartChordLayout,
+export function createChartChordScene(data: ChartData, chart: ChartRenderInput, layout: ChartChordLayout,
   theme: ChartRenderTheme = {}, palette: readonly string[], labelBounds: RenderRect = layout.plot): ChartChordScene {
   const source = data.series[0], textColor = chart.options?.appearance?.font?.color ?? theme.textColor ?? '#334155'
   const options = resolveChartChordOptions(chart.options?.chord, chart.options?.appearance?.font, textColor)

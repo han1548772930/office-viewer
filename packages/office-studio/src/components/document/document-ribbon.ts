@@ -37,6 +37,7 @@ import { assertDocumentTableInsertionSize } from '../../features/document/comman
 import { createDocumentNoteRibbon, type DocumentNoteRibbonContext } from './document-note-ribbon'
 import { createDocumentStructureRibbon, type DocumentStructureRibbonContext } from './document-structure-ribbon'
 import { createDocumentLatexRibbon, type DocumentLatexRibbonContext } from './document-latex-ribbon'
+import { createDocumentShapeRibbon, documentShapeInsertRibbonItem, documentShapeObjectRibbonItem, type DocumentShapeRibbonState } from './document-shape-ribbon'
 import type { DocumentHyperlinkSelectionState } from '../../features/document/services/document-hyperlinks'
 import { DOCUMENT_ZOOM_SHORTCUTS } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
@@ -44,6 +45,7 @@ import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/control
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
 
 export interface DocumentRibbonContext {
+  shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
   latex?: DocumentLatexRibbonContext
   structuredBlock?: DocumentStructureRibbonContext
@@ -243,6 +245,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     ] },
     { id: 'insert', title: '插入', order: 1, groups: [
       { id: 'doc-insert-media', title: '媒体', order: 0, items: [
+      documentShapeInsertRibbonItem(context.shapes?.canInsert ?? !context.editingDisabled),
       { ...action('doc-breaks', '分页符和分节符', Columns3, 'doc.operation.open-breaks', undefined, { order: 4, hidden: context.mode === 'modern',
         disabled: context.editingDisabled || context.editingHeaderFooter || context.editingAuxiliaryContent || context.structuredBlock?.type === 'code',
         showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'menu', children: [
@@ -311,6 +314,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
       ] },
       { id: 'doc-insert-extensions', title: '更多', order: 3, items: [
+        documentShapeObjectRibbonItem(),
+        action('doc-insert-chart','图表',Grid2X2,'doc.operation.open-chart-editor',undefined,{disabled:context.editingDisabled,order:2,gridLayout:{row:2,column:2,showLabel:true}}),
       action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
       action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
       action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 2, disabled: context.watermarkDisabled,
@@ -474,6 +479,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const noteTab = context.notes && createDocumentNoteRibbon(context.notes)
   if (noteTab) tabs.push(noteTab)
   if (context.structuredBlock) tabs.push(createDocumentStructureRibbon(context.structuredBlock))
+  if (context.shapes) tabs.push(createDocumentShapeRibbon(context.shapes))
   return translate ? localizeRibbon(tabs, 'doc', translate) : tabs
 }
 

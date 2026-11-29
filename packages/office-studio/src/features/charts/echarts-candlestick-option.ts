@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { CandlestickSeriesOption } from 'echarts/charts'
 import type { ChartModel } from '../../domain/model'
 import type { ChartData } from './chart-engine'
@@ -15,7 +16,7 @@ export function chartCandlestickEChartsStyle(style: ChartCandlestickResolvedStyl
     borderColorDoji: border, borderWidth: style.border?.visible === false ? 0 : style.border?.width ?? 1 }
 }
 
-export function createChartCandlestickEChartsSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): CandlestickSeriesOption {
+export function createChartCandlestickEChartsSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): CandlestickSeriesOption {
   const source = data.series[0]!, sourceName = source.sourceName ?? source.name
   const rising = chartCandlestickStyle(chart, source.field, undefined, 'rising', context.palette, sourceName)
   const falling = chartCandlestickEChartsStyle(chartCandlestickStyle(chart, source.field, undefined, 'falling', context.palette, sourceName))

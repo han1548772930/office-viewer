@@ -93,7 +93,8 @@ function fill(value: unknown): void {
 }
 function arrow(value: unknown): void { object(value, ['kind', 'width', 'length']); member(value.kind, ['none', 'triangle', 'open', 'diamond', 'stealth', 'oval']); for (const field of ['width', 'length']) if (value[field] !== undefined) member(value[field], ['small', 'medium', 'large']) }
 function shapeText(value: unknown): void {
-  object(value, ['text', 'runs', 'document', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects'])
+  object(value, ['text', 'runs', 'document', 'geometry', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects'])
+  if (value.geometry !== undefined) normalizeDrawingAffineGeometry(value.geometry)
   text(value.text); optional(value, ['fontFamily', 'color'], entry => text(entry, 1024)); optional(value, ['fontSize'], entry => number(entry, .1, 4096)); optional(value, ['bold', 'italic', 'underline', 'strike', 'wrap'], boolean)
   if (value.fill !== undefined) fill(value.fill)
   if (value.align !== undefined) member(value.align, ['left', 'center', 'right', 'justify', 'distributed'])
@@ -128,7 +129,7 @@ function effects(value: unknown): void {
 function smartArt(value: unknown): void {
   object(value, ['version', 'viewport', 'layout', 'direction', 'rootNodeIds', 'nodes', 'presentationOrder', 'presentationShapes', 'quickStyleId', 'colorStyleId', 'structureDirty', 'topology', 'definitions'])
   if (value.version !== 1) fail('未知SmartArt版本。'); object(value.viewport, ['width', 'height']); number(value.viewport.width, .000001); number(value.viewport.height, .000001)
-  object(value.layout, ['id', 'category', 'maxDepth', 'supportsAssistant']); id(value.layout.id); id(value.layout.category); optional(value.layout, ['maxDepth'], entry => integer(entry, 1, 10000)); optional(value.layout, ['supportsAssistant'], boolean)
+  object(value.layout, ['id', 'category', 'maxDepth', 'supportsAssistant', 'supportsAddAfter']); id(value.layout.id); id(value.layout.category); optional(value.layout, ['maxDepth'], entry => integer(entry, 1, 10000)); optional(value.layout, ['supportsAssistant', 'supportsAddAfter'], boolean)
   member(value.direction, ['ltr', 'rtl']); optional(value, ['quickStyleId', 'colorStyleId'], id); optional(value, ['structureDirty'], boolean)
   object(value.nodes); object(value.presentationShapes); array(value.rootNodeIds); array(value.presentationOrder)
   const nodes = value.nodes, visited = new Set<string>(), visiting = new Set<string>(), order = value.rootNodeIds
@@ -152,8 +153,9 @@ function smartArt(value: unknown): void {
   for (const [key, shape] of Object.entries(value.presentationShapes)) {
     object(shape, ['id', 'name', 'role', 'dataNodeIds', 'source', 'geometry', 'textGeometry', 'data', 'sourceId', 'targetId', 'textBindings', 'presentationPointId', 'textSource', 'textBodyPadding', 'styleReference']); if (shape.id !== key) fail(); member(shape.role, ['node', 'connector', 'background', 'decoration', 'image', 'text']); array(shape.dataNodeIds)
     for (const nodeId of shape.dataNodeIds) if (typeof nodeId !== 'string' || !Object.hasOwn(nodes, nodeId)) fail('SmartArt呈现对象引用缺失节点。')
-    object(shape.source, ['preset', 'adjustments']); id(shape.source.preset); if (shape.source.adjustments !== undefined) adjustments(shape.source.adjustments)
-    const frame = (value: unknown, flips = true) => { object(value, flips ? ['left', 'top', 'width', 'height', 'rotation', 'flipX', 'flipY'] : ['left', 'top', 'width', 'height', 'rotation']); number(value.left); number(value.top); number(value.width, .000001); number(value.height, .000001); optional(value, ['rotation'], number); if (flips) optional(value, ['flipX', 'flipY'], boolean) }
+    object(shape.source, ['preset', 'adjustments', 'geometry']); id(shape.source.preset); if (shape.source.adjustments !== undefined) adjustments(shape.source.adjustments)
+    if (shape.source.geometry !== undefined) { if (shape.source.preset !== 'none') fail('SmartArt自定义几何必须使用none预设。'); assertSheetShapeGeometry(shape.source.geometry) }
+    const frame = (value: unknown, flips = true) => { object(value, flips ? ['left', 'top', 'width', 'height', 'rotation', 'flipX', 'flipY', 'matrix'] : ['left', 'top', 'width', 'height', 'rotation', 'matrix']); number(value.left); number(value.top); number(value.width, .000001); number(value.height, .000001); optional(value, ['rotation'], number); if (flips) optional(value, ['flipX', 'flipY'], boolean); if (value.matrix !== undefined) normalizeDrawingAffineGeometry({ width: value.width, height: value.height, matrix: value.matrix }) }
     frame(shape.geometry); if (shape.textGeometry !== undefined) frame(shape.textGeometry, false)
     optional(shape, ['name', 'sourceId', 'targetId'], id)
     optional(shape, ['presentationPointId'], id); if (shape.textSource !== undefined) member(shape.textSource, ['dataNode', 'presentation']); if (shape.textBodyPadding !== undefined) insets(shape.textBodyPadding, true); optional(shape, ['styleReference'], smartArtInstruction)
@@ -178,8 +180,14 @@ function smartArt(value: unknown): void {
   if (value.definitions !== undefined) { object(value.definitions, ['layout', 'quickStyle', 'colorStyle']); optional(value.definitions, ['layout', 'quickStyle', 'colorStyle'], smartArtInstruction) }
 }
 function smartArtInstruction(value: unknown): void {
-  object(value, ['operation', 'scope', 'attributes', 'text', 'children']); id(value.operation); id(value.scope); object(value.attributes)
-  for (const [key, entry] of Object.entries(value.attributes)) { id(key); text(entry, 32768) }
+  object(value, ['operation', 'scope', 'parameters', 'attributes', 'text', 'children']); id(value.operation); id(value.scope); const attributes = value.attributes; object(attributes)
+  for (const [key, entry] of Object.entries(attributes)) { id(key); text(entry, 32768) }
+  if (value.parameters !== undefined) {
+    array(value.parameters, 10000)
+    const projection = new Map<string, string>()
+    for (const parameter of value.parameters) { object(parameter, ['name', 'scope', 'value']); id(parameter.name); optional(parameter, ['scope'], id); text(parameter.value, 32768); projection.set(parameter.name, parameter.value) }
+    if (projection.size !== Object.keys(attributes).length || [...projection].some(([key, entry]) => attributes[key] !== entry)) fail('SmartArt有序参数与派生attributes不一致。')
+  }
   optional(value, ['text'], text); array(value.children, 10000); value.children.forEach(smartArtInstruction)
 }
 function shapeData(value: unknown, allowSmartArt = true): void {

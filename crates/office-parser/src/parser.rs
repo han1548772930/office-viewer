@@ -156,6 +156,10 @@ fn parse_document_impl(
     let mut native_notes = crate::document_notes::read(docx_package.as_ref().or(doc_package.as_ref()), &mut source_model, &story_style_sheet)
         .map_err(|error| ParseFailure::office_file(format!("Native note settings and special stories could not be retained: {error}")))?;
     let mut document = crate::document_block_extraction::extract_with_resources(&mut source_model, docx_package.as_ref().or(doc_package.as_ref()), &story_style_sheet);
+    if let Some(package)=docx_package.as_ref(){
+        crate::document_shapes::restore_text_documents(&mut shape_restoration,&mut source_model,package,&story_style_sheet).map_err(ParseFailure::office_file)?;
+        format_warnings.append(&mut shape_restoration.warnings);
+    }
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
@@ -289,6 +293,7 @@ fn parse_document_impl(
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
             document_shapes: std::mem::take(&mut shape_restoration.shapes),
+            document_charts: std::mem::take(&mut shape_restoration.charts),
             document_drawing_state: shape_restoration.drawing_state.take(),
             native_document_drawings: std::mem::take(&mut shape_restoration.retained_native),
             document_watermark: watermark_restoration.watermark.take(),
@@ -828,8 +833,14 @@ fn parse_workbook(
         warnings.extend(crate::sheet_print_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
             crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX print settings", Some(details),
         ))?);
+        warnings.extend(crate::sheet_images::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX pictures", Some(details),
+        ))?);
         warnings.extend(crate::sheet_shapes::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
             crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX shapes", Some(details),
+        ))?);
+        warnings.extend(crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX SmartArt", Some(details),
         ))?);
     }
     if workbook.text_truncated {
@@ -931,6 +942,8 @@ fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut Val
     let view = metadata.sheet_view;
     SheetPayload {
         shapes: Vec::new(),
+        images: Vec::new(),
+        background_image: None,
         native_drawing_anchors: Vec::new(),
         drawing_state: None,
         name: sheet.name.clone(),
@@ -1099,6 +1112,7 @@ fn chart_payload(
         .find(|item| item.kind == rxls::DrawingObjectKind::Chart && item.object_index == index)
         .map(chart_drawing_payload);
     ChartPayload {
+        drawing_geometry: None,
         index,
         kind: format!("{:?}", chart.kind).to_ascii_lowercase(),
         title: chart.title.clone(),

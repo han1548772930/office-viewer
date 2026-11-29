@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartErrorBarOptions, ChartModel, ChartSeriesOptions, ChartTrendlineOptions, ChartType } from '../../domain/model'
 import type { ChartData } from './chart-engine'
 import type { ChartHierarchyItem } from './chart-data'
@@ -56,7 +57,7 @@ export function chartComputeInputs(source: ChartData, chart: ChartDateAxisConfig
   while (true) { const step = steps.next(); if (step.done) return step.value }
 }
 
-export function chartSeriesKind(chart: ChartModel, field: number, index: number, sourceName?: string): { type: 'column' | 'bar' | 'line' | 'area'; stacked: boolean } {
+export function chartSeriesKind(chart: ChartRenderInput, field: number, index: number, sourceName?: string): { type: 'column' | 'bar' | 'line' | 'area'; stacked: boolean } {
   const descriptor = resolveChartType(chart.type)
   if (descriptor.family === 'combination') {
     const type = chartSeriesStyle(chart, field, index, undefined, sourceName).type ?? (index === 0 ? 'column' : 'line')
@@ -67,7 +68,7 @@ export function chartSeriesKind(chart: ChartModel, field: number, index: number,
 }
 
 /** The same derived values feed the bitmap renderer and the public Canvas command API. */
-export function deriveChartData(source: ChartData, chart: ChartModel, computed?: ChartComputedStatistics): ChartDerivedData {
+export function deriveChartData(source: ChartData, chart: ChartRenderInput, computed?: ChartComputedStatistics): ChartDerivedData {
   let data = computed?.preparedData ?? chartComputeInputs(source, chart)
   validateChartNamedSeriesBindings(chart.options, data.series)
   const result: ChartDerivedData = { data, trends: [], errors: [] }
@@ -167,7 +168,7 @@ export function chartPointStyle(style: ChartSeriesOptions, categoryIndex: number
 
 /** An authored marker size is an absolute diameter; source weights still determine
  * the default diameter and invalid/zero weights never become visible markers. */
-export function chartBubblePointSize(style: ChartSeriesOptions, value: number, max: number, options: ChartModel['options'], available: number): number {
+export function chartBubblePointSize(style: ChartSeriesOptions, value: number, max: number, options: ChartRenderInput['options'], available: number): number {
   if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(available) || available <= 0) return 0
   if (style.point?.size !== undefined) return style.point.size
   const ratio = value / Math.max(1, max)
@@ -176,7 +177,7 @@ export function chartBubblePointSize(style: ChartSeriesOptions, value: number, m
 }
 
 /** Both hierarchy adapters resolve authored styles using source DFS indices, before any layout sorting. */
-export function chartHierarchyPointStyle(chart: ChartModel, field: number, item: Pick<ChartHierarchyItem, 'pointIndex' | 'rootIndex' | 'depth'>, palette: readonly string[], sourceName?: string): ChartSeriesOptions {
+export function chartHierarchyPointStyle(chart: ChartRenderInput, field: number, item: Pick<ChartHierarchyItem, 'pointIndex' | 'rootIndex' | 'depth'>, palette: readonly string[], sourceName?: string): ChartSeriesOptions {
   const base = chartSeriesStyle(chart, field, item.rootIndex, palette, sourceName)
   if (!chartSeriesColorIsAuthored(chart, field, sourceName)) {
     base.color = chart.type === 'treemap' ? chartTreemapShade(base.color!, item.depth)
@@ -189,7 +190,7 @@ export { chartHeatmapExtent } from './chart-heatmap'
 
 /** Authored series and point colors override the same deterministic color scale
  * in both adapters; the scale itself never sums or spreads the full data set. */
-export function chartHeatmapPointStyle(chart: ChartModel, field: number, seriesPosition: number, categoryIndex: number, value: number,
+export function chartHeatmapPointStyle(chart: ChartRenderInput, field: number, seriesPosition: number, categoryIndex: number, value: number,
   extent: { min: number; max: number }, palette: readonly string[], sourceName?: string,
   preparedScale: ChartHeatmapScale = createChartHeatmapScale(extent, palette, chart.options?.heatmap?.visualMapType)): ChartSeriesOptions {
   const base = chartSeriesStyle(chart, field, seriesPosition, palette, sourceName)
@@ -197,6 +198,6 @@ export function chartHeatmapPointStyle(chart: ChartModel, field: number, seriesP
   return chartPointStyle(base, categoryIndex, chart.type)
 }
 
-export function chartCandlestickPointStyle(chart: ChartModel, field: number, index: number, rising: boolean, palette: readonly string[], sourceName?: string): ChartSeriesOptions {
+export function chartCandlestickPointStyle(chart: ChartRenderInput, field: number, index: number, rising: boolean, palette: readonly string[], sourceName?: string): ChartSeriesOptions {
   return chartCandlestickStyle(chart, field, index, rising ? 'rising' : 'falling', palette, sourceName)
 }

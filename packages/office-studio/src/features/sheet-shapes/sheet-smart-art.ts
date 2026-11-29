@@ -1,14 +1,30 @@
 import type { SheetShapeData, SheetShapeText, SheetSmartArtData, SheetSmartArtNode, SheetSmartArtPresentationShape } from '../../domain/sheet-shapes.ts'
-import { normalizeSheetShapeData, SheetShapeError } from './sheet-shape-model.ts'
+import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import { assertSheetShapeJson, normalizeSheetShapeData, SheetShapeError } from './sheet-shape-model.ts'
+import { synchronizeSheetSmartArtTopology } from './sheet-smart-art-topology.ts'
+import { applySheetSmartArtPresentationText, synchronizeSheetSmartArtPresentationText } from './sheet-smart-art-text.ts'
+import { applySheetSmartArtMatchingCache, resolveSheetSmartArtLayoutId, sheetSmartArtCatalogEntry } from './sheet-smart-art-catalog.ts'
+import { sheetSmartArtLayoutDefinition } from './sheet-smart-art-program.ts'
+import { reflowSheetSmartArtProgram } from './sheet-smart-art-program-presentation.ts'
+import { applySheetSmartArtColorStyle, applySheetSmartArtQuickStyle } from './sheet-smart-art-styles.ts'
+import { editSheetShapeText, patchSheetShapeText } from './sheet-shape-text-edit.ts'
+import { normalizeSheetImageResource } from '../sheet-images/sheet-image-model.ts'
+import { reframeSheetSmartArtTextGeometry } from './sheet-smart-art-presentation.ts'
 
 export type SheetSmartArtPosition = 'before' | 'after' | 'above' | 'below' | 'assistant'
 export interface SheetSmartArtInsert { node: SheetSmartArtNode; targetNodeId?: string; position: SheetSmartArtPosition }
 export interface SheetSmartArtMove { nodeId: string; targetNodeId: string; position: Exclude<SheetSmartArtPosition, 'assistant'> }
 export type SheetSmartArtOperation =
+  | { kind: 'batch'; operations: SheetSmartArtOperation[] }
+  | { kind: 'replace'; data: SheetSmartArtData }
   | { kind: 'insert'; input: SheetSmartArtInsert } | { kind: 'delete' | 'promote' | 'demote'; nodeId: string }
   | { kind: 'move'; input: SheetSmartArtMove } | { kind: 'node'; nodeId: string; update: Partial<Pick<SheetSmartArtNode, 'text' | 'role' | 'fontSizeMode'>> }
   | { kind: 'direction'; direction: SheetSmartArtData['direction'] } | { kind: 'layout'; id: string; category: string }
-  | { kind: 'presentation'; id: string; update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry'>> }
+  | { kind: 'quickStyle' | 'colorStyle'; id: string }
+  | { kind: 'nodeText'; nodeId: string; text: string }
+  | { kind: 'presentationText'; id: string; text: SheetShapeText; fontSizeChanged?: boolean; fontSizeNodeId?: string }
+  | { kind: 'presentationImage'; id: string; resource: SheetImageResource }
+  | { kind: 'presentation'; id: string; update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry' | 'source'>> }
   | { kind: 'reset' }
 const invalid = (message: string): never => { throw new SheetShapeError('SHEET_SHAPE_SMARTART', message) }
 export function normalizeSheetSmartArt(data: SheetSmartArtData): SheetSmartArtData { return normalizeSheetShapeData({ version: 1, smartArt: data }).smartArt! }
@@ -26,23 +42,33 @@ function attach(data: SheetSmartArtData, value: SheetSmartArtNode, targetId: str
   } else { const list = siblings(data, target); value.parentId = target.parentId; if (value.parentId === undefined) delete value.parentId; list.splice(list.indexOf(target.id) + (position === 'after' ? 1 : 0), 0, value.id) }
   if (position === 'assistant') { if (!data.layout.supportsAssistant) invalid('此SmartArt布局不接受助理分支。'); value.role = 'assistant' }
 }
-function validateDepth(data: SheetSmartArtData): void { if (data.layout.maxDepth && Object.keys(data.nodes).some(id => depth(data, id) > data.layout.maxDepth!)) invalid('SmartArt节点超过此布局的层级上限。') }
+function validateDepth(data: SheetSmartArtData, before: SheetSmartArtData): void { if (data.layout.maxDepth && Object.keys(data.nodes).some(id => depth(data, id) > data.layout.maxDepth! && (!before.nodes[id] || depth(data, id) > depth(before, id)))) invalid('SmartArt节点超过此布局的层级上限。') }
 
 /** Logical edits are independent of Canvas. A changed tree invalidates the
  * old presentation graph and is reflowed once by the host's layout service. */
 export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: SheetSmartArtOperation): SheetSmartArtData {
-  const data = normalizeSheetSmartArt(raw)
+  assertSheetShapeJson(operation)
+  if (!['batch', 'replace', 'insert', 'delete', 'move', 'promote', 'demote', 'node', 'nodeText', 'direction', 'layout', 'quickStyle', 'colorStyle', 'presentation', 'presentationText', 'presentationImage', 'reset'].includes(operation.kind)) invalid('未知SmartArt编辑操作。')
+  if (operation.kind === 'batch') { if (!Array.isArray(operation.operations) || !operation.operations.length || operation.operations.length > 10000) invalid('SmartArt批量编辑数量无效。'); return operation.operations.reduce((data, value) => applySheetSmartArtOperation(data, value), raw) }
+  if (operation.kind === 'replace') return normalizeSheetSmartArt(operation.data)
+  const data = normalizeSheetSmartArt(raw), before: SheetSmartArtData = JSON.parse(JSON.stringify(data)) as SheetSmartArtData
   if (operation.kind === 'insert') {
     const value = operation.input.node
+    if (!['before', 'after', 'above', 'below', 'assistant'].includes(operation.input.position)) invalid('SmartArt插入位置无效。')
+    if ((operation.input.position === 'before' || operation.input.position === 'after') && data.layout.supportsAddAfter === false) invalid('此SmartArt布局不接受新增同级节点。')
     if (Object.hasOwn(data.nodes, value.id) || value.childIds.length || value.parentId !== undefined) invalid('新增SmartArt节点必须有唯一ID且未连接到逻辑树。')
     Object.defineProperty(data.nodes, value.id, { value: JSON.parse(JSON.stringify(value)), enumerable: true, configurable: true, writable: true }); attach(data, data.nodes[value.id]!, operation.input.targetNodeId, operation.input.position); data.structureDirty = true
   } else if (operation.kind === 'delete') {
     const value = node(data, operation.nodeId), list = siblings(data, value), deleted = new Set(descendants(data, value.id)); list.splice(list.indexOf(value.id), 1)
     for (const id of deleted) delete data.nodes[id]
-    for (const [id, shape] of Object.entries(data.presentationShapes)) if (shape.dataNodeIds.some(id => deleted.has(id))) { delete data.presentationShapes[id]; data.presentationOrder = data.presentationOrder.filter(key => key !== id) }
+    for (const [id, shape] of Object.entries(data.presentationShapes)) if (shape.dataNodeIds.some(id => deleted.has(id))) {
+      shape.dataNodeIds = shape.dataNodeIds.filter(id => !deleted.has(id))
+      if (!shape.dataNodeIds.length) { delete data.presentationShapes[id]; data.presentationOrder = data.presentationOrder.filter(key => key !== id) }
+    }
     for (const shape of Object.values(data.presentationShapes)) { if (shape.sourceId && !Object.hasOwn(data.presentationShapes, shape.sourceId)) delete shape.sourceId; if (shape.targetId && !Object.hasOwn(data.presentationShapes, shape.targetId)) delete shape.targetId; if (shape.textBindings) shape.textBindings = shape.textBindings.filter(binding => !deleted.has(binding.nodeId)) }
     data.structureDirty = true
   } else if (operation.kind === 'move') {
+    if (!['before', 'after', 'above', 'below'].includes(operation.input.position)) invalid('SmartArt移动位置无效。')
     const value = node(data, operation.input.nodeId), target = node(data, operation.input.targetNodeId)
     if (descendants(data, value.id).includes(target.id)) invalid('SmartArt节点不能移动到自身或后代。')
     const list = siblings(data, value); list.splice(list.indexOf(value.id), 1); attach(data, value, target.id, operation.input.position); data.structureDirty = true
@@ -54,30 +80,74 @@ export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: S
     const value = node(data, operation.nodeId), list = siblings(data, value), index = list.indexOf(value.id)
     if (index <= 0) return data
     const previous = list[index - 1]!; list.splice(index, 1); attach(data, value, previous, 'below'); data.structureDirty = true
-  } else if (operation.kind === 'node') Object.assign(node(data, operation.nodeId), operation.update)
+  } else if (operation.kind === 'node') {
+    const value = node(data, operation.nodeId)
+    if (operation.update.role === 'assistant' && !data.layout.supportsAssistant) invalid('此SmartArt布局不接受助理分支。')
+    if (operation.update.role !== undefined && operation.update.role !== value.role || operation.update.fontSizeMode !== undefined && operation.update.fontSizeMode !== value.fontSizeMode) data.structureDirty = true
+    if (operation.update.text) {
+      const overrides = { ...value.formatOverrides }
+      for (const [key, flag] of [['color', 'color'], ['fontFamily', 'family'], ['align', 'alignment'], ['wrap', 'wrap']] as const) if (operation.update.text[key] !== undefined && operation.update.text[key] !== value.text[key]) overrides[flag] = true
+      if (Object.keys(overrides).length) value.formatOverrides = overrides
+    }
+    Object.assign(value, operation.update)
+  }
+  else if (operation.kind === 'nodeText') { const value = node(data, operation.nodeId); value.text = editSheetShapeText(value.text, operation.text) }
   else if (operation.kind === 'direction') { data.direction = operation.direction; data.structureDirty = true }
-  else if (operation.kind === 'layout') { data.layout = { ...data.layout, id: operation.id, category: operation.category }; data.structureDirty = true }
-  else if (operation.kind === 'presentation') { const shape = data.presentationShapes[operation.id]; if (!Object.hasOwn(data.presentationShapes, operation.id) || !shape) invalid('SmartArt呈现对象不存在。'); Object.assign(shape, operation.update) }
+  else if (operation.kind === 'layout') {
+    const id = resolveSheetSmartArtLayoutId(operation.id), entry = sheetSmartArtCatalogEntry(id)!, definition = sheetSmartArtLayoutDefinition(id)!
+    data.layout = { id, category: operation.category || entry.category, supportsAssistant: entry.supportsAssistant, ...(entry.maxDepth === undefined ? {} : { maxDepth: entry.maxDepth }), ...(entry.supportsAddAfter === undefined ? {} : { supportsAddAfter: entry.supportsAddAfter }) }
+    data.definitions = { ...data.definitions, layout: definition }; data.structureDirty = true
+  }
+  else if (operation.kind === 'quickStyle') return normalizeSheetSmartArt(applySheetSmartArtQuickStyle(data, operation.id))
+  else if (operation.kind === 'colorStyle') return normalizeSheetSmartArt(applySheetSmartArtColorStyle(data, operation.id))
+  else if (operation.kind === 'presentation') {
+    const shape = data.presentationShapes[operation.id]; if (!Object.hasOwn(data.presentationShapes, operation.id) || !shape) invalid('SmartArt呈现对象不存在。')
+    const textGeometry = operation.update.geometry ? reframeSheetSmartArtTextGeometry(shape, operation.update.geometry) : undefined; Object.assign(shape, operation.update); if (textGeometry) shape.textGeometry = textGeometry
+    if (operation.update.data?.connector) { const connector = operation.update.data.connector; if (connector.start.shapeId && data.presentationShapes[connector.start.shapeId]) shape.sourceId = connector.start.shapeId; else delete shape.sourceId; if (connector.end.shapeId && data.presentationShapes[connector.end.shapeId]) shape.targetId = connector.end.shapeId; else delete shape.targetId }
+  }
+  else if (operation.kind === 'presentationText') { const shape = data.presentationShapes[operation.id]; if (!shape) invalid('SmartArt呈现对象不存在。'); applySheetSmartArtPresentationText(data, shape, operation.text, operation.fontSizeNodeId, operation.fontSizeChanged) }
+  else if (operation.kind === 'presentationImage') { const shape = data.presentationShapes[operation.id]; if (!shape || shape.role !== 'image') invalid('SmartArt图片呈现对象不存在。'); shape.data.fill = { kind: 'picture', picture: { resource: normalizeSheetImageResource(operation.resource), mode: 'stretch', ...(shape.data.fill?.picture?.crop ? { crop: shape.data.fill.picture.crop } : {}) } } }
   else if (operation.kind === 'reset') {
-    for (const value of Object.values(data.nodes)) { value.fontSizeMode = 'automatic'; delete value.formatOverrides }
-    delete data.quickStyleId; delete data.colorStyleId; data.structureDirty = true
+    for (const value of Object.values(data.nodes)) { value.fontSizeMode = 'automatic'; delete value.formatOverrides; value.text = { text: value.text.text } }
+    for (const shape of Object.values(data.presentationShapes)) shape.data = { version: 1 }
+    delete data.quickStyleId; delete data.colorStyleId
+    if (data.definitions) { delete data.definitions.quickStyle; delete data.definitions.colorStyle }
+    data.structureDirty = true
+    const reset = layoutSheetSmartArt(data, { ...data.viewport, preservePresentationStyles: false })
+    for (const value of Object.values(reset.nodes)) {
+      const original = before.nodes[value.id]!, rendered = reset.presentationOrder.map(id => reset.presentationShapes[id]!).find(shape => shape.data.text && shape.dataNodeIds.includes(value.id))?.data.text
+      if (rendered) value.text = patchSheetShapeText(original.text, { color: rendered.color ?? '#FFFFFF', fontFamily: rendered.fontFamily ?? 'Arial', fontSize: rendered.fontSize ?? 14, bold: false, italic: false, underline: false, strike: false, align: rendered.align ?? 'center', wrap: rendered.wrap !== false })
+    }
+    synchronizeSheetSmartArtPresentationText({ ...before, nodes: Object.fromEntries(Object.entries(before.nodes).map(([id, value]) => [id, { ...value, text: { text: value.text.text } }])) }, reset)
+    reset.topology = synchronizeSheetSmartArtTopology(before, reset)
+    return normalizeSheetSmartArt(reset)
   }
-  validateDepth(data)
-  // Native topology/definitions are kept as author source by the IO adapter;
-  // regenerate editable data points and their logical edges after tree edits.
-  if (data.structureDirty) {
-    const points = Object.fromEntries(Object.values(data.nodes).map(value => [value.id, { id: value.id, kind: value.role === 'assistant' ? 'assistant' : 'content', properties: {}, text: value.text }])), connections = Object.fromEntries(Object.values(data.nodes).filter(value => value.parentId).map((value, index) => [`edge-${index}`, { id: `edge-${index}`, sourceId: value.parentId!, targetId: value.id, sourceOrder: node(data, value.parentId!).childIds.indexOf(value.id), targetOrder: 0 }]))
-    data.topology = { pointOrder: Object.keys(points), points, connectionOrder: Object.keys(connections), connections }
-  }
+  validateDepth(data, before)
+  if (operation.kind !== 'reset') synchronizeSheetSmartArtPresentationText(before, data, 'local-user', operation.kind === 'presentationText' ? new Set([operation.id]) : undefined)
+  if (data.structureDirty || JSON.stringify(data.nodes) !== JSON.stringify(before.nodes)) data.topology = synchronizeSheetSmartArtTopology(before, data)
   return normalizeSheetSmartArt(data)
 }
 
-export interface SheetSmartArtLayoutPlan { width: number; height: number; gap?: number }
-/** Category layouts provide editable logical diagrams. Imported presentation
- * programs retain their native arrangement until a structure/layout edit. */
+export interface SheetSmartArtLayoutPlan { width: number; height: number; gap?: number; preservePresentationStyles?: boolean }
+function isPinnedProgram(data: SheetSmartArtData): boolean {
+  const pinned = sheetSmartArtLayoutDefinition(data.layout.id), current = data.definitions?.layout
+  const comparable = (value: NonNullable<typeof pinned>): unknown => [value.operation, value.attributes, value.children.map(comparable)]
+  return !!pinned && (!current || JSON.stringify(comparable(pinned)) === JSON.stringify(comparable(current)))
+}
+/** Exact logical trees use their observable fixed caches. Other trees execute
+ * the author DiagramML program; legacy authorless diagrams keep their own path. */
 export function layoutSheetSmartArt(raw: SheetSmartArtData, options: SheetSmartArtLayoutPlan = raw.viewport): SheetSmartArtData {
   const data = normalizeSheetSmartArt(raw), width = options.width, height = options.height, gap = options.gap ?? 16
   if (![width, height, gap].every(value => Number.isFinite(value) && value > 0)) invalid('SmartArt布局尺寸无效。')
+  data.viewport = { width, height }
+  const preserveStyles = options.preservePresentationStyles !== false, cached = isPinnedProgram(data) ? applySheetSmartArtMatchingCache(data, preserveStyles) : undefined, evaluated = cached ?? reflowSheetSmartArtProgram(data, preserveStyles)?.data
+  if (evaluated) {
+    let styled = evaluated
+    if (data.colorStyleId) styled = applySheetSmartArtColorStyle(styled, data.colorStyleId)
+    if (data.quickStyleId) styled = applySheetSmartArtQuickStyle(styled, data.quickStyleId)
+    if (preserveStyles) for (const [id, shape] of Object.entries(styled.presentationShapes)) { const previous = data.presentationShapes[id]; if (previous) shape.data = { ...shape.data, ...previous.data, ...(shape.data.text ? { text: shape.data.text } : {}) } }
+    return normalizeSheetSmartArt(styled)
+  }
   const ordered: Array<{ value: SheetSmartArtNode; depth: number }> = [], visit = (id: string, depth: number) => { ordered.push({ value: node(data, id), depth }); for (const child of node(data, id).childIds) visit(child, depth + 1) }
   for (const id of data.rootNodeIds) visit(id, 0)
   const count = ordered.length, positions = new Map<string, SheetSmartArtPresentationShape['geometry']>(), category = data.layout.category

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartImageResource, ChartModel, WorkbookModel } from '../../domain/model'
 import { ComputeError } from '../../compute/errors'
 
@@ -72,7 +73,7 @@ export function resolveChartImageResource(workbook: Pick<WorkbookModel, 'metadat
 
 /** Called only inside the host's candidate content transaction. Validate the
  * entire registry before assigning; no failure publishes a partial resource. */
-export function publishChartImageResourceCandidate(workbook: WorkbookModel, chart: ChartModel): void {
+export function publishChartImageResourceCandidate(workbook: WorkbookModel, chart: ChartRenderInput): void {
   const pending = chart.options?.wordCloud?.maskImageResource
   if (pending) {
     const resource = normalizeChartImageResource(pending)

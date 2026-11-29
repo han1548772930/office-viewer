@@ -66,6 +66,9 @@ export function pickSheetDrawing(input: SheetDrawingSceneInput, geometry: Spread
   for (const leaf of drawingHitOrder(input)) {
     const object = graph.objects.get(drawingRefKey(leaf))
     if (!object || object.available === false || options.visible && !options.visible(leaf, object.geometry)) continue
+    let visible = object.visible !== false && object.selectable !== false, parent = graph.parents.get(drawingRefKey(leaf))
+    while (parent && visible) { const group = graph.groups.get(parent); visible = group?.visible !== false && group?.selectable !== false; parent = graph.parents.get(drawingRefKey({ kind: 'group', id: parent })) }
+    if (!visible) continue
     // Connector paths can extend far outside the retained author frame. Let
     // the shared numeric-path callback own shape content hits in every pane.
     const customShapeHit = leaf.kind === 'shape' && options.hit,

@@ -1,3 +1,4 @@
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { TreemapSeriesOption } from 'echarts/charts'
 import type { TooltipComponentOption } from 'echarts/components'
 import type { ChartModel, ChartSeriesFillPattern } from '../../domain/model'
@@ -30,7 +31,7 @@ export function createChartTreemapPointerRuntime(data: ChartData): ChartTreemapP
   return { mode: 'treemap', contentTooltip: item => chartTreemapContentTooltip(item, context) }
 }
 
-export function chartTreemapEChartsData(data: ChartData, chart: ChartModel, context: ChartEChartsContext): NativeTreemapNode[] {
+export function chartTreemapEChartsData(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): NativeTreemapNode[] {
   const roots = chartTreemapRenderNodes(data.hierarchy ?? []), source = data.series[0]!, mode = chartTreemapParentLayout(chart.options?.treemap)
   const result = new Map<ChartTreemapRenderNode, NativeTreemapNode>(), pending = roots.map(node => ({ node, visited: false })).reverse()
   while (pending.length) {
@@ -76,7 +77,7 @@ export function chartTreemapTooltip(data: ChartData, context?: ChartEChartsConte
   } }
 }
 
-export function createChartTreemapEChartsSeries(data: ChartData, chart: ChartModel, context: ChartEChartsContext): TreemapSeriesOption {
+export function createChartTreemapEChartsSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChartsContext): TreemapSeriesOption {
   const { grid } = context, mode = chartTreemapParentLayout(chart.options?.treemap), label = resolveChartTreemapLabel(chart)
   const series: TreemapSeriesOption & { [CHART_TREEMAP_OVERLAP_KEY]: boolean; [CHART_TREEMAP_FIT_KEY]: boolean } = {
     type: 'treemap', name: data.series[0]!.name, left: grid.left, right: grid.right, top: grid.top, bottom: grid.bottom,

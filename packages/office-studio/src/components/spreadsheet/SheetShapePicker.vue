@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Button, Input, Tooltip, theme } from 'antdv-next'
+import { Button, Form, FormItem, Input, Tabs, Tooltip, theme } from 'antdv-next'
 import { SHEET_SHAPE_CATALOG, type SheetShapeCatalogEntry } from '../../features/sheet-shapes/sheet-shape-catalog.ts'
 import SheetShapePreview from './SheetShapePreview.vue'
-const props = defineProps<{ disabled?: boolean; excludeLines?: boolean }>()
-const emit = defineEmits<{ (event: 'insert', input: { create: { catalogId: string } }): void }>()
-const search = ref(''), { token } = theme.useToken()
+import SheetSmartArtPicker from './SheetSmartArtPicker.vue'
+import type { SheetShapeCreateInput } from '../../features/sheet-shapes/sheet-shape-authoring.ts'
+const props = defineProps<{ disabled?: boolean; excludeLines?: boolean; allowSmartArt?: boolean }>()
+const emit = defineEmits<{ (event: 'insert', input: { create: SheetShapeCreateInput }): void }>()
+const search = ref(''), mode = ref('shape'), { token } = theme.useToken()
 const groups = computed(() => SHEET_SHAPE_CATALOG.filter(group => !props.excludeLines || group.id !== 'line').map(group => ({ ...group,
   entries: group.entries.filter(entry => !search.value || `${entry.label} ${entry.preset}`.toLowerCase().includes(search.value.toLowerCase())) })).filter(group => group.entries.length))
 function select(entry: SheetShapeCatalogEntry) { if (!props.disabled) emit('insert', { create: { catalogId: entry.id } }) }
 </script>
 <template>
   <div class="shape-picker" :style="{ color: token.colorText, background: token.colorBgElevated, borderColor: token.colorBorderSecondary }" @pointerdown.stop>
-    <Input v-model:value="search" allow-clear placeholder="搜索形状" aria-label="搜索形状" />
+    <Tabs v-if="allowSmartArt" v-model:active-key="mode" :items="[{key:'shape',label:'形状'},{key:'smartArt',label:'SmartArt'}]" />
+    <SheetSmartArtPicker v-if="allowSmartArt&&mode==='smartArt'" :disabled="disabled" @insert="emit('insert',$event)" />
+    <template v-else><Form><FormItem><Input v-model:value="search" allow-clear placeholder="搜索形状" aria-label="搜索形状" /></FormItem></Form>
     <div class="shape-picker-groups">
       <section v-for="group in groups" :key="group.id" :aria-label="group.label">
         <div class="shape-picker-label" :style="{ color: token.colorTextSecondary }">{{ group.label }}</div>
@@ -23,6 +27,7 @@ function select(entry: SheetShapeCatalogEntry) { if (!props.disabled) emit('inse
         </div>
       </section>
     </div>
+    </template>
   </div>
 </template>
 <style scoped>

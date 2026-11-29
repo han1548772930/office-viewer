@@ -34,6 +34,8 @@ pub enum DocumentModel {
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub document_charts: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub document_shapes: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_drawing_state: Option<Value>,
@@ -473,6 +475,10 @@ pub struct WorkbookPropertiesPayload {
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_drawing_anchors: Vec<office_io_common::sheet_shape::native::NativeAnchor>,
@@ -567,6 +573,8 @@ pub struct DataValidationRangePayload {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing_geometry: Option<Value>,
     pub index: usize,
     pub kind: String,
     pub title: Option<String>,

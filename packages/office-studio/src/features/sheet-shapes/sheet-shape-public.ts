@@ -32,6 +32,7 @@ function publicFill(fill: SheetShapeFill): SheetShapePublicRecord {
   return json({ fillType: { none: 1, solid: 2, gradient: 3, pattern: 4, picture: 5 }[fill.kind], color: fill.color, opacity: fill.opacity,
     gradientType: gradient ? { linear: 1, radial: 2, angular: 3, diamond: 4 }[gradient.kind] : undefined, gradientAngle: gradient?.angle, gradientStops: gradient?.stops, gradientPath: gradient?.path, gradientFillToRect: gradient?.focus,
     fillImageSource: picture?.resource.source, fillImageSourceType: picture ? /^data:/i.test(picture.resource.source) ? 'BASE64' : 'URL' : undefined,
+    officeImageResource: picture?.resource,
     imageFillMode: picture ? picture.mode === 'tile' ? 2 : 1 : undefined, stretchFillRect: picture?.stretch, srcRect: picture?.crop, imageTile: picture?.tile,
     imageOpacity: picture ? fill.opacity : undefined, imageRotateWithShape: picture?.rotateWithShape,
     // Pattern is not exposed by the v1.6.0 public fill type. Preserve its actual
@@ -60,25 +61,27 @@ function publicText(text: SheetShapeText, options: SheetShapePublicOptions): She
   return json({ text: text.text, ...(rich ? { dataModel: { doc: rich, ha: { left: 1, center: 2, right: 3, justify: 4, distributed: 5 }[text.align ?? 'left'], va: { top: 1, middle: 2, bottom: 3 }[text.verticalAlign ?? 'top'] } } : { isRichText: false, fontFamily: text.fontFamily, fontSize: text.fontSize, color: text.color, bold: text.bold, italic: text.italic, underline: text.underline }),
     isHorizontal: !text.direction || text.direction === 'horizontal', textDirection: direction[text.direction ?? 'horizontal'],
     textWrap: text.wrap === false ? 'none' : 'square', autoFitType: { none: 'noAutoFit', shrink: 'normAutoFit', resize: 'spAutoFit' }[text.autoFit ?? 'none'],
-    verticalOverflow: text.overflow, fontScale: text.fontScale, lineSpaceReduction: text.lineSpaceReduction,
+    verticalOverflow: text.overflow, fontScale: text.fontScale, lineSpaceReduction: text.lineSpaceReduction, officeTextGeometry: text.geometry,
     ...publicEffects(text.effects) })
 }
 function publicInstruction(instruction: SheetSmartArtInstruction): SheetShapePublicRecord {
-  return json({ operation: instruction.operation, scope: instruction.scope, parameters: Object.entries(instruction.attributes).map(([name, value]) => ({ name, value })), text: instruction.text, children: instruction.children.map(publicInstruction) })
+  return json({ operation: instruction.operation, scope: instruction.scope, parameters: instruction.parameters ?? Object.entries(instruction.attributes).map(([name, value]) => ({ name, value })), text: instruction.text, children: instruction.children.map(publicInstruction) })
 }
 function publicSmartArt(data: SheetSmartArtData, options: SheetShapePublicOptions): SheetShapePublicRecord {
-  return json({ version: 1, viewport: data.viewport, layout: { id: data.layout.id, category: data.layout.category, editCapabilities: { maxDepth: data.layout.maxDepth, supportsAssistant: data.layout.supportsAssistant ?? false } },
+  return json({ version: 1, viewport: data.viewport, layout: { id: data.layout.id, category: data.layout.category, editCapabilities: { maxDepth: data.layout.maxDepth, supportsAssistant: data.layout.supportsAssistant ?? false, supportsAddAfter: data.layout.supportsAddAfter } },
     style: { quickStyleId: data.quickStyleId, colorStyleId: data.colorStyleId }, direction: data.direction === 'rtl' ? 'rightToLeft' : 'leftToRight', rootNodeIds: data.rootNodeIds,
     nodes: Object.fromEntries(Object.entries(data.nodes).map(([key, node]) => [key, { ...node, role: node.role === 'node' ? 'content' : node.role, fontSizeMode: node.fontSizeMode === 'automatic' ? 'auto' : node.fontSizeMode, text: publicText(node.text, options), formatOverrides: node.formatOverrides ? { fontColor: node.formatOverrides.color, fontFamily: node.formatOverrides.family, horizontalAlignment: node.formatOverrides.alignment, textWrap: node.formatOverrides.wrap } : undefined }])),
     presentationShapeOrder: data.presentationOrder, presentationShapes: Object.fromEntries(Object.entries(data.presentationShapes).map(([key, shape]) => [key, { id: shape.id, name: shape.name, role: shape.role, dataNodeIds: shape.dataNodeIds,
       transform: shape.geometry, textTransform: shape.textGeometry, presentationPointId: shape.presentationPointId, textSource: shape.textSource, textBodyPadding: shape.textBodyPadding, styleReference: shape.styleReference ? publicInstruction(shape.styleReference) : undefined,
-      shapeData: { ...sheetShapeDataToPublic(shape.data, options), shapeType: shape.source.preset, adjustValues: shape.source.adjustments },
+      shapeData: { ...sheetShapeDataToPublic(shape.data, options), shapeType: shape.source.preset, adjustValues: shape.source.adjustments, ...(shape.source.geometry ? { customGeometry: sheetShapeGeometryToPublic(shape.source.geometry) } : {}) },
       sourcePresentationShapeId: shape.sourceId, targetPresentationShapeId: shape.targetId, textBindings: shape.textBindings?.map(binding => ({ dataNodeId: binding.nodeId, paragraphIndex: binding.paragraphIndex })) }])),
     topology: data.topology ? { pointOrder: data.topology.pointOrder, points: Object.fromEntries(Object.entries(data.topology.points).map(([key, point]) => [key, { id: point.id, kind: point.kind, properties: point.properties, connectionId: point.connectionId, layoutVariableOrder: point.layoutVariableOrder ?? [], layoutVariables: point.layoutVariables ?? {}, text: point.text ? publicText(point.text, options) : undefined, propertyProgram: point.program ? publicInstruction(point.program) : undefined,
       formatOverrides: point.formatOverrides ? { fontColor: point.formatOverrides.color, fontFamily: point.formatOverrides.family, horizontalAlignment: point.formatOverrides.alignment, textWrap: point.formatOverrides.wrap } : undefined, shapeData: point.data ? sheetShapeDataToPublic(point.data, options) : undefined }])),
       connectionOrder: data.topology.connectionOrder, connections: Object.fromEntries(Object.entries(data.topology.connections).map(([key, relation]) => [key, { ...relation, destinationId: relation.targetId, targetId: undefined, destinationOrder: relation.targetOrder, targetOrder: undefined }])) } : undefined,
     definitions: data.definitions ? Object.fromEntries(Object.entries(data.definitions).map(([key, instruction]) => [key, publicInstruction(instruction)])) : undefined, structureDirty: data.structureDirty })
 }
+export function sheetSmartArtToPublic(data: SheetSmartArtData, options: SheetShapePublicOptions = {}): SheetShapePublicRecord { return publicSmartArt(data, options) }
+export function sheetShapeTextToPublic(text: SheetShapeText, options: SheetShapePublicOptions = {}): SheetShapePublicRecord { return publicText(text, options) }
 const publicArrow = (arrow: SheetShapeArrow | undefined) => arrow ? { type: { none: 0, triangle: 1, open: 2, diamond: 3, stealth: 4, oval: 5 }[arrow.kind], size: { small: 1, medium: 2, large: 3 }[arrow.length ?? 'medium'], officeWidth: arrow.width } : undefined
 export function sheetShapeDataToPublic(data: SheetShapeData, options: SheetShapePublicOptions = {}): SheetShapePublicRecord {
   const stroke = data.stroke, binding = data.formulaBinding, connector = data.connector

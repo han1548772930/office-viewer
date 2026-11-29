@@ -719,7 +719,7 @@ export function duplicateRepeatingSectionItem(model: DocumentModel, id: string, 
   const paragraph = findBlock(model, item.blockId)!
   const sourceNoteReferences = documentNoteReferenceOffsets(runs), itemRange = documentContentControlNoteBoundaryRanks(item, sourceNoteReferences)
   const source = documentRepeatingContentControlInlineCopySource(paragraph, item.startOffset, item.endOffset, itemRange.start, itemRange.end)
-  const copied = copyDocumentBlocksForPaste([source])[0]!
+  const copied = copyDocumentBlocksForPaste([source],{source:model,destination:model,...(permission?{permission}:{})})[0]!
   indexDocumentRepeatingContentControlCopies([source], [copied], ids)
   // The paragraph shell is borrowed, never inserted. The new runs belong to the existing real host.
   ids.block.set(paragraph.id, paragraph.id)
