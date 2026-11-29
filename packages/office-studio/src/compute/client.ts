@@ -126,7 +126,8 @@ export class OfficeComputeClient {
       })
       const job: PendingJob = { requestId, documentId: options.documentId, modelRevision: options.modelRevision, control, task: ownedTask,
         options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
-          : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.values.length,
+          : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaRecalculation' ? ownedTask.params.sourceCells
+          : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,
         progressUnits: progressUnits(ownedTask), submittedAt }
       this.setDocumentRevision(options.documentId, options.modelRevision)
       if (options.signal) {

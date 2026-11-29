@@ -5,6 +5,7 @@ import { documentBlockHostId, documentStoredBlockHosts, sameDocumentBlockHost, t
 import { documentNoteDecorationContent, setDocumentNoteDecorationContent, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
 import { documentBlockAncestry, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
+import { mergeDocumentBookmarkHostModel } from '../model/document-bookmark-anchors'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryParagraphs, type DocumentStoryKey } from '../model/document-story'
 import { documentStoryDisplayToInputOffset, documentStoryInputToDisplayOffset, migrateDocumentStoryBlocks, projectDocumentStoryBlocks, validateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious } from './section-header-footer'
@@ -183,6 +184,7 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   ]
   if (drawingState) model.drawingState = drawingState
   if(model.charts!==undefined||scoped.charts?.length)model.charts=[...(model.charts??[]).filter(chart=>!sameDocumentBlockHost(chart.placement.host,previous.sourceHost)),...(scoped.charts??[])]
+  mergeDocumentBookmarkHostModel(model, scoped, previous.sourceHost)
 }
 
 export function cloneDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {

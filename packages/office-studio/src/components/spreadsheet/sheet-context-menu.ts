@@ -14,6 +14,7 @@ import { SHEET_TABLE_ROW_COMMANDS } from '../../features/sheet-tables/sheet-tabl
 import { SHEET_TABLE_COLUMN_COMMANDS } from '../../features/sheet-tables/sheet-table-columns.ts'
 import type { SheetTableFilterTarget } from '../../features/sheet-tables/sheet-table-filter.ts'
 import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables/sheet-table-config.ts'
+import { sheetCanvasReadOnlyCommandAllowed } from './sheet-canvas-read-only.ts'
 
 export interface SheetContextMenuItem {
   id: string
@@ -33,6 +34,7 @@ export interface SheetContextMenuItem {
 }
 
 export interface SheetContextMenuContext {
+  readOnly?: boolean
   clipboardCapabilities?: SheetClipboardCapabilities
   sheetId: string
   canDeleteRow: boolean
@@ -168,6 +170,10 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
   const linkActions: SheetContextMenuItem[] = hit.kind === 'cell' && options.hasHyperlink
     ? [{ id: 'open-hyperlink', label: '打开超链接', commandId: 'sheet.operation.open-cell-hyperlink', params: { key: hit.key }, icon: 'LinkIcon', separatorBefore: true }]
     : []
+  if (options.readOnly) return [...clipboard, ...linkActions].flatMap(item => {
+    const children = item.children?.filter(child => sheetCanvasReadOnlyCommandAllowed(child.commandId))
+    return sheetCanvasReadOnlyCommandAllowed(item.commandId) || children?.length ? [{ ...item, children }] : []
+  })
   const freeze: SheetContextMenuItem[] = [
     { id: 'freeze', label: '冻结', commandId: '', icon: 'FreezeToSelectedIcon', children: [
       { id: 'freeze-selection', label: hit.kind === 'row' ? `冻结至第 ${hit.row + 1} 行` : hit.kind === 'column' ? `冻结至第 ${hit.column + 1} 列` : hit.kind === 'cell' ? `冻结至活动单元格（${hit.row + 1}行${hit.column + 1}列）` : '冻结至活动单元格', commandId: 'sheet.command.freeze-selection', icon: hit.kind === 'row' ? 'FreezeRowIcon' : hit.kind === 'column' ? 'FreezeColumnIcon' : 'FreezeToSelectedIcon', params: hit.kind === 'row' ? { sheetId: options.sheetId, axis: 'row', index: hit.row } : hit.kind === 'column' ? { sheetId: options.sheetId, axis: 'column', index: hit.column } : undefined },

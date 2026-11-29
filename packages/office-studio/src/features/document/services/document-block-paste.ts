@@ -11,6 +11,7 @@ import { documentShapeAtom, setDocumentShapeAtom } from '../shapes/document-shap
 import { copyDocumentShapeAuthors, documentShapeClipboardSource, type DocumentShapeCopyContext } from '../shapes/document-shape-copy'
 import {documentChartAtom,setDocumentChartAtom} from '../charts/document-chart-model'
 import {rebindDocumentImageNativeSource} from '../shapes/document-shape-native-source'
+import { prepareDocumentClipboardBookmarks } from './document-bookmark-paste'
 
 /** Clipboard blocks are borrowed input; IDs and continuation bindings belong to each new paste. */
 export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shapeContext?:DocumentShapeCopyContext): DocumentBlock[] {
@@ -72,6 +73,8 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shap
       })
       delete block.metadata.html
       delete block.metadata.documentClipboardDrawings
+      delete block.metadata.documentClipboardBookmarks
+      delete block.metadata.documentPasteBookmarks
       if (block.checklist) {
         const previous = block.checklist.listId
         if (!listIds.has(previous)) listIds.set(previous, documentId('checklist'))
@@ -101,6 +104,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shap
   for (const block of paragraphs) for (const field of documentTextFields(block)) fieldIds.set(field.id, documentId('field'))
   for (const block of paragraphs) remapDocumentTextFieldIds(block, blockIds, fieldIds)
   documentTextFieldRanges({ blocks: copies })
+  prepareDocumentClipboardBookmarks(blocks, copies, blockIds, shapeContext?.destination)
   if(shapeContext)copyDocumentShapeAuthors(shapeContext,copies,shapeIds,copiedImageIds,chartIds)
   return copies
 }

@@ -10,6 +10,9 @@ import { readSlicerMembersOutput } from './slicer-member-results.ts'
 import { readCheckboxCellsOutput } from './checkbox-cell-results.ts'
 import { readValidationListQueryOutput } from './validation-list-query-results.ts'
 import { prepareSlicerTextRanks } from './slicer-member.worker.ts'
+import { calculateFormulaNumeric } from './formula-numeric.worker.ts'
+import { calculateFormulaRecalculation } from './formula-recalculation.worker.ts'
+import { formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
 import {
   matchesWasmTaskControl, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult,
   requireWasmTaskControl, WasmProtocolError,
@@ -70,6 +73,8 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   // Large creation/copy steps remain cancellable by the client's kill/recreate.
   await module.compute_yield()
   checkCancellation(context)
+  if (task.kind === 'formulaRecalculation') return calculateFormulaRecalculation(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
+  if (task.kind === 'formulaNumeric') return calculateFormulaNumeric(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'validationListQuery') {
     const candidate: unknown = module.create_validation_list_query(task.offsets, task.textBytes, task.queryBytes, { context, params: task.params })
     if (!isStepper(candidate)) throw new ComputeError('COMPUTE_WASM_API_MISSING', '列表查询缺少协议 2 步进接口')
@@ -240,14 +245,17 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     const memory = estimateTaskMemory(request.task)
     const { output, boundary, buffers } = await calculate(wasm, request.task, context)
     checkCancellation(context)
-    const outputBytes = output.kind === 'aggregate' ? 0 : output.kind === 'checkboxCells' ? output.runs.byteLength : output.kind === 'chartStatistics'
+    const outputBytes = output.kind === 'aggregate' ? 0 : output.kind === 'formulaRecalculation'
+      ? formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
+      : output.kind === 'formulaNumeric' ? output.values.byteLength : output.kind === 'checkboxCells' ? output.runs.byteLength : output.kind === 'chartStatistics'
       ? output.values.byteLength + output.indices.byteLength : output.kind === 'slicerMembers'
       ? output.indices.byteLength + output.hasData.byteLength : output.indices.byteLength
     scope.postMessage({ type: 'result', context, engineVersion: wasm.module.compute_version(), output, metrics: {
       elapsedMs: performance.now() - started, ...memory, boundary,
       transport: { inputTransfers: taskViews(request.task).length, inputBytes: memory.inputBytes,
         outputTransfers: buffers.length, outputBytes,
-        structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells' ? 1 : 0 },
+        structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
+          || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)
@@ -266,7 +274,8 @@ scope.addEventListener('message', (event) => {
     }
     if (data.type !== 'run' && data.type !== 'cancel') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须使用协议 2')
     if (!isRecord(data.context) || (data.context.kind !== 'aggregate' && data.context.kind !== 'sort' && data.context.kind !== 'filter'
-      && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells')) {
+      && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
+      && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }
     context = requireWasmTaskControl(data.context, data.context.kind)

@@ -60,6 +60,9 @@ pub enum TaskKind {
     CheckboxCells,
     ValidationListQuery,
     Layout,
+    DocumentSearch,
+    FormulaNumeric,
+    FormulaRecalculation,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

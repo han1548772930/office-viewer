@@ -12,10 +12,12 @@ import { documentBodyLocalOffset, type DocumentBodyEncodeResult } from './docume
 import { bodyRecord } from './document-body-style'
 import { documentSelectionAtBodyRange } from './document-indexed-input'
 import { resolveDocumentSegmentHost } from './document-segments'
+import { documentStoredBlockHosts, sameDocumentBlockHost } from '../features/document/model/document-block-host'
+import { documentBookmarkByNameOrId, documentBookmarkLocation } from '../features/document/services/document-bookmarks'
 
 export interface DocumentPublicBodyIndex extends DocumentBodyEncodeResult { model: DocumentModel }
 
-export type DocumentHyperlinkOperation = 'doc.operation.show-hyper-link-edit-popup' | 'doc.operation.click-hyper-link'
+export type DocumentHyperlinkOperation = 'doc.operation.show-hyper-link-edit-popup' | 'doc.operation.toggle-hyper-link-info-popup' | 'doc.operation.click-hyper-link'
 
 export type DocumentHyperlinkOperationTarget =
   | { kind: 'selection' }
@@ -92,6 +94,7 @@ export function resolveDocumentHyperlinkOperation(source: DocumentModel, id: Doc
   const request = bodyRecord(value)
   if (typeof request.unitId !== 'string' || request.unitId !== source.id || typeof request.linkId !== 'string' || !request.linkId
     || request.segmentId !== undefined && typeof request.segmentId !== 'string'
+    || request.fromHover !== undefined && (id !== 'doc.operation.toggle-hyper-link-info-popup' || typeof request.fromHover !== 'boolean')
     || request.segmentPage !== undefined && (typeof request.segmentPage !== 'number' || !Number.isSafeInteger(request.segmentPage) || request.segmentPage < 0)) return undefined
   let host: DocumentAuxiliaryBlockHost | undefined
   try {
@@ -103,28 +106,52 @@ export function resolveDocumentHyperlinkOperation(source: DocumentModel, id: Doc
   const index = documentPublicBodyIndex(source, host)
   const range = index.data.body.customRanges?.find(range => range.rangeType === 0 && range.rangeId === request.linkId)
   if (!range) return undefined
-  if (id === 'doc.operation.show-hyper-link-edit-popup' && (request.startIndex !== range.startIndex || request.endIndex !== range.endIndex)) return undefined
+  if (id !== 'doc.operation.click-hyper-link' && (request.startIndex !== range.startIndex || request.endIndex !== range.endIndex)) return undefined
   const link = documentHyperlinks(index.model).find(link => link.id === range.rangeId)
   if (!link) return undefined
   if (id === 'doc.operation.show-hyper-link-edit-popup' && !documentHyperlinkSelectionState(index.model, link.selection, permissionContext).available) return undefined
-  if (id === 'doc.operation.click-hyper-link'
-    && !resolveDocumentPermission(index.model.permissionRules ?? [], permissionContext, 'view', permissionTargetsForSelection(index.model, link.selection)).allowed) return undefined
+  if (!resolveDocumentPermission(index.model.permissionRules ?? [], permissionContext, 'view', permissionTargetsForSelection(index.model, link.selection)).allowed) return undefined
   return { kind: 'link', source, model: index.model, link, host, segmentPage: request.segmentPage }
 }
 
-export function documentHyperlinkTargetSelection(model: DocumentModel, target: string): DocumentSelection | undefined {
-  if (!target.startsWith('#')) return undefined
-  const index = documentPublicBodyIndex(model)
+export interface DocumentHyperlinkTargetLocation { selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; noteReferenceCount?: number }
+
+export function documentHyperlinkTargetLocation(model: DocumentModel, target: string,
+  context: DocumentPermissionContext = { documentId: model.id ?? '', userId: 'local-user' }): DocumentHyperlinkTargetLocation | undefined {
+  if (typeof target !== 'string' || !target.startsWith('#')) return undefined
   const id = target.slice(1)
-  const bookmark = index.data.body.customRanges?.find(range => range.rangeType === 3
-    && (range.rangeId === id || range.properties?.bookmarkId === id))
-  const paragraphIndex = index.data.body.paragraphs?.findIndex(paragraph => paragraph.paragraphId === id
-    || paragraph.paragraphStyle?.headingId === id) ?? -1
-  const offset = bookmark?.startIndex ?? (paragraphIndex < 0 ? undefined
-    : paragraphIndex === 0 ? 0 : index.data.body.paragraphs![paragraphIndex - 1]!.startIndex + 1)
-  if (offset === undefined) return undefined
-  const point = pointAt(index, offset, 'start', true)
-  return point && collapsedSelection(point)
+  // A current modeled bookmark wins over its imported stream provenance. An
+  // inaccessible bookmark must not fall through to a different same-name item.
+  if (documentBookmarkByNameOrId(model, id)) {
+    try {
+      const location = documentBookmarkLocation(model, id, context)
+      return location && { selection: collapsedSelection(location.selection.anchor), host: location.host, noteReferenceCount: location.startNoteReferenceCount }
+    } catch { return undefined }
+  }
+  const hosts: Array<DocumentAuxiliaryBlockHost | undefined> = [undefined]
+  for (const entry of documentStoredBlockHosts(model)) if (!hosts.some(host => sameDocumentBlockHost(host, entry.host))) hosts.push(entry.host)
+  for (const host of hosts) {
+    const index = documentPublicBodyIndex(model, host)
+    const bookmark = index.data.body.customRanges?.find(range => range.rangeType === 3
+      && (range.rangeId === id || range.properties?.bookmarkId === id))
+    const paragraphIndex = index.data.body.paragraphs?.findIndex(paragraph => paragraph.paragraphId === id
+      || paragraph.paragraphStyle?.headingId === id) ?? -1
+    const offset = bookmark?.startIndex ?? (paragraphIndex < 0 ? undefined
+      : paragraphIndex === 0 ? 0 : index.data.body.paragraphs![paragraphIndex - 1]!.startIndex + 1)
+    if (offset === undefined) continue
+    const point = pointAt(index, offset, 'start', true)
+    if (!point) continue
+    const selection = collapsedSelection(point)
+    if (!resolveDocumentPermission(model.permissionRules ?? [], context, 'view', permissionTargetsForSelection(index.model, selection)).allowed) return undefined
+    return { selection, host }
+  }
+  return undefined
+}
+
+/** Compatibility query. Callers publishing input must also use the host from
+ * documentHyperlinkTargetLocation instead of assuming the body owns the point. */
+export function documentHyperlinkTargetSelection(model: DocumentModel, target: string): DocumentSelection | undefined {
+  return documentHyperlinkTargetLocation(model, target)?.selection
 }
 
 export function documentPublicParagraphs(index: DocumentPublicBodyIndex): DocumentParagraphInfo[] {

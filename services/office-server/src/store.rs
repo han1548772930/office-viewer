@@ -10,7 +10,7 @@ use crate::{config::{Config, now_ms}, error::{ApiError, Result}, permissions::{s
 #[path="store_content.rs"] mod content;
 #[path="store_jobs.rs"] mod job_store;
 #[path="store_resources.rs"] mod resources;
-pub use resources::{Comment, CommentWrite, Embedding, MediaInfo};
+pub use resources::{Comment, CommentAnchor, CommentWrite, Embedding, MediaInfo};
 pub use content::{ChangesetPage, HistoryPage, RestoreRequest};
 
 #[derive(Clone)] pub struct Store(pub(crate) Arc<Shared>);

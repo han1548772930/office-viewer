@@ -7,6 +7,10 @@ import { readChartStatisticsOutput } from './chart-results.ts'
 import { readSlicerMembersOutput } from './slicer-member-results.ts'
 import { readCheckboxCellsOutput } from './checkbox-cell-results.ts'
 import { readValidationListQueryOutput } from './validation-list-query-results.ts'
+import { readFormulaNumericOutput } from './formula-numeric-results.ts'
+import { formulaNumericLengths } from './formula-numeric-protocol.ts'
+import { readFormulaRecalculationOutput } from './formula-recalculation-tasks.ts'
+import { formulaWorkbookViews, formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -23,6 +27,8 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'formulaRecalculation') return { total: task.params.sourceCells, unit: 'cells' }
+  if (task.kind === 'formulaNumeric') return { total: 1, unit: 'jobs' }
   if (task.kind === 'validationListQuery') return { total: task.params.rowCount, unit: 'rows' }
   if (task.kind === 'checkboxCells') return { total: task.params.coveredCells, unit: 'cells' }
   if (task.kind === 'slicerMembers') return { total: task.params.rowCount, unit: 'rows' }
@@ -44,12 +50,24 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'formulaRecalculation') {
+    const output = readFormulaRecalculationOutput(data.output, task)
+    if (!output) return null
+    const outputBytes = formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
+    if (boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== output.kernelCount * 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== taskViews(task).length || transport.outputBytes !== outputBytes
+      || transport.outputTransfers !== formulaWorkbookViews(output.snapshot).length + 2 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   const chartTask = task.kind === 'chartStatistics'
   const slicerTask = task.kind === 'slicerMembers'
   const checkboxTask = task.kind === 'checkboxCells'
   const listQueryTask = task.kind === 'validationListQuery'
-  const inputBytes = chartTask || slicerTask || checkboxTask || listQueryTask ? memory.inputBytes : inputLength * 9
-  const inputCopies = listQueryTask ? 1 + (task.params.textByteLength ? 1 : 0) + (task.params.queryByteLength ? 1 : 0)
+  const formulaTask = task.kind === 'formulaNumeric'
+  const formulaLengths = formulaTask ? formulaNumericLengths(task.params) : undefined
+  const inputBytes = chartTask || slicerTask || checkboxTask || listQueryTask || formulaTask ? memory.inputBytes : inputLength * 9
+  const inputCopies = formulaLengths ? Number(formulaLengths.left > 0) + Number(formulaLengths.right > 0)
+    : listQueryTask ? 1 + (task.params.textByteLength ? 1 : 0) + (task.params.queryByteLength ? 1 : 0)
     : checkboxTask ? (task.params.rangeCount ? 1 : 0) + (task.params.mergeCount ? 1 : 0) + (task.params.existingCount ? 2 : 0)
     : slicerTask ? (task.params.rowCount ? 4 : 0) + 1
     + (task.params.textByteLength ? 1 : 0) + (task.params.dictionaryCount ? 1 : 0)
@@ -62,7 +80,13 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
   let outputCopies = 0
   let outputTransfers = 0
   let structuredResultMessages = 0
-  if (data.output.kind === 'validationListQuery') {
+  if (data.output.kind === 'formulaNumeric') {
+    if (task.kind !== 'formulaNumeric' || boundary.controlDtoConversions < 2) return null
+    const numeric = readFormulaNumericOutput(data.output, task.params)
+    if (!numeric) return null
+    output = numeric; outputBytes = numeric.values.byteLength; outputCopies = Number(outputBytes > 0)
+    outputTransfers = 1; structuredResultMessages = 1
+  } else if (data.output.kind === 'validationListQuery') {
     if (task.kind !== 'validationListQuery' || boundary.controlDtoConversions < 2) return null
     const window = readValidationListQueryOutput(data.output, task.params)
     if (!window) return null

@@ -4,6 +4,10 @@ import type { ChartStatisticsOutput, ChartStatisticsTask } from './chart-protoco
 import type { SlicerMembersOutput, SlicerMembersTask } from './slicer-member-protocol.ts'
 import type { CheckboxCellsOutput, CheckboxCellsTask } from './checkbox-cell-protocol.ts'
 import type { ValidationListQueryOutput, ValidationListQueryTask } from './validation-list-query-protocol.ts'
+import type { FormulaNumericOutput, FormulaNumericTask } from './formula-numeric-protocol.ts'
+import type { FormulaRecalculationOutput, FormulaRecalculationTask } from './formula-workbook-protocol.ts'
+export type { FormulaRecalculationOutput, FormulaRecalculationTask, FormulaRecalculationParams, FormulaWorkbookSnapshot } from './formula-workbook-protocol.ts'
+export type { FormulaNumericOutput, FormulaNumericTask, FormulaNumericParams, FormulaNumericOperation } from './formula-numeric-protocol.ts'
 export type { ValidationListQueryOutput, ValidationListQueryParams, ValidationListQueryTask } from './validation-list-query-protocol.ts'
 export type { CheckboxCellsOutput, CheckboxCellsParams, CheckboxCellsTask } from './checkbox-cell-protocol.ts'
 export type { SlicerMembersOutput, SlicerMembersParams, SlicerMembersTask } from './slicer-member-protocol.ts'
@@ -35,7 +39,7 @@ export interface FilterTask extends NumericColumn {
   kind: 'filter'; rowCount: number; operators: Uint8Array
   lower: Float64Array; upper: Float64Array; match: 'all' | 'any'
 }
-export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask
+export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask
 export type ComputeErrorCode =
   | 'COMPUTE_INVALID_INPUT' | 'COMPUTE_MEMORY_LIMIT' | 'COMPUTE_UNSUPPORTED_TYPE'
   | 'COMPUTE_WASM_LOAD_FAILED' | 'COMPUTE_WASM_API_MISSING' | 'COMPUTE_PROTOCOL_MISMATCH'
@@ -60,7 +64,7 @@ export interface NumericStatistics {
 }
 export interface AggregateOutput { kind: 'aggregate'; statistics: NumericStatistics }
 export interface IndexOutput { kind: 'sort' | 'filter'; indices: Uint32Array }
-export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput
+export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput
 export interface ComputeMetrics {
   elapsedMs: number; inputBytes: number; estimatedPeakBytes: number
   boundary: BoundaryCopyStats; transport: WorkerTransportStats

@@ -17,6 +17,9 @@ import { classifySheetNumberFormat, formatSheetValue } from './sheet-number-form
 import { assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from './sheet-range-command.ts'
 import { hasInheritedSheetStyle, resolveSheetCellStyle } from './sheet-style-inheritance.ts'
 import { captureSheetStyleRegion } from './sheet-style-region.ts'
+import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
+import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
+import { readFormulaPresentation } from '../formula/formula-presentation.ts'
 
 export const SHEET_AUTO_FILL_COMMAND = 'sheet.command.auto-fill'
 export const SHEET_REFILL_COMMAND = 'sheet.command.refill'
@@ -64,7 +67,8 @@ function cellIndex(sheet: SpreadsheetSheet): Map<string, SpreadsheetCell> {
   return new Map(Object.values(sheet.cells).map(cell => [`${cell.row}:${cell.col}`, cell]))
 }
 function seedPattern(cells: readonly (SpreadsheetCell | undefined)[]): SheetFillSeriesPattern {
-  return createSheetFillSeriesPattern(cells.map(cell => ({ value: cell?.value ?? null, formula: cell?.formula, image: Boolean(cell?.image),
+  return createSheetFillSeriesPattern(cells.map(cell => ({ value: cell?.value ?? null, formula: cell?.formula,
+    image: Boolean(cell?.image || readFormulaPresentation(cell)?.kind === 'image'),
     date: cell !== undefined && ['date', 'time', 'datetime', 'duration'].includes(classifySheetNumberFormat(cell.style.numberFormat)) })))
 }
 function setSeriesValue(cell: SpreadsheetCell, value: string | number | boolean | null, workbook: WorkbookModel, region?: string): void {
@@ -72,7 +76,11 @@ function setSeriesValue(cell: SpreadsheetCell, value: string | number | boolean 
   cell.dataType = value === null ? 'blank' : typeof value === 'number' ? 'number' : typeof value === 'boolean' ? 'boolean' : 'text'
   cell.display = formatSheetValue(value, cell.style.numberFormat, workbook.date1904, region) ?? String(value ?? '')
   delete cell.richText; delete cell.image
-  if (cell.metadata) delete cell.metadata.formulaError
+  if (cell.metadata) {
+    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill
+    delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
+    delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
+  }
 }
 
 function sourceSnapshot(workbook: WorkbookModel, sheet: SpreadsheetSheet, source: CellRange, rows: number[], columns: number[]): SheetClipboardSnapshot {
@@ -167,6 +175,7 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
     throw new RangeError('目标合并单元格不能跨过筛选隐藏行。')
   }
   assertSheetRangesEditable(original, ranges, userId)
+  if (target.clear || applyType !== 'ONLY_FORMAT') assertFormulaSpillContentEdit(original, ranges)
   const sheet = cloneModel(original), index = cellIndex(original)
   if (target.clear) {
     for (const [key, cell] of Object.entries(sheet.cells)) if (ranges.some(range => sheetRangeContainsCell(range, cell.row, cell.col))) {
@@ -194,12 +203,15 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
     const seed = sheetClipboardCellAt(snapshot, sourceRowOffset, sourceColOffset), existing = index.get(`${row}:${col}`)
     const sourceIsVirtual = !snapshot.cells[`${sourceRowOffset}:${sourceColOffset}`]
     const targetStyle = resolveSheetCellStyle(original, row, col, existing, workbook)
+    const spill = sheetClipboardSpillProjection(snapshot, destinationRows, destinationColumns, r, c, sheet.id,
+      original.id, sourceRowOffset, sourceColOffset)
     let cell = createSheetClipboardPastedCell(seed, existing, { row, col }, effectiveType === 'ONLY_FORMAT' ? 'formats' : 'all', {
       date1904: workbook.date1904, region: options.region, rowDelta: row - sourceRow, columnDelta: col - sourceCol,
       sourceIsVirtual: effectiveType !== 'NO_FORMAT' && sourceIsVirtual, targetStyle,
-      targetHasInheritedStyle: hasInheritedSheetStyle(original, row, col, workbook, existing?.themeStyle) })
+      targetHasInheritedStyle: hasInheritedSheetStyle(original, row, col, workbook, existing?.themeStyle), ...spill })
     const key = `${row}:${col}`
-    if (cell && effectiveType !== 'ONLY_FORMAT' && effectiveType !== 'COPY' && !seed?.formula && !seed?.image) {
+    if (cell && effectiveType !== 'ONLY_FORMAT' && effectiveType !== 'COPY' && !seed?.formula && !seed?.image
+      && !spill.sourceSpillAnchorIncluded && readFormulaPresentation(seed)?.kind !== 'image') {
       const generated = sheetFillSeriesValueAt(patterns[vertical ? c : r]!, ordinal)
       if (generated !== undefined) setSeriesValue(cell, generated, workbook, options.region)
     }

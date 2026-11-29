@@ -10,6 +10,7 @@ import { readDocumentBody } from './document-body-read'
 import { applyDocumentBodyRanges } from './document-body-ranges'
 import { prepareDocumentBodyStructuralInputs } from './document-body-structural-input'
 import { writeDocumentBody } from './document-body-write'
+import { documentBookmarkMetadataPatch, type DocumentBookmark } from '../features/document/model/document-bookmark-anchors'
 import type { DocumentBodyDecodeOptions, DocumentBodyDecodeResult, DocumentBodyEncodeOptions, DocumentBodyEncodeResult, UniverDocumentBodyData, UniverDocumentBodyResources } from './document-body-types'
 
 export type { UniverDocumentBody, UniverDocumentBodyData, UniverDocumentBodyResources, DocumentBodyDecodeOptions,
@@ -42,13 +43,15 @@ export function decodeDocumentBody(body: unknown, resources: UniverDocumentBodyR
   const config: DocumentBodyDecodeOptions = { ...options, defaults: options.defaults ?? documentDefaultStyle() }
   const result = readDocumentBody(body, resources, config), modeledRangeIds = new Set<string>()
   prepareDocumentBodyStructuralInputs(body, result.positions, result.structures, config.defaults)
-  const controls = applyDocumentBodyRanges(body, result.positions, result.diagnostics, config, result.structures, modeledRangeIds)
+  const bookmarks: DocumentBookmark[] = []
+  const controls = applyDocumentBodyRanges(body, result.positions, result.diagnostics, config, result.structures, modeledRangeIds, bookmarks)
   const source = cloneModel(bodyRecord(body))
   delete source.officeStudio
   const metadata = documentBodySourceMetadata(documentBodyOfficeSource(bodyRecord(body), '正文').metadata, '正文',
     ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds'])
   const content: DocumentStoryContent = { blocks: result.blocks, runs: [], paragraphs: [], metadata: {
     ...metadata,
+    ...(bookmarks.length || metadata.officeBookmarks !== undefined ? { officeBookmarks: documentBookmarkMetadataPatch(bookmarks) } : {}),
     ...(result.initialSection ? { univerBodyFirstSectionSource: cloneModel(result.initialSection) } : {}), univerBodySource: {
     version: 1, body: source, resources: cloneModel(resources), modeledRangeIds: [...modeledRangeIds],
     ...(result.diagnostics.length ? { diagnostics: [...result.diagnostics] } : {}) } } }

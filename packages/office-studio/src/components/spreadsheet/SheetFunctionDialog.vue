@@ -1,0 +1,117 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { Alert, Button, Form, FormItem, Input, Modal, Select, Tabs, theme } from 'antdv-next'
+import type { FormInstance } from 'antdv-next'
+import { buildSheetFunctionFormula, SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
+import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots,
+  sheetFunctionGroupsForArguments, splitSheetFunctionArguments } from '../../features/sheet-workbench/sheet-function-arguments.ts'
+
+const props = defineProps<{ open: boolean; name: string; category: string | null; argumentsText: string; disabled?: boolean; error?: string }>()
+const emit = defineEmits<{
+  (event: 'update:open', value: boolean): void
+  (event: 'update:name', value: string): void
+  (event: 'update:category', value: string | null): void
+  (event: 'update:argumentsText', value: string): void
+  (event: 'confirm'): void
+}>()
+const { token } = theme.useToken(), TextArea = Input.TextArea
+const form = ref<FormInstance>(), mode = ref('fields'), groupCount = ref(0), localError = ref('')
+const draft = reactive<{ values: Record<string, string>; text: string }>({ values: {}, text: '' })
+const entry = computed(() => SHEET_FUNCTION_CATALOG.find(value => value.name === props.name))
+const layout = computed(() => entry.value ? sheetFunctionArgumentLayout(entry.value) : undefined)
+const minimumGroups = computed(() => layout.value?.repeat.some(parameter => parameter.required) ? 1 : 0)
+const effectiveGroupCount = computed(() => Math.max(minimumGroups.value, Math.min(groupCount.value, layout.value?.maximumGroups ?? 0)))
+const slots = computed(() => entry.value ? sheetFunctionArgumentSlots(entry.value, effectiveGroupCount.value) : [])
+const entries = computed(() => props.category === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG
+  : SHEET_FUNCTION_CATALOG.filter(value => props.category === null || value.category === props.category))
+const nameOptions = computed(() => entries.value.map(value => ({ value: value.name, label: `${value.name} · ${value.label}` })))
+const categoryOptions = [{ value: '', label: '全部' }, { value: '常用与统计', label: '常用函数' },
+  ...['财务', '日期与时间', '数学', '统计', '查找与引用', '数据库', '文本', '逻辑', '信息', '工程', '兼容', 'Web', '数组', '运算符']
+    .filter(category => SHEET_FUNCTION_CATALOG.some(value => value.category === category)).map(value => ({ value, label: value }))]
+const selectedCategory = computed({ get: () => props.category ?? '', set: value => {
+  emit('update:category', value || null)
+  const options = value === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG : SHEET_FUNCTION_CATALOG.filter(candidate => !value || candidate.category === value)
+  if (!options.some(candidate => candidate.name === props.name) && options[0]) emit('update:name', options[0].name)
+} })
+const selectedName = computed({ get: () => props.name, set: value => emit('update:name', value) })
+const preview = computed(() => {
+  if (!entry.value) return ''
+  try { return buildSheetFunctionFormula(entry.value.name, mode.value === 'text' ? draft.text : joinSheetFunctionArguments(entry.value, slots.value, draft.values)) }
+  catch { return `=${entry.value.name}(…)` }
+})
+function hydrate(text: string): void {
+  draft.text = text; draft.values = {}; localError.value = ''
+  if (!entry.value) return
+  try {
+    const values = splitSheetFunctionArguments(text)
+    groupCount.value = sheetFunctionGroupsForArguments(entry.value, values.length)
+    for (let index = 0; index < slots.value.length; index++) draft.values[slots.value[index]!.id] = values[index] ?? ''
+  } catch (error) { mode.value = 'text'; localError.value = error instanceof Error ? error.message : '参数语法无效。' }
+}
+watch(() => [props.open, props.name] as const, () => { if (props.open) { mode.value = 'fields'; hydrate(props.argumentsText) } }, { immediate: true })
+function changeMode(value: string | number): void {
+  if (value === 'text' && entry.value) {
+    try { draft.text = joinSheetFunctionArguments(entry.value, slots.value, draft.values) }
+    catch { draft.text = slots.value.map(slot => draft.values[slot.id] ?? '').join(',').replace(/,+$/, '') }
+  } else if (value === 'fields') { mode.value = 'fields'; hydrate(draft.text); return }
+  mode.value = String(value)
+}
+function changeGroups(delta: number): void {
+  const next = effectiveGroupCount.value + delta
+  if (!layout.value || next < minimumGroups.value || next > layout.value.maximumGroups || props.disabled) return
+  groupCount.value = next; localError.value = ''
+  const remaining = new Set(slots.value.map(slot => slot.id))
+  for (const id of Object.keys(draft.values)) if (!remaining.has(id)) delete draft.values[id]
+  for (const slot of slots.value) if (draft.values[slot.id] === undefined) draft.values[slot.id] = ''
+}
+function useExample(): void { if (entry.value && !props.disabled) hydrate(entry.value.example) }
+async function confirm(): Promise<void> {
+  if (props.disabled || !entry.value) return
+  localError.value = ''
+  try {
+    if (mode.value === 'fields') await form.value?.validateFields()
+    const text = mode.value === 'text' ? draft.text.trim() : joinSheetFunctionArguments(entry.value, slots.value, draft.values)
+    buildSheetFunctionFormula(entry.value.name, text)
+    emit('update:argumentsText', text); emit('confirm')
+  } catch (error) { if (error instanceof Error) localError.value = error.message }
+}
+</script>
+
+<template>
+  <Modal :open="open" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消" :ok-button-props="{ disabled }"
+    @update:open="emit('update:open', $event)" @ok="confirm">
+    <Form ref="form" :model="draft" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent>
+      <div class="function-selectors">
+        <FormItem label="类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>
+        <FormItem label="函数"><Select v-model:value="selectedName" :options="nameOptions" aria-label="函数名称" show-search option-filter-prop="label" /></FormItem>
+      </div>
+      <p v-if="entry" class="function-description" :style="{ color: token.colorTextSecondary }">{{ entry.description }}</p>
+      <Tabs :active-key="mode" :items="[{ key: 'fields', label: '函数参数' }, { key: 'text', label: '参数表达式' }]" @change="changeMode" />
+      <div v-if="mode === 'fields'" class="function-parameters">
+        <FormItem v-for="(slot, index) in slots" :key="slot.id" :name="['values', slot.id]" :label="`${index + 1}. ${slot.parameter.name}`"
+          :required="slot.parameter.required" :rules="slot.parameter.required ? [{ required: true, whitespace: true, message: `请输入${slot.parameter.name}。` }] : []"
+          :tooltip="slot.parameter.detail">
+          <Input v-model:value="draft.values[slot.id]" :placeholder="slot.parameter.example" :aria-label="`函数参数 ${index + 1} ${slot.parameter.name}`" @press-enter="confirm" />
+        </FormItem>
+        <p v-if="!slots.length" :style="{ color: token.colorTextSecondary }">此函数不需要参数。</p>
+      </div>
+      <FormItem v-else label="参数或区域" name="text"><TextArea v-model:value="draft.text" :auto-size="{ minRows: 3, maxRows: 8 }" :placeholder="entry?.example" aria-label="函数参数表达式" /></FormItem>
+      <div class="function-actions">
+        <Button v-if="layout?.repeat.length" :disabled="disabled || groupCount >= layout.maximumGroups" @click="changeGroups(1)">添加参数组</Button>
+        <Button v-if="layout?.repeat.length" :disabled="disabled || groupCount <= minimumGroups" @click="changeGroups(-1)">移除末组</Button>
+        <Button :disabled="disabled || !entry" @click="useExample">使用示例</Button>
+      </div>
+      <p class="function-preview" :style="{ color: token.colorText, background: token.colorFillTertiary }">{{ preview }}</p>
+      <Alert v-if="localError || error" type="error" :message="localError || error" show-icon />
+    </Form>
+  </Modal>
+</template>
+
+<style scoped>
+.function-selectors { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(260px, 2fr); gap: 12px; }
+.function-description { white-space: pre-wrap; max-height: 120px; overflow: auto; }
+.function-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; max-height: min(420px, 50vh); overflow: auto; padding: 2px; }
+.function-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.function-preview { padding: 10px 12px; border-radius: 6px; font-family: monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 560px) { .function-selectors, .function-parameters { grid-template-columns: minmax(0, 1fr); } }
+</style>

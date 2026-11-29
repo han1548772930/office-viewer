@@ -9,6 +9,7 @@ import { documentNoteDecorationContent, setDocumentNoteDecorationContent } from 
 import { array, record } from './validation'
 import { captureDocumentStructureLocks } from './documentStructureLocks'
 import { captureDocumentCodeTabSource } from '../features/document/code-blocks/document-code-tabs'
+import { documentBookmarkMetadata } from '../features/document/model/document-bookmark-anchors'
 
 type Kind = 'columns' | 'quote' | 'callout' | 'code'
 const kinds: readonly string[] = ['columns', 'quote', 'callout', 'code']
@@ -67,6 +68,7 @@ function protectedDecoration(model: DocumentModel, ids: ReadonlySet<string>, own
   return (model.contentControls ?? []).some(control => control.id !== owner && (!control.blockRange && !control.tableRowRange && ids.has(control.blockId)
     || control.blockRange?.blockIds.some(id => ids.has(id))))
     || Object.values(model.comments ?? {}).some(comment => comment.anchor.some(anchor => ids.has(anchor.blockId)))
+    || documentBookmarkMetadata(model.metadata).some(bookmark => ids.has(bookmark.start.blockId) || ids.has(bookmark.end.blockId))
 }
 
 function decorationText(blocks: readonly DocumentBlock[]): string | undefined {

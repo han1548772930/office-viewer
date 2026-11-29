@@ -47,6 +47,9 @@ import { calculateSelectionStatistics, frozenPaneCountsForSelection, normalizeSh
 import { normalizeSheetSelection, type SheetSelectionState } from '../features/sheet-workbench/sheet-selection.ts'
 import { planSheetSelectionShortcut, SheetSelectionDirections, type SheetSelectionShortcutKey } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import { recalculateSheetViewFormulas } from '../features/sheet-workbench/sheet-view-formulas'
+import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
+import { formulaSpillEditorKey } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
+import { effectiveFormulaHyperlink } from '../features/formula/formula-presentation.ts'
 import { type SheetBorderOptions } from '../features/sheet-workbench/sheet-toolbar-format'
 import { classifySheetNumberFormat } from '../features/sheet-workbench/sheet-number-format'
 import { applySheetViewNumberFormatCommand, numberFormatActionForCommand, SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCommandInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
@@ -81,6 +84,7 @@ import { SHEET_CELL_SHIFT_COMMAND_IDS } from '../features/sheet-workbench/sheet-
 import SheetCellShiftConfirmationDialog from './spreadsheet/SheetCellShiftConfirmationDialog.vue'
 import { sheetAxisHeaderRange } from '../features/sheet-workbench/sheet-axis-header-gesture.ts'
 import SheetAxisSizeDialog from './spreadsheet/SheetAxisSizeDialog.vue'
+import SheetFunctionDialog from './spreadsheet/SheetFunctionDialog.vue'
 import SheetRangeThemeDialog from './spreadsheet/SheetRangeThemeDialog.vue'
 import { useSheetRangeTheme } from './spreadsheet/use-sheet-range-theme.ts'
 import { useSheetTableWorkbench } from './spreadsheet/use-sheet-table-workbench.ts'
@@ -395,11 +399,8 @@ const sheetSidebarWidth = ref(384)
 const workbenchActive = ref(true)
 const conditionalFormattingOpen = ref(false)
 const validationCellOpen = ref(false)
-const functionEntry = computed(() => SHEET_FUNCTION_CATALOG.find(entry => entry.name === functionName.value))
 const functionEntries = computed(() => functionCategory.value === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG
   : SHEET_FUNCTION_CATALOG.filter(entry => functionCategory.value === null || entry.category === functionCategory.value))
-const functionOptions = computed(() => functionEntries.value
-  .map(entry => ({ label: `${entry.name} · ${entry.label}`, value: entry.name })))
 const sortBusy = ref(false)
 const sortProgress = ref('')
 const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
@@ -723,7 +724,7 @@ function selectSlicer(id: string): void { selectDrawing(id ? { kind: workbook.va
 function selectChart(id: string | null): void { selectDrawing(id ? { kind: 'chart', id } : undefined) }
 function prepareAxisWorkbookView(view: DomainExcelWorkbookView, previous: DomainExcelWorkbookView): DomainExcelWorkbookView {
   const next = view.calculationMode === 'manual' ? view
-    : recalculateSheetViewFormulas(view, undefined, { numberFormatLocale: officeRegion.value }).workbook
+    : recalculateSheetViewFormulas(view, undefined, { numberFormatLocale: officeRegion.value, ...sheetFormulaHostPolicy(userId.value) }).workbook
   refreshWorkbookViewAutoRowHeights(next, previous, { measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region: officeRegion.value })
   const baseline = applyExcelWorkbookView(createBlankWorkbook(previous.name), previous),
     candidate = applyExcelWorkbookView(createBlankWorkbook(next.name), next)
@@ -1265,7 +1266,12 @@ const ribbonTabs = computed(() => createSheetRibbon({
     && canEditWorksheetProtection(outlineContext.value.sheet, outlineContext.value.userId)),
   slicerControl: slicerRibbonControl.value,
 }, createRibbonTranslator(officeLocale.value, 'sheet')))
-const formulaValue = computed(() => editingKey.value ? editValue.value : sheetCellInputText(activeCell.value, activeDate1904.value, officeRegion.value))
+const formulaValue = computed(() => {
+  if (editingKey.value) return editValue.value
+  const sheet = activeSheet.value
+  const key = sheet && formulaSpillEditorKey(sheet, sheetCellContentKey(sheet, selectedKey.value))
+  return sheetCellInputText(sheet && key ? sheet.cells[key] ?? activeCell.value : activeCell.value, activeDate1904.value, officeRegion.value)
+})
 const searchMatches = computed(() => findSheetMatches(availableSheets.value, activeSheetId.value, {
   text: searchText.value, replacement: replaceText.value, findBy: findBy.value, direction: findDirection.value,
   scope: findScope.value, caseSensitive: findCaseSensitive.value, wholeCell: findWholeCell.value,
@@ -1502,14 +1508,15 @@ function deleteSelectedHyperlink(): void {
 function openSelectedHyperlink(): void {
   const key = hyperlinkCell.value?.key ?? selectedKey.value
   const sheetId = hyperlinkCell.value?.sheetId ?? activeSheetId.value
-  const target = hyperlinkCell.value?.unitId === workbook.value.id
-    ? workbook.value.sheets.find(sheet => sheet.id === sheetId)?.cells[key]?.hyperlink
-    : activeSheet.value?.cells[key]?.hyperlink
+  const cell = hyperlinkCell.value?.unitId === workbook.value.id
+    ? workbook.value.sheets.find(sheet => sheet.id === sheetId)?.cells[key]
+    : activeSheet.value?.cells[key]
+  const target = effectiveFormulaHyperlink(cell)
   if (target) navigateSheetHyperlink(target)
 }
 
 function openCellHyperlink(key: string): void {
-  const target = activeSheet.value?.cells[key]?.hyperlink
+  const target = effectiveFormulaHyperlink(activeSheet.value?.cells[key])
   if (target) navigateSheetHyperlink(target)
 }
 
@@ -1831,7 +1838,7 @@ function setCellValue(key: string, value: string, region = officeRegion.value, d
       if (result.changed) {
         let next = toExcelWorkbookView(plan.workbook)
         next.id = unitId
-        if (before.calculationMode !== 'manual') next = recalculateSheetViewFormulas(next, undefined, { numberFormatLocale: region }).workbook
+        if (before.calculationMode !== 'manual') next = recalculateSheetViewFormulas(next, undefined, { numberFormatLocale: region, ...sheetFormulaHostPolicy(userId.value) }).workbook
         refreshWorkbookViewAutoRowHeights(next, autoHeightBaseline, { measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region })
         applyExternalWorkbook(next)
       }
@@ -1890,14 +1897,14 @@ function inputNavigationApplied(result: SheetCellInputCommandResult): boolean {
 function recalculateFormulas() {
   if (workbook.value.calculationMode === 'manual') return
   const previous = workbook.value.id ? props.studio?.getWorkbookModel(workbook.value.id) : undefined
-  const result = recalculateSheetViewFormulas(workbook.value, previous, { numberFormatLocale: officeRegion.value })
+  const result = recalculateSheetViewFormulas(workbook.value, previous, { numberFormatLocale: officeRegion.value, ...sheetFormulaHostPolicy(userId.value) })
   workbook.value = result.workbook
 }
 
 function recalculateWorkbook() {
   const workbookId = workbook.value.id
   if (!workbookId || !props.studio) {
-    const result = recalculateSheetViewFormulas(workbook.value, undefined, { numberFormatLocale: officeRegion.value })
+    const result = recalculateSheetViewFormulas(workbook.value, undefined, { numberFormatLocale: officeRegion.value, ...sheetFormulaHostPolicy(userId.value) })
     workbook.value = result.workbook
     return
   }
@@ -1949,7 +1956,7 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   const unitId = workbook.value.id
   const address = sheet ? parseSheetAddress(key, sheet) : undefined
   if (!sheet || !address) return
-  key = sheetCellContentKey(sheet, address.anchor)
+  key = formulaSpillEditorKey(sheet, sheetCellContentKey(sheet, address.anchor))
   if (editingKey.value === key && editSession.value?.documentId === unitId && editSession.value.sheetId === sheet.id && initialValue === undefined) {
     const session = editSession.value
     if (focusEditor) nextTick(() => {
@@ -1962,7 +1969,7 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   const currentSheet = activeSheet.value
   if (!currentSheet || currentSheet.id !== sheet.id || workbook.value.id !== unitId || !workbenchActive.value
     || props.studio && unitId && (props.studio.activeWorkbookId !== unitId || props.studio.editor.state.activeKind !== 'workbook')) return
-  key = sheetCellContentKey(currentSheet, key)
+  key = formulaSpillEditorKey(currentSheet, sheetCellContentKey(currentSheet, key))
   const sourceCell = getCell(key)
   const session = createSheetCellEditSession({ documentId: workbook.value.id, sheetId: currentSheet.id, key, date1904: activeDate1904.value, cell: sourceCell },
     { region: officeRegion.value, currentYear: new Date().getFullYear(), mode: initialValue === undefined ? 'edit' : 'overwrite' })
@@ -2215,7 +2222,7 @@ function handleGridKeydown(event: KeyboardEvent) {
     void executeRibbon('sheet.operation.insert-hyperlink')
     return
   }
-  if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && activeCell.value.hyperlink) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && effectiveFormulaHyperlink(activeCell.value)) {
     event.preventDefault()
     openCellHyperlink(selectedKey.value)
     return
@@ -3569,15 +3576,8 @@ onActivated(() => { workbenchActive.value = true })
         </FormItem>
       </Form>
     </Modal>
-    <Modal v-model:open="functionPanelOpen" title="插入函数" ok-text="插入到公式栏" cancel-text="取消" :width="480" :ok-button-props="{ disabled: !canInsertFormula }" @ok="insertFunction">
-      <Form layout="vertical" class="chart-insert-form" :disabled="!canInsertFormula" @submit.prevent>
-        <FormItem label="函数"><Select v-model:value="functionName" :options="functionOptions" aria-label="函数名称" show-search option-filter-prop="label" /></FormItem>
-        <p>{{ functionEntry?.category }} · {{ functionEntry?.label }}</p>
-        <FormItem label="参数或区域"><Input v-model:value="functionArguments" aria-label="函数参数" :placeholder="functionEntry?.example" @press-enter="insertFunction" /></FormItem>
-        <p class="chart-insert-hint">例如 {{ functionEntry?.example }}。插入后可在公式栏修改并确认。目录列出当前引擎支持的函数。</p>
-        <p v-if="functionError" role="alert" class="chart-insert-error">{{ functionError }}</p>
-      </Form>
-    </Modal>
+    <SheetFunctionDialog v-model:open="functionPanelOpen" v-model:name="functionName" v-model:category="functionCategory"
+      v-model:arguments-text="functionArguments" :disabled="!canInsertFormula" :error="functionError" @confirm="insertFunction" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />
     <SheetRangeThemeDialog :request="rangeThemeRequest" :error="rangeThemeError" @confirm="confirmRangeTheme" @cancel="cancelRangeTheme" @closed="afterRangeThemeClose" />
     <SheetTableSelectorDialog :open="tableSelectorOpen" :range="tableSelectorRequest?.range ?? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }"

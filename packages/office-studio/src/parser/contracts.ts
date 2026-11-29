@@ -59,12 +59,29 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   officeSource?: DocumentOfficeSourceDto | null
   customXmlParts?: DocumentCustomXmlPart[]
   nativeContentControls?: NativeDocumentContentControlDto[]
+  nativeBookmarks?: NativeDocumentBookmarkDto[]
+  nativeBookmarkSource?: { version: 1; unmapped: Record<string, unknown>[] }
   formulaCalendarSource?: FormulaCalendarSourceDto | null
   sectionLayout?: DocumentSectionLayoutDto[]
   defaultFont?: Partial<FontStyle>
   rangeThemes?: Record<string, unknown>
   rangeThemeOrder?: string[]
   nativeTableThemes?: Record<string, unknown>
+}
+
+export interface NativeDocumentBookmarkDto {
+  id: string
+  name: string
+  partName: string
+  story: string
+  noteId?: number
+  nativeId: string
+  nativeName: string
+  start: { blockId: string; offset: number; noteReferenceCount: number }
+  end: { blockId: string; offset: number; noteReferenceCount: number }
+  startXml: string
+  endXml: string
+  metadata?: Record<string, unknown>
 }
 
 /** Native cell source, admitted against the real worksheet f element. */

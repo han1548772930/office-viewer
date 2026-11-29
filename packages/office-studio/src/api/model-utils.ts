@@ -280,6 +280,7 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   if (next.metadata) {
     delete next.metadata.publicBody; delete next.metadata.sheetImagePublicDrawingId; delete next.metadata.publicTableValueNull; delete next.metadata.publicTableValueMissing
     delete next.metadata.tableCalculatedColumn; delete next.metadata.nativeFormula; delete next.metadata.unresolvedNativeFormula
+    delete next.metadata.formulaSpill; delete next.metadata.formulaSpillOwner; delete next.metadata.formulaPresentation
   }
   if (source && Object.hasOwn(source, 'v') && source.v === null) next.metadata = { ...next.metadata, publicTableValueNull: true }
   if (source && source.v === undefined) next.metadata = { ...next.metadata, publicTableValueMissing: true }

@@ -1,9 +1,11 @@
 import { parseFormula } from '../formula/formula-parser.ts'
+import { SHEET_FUNCTION_METADATA, type SheetFunctionMetadata } from './sheet-function-metadata.ts'
 
-export interface SheetFunctionEntry { name: string; label: string; category: string; example: string }
+export interface SheetFunctionEntry extends SheetFunctionMetadata { example: string }
 
-/** This UI catalog lists only functions currently implemented by the authoritative engine. */
-export const SHEET_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
+/** Existing concise labels and concrete examples remain stable as the source
+ * parameter descriptions are completed. Coverage is distinct from acceptance. */
+export const SHEET_FUNCTION_EXAMPLES: readonly Pick<SheetFunctionEntry, 'name' | 'label' | 'category' | 'example'>[] = [
   { name: 'SUM', label: '求和', category: '数学', example: 'A1:A10' },
   { name: 'AVERAGE', label: '平均值', category: '统计', example: 'A1:A10' },
   { name: 'AVEDEV', label: '平均绝对偏差', category: '统计', example: '2,4' },
@@ -221,14 +223,30 @@ export const SHEET_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
   { name: 'TYPE', label: '值类型编号', category: '信息', example: 'A2' },
 ]
 
+const examplesByName = new Map(SHEET_FUNCTION_EXAMPLES.map(entry => [entry.name, entry]))
+const metadataByName = new Map(SHEET_FUNCTION_METADATA.map(entry => [entry.name, entry]))
+const concreteExamples: Readonly<Record<string, string>> = { LAMBDA: 'x,y,x+y' }
+export const SHEET_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
+  ...SHEET_FUNCTION_EXAMPLES.map(entry => ({ ...metadataByName.get(entry.name)!, ...entry })),
+  ...SHEET_FUNCTION_METADATA.filter(entry => !examplesByName.has(entry.name)).map(entry => ({ ...entry,
+    example: concreteExamples[entry.name] ?? entry.parameters.map(parameter => parameter.example).join(',') })),
+]
+
 export const SHEET_COMMON_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
   'SUMIF', 'SUM', 'AVERAGE', 'IF', 'COUNT', 'SIN', 'MAX',
 ].map(name => SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)!)
 
 export function buildSheetFunctionFormula(name: string, argumentsText: string): string {
-  if (!SHEET_FUNCTION_CATALOG.some(entry => entry.name === name)) throw new Error('请选择当前函数目录中的函数。')
-  if (!argumentsText.trim() && !['TRUE', 'FALSE', 'NOW', 'TODAY', 'NA', 'PI', 'RAND', 'SHEET', 'SHEETS'].includes(name)) throw new Error('请输入函数参数或单元格区域。')
+  const entry = SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
+  if (!entry) throw new Error('请选择当前函数目录中的函数。')
+  if (!argumentsText.trim() && entry.minimum > 0) throw new Error('请输入函数参数或单元格区域。')
   const formula = `=${name}(${argumentsText.trim()})`
-  try { parseFormula(formula) } catch { throw new Error('参数语法无效，请检查括号、引号和单元格引用。') }
+  let count: number
+  try {
+    const node = parseFormula(formula)
+    if (node.kind !== 'function' || node.name !== name) throw new Error('Invalid function')
+    count = node.arguments.length
+  } catch { throw new Error('参数语法无效，请检查括号、引号和单元格引用。') }
+  if (count < entry.minimum || count > entry.maximum) throw new Error(`${name} 需要 ${entry.minimum === entry.maximum ? entry.minimum : `${entry.minimum}–${entry.maximum}`} 个参数。`)
   return formula
 }

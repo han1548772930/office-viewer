@@ -1,5 +1,11 @@
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 import { DocumentChartBuilder, FDocumentChart, insertDocumentChart, getDocumentCharts, getDocumentChart, type DocumentChartInfo } from './document-charts.ts'
+import { DOCUMENT_SEARCH_REPLACE_COMMAND, type DocumentSearchQuery, type DocumentSearchReplaceRequest, type DocumentSearchReplaceResult } from './document-search-commands.ts'
+import { findDocumentContentMatches, type DocumentContentSearchMatch, type DocumentContentSearchOptions } from '../features/document/services/document-content-search.ts'
+import { addDocumentBookmark, getDocumentBookmark, getDocumentBookmarks, goToDocumentBookmark, removeDocumentBookmark, updateDocumentBookmark,
+  type DocumentBookmarkCreateOptions, type DocumentBookmarkReadOptions, type DocumentBookmarkUpdateOptions } from './document-bookmarks.ts'
+import type { DocumentBookmark } from '../features/document/model/document-bookmark-anchors.ts'
+import { bindDocumentHyperlinkEditor, type DocumentHyperlinkEditor } from './document-hyperlink-operations.ts'
 export { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 export type { ChartStyleDraft, ChartStyleModel, ChartStylePatch } from './chart-style.ts'
 import type { OfficeDirection } from '../i18n/regional-settings.ts'
@@ -225,7 +231,7 @@ import { registerDocumentHeaderFooterEditor, type DocumentHeaderFooterEditor, ty
 import { bindWorkbookCommandGuard } from './workbook-command-guards'
 import { DOCUMENT_LATEX_POPUP_OPERATIONS, type DocumentLatexPopupOperationRequest } from '../features/document/controllers/document-latex-popup'
 import { DOCUMENT_LATEX_TEMPLATE_OPERATION } from '../features/document/latex/latex-templates'
-import { documentBlockHostId } from '../features/document/model/document-block-host'
+import { documentBlockHostId, sameDocumentBlockHost } from '../features/document/model/document-block-host'
 import { parseSheetA1Range, splitSheetA1Reference } from '../features/sheet-workbench/sheet-a1-reference.ts'
 import type { DocumentEditorCommandResult } from './document-editor-commands.ts'
 import { DocumentNoteCommandRejectedError, type DocumentNoteCommandResult } from './document-note-commands'
@@ -3286,6 +3292,13 @@ export class FDocument {
   executeCommand(command: DocumentCommand, selection: DocumentSelection, sourceCommandId?: 'doc.command.insert-special-character'): DocumentEditorCommandResult {
     return this.api.executeDocumentEditorCommand(this.id, command, selection, sourceCommandId)
   }
+  getBookmarks(options: DocumentBookmarkReadOptions = {}): DocumentBookmark[] { return getDocumentBookmarks(this, options) }
+  getBookmark(idOrName: string): DocumentBookmark | null { return getDocumentBookmark(this, idOrName) }
+  addBookmark(name: string, options: DocumentBookmarkCreateOptions = {}): DocumentBookmark | null { return addDocumentBookmark(this, name, options) }
+  updateBookmark(idOrName: string, options: DocumentBookmarkUpdateOptions): boolean { return updateDocumentBookmark(this, idOrName, options) }
+  removeBookmark(idOrName: string): boolean { return removeDocumentBookmark(this, idOrName) }
+  goToBookmark(idOrName: string, select = false): boolean { return goToDocumentBookmark(this, idOrName, select) }
+  bindHyperlinkEditor(editor: DocumentHyperlinkEditor): Disposable { return bindDocumentHyperlinkEditor(this.api, this.id, editor) }
   executeNoteCommand(request: DocumentNoteMutationRequest): DocumentNoteCommandResult { return this.api.executeDocumentNoteCommand(this.id, request) }
   insertFootnote(offset: number, content?: DocumentNoteContentInput): string | null { return this.insertNote('footnote', offset, content) }
   insertEndnote(offset: number, content?: DocumentNoteContentInput): string | null { return this.insertNote('endnote', offset, content) }
@@ -3305,6 +3318,24 @@ export class FDocument {
   getInputMarks(selection?: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): RunPatch { return this.api.getDocumentInputMarks(this.id, selection, story, host) }
   getModelRevision(): number { return this.api.getDocumentRevision(this.id) }
   getHistoryGeneration(): number { return this.api.editor.history.captureSavepoint(this.id).generation }
+  /** Local multi-content search uses stable block/cell coordinates and detached results. */
+  findMatches(query: string, options: Omit<DocumentContentSearchOptions, 'permissionContext'> = {}): DocumentContentSearchMatch[] {
+    return cloneModel(findDocumentContentMatches(this.model(), query, { locale: this.regionalSettings.locale.value.replaceAll('_', '-'),
+      ...options, permissionContext: { documentId: this.id, userId: this.getCurrentUserId() } }))
+  }
+  /** Search options use the fixed public query contract. All successful hits are
+   * committed together; non-editable matches contribute to the failure count. */
+  replaceMatches(query: string | DocumentSearchQuery, replacement: string,
+    options: Omit<DocumentSearchReplaceRequest, 'unitId' | 'query' | 'replaceString'> = {}): DocumentSearchReplaceResult {
+    const request: DocumentSearchReplaceRequest = { expectedRevision: this.getModelRevision(), expectedHistoryGeneration: this.getHistoryGeneration(),
+      inputGeneration: this.getInputState()?.generation, locale: this.regionalSettings.locale.value.replaceAll('_', '-'), ...options,
+      unitId: this.id, query: typeof query === 'string' ? { findString: query } : query, replaceString: replacement }
+    const result = this.api.executeCommandSync<DocumentSearchReplaceRequest, DocumentSearchReplaceResult>(DOCUMENT_SEARCH_REPLACE_COMMAND, request)
+    const state = this.getInputState()
+    return { ...result, selectionCurrent: result.selectionCurrent && result.modelRevision === this.getModelRevision()
+      && result.inputGeneration === state?.generation && (!result.selection || state?.valid === true && state.location.kind === 'body'
+        && sameDocumentBlockHost(state.location.host, result.host) && JSON.stringify(state.location.selection) === JSON.stringify(result.selection)) }
+  }
   /** Async drawing preparation is bound to the same content and input owner. */
   captureDrawingOwner(): { assertCurrent(): void } {
     const api = this.api, id = this.id, source = api.getDocumentModel(id)

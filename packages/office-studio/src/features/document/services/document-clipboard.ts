@@ -13,6 +13,10 @@ import { documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
 import { documentShapePermissionTargets } from '../shapes/document-shape-permissions'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { permissionTargetsForImage, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { projectDocumentClipboardTextRanges, type DocumentClipboardTextSlice } from './document-clipboard-ranges'
+import { documentRichClipboardHtml } from './document-clipboard-payload'
+import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { projectDocumentClipboardTokenSources } from './document-clipboard-source'
 
 export interface DocumentClipboardData { text: string; html?: string }
 export function documentShapeClipboardPermissions(model:DocumentModel,shapeId:string,context:DocumentPermissionContext):{copy:boolean;cut:boolean}{
@@ -61,19 +65,27 @@ export function documentSelectionClipboardData(model: DocumentModel, selection: 
   const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
   const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
   if (first < 0 || last < first) throw new RangeError('复制选区的文字宿主已不存在。')
+  const slices: DocumentClipboardTextSlice[] = []
   const selected = targets.slice(first, last + 1).map(target => {
     // The trailing paragraph boundary belongs to the selection. Its contents and styles do not.
-    if (first !== last && sameTarget(target, end) && end.offset === 0) return createParagraph()
     const block = findDocumentBlock(model, target.cellBlockId ?? target.blockId)
     if (!block) throw new RangeError('复制选区的段落已不存在。')
-    const copied = { ...block, metadata: { ...block.metadata },
-      runs: sliceRuns(block.runs, sameTarget(target, start) ? start.offset : 0, sameTarget(target, end) ? end.offset : Number.POSITIVE_INFINITY) }
+    if (first !== last && sameTarget(target, end) && end.offset === 0) {
+      const copy = createParagraph(); slices.push({ source: block, copy, start: 0, end: 0 }); return copy
+    }
+    const from = sameTarget(target, start) ? start.offset : 0, to = sameTarget(target, end) ? end.offset : runText(block.runs).length
+    const copied = { ...cloneModel(block), runs: cloneModel(sliceRuns(block.runs, from, sameTarget(target, end) ? to : Number.POSITIVE_INFINITY)) }
     delete copied.metadata.html
     const code = copied.metadata.codeBlock
     if (code && typeof code === 'object' && 'source' in code) copied.metadata.codeBlock = { ...code, source: runText(copied.runs) }
+    slices.push({ source: block, copy: copied, start: from, end: to,
+      ...(sameTarget(target, end) ? {} : { endNoteReferenceCount: documentNoteReferenceOffsets(block.runs).length }) })
     return copied
   })
-  return { text: selected.map(block => clipboardRunText(block.runs)).join('\n'), html: documentHtml({ ...model, blocks: selected }) }
+  const bookmarks = projectDocumentClipboardTextRanges(model, slices)
+  projectDocumentClipboardTokenSources(model, slices)
+  return { text: selected.map(block => clipboardRunText(block.runs)).join('\n'),
+    html: documentRichClipboardHtml(documentHtml({ ...model, blocks: selected }), selected, bookmarks) }
 }
 
 export function documentImageClipboardData(model: DocumentModel, imageId: string): DocumentClipboardData {
@@ -122,7 +134,17 @@ export function documentTableClipboardData(model: DocumentModel, selection: Docu
   cropped.style = { ...cropped.style, align: 'left', indent: 0, offsetY: 0, ...(width === undefined ? {} : { width }) }
   delete copied.metadata.html
   documentTableGrid(cropped)
-  return { text: documentTableValuesToTsv(documentTableTextMatrix(table, range, blockPlainText)), html: documentHtml({ ...model, blocks: [copied] }) }
+  const paragraphs = new Map<string, DocumentBlock>()
+  const collect = (blocks: DocumentBlock[]) => { for (const block of blocks) { paragraphs.set(block.id, block); for (const content of documentBlockChildContainers(block)) collect(content) } }
+  collect([copied])
+  const slices = textTargets({ ...model, blocks: [copied] }).map(target => {
+    const id = target.cellBlockId ?? target.blockId, copy = paragraphs.get(id)!, source = findDocumentBlock(model, id)!
+    return { source, copy, start: 0, end: runText(source.runs).length, startNoteReferenceCount: 0, endNoteReferenceCount: documentNoteReferenceOffsets(source.runs).length }
+  })
+  const bookmarks = projectDocumentClipboardTextRanges(model, slices)
+  projectDocumentClipboardTokenSources(model, slices)
+  return { text: documentTableValuesToTsv(documentTableTextMatrix(table, range, blockPlainText)),
+    html: documentRichClipboardHtml(documentHtml({ ...model, blocks: [copied] }), [copied], bookmarks) }
 }
 
 /** Return whether the rich payload was written; callers can preserve a cut when only text succeeded. */

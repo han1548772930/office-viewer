@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { Alert, Button, Checkbox, Divider, Drawer, Empty, Form, FormItem, Input, List, ListItem, Modal, Progress, Select, Space, Tag, theme } from 'antdv-next'
+import { Alert, Button, Checkbox, Divider, Drawer, Empty, Form, FormItem, Input, List, ListItem, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio'
 import { OfficeServerPlugin } from '../office-server-plugin'
 import type { OfficeJobKind, OfficeServerComment, OfficeServerJob, SyncVersion } from '../office-server-protocol'
+import type { SyncUnitSession } from '../sync-unit-session'
+import OfficeHistoryViewer from '../../history/views/OfficeHistoryViewer.vue'
 
 const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
@@ -12,10 +14,15 @@ const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'crea
 const plugin = shallowRef<OfficeServerPlugin>()
 const busy = ref(false), error = ref(''), comment = ref(''), comparisonRevision = ref<number>()
 const restoreTarget = shallowRef<{ unitId: string; revision: number }>()
+const historyTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSession; unitId: string; sourceRevision: number; fromRevision?: number; jobId?: string }>()
+const versionPage = ref(1)
 const conflictChoice = ref<'remote' | 'local'>()
 const state = computed(() => plugin.value?.state.connections[props.unitId])
 const policy = computed(() => plugin.value?.state.policies[props.unitId])
 const versions = computed(() => plugin.value?.state.versions[props.unitId] ?? [])
+const visibleVersions = computed(() => versions.value.slice((versionPage.value - 1) * 10, versionPage.value * 10))
+const historyHasMore = computed(() => plugin.value?.state.historyHasMore[props.unitId] ?? false)
+const historyLoading = computed(() => plugin.value?.state.historyLoading[props.unitId] ?? false)
 const jobs = computed(() => plugin.value?.state.jobs[props.unitId] ?? [])
 const comments = computed(() => (plugin.value?.state.comments[props.unitId] ?? []).filter(item => !item.deleted))
 const statusLabel = computed(() => ({ connecting: '正在连接', ready: '已同步', syncing: '正在同步', offline: '离线，编辑已保留', conflict: '存在冲突', error: '同步失败', closed: '已断开' })[state.value?.status ?? 'closed'])
@@ -59,8 +66,31 @@ async function connect(): Promise<void> {
     throw reason
   }
 }
-function disconnect(): void { clearTimeout(refreshTimer); plugin.value?.disconnect(props.unitId) }
-function disconnectAll(): void { clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = '' }
+function disconnect(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.disconnect(props.unitId) }
+function disconnectAll(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = '' }
+function historyCurrent(): boolean {
+  const target = historyTarget.value
+  return !disposed && props.open && !!target && plugin.value === target.plugin && props.unitId === target.unitId
+    && target.plugin.session(target.unitId) === target.owner && policy.value?.capabilities.view === true
+}
+function previewVersion(revision: number): void {
+  const current = plugin.value, owner = current?.session(props.unitId)
+  if (!current || !owner || !policy.value?.capabilities.view) return
+  historyTarget.value = { plugin: current, owner, unitId: props.unitId, sourceRevision: revision }
+}
+async function compareVersion(fromRevision: number): Promise<void> {
+  const current = plugin.value, unitId = props.unitId, owner = current?.session(unitId)
+  if (!current || !owner || !policy.value?.capabilities.view) return
+  await current.flush(unitId)
+  if (disposed || plugin.value !== current || props.unitId !== unitId || current.session(unitId) !== owner) return
+  historyTarget.value = { plugin: current, owner, unitId, sourceRevision: owner.state.serverRevision, fromRevision }
+}
+function viewComparison(job: OfficeServerJob): void {
+  const current = plugin.value, owner = current?.session(job.unitId)
+  if (!current || !owner || job.kind.kind !== 'revisionDiff' || !policy.value?.capabilities.view || job.unitId !== props.unitId) return
+  historyTarget.value = { plugin: current, owner, unitId: job.unitId, sourceRevision: job.sourceRevision, fromRevision: job.kind.fromRevision, jobId: job.jobId }
+}
+async function loadMoreHistory(): Promise<void> { await plugin.value?.loadMoreHistory(props.unitId) }
 async function createJob(kind: OfficeJobKind): Promise<void> {
   const current = plugin.value, unitId = props.unitId
   if (!current) return
@@ -76,7 +106,7 @@ async function cancelJob(job: OfficeServerJob): Promise<void> {
 }
 async function downloadResult(job: OfficeServerJob): Promise<void> {
   const current = plugin.value; if (!current) return
-  const value = await current.client.jobResult(job.unitId, job.jobId), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
+  const value = await current.client.downloadJobResult(job.unitId, job.jobId), url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }))
   try {
     const link = document.createElement('a'); link.href = url; link.download = `office-${job.kind.kind}-${job.sourceRevision}.json`; link.click()
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
@@ -114,9 +144,10 @@ function downloadRecovery(): void {
 }
 function revisionLabel(version: SyncVersion): string { return `版本 ${version.revision} · ${new Date(version.timestamp).toLocaleString()}${version.label ? ' · ' + version.label : ''}` }
 watch(() => [props.open, props.unitId] as const, () => {
-  restoreTarget.value = undefined; conflictChoice.value = undefined; comparisonRevision.value = undefined; comment.value = ''; clearTimeout(refreshTimer)
+  restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; comment.value = ''; clearTimeout(refreshTimer)
   if (props.open && plugin.value?.session(props.unitId)) void run(refresh)
 })
+watch(() => policy.value?.capabilities.view, allowed => { if (allowed === false) historyTarget.value = undefined })
 onBeforeUnmount(() => { disposed = true; disconnectAll() })
 </script>
 
@@ -148,21 +179,23 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <Button :disabled="busy || !policy?.capabilities.edit" @click="conflictChoice = 'local'">以当前内容合并</Button>
       </Space>
       <Divider title-placement="start">历史版本</Divider>
-      <List size="small" :data-source="versions">
-        <template #renderItem="{ item }"><ListItem><span>{{ revisionLabel(item) }}</span><template #actions><Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="restoreTarget = { unitId, revision: item.revision }">恢复</Button></template></ListItem></template>
+      <List size="small" :data-source="visibleVersions">
+        <template #renderItem="{ item }"><ListItem><span>{{ revisionLabel(item) }}</span><template #actions><Button size="small" :disabled="busy || !policy?.capabilities.view" @click="previewVersion(item.revision)">预览</Button><Button size="small" :disabled="busy || !policy?.capabilities.view" @click="run(() => compareVersion(item.revision))">对比</Button><Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="restoreTarget = { unitId, revision: item.revision }">恢复</Button></template></ListItem></template>
       </List>
+      <Pagination v-if="versions.length > 10" v-model:current="versionPage" :page-size="10" :total="versions.length" :show-size-changer="false" size="small" />
+      <Button v-if="historyHasMore" :loading="historyLoading" :disabled="busy" @click="run(loadMoreHistory)">加载更早版本</Button>
       <Empty v-if="!versions.length" description="暂无历史版本" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
       <Divider title-placement="start">同步作业</Divider>
       <Space wrap>
         <Button :disabled="busy || !policy?.capabilities.export" @click="run(() => createJob({ kind: 'snapshot' }))">保存版本快照</Button>
         <Button :disabled="busy || !policy?.capabilities.export" @click="run(() => createJob({ kind: 'mediaManifest' }))">生成媒体清单</Button>
       </Space>
-      <Form :model="{ comparisonRevision }" layout="vertical" @finish="comparisonRevision !== undefined && run(() => createJob({ kind: 'revisionDiff', fromRevision: comparisonRevision! }))">
+      <Form :model="{ comparisonRevision }" layout="vertical" @finish="comparisonRevision !== undefined && run(() => compareVersion(comparisonRevision!))">
         <FormItem label="与历史版本比较" name="comparisonRevision"><Select v-model:value="comparisonRevision" :disabled="busy" :options="versions.map(item => ({ value: item.revision, label: '版本 ' + item.revision }))" /></FormItem>
-        <Button html-type="submit" :disabled="busy || comparisonRevision === undefined || !policy?.capabilities.export">生成版本差异</Button>
+        <Button html-type="submit" :disabled="busy || comparisonRevision === undefined || !policy?.capabilities.view">查看版本差异</Button>
       </Form>
       <List size="small" :data-source="jobs">
-        <template #renderItem="{ item }"><ListItem><div><span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobLabels[item.status] }}</span><Progress v-if="item.total" :percent="Math.min(100, Math.round(item.completed / item.total * 100))" size="small" /><p v-if="item.error">{{ item.error.message }}</p></div><template #actions><Button v-if="item.status === 'queued' || item.status === 'running'" size="small" :disabled="busy" @click="run(() => cancelJob(item))">取消</Button><Button v-if="item.status === 'succeeded'" size="small" :disabled="busy" @click="run(() => downloadResult(item))">下载结果</Button></template></ListItem></template>
+        <template #renderItem="{ item }"><ListItem><div><span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobLabels[item.status] }}</span><Progress v-if="item.total" :percent="Math.min(100, Math.round(item.completed / item.total * 100))" size="small" /><p v-if="item.error">{{ item.error.message }}</p></div><template #actions><Button v-if="item.status === 'queued' || item.status === 'running'" size="small" :disabled="busy" @click="run(() => cancelJob(item))">取消</Button><Button v-if="item.status === 'succeeded' && item.kind.kind === 'revisionDiff'" size="small" :disabled="busy || !policy?.capabilities.view" @click="viewComparison(item)">查看</Button><Button v-if="item.status === 'succeeded'" size="small" :disabled="busy || !policy?.capabilities.export" @click="run(() => downloadResult(item))">下载结果</Button></template></ListItem></template>
       </List>
       <Divider title-placement="start">文档评论</Divider>
       <List size="small" :data-source="comments">
@@ -173,5 +206,9 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     <Divider v-if="plugin" /><Button v-if="plugin" :disabled="busy" @click="disconnectAll">退出服务连接</Button>
     <Modal :open="!!restoreTarget" title="恢复历史版本" ok-text="恢复" cancel-text="取消" :confirm-loading="busy" @ok="run(restore)" @cancel="restoreTarget = undefined"><p>将版本 {{ restoreTarget?.revision }} 的内容保存为新版本，现有版本记录会保留。</p></Modal>
     <Modal :open="!!conflictChoice" title="处理同步冲突" ok-text="应用" cancel-text="取消" :confirm-loading="busy" @ok="run(resolveConflict)" @cancel="conflictChoice = undefined"><p>{{ conflictChoice === 'remote' ? '采用当前服务端版本。本地内容和未确认事务会先保存在离线恢复记录中。' : '以当前工作台内容生成新的合并事务，服务端版本记录会保留。本地内容和原事务会先保存为恢复记录。' }}</p></Modal>
+    <OfficeHistoryViewer v-if="historyTarget" :open="true" :client="historyTarget.plugin.client" :unit-id="historyTarget.unitId" :source-revision="historyTarget.sourceRevision"
+      :from-revision="historyTarget.fromRevision" :job-id="historyTarget.jobId" :versions="versions" :owner="historyTarget.owner" :current="historyCurrent"
+      :user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId" :can-copy="policy?.capabilities.copy === true" :locale="studio.regionalSettings.locale.value"
+      :history-has-more="historyHasMore" :history-loading="historyLoading" :load-more-history="loadMoreHistory" @update:open="value => { if (!value) historyTarget = undefined }" />
   </Drawer>
 </template>

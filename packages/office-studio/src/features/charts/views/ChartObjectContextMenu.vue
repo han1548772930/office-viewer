@@ -5,6 +5,7 @@ import { CHART_OBJECT_MENU, type ChartObjectAction, type ChartObjectCapabilities
 
 const props = defineProps<{
   selected: boolean
+  disabled?: boolean
   chartId: string
   capture(): ChartObjectTarget | undefined
   current(target: ChartObjectTarget): boolean
@@ -25,6 +26,7 @@ const items = computed(() => {
   }))
 })
 function open(kind: 'context' | 'more', value: boolean): void {
+  if (props.disabled) { close(); return }
   if (value) {
     const target = props.capture()
     if (!target || !props.current(target)) return
@@ -36,6 +38,7 @@ function open(kind: 'context' | 'more', value: boolean): void {
   }
 }
 async function choose({ key }: { key: string | number }): Promise<void> {
+  if (props.disabled) { close(); return }
   const target = captured.value, action = CHART_OBJECT_MENU.find(entry => entry.action === key)?.action
   contextOpen.value = false; moreOpen.value = false
   if (!target || !action || !props.current(target)) return
@@ -43,6 +46,7 @@ async function choose({ key }: { key: string | number }): Promise<void> {
   if (action !== 'edit' || !accepted) { await nextTick(); props.restoreFocus(target) }
 }
 function keyboard(event: KeyboardEvent): void {
+  if (props.disabled) return
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (props.interceptKeyboard?.(event)) return
   if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -52,6 +56,7 @@ function keyboard(event: KeyboardEvent): void {
   }
 }
 function context(event: MouseEvent): void {
+  if (props.disabled) { event.preventDefault(); close(); return }
   if (props.interceptContext?.(event)) { contextOpen.value = false; moreOpen.value = false; event.preventDefault(); event.stopPropagation() }
 }
 function close(restore = false): void {
@@ -66,6 +71,7 @@ function popupKeyDown(event: KeyboardEvent): void {
 }
 watch(() => captured.value && props.current(captured.value), current => { if (captured.value && !current) close() }, { flush: 'sync' })
 watch(() => props.selected, selected => { if (!selected) close() })
+watch(() => props.disabled, disabled => { if (disabled) close() }, { flush: 'sync' })
 onMounted(() => document.addEventListener('keydown', popupKeyDown, true))
 onUnmounted(() => document.removeEventListener('keydown', popupKeyDown, true))
 onDeactivated(() => close())
@@ -74,11 +80,11 @@ defineExpose({ openKeyboard: () => open('context', true), close })
 
 <template>
   <div class="chart-context-controls" :data-chart-menu-id="chartId" @keydown="keyboard" @contextmenu.capture="context">
-    <Dropdown :trigger="['contextmenu']" :open="contextOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
+    <Dropdown :disabled="disabled" :trigger="['contextmenu']" :open="contextOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
       @update:open="value => open('context', value)" @menu-click="choose">
       <slot />
     </Dropdown>
-    <Dropdown v-if="selected" :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
+    <Dropdown v-if="selected && !disabled" :trigger="['click']" :open="moreOpen" :menu="{ items, selectable: false }" auto-focus destroy-on-hidden
       @update:open="value => open('more', value)" @menu-click="choose">
       <Tooltip title="图表菜单">
         <Button class="chart-object-more" type="default" size="small" aria-label="图表菜单" :aria-expanded="moreOpen"

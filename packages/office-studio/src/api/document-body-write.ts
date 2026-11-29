@@ -21,6 +21,8 @@ import { getLatexFormula, latexFormulaRangeId, DOCUMENT_LATEX_RANGE_KIND } from 
 import { documentBodyLatexConfig, isDocumentBodyLatexRange } from './document-body-latex'
 import { documentImageToDrawing } from './document-image-body'
 import { documentImageAtom } from '../features/document/images/document-image-atom'
+import { documentBookmarkMetadata } from '../features/document/model/document-bookmark-anchors'
+import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
 import { DOCUMENT_BODY_TOKENS as T, documentBodyLocalOffset, type DocumentBodyEncodeOptions, type DocumentBodyParagraphPosition, type DocumentBodyTextSpan,
   type UniverDocumentBody, type UniverDocumentBodyData, type UniverDocumentCustomBlock, type UniverDocumentCustomRange,
   type DocumentBodyStructureIndex, type UniverDocumentCustomTable, type UniverDocumentParagraph, type UniverDocumentTextRun,
@@ -309,6 +311,18 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
     if (first < 0 || last < first) throw new RangeError('文档字段结果范围的段落不存在。')
     range.properties.cachedResult = paragraphs.slice(first, last + 1).map((map, index, values) => runText(map.block.runs)
       .slice(index === 0 ? range.start : 0, index === values.length - 1 ? range.end : undefined)).join(T.paragraph)
+  }
+  for (const bookmark of documentBookmarkMetadata(content.metadata)) {
+    const first = maps.get(bookmark.start.blockId), last = maps.get(bookmark.end.blockId)
+    if (!first && !last) continue
+    if (!first || !last) throw new RangeError('书签不能跨越两个公开内容流。')
+    const source = bodyRecord(bookmark.metadata?.univerBodyBookmarkSource), properties = { ...bodyRecord(source.properties), bookmarkId: bookmark.name,
+      collapsed: bookmark.start.blockId === bookmark.end.blockId && bookmark.start.offset === bookmark.end.offset
+        && assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(first.block.runs), bookmark.start.offset, bookmark.start.noteReferenceCount)
+          === assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(last.block.runs), bookmark.end.offset, bookmark.end.noteReferenceCount) }
+    ranges.push({ id: bookmark.id, type: 3, startBlockId: bookmark.start.blockId, endBlockId: bookmark.end.blockId,
+      start: bookmark.start.offset, end: bookmark.end.offset, startNoteReferenceCount: bookmark.start.noteReferenceCount,
+      endNoteReferenceCount: bookmark.end.noteReferenceCount, properties, source })
   }
   const markers: RangeMarker[] = [], customRanges: UniverDocumentCustomRange[] = [], generatedIds = new Set(ranges.map(range => range.id))
   for (const map of maps.values()) {

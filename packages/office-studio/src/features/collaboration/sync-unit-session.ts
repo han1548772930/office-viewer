@@ -1,6 +1,6 @@
 import { OfficeServerClient } from './office-server-client'
 import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncRecord, type SyncSnapshot, type SyncValue } from './office-server-protocol'
-import { applySyncMutations, diffSyncModels, rebaseSyncMutations, syncEquivalent } from './sync-mutations'
+import { applySyncMutations, diffSyncModels, prepareSyncTransaction, rebaseSyncMutations, syncEquivalent } from './sync-mutations'
 import { decodeSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './sync-journal'
 
 export type SyncConnectionStatus = 'connecting' | 'ready' | 'syncing' | 'offline' | 'conflict' | 'error' | 'closed'
@@ -151,11 +151,15 @@ export class SyncUnitSession {
       nextPending.shift()
     } else {
       let remote: SyncMutation[] = changeset.mutations
+      let originalModel = confirmed.model, updatedModel = applySyncMutations(confirmed.model, remote)
       nextPending = nextPending.map(item => {
-        const local = item.mutations, localIdentity = { clientId: this.clientId, transactionId: item.transactionId }
+        const original = prepareSyncTransaction(originalModel, item.mutations), local = original.mutations,
+          localIdentity = { clientId: this.clientId, transactionId: item.transactionId }
         const mutations = rebaseSyncMutations(local, remote, localIdentity, changeset)
-        remote = rebaseSyncMutations(remote, local, changeset, localIdentity)
-        return { ...item, mutations }
+        remote = prepareSyncTransaction(original.model, rebaseSyncMutations(remote, local, changeset, localIdentity)).mutations
+        const updated = prepareSyncTransaction(updatedModel, mutations)
+        originalModel = original.model; updatedModel = updated.model
+        return { ...item, mutations: updated.mutations }
       })
     }
     const model = applySyncMutations(confirmed.model, changeset.mutations)

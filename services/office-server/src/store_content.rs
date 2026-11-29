@@ -41,7 +41,7 @@ fn confirm(connection:&Connection,unit:&str,user:&str,request:&ChangesetRequest,
     connection.execute("INSERT INTO changesets(unit_id,revision,client_id,transaction_id,user_id,request_hash,data) VALUES(?,?,?,?,?,?,?)",params![unit,revision(next_revision)?,request.client_id,request.transaction_id,user,hash,serde_json::to_string(&change)?])?;
     connection.execute("INSERT INTO snapshots(unit_id,revision,model,created_at) VALUES(?,?,?,?)",params![unit,revision(next_revision)?,model,timestamp])?;
     connection.execute("UPDATE units SET revision=?,model=?,updated_at=? WHERE unit_id=? AND revision=?",params![revision(next_revision)?,model,timestamp,unit,revision(latest.revision)?])?;
-    super::resources::transform_comment_anchors(connection,unit,&change.mutations)?;
+    super::resources::transform_comment_anchors(connection,unit,next_revision,&change.mutations)?;
     Ok(change)
 }
 impl Store {
@@ -86,18 +86,19 @@ impl Store {
         let latest=snapshot(&transaction,unit,None)?;
         if request.base_server_revision>latest.revision {return Err(ApiError::conflict("The changeset base revision is newer than the server."));}
         let original_base=snapshot(&transaction,unit,Some(request.base_server_revision))?.model;let mut original=original_base.clone();
-        for mutation in &request.mutations{mutations::apply(&mut original,mutation)?;}
+        let mut prepared=request.mutations.clone();
+        for mutation in &mut prepared{mutations::prepare(&original,mutation)?;mutations::apply(&mut original,mutation)?;}
         mutations::validate(&original,unit,self.config().max_json_bytes)?;
-        for mutation in &request.mutations{permissions::authorize(&transaction,unit,user,Action::Edit,&permissions::targets(&original_base,&original,std::slice::from_ref(mutation))?)?;}
+        permissions::authorize_mutations(&transaction,unit,user,Action::Edit,&original_base,&original,&request.mutations)?;
         drop(original);drop(original_base);
         let remote=changes(&transaction,unit,request.base_server_revision,1001)?;
         if remote.len()>1000 { return Err(ApiError::new(409,"RESYNC_REQUIRED","Rebase the offline queue against a current confirmed snapshot.")); }
-        let applied=mutations::rebase(request.mutations.clone(),&remote,(&request.client_id,&request.transaction_id))?;
-        let mut next=latest.model.clone(); for mutation in &applied {mutations::apply(&mut next,mutation)?;}
+        let mut applied=mutations::rebase(prepared,&remote,(&request.client_id,&request.transaction_id))?;
+        let mut next=latest.model.clone(); for mutation in &mut applied {mutations::prepare(&next,mutation)?;mutations::apply(&mut next,mutation)?;}
         mutations::validate(&next,unit,self.config().max_json_bytes)?;
         if crate::model_permissions::security_state(&latest.model)?!=crate::model_permissions::security_state(&next)? {permissions::authorize(&transaction,unit,user,Action::Manage,&Targets::whole())?;}
         if crate::model_permissions::locked_content_changed(&latest.model,&next)? {return Err(ApiError::new(403,"CONTENT_LOCKED","A content/control lock prevents this change; update the lock explicitly before editing."));}
-        for mutation in &applied {permissions::authorize(&transaction,unit,user,Action::Edit,&permissions::targets(&latest.model,&next,std::slice::from_ref(mutation))?)?;}
+        permissions::authorize_mutations(&transaction,unit,user,Action::Edit,&latest.model,&next,&applied)?;
         let change=confirm(&transaction,unit,user,&request,&hash,&latest,&next,applied)?;
         transaction.commit()?; drop(connection);
         self.notify(ServerEvent::Revision{unit_id:unit.into(),revision:change.server_revision,transaction_id:change.transaction_id.clone()}); Ok(change)
@@ -124,7 +125,7 @@ impl Store {
         let source=snapshot(&transaction,unit,Some(request.source_revision))?; let next=source.model;
         let before=latest.model.as_object().ok_or_else(||ApiError::internal("Invalid persisted model."))?; let after=next.as_object().ok_or_else(||ApiError::internal("Invalid persisted historical model."))?;
         let mut applied=Vec::new();
-        for key in before.keys() {if key!="id"&&key!="kind"&&!after.contains_key(key){applied.push(Mutation::Remove{path:vec![Segment::Key(key.clone())]});}}
+        for key in before.keys() {if key!="id"&&key!="kind"&&!after.contains_key(key){applied.push(Mutation::Remove{path:vec![Segment::Key(key.clone())],next_id:None});}}
         for (key,value) in after {if key!="id"&&key!="kind"&&before.get(key)!=Some(value){applied.push(Mutation::Set{path:vec![Segment::Key(key.clone())],value:value.clone()});}}
         let normalized=ChangesetRequest{protocol_version:PROTOCOL_VERSION,client_id:request.client_id,transaction_id:request.request_id,base_server_revision:latest.revision,mutations:applied.clone(),label:Some(format!("Restore revision {}",request.source_revision))};
         let change=confirm(&transaction,unit,user,&normalized,&hash,&latest,&next,applied)?;

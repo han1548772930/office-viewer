@@ -492,7 +492,7 @@ test('text additions match Unicode, exact comparison, cleanup, parsing and delim
   for (const name of ['CHAR', 'CODE', 'CLEAN', 'EXACT', 'NUMBERVALUE', 'PROPER', 'TEXTAFTER', 'TEXTBEFORE', 'UNICHAR', 'UNICODE']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)
   }
-  assert.ok(!functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === 'TEXTSPLIT'))
+  assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === 'TEXTSPLIT'))
 })
 
 test('TRUE/FALSE literal and function forms plus SWITCH preserve upstream branch semantics', () => {

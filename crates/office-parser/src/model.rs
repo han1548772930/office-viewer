@@ -69,6 +69,10 @@ pub struct DocumentPayload {
     pub custom_xml_parts: Option<Vec<office_io_common::document_custom_xml::DocumentCustomXmlPart>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_content_controls: Option<Vec<office_io_common::document_content_controls::NativeDocumentContentControl>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_bookmarks: Vec<office_io_common::document_bookmarks::NativeDocumentBookmark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_bookmark_source: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]

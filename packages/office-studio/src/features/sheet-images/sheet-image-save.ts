@@ -3,6 +3,7 @@ import type { SheetCellImage, SheetFloatingImage, SheetImageResource } from '../
 import { cloneModel } from '../../domain/serialization.ts'
 import { formatProtectionRange } from '../sheet-protection/range-protection.ts'
 import { sheetImageIndex, sheetImageRecord, SHEET_IMAGE_MAX_COUNT } from './sheet-image-model.ts'
+import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
 
 export interface SaveCellImagesOptions { useCellAddress?: boolean; useColumnIndex?: number }
 export interface SheetImageSaveConfig { fileNameParts: Array<'cellAddress' | 'columnValue'>; columnIndex?: number }
@@ -25,10 +26,13 @@ export function validateSheetImageSaveConfig(value: unknown): SheetImageSaveConf
   if (input.fileNameParts.includes('columnValue')) sheetImageIndex(input.columnIndex, 'column')
   return { fileNameParts: [...new Set(input.fileNameParts)] as SheetImageSaveConfig['fileNameParts'], columnIndex: input.columnIndex as number | undefined }
 }
-export function collectSheetCellImages(sheet: Pick<SpreadsheetSheet, 'cells'>, ranges: readonly CellRange[]): SheetImageSaveEntry[] {
-  const entries = Object.values(sheet.cells).filter(cell => cell.image && ranges.some(range => inside(cell.row, cell.col, range)))
+export function collectSheetCellImages(sheet: Pick<SpreadsheetSheet, 'cells'> & { id?: string }, ranges: readonly CellRange[]): SheetImageSaveEntry[] {
+  const entries = Object.values(sheet.cells).filter(cell => ranges.some(range => inside(cell.row, cell.col, range)))
     .sort((left, right) => left.row - right.row || left.col - right.col)
-    .map(cell => ({ row: cell.row, column: cell.col, cellAddress: formatProtectionRange(rangeAt(cell.row, cell.col)), image: cloneModel(cell.image!) }))
+    .flatMap(cell => {
+      const image = effectiveFormulaImage(cell, formulaImageCellId(sheet.id ?? 'sheet', cell.row, cell.col))
+      return image ? [{ row: cell.row, column: cell.col, cellAddress: formatProtectionRange(rangeAt(cell.row, cell.col)), image: cloneModel(image) }] : []
+    })
   if (entries.length > SHEET_IMAGE_MAX_COUNT) throw new RangeError('一次最多保存 1000 张图片。')
   return entries
 }
@@ -53,7 +57,9 @@ function sanitize(value: string): string {
   const result = value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().replace(/[. ]+$/, '').slice(0, 180)
   return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(result) ? `_${result}` : result
 }
-export function sheetImageExtension(resource: SheetImageResource): string { return resource.mimeType === 'image/jpeg' ? 'jpg' : resource.mimeType.slice(6) }
+export function sheetImageExtension(resource: SheetImageResource): string {
+  return resource.mimeType === 'image/jpeg' ? 'jpg' : resource.mimeType === 'image/svg+xml' ? 'svg' : resource.mimeType.slice(6)
+}
 export function sheetImageSaveNames(request: SheetImageSaveRequest, value: SheetImageSaveConfig): string[] {
   const config = validateSheetImageSaveConfig(value), used = new Set<string>()
   return request.entries.map(entry => {

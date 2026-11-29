@@ -7,7 +7,7 @@ import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocument, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
-import { cloneDocument, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
+import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -22,6 +22,9 @@ import DocumentStructuredOverlay from './DocumentStructuredOverlay.vue'
 import { documentTocHeadingTarget } from '../../features/document/toc/document-toc'
 import type { DocumentTocLayoutPublication } from '../../features/document/toc/document-toc-pagination'
 import { documentHyperlinkForSelection } from '../../features/document/services/document-hyperlinks'
+import { documentPublicBodyIndex } from '../../api/document-public-body'
+import type { DocumentCanvasHyperlinkInfo, DocumentHyperlinkPopupAction } from '../../features/document/controllers/document-hyperlink-popup'
+import DocumentHyperlinkInfoPopup from './DocumentHyperlinkInfoPopup.vue'
 import { documentSegmentIdForHost } from '../../api/document-segments'
 import type { StoryLocation } from '../../features/document/services/story-editor'
 import { documentFormattingWordRange } from '../../features/document/services/document-format-painter'
@@ -82,7 +85,8 @@ import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCa
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 
-const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ target: TextTarget; start: number; end: number }> }>()
+const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo }>()
+const readOnly = computed(() => props.permissionContext?.readOnly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
@@ -100,6 +104,9 @@ const emit = defineEmits<{
   'drawing-command':[request:DocumentDrawingCanvasRequest]
   'drawing-operation':[object:DocumentCanvasDrawing]
   operation: [id: string, params?: unknown]
+  'hyperlink-popup-action': [action: DocumentHyperlinkPopupAction]
+  'hyperlink-popup-hold': []
+  'hyperlink-hover-end': []
   'open-story': [location: StoryLocation, point?: DocumentPoint]
   'close-story': []
   'edit-story': [value: string, caret: number, marks?: RunPatch, input?: DocumentStoryInputCommit, sourceRange?: { start: number; end: number }]
@@ -152,12 +159,14 @@ const contentControlOverlay = ref<{ cancelInteraction: () => void }>()
 const contentControlActive = ref(true)
 const hoverTable = shallowRef<DocumentTableHit>()
 const noteHover = shallowRef<{ source: DocumentModel; glyph: DocumentNoteGlyphHit; preview: DocumentNotePreview }>()
+let hyperlinkHoverTimer: ReturnType<typeof setTimeout> | undefined
+let hyperlinkHoverKey: string | undefined
 let noteHoverHide: ReturnType<typeof setTimeout> | undefined
 const tablePreview = shallowRef<DocumentTableGesturePreview>()
 const storyRef = ref<DocumentTextAreaBridgeRef>()
 function storyElement() { return bridgeTextArea(storyRef.value) ?? undefined }
 function storyBeforeInput(event: InputEvent) {
-  if (!storyEventIsCurrent(event) || props.storyReadonly) { event.preventDefault(); return }
+  if (!storyEventIsCurrent(event) || props.storyReadonly || readOnly.value) { event.preventDefault(); return }
   captureStoryInput(event)
   if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') { event.preventDefault(); emit(event.inputType === 'historyUndo' ? 'undo' : 'redo') }
 }
@@ -173,6 +182,7 @@ function storyKeys(event: KeyboardEvent) {
   if (!storyEventIsCurrent(event)) return
   if (event.isComposing || event.keyCode === 229) return
   const key = event.key.toLowerCase(), mod = event.ctrlKey || event.metaKey
+  if (readOnly.value && (mod && !['a', 'c'].includes(key) || key === 'f9')) { event.preventDefault(); event.stopPropagation(); return }
   if (key === 'f9' && !mod && !event.altKey && !event.shiftKey) {
     if (storyComposing.value || document.activeElement !== storyElement()) return
     event.preventDefault(); event.stopPropagation()
@@ -503,6 +513,7 @@ function clearImageSelection() {
   imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined; emit('image-selection', undefined)
 }
 function dispatchCommand(command: DocumentCommand) {
+  if (readOnly.value) return
   if (documentContentControlCommandIsTextInput(command)) clearImageSelection()
   const input = documentContentControlCommandIsTextInput(command) && !documentContentControlCommandUsesWholeCellInput(command, props.selection)
     ? { ...command, activeContentControlId: command.activeContentControlId ?? explicitInputControlId() } : command
@@ -513,8 +524,8 @@ function structuredTargetCurrent(target: DocumentStructuredCanvasTarget): boolea
     session: props.captureInputSession?.(), requireSession: !!props.captureInputSession,
     disabled: !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value || props.host?.kind === 'story' && props.storyReadonly })
 }
-function dispatchStructuredCommand(request: DocumentStructuredCanvasCommandRequest) { if (structuredTargetCurrent(request)) emit('structured-command', request) }
-function dispatchStructuredOperation(request: DocumentStructuredCanvasOperationRequest) { if (structuredTargetCurrent(request)) emit('structured-operation', request) }
+function dispatchStructuredCommand(request: DocumentStructuredCanvasCommandRequest) { if (!readOnly.value && structuredTargetCurrent(request)) emit('structured-command', request) }
+function dispatchStructuredOperation(request: DocumentStructuredCanvasOperationRequest) { if (!readOnly.value && structuredTargetCurrent(request)) emit('structured-operation', request) }
 function focusStructured(target: DocumentStructuredCanvasTarget) { if (structuredTargetCurrent(target)) focus() }
 function requestLatexEdit(hit: DocumentLatexHit) {
   const source = props.model, host = props.host && { ...props.host }, before = props.captureInputSession?.(source)
@@ -569,6 +580,7 @@ function selectContentControl(request: DocumentContentControlSelectionRequest) {
 }
 function dispatchContentControlCommand(request: DocumentContentControlCommandRequest) {
   pendingContentControlFocus = undefined
+  if (readOnly.value) return
   if (!contentControlRequestCurrent(request) || request.command.params.controlId !== request.controlId
     || props.captureInputSession && !request.inputSession?.valid) return
   const state = contentControlValueCommandState(props.model, request.command, { host: props.host, permission: props.permissionContext })
@@ -614,6 +626,15 @@ const inputStyle = computed(() => {
     fontSize: `${Math.max(12, (caret?.height ?? 18) * props.zoom / 100)}px`,
   }
 })
+const hyperlinkInfoPosition = computed(() => {
+  const info = props.hyperlinkInfo
+  if (!info) return undefined
+  const infoLayout = sameDocumentBlockHost(info.host, props.host) ? editingLayout.value : documentLayoutForBlockHost(layout.value, info.host)
+  const line = lineForPoint(infoLayout, info.link.selection.anchor)
+  if (!line) return undefined
+  const rect = caretRect(infoLayout, info.link.selection.anchor), offset = sceneOffset(layout.value, viewport.value), scale = props.zoom / 100
+  return { x: offset.x + rect.x * scale, y: offset.y + (rect.y + rect.height) * scale }
+})
 const noteHoverStyle = computed(() => {
   const hover = noteHover.value
   if (!hover) return { display: 'none' }
@@ -622,7 +643,7 @@ const noteHoverStyle = computed(() => {
     width: `${Math.max(1, hover.glyph.rect.width * scale)}px`, height: `${Math.max(1, hover.glyph.rect.height * scale)}px` }
 })
 
-watch(() => props.model, () => { clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
+watch(() => props.model, () => { clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
 watch(() => props.story, story => { if (story && composing.value) cancelBodyComposition(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; requestDraw() })
 watch(() => [props.host, props.inspectionHost], () => {
   clearNoteHover(); cancelInput(false); preview.value = null; hoverTable.value = undefined; relayout()
@@ -653,6 +674,7 @@ watch([composing, storyComposing], ([body, story]) => {
   else if (!disposed && active) publishLayoutState(true)
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
+watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
 watch(() => props.model.id, () => { codeScrollOffsets.value = {} })
 watch(() => token.value.colorPrimary, requestDraw)
@@ -688,6 +710,7 @@ watch(() => props.zoom, (zoom) => {
 
 onActivated(() => { active = true; contentControlActive.value = true; void nextTick(() => { resize(); relayout() }) })
 onDeactivated(() => {
+  clearHyperlinkHover()
   active = false
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
@@ -743,6 +766,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  clearHyperlinkHover()
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
   fontSet?.removeEventListener('loading', fontsLoading)
@@ -870,6 +894,7 @@ function closeAuthorWatermarkError() {
 }
 
 function onScroll() {
+  clearHyperlinkHover(); emit('hyperlink-hover-end')
   clearNoteHover()
   syncViewport('scroll')
 }
@@ -1079,6 +1104,12 @@ function pointerDown(event: PointerEvent) {
   select(latexDragSelection ?? { anchor: dragAnchor,
     focus: latexHit ? documentLatexDragAnchor(editingModel.value, latexHit.selection, dragAnchor) : point })
   focus()
+  if (!event.shiftKey && !latexHit) {
+    const source = props.model, linkPoint = { ...point }
+    void nextTick(() => {
+      if (source === props.model && selectionCollapsed(props.selection) && sameTarget(props.selection.focus, linkPoint) && props.selection.focus.offset === linkPoint.offset) emitHyperlinkInfo(linkPoint, false, source)
+    })
+  }
 }
 
 function contextMenu(event: MouseEvent) {
@@ -1168,6 +1199,7 @@ function pointerMove(event: PointerEvent) {
   if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
   const coordinates = coordinatesFromEvent(event)
+  updateHyperlinkHover(coordinates)
   updateNoteHover(coordinates)
   const tableHit = coordinates && !legacyStoryActive.value ? hitTestDocumentTable(editingLayout.value, coordinates.x, coordinates.y) : undefined
   if (!composing.value && !storyComposing.value) hoverTable.value = tableHit
@@ -1175,6 +1207,40 @@ function pointerMove(event: PointerEvent) {
   if (dragSelectionSource !== props.model) { cancelSelectionDrag(); return }
   updateDragSelection(event)
   startDragAutoscroll(event, 'selection')
+}
+function clearHyperlinkHover() {
+  if (hyperlinkHoverTimer) clearTimeout(hyperlinkHoverTimer)
+  hyperlinkHoverTimer = undefined; hyperlinkHoverKey = undefined
+}
+function emitHyperlinkInfo(point: DocumentPoint, fromHover: boolean, source = props.model) {
+  if (!active || disposed || composing.value || storyComposing.value || source !== props.model || legacyStoryActive.value) return
+  const link = documentHyperlinkForSelection(editingModel.value, collapsedSelection(point))
+  if (!link) { if (fromHover) emit('hyperlink-hover-end'); return }
+  if (!resolveDocumentPermission(props.model.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(editingModel.value, link.selection)).allowed) return
+  const index = documentPublicBodyIndex(props.model, props.host), range = index.data.body.customRanges?.find(range => range.rangeType === 0 && range.rangeId === link.id)
+  if (!range || source !== props.model) return
+  emit('operation', 'doc.operation.toggle-hyper-link-info-popup', { unitId: props.model.id, linkId: link.id,
+    ...(props.host ? { segmentId: documentSegmentIdForHost(props.model, props.host) } : {}), startIndex: range.startIndex, endIndex: range.endIndex, fromHover, source })
+}
+function updateHyperlinkHover(coordinates: { x: number; y: number } | undefined) {
+  if (!active || disposed || composing.value || storyComposing.value || pointerId !== undefined || legacyStoryActive.value || !coordinates) {
+    clearHyperlinkHover(); emit('hyperlink-hover-end'); return
+  }
+  const line = editingLayout.value.lines.find(line => coordinates.y >= line.y && coordinates.y < line.y + line.height
+    && line.glyphs.some(glyph => coordinates.x >= glyph.x && coordinates.x < glyph.x + glyph.width))
+  const point = line && hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
+  if (!point) { clearHyperlinkHover(); emit('hyperlink-hover-end'); return }
+  const key = JSON.stringify(point)
+  if (key === hyperlinkHoverKey) return
+  clearHyperlinkHover(); hyperlinkHoverKey = key
+  const source = props.model, host = props.host, session = props.captureInputSession?.(source)
+  hyperlinkHoverTimer = setTimeout(() => {
+    hyperlinkHoverTimer = undefined
+    const current = props.captureInputSession?.()
+    if (key !== hyperlinkHoverKey || source !== props.model || !sameDocumentBlockHost(host, props.host)
+      || session && (!current?.valid || current.generation !== session.generation || current.modelRevision !== session.modelRevision)) return
+    emitHyperlinkInfo(point, true, source)
+  }, 350)
 }
 
 function updateDragSelection(event: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerId'>) {
@@ -1339,11 +1405,11 @@ function ensureCaretVisible() {
 
 function bodyEventIsCurrent(event: Event): boolean {
   const input = inputElement()
-  return active && !disposed && !legacyStoryActive.value && !(props.host?.kind === 'story' && props.storyReadonly) && !!input && input !== blockedBodyInput && event.target === input
+  return active && !disposed && !legacyStoryActive.value && !(props.host?.kind === 'story' && props.storyReadonly && !readOnly.value) && !!input && input !== blockedBodyInput && event.target === input
 }
 
 function beforeInput(event: InputEvent) {
-  if (!bodyEventIsCurrent(event)) { event.preventDefault(); return }
+  if (!bodyEventIsCurrent(event) || readOnly.value) { event.preventDefault(); return }
   if (composing.value || event.isComposing || event.inputType === 'insertCompositionText') return
   if (suppressCompositionInput && ['insertText', 'insertFromComposition'].includes(event.inputType)) { event.preventDefault(); suppressCompositionInput = false; return }
   if (event.inputType === 'insertText' && event.data != null) { event.preventDefault(); dispatchCommand({ id: 'doc.command.insert-text', text: event.data }) }
@@ -1360,6 +1426,7 @@ function beforeInput(event: InputEvent) {
 function inputFallback(event: Event) {
   const input = inputElement()
   if (!bodyEventIsCurrent(event) || composing.value || !input?.value) return
+  if (readOnly.value) { input.value = ''; return }
   const text = input.value
   input.value = ''
   if (suppressCompositionInput) { suppressCompositionInput = false; return }
@@ -1367,7 +1434,7 @@ function inputFallback(event: Event) {
 }
 
 function compositionStart(event: CompositionEvent) {
-  if (!bodyEventIsCurrent(event)) return
+  if (!bodyEventIsCurrent(event) || readOnly.value) return
   try {
     const context = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
     const inputSelection = prepareDocumentContentControlTextInputSelection(editingModel.value, props.selection, { controlId: explicitInputControlId() })
@@ -1407,7 +1474,7 @@ function compositionStart(event: CompositionEvent) {
 }
 
 function bodyCompositionCurrent() {
-  return active && !disposed && !legacyStoryActive.value && sameDocumentBlockHost(compositionHost, props.host) && compositionModel === props.model && !!compositionRange
+  return active && !disposed && !readOnly.value && !legacyStoryActive.value && sameDocumentBlockHost(compositionHost, props.host) && compositionModel === props.model && !!compositionRange
     && compositionControlId === explicitInputControlId()
     && compositionInput === inputElement()
     && sameTarget(compositionRange.anchor, props.selection.anchor) && compositionRange.anchor.offset === props.selection.anchor.offset
@@ -1541,6 +1608,20 @@ function keydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if (readOnly.value) {
+    if (command && key === 'c') return
+    event.preventDefault()
+    if (command && key === 'a') {
+      const targets = visibleDocumentTextTargets(editingModel.value), first = targets[0], last = targets.at(-1)
+      if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
+    } else if (event.key === 'Escape') {
+      cancelInput(false); emit('image-selection', undefined); emit('shape-selection', undefined); emit('drawing-selection', [])
+    } else {
+      const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end', Tab: event.shiftKey ? 'left' : 'right' } as const)[event.key as 'ArrowLeft']
+      if (direction) move(direction, event.key !== 'Tab' && event.shiftKey, command)
+    }
+    return
+  }
   if(selectedDrawings.value.length){
     if(event.key==='Escape'){event.preventDefault();if(drawingGesture.value)cancelDrawingGesture();else emit('drawing-selection',[]);return}
     if(command&&key==='g'){event.preventDefault();if(event.shiftKey)drawingUngroup();else drawingGroup();return}
@@ -1664,11 +1745,13 @@ function keydown(event: KeyboardEvent) {
 function copy(event: ClipboardEvent, cut = false) {
   if (!bodyEventIsCurrent(event) || composing.value || !selectedImage.value && !canvasShape.value && selectionCollapsed(props.selection)) return
   event.preventDefault()
+  if (cut && readOnly.value) return
   if (event.clipboardData) emit('clipboard-copy', event.clipboardData, cut)
 }
 function paste(event: ClipboardEvent) {
   if (!bodyEventIsCurrent(event)) return
   event.preventDefault()
+  if (readOnly.value) return
   const mode = nextPasteMode
   nextPasteMode = 'source'
   if (!composing.value && event.clipboardData) emit('clipboard-paste', {
@@ -1707,14 +1790,14 @@ function revealStory(target: StoryLocation) {
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
-function cancelInput(refocus = true) { cancelDrawingGesture(); cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
+function cancelInput(refocus = true) { clearHyperlinkHover(); cancelDrawingGesture(); cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
 defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, isBodyComposing: () => composing.value })
 </script>
 
 <template>
   <div class="document-canvas-viewport">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" role="textbox" aria-label="文档画布编辑区" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerleave="() => { hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerleave="() => { clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentDrawingOverlay :objects="selectedDrawings" :layout="layout" :viewport="viewport" :disabled="!drawingsEditable()" @group="drawingGroup" @ungroup="drawingUngroup" @format="()=>{if(selectedDrawings[0])emit('drawing-operation',selectedDrawings[0])}"
@@ -1730,17 +1813,17 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @remove="removeCanvasImages" @reset="resetCanvasImage"
       @arrange="arrangeCanvasImages" @align="alignCanvasImages" />
     <DocumentTableOverlay ref="tableOverlay" :model="displayEditingModel" :layout="editingLayout" :selection="displaySelection" :viewport="viewport" :permission="permissionContext" :hover="hoverTable"
-      :floating-toolbar="tableFloatingToolbar" :disabled="composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive" @selection="select" @command="command => dispatchCommand(command)" @operation="(id, params) => emit('operation', id, params)" @preview="value => tablePreview = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
+      :floating-toolbar="tableFloatingToolbar" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)" :story-active="legacyStoryActive" @selection="select" @command="command => dispatchCommand(command)" @operation="(id, params) => { if (!readOnly) emit('operation', id, params) }" @preview="value => tablePreview = value" @drag-pointer="overlayDragPointer" @focus="focus" @notify="value => emit('notify', value)" />
     <DocumentHeadingCollapseOverlay v-if="!host && !inspectionActive && !legacyStoryActive" :model="model" :layout="layout" :viewport="viewport"
-      :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="!contentControlActive || composing || storyComposing"
+      :permission="permissionContext" :capture-input-session="captureInputSession" :disabled="readOnly || !contentControlActive || composing || storyComposing"
       @command="dispatchCommand" />
     <DocumentStructuredOverlay ref="structuredOverlay" :source="model" :model="displayEditingModel" :layout="editingLayout" :source-layout="sourceEditingLayout" :selection="displaySelection" :viewport="viewport"
       :host="host" :permission="permissionContext" :capture-input-session="captureInputSession" :code-scroll-offsets="codeScrollOffsets"
-      :inactive="legacyStoryActive || !contentControlActive" :disabled="composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
+      :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
       @command="dispatchStructuredCommand" @operation="dispatchStructuredOperation" @code-scroll="scrollCode" @focus="focusStructured" />
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
       :selection="displaySelection" :viewport="viewport" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
-      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
+      :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="readOnly || composing || storyComposing || (host?.kind === 'story' && storyReadonly)"
       @selection="selectContentControl" @command="dispatchContentControlCommand" @focus="focusContentControl" @notify="message => emit('notify', message)" />
     <Popover :open="!!noteHover" placement="bottomLeft" :title="noteHover ? `${noteHover.preview.kind === 'footnote' ? '脚注' : '尾注'} ${noteHover.preview.label}` : ''">
       <template #content>
@@ -1752,8 +1835,10 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       </template>
       <span class="document-note-preview-anchor" :style="noteHoverStyle" aria-hidden="true" />
     </Popover>
-    <Input.TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" aria-label="文档文字输入" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
-    <Input.TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
+    <DocumentHyperlinkInfoPopup v-if="hyperlinkInfo && hyperlinkInfoPosition" :info="hyperlinkInfo" :position="hyperlinkInfoPosition"
+      @action="action => emit('hyperlink-popup-action', action)" @hold="emit('hyperlink-popup-hold')" @leave="emit('hyperlink-hover-end')" />
+    <Input.TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" aria-label="文档文字输入" :readonly="readOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <Input.TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
       :title="watermarkCanvas.error.value" aria-label="水印显示错误" @close="closeWatermarkError" @pointerdown.stop />

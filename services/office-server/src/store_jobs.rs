@@ -13,7 +13,10 @@ pub(super) fn persist(connection:&Connection,job:&Job)->Result<()> {
 pub(super) fn authorize(connection:&Connection,job:&Job)->Result<()> {
     Store::active(connection,&job.user_id)?;
     permissions::authorize(connection,&job.unit_id,&job.user_id,Action::View,&Targets::whole())?;
-    permissions::authorize(connection,&job.unit_id,&job.user_id,Action::Export,&Targets::whole())?;Ok(())
+    if !matches!(job.kind,JobKind::RevisionDiff{..}) {
+        permissions::authorize(connection,&job.unit_id,&job.user_id,Action::Export,&Targets::whole())?;
+    }
+    Ok(())
 }
 impl Store {
     pub fn create_job(&self,unit:&str,user:&str,request:CreateJob)->Result<Job> {
@@ -49,8 +52,27 @@ impl Store {
     }
     pub fn job_result(&self,unit:&str,user:&str,job_id:&str)->Result<(super::MediaInfo,Vec<u8>)> {
         let job=self.job(unit,user,job_id)?;if job.status!=JobStatus::Succeeded{return Err(ApiError::new(409,"JOB_NOT_READY","The job has no successful result."));}
-        self.authorize(unit,user,Action::Export)?;
+        // A comparison is a view of two confirmed versions. Recheck their
+        // model permissions when reading the result, including removed text.
+        let source=self.snapshot(unit,user,Some(job.source_revision))?;
+        if let JobKind::RevisionDiff{from_revision}=&job.kind {
+            self.snapshot(unit,user,Some(*from_revision))?;
+        } else {
+            self.authorize(unit,user,Action::Export)?;
+            crate::model_permissions::authorize(&source.model,user,&Action::Export,&Targets::whole())?;
+        }
         self.media(unit,user,job.result_media_id.as_deref().ok_or_else(||ApiError::internal("A completed job has no persisted result."))?)
+    }
+    pub fn download_job_result(&self,unit:&str,user:&str,job_id:&str)->Result<(super::MediaInfo,Vec<u8>)> {
+        let job=self.job(unit,user,job_id)?;
+        self.authorize(unit,user,Action::Export)?;
+        let source=self.snapshot(unit,user,Some(job.source_revision))?;
+        crate::model_permissions::authorize(&source.model,user,&Action::Export,&Targets::whole())?;
+        if let JobKind::RevisionDiff{from_revision}=&job.kind {
+            let before=self.snapshot(unit,user,Some(*from_revision))?;
+            crate::model_permissions::authorize(&before.model,user,&Action::Export,&Targets::whole())?;
+        }
+        self.job_result(unit,user,job_id)
     }
     pub(crate) fn recover_jobs(&self)->Result<()> {
         let mut connection=self.connection()?;let transaction=connection.transaction()?;

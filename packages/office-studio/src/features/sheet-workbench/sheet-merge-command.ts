@@ -3,6 +3,7 @@ import { cellKey, parseCellKey, type ExcelCellView, type ExcelSheetView } from '
 import { inferSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { SHEET_NUMBER_FORMATS } from './sheet-number-format.ts'
 import { clearSheetViewCellContent, clearSpreadsheetCellContent } from './sheet-clear-command.ts'
+import { assertFormulaSpillMerge } from './sheet-formula-spill-protection.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, partitionSheetCommandCells, sheetRangesEqual, sheetRangesIntersect,
   type SheetRangeCommandInput } from './sheet-range-command.ts'
 
@@ -204,6 +205,7 @@ export function applySheetMergeCommand(
 ): SheetMergeResult {
   const plan = createSheetMergePlan(sheet.mergedRanges, ranges, action)
   assertSheetRangesEditable(sheet, plan.permissionRanges, userId)
+  if (action.kind === 'merge') assertFormulaSpillMerge(sheet, plan.added)
   const groups = partitionSheetCommandCells(plan.added, Object.values(sheet.cells).map(cell => ({ row: cell.row, col: cell.col, cell })))
   const result = resultForPlan(plan, action, groups, modelHasContent)
   if (result.requiresConfirmation || !plan.added.length && !plan.removed.length) return result
@@ -230,6 +232,7 @@ export function applySheetViewMergeCommand(
 ): SheetMergeResult {
   const plan = createSheetMergePlan(viewMergeRanges(sheet), ranges, action)
   assertSheetRangesEditable(sheet, plan.permissionRanges, userId)
+  if (action.kind === 'merge') assertFormulaSpillMerge(sheet, plan.added)
   const cells = Object.entries(sheet.cells).flatMap(([key, cell]) => {
     const position = parseCellKey(key)
     return position ? [{ ...position, cell }] : []
@@ -270,6 +273,7 @@ export function previewSheetMergeCommand(
 ): SheetMergeResult {
   const plan = createSheetMergePlan(sheet.mergedRanges, ranges, action)
   assertSheetRangesEditable(sheet, plan.permissionRanges, userId)
+  if (action.kind === 'merge') assertFormulaSpillMerge(sheet, plan.added)
   const groups = partitionSheetCommandCells(plan.added, Object.values(sheet.cells).map(cell => ({ row: cell.row, col: cell.col, cell })))
   return resultForPlan(plan, action, groups, modelHasContent)
 }

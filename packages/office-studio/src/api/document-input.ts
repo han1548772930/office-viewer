@@ -16,6 +16,10 @@ import { applyPublicDocumentNotes } from './document-input-notes'
 import { assertOfficeDocumentSnapshotCommentAnchors, readOfficeDocumentSnapshotSource } from './document-snapshot-source'
 import { validateDocumentZoomRatio } from '../features/document/services/document-zoom'
 import { readDocumentShapePublicSnapshot } from './document-shape-public'
+import { documentStoredBlockHosts } from '../features/document/model/document-block-host'
+import { resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { documentBookmarksFromContent, setDocumentBookmarks } from '../features/document/model/document-bookmark-anchors'
+import { renumberDocumentNotes } from '../features/document/notes/document-notes'
 
 function plainTextBody(text: string): { dataStream: string } {
   const stream = text.replace(/\r\n?/g, '\n').replace(/\n/g, T.paragraph)
@@ -83,6 +87,16 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   reservePublicDocumentContent(decoded.content, decoded.contentControls, claimed)
   applyPublicDocumentStories(candidate, input, resources, options, claimed)
   applyPublicDocumentNotes(candidate, input, resources, options, claimed)
+  // Current public ranges own their geometry. Older snapshot extensions can
+  // retain bookmark metadata, but cannot resurrect a range removed publicly.
+  // Install every real host before note labels change so their endpoints use
+  // the same text/rank mapping as fields and content controls.
+  setDocumentBookmarks(candidate, [
+    ...documentBookmarksFromContent(decoded.content.metadata),
+    ...documentStoredBlockHosts(candidate).flatMap(({ host }) =>
+      documentBookmarksFromContent(resolveDocumentBlockHost(candidate, host).content.metadata, host)),
+  ])
+  renumberDocumentNotes(candidate)
   // Snapshot service anchors already use the saved model's display offsets.
   // Install them after public U+FFFC references regain their current labels.
   if (extension?.comments !== undefined) candidate.comments = extension.comments

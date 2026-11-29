@@ -7,6 +7,7 @@ import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, 
 import { assertDocumentNoteReferenceOffsets, compareDocumentNoteBoundaries, remapDocumentNoteBoundaryParagraph, type DocumentNoteEditRanks } from './document-note-boundary-edit'
 import { documentTextFieldTopologyParents } from './document-text-field-topology'
 import { documentFieldNativeFlag as nativeFlag, documentFieldRetainsNestedFields } from './document-field-refresh'
+import { documentBookmarkMetadata, prepareDocumentBookmarkRangeEdit, setDocumentBookmarks } from './document-bookmark-anchors'
 import { assertDocumentNoteReferenceParagraphIds, documentNoteEmptyReplacementBoundary, documentNoteInsertionBoundary,
   documentNoteReferenceEmptyRemovalRange, documentNoteReferenceEmptyReplacementAffinity, documentNoteReferenceInsertionAffinity } from './document-note-insertion-affinity'
 
@@ -291,7 +292,7 @@ function sameFieldEndpoints(before: readonly DocumentTextField[], after: readonl
 export function transformDocumentTextFieldsForBlockRangeEdit(
   inputs: readonly DocumentBlock[], startOffset: number, endOffset: number, text: string,
   outputs: readonly DocumentBlock[] = inputs.slice(0, 1), preserveFieldId?: string,
-  model?: Pick<DocumentModel, 'blocks'>,
+  model?: Pick<DocumentModel, 'blocks'> & Partial<Pick<DocumentModel, 'metadata'>>,
   projectedNoteReferences?: readonly (readonly DocumentNoteReferenceOffset[])[],
   sourceNoteRanks?: DocumentNoteEditRanks,
 ): void {
@@ -304,7 +305,8 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
     return override ? { ...paragraph, block: override.block, text: override.text, noteReferences: override.noteReferences } : paragraph
   }))
   const ranges = rangesForParagraphs(source)
-  if (!ranges.length) return
+  const bookmarks = documentBookmarkMetadata(model?.metadata)
+  if (!ranges.length && !bookmarks.length) return
   const first = source.findIndex(paragraph => paragraph.block.id === inputParagraphs[0]!.block.id)
   const last = source.findIndex(paragraph => paragraph.block.id === inputParagraphs.at(-1)!.block.id)
   if (first < 0 || last < first) throw new RangeError('正文字段编辑的段落映射无效。')
@@ -355,6 +357,8 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   if (emptyRemoval) { editStartRank = emptyRemoval.startRank; editEndRank = emptyRemoval.endRank }
   else if (insertionAffinity) editStartRank = editEndRank = insertionAffinity.sourceRank
   if (compareDocumentNoteBoundaries(start, editStartRank, end, editEndRank) > 0) throw new RangeError('正文字段编辑的源注释引用端点倒置。')
+  const bookmarkPlan = bookmarks.length ? prepareDocumentBookmarkRangeEdit(bookmarks, source, projected, start, end, text,
+    { start: editStartRank, end: editEndRank }, { sourceBlockId: firstParagraph.block.id, insertion: insertionAffinity, replacement: replacementAffinity }) : undefined
   const parents = insertionAffinity ? documentTextFieldTopologyParents(ranges) : []
   const pointAtParentEnd = (index: number): boolean => {
     if (!insertionAffinity || ranges[index]!.startParagraph.block.id !== firstParagraph.block.id
@@ -398,6 +402,7 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
     })
   }
   rangesForParagraphs(projected, plans)
+  if (model && bookmarkPlan && JSON.stringify(bookmarkPlan) !== JSON.stringify(bookmarks)) setDocumentBookmarks(model as Pick<DocumentModel, 'metadata'>, bookmarkPlan)
   const before = new Map(source.map(paragraph => [paragraph.block.id, documentTextFields(paragraph.block)]))
   const outputIds = new Set(outputs.map(block => block.id))
   for (const paragraph of projected) {
@@ -406,7 +411,7 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   }
 }
 
-export function transformDocumentTextFieldsForBlockEdit(block: DocumentBlock, start: number, end: number, text: string, preserveFieldId?: string, model?: Pick<DocumentModel, 'blocks'>,
+export function transformDocumentTextFieldsForBlockEdit(block: DocumentBlock, start: number, end: number, text: string, preserveFieldId?: string, model?: Pick<DocumentModel, 'blocks'> & Partial<Pick<DocumentModel, 'metadata'>>,
   projectedNoteReferences?: readonly DocumentNoteReferenceOffset[], sourceNoteRanks?: DocumentNoteEditRanks): void {
   transformDocumentTextFieldsForBlockRangeEdit([block], start, end, text, [block], preserveFieldId, model,
     projectedNoteReferences === undefined ? undefined : [projectedNoteReferences], sourceNoteRanks)

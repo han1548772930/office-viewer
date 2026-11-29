@@ -1,4 +1,5 @@
 import type { CellRange, CellScalar, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import type { FormulaNumericExecutor } from './formula-numeric-runtime.ts'
 
 export interface FormulaReference {
   kind: 'cell'
@@ -22,10 +23,13 @@ export interface FormulaReferenceNode { kind: 'reference'; reference: FormulaRef
 export interface FormulaRangeNode { kind: 'range'; reference: FormulaRangeReference }
 export interface FormulaNameNode { kind: 'name'; name: string; sheetName?: string }
 export interface FormulaStructuredReferenceNode { kind: 'structured'; tableName?: string; sheetName?: string; specifier: string }
-export interface FormulaUnaryNode { kind: 'unary'; operator: '+' | '-'; operand: FormulaNode }
+export interface FormulaUnaryNode { kind: 'unary'; operator: '+' | '-' | '@'; operand: FormulaNode }
 export interface FormulaBinaryNode { kind: 'binary'; operator: string; left: FormulaNode; right: FormulaNode }
 export interface FormulaFunctionNode { kind: 'function'; name: string; arguments: FormulaNode[] }
-export type FormulaNode = FormulaLiteralNode | FormulaErrorNode | FormulaReferenceNode | FormulaRangeNode | FormulaNameNode | FormulaStructuredReferenceNode | FormulaUnaryNode | FormulaBinaryNode | FormulaFunctionNode
+export interface FormulaArrayNode { kind: 'array'; rows: FormulaNode[][] }
+export interface FormulaInvocationNode { kind: 'invocation'; callee: FormulaNode; arguments: FormulaNode[] }
+export interface FormulaSpillNode { kind: 'spill'; operand: FormulaNode }
+export type FormulaNode = FormulaLiteralNode | FormulaErrorNode | FormulaReferenceNode | FormulaRangeNode | FormulaNameNode | FormulaStructuredReferenceNode | FormulaUnaryNode | FormulaBinaryNode | FormulaFunctionNode | FormulaArrayNode | FormulaInvocationNode | FormulaSpillNode
 
 export interface FormulaCellAddress { sheetId: string; row: number; column: number }
 export interface FormulaEngineDiagnostic {
@@ -48,6 +52,11 @@ export interface FormulaRecalculationResult {
 }
 
 export interface FormulaEvaluationOptions {
+  /** Host calculation service supplies a resumable Rust numeric boundary. */
+  numericKernel?: FormulaNumericExecutor
+  /** Cumulative workbook output budget, independent of each array's shape. */
+  maxCalculatedCells?: number
+  randomSeed?: number
   /** Display formatting uses the host region; scalar formula results are locale independent. */
   numberFormatLocale?: string
   /** A fixed clock value for deterministic evaluation and consistent recalculation. */
@@ -59,14 +68,27 @@ export interface FormulaEvaluationOptions {
   /** Full ranges, including blank cells and intersecting merged regions. Supply
    * this for sparse/whole-axis queries rather than enumerating cell permissions. */
   canReadRange?: (sheet: SpreadsheetSheet, range: CellRange) => boolean
+  /** A spill is an atomic calculated range; the host applies edit/permission policy. */
+  canSpillRange?: (sheet: SpreadsheetSheet, range: CellRange) => boolean
 }
 export interface FormulaResolvedReference { kind: 'reference'; sheetId: string; sheetName: string; range: CellRange }
 export type FormulaValueResolver = ((sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue) & {
+  numericKernel?: FormulaNumericExecutor
+  random?: () => number
   canReadRange?: (sheet: SpreadsheetSheet, range: CellRange) => boolean
+  arrayAt?: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaArrayResult | undefined
+  /** Sparse calculated footprints intersecting a requested source range, including newly spilled blanks. */
+  calculatedRanges?: (sheet: SpreadsheetSheet, range: CellRange) => Array<FormulaCellAddress & { rows: number; columns: number }>
+  presentationAt?: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaPresentation | undefined
 }
 
 export interface FormulaErrorValue { kind: 'error'; code: string }
 export type FormulaValue = CellScalar | FormulaErrorValue
+export type FormulaPresentation =
+  | { version: 1; kind: 'hyperlink'; target: string; tooltip?: string }
+  | { version: 1; kind: 'image'; source: string; alternateText: string; sizing: 0 | 1 | 2 | 3; width?: number; height?: number }
+/** Calculated values only. These objects never become author cell values. */
+export interface FormulaArrayResult { kind: 'array'; rows: number; columns: number; values: FormulaValue[]; presentations?: Record<number, FormulaPresentation> }
 
 export function formulaCellKey(address: FormulaCellAddress): string {
   return `${address.sheetId}!${address.row}:${address.column}`

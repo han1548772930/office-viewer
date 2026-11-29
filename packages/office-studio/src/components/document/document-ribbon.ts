@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { DocumentBlock, DocumentModel } from '../../domain/model'
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowUp, Bold, Brush, CalendarDays, ChevronDown,
+  AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowUp, Bold, Bookmark, Brush, CalendarDays, ChevronDown,
   ClipboardPaste, CodeXml, Columns3, Copy, Expand, FileCog, Grid2X2, ImagePlus,
   IndentDecrease, IndentIncrease, Italic, Layers2, Link, List, ListOrdered, ListTodo, ListTree, LockKeyhole, MessageSquarePlus,
   Minimize, Omega, Palette, PanelTop, Printer, Redo2, RemoveFormatting, Scissors, Search, FileText,
@@ -57,6 +57,7 @@ export interface DocumentRibbonContext {
   clearFormatting?: { available: boolean; reason?: string }
   clipboard?: { copy: boolean; cut: boolean; paste: boolean }
   hyperlink?: DocumentHyperlinkSelectionState
+  bookmarks?: { disabled: boolean; reason?: string }
   lastTextColor?: string
   lastHighlightColor?: string
   defaultTextColor?: string
@@ -267,6 +268,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { ...action('doc-emoji', '表情', Smile, 'doc.operation.open-characters', 'emoji', { order: 5, disabled: context.editingDisabled, gridLayout: { row: 1, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'emoji', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: context.editingDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled, gridLayout: { row: 1, column: 4 } }),
+      action('doc-bookmarks', '书签', Bookmark, 'doc.operation.open-bookmarks', undefined, { order: 0.1, disabled: context.bookmarks?.disabled,
+        disabledReason: context.bookmarks?.reason, gridLayout: { row: 2, column: 5, showLabel: true } }),
       action('doc-link', '链接', Link, 'doc.operation.show-hyper-link-edit-popup', undefined, { order: 1,
         disabled: context.hyperlink ? !context.hyperlink.available : context.editingDisabled || !state.hasSelection,
         disabledReason: context.hyperlink?.reason, shortcut: 'Ctrl+K', gridLayout: { row: 1, column: 5 } }),

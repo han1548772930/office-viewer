@@ -44,6 +44,8 @@ import { SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, registerDocumentHeadingCollapse
 import { disposeDocumentTocLayouts } from './document-toc-layout'
 import { cancelDocumentTocPagination } from './document-toc-pagination'
 import { registerDocumentHeaderFooterCommands } from './document-header-footer-commands'
+import { DOCUMENT_HYPERLINK_OPERATIONS, disposeDocumentHyperlinkEditors, getDocumentHyperlinkEditorOwner,
+  registerDocumentHyperlinkOperations, resolveDocumentHyperlinkOperationUnitId } from './document-hyperlink-operations'
 import { captureDocumentHeaderFooterEditorTarget, documentHeaderFooterEditorTargetCurrent, disposeDocumentHeaderFooterEditors } from './document-header-footer-editors'
 import { isDocumentHeaderFooterCommand, resolveDocumentHeaderFooterRequest } from '../features/document/controllers/document-header-footer-editor'
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards'
@@ -61,6 +63,8 @@ import { parseDocumentInputSelectionRequest, prepareCollapsedDocumentInputFormat
   type DocumentInputSelectionRequest } from './document-input-commands.ts'
 import { documentSelectionAtBodyRange } from './document-indexed-input.ts'
 import { documentContentControlCommandIsTextInput } from '../features/document/services/content-control-editing.ts'
+import { isDocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
+import { assertDocumentBodySerializable } from './document-body-codec'
 import { applyDocumentEditorCommand, assertDocumentEditorCommandRequest, DOCUMENT_EDITOR_COMMAND_LABELS, resolveDocumentEditorSelection,
   type DocumentEditorCommandRequest, type DocumentEditorCommandResult } from './document-editor-commands.ts'
 import type { DocumentImage } from '../features/document/model/document-model'
@@ -202,6 +206,8 @@ import { SlicerMemberQueryService, type SlicerMemberQueryOptions } from '../feat
 import { reconcileSlicerConnectionResources } from '../features/slicer/slicer-connections-lifecycle.ts'
 import { assertSlicerFilterPermission, assertSlicerViewPermission } from '../features/slicer/slicer-permissions.ts'
 import { recalculateWorkbookFormulas } from '../features/formula/index.ts'
+import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
+import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { clearFilter, refreshAutoFilter, setAutoFilter, setFilterCriteria, sortRange, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type ConfigureSheetFilterInput } from '../features/sheet-sort-filter/sheet-data-panel-state'
 import { OfficeComputeClient } from '../compute/client.ts'
@@ -220,6 +226,9 @@ import { registerDocumentLatexCommands } from './document-latex-commands'
 import { disposeDocumentLatexTemplateEditors } from './document-latex-template-editors'
 import { disposeDocumentLatexPopupEditors } from './document-latex-popup-editors'
 import { registerDocumentImageCommands } from './document-image-commands'
+import { DOCUMENT_SEARCH_REPLACE_COMMAND, assertDocumentSearchReplaceRequest, registerDocumentSearchCommands,
+  type DocumentSearchReplaceRequest, type DocumentSearchReplaceResult } from './document-search-commands'
+import type { DocumentContentSearchReplacement } from '../features/document/services/document-content-search'
 import { disposeDocumentImageEditors, cancelDocumentImageTasksForSource } from './document-image-editors'
 import { documentNoteCommandId, DocumentNoteCommandRejectedError, mapDocumentNoteLocation, registerDocumentNoteCommands,
   type DocumentNoteCommandContext, type DocumentNoteCommandParams, type DocumentNoteCommandResult } from './document-note-commands'
@@ -1129,7 +1138,7 @@ export class OfficeStudio {
     const automatic = before.calculationMode !== 'manual' || after.calculationMode !== 'manual'
     const shouldRecalculate = typeof options === 'boolean' ? options || automatic : options.recalculate ?? automatic
     const recalculated = shouldRecalculate
-      ? recalculateWorkbookFormulas(after, before, { numberFormatLocale: this.regionalSettings.region.value }).workbook
+      ? recalculateWorkbookFormulas(after, before, { numberFormatLocale: this.regionalSettings.region.value, ...sheetFormulaHostPolicy(this.currentUserId) }).workbook
       : after
     for (const sheet of recalculated.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, recalculated)
     const tableFilterTime = Date.now(), tableFilterSheets = new Map(recalculated.sheets.map(sheet => [sheet.id, sheet]))
@@ -1409,6 +1418,51 @@ export class OfficeStudio {
     return { ...result, selectionCurrent }
   }
 
+  private commitDocumentSearchReplacement(request: DocumentSearchReplaceRequest, plan: DocumentContentSearchReplacement): DocumentSearchReplaceResult {
+    this.assertAlive()
+    const current = this.getDocumentModel(request.unitId)
+    if (!current) throw new RangeError('替换所属文档已关闭。')
+    const revision = this.getDocumentRevision(request.unitId), savepoint = this.editor.history.captureSavepoint(request.unitId)
+    const history = this.editor.history.units[request.unitId], sourceInput = this.documentInput.get(request.unitId)
+    const activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind, userId = this.currentUserId
+    let inputGeneration = sourceInput?.generation, initialPublication = true
+    const selection = plan.selection ? cloneDocumentSelection(plan.selection) : undefined
+    const host = plan.host ? { ...plan.host } : undefined
+    const restoreSelection = (direction: 'undo' | 'redo') => {
+      if (initialPublication) { initialPublication = false; return }
+      const model = this.getDocumentModel(request.unitId), input = this.documentInput.get(request.unitId)
+      if (!model || this.disposed || this.currentUserId !== userId || this._activeDocumentId !== request.unitId
+        || this.editor.state.activeKind !== 'document' || this.editor.history.units[request.unitId] !== history
+        || this.editor.history.captureSavepoint(request.unitId).generation !== savepoint.generation || input?.valid
+        || !equivalentDocumentContent(model, direction === 'undo' ? current : plan.model)) return
+      const location = direction === 'undo' ? sourceInput?.valid ? cloneDocumentInputSession(sourceInput).location : undefined
+        : selection ? documentInputLocation(cloneDocumentSelection(selection), undefined, host) : undefined
+      if (!location) return
+      this.documentInput.select(request.unitId, location, this.getDocumentRevision(request.unitId))
+      this.publishDocumentInputState(request.unitId)
+    }
+    const changed = plan.changed && this.commitDocumentTransaction(request.unitId, '查找替换', model => {
+      const candidate = cloneModel(plan.model)
+      for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
+      Object.assign(model, candidate)
+      model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/gu, '').length, 0)
+    }, false, undefined, restoreSelection)
+    const modelRevision = revision + (changed ? 1 : 0)
+    const currentContext = () => !this.disposed && this.currentUserId === userId && this._activeDocumentId === activeId
+      && this.editor.state.activeKind === activeKind && this.getDocumentRevision(request.unitId) === modelRevision
+      && this.editor.history.units[request.unitId] === history
+      && this.editor.history.captureSavepoint(request.unitId).generation === savepoint.generation
+      && this.documentInput.get(request.unitId)?.generation === inputGeneration
+    if (changed && selection && activeKind === 'document' && activeId === request.unitId && currentContext()) {
+      this.documentInput.select(request.unitId, documentInputLocation(selection, undefined, host), modelRevision)
+      inputGeneration = this.documentInput.get(request.unitId)?.generation
+      this.publishDocumentInputState(request.unitId)
+    }
+    return { success: plan.success, failure: plan.failure, changed, modelRevision, inputGeneration,
+      selectionCurrent: !!selection && currentContext() && activeKind === 'document' && activeId === request.unitId,
+      ...(selection ? { selection } : {}), ...(host ? { host } : {}) }
+  }
+
   /** The ten note commands share one candidate, content-history entry and checked input publication. */
   commitDocumentNoteMutation(input: DocumentNoteCommandContext, request: DocumentNoteMutationRequest): DocumentNoteCommandResult {
     this.assertAlive()
@@ -1588,6 +1642,7 @@ export class OfficeStudio {
       disposeDocumentLatexTemplateEditors(this, id)
       disposeDocumentLatexPopupEditors(this, id)
       disposeDocumentHeaderFooterEditors(this, id)
+      disposeDocumentHyperlinkEditors(this, id)
       cancelDocumentTocPagination(this, id); disposeDocumentTocLayouts(this, id)
       disposeDocumentTocDialogEditors(this, id)
       this.documentFieldCacheAdapters.delete(id)
@@ -1615,6 +1670,7 @@ export class OfficeStudio {
     clearDocumentShapeEditors(this)
     disposeDocumentImageEditors(this)
     disposeDocumentHeaderFooterEditors(this)
+    disposeDocumentHyperlinkEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this)
     disposeDocumentTocDialogEditors(this)
     this.releaseDocumentWatermarkEditors()
@@ -1820,6 +1876,7 @@ export class OfficeStudio {
     const sourceCurrent = !Object.hasOwn(request, 'inputGeneration') || request.inputGeneration === generation
     if (isDocumentTableMutation(commandId) && !sourceCurrent) throw new Error('表格命令的输入选区已改变，请重新执行。')
     if (isDocumentShapeCommandId(commandId) && !sourceCurrent) throw new Error('形状命令的输入选区已改变，请重新执行。')
+    if (isDocumentBookmarkCommand(request.command) && !sourceCurrent) throw new Error('书签命令的输入选区已改变，请重新执行。')
     if (documentContentControlCommandIsTextInput(request.command) && !sourceCurrent) throw new Error('输入选区已更改，请重新执行编辑。')
     const fieldRefresh = request.command.id === 'doc.command.refresh-header-footer-fields' || request.command.id === 'doc.command.update-selected-fields' ? request.command : undefined
     const tocRefresh = request.command.id === 'doc.command.update-table-of-contents' || request.command.id === 'doc.command.delete-table-of-contents'
@@ -1844,7 +1901,7 @@ export class OfficeStudio {
     }
     const globalCommand = request.command.id === 'doc.command.set-section-header-footer' || request.command.id === 'doc.command.set-section-setup'
       || request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
-      || request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND || !!fieldRefresh || tocRefresh
+      || request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND || isDocumentBookmarkCommand(request.command) || !!fieldRefresh || tocRefresh
     // Global commands still operate on the full model. Their view selection
     // retains its independent block host instead of being resolved as body text.
     const selectionHost = request.selectionHost !== undefined ? request.selectionHost ?? undefined
@@ -2273,12 +2330,17 @@ export class OfficeStudio {
       const sheet = model.sheets.find((item) => item.id === sheetId)
       if (!sheet) throw new Error(`Worksheet not found: ${sheetId}`)
       const positions: Array<{ row: number; column: number }> = []
+      // Undefined members are skipped by setValues. They cannot authorize an
+      // anchor replacement while another member overwrites its calculated child.
+      for (let row = range.startRow; row <= range.endRow; row++) for (let column = range.startColumn; column <= range.endColumn; column++) {
+        if (values[row - range.startRow]?.[column - range.startColumn] !== undefined) positions.push({ row, column })
+      }
+      assertFormulaSpillContentEdit(sheet, positions.map(({ row, column }) => ({ startRow: row, endRow: row, startCol: column, endCol: column })))
       for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startColumn; col <= range.endColumn; col++) {
         const cell = values[row - range.startRow]?.[col - range.startColumn]
         if (cell === undefined) continue
         const key = `${row}:${col}`
         sheet.cells[key] = applyCellValue(sheet.cells[key], row, col, cell, model, sheet)
-        positions.push({ row, column: col })
       }
       const validation = validateSheetDataValidationChanges(model, sheetId, positions, sheetValidationSourceReader(this.currentUserId), this.regionalSettings.region.value)
       if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '输入值未通过数据验证，数据没有修改。')
@@ -2734,6 +2796,8 @@ export class OfficeStudio {
     registerDocumentHeadingCollapseCommand(this, request => this.commitDocumentEditorCommand(SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, request))
     registerDocumentZoomCommands(this, params => this.publishDocumentZoomRatio(params))
     registerDocumentHeaderFooterCommands(this)
+    registerDocumentHyperlinkOperations(this)
+    registerDocumentSearchCommands(this, (request, plan) => this.commitDocumentSearchReplacement(request, plan))
     this.registerCommand<{ unitId: string; startOffset: number; endOffset: number; text?: string; expectedRevision?: number }, boolean>('doc.command.replace-range', ({ unitId, startOffset, endOffset, text = '', expectedRevision }) => this.commitIndexedDocumentInput(unitId, startOffset, endOffset, text, expectedRevision))
     registerDocumentContentControlCommands(this)
     registerDocumentCustomXmlCommands(this)
@@ -2929,6 +2993,46 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    if (DOCUMENT_HYPERLINK_OPERATIONS.some(id => id === commandId)) {
+      const operation = DOCUMENT_HYPERLINK_OPERATIONS.find(id => id === commandId)!
+      if (params !== undefined) assertDocumentBodySerializable(params)
+      const unitId = resolveDocumentHyperlinkOperationUnitId(this, operation, params)
+      if (!unitId) return undefined
+      const source = this.getDocumentModel(unitId), revision = this.getDocumentRevision(unitId), history = this.editor.history.units[unitId],
+        generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined,
+        inputGeneration = this.documentInput.get(unitId)?.generation, signature = workbookCommandParamsSignature(params),
+        editor = getDocumentHyperlinkEditorOwner(this, unitId), userId = this.currentUserId,
+        activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
+      return { unitId, assertCurrent: () => {
+        if (params !== undefined) assertDocumentBodySerializable(params)
+        if (this.disposed || resolveDocumentHyperlinkOperationUnitId(this, operation, params) !== unitId
+          || this.getDocumentModel(unitId) !== source || this.getDocumentRevision(unitId) !== revision
+          || this.editor.history.units[unitId] !== history || source && this.editor.history.captureSavepoint(unitId).generation !== generation
+          || this.documentInput.get(unitId)?.generation !== inputGeneration || getDocumentHyperlinkEditorOwner(this, unitId) !== editor
+          || this.currentUserId !== userId || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
+          || workbookCommandParamsSignature(params) !== signature) {
+          throw new RangeError('链接操作的文档、参数、历史、输入位置或界面宿主已改变。')
+        }
+      } }
+    }
+    if (commandId === DOCUMENT_SEARCH_REPLACE_COMMAND && params !== undefined) {
+      assertDocumentSearchReplaceRequest(params)
+      const unitId = params.unitId, source = this.getDocumentModel(unitId), revision = this.getDocumentRevision(unitId)
+      const history = this.editor.history.units[unitId], generation = this.editor.history.captureSavepoint(unitId).generation
+      const inputGeneration = this.documentInput.get(unitId)?.generation, signature = workbookCommandParamsSignature(params)
+      const activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind, userId = this.currentUserId
+      return { unitId, assertCurrent: () => {
+        assertDocumentSearchReplaceRequest(params)
+        if (this.disposed || params.unitId !== unitId || this.getDocumentModel(unitId) !== source
+          || this.getDocumentRevision(unitId) !== revision || this.editor.history.units[unitId] !== history
+          || this.editor.history.captureSavepoint(unitId).generation !== generation
+          || this.documentInput.get(unitId)?.generation !== inputGeneration || this.currentUserId !== userId
+          || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
+          || workbookCommandParamsSignature(params) !== signature) {
+          throw new RangeError('替换执行前的文档、参数、历史或输入位置已改变，请重新查找。')
+        }
+      } }
+    }
     if (Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(id => id === commandId)) {
       const target = resolveDocumentShapeUiTarget(this, params), signature = workbookCommandParamsSignature(params),
         editor = getDocumentShapeEditorOwner(this, target.target.unitId)
@@ -2944,14 +3048,19 @@ export class OfficeStudio {
     if (isDocumentTableMutation(commandId)) return this.captureDocumentTableCommandTarget(commandId, params)
     const watermark = commandId === DOCUMENT_WATERMARK_COMMAND
     const print = commandId === DOCUMENT_PRINT_COMMAND
+    const bookmark = isDocumentBookmarkCommand({ id: commandId })
     if (watermark) assertDocumentWatermarkCommandParams(params)
     if (print) assertDocumentPrintCommandParams(params)
-    const watermarkParams = watermark || print ? workbookCommandParamsSignature(params) : undefined
+    if (bookmark) {
+      assertDocumentBodySerializable(params)
+      assertDocumentEditorCommandRequest(params as DocumentEditorCommandRequest, commandId)
+    }
+    const guardedParams = watermark || print || bookmark ? workbookCommandParamsSignature(params) : undefined
     const zoom = commandId === DOCUMENT_ZOOM_COMMANDS.SetRatio || commandId === DOCUMENT_ZOOM_COMMANDS.SetRatioCommand
     const headerFooter = isDocumentHeaderFooterCommand(commandId)
     const tocCommand = commandId === DOCUMENT_TOC_INSERT_COMMAND || commandId === DOCUMENT_TOC_UPDATE_COMMAND
       || commandId === DOCUMENT_TOC_DELETE_COMMAND || commandId === DOCUMENT_TOC_DIALOG_OPERATION || commandId === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND
-    if (!zoom && !headerFooter && !tocCommand && !watermark && !print && commandId !== DOCUMENT_PAGE_SETUP_COMMAND) return undefined
+    if (!zoom && !headerFooter && !tocCommand && !watermark && !print && !bookmark && commandId !== DOCUMENT_PAGE_SETUP_COMMAND) return undefined
     const headerFooterTarget = headerFooter ? captureDocumentHeaderFooterEditorTarget(this,
       resolveDocumentHeaderFooterRequest(commandId, params)) : undefined
     const resolveUnitId = () => zoom ? resolveDocumentZoomCommand(commandId, params, this._activeDocumentId).unitId
@@ -2960,20 +3069,25 @@ export class OfficeStudio {
     const unitId = resolveUnitId(), source = this.getDocumentModel(unitId)
     const generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined
     const history = this.editor.history.units[unitId]
-    const revision = (tocCommand || watermark || print) && source ? this.getDocumentRevision(unitId) : undefined
-    const inputGeneration = (tocCommand || watermark || print) && source ? this.getDocumentInputState(unitId)?.generation : undefined
+    const revision = (tocCommand || watermark || print || bookmark) && source ? this.getDocumentRevision(unitId) : undefined
+    const inputGeneration = (tocCommand || watermark || print || bookmark) && source ? this.getDocumentInputState(unitId)?.generation : undefined
     const userId = this.currentUserId, activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
     const printOwner = print ? getDocumentPrintEditorOwner(this, unitId) : undefined
     if (print && source) this.assertCanPrintDocument(unitId)
     return { unitId, assertCurrent: () => {
       if (watermark) assertDocumentWatermarkCommandParams(params)
       if (print) assertDocumentPrintCommandParams(params)
+      if (bookmark) {
+        assertDocumentBodySerializable(params)
+        assertDocumentEditorCommandRequest(params as DocumentEditorCommandRequest, commandId)
+      }
       if (resolveUnitId() !== unitId || this.getDocumentModel(unitId) !== source || this.editor.history.units[unitId] !== history
         || source && this.editor.history.captureSavepoint(unitId).generation !== generation
         || tocCommand && (this.currentUserId !== userId || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
           || source && (this.getDocumentRevision(unitId) !== revision || this.getDocumentInputState(unitId)?.generation !== inputGeneration))
-        || (watermark || print) && (this.currentUserId !== userId || workbookCommandParamsSignature(params) !== watermarkParams
+        || (watermark || print || bookmark) && (this.currentUserId !== userId || workbookCommandParamsSignature(params) !== guardedParams
           || source && (this.getDocumentRevision(unitId) !== revision || this.getDocumentInputState(unitId)?.generation !== inputGeneration))
+        || bookmark && (this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind)
         || print && (this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind)
         || print && getDocumentPrintEditorOwner(this, unitId) !== printOwner
         || headerFooterTarget && !documentHeaderFooterEditorTargetCurrent(this, headerFooterTarget)) {

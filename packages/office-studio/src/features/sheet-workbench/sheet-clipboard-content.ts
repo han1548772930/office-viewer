@@ -5,6 +5,7 @@ import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { SheetImageSourceNeedsPreparationError } from '../sheet-images/sheet-image-public.ts'
+import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentation } from '../formula/formula-presentation.ts'
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const CSS_UNIT_FACTORS: Readonly<Record<string, number>> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }
@@ -88,7 +89,7 @@ function cellCss(cell: SpreadsheetCell): string {
 }
 function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): string {
   if (!cell) return ''
-  if (formulaOnly || cell.formula) return escapeHtml(displayText(cell, formulaOnly)).replace(/\r\n?|\n/g, '<br>')
+  if (formulaOnly || cell.formula && !readFormulaPresentation(cell)) return escapeHtml(displayText(cell, formulaOnly)).replace(/\r\n?|\n/g, '<br>')
   const runs = cell.richText
   const text = runs?.length && runs.every(run => typeof run.text === 'string')
     ? runs.map(run => {
@@ -96,9 +97,14 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
       return typeof run.hyperlink === 'string' && safeHref(run.hyperlink) ? `<a href="${escapeHtml(run.hyperlink)}">${text}</a>` : text
     }).join('')
     : escapeHtml(displayText(cell, false)).replace(/\r\n?|\n/g, '<br>')
-  const linked = cell.hyperlink ? `<a href="${escapeHtml(cell.hyperlink)}">${text}</a>` : text
-  const image = cell.image
-  return image ? `${linked}<img src="${escapeHtml(image.resource.source)}" width="${image.resource.width}" height="${image.resource.height}" alt="${escapeHtml(image.altText)}" title="${escapeHtml(image.title)}">` : linked
+  const hyperlink = effectiveFormulaHyperlink(cell)
+  const linked = hyperlink && safeHref(hyperlink) ? `<a href="${escapeHtml(hyperlink)}">${text}</a>` : text
+  const image = effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
+  const calculated = readFormulaPresentation(cell)
+  const dimensions = calculated?.kind === 'image'
+    ? calculated.sizing === 3 ? `${calculated.width && calculated.width > 0 ? ` width="${calculated.width}"` : ''}${calculated.height && calculated.height > 0 ? ` height="${calculated.height}"` : ''}` : ''
+    : image ? ` width="${image.resource.width}" height="${image.resource.height}"` : ''
+  return image ? `${linked}<img src="${escapeHtml(image.resource.source)}"${dimensions} alt="${escapeHtml(image.altText)}" title="${escapeHtml(image.title)}">` : linked
 }
 
 /** The plain flavour contains evaluated values; the internal HTML token selects the complete snapshot. */

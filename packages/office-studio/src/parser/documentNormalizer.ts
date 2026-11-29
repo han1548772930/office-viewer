@@ -19,6 +19,7 @@ import { projectDocumentStoryBlocks } from '../features/document/model/document-
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { normalizeNativeDocumentContentControls } from './documentContentControls'
 import { normalizeDocumentStructures } from './documentStructures'
+import { assertHydratedDocumentBookmarks, normalizeNativeDocumentBookmarks } from './documentBookmarks'
 import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
 import { parsedDocumentTextProjection, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
@@ -589,7 +590,8 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, documentWatermark: _documentWatermark,
+  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, nativeBookmarks: _nativeBookmarks,
+    nativeBookmarkSource: _nativeBookmarkSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
@@ -604,8 +606,14 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   }
   const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls)
   if (nativeControls) result.metadata.nativeContentControlSource = nativeControls
+  const nativeBookmarks = normalizeNativeDocumentBookmarks(result, data.nativeBookmarks)
+  if (nativeBookmarks || data.nativeBookmarkSource) result.metadata.nativeBookmarkSource = {
+    version: 1, hydratedCount: nativeBookmarks?.hydratedCount ?? 0,
+    unmapped: [...(data.nativeBookmarkSource?.unmapped ?? []), ...(nativeBookmarks?.unmapped ?? [])],
+  }
   const structures = normalizeDocumentStructures(result)
   if (structures) result.metadata.nativeStructureSource = structures
+  assertHydratedDocumentBookmarks(result)
   if (data.documentWatermark !== undefined) applyImportedDocumentWatermark(result, data.documentWatermark)
   if (data.documentShapes !== undefined || data.documentCharts !== undefined || data.documentDrawingState !== undefined) applyImportedDocumentShapes(result, data.documentShapes, data.documentDrawingState, (value, shapeId) => normalizeDocument({ ...envelope,
     payload: { ...envelope.payload, data: { ...record(value), documentId: `shape-text-${shapeId}`,

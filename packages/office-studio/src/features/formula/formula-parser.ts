@@ -2,7 +2,7 @@ import type { FormulaNode, FormulaRangeReference, FormulaReference } from './for
 import { readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas.ts'
 import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
 
-type TokenKind = 'number' | 'string' | 'reference' | 'range' | 'identifier' | 'structured' | 'operator' | 'leftParen' | 'rightParen' | 'separator' | 'colon' | 'percent' | 'error' | 'eof'
+type TokenKind = 'number' | 'string' | 'reference' | 'range' | 'identifier' | 'structured' | 'operator' | 'leftParen' | 'rightParen' | 'leftBrace' | 'rightBrace' | 'separator' | 'colon' | 'percent' | 'spill' | 'error' | 'eof'
 interface Token { kind: TokenKind; text: string; reference?: FormulaReference; range?: FormulaRangeReference; sheetName?: string }
 
 export class FormulaSyntaxError extends Error {
@@ -59,7 +59,7 @@ function tokenize(source: string): PositionedToken[] {
     if (qualifier) {
       if (qualifier.external || qualifier.threeDimensional) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unresolved external or three-dimensional name scope', start)
       index = qualifier.end
-      const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!)/i.exec(source.slice(index))
+      const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!|SPILL!|CALC!|GETTING_DATA)/i.exec(source.slice(index))
       if (error) { index += error[0].length; push('error', error[0].toUpperCase(), start); continue }
       const name = /^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*/u.exec(source.slice(index))?.[0]
       if (!name) throw new FormulaSyntaxError('FORMULA_NAME', 'Expected a name after sheet qualifier', index)
@@ -87,8 +87,11 @@ function tokenize(source: string): PositionedToken[] {
       push('string', value, start)
       continue
     }
+    if (character === '#' && ['reference', 'range', 'rightParen', 'rightBrace', 'identifier'].includes(tokens.at(-1)?.kind ?? '')) {
+      index += 1; push('spill', character, start); continue
+    }
     if (character === '#') {
-      const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!)/i.exec(source.slice(index))
+      const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!|SPILL!|CALC!|GETTING_DATA)/i.exec(source.slice(index))
       if (!error) throw new FormulaSyntaxError('FORMULA_SYNTAX', 'Unknown formula error token', start)
       index += error[0].length
       push('error', error[0].toUpperCase(), start)
@@ -114,9 +117,11 @@ function tokenize(source: string): PositionedToken[] {
       push('operator', twoCharacterOperator === '!=' ? '<>' : twoCharacterOperator, start)
       continue
     }
-    if ('+-*/^&=<>'.includes(character)) { index += 1; push('operator', character, start); continue }
+    if ('+-*/^&=<>@'.includes(character)) { index += 1; push('operator', character, start); continue }
     if (character === '(') { index += 1; push('leftParen', character, start); continue }
     if (character === ')') { index += 1; push('rightParen', character, start); continue }
+    if (character === '{') { index += 1; push('leftBrace', character, start); continue }
+    if (character === '}') { index += 1; push('rightBrace', character, start); continue }
     if (character === ',' || character === ';') { index += 1; push('separator', character, start); continue }
     if (character === ':') { index += 1; push('colon', character, start); continue }
     if (character === '%') { index += 1; push('percent', character, start); continue }
@@ -173,8 +178,8 @@ class Parser {
     return node
   }
   private parseUnary(): FormulaNode {
-    if (this.peek().kind === 'operator' && ['+', '-'].includes(this.peek().text)) {
-      const operator = this.take().text as '+' | '-'
+    if (this.peek().kind === 'operator' && ['+', '-', '@'].includes(this.peek().text)) {
+      const operator = this.take().text as '+' | '-' | '@'
       return { kind: 'unary', operator, operand: this.parseUnary() }
     }
     return this.parsePower()
@@ -186,7 +191,12 @@ class Parser {
   }
   private parsePostfix(): FormulaNode {
     let node = this.parsePrimary()
-    while (this.accept('percent')) node = { kind: 'binary', operator: '/', left: node, right: { kind: 'literal', value: 100 } }
+    for (;;) {
+      if (this.accept('percent')) node = { kind: 'binary', operator: '/', left: node, right: { kind: 'literal', value: 100 } }
+      else if (this.accept('spill')) node = { kind: 'spill', operand: node }
+      else if (this.accept('leftParen')) node = { kind: 'invocation', callee: node, arguments: this.parseArguments() }
+      else break
+    }
     if (this.accept('colon')) {
       const end = this.parsePrimary()
       if (node.kind === 'reference' && end.kind === 'reference') {
@@ -219,15 +229,22 @@ class Parser {
       this.expect('rightParen')
       return node
     }
+    if (token.kind === 'leftBrace') {
+      const rows: FormulaNode[][] = [[]]
+      if (this.accept('rightBrace')) throw new FormulaSyntaxError('FORMULA_ARRAY', 'Array constants cannot be empty', token.position)
+      for (;;) {
+        rows.at(-1)!.push(this.parseComparison())
+        if (this.accept('rightBrace')) break
+        const separator = this.expect('separator')
+        if (separator.text === ';') rows.push([])
+      }
+      if (rows.some(row => row.length !== rows[0]!.length)) throw new FormulaSyntaxError('FORMULA_ARRAY', 'Array rows must have the same width', token.position)
+      return { kind: 'array', rows }
+    }
     if (token.kind === 'identifier') {
       if (this.peek().kind === 'structured') return { kind: 'structured', tableName: token.text, sheetName: token.sheetName, specifier: this.take().text }
       if (this.accept('leftParen')) {
-        const args: FormulaNode[] = []
-        if (!this.accept('rightParen')) {
-          do { args.push(this.parseComparison()) } while (this.accept('separator'))
-          this.expect('rightParen')
-        }
-        return { kind: 'function', name: token.text.toLocaleUpperCase(), arguments: args }
+        return { kind: 'function', name: token.text.replace(/^(?:_(?:xlfn|xlws|xleta)\.)+/i, '').toUpperCase(), arguments: this.parseArguments() }
       }
       const upper = token.text.toLocaleUpperCase()
       if (!token.sheetName && upper === 'TRUE') return { kind: 'literal', value: true }
@@ -235,6 +252,16 @@ class Parser {
       return { kind: 'name', name: token.text, sheetName: token.sheetName }
     }
     throw new FormulaSyntaxError('FORMULA_SYNTAX', `Unexpected token ${token.text || 'end of formula'}`, token.position)
+  }
+  private parseArguments(): FormulaNode[] {
+    const args: FormulaNode[] = []
+    if (this.accept('rightParen')) return args
+    for (;;) {
+      if (this.peek().kind === 'separator' || this.peek().kind === 'rightParen') args.push({ kind: 'literal', value: null })
+      else args.push(this.parseComparison())
+      if (this.accept('rightParen')) return args
+      this.expect('separator')
+    }
   }
 }
 

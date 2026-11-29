@@ -30,6 +30,7 @@ import type { DocumentTableCommand, DocumentTableStylePatch } from './table-comm
 import { createDocumentTableViewSelection, rebaseDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
 import { applyDocumentPasteDestinationStyle, type DocumentPasteDestinationStyle } from '../services/document-clipboard'
+import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../services/document-bookmark-paste'
 import { validateDocumentRunPatch } from '../model/document-run-range'
 import { documentTableCellBlocks, documentTableCellContentContainers, documentTableContinuationEntries, rebindDocumentTableContinuations } from '../model/document-table-continuations'
 import { documentTableTextOriginCells } from '../model/document-table-text-origin'
@@ -991,6 +992,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
 
   const model = cloneModel(before)
   const copies = copyDocumentBlocksForPaste(sourceBlocks,{source:before,destination:model,permission:context}), incomingTable = sourceGrid ? tableForBlock(copies[0]!)! : undefined
+  const pastedBookmarks = takeDocumentPasteBookmarks(copies)
   const incomingGrid = incomingTable && documentTableGrid(incomingTable)
   const destinationBlock = findDocumentBlock(model, view.tableId)!
   const destinationTable = tableForBlock(destinationBlock)!, destinationGrid = documentTableGrid(destinationTable)
@@ -1044,6 +1046,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
   reconcileDocumentContentControlTableRows(before, model)
   reconcileDocumentContentControlBlockEdits(before, model, { selection, absorbAdjacentInsertions: false })
   reconcileDocumentTableAnchors(before, model, collapsedSelection(next.anchor))
+  publishDocumentPasteBookmarks(model, pastedBookmarks)
   for (const ancestor of documentBlockAncestry(model, view.tableId) ?? []) delete ancestor.metadata.html
   const previousCells = new Map(grid.anchors.map(owner => [owner.cell.id, owner.cell]))
   const changedCellTargets = afterGrid.anchors.flatMap(owner => JSON.stringify(previousCells.get(owner.cell.id)?.style) !== JSON.stringify(owner.cell.style)

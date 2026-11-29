@@ -109,9 +109,14 @@ export class OfficeServerClient {
     const value = await this.request(this.unit(unitId) + '/history?limit=100' + (beforeRevision === undefined ? '' : `&beforeRevision=${syncInteger(beforeRevision)}`), 'GET', undefined, options)
     syncRecord(value); syncProtocol(value)
     if (!Array.isArray(value.versions) || value.versions.length > 1000 || typeof value.hasMore !== 'boolean') throw new OfficeServerError('PROTOCOL_INVALID', '版本分页无效。')
-    return { protocolVersion: 1, unitId: syncString(value.unitId), revision: syncInteger(value.revision), hasMore: value.hasMore,
-      versions: value.versions.map(item => { syncRecord(item); return { revision: syncInteger(item.revision), timestamp: syncInteger(item.timestamp),
-        ...(item.userId == null ? {} : { userId: syncString(item.userId) }), ...(item.label == null ? {} : { label: syncString(item.label, '标签') }) } }) }
+    const revision = syncInteger(value.revision), returnedUnitId = syncIdentity(value.unitId)
+    const versions = value.versions.map(item => { syncRecord(item); return { revision: syncInteger(item.revision), timestamp: syncInteger(item.timestamp),
+      ...(item.userId == null ? {} : { userId: syncString(item.userId) }), ...(item.label == null ? {} : { label: syncString(item.label, '标签') }) } })
+    if (returnedUnitId !== unitId || value.hasMore && !versions.length || versions.some((item, index) => item.revision > revision
+      || beforeRevision !== undefined && item.revision >= beforeRevision || index > 0 && item.revision >= versions[index - 1]!.revision)) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '版本分页的文档、顺序或游标无效。')
+    }
+    return { protocolVersion: 1, unitId: returnedUnitId, revision, hasMore: value.hasMore, versions }
   }
   async restore(unitId: string, input: { requestId: string; clientId: string; baseServerRevision: number; sourceRevision: number }, options?: OfficeServerRequestOptions): Promise<SyncChangeset> {
     return decodeSyncChangeset(await this.request(this.unit(unitId) + '/restore', 'POST', cloneSyncValue({ protocolVersion: OFFICE_SERVER_PROTOCOL, ...input }), options))
@@ -127,6 +132,9 @@ export class OfficeServerClient {
   }
   async jobResult(unitId: string, jobId: string, options?: OfficeServerRequestOptions): Promise<SyncValue> {
     return cloneSyncValue(await this.request(`${this.unit(unitId)}/jobs/${encodeURIComponent(syncString(jobId))}/result`, 'GET', undefined, options))
+  }
+  async downloadJobResult(unitId: string, jobId: string, options?: OfficeServerRequestOptions): Promise<SyncValue> {
+    return cloneSyncValue(await this.request(`${this.unit(unitId)}/jobs/${encodeURIComponent(syncString(jobId))}/result?download=true`, 'GET', undefined, options))
   }
   async permissions(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerPolicy> {
     return decodeOfficeServerPolicy(await this.request(`${this.unit(unitId)}/permissions`, 'GET', undefined, options))

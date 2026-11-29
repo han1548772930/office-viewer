@@ -23,6 +23,16 @@ impl Workers {
     }
 }
 impl Drop for Workers {fn drop(&mut self){self.stop.store(true,Ordering::Release);for thread in &self.threads{thread.thread().unpark();}for thread in self.threads.drain(..){if thread.join().is_err(){eprintln!("An office-server job worker panicked during shutdown.");}}}}
+fn format_path(path:&str)->bool {
+    let segments=path.split('/').skip(1).map(|segment|segment.replace("~1","/").replace("~0","~")).collect::<Vec<_>>();
+    segments.iter().any(|segment|matches!(segment.as_str(),
+        "style"|"styles"|"authoredStyle"|"authoredStyleReference"|"clearedStyleProperties"|"themeStyle"|"defaultStyle"|"workbookDefaultStyle"|
+        "rowStyles"|"columnStyles"|"rowStyleSpans"|"columnStyleSpans"|"rangeThemeRules"|"rangeThemes"|"textStyle"|"paragraphStyle"|
+        "font"|"fontFamily"|"fontSize"|"bold"|"italic"|"underline"|"strike"|"subscript"|"superscript"|"highlight"|"color"|"fill"|
+        "horizontal"|"vertical"|"alignment"|"lineSpacing"|"spacingBefore"|"spacingAfter"|"indent"|"firstLineIndent"|"hangingIndent"|
+        "numberFormat"|"border"|"borders"|"wrap"|"wrapStrategy"|"rotation"|"rotationVertical"|"shrinkToFit"|"padding"|"margins"))
+}
+fn property_change_kind<'a>(path:&str,fallback:&'a str)->&'a str {if format_path(path){"format"}else{fallback}}
 struct Execution<'a>{store:&'a Store,job:&'a Job,stop:&'a AtomicBool,started:Instant,visited:u64,changes:Vec<Value>,result_bytes:usize}
 struct DiffWriter<'a,'context>{execution:&'a Execution<'context>,written:usize,limit:usize,next_check:usize,failure:Option<ApiError>}
 impl std::io::Write for DiffWriter<'_,'_>{
@@ -58,8 +68,8 @@ impl Execution<'_>{
             (Value::Object(before),Value::Object(after))=>{
                 for key in before.keys().chain(after.keys()).collect::<std::collections::BTreeSet<_>>(){let nested=format!("{}/{}",path,key.replace('~',"~0").replace('/',"~1"));match (before.get(key),after.get(key)){
                     (Some(left),Some(right))=>self.diff(left,right,&nested,depth+1)?,
-                    (Some(value),None)=>self.push_change(json!({"kind":"removed","path":nested,"before":value}))?,
-                    (None,Some(value))=>self.push_change(json!({"kind":"added","path":nested,"after":value}))?,_=>{}
+                    (Some(value),None)=>self.push_change(json!({"kind":property_change_kind(&nested,"removed"),"path":nested,"before":value}))?,
+                    (None,Some(value))=>self.push_change(json!({"kind":property_change_kind(&nested,"added"),"path":nested,"after":value}))?,_=>{}
                 }}
             }
             (Value::Array(before),Value::Array(after)) if before.iter().chain(after).all(|value|value.get("id").and_then(Value::as_str).is_some())=>{
@@ -73,14 +83,16 @@ impl Execution<'_>{
                     (None,Some(value))=>self.push_change(json!({"kind":"added","path":nested,"after":value}))?,_=>{}
                 }}
             }
-            _=>self.push_change(json!({"kind":if path.contains("style")||path.contains("format"){"format"}else{"content"},"path":path,"before":left,"after":right}))?,
+            _=>self.push_change(json!({"kind":property_change_kind(path,"content"),"path":path,"before":left,"after":right}))?,
         }Ok(())
     }
 }
 fn execute(store:&Store,job:&Job,stop:&AtomicBool)->Result<Value> {
     let mut execution=Execution{store,job,stop,started:Instant::now(),visited:0,changes:Vec::new(),result_bytes:0};execution.check("reading-confirmed-source",None)?;
     let source=store.snapshot(&job.unit_id,&job.user_id,Some(job.source_revision))?;
-    crate::model_permissions::authorize(&source.model,&job.user_id,&crate::permissions::Action::Export,&crate::permissions::Targets::whole())?;
+    if !matches!(job.kind,JobKind::RevisionDiff{..}) {
+        crate::model_permissions::authorize(&source.model,&job.user_id,&crate::permissions::Action::Export,&crate::permissions::Targets::whole())?;
+    }
     execution.visited=1;execution.check("source-read",Some(1))?;
     let output=match job.kind {
         JobKind::Snapshot=>json!({"protocolVersion":PROTOCOL_VERSION,"kind":"snapshot","sourceRevision":job.source_revision,"snapshot":source}),

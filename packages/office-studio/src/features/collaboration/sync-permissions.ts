@@ -1,4 +1,5 @@
 import { diffSyncModels } from './sync-mutations'
+import { syncAuthorId, syncMoveSource, syncMoveTarget } from './sync-structural-mutations'
 import { OfficeServerError, type OfficeServerAction, type OfficeServerPermissionScope, type OfficeServerPolicy, type SyncMutation,
   type SyncPath, type SyncRecord, type SyncValue } from './office-server-protocol'
 
@@ -14,8 +15,13 @@ function read(model: SyncRecord, path: SyncPath): SyncValue | undefined {
 }
 const record = (value: SyncValue | undefined): value is SyncRecord => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const prefix = (a: SyncPath, b: SyncPath): boolean => a.length <= b.length && a.every((value, index) => value.kind === b[index]?.kind && value.value === b[index]?.value)
-function targets(before: SyncRecord, after: SyncRecord, mutation: SyncMutation): Targets {
-  const path = mutation.path, result: Targets = { path, sheets: new Set(), entities: new Set(), cells: [], broad: new Set(), whole: path.length === 1 }
+export function syncMutationPermissionPaths(mutation: SyncMutation): SyncPath[] {
+  if (mutation.kind === 'move') return [syncMoveSource(mutation), syncMoveTarget(mutation)]
+  const id = mutation.kind === 'insert' ? syncAuthorId(mutation.value) : undefined
+  return [id ? [...mutation.path, { kind: 'id', value: id }] : mutation.path]
+}
+function targets(before: SyncRecord, after: SyncRecord, path: SyncPath): Targets {
+  const result: Targets = { path, sheets: new Set(), entities: new Set(), cells: [], broad: new Set(), whole: path.length === 1 }
   let sheet: string | undefined, cell = false
   for (let index = 0; index < path.length; index++) {
     const segment = path[index]!, previous = path[index - 1]
@@ -80,8 +86,8 @@ export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: strin
     if (policy.capabilities.edit || grants.some(grant => !grant.deny)) return
     throw new OfficeServerError('PERMISSION_DENIED', '后端权限禁止编辑此文档。', 403)
   }
-  for (const mutation of diffSyncModels(before, after)) {
-    const target = targets(before, after, mutation)
+  for (const mutation of diffSyncModels(before, after)) for (const path of syncMutationPermissionPaths(mutation)) {
+    const target = targets(before, after, path)
     if (grants.some(grant => grant.deny && intersects(grant.scope, target)) || !grants.some(grant => !grant.deny && covers(grant.scope, target))) throw new OfficeServerError('PERMISSION_DENIED', '本次修改包含后端权限禁止编辑的范围或对象。', 403)
   }
 }

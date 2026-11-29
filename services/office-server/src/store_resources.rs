@@ -37,22 +37,27 @@ fn validate_anchor(model:&Value,anchor:&CommentAnchor)->Result<()> {
         _=>Err(ApiError::invalid("Comment text anchor is outside its author.")),
     }
 }
-pub(super) fn transform_comment_anchors(connection:&Connection,unit:&str,changes:&[Mutation])->Result<()> {
+fn transform_anchor(anchor:&mut CommentAnchor,changes:&[Mutation]) {
+    for mutation in changes {match mutation {
+        Mutation::Text{path,offset,delete,insert} if *path==anchor.path=>{
+            let end=offset.saturating_add(*delete); let added=insert.encode_utf16().count();
+            let point=|value:usize,right:bool| {if value<*offset {value} else if value>end {value-*delete+added} else if value==*offset&&!right {*offset} else {offset.saturating_add(added)}};
+            if let (Some(start),Some(finish))=(anchor.start,anchor.end){anchor.start=Some(point(start,false));anchor.end=Some(point(finish,true));}
+        }
+        Mutation::Move{..}=>{anchor.path=crate::structural_mutations::relocate(&anchor.path,mutation);}
+        Mutation::Remove{path,..}|Mutation::Set{path,..} if mutations::prefix(path,&anchor.path)=>{anchor.orphaned=true;}
+        _=>{}
+    }}
+}
+pub(super) fn transform_comment_anchors(connection:&Connection,unit:&str,source_revision:u64,changes:&[Mutation])->Result<()> {
     let mut statement=connection.prepare("SELECT data FROM comments WHERE unit_id=?")?;
     let rows=statement.query_map([unit],|row|row.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?; drop(statement);
     for data in rows {
         let mut comment:Comment=serde_json::from_str(&data)?; let Some(anchor)=comment.anchor.as_mut() else {continue;}; if anchor.orphaned {continue;}
         let original=anchor.clone();
-        for mutation in changes {match mutation {
-            Mutation::Text{path,offset,delete,insert} if *path==anchor.path=>{
-                let end=offset.saturating_add(*delete); let added=insert.encode_utf16().count();
-                let point=|value:usize,right:bool| {if value<*offset {value} else if value>end {value-*delete+added} else if value==*offset&&!right {*offset} else {offset.saturating_add(added)}};
-                if let (Some(start),Some(finish))=(anchor.start,anchor.end){anchor.start=Some(point(start,false));anchor.end=Some(point(finish,true));}
-            }
-            Mutation::Remove{path}|Mutation::Set{path,..} if mutations::prefix(path,&anchor.path)=>{anchor.orphaned=true;}
-            _=>{}
-        }}
-        if serde_json::to_value(&original)?!=serde_json::to_value(&*anchor)? {connection.execute("UPDATE comments SET data=? WHERE unit_id=? AND comment_id=?",params![serde_json::to_string(&comment)?,unit,comment.comment_id])?;}
+        transform_anchor(anchor,changes);
+        let changed=serde_json::to_value(&original)?!=serde_json::to_value(&*anchor)?;
+        if changed || comment.source_revision!=source_revision {comment.source_revision=source_revision;connection.execute("UPDATE comments SET data=? WHERE unit_id=? AND comment_id=?",params![serde_json::to_string(&comment)?,unit,comment.comment_id])?;}
     } Ok(())
 }
 impl Store {

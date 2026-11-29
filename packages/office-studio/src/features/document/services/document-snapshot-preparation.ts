@@ -11,6 +11,8 @@ import { documentSectionIds } from './section-header-footer'
 
 type DocumentInput = Partial<DocumentModel> & Record<string, unknown>
 export interface DocumentSnapshotPreparationOptions {
+  /** Independent previews must not replace the live document-opening worker. */
+  owner?: object
   signal?: AbortSignal
   current?: () => boolean
   timeoutMs?: number
@@ -45,16 +47,31 @@ interface Pending {
   context: WasmTaskControl; bytes: number; started: number; options: DocumentSnapshotPreparationOptions
   resolve(value: PreparedDocumentSnapshot): void; reject(error: Error): void; release(): void
 }
-let worker: Worker | undefined, pending: Pending | undefined, readingController: AbortController | undefined
+interface SnapshotScope { worker?: Worker; pending?: Pending; readingController?: AbortController }
+const defaultScope: SnapshotScope = {}
+const ownerScopes = new WeakMap<object, SnapshotScope>()
+function scopeFor(options: DocumentSnapshotPreparationOptions): SnapshotScope {
+  if (!options.owner) return defaultScope
+  let scope = ownerScopes.get(options.owner)
+  if (!scope) { scope = {}; ownerScopes.set(options.owner, scope) }
+  return scope
+}
 function deadline(options: DocumentSnapshotPreparationOptions): number {
   const value = options.timeoutMs ?? 120_000
   if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) throw new RangeError('文档快照归一化超时设置无效。')
   return value
 }
 function failure(value: unknown): ParserError { const data = serializeParserError(value); return new ParserError(data.code, data.message) }
-function stop(error: Error, task = pending): void {
-  if (!task || pending !== task) return
-  pending = undefined; worker?.terminate(); worker = undefined; task.release(); task.reject(error)
+function stop(error: Error, scope: SnapshotScope, task = scope.pending): void {
+  if (!task || scope.pending !== task) return
+  scope.pending = undefined; scope.worker?.terminate(); scope.worker = undefined; task.release(); task.reject(error)
+}
+export function releaseDocumentSnapshotPreparationOwner(owner: object): void {
+  const scope = ownerScopes.get(owner)
+  if (!scope) return
+  scope.readingController?.abort(); scope.readingController = undefined
+  stop(new DOMException('文档快照预览宿主已释放。', 'AbortError'), scope)
+  ownerScopes.delete(owner)
 }
 async function normalizeBytes(bytes: ArrayBuffer, unitId: string, options: DocumentSnapshotPreparationOptions): Promise<PreparedDocumentSnapshot> {
   if (options.signal?.aborted) throw new DOMException('文档快照归一化已取消。', 'AbortError')
@@ -62,27 +79,28 @@ async function normalizeBytes(bytes: ArrayBuffer, unitId: string, options: Docum
   const timeoutMs = deadline(options)
   const context = createWasmTaskControl('parse', crypto.randomUUID(), unitId, 0, options.budget)
   if (!bytes.byteLength || bytes.byteLength > context.budget.maxInputBytes || bytes.byteLength > context.budget.maxWorkingBytes) throw new ParserError('WASM_MEMORY_LIMIT', '文档快照超过归一化预算。')
-  if (pending) stop(new ParserError('SUPERSEDED', '已被新的文档快照打开任务替代。'))
+  const scope = scopeFor(options)
+  if (scope.pending) stop(new ParserError('SUPERSEDED', '已被新的文档快照打开任务替代。'), scope)
   return new Promise((resolve, reject) => {
-    const abort = () => stop(new DOMException('文档快照归一化已取消。', 'AbortError'), task)
-    const timeout = setTimeout(() => stop(new ParserError('PARSE_TIMEOUT', '文档快照归一化超时。'), task), timeoutMs)
+    const abort = () => stop(new DOMException('文档快照归一化已取消。', 'AbortError'), scope, task)
+    const timeout = setTimeout(() => stop(new ParserError('PARSE_TIMEOUT', '文档快照归一化超时。'), scope, task), timeoutMs)
     const task: Pending = { context, bytes: bytes.byteLength, started: performance.now(), options, resolve, reject,
       release: () => { clearTimeout(timeout); options.signal?.removeEventListener('abort', abort) } }
-    pending = task; options.signal?.addEventListener('abort', abort, { once: true })
+    scope.pending = task; options.signal?.addEventListener('abort', abort, { once: true })
     if (options.signal?.aborted) { abort(); return }
     try {
       const instance = new Worker(new URL('../../../parser/document-snapshot.worker.ts', import.meta.url), { type: 'module', name: 'office-document-snapshot' })
-      worker = instance
-      instance.onerror = event => stop(new ParserError('WORKER_FAILED', '文档快照任务异常：' + event.message), task)
-      instance.onmessageerror = () => stop(new ParserError('WORKER_MESSAGE_FAILED', '文档快照结果无法传输。'), task)
+      scope.worker = instance
+      instance.onerror = event => stop(new ParserError('WORKER_FAILED', '文档快照任务异常：' + event.message), scope, task)
+      instance.onmessageerror = () => stop(new ParserError('WORKER_MESSAGE_FAILED', '文档快照结果无法传输。'), scope, task)
       instance.onmessage = ({ data }: MessageEvent<unknown>) => {
-        if (pending !== task) return
+        if (scope.pending !== task) return
         try {
           if (!isWasmRecord(data)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照 Worker 消息无效。')
-          if (data.type === 'protocol-error') { if (!isWasmErrorData(data.error)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照错误无效。'); stop(failure(data.error), task); return }
+          if (data.type === 'protocol-error') { if (!isWasmErrorData(data.error)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照错误无效。'); stop(failure(data.error), scope, task); return }
           if (!matchesWasmTaskControl(data.context, context)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照任务身份或版本不匹配。')
-          if (task.options.signal?.aborted || task.options.current && !task.options.current()) { stop(new ParserError('PARSE_STALE_RESULT', '文档快照打开上下文已失效。'), task); return }
-          if (data.type === 'error') { if (!isWasmErrorData(data.error)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照错误无效。'); stop(failure(data.error), task); return }
+          if (task.options.signal?.aborted || task.options.current && !task.options.current()) { stop(new ParserError('PARSE_STALE_RESULT', '文档快照打开上下文已失效。'), scope, task); return }
+          if (data.type === 'error') { if (!isWasmErrorData(data.error)) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照错误无效。'); stop(failure(data.error), scope, task); return }
           if (data.type === 'progress') {
             if (!isWasmRecord(data.progress) || typeof data.progress.message !== 'string' || !['loading', 'normalizing'].includes(String(data.progress.stage))) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照进度无效。')
             options.onProgress?.({ stage: data.progress.stage === 'loading' ? 'loading' : 'normalizing', message: data.progress.message }); return
@@ -94,14 +112,14 @@ async function normalizeBytes(bytes: ArrayBuffer, unitId: string, options: Docum
             || data.metrics.transport.inputTransfers !== 1 || data.metrics.transport.inputBytes !== task.bytes || data.metrics.transport.outputTransfers !== 0
             || data.metrics.transport.outputBytes !== 0 || data.metrics.transport.structuredResultMessages !== 1) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照结果或复制计量无效。')
           for (const sectionId of documentSectionIds(data.snapshot)) documentEffectiveSectionSetup(data.snapshot, sectionId)
-          pending = undefined; instance.terminate(); worker = undefined; task.release()
+          scope.pending = undefined; instance.terminate(); scope.worker = undefined; task.release()
           resolve({ model: data.snapshot, migratedSections: Number(data.migratedSections), task: { context, metrics: { ...data.metrics, totalMs: performance.now() - task.started } } })
-        } catch (error) { stop(failure(error), task) }
+        } catch (error) { stop(failure(error), scope, task) }
       }
       const request: DocumentSnapshotRequest = { type: 'normalize-document-snapshot', context, bytes,
         moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm/office_parser.js', window.location.href).href }
       instance.postMessage(request, [bytes])
-    } catch (error) { stop(failure(error), task) }
+    } catch (error) { stop(failure(error), scope, task) }
   })
 }
 
@@ -109,7 +127,7 @@ export async function prepareDocumentSnapshotInput(input: DocumentInput, options
   if (options.signal?.aborted) throw new DOMException('文档快照打开已取消。', 'AbortError')
   if (options.current && !options.current()) throw new ParserError('PARSE_STALE_RESULT', '文档快照打开上下文已失效。')
   if (!documentSnapshotNeedsNativePreparation(input)) return cloneModel(input)
-  readingController?.abort()
+  scopeFor(options).readingController?.abort()
   // Encoding synchronously captures detached source bytes before yielding;
   // the caller's model is never handed to the Worker as a mutable owner.
   const bytes = new TextEncoder().encode(JSON.stringify(input)), unitId = typeof input.id === 'string' && input.id.trim() ? input.id : crypto.randomUUID()
@@ -120,8 +138,9 @@ export async function openDocumentSnapshotFile(file: File, options: DocumentSnap
   const admission = createWasmTaskControl('parse', crypto.randomUUID(), 'snapshot-admission', 0, options.budget)
   if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > admission.budget.maxInputBytes || file.size > admission.budget.maxWorkingBytes) throw new ParserError('WASM_MEMORY_LIMIT', '文档快照文件超过归一化预算。')
   const timeoutMs = deadline(options), started = performance.now(), controller = new AbortController()
-  readingController?.abort(); readingController = controller
-  if (pending) stop(new ParserError('SUPERSEDED', '已被新的文档快照文件替代。'))
+  const scope = scopeFor(options)
+  scope.readingController?.abort(); scope.readingController = controller
+  if (scope.pending) stop(new ParserError('SUPERSEDED', '已被新的文档快照文件替代。'), scope)
   const cancel = () => controller.abort()
   options.signal?.addEventListener('abort', cancel, { once: true })
   try {
@@ -133,7 +152,7 @@ export async function openDocumentSnapshotFile(file: File, options: DocumentSnap
       if (options.signal?.aborted || controller.signal.aborted) { abort(); return }
       void Promise.resolve().then(() => file.arrayBuffer()).then(value => { cleanup(); resolve(value) }, error => { cleanup(); reject(error) })
     })
-    if (readingController === controller) readingController = undefined
+    if (scope.readingController === controller) scope.readingController = undefined
     if (bytes.byteLength !== file.size) throw new ParserError('FILE_READ_FAILED', '快照文件长度与声明大小不一致。')
     const remaining = timeoutMs - (performance.now() - started)
     if (remaining <= 0) throw new ParserError('PARSE_TIMEOUT', '文档快照打开超时。')
@@ -141,6 +160,6 @@ export async function openDocumentSnapshotFile(file: File, options: DocumentSnap
     return { ...result, task: { ...result.task, metrics: { ...result.task.metrics, totalMs: performance.now() - started } } }
   } finally {
     options.signal?.removeEventListener('abort', cancel)
-    if (readingController === controller) readingController = undefined
+    if (scope.readingController === controller) scope.readingController = undefined
   }
 }

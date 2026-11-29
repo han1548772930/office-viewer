@@ -10,6 +10,8 @@ import { assertSheetStyleRegion, captureSheetStyleRegion, sheetStyleRegionCellSt
 import { assertSheetClipboardImages, captureSheetClipboardImages } from '../sheet-images/sheet-image-clipboard.ts'
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormulaScope } from './sheet-clipboard-table-bindings.ts'
+import { formulaAuthorCell } from '../formula/formula-spill.ts'
+import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -48,11 +50,22 @@ export function expandSheetClipboardRange(sheet: Pick<SpreadsheetSheet, 'mergedR
 export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: CellRange, workbook?: WorkbookModel): string {
   const cells = Object.values(sheet.cells).filter(cell => sheetRangeContainsCell(range, cell.row, cell.col))
     .sort((first, second) => first.row - second.row || first.col - second.col)
-    .map(cell => {
-      const { display: _display, value, cachedDataType, ...source } = cell
+    .flatMap(input => {
+      const cell = formulaAuthorCell(input)
+      const { display: _display, value, cachedDataType, dataType, style, ...source } = cell
       const metadata = source.metadata ? { ...source.metadata } : undefined
-      if (metadata) delete metadata.formulaError
-      return { ...source, ...(cell.formula ? {} : { value, cachedDataType }), ...(metadata ? { metadata } : {}) }
+      if (metadata) {
+        for (const key of ['formulaError', 'formulaSpill', 'formulaSpillOwner', 'formulaPresentation', 'formulaHyperlink', 'formulaImage']) delete metadata[key]
+        if (cell.formula) delete metadata.chartDependencyDateSource
+      }
+      delete source.metadata
+      // Materialized spill blanks have no author cell. Direct formatting and
+      // annotations still participate, including legacy fully specified styles.
+      const hasStyle = cell.authoredStyle ? Object.keys(cell.authoredStyle).length > 0 : !isDefaultSheetCellStyle(style)
+      if (!cell.formula && (value === null || value === '') && !cell.richText?.length && !cell.image && !cell.hyperlink && !cell.sparkline
+        && !hasStyle && !cell.authoredStyleReference && !cell.clearedStyleProperties?.length && !cell.themeStyle && !Object.keys(metadata ?? {}).length) return []
+      return [{ ...source, ...(cell.authoredStyle === undefined ? { style } : {}),
+        ...(cell.formula ? {} : { value, dataType, cachedDataType }), ...(Object.keys(metadata ?? {}).length ? { metadata } : {}) }]
     })
   const resourceCapture = workbook ? captureSheetClipboardWorkbookResources(workbook, { unitId: workbook.id!, sheetId: sheet.id, range },
     Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)) : undefined

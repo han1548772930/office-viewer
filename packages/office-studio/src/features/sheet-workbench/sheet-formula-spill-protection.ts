@@ -1,0 +1,94 @@
+import type { CellRange } from '../../domain/model.ts'
+import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
+import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
+import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
+
+interface SpillCell { formula?: string | null; metadata?: Record<string, unknown> | null }
+interface SpillSheet { id: string; cells: Record<string, SpillCell> }
+const contains = (range: CellRange, row: number, column: number) => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
+function activeOwner(sheet: SpillSheet, cell: SpillCell | undefined): FormulaSpillOwner | undefined {
+  const owner = readFormulaSpillOwner(cell)
+  if (!owner || owner.sheetId !== sheet.id) return undefined
+  const anchor = sheet.cells[cellKey(owner.row, owner.column)]
+  return typeof anchor?.formula === 'string' && anchor.formula.trim().length > 0 ? owner : undefined
+}
+
+/** Cell formats are independent author data. This guard is only for content writes/clears, never style updates. */
+export function formulaSpillContentConflict(sheet: SpillSheet, ranges: readonly CellRange[]): FormulaSpillOwner | undefined {
+  for (const cell of Object.values(sheet.cells)) {
+    const owner = activeOwner(sheet, cell)
+    if (!owner || !ranges.some(range => contains(range, owner.row + owner.rowOffset, owner.column + owner.columnOffset))) continue
+    // Replacing/removing the anchor releases its entire calculated footprint in the next recalculation.
+    if (!ranges.some(range => contains(range, owner.row, owner.column))) return owner
+  }
+  return undefined
+}
+export function assertFormulaSpillContentEdit(sheet: SpillSheet, ranges: readonly CellRange[]): void {
+  const owner = formulaSpillContentConflict(sheet, ranges)
+  if (owner) throw new Error(`无法修改动态数组的一部分，请编辑 ${cellKey(owner.row, owner.column)} 中的源公式。`)
+}
+export function formulaSpillEditorKey(sheet: SpillSheet, key: string): string {
+  const owner = activeOwner(sheet, sheet.cells[key])
+  return owner ? cellKey(owner.row, owner.column) : key
+}
+
+/** Cached dimensions belong to formula anchors; obsolete owners never restrict author edits. */
+export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
+  const ranges = new Map<string, CellRange>()
+  for (const [key, cell] of Object.entries(sheet.cells)) {
+    if (cell.formula) {
+      const footprint = readFormulaSpill(cell), anchor = parseCellKey(key)
+      if (footprint && anchor && (footprint.rows > 1 || footprint.columns > 1)) {
+        ranges.set(key, formulaSpillRange({ row: anchor.row, column: anchor.col }, footprint))
+      }
+    }
+    const owner = activeOwner(sheet, cell)
+    if (!owner) continue
+    const anchorKey = cellKey(owner.row, owner.column), previous = ranges.get(anchorKey)
+    ranges.set(anchorKey, { startRow: owner.row, startCol: owner.column,
+      endRow: Math.max(previous?.endRow ?? owner.row, owner.row + owner.rowOffset),
+      endCol: Math.max(previous?.endCol ?? owner.column, owner.column + owner.columnOffset) })
+  }
+  return [...ranges.values()]
+}
+
+export function assertFormulaSpillMerge(sheet: SpillSheet, ranges: readonly CellRange[]): void {
+  const conflict = sheetFormulaSpillRanges(sheet).find(spill => ranges.some(range => formulaSpillRangesIntersect(spill, range)))
+  if (conflict) throw new Error(`无法合并动态数组中的单元格，请先修改 ${cellKey(conflict.startRow, conflict.startCol)} 中的源公式。`)
+}
+
+/** An axis edit must translate or remove a calculated footprint as a whole. Copy sources can be partial static values. */
+export function assertFormulaSpillAxisEdit(sheet: SpillSheet, edit: SheetAxisEdit): void {
+  const segments = sheetAxisEditSegments(edit)
+  for (const spill of sheetFormulaSpillRanges(sheet)) {
+    const start = edit.axis === 'row' ? spill.startRow : spill.startCol
+    const end = edit.axis === 'row' ? spill.endRow : spill.endCol
+    let covered = 0
+    const offsets = new Set<number>()
+    for (const segment of segments) {
+      const length = Math.min(end, segment.end) - Math.max(start, segment.start) + 1
+      if (length <= 0) continue
+      covered += length; offsets.add(segment.offset)
+    }
+    if (covered !== 0 && (covered !== end - start + 1 || offsets.size !== 1)) {
+      throw new Error(`行列操作会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的动态数组，请选择完整数组或数组边界。`)
+    }
+  }
+}
+
+export function assertFormulaSpillCellShift(sheet: SpillSheet, edit: SheetCellShiftEdit): void {
+  for (const spill of sheetFormulaSpillRanges(sheet)) {
+    const start = edit.axis === 'row' ? spill.startRow : spill.startCol
+    const end = edit.axis === 'row' ? spill.endRow : spill.endCol
+    const bandStart = edit.axis === 'row' ? spill.startCol : spill.startRow
+    const bandEnd = edit.axis === 'row' ? spill.endCol : spill.endRow
+    if (end < edit.start || bandEnd < edit.bandStart || bandStart > edit.bandEnd) continue
+    const wholeBand = bandStart >= edit.bandStart && bandEnd <= edit.bandEnd
+    const deleted = edit.kind === 'delete' && start >= edit.start && end < edit.start + edit.count
+    const translated = start >= edit.start + (edit.kind === 'delete' ? edit.count : 0)
+    if (!wholeBand || !deleted && !translated) {
+      throw new Error(`单元格移位会拆开 ${cellKey(spill.startRow, spill.startCol)} 中的动态数组，请选择完整数组或数组边界。`)
+    }
+  }
+}

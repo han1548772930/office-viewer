@@ -13,6 +13,9 @@ import { refreshWorkbookCellStyles, transformSheetDefaultStyles } from './sheet-
 import { transformSheetPublicAxisSources } from './sheet-public-axis.ts'
 import { transformSheetRangeThemeRules } from './sheet-range-theme-model.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
+import { assertFormulaSpillAxisEdit } from './sheet-formula-spill-protection.ts'
+import { clearFormulaSpillCell, readFormulaSpillOwner } from '../formula/formula-spill.ts'
+import { finalizeSheetClipboardFormulaContent } from './sheet-clipboard-cell.ts'
 
 export const SHEET_AXIS_STRUCTURE_COMMAND_IDS = [
   'sheet.command.insert-row', 'sheet.command.insert-row-by-range', 'sheet.command.insert-row-before', 'sheet.command.insert-row-after',
@@ -141,7 +144,8 @@ function inheritedStyleCells(sheet: SpreadsheetSheet, edit: SheetAxisEdit): Spre
   return Object.values(sheet.cells).filter(cell => (edit.axis === 'row' ? cell.row : cell.col) === index)
 }
 function transformCells(sheet: SpreadsheetSheet, edit: SheetAxisEdit, styles: readonly SpreadsheetCell[]) {
-  const segments = sheetAxisEditSegments(edit), maximum = sheetAxisMaximum(edit.axis), cells: SpreadsheetSheet['cells'] = {}, copies: Array<{ key: string; sourceRow: number; sourceColumn: number }> = []
+  const segments = sheetAxisEditSegments(edit), maximum = sheetAxisMaximum(edit.axis), cells: SpreadsheetSheet['cells'] = {},
+    copies: Array<{ key: string; sourceRow: number; sourceColumn: number; original: SpreadsheetCell }> = []
   const position = (row: number, column: number, index: number) => edit.axis === 'row' ? { row: index, column } : { row, column: index }
   const map = (index: number) => { const segment = segments.find(item => index >= item.start && index <= item.end); return segment ? index + segment.offset : undefined }
   if (styles.length * edit.count > MAX_NEW_STYLED_CELLS) throw new Error('插入会生成过多格式单元格，请分批插入行列。')
@@ -152,13 +156,22 @@ function transformCells(sheet: SpreadsheetSheet, edit: SheetAxisEdit, styles: re
     if (mapped !== undefined) {
       const next = position(cell.row, cell.col, mapped), key = `${next.row}:${next.column}`
       cells[key] = { ...cell, id: key, row: next.row, col: next.column }
+      const owner = readFormulaSpillOwner(cell)
+      if (owner?.sheetId === sheet.id) {
+        const anchorIndex = map(edit.axis === 'row' ? owner.row : owner.column)
+        if (anchorIndex === undefined || !sheet.cells[`${owner.row}:${owner.column}`]?.formula) cells[key] = clearFormulaSpillCell(cells[key]!)
+        else {
+          const anchor = position(owner.row, owner.column, anchorIndex)
+          cells[key]!.metadata = { ...cells[key]!.metadata, formulaSpillOwner: { ...owner, row: anchor.row, column: anchor.column } }
+        }
+      }
     }
     if (edit.kind === 'copy' && index >= edit.start && index < edit.start + edit.count) {
       const next = position(cell.row, cell.col, edit.destination + index - edit.start), key = `${next.row}:${next.column}`
       cells[key] = { ...cloneModel(cell), id: key, row: next.row, col: next.column }
       if (cells[key]!.image) cells[key]!.image = copySheetCellImage(cells[key]!.image!)
       const source = position(cell.row, cell.col, mapped!)
-      copies.push({ key, sourceRow: source.row, sourceColumn: source.column })
+      copies.push({ key, sourceRow: source.row, sourceColumn: source.column, original: cell })
     }
   }
   for (const source of styles) for (let offset = 0; offset < edit.count; offset++) {
@@ -189,6 +202,7 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
     const original = cloneModel(workbook), before = original.sheets.find(item => item.id === sheetId)!
     const scope = sheetAxisStructureAffectedRange(before, edit)
     assertSheetRangesEditable(before, [scope], userId)
+    assertFormulaSpillAxisEdit(before, edit)
     affected.push(scope)
     const merges = prepareMerges(before, edit), styles = inheritedStyleCells(before, edit)
     const transformed = transformCells(before, edit, styles)
@@ -223,6 +237,17 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
       const cell = sheet.cells[copy.key]!, rowDelta = cell.row - copy.sourceRow, columnDelta = cell.col - copy.sourceColumn
       if (cell.formula) rewriteFormulaImportCell(cell, translateFormulaReferenceAreas(cell.formula, rowDelta, columnDelta))
       if (cell.sparkline) cell.sparkline.sourceRange = translateFormulaReferenceAreas(cell.sparkline.sourceRange, rowDelta, columnDelta)
+      const owner = readFormulaSpillOwner(copy.original)
+      const anchorIndex = owner && (edit.axis === 'row' ? owner.row : owner.column)
+      const included = edit.kind === 'copy' && owner?.sheetId === sheetId && anchorIndex !== undefined
+        && anchorIndex >= edit.start && anchorIndex < edit.start + edit.count
+        && Boolean(before.cells[`${owner.row}:${owner.column}`]?.formula)
+      const anchor = included && edit.kind === 'copy'
+        ? edit.axis === 'row' ? { row: edit.destination + owner!.row - edit.start, column: owner!.column }
+          : { row: owner!.row, column: edit.destination + owner!.column - edit.start } : undefined
+      sheet.cells[copy.key] = finalizeSheetClipboardFormulaContent(cell, copy.original, 'all', {
+        ...(anchor && owner ? { sourceSpillAnchorIncluded: true, copiedSpillOwner: { ...owner, ...anchor } } : {}),
+      })
     }
     const start = edit.kind === 'move' ? edit.destination - (edit.destination > edit.start ? edit.count : 0)
       : edit.kind === 'copy' ? edit.destination : Math.min(edit.start, count - 1)

@@ -10,6 +10,7 @@ import { OfficeDirectionKey, OfficeTranslatorKey } from '../../i18n/office-i18n.
 import type { SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 
 const props = defineProps<{
+  readOnly?: boolean
   hit: GridHit | null
   sheetId: string
   x: number

@@ -185,6 +185,11 @@ fn parse_document_impl(
     native_notes.restore_references(&mut document, &source_model, &story_style_sheet)
         .map_err(|error| ParseFailure::office_file(format!("Native note references could not be retained: {error}")))?;
     crate::document_shapes::restore_markers(&mut document,&source_model,&shape_restoration).map_err(ParseFailure::office_file)?;
+    let bookmark_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
+        crate::document_bookmarks::restore(&document, &source_model, zip).map_err(ParseFailure::office_file)?
+    } else { crate::document_bookmarks::Restoration::default() };
+    document.warnings.extend(bookmark_restoration.warnings);
+    let native_bookmark_source = (!bookmark_restoration.unmapped.is_empty()).then(|| serde_json::json!({"version":1,"unmapped":bookmark_restoration.unmapped}));
     let native_content_controls = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         let restoration = crate::document_content_controls::restore(&document, &source_model, zip)
             .map_err(|error| ParseFailure::office_file(format!("Native content controls could not be retained: {error}")))?;
@@ -311,6 +316,8 @@ fn parse_document_impl(
             native_field_source,
             custom_xml_parts,
             native_content_controls,
+            native_bookmarks: bookmark_restoration.bookmarks,
+            native_bookmark_source,
         }),
         diagnostics,
     })

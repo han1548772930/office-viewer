@@ -88,7 +88,14 @@ fn route(store:&Store,request:Request)->Result<Output> {
         ("POST",["units",unit,"jobs"])=>output(store.create_job(unit,user,json_body::<CreateJob>(&request.body)?)?),
         ("GET",["units",unit,"jobs",job])=>output(store.job(unit,user,job)?),
         ("POST",["units",unit,"jobs",job,"cancel"])=>output(store.cancel_job(unit,user,job)?),
-        ("GET",["units",unit,"jobs",job,"result"])=>{let(media,bytes)=store.job_result(unit,user,job)?;Ok(Output::Media{mime:media.mime_type,hash:media.sha256,bytes})}
+        ("GET",["units",unit,"jobs",job,"result"])=>{
+            let(media,bytes)=match query.get("download").map(String::as_str) {
+                Some("true")=>store.download_job_result(unit,user,job)?,
+                None|Some("false")=>store.job_result(unit,user,job)?,
+                _=>return Err(ApiError::invalid("The download flag must be true or false.")),
+            };
+            Ok(Output::Media{mime:media.mime_type,hash:media.sha256,bytes})
+        }
         ("GET",["units",unit,"media"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"media":store.media_manifest(unit,user)?})),
         ("POST",["units",unit,"media"])=>output(store.upload_media(unit,user,&request.mime,&decode(&request.name,false)?,&request.body)?),
         ("GET",["units",unit,"media",media])=>{let(info,bytes)=store.media(unit,user,media)?;Ok(Output::Media{mime:info.mime_type,hash:info.sha256,bytes})}

@@ -8,6 +8,7 @@ import { canonicalSyncContent } from './sync-content-model'
 import { applySyncMutations, mergeSyncHistory } from './sync-mutations'
 import { useOfficeServerStore } from './office-server-store'
 import { assertSyncPolicyAction, assertSyncPolicyChange } from './sync-permissions'
+import { appendHistoryVersionPage, refreshHistoryVersionList } from '../history/history-version-pages'
 
 export interface OfficeServerPluginOptions extends OfficeServerClientOptions {
   journal?: SyncJournal
@@ -39,6 +40,8 @@ export class OfficeServerPlugin implements Disposable {
   private readonly connecting = new Set<string>()
   private readonly bound = new Set<string>()
   private disposed = false
+  private readonly refreshGenerations = new Map<string, number>()
+  private readonly historyLoads = new Map<string, Promise<void>>()
   private identity?: Promise<{ userId: string; displayName: string }>
   constructor(readonly studio: OfficeStudio, private readonly options: OfficeServerPluginOptions) {
     if (studio.isDisposed) throw new Error('工作台已经释放。')
@@ -211,10 +214,34 @@ export class OfficeServerPlugin implements Disposable {
     this.current()
     const binding = this.units.get(unitId)
     if (!binding) throw new OfficeServerError('SYNC_NOT_READY', '文档未连接后端。')
+    const generation = (this.refreshGenerations.get(unitId) ?? 0) + 1
+    this.refreshGenerations.set(unitId, generation)
     const [history, jobs, comments] = await Promise.all([this.client.history(unitId), this.client.jobs(unitId), this.client.comments(unitId)])
     this.current()
-    if (this.units.get(unitId) !== binding) return
-    this.state.versions[unitId] = history.versions; this.state.jobs[unitId] = jobs; this.state.comments[unitId] = comments
+    if (this.units.get(unitId) !== binding || this.refreshGenerations.get(unitId) !== generation) return
+    const merged = refreshHistoryVersionList({ versions: this.state.versions[unitId] ?? [], hasMore: this.state.historyHasMore[unitId] ?? history.hasMore }, history)
+    this.state.versions[unitId] = merged.versions; this.state.historyHasMore[unitId] = merged.hasMore
+    this.state.jobs[unitId] = jobs; this.state.comments[unitId] = comments
+  }
+  async loadMoreHistory(unitId: string): Promise<void> {
+    this.current()
+    const pending = this.historyLoads.get(unitId)
+    if (pending) return pending
+    const binding = this.units.get(unitId), cursor = this.state.versions[unitId]?.at(-1)?.revision
+    if (!binding) throw new OfficeServerError('SYNC_NOT_READY', '文档未连接后端。')
+    if (!this.state.historyHasMore[unitId] || cursor === undefined) return
+    const task = (async () => {
+      this.state.historyLoading[unitId] = true
+      try {
+        const page = await this.client.history(unitId, cursor)
+        this.current()
+        if (this.units.get(unitId) !== binding || this.state.versions[unitId]?.at(-1)?.revision !== cursor) return
+        const merged = appendHistoryVersionPage({ versions: this.state.versions[unitId] ?? [], hasMore: true }, page, cursor)
+        this.state.versions[unitId] = merged.versions; this.state.historyHasMore[unitId] = merged.hasMore
+      } finally { if (this.units.get(unitId) === binding) this.state.historyLoading[unitId] = false }
+    })()
+    this.historyLoads.set(unitId, task)
+    try { await task } finally { if (this.historyLoads.get(unitId) === task) this.historyLoads.delete(unitId) }
   }
   async restore(unitId: string, revision: number): Promise<void> {
     this.current()
@@ -232,6 +259,7 @@ export class OfficeServerPlugin implements Disposable {
   disconnect(unitId: string): void {
     const binding = this.units.get(unitId); if (!binding) return
     this.units.delete(unitId); binding.session.dispose(); binding.release(); this.bound.delete(unitId); this.state.clear(unitId)
+    this.refreshGenerations.delete(unitId); this.historyLoads.delete(unitId)
     void binding.session.drained().then(() => this.sessionOwners.delete(binding.session))
     const owners = runtimeOwners.get(this.studio); if (owners?.get(unitId) === this) owners.delete(unitId)
   }

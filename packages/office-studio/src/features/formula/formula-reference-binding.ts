@@ -19,6 +19,8 @@ interface BindingTask {
   qualify: boolean
   assign(node: FormulaNode): void
   leaveName?: string
+  lexical?: ReadonlySet<string>
+  functionValue?: boolean
 }
 
 /** Bind names and current table footprints to the existing AST. This compiler
@@ -36,6 +38,8 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
     if (++work > 65_536) throw new RangeError('公式名称与结构化引用展开超出计算预算。')
     const node = task.node
     if (node.kind === 'name') {
+      if (!node.sheetName && task.functionValue && ['SUM', 'COUNT', 'COUNTA', 'PERCENTOF', 'MIN', 'MAX', 'ARRAYTOTEXT'].includes(node.name.toUpperCase())) { task.assign(node); continue }
+      if (!node.sheetName && task.lexical?.has(node.name.toUpperCase())) { task.assign(node); continue }
       const scope = node.sheetName ? sheets.get(node.sheetName.toLowerCase()) : task.sheet
       if (!scope) { task.assign({ kind: 'error', code: '#REF!' }); continue }
       const name = resolveFormulaDefinedName(names, node.name, scope.id)
@@ -77,6 +81,25 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
       const next = { ...node }; task.assign(next)
       tasks.push({ ...task, node: node.operand, assign(value) { next.operand = value } }); continue
     }
+    if (node.kind === 'spill') {
+      const next = { ...node }; task.assign(next)
+      tasks.push({ ...task, node: node.operand, assign(value) { next.operand = value } }); continue
+    }
+    if (node.kind === 'array') {
+      const next = { ...node, rows: node.rows.map(row => [...row]) }; task.assign(next)
+      for (let row = node.rows.length - 1; row >= 0; row--) for (let column = node.rows[row]!.length - 1; column >= 0; column--) {
+        const r = row, c = column
+        tasks.push({ ...task, node: node.rows[r]![c]!, assign(value) { next.rows[r]![c] = value } })
+      }
+      continue
+    }
+    if (node.kind === 'invocation') {
+      const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
+      tasks.push({ ...task, node: node.callee, assign(value) { next.callee = value } })
+      for (let index = node.arguments.length - 1; index >= 0; index--) tasks.push({ ...task, node: node.arguments[index]!,
+        assign(value) { next.arguments[index] = value } })
+      continue
+    }
     if (node.kind === 'binary') {
       const next = { ...node }; task.assign(next)
       tasks.push({ ...task, node: node.right, assign(value) { next.right = value } })
@@ -84,8 +107,30 @@ export function bindFormulaReferences(node: FormulaNode, workbook: WorkbookModel
     }
     if (node.kind === 'function') {
       const next = { ...node, arguments: [...node.arguments] }; task.assign(next)
-      for (let index = node.arguments.length - 1; index >= 0; index--) tasks.push({ ...task, node: node.arguments[index]!,
-        assign(value) { next.arguments[index] = value } })
+      const lexical = new Set(task.lexical), argumentScopes: Array<ReadonlySet<string> | undefined> = []
+      const declarations = new Set<number>()
+      if (node.name === 'LET') {
+        for (let index = 0; index < node.arguments.length - 1; index += 2) {
+          declarations.add(index)
+          argumentScopes[index + 1] = new Set(lexical)
+          const parameter = node.arguments[index]
+          if (parameter?.kind === 'name' && !parameter.sheetName) lexical.add(parameter.name.toUpperCase())
+        }
+        argumentScopes[node.arguments.length - 1] = lexical
+      } else if (node.name === 'LAMBDA') {
+        for (let index = 0; index < node.arguments.length - 1; index++) {
+          declarations.add(index)
+          const parameter = node.arguments[index]
+          if (parameter?.kind === 'name' && !parameter.sheetName) lexical.add(parameter.name.toUpperCase())
+        }
+        argumentScopes[node.arguments.length - 1] = lexical
+      }
+      for (let index = node.arguments.length - 1; index >= 0; index--) {
+        if (declarations.has(index)) continue
+        tasks.push({ ...task, node: node.arguments[index]!, lexical: argumentScopes[index] ?? task.lexical,
+          functionValue: task.functionValue || node.name === 'GROUPBY' && index === 2,
+          assign(value) { next.arguments[index] = value } })
+      }
       continue
     }
     task.assign(node)

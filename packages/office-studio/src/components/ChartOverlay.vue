@@ -55,6 +55,7 @@ const props = withDefaults(defineProps<{
   studio?: OfficeStudio
   active?: boolean
   restoreFocusAllowed?: boolean
+  readOnly?: boolean
   openChartEditor?: (target: ChartObjectTarget, route?: ChartEditPanelRoute) => boolean
   openPivotChartSettings?: (chartId: string, fieldId: string) => boolean
   selectedDrawingRefs?: readonly SheetDrawingRef[]
@@ -64,7 +65,7 @@ const props = withDefaults(defineProps<{
   routeDrawingEvent?: (event: MouseEvent, chartId: string) => boolean
 }>(), { zoom: 100, active: true, restoreFocusAllowed: true })
 
-const emit = defineEmits<{
+const forwardEvent = defineEmits<{
   (event: 'update-chart', payload: { chartId: string; patch: Partial<Pick<ChartModel, 'position' | 'size'>> }): void
   (event: 'remove-chart', chartId: string): void
   (event: 'overlay-commands', commands: DrawCommand[]): void
@@ -72,6 +73,10 @@ const emit = defineEmits<{
   (event: 'object-change', change: ChartObjectChange): void
   (event: 'drawing-command', id: string, input: SheetDrawingCommandInput): void
 }>()
+const emit = ((event: string, ...values: unknown[]) => {
+  if (props.readOnly && event !== 'overlay-commands' && event !== 'select-chart') return
+  ;(forwardEvent as (event: string, ...values: unknown[]) => void)(event, ...values)
+}) as typeof forwardEvent
 
 interface ChartDisplay {
   chart: ChartModel
@@ -408,6 +413,7 @@ function renderCommands(): DrawCommand[] {
 }
 
 function scaleRelationContent(event: WheelEvent, item: ChartDisplay): void {
+  if (props.readOnly) return
   if (item.chart.type !== 'relation' || drag.value || !commandIndexes.has(item.chart.id)) return
   event.preventDefault(); event.stopPropagation()
   const point = chartAxisPointerLocalPoint(pointerPoint(event), item.position,
@@ -482,6 +488,7 @@ function setPivotFieldBusy(chartId: string, busy: boolean): void {
   pivotFieldBusy.value = { ...pivotFieldBusy.value, [chartId]: busy }
 }
 function canEditChart(chart: ChartModel): boolean {
+  if (props.readOnly) return false
   const workbook = props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : domainWorkbook.value
   const sheet = workbook?.sheets.find(sheet => sheet.id === chart.sheetId)
   return !!sheet && canEditWorksheetProtection(sheet, props.studio?.currentUserId ?? 'local-user')
@@ -568,6 +575,7 @@ async function editTitle(event: MouseEvent, item: ChartDisplay): Promise<void> {
   if (mounted && selectedTitle.value === selection && canEditChart(item.chart) && selection.context) await titleMenu.value?.focusText(true)
 }
 async function editChartObject(event: MouseEvent, item: ChartDisplay): Promise<void> {
+  if (props.readOnly) return
   const point = chartAxisPointerLocalPoint(pointerPoint(event), item.position, defaultChartView())
   if (chartRenderer.getTitleHit(item.chart.id, point)) { await editTitle(event, item); return }
   const legend = chartRenderer.getLegendHit(item.chart.id, point)
@@ -581,6 +589,7 @@ async function editChartObject(event: MouseEvent, item: ChartDisplay): Promise<v
   await objectActions.execute('edit', objectActions.capture(item.chart.id))
 }
 function enterChart(chartId: string): void {
+  if (props.readOnly) return
   if (selectedPivotAxis.value?.pivotChartId === chartId && pivotAxis.openSelectedMenu()) return
   selectChart(chartId)
   if (selectedTitle.value?.chartId === chartId) void titleMenu.value?.focusText()
@@ -842,6 +851,7 @@ function removeChart(event: KeyboardEvent, chartId: string): void {
 }
 
 function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resize' | 'plot-area', handle?: ChartPlotAreaResizeHandle): void {
+  if (props.readOnly) return
   if (event.button !== 0 || !mounted || !props.active || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || pivotAxis.busy.value || anyPivotFieldBusy.value) return
   if (mode !== 'move' && !canEditChart(item.chart)) return
   event.preventDefault(); event.stopPropagation()
@@ -1159,6 +1169,7 @@ function editPlotAreaWithKeyboard(event: KeyboardEvent, item: ChartDisplay, hand
   }
 }
 function chartKeyDown(event: KeyboardEvent, item: ChartDisplay): void {
+  if (props.readOnly) return
   if (!mounted || !props.active || event.defaultPrevented || event.isComposing || event.keyCode === 229 || isTextInput(event.target)) return
   if (pivotAxisKeyboard(event, item)) return
   selectChart(item.chart.id)
@@ -1196,6 +1207,7 @@ function isTextInput(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')
 }
 function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
+  if (props.readOnly) return
   if (routedDispatch || !(event.target instanceof Element) || !event.target.closest('.chart-hitbox, .chart-resize-handle')) return
   if (event.type === 'pointerdown') routedClickChartId = undefined
   if (event.type === 'click' && routedClickChartId === item.chart.id) {
@@ -1211,6 +1223,7 @@ function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
 
 /** Frozen pane hits use the same author controller as the library-owned input bridge. */
 function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDrawingViewport, 'scrollLeft' | 'scrollTop' | 'headerWidth' | 'headerHeight'>): void {
+  if (props.readOnly) return
   const item = displayCharts.value.find(item => item.chart.id === chartId)
   if (!mounted || !props.active || !item) return
   routedPane = { ...defaultChartView(), ...pane }; authorPanes.set(chartId, { ...routedPane })
@@ -1239,6 +1252,7 @@ function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDr
   } finally { routedPane = undefined }
 }
 function routeCanvasKeydown(event: KeyboardEvent, chartId: string): boolean {
+  if (props.readOnly) return false
   const item = displayCharts.value.find(item => item.chart.id === chartId)
   if (!mounted || !props.active || !item || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false
   if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -1254,6 +1268,7 @@ function routeCanvasKeydown(event: KeyboardEvent, chartId: string): boolean {
   return event.defaultPrevented
 }
 function onChartObjectPaste(event: ClipboardEvent): void {
+  if (props.readOnly) return
   const overlay = root.value
   if (!objectHostActive.value || !props.active || event.defaultPrevented || isTextInput(event.target)
     || !overlay || !(event.target instanceof Node) || !overlay.parentElement?.contains(event.target)) return
@@ -1350,6 +1365,9 @@ watch([() => props.workbook, () => props.studio, () => props.zoom, chartTheme, s
 watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { deep: true, flush: 'sync' })
 watch(() => props.active, active => {
   if (!active) { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
+}, { flush: 'sync' })
+watch(() => props.readOnly, readOnly => {
+  if (readOnly) { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
 }, { flush: 'sync' })
 watch(() => props.selectedDrawingRefs, refs => {
   if (refs === undefined) return
@@ -1490,7 +1508,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       @contextmenu.capture="routeNativeDrawingEvent($event, item)"
       @wheel.capture="routeNativeDrawingEvent($event, item)"
     >
-      <ChartObjectContextMenu :chart-id="item.chart.id" :selected="selectedId === item.chart.id"
+      <ChartObjectContextMenu :chart-id="item.chart.id" :selected="selectedId === item.chart.id" :disabled="readOnly"
         :capture="() => objectActions.capture(item.chart.id)" :current="objectActions.isCurrent" :capabilities="objectActions.capabilities"
         :execute="objectActions.execute" :restore-focus="objectActions.restoreFocus"
         :intercept-context="event => openPivotAxisContext(event, item)" :intercept-keyboard="event => pivotAxisKeyboard(event, item)"
@@ -1532,21 +1550,21 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       <Spin v-if="pending[item.chart.id] || titleCommit?.chartId === item.chart.id || plotAreaCommit?.chartId === item.chart.id || elementCommit?.chartId === item.chart.id || objectActions.busyChartId.value === item.chart.id || pivotAxis.commit.value?.chartId === item.chart.id || pivotFieldBusy[item.chart.id]" size="small" class="chart-compute-spinner" />
       </Button>
       </ChartObjectContextMenu>
-      <PivotChartFieldButtons v-if="studio && workbook.id && (item.chart.ownedPivot || item.chart.pivotTableId)"
+      <PivotChartFieldButtons v-if="!readOnly && studio && workbook.id && (item.chart.ownedPivot || item.chart.pivotTableId)"
         :key="`${workbook.id}:${activeSheetId}:${item.chart.id}`" :studio="studio" :unit-id="workbook.id" :sheet-id="activeSheetId" :chart-id="item.chart.id"
         :active="active && objectHostActive" :busy="Boolean(drag) || Boolean(titleCommit) || Boolean(plotAreaCommit) || elementEditing.busy.value || objectActions.busy.value || pivotAxis.busy.value || Boolean(pending[item.chart.id])"
         :open-settings="fieldId => openPivotFieldSettings(item.chart.id, fieldId)" :restore-focus="() => restorePivotFieldFocus(item.chart.id)"
         @pointerdown.capture="activatePivotFieldButtons(item.chart.id)" @focusin="activatePivotFieldButtons(item.chart.id)"
         @busy-change="setPivotFieldBusy(item.chart.id, $event)" />
-      <PivotChartHierarchyControls v-if="pivotAxisState[item.chart.id] && pivotAxisState[item.chart.id]!.fields.length > 1 && pivotChartControls(item.chart).showExpandCollapseButtons"
+      <PivotChartHierarchyControls v-if="!readOnly && pivotAxisState[item.chart.id] && pivotAxisState[item.chart.id]!.fields.length > 1 && pivotChartControls(item.chart).showExpandCollapseButtons"
         :state="pivotAxisState[item.chart.id]!" :disabled="!pivotAxis.editable(item.chart.id)" :busy="pivotAxis.commit.value?.chartId === item.chart.id"
         :step="direction => pivotAxis.step(item.chart.id, direction)" />
-      <Tooltip v-if="selectedId === item.chart.id && selectedPlotArea?.chartId !== item.chart.id" title="调整图表大小；方向键微调，Shift 加速">
+      <Tooltip v-if="!readOnly && selectedId === item.chart.id && selectedPlotArea?.chartId !== item.chart.id" title="调整图表大小；方向键微调，Shift 加速">
         <Button type="text" size="small" class="chart-resize-handle" aria-label="调整图表大小" :disabled="!canEditChart(item.chart) || anyPivotFieldBusy"
         @pointerdown="beginDrag($event, item, 'resize')" @lostpointercapture="onPointerCancel"
         @keydown="resizeChartWithKeyboard($event, item)" />
       </Tooltip>
-      <Tooltip v-if="selectedId === item.chart.id && supportsChartPlotArea(item.chart.type)" title="选择绘图区，拖动其边框或使用浮动工具栏">
+      <Tooltip v-if="!readOnly && selectedId === item.chart.id && supportsChartPlotArea(item.chart.type)" title="选择绘图区，拖动其边框或使用浮动工具栏">
         <Button type="default" size="small" class="chart-plot-area-entry" aria-label="编辑图表绘图区" :aria-pressed="selectedPlotArea?.chartId === item.chart.id"
           @pointerdown.stop @click.stop="openPlotArea(item)">绘图区</Button>
       </Tooltip>

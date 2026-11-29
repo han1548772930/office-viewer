@@ -1,0 +1,77 @@
+use serde_json::{Value, json};
+use crate::{mutations, protocol::{Changeset, Mutation, Path, Segment, PROTOCOL_VERSION}};
+
+fn key(value:&str)->Segment { Segment::Key(value.into()) }
+fn id(value:&str)->Segment { Segment::Id(value.into()) }
+fn collection(value:&str)->Path { vec![key("containers"),id(value),key("blocks")] }
+fn text(value:&str)->Path { let mut path=collection(value);path.extend([id("a"),key("text")]);path }
+fn movement(from:Path,to:Path,author:&str,before:Option<&str>)->Mutation {
+    Mutation::Move{path:to,from_path:Some(from),id:author.into(),before_id:before.map(str::to_owned),next_id:None}
+}
+fn prepared(base:&Value,mutations:&[Mutation])->(Value,Vec<Mutation>) {
+    let mut result=base.clone();let mut changes=mutations.to_vec();
+    for change in &mut changes { mutations::prepare(&result,change).unwrap();mutations::apply(&mut result,change).unwrap(); }
+    (result,changes)
+}
+fn changeset(mutations:Vec<Mutation>,client:&str)->Changeset {
+    Changeset{protocol_version:PROTOCOL_VERSION,unit_id:"doc".into(),client_id:client.into(),transaction_id:"transaction".into(),user_id:client.into(),base_server_revision:0,server_revision:1,mutations,timestamp:1,label:None}
+}
+fn converge(base:&Value,local:&[Mutation],remote:&[Mutation])->Value {
+    let (mut a,local)=prepared(base,local);let (mut b,remote)=prepared(base,remote);
+    let left=mutations::rebase(local.clone(),&[changeset(remote.clone(),"z")],("a","transaction")).unwrap();
+    let right=mutations::rebase(remote,&[changeset(local,"a")],("z","transaction")).unwrap();
+    for change in &left { mutations::apply(&mut b,change).unwrap(); }
+    for change in &right { mutations::apply(&mut a,change).unwrap(); }
+    assert_eq!(a,b);a
+}
+
+#[test]
+fn reorder_preserves_concurrent_text_and_style() {
+    let base=json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a","text":"AB","style":{"bold":false}},{"id":"b","text":"B"}]});
+    let path=vec![key("blocks")];
+    let result=converge(&base,&[movement(path.clone(),path,"a",None)],&[
+        Mutation::Text{path:vec![key("blocks"),id("a"),key("text")],offset:1,delete:0,insert:"远端".into()},
+        Mutation::Set{path:vec![key("blocks"),id("a"),key("style"),key("bold")],value:json!(true)},
+    ]);
+    assert_eq!(result["blocks"][1]["text"],"A远端B");assert_eq!(result["blocks"][1]["style"]["bold"],true);
+}
+#[test]
+fn losing_repeated_moves_keep_text_edits_at_the_winning_location() {
+    let base=json!({"id":"doc","kind":"document","page":{},"blocks":[],"containers":[{"id":"x","blocks":[{"id":"a","text":"AB"}]},{"id":"y","blocks":[]},{"id":"z","blocks":[]},{"id":"r","blocks":[]}]});
+    let result=converge(&base,&[
+        Mutation::Text{path:text("x"),offset:0,delete:0,insert:"X".into()},
+        movement(collection("x"),collection("y"),"a",None),
+        Mutation::Text{path:text("y"),offset:2,delete:0,insert:"Y".into()},
+        movement(collection("y"),collection("z"),"a",None),
+    ],&[movement(collection("x"),collection("r"),"a",None),Mutation::Text{path:text("r"),offset:1,delete:0,insert:"R".into()}]);
+    assert_eq!(result["containers"][3]["blocks"][0]["text"],"XAYRB");
+    for index in 0..3 { assert_eq!(result["containers"][index]["blocks"],json!([])); }
+}
+#[test]
+fn ancestor_deletion_includes_a_child_moved_out_concurrently() {
+    let base=json!({"id":"doc","kind":"document","page":{},"blocks":[],"containers":[{"id":"x","blocks":[{"id":"a","text":"A"}]},{"id":"y","blocks":[]}]});
+    let result=converge(&base,&[Mutation::Remove{path:vec![key("containers"),id("x")],next_id:None}],&[movement(collection("x"),collection("y"),"a",None)]);
+    assert_eq!(result["containers"],json!([{"id":"y","blocks":[]}]));
+}
+#[test]
+fn neighbours_are_prepared_from_the_actual_source_snapshot() {
+    let base=json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]});
+    let result=converge(&base,&[Mutation::Insert{path:vec![key("blocks")],before_id:Some("b".into()),value:json!({"id":"new"})}],&[
+        Mutation::Remove{path:vec![key("blocks"),id("b")],next_id:Some("spoofed".into())},
+        Mutation::Remove{path:vec![key("blocks"),id("c")],next_id:Some("spoofed".into())},
+    ]);
+    assert_eq!(result["blocks"],json!([{"id":"a"},{"id":"new"},{"id":"d"}]));
+}
+#[test]
+fn move_and_insert_at_a_destination_use_transaction_order() {
+    let base=json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a"},{"id":"b"},{"id":"c"}]});
+    let result=converge(&base,&[movement(vec![key("blocks")],vec![key("blocks")],"c",Some("a"))],&[Mutation::Insert{path:vec![key("blocks")],before_id:Some("a".into()),value:json!({"id":"new"})}]);
+    assert_eq!(result["blocks"],json!([{"id":"c"},{"id":"new"},{"id":"a"},{"id":"b"}]));
+}
+#[test]
+fn property_winners_use_unicode_scalar_order() {
+    let mut base=json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a","flag":false}]});let path=vec![key("blocks"),id("a"),key("flag")];
+    let local=Mutation::Set{path:path.clone(),value:json!(true)};let remote=Mutation::Set{path,value:json!(false)};
+    let changes=mutations::rebase(vec![local],&[changeset(vec![remote],"\u{e000}")],("\u{10000}","transaction")).unwrap();
+    for change in &changes { mutations::apply(&mut base,change).unwrap(); }assert_eq!(base["blocks"][0]["flag"],true);
+}

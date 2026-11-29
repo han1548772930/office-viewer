@@ -34,6 +34,7 @@ import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-obj
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
 import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
@@ -93,7 +94,8 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         if (sheet.geometry.rows.offset(range.endRow + 1) === sheet.geometry.rows.offset(range.startRow) || sheet.geometry.columns.offset(range.endCol + 1) === sheet.geometry.columns.offset(range.startCol)) continue
         fonts.add(sheetCellTextFont(cell).font)
         for (const run of cell.richText ?? []) fonts.add(sheetCellTextFont(sheetCellRichTextRunView(cell, run)).font)
-        if (cell.image) media.set(resourceKey(cell.image.resource), cell.image.resource)
+        const image = effectiveFormulaImage(cell, formulaImageCellId(sheetId, position.row, position.column))
+        if (image) media.set(resourceKey(image.resource), image.resource)
         if (cell.sparkline) {
           const resolved = resolveSparklineSource(cell.sparkline, sheet.sheet, { sheets: plan.sourceSheets, metadata: workbook.metadata })
           if (resolved.status !== 'resolved') throw new SheetPrintError('SHEET_PRINT_SPARKLINE_SOURCE', '无法解析打印迷你图的完整来源。')

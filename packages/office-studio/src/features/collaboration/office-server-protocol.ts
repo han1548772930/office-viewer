@@ -6,8 +6,9 @@ export type SyncPathSegment = { kind: 'key'; value: string } | { kind: 'id'; val
 export type SyncPath = SyncPathSegment[]
 export type SyncMutation =
   | { kind: 'set'; path: SyncPath; value: SyncValue }
-  | { kind: 'remove'; path: SyncPath }
+  | { kind: 'remove'; path: SyncPath; nextId?: string | null }
   | { kind: 'insert'; path: SyncPath; beforeId?: string | null; value: SyncValue }
+  | { kind: 'move'; path: SyncPath; fromPath?: SyncPath; id: string; beforeId?: string | null; nextId?: string | null }
   | { kind: 'text'; path: SyncPath; offset: number; delete: number; insert: string }
 export interface SyncRequest {
   protocolVersion: 1; clientId: string; transactionId: string; baseServerRevision: number
@@ -82,6 +83,7 @@ export function cloneSyncValue(value: unknown, maxBytes = 128 * 1024 * 1024): Sy
     if (!item || typeof item !== 'object') throw new OfficeServerError('PROTOCOL_INVALID', '同步内容必须是有限 JSON。')
     const result: SyncRecord = Object.create(null) as SyncRecord
     for (const [key, child] of Object.entries(item)) {
+      if (new TextEncoder().encode(key).byteLength > 4096 || ['__proto__', 'constructor', 'prototype'].includes(key)) throw new OfficeServerError('PROTOCOL_INVALID', '同步属性名超过预算或不是可移植属性。')
       // Canonical model fields may be optional; JSON object encoding omits them.
       if (child !== undefined) result[key] = visit(child, depth + 1)
     }
@@ -91,20 +93,28 @@ export function cloneSyncValue(value: unknown, maxBytes = 128 * 1024 * 1024): Sy
   if (new TextEncoder().encode(JSON.stringify(result)).byteLength > maxBytes) throw new OfficeServerError('RESOURCE_LIMIT', '同步内容超过字节预算。')
   return result
 }
-export function decodeSyncMutation(value: unknown): SyncMutation {
-  syncRecord(value, '变更')
-  if (!Array.isArray(value.path) || !value.path.length || value.path.length > 128) throw new OfficeServerError('PROTOCOL_INVALID', '变更路径无效。')
-  const path: SyncPath = value.path.map((segment): SyncPathSegment => {
+export function decodeSyncPath(value: unknown): SyncPath {
+  if (!Array.isArray(value) || !value.length || value.length > 128) throw new OfficeServerError('PROTOCOL_INVALID', '变更路径无效。')
+  return value.map((segment): SyncPathSegment => {
     syncRecord(segment, '路径段')
     if (segment.kind === 'index') return { kind: 'index', value: syncInteger(segment.value, '索引') }
     if (segment.kind !== 'key' && segment.kind !== 'id') throw new OfficeServerError('PROTOCOL_INVALID', '路径段类型无效。')
     const key = syncString(segment.value, '路径值')
+    if (new TextEncoder().encode(key).byteLength > 4096 || ['__proto__', 'constructor', 'prototype'].includes(key)) throw new OfficeServerError('PROTOCOL_INVALID', '路径属性或身份无效。')
     return { kind: segment.kind, value: key }
   })
+}
+export function decodeSyncMutation(value: unknown): SyncMutation {
+  syncRecord(value, '变更')
+  const path = decodeSyncPath(value.path)
   switch (value.kind) {
     case 'set': return { kind: 'set', path, value: cloneSyncValue(value.value) }
-    case 'remove': return { kind: 'remove', path }
+    case 'remove': return { kind: 'remove', path, ...(value.nextId == null ? {} : { nextId: syncString(value.nextId) }) }
     case 'insert': return { kind: 'insert', path, value: cloneSyncValue(value.value), ...(value.beforeId == null ? {} : { beforeId: syncString(value.beforeId) }) }
+    case 'move': return { kind: 'move', path, id: syncString(value.id),
+      ...(value.fromPath == null ? {} : { fromPath: decodeSyncPath(value.fromPath) }),
+      ...(value.beforeId == null ? {} : { beforeId: syncString(value.beforeId) }),
+      ...(value.nextId == null ? {} : { nextId: syncString(value.nextId) }) }
     case 'text':
       if (typeof value.insert !== 'string') throw new OfficeServerError('PROTOCOL_INVALID', '文字变更缺少字符串。')
       return { kind: 'text', path, offset: syncInteger(value.offset, '文本位置'), delete: syncInteger(value.delete, '删除长度'), insert: value.insert }

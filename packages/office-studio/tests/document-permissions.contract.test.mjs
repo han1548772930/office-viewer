@@ -34,6 +34,25 @@ test('document-level actions independently gate edit, copy, comment, print and e
   assert.equal(permissionModule.resolveDocumentPermission(rules, context, 'export').allowed, true)
 })
 
+test('a history preview refuses editing and permission management even with explicit administrator grants', () => {
+  const preview = { ...context, readOnly: true, permissionAdminUserId: context.userId }
+  const rules = [rule('edit-allow', 'document', 'edit', 'allow'), rule('paragraph-edit', 'paragraph', 'edit', 'allow', [], 'p')]
+  assert.equal(permissionModule.resolveDocumentPermission(rules, preview, 'edit').allowed, false)
+  assert.equal(permissionModule.resolveDocumentPermission(rules, preview, 'edit', [{ scope: 'paragraph', id: 'p' }]).allowed, false)
+  assert.equal(permissionModule.canManageDocumentPermissions(preview), false)
+  assert.throws(() => permissionModule.assertDocumentPermission(rules, preview, 'edit'), permissionModule.DocumentPermissionError)
+  assert.equal(permissionModule.resolveDocumentPermission(rules, context, 'edit').allowed, true)
+})
+
+test('history readonly preserves the independent view and copy denials rather than granting access', () => {
+  const preview = { ...context, readOnly: true }, target = [{ scope: 'paragraph', id: 'p' }]
+  const rules = [rule('hidden', 'paragraph', 'view', 'deny', [], 'p'), rule('no-copy', 'document', 'copy', 'deny')]
+  assert.equal(permissionModule.resolveDocumentPermission(rules, preview, 'view', target).deniedBy.id, 'hidden')
+  assert.equal(permissionModule.resolveDocumentPermission(rules, preview, 'copy').deniedBy.id, 'no-copy')
+  assert.equal(permissionModule.resolveDocumentPermission([], preview, 'view', target).allowed, true)
+  assert.equal(permissionModule.resolveDocumentPermission([], preview, 'copy').allowed, true)
+})
+
 test('paragraph editing checks document and every scoped target, with deny taking precedence', () => {
   const targets = [
     { scope: 'paragraph', id: 'p1' },

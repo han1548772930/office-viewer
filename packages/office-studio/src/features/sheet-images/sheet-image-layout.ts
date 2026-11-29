@@ -4,6 +4,7 @@ import type { DrawCommand, RenderRect } from '../../rendering/contracts.ts'
 import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineMatrix } from '../../domain/drawing-affine.ts'
 import { intersectRect } from '../../rendering/geometry.ts'
 import { cellAddress, type GridViewport, type SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
+import { effectiveFormulaImage, formulaImageCellId } from '../formula/formula-presentation.ts'
 import { patchSheetFloatingImage, sheetImageFootprint, sheetImageFrame, sheetImageLocalFrameDelta, sheetImageWorldFrameDelta,
   sheetImageNormalizedCrop, sheetImageRotatedBounds, sheetImageWithFrame } from './sheet-image-placement.ts'
 
@@ -111,7 +112,9 @@ export function visibleSheetImageResources(geometry: SpreadsheetGeometry, viewpo
   for (const layout of sheetImagePaneLayouts(geometry, viewport)) if (floatingVisible(layout.image)) add(layout.image.resource)
   for (const pane of geometry.panes(viewport)) for (const row of pane.rows) for (const column of pane.columns) {
     const merge = geometry.mergeAt(row, column), cell = geometry.sheet.cells[cellAddress(merge?.startRow ?? row, merge?.startColumn ?? column)]
-    if (cell?.image && visible(merge?.startRow ?? row, merge?.startColumn ?? column)) add(cell.image.resource)
+    const ownerRow = merge?.startRow ?? row, ownerColumn = merge?.startColumn ?? column
+    const image = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, ownerRow, ownerColumn))
+    if (image && visible(ownerRow, ownerColumn)) add(image.resource)
   }
   return [...resources.values()]
 }

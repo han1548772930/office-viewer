@@ -4,6 +4,7 @@ import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { applyExcelCellView, cellKey, parseCellKey, sheetModelCellViewAt } from '../../services/excelViewAdapter.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties } from './sheet-style-inheritance.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { validateSheetDataValidationChanges, type SheetValidationIssue } from '../sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../sheet-validation/validation-value-read.ts'
 import { editSheetCellInlineText, editSheetCellText, sheetCellInputText } from './sheet-cell-edit.ts'
@@ -179,6 +180,7 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
   if (!canEditWorksheetProtection(sheet, defaults.userId)) throw new Error('此工作表受保护，当前用户没有编辑权限。')
   const range = merge ?? { startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }
   if (!canEditProtectedRanges(sheet, [range], defaults.userId)) throw new Error('目标单元格受保护，当前用户没有编辑权限。')
+  assertFormulaSpillContentEdit(sheet, [range])
   const editor = input.inlineFormats?.length || previous?.richText?.length && input.session?.mode !== 'overwrite'
     ? editSheetCellInlineText : editSheetCellText
   const edited = editor(view, input.input, date1904, interpretation.region, interpretation.currentYear)
@@ -210,6 +212,7 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
   const formattingOnly = Boolean(input.inlineFormats?.length && previous && Object.is(previous.value, cell.value)
     && previous.formula === cell.formula && normalizeSheetCellValueType(previous.dataType) === normalizeSheetCellValueType(cell.dataType))
   if (!formattingOnly && cell.metadata) {
+    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
     delete cell.metadata.nativeFormula; delete cell.metadata.tableCalculatedColumn; delete cell.metadata.unresolvedNativeFormula
   }
   const candidate = { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id

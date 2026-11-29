@@ -1,6 +1,7 @@
 import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncPath,
   type SyncPathSegment, type SyncRecord, type SyncValue } from './office-server-protocol'
 import { transformSyncTextMutations } from './sync-text-delta'
+import { originalSyncPath, readSyncValue, relocateSyncPath, syncAuthorId, syncMoveSource, syncPathPrefix, transformSyncMoveSequence, transformSyncStructure } from './sync-structural-mutations'
 
 const key = (value: string): SyncPathSegment => ({ kind: 'key', value })
 const identity = (value: string): SyncPathSegment => ({ kind: 'id', value })
@@ -29,7 +30,24 @@ function boundary(text: string, position: number): boolean {
     && text.charCodeAt(position) >= 0xdc00 && text.charCodeAt(position) <= 0xdfff)
 }
 function applyOne(model: SyncRecord, mutation: SyncMutation): void {
+  if (mutation.path.some(part => part.kind === 'index') || mutation.kind === 'move' && mutation.fromPath?.some(part => part.kind === 'index')) {
+    throw new OfficeServerError('POSITIONAL_MUTATION_UNSUPPORTED', '可编辑作者数组须使用稳定 ID。', 409)
+  }
   if (mutation.path[0]?.kind === 'key' && ['id', 'kind'].includes(mutation.path[0].value)) fail('同步变更不能替换文档身份。')
+  if (mutation.kind === 'move') {
+    const source = syncMoveSource(mutation)
+    if (syncPathPrefix(source, mutation.path) || mutation.beforeId === mutation.id) fail('同步移动不能把作者移入自身或以自身作为相邻作者。')
+    const from = read(model, mutation.fromPath ?? mutation.path), into = read(model, mutation.path)
+    if (!Array.isArray(from) || !Array.isArray(into)) fail('同步移动需要真实的源和目标作者集合。')
+    const index = from.findIndex(item => syncAuthorId(item) === mutation.id)
+    if (index < 0 || from.filter(item => syncAuthorId(item) === mutation.id).length !== 1) fail('同步移动的作者缺失或身份重复。')
+    if (from !== into && into.some(item => syncAuthorId(item) === mutation.id)) fail('同步移动的目标已包含该作者。')
+    if (mutation.beforeId != null && !into.some(item => syncAuthorId(item) === mutation.beforeId)) fail('同步移动的相邻作者已删除。')
+    const value = from.splice(index, 1)[0]!
+    const before = mutation.beforeId == null ? into.length : into.findIndex(item => syncAuthorId(item) === mutation.beforeId)
+    into.splice(before, 0, value)
+    return
+  }
   if (mutation.kind === 'insert') {
     const items = read(model, mutation.path), value = cloneSyncValue(mutation.value)
     if (!Array.isArray(items) || !value || typeof value !== 'object' || Array.isArray(value) || typeof value.id !== 'string') fail('新增作者必须具有稳定 ID。')
@@ -62,6 +80,25 @@ export function applySyncMutations(model: SyncRecord, mutations: readonly SyncMu
   for (const mutation of mutations) applyOne(candidate, decodeSyncMutation(mutation))
   return candidate
 }
+export function prepareSyncTransaction(model: SyncRecord, mutations: readonly SyncMutation[]): { model: SyncRecord; mutations: SyncMutation[] } {
+  const candidate = cloneSyncValue(model); syncRecord(candidate)
+  const prepared: SyncMutation[] = []
+  for (const raw of mutations) {
+    let mutation = decodeSyncMutation(raw)
+    const source = mutation.kind === 'move' ? syncMoveSource(mutation) : mutation.kind === 'remove' ? mutation.path : undefined
+    const author = source?.at(-1)
+    if (source && author?.kind === 'id') {
+      const collection = read(candidate, source.slice(0, -1))
+      if (!Array.isArray(collection)) fail('作者的源集合不存在。')
+      const at = collection.findIndex(value => syncAuthorId(value) === author.value)
+      if (at < 0 || collection.filter(value => syncAuthorId(value) === author.value).length !== 1) fail('作者的源身份缺失或重复。')
+      const nextId = syncAuthorId(collection[at + 1] ?? null) ?? null
+      if (mutation.kind === 'remove' || mutation.kind === 'move') mutation = { ...mutation, nextId }
+    }
+    applyOne(candidate, mutation); prepared.push(mutation)
+  }
+  return { model: candidate, mutations: prepared }
+}
 function textMutation(before: string, after: string, path: SyncPath): SyncMutation {
   let start = 0
   while (start < before.length && start < after.length && before[start] === after[start]) start++
@@ -86,10 +123,21 @@ export function diffSyncModels(before: SyncRecord, after: SyncRecord, maxMutatio
       }
       const oldIds = ids(a), newIds = ids(b)
       if (oldIds && newIds) {
-        const oldSet = new Set(oldIds), newSet = new Set(newIds), commonOld = oldIds.filter(id => newSet.has(id)), commonNew = newIds.filter(id => oldSet.has(id))
-        if (syncEquivalent(commonOld, commonNew)) {
-          for (const id of oldIds) if (!newSet.has(id)) push({ kind: 'remove', path: [...path, identity(id)] })
-          for (let i = b.length - 1; i >= 0; i--) if (!oldSet.has(newIds[i]!)) push({ kind: 'insert', path, value: b[i]!, ...(i + 1 < b.length ? { beforeId: newIds[i + 1]! } : {}) })
+        const oldSet = new Set(oldIds), newSet = new Set(newIds), order = [...oldIds]
+        {
+          for (const id of oldIds) if (!newSet.has(id)) {
+            const at = order.indexOf(id)
+            push({ kind: 'remove', path: [...path, identity(id)], nextId: order[at + 1] ?? null })
+            order.splice(at, 1)
+          }
+          for (let i = b.length - 1; i >= 0; i--) {
+            const id = newIds[i]!, beforeId = newIds[i + 1] ?? null, at = order.indexOf(id)
+            if (!oldSet.has(id)) push({ kind: 'insert', path, value: b[i]!, beforeId })
+            else if ((order[at + 1] ?? null) !== beforeId) push({ kind: 'move', path, id, beforeId, nextId: order[at + 1] ?? null })
+            else continue
+            if (at >= 0) order.splice(at, 1)
+            order.splice(beforeId == null ? order.length : order.indexOf(beforeId), 0, id)
+          }
           const old = new Map(oldIds.map((id, index) => [id, a[index]!]))
           for (let i = 0; i < b.length; i++) if (old.has(newIds[i]!)) visit(old.get(newIds[i]!)!, b[i]!, [...path, identity(newIds[i]!)])
           return
@@ -107,37 +155,87 @@ export function diffSyncModels(before: SyncRecord, after: SyncRecord, maxMutatio
     push({ kind: 'set', path, value: cloneSyncValue(b) })
   }
   visit(before, after, [])
-  return changes
+  const removals = new Map<string, { index: number; mutation: Extract<SyncMutation, { kind: 'remove' }>; value: SyncValue }>()
+  const duplicates = new Set<string>()
+  changes.forEach((mutation, index) => {
+    const last = mutation.path.at(-1)
+    if (mutation.kind !== 'remove' || last?.kind !== 'id') return
+    const value = readSyncValue(before, mutation.path)
+    if (value === undefined) return
+    if (removals.has(last.value)) duplicates.add(last.value)
+    removals.set(last.value, { index, mutation, value })
+  })
+  const replacements = new Map<number, SyncMutation>(), removed = new Set<number>(), inserted = new Set<string>()
+  const insertionCounts = new Map<string, number>()
+  for (const mutation of changes) if (mutation.kind === 'insert') {
+    const id = syncAuthorId(mutation.value)
+    if (id) insertionCounts.set(id, (insertionCounts.get(id) ?? 0) + 1)
+  }
+  const originalLength = changes.length
+  for (let index = 0; index < originalLength; index++) {
+    const mutation = changes[index]!
+    if (mutation.kind !== 'insert') continue
+    const id = syncAuthorId(mutation.value), source = id ? removals.get(id) : undefined
+    if (!id || !source || duplicates.has(id) || insertionCounts.get(id) !== 1 || inserted.has(id)
+      || !Array.isArray(readSyncValue(before, mutation.path)) || prefix(source.mutation.path, mutation.path)) continue
+    replacements.set(index, { kind: 'move', path: mutation.path, fromPath: source.mutation.path.slice(0, -1), id,
+      beforeId: mutation.beforeId, nextId: source.mutation.nextId })
+    removed.add(source.index); inserted.add(id)
+    visit(source.value, mutation.value, [...mutation.path, identity(id)])
+  }
+  return changes.flatMap((mutation, index) => removed.has(index) ? [] : [replacements.get(index) ?? mutation])
 }
 function prefix(left: SyncPath, right: SyncPath): boolean { return left.length <= right.length && left.every((segment, i) => segment.kind === right[i]?.kind && segment.value === right[i]?.value) }
 function samePath(left: SyncPath, right: SyncPath): boolean { return left.length === right.length && prefix(left, right) }
 type SyncIdentity = Pick<SyncChangeset, 'clientId' | 'transactionId'>
-const later = (a: SyncIdentity, b: SyncIdentity): boolean => a.clientId > b.clientId || a.clientId === b.clientId && a.transactionId > b.transactionId
+function compareIdentity(a: string, b: string): number {
+  const left = Array.from(a, part => part.codePointAt(0)!), right = Array.from(b, part => part.codePointAt(0)!)
+  for (let index = 0; index < Math.min(left.length, right.length); index++) if (left[index] !== right[index]) return left[index]! - right[index]!
+  return left.length - right.length
+}
+const later = (a: SyncIdentity, b: SyncIdentity): boolean => compareIdentity(a.clientId, b.clientId) > 0
+  || a.clientId === b.clientId && compareIdentity(a.transactionId, b.transactionId) > 0
 /** Mirrors the server's explicit-conflict transform; unsupported structural
  * intersections stop publication and retain the original durable request. */
 export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: readonly SyncMutation[], localIdentity: SyncIdentity, remoteIdentity: SyncIdentity): SyncMutation[] {
   let transformed = incoming.map(decodeSyncMutation)
-  const textPaths = new Map(transformed.filter(item => item.kind === 'text').map(item => [JSON.stringify(item.path), item.path]))
-  for (const path of textPaths.values()) {
-    const remoteText = remote.filter(item => item.kind === 'text' && samePath(item.path, path))
+  const remoteMoves = remote.filter((item): item is Extract<SyncMutation, { kind: 'move' }> => item.kind === 'move')
+  for (const move of remoteMoves) transformed = transformSyncMoveSequence(transformed, move, later(localIdentity, remoteIdentity))
+  const locatedRemote = remote.map(item => item.kind === 'move' ? item : { ...item,
+    path: remoteMoves.reduce((path, move) => relocateSyncPath(path, move), item.path) })
+  for (const removal of locatedRemote.filter(item => item.kind === 'remove')) {
+    transformed = transformed.flatMap(item => transformSyncStructure(item, removal, later(localIdentity, remoteIdentity)) ?? [item])
+  }
+  const ownMoves = transformed.filter((item): item is Extract<SyncMutation, { kind: 'move' }> => item.kind === 'move')
+  const sourcePath = (path: SyncPath): SyncPath => originalSyncPath(path, ownMoves)
+  const textPaths = new Map<string, { path: SyncPath; outputPath: SyncPath }>()
+  for (const item of transformed) if (item.kind === 'text') {
+    const path = sourcePath(item.path), key = JSON.stringify(path)
+    if (!textPaths.has(key)) textPaths.set(key, { path, outputPath: item.path })
+  }
+  for (const { path, outputPath } of textPaths.values()) {
+    const remoteText = locatedRemote.filter(item => item.kind === 'text' && samePath(item.path, path))
     if (!remoteText.length) continue
-    if ([...transformed, ...remote].some(item => item.kind !== 'text' && (prefix(item.path, path) || prefix(path, item.path)))) fail('同一事务含相交的文本和结构修改，需要明确合并。')
-    const localText = transformed.filter(item => item.kind === 'text' && samePath(item.path, path)),
+    if ([...transformed, ...locatedRemote].some(item => item.kind !== 'text' && item.kind !== 'move' && (prefix(item.path, path) || prefix(path, item.path)))) fail('同一事务含相交的文本和结构修改，需要明确合并。')
+    const localText = transformed.filter(item => item.kind === 'text' && samePath(sourcePath(item.path), path)).map(item => ({ ...item, path })),
       replacement = transformSyncTextMutations(localText, remoteText, later(localIdentity, remoteIdentity))
     if (!replacement) fail('同步文字事务不能按共同源版本组合。')
     let inserted = false
     transformed = transformed.flatMap(item => {
-      if (item.kind !== 'text' || !samePath(item.path, path)) return [item]
+      if (item.kind !== 'text' || !samePath(sourcePath(item.path), path)) return [item]
       if (inserted) return []
-      inserted = true; return replacement
+      inserted = true; return replacement.map(item => ({ ...item, path: outputPath }))
     })
   }
-  for (const other of remote) {
+  for (const other of locatedRemote) {
+    if (other.kind === 'move') continue
     const next: SyncMutation[] = []
     for (const mutation of transformed) {
+      const structure = transformSyncStructure(mutation, other, later(localIdentity, remoteIdentity))
+      if (structure) { next.push(...structure); continue }
       const a = mutation.path, b = other.path
       if (!prefix(a, b) && !prefix(b, a)) { next.push(mutation); continue }
-      if (samePath(a, b) && mutation.kind === 'text' && other.kind === 'text') { next.push(mutation); continue }
+      if (mutation.kind === 'text' && other.kind === 'text' && samePath(sourcePath(a), b)) { next.push(mutation); continue }
       if (samePath(a, b) && mutation.kind === 'insert' && other.kind === 'insert'
         && mutation.value && typeof mutation.value === 'object' && !Array.isArray(mutation.value)
         && other.value && typeof other.value === 'object' && !Array.isArray(other.value) && typeof other.value.id === 'string'
@@ -151,6 +249,11 @@ export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: r
         && (target?.kind === 'id' && target.value !== other.value.id || mutation.kind === 'insert' && samePath(a, b)
           && mutation.value && typeof mutation.value === 'object' && !Array.isArray(mutation.value) && mutation.value.id !== other.value.id)) { next.push(mutation); continue }
       if (syncEquivalent(mutation, other)) continue
+      if (samePath(a, b) && mutation.kind === 'set' && other.kind === 'set') {
+        if (later(localIdentity, remoteIdentity)) next.push(mutation)
+        continue
+      }
+      if (mutation.kind === 'remove' && prefix(a, b)) { next.push(mutation); continue }
       fail('并发结构或同一属性修改需要明确合并，未确认内容已保留。')
     }
     transformed = next

@@ -21,6 +21,8 @@ import { planSheetRangeThemeCut } from './sheet-range-theme-structure.ts'
 import { sheetUsedRangeThemeRule } from './sheet-range-theme-resolver.ts'
 import { pasteSheetClipboardImages } from '../sheet-images/sheet-image-clipboard.ts'
 import { hiddenSheetColumns, isSheetColumnVisible } from './sheet-row-visibility.ts'
+import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
+import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -87,9 +89,14 @@ export function createSheetClipboardPastePlan(
   if (move && move.sourceSheetId === move.targetSheetId && sheetRangesEqual(move.sourceRange, move.targetRange)) {
     return { sheetChanges: [], metadataChanged: false, result: { accepted: true, changed: false, ranges: geometry.ranges.map(range => ({ ...range })), issues: [] } }
   }
+  if (actualMode !== 'formats' && actualMode !== 'columnWidths') {
+    assertFormulaSpillContentEdit(originalTarget, move?.sourceSheetId === originalTarget.id
+      ? [...geometry.ranges, move.sourceRange] : geometry.ranges)
+  }
   if (move) {
     const source = workbook.sheets.find(sheet => sheet.id === move.sourceSheetId)!
     assertCompleteMerges(source, [move.sourceRange]); assertSheetRangesEditable(source, [move.sourceRange], context.userId)
+    assertFormulaSpillContentEdit(source, [move.sourceRange])
   }
   const drafts = new Map<string, SpreadsheetSheet>()
   const draftFor = (sheet: SpreadsheetSheet): SpreadsheetSheet => {
@@ -157,6 +164,7 @@ export function createSheetClipboardPastePlan(
         sourceIsVirtual: !snapshot.cells[`${sourceRow}:${sourceCol}`] && !!sourceCell,
         targetStyle: resolveSheetCellStyle(targetDraft, position.row, position.col, targetDraft.cells[key], workbook),
         targetHasInheritedStyle: hasInheritedSheetStyle(targetDraft, position.row, position.col, workbook, targetDraft.cells[key]?.themeStyle),
+        ...sheetClipboardSpillProjection(snapshot, geometry.rows, geometry.columns, row, column, targetDraft.id),
       })
       if (pasted) targetDraft.cells[key] = pasted
       else delete targetDraft.cells[key]

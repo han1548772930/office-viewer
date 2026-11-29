@@ -55,6 +55,10 @@ import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '..
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
 import { executeDocumentHyperlinkCommand, isDocumentHyperlinkCommand, type DocumentHyperlinkCommand } from '../services/document-hyperlinks'
 import { DOCUMENT_HORIZONTAL_LINE_BORDER } from '../model/document-horizontal-line'
+import { documentBookmarkMetadata } from '../model/document-bookmark-anchors'
+import { reconcileDocumentBookmarkStructures } from '../services/document-bookmark-structures'
+import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
+import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../services/document-bookmark-paste'
 import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocumentWatermarks, type DocumentWatermarkCommand } from '../watermark/document-watermark'
 export { blockAtPoint } from '../model/document-model'
 import {
@@ -73,6 +77,7 @@ export type DocumentBodyCommand =
   | DocumentChartCommand
   | DocumentDrawingCommand
   | DocumentHyperlinkCommand
+  | DocumentBookmarkCommand
   | DocumentWatermarkCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
@@ -122,7 +127,7 @@ export function documentCommandSupportsBlockHost(command: Pick<DocumentCommand, 
   return !['doc.command.set-document-permission-rules', 'doc.command.set-section-header-footer', 'doc.command.set-section-setup', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND,
     'doc.command.insert-section-break', 'doc.command.insert-column-break', 'doc.command.insert-page-break',
     'doc.command.refresh-header-footer-fields', 'doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents', 'doc.command.delete-table-of-contents',
-    'doc.command.set-heading-collapsed'].includes(command.id)
+    'doc.command.set-heading-collapsed', 'doc.command.add-bookmark', 'doc.command.update-bookmark', 'doc.command.remove-bookmark'].includes(command.id)
 }
 
 export function documentPageSetupCommandState(model: DocumentModel, context: DocumentPermissionContext) {
@@ -387,6 +392,10 @@ export function executeDocumentCommand(
   permissionContext?: DocumentPermissionContext,
   sourceModel: DocumentModel = model,
 ): DocumentSelection {
+  if (isDocumentBookmarkCommand(command)) {
+    if (command.host) throw new RangeError('书签命令使用 rangeHost 指定目标内容区。')
+    return executeDocumentBookmarkCommand(model, selection, command, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
+  }
   if (command.id === DOCUMENT_WATERMARK_COMMAND) {
     if (command.host) throw new RangeError('作者水印作用于完整文档。')
     setDocumentWatermarks(model, command.watermark, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
@@ -424,13 +433,15 @@ export function executeDocumentCommand(
   const pictureControls = (model.contentControls ?? []).some(control => control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string')
   const sectionWatermarks = !command.host && model.watermark?.rules.some(rule => rule.scope.kind === 'section')
   const shapeOwners = !!model.shapes?.length||!!model.charts?.length
-  if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
+  const bookmarkOwners = documentBookmarkMetadata(model.metadata).length > 0
+  if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !bookmarkOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
   const candidate = cloneModel(model)
   const result = executeDocumentCommandMutation(candidate, selection, command, permissionContext, sourceModel)
   if (sectionWatermarks) reconcileDocumentWatermarkSections(model, candidate)
   if (pictureControls) synchronizeDocumentPictureControlImages(model, candidate)
   if (shapeOwners) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if(model.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
+  if (bookmarkOwners) reconcileDocumentBookmarkStructures(model, candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
   if (blockControls) reconcileDocumentContentControlBlockEdits(model, candidate, { selection, activeControlId: command.activeContentControlId,
@@ -803,22 +814,22 @@ function executeDocumentCommandMutation(
     }
     case 'doc.command.paste-blocks': {
       const blocks = copyDocumentBlocksForPaste(command.blocks,{source:sourceModel,destination:model,permission:context})
+      const bookmarks = takeDocumentPasteBookmarks(blocks)
       const paragraph = blocks.length === 1 && blocks[0]?.type === 'paragraph' ? blocks[0] : undefined
       const text = paragraph && runText(paragraph.runs)
       if (paragraph && text !== undefined && !/[\r\n]/.test(text)) {
         const { start, end } = orderedSelection(model, selection)
-        const startRuns = runsForTarget(model, start)
-        const before = splitDocumentRunRange(startRuns, start.offset, sameTarget(start, end) ? end.offset : runText(startRuns).length).before
-        const after = blockContainer(model, start) === blockContainer(model, end)
-          ? splitDocumentRunRange(runsForTarget(model, end), sameTarget(start, end) ? start.offset : 0, end.offset).after : []
         const fields = documentTextFields(paragraph)
-        const next = replaceSelectionText(model, selection, text, undefined, { activeControlId: command.activeContentControlId })
-        if (text) setEditingRuns(model, next.focus, [...before, ...paragraph.runs as DocumentRun[], ...after], {})
+        const next = replaceSelectionText(model, selection, text, undefined, { activeControlId: command.activeContentControlId }, paragraph.runs)
         const destination = blockAtPoint(model, next.focus)
-        if (destination) insertDocumentTextFields(destination, fields, start.offset, documentNoteReferenceOffsets(paragraph.runs))
+        if (!destination) throw new RangeError('行内粘贴的真实文字段落已不存在。')
+        insertDocumentTextFields(destination, fields, start.offset, documentNoteReferenceOffsets(paragraph.runs))
+        publishDocumentPasteBookmarks(model, bookmarks, { source: paragraph, blockId: destination!.id, offset: start.offset })
         return next
       }
-      return insertBlocks(model, selection, blocks, { activeControlId: command.activeContentControlId })
+      const next = insertBlocks(model, selection, blocks, { activeControlId: command.activeContentControlId })
+      publishDocumentPasteBookmarks(model, bookmarks)
+      return next
     }
     case 'doc.command.table-tab': return moveTableCell(model, selection, command.direction, context)
     case 'doc.command.set-section-header-footer': {
@@ -910,12 +921,13 @@ function targetsForSelection(model: DocumentModel, selection: DocumentSelection,
   return targets.slice(first, last + (excludesLast ? 0 : 1))
 }
 
-export function replaceSelectionText(model: DocumentModel, selection: DocumentSelection, text: string, marks?: RunPatch, controlEdit: ContentControlRangeEditOptions = {}): DocumentSelection {
+export function replaceSelectionText(model: DocumentModel, selection: DocumentSelection, text: string, marks?: RunPatch, controlEdit: ContentControlRangeEditOptions = {}, insertedRuns?: readonly DocumentRun[]): DocumentSelection {
   if (selection.tableSelection) throw new RangeError('表格结构选区需要通过表格内容命令编辑')
   if (marks) validateDocumentRunPatch(marks)
   assertDocumentTextSelectionEditable(model, selection)
   const { start, end } = orderedSelection(model, selection)
-  if (!text && sameTarget(start, end) && start.offset === end.offset) return selection
+  if (insertedRuns && (runText(insertedRuns) !== text || /[\r\n]/.test(text))) throw new TypeError('行内复制运行必须匹配无换行的替换文本。')
+  if (!text && sameTarget(start, end) && start.offset === end.offset && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
   const startTargetId = start.cellBlockId ?? start.blockId
   const endTargetId = end.cellBlockId ?? end.blockId
   const sourceParagraphs = documentTextFieldParagraphs(model)
@@ -935,6 +947,8 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const startBlock = blockAtPoint(model, start)
   if (!startBlock) return selection
   const normalizedText = text.replace(/\r\n?/g, '\n')
+  const replacementRuns = insertedRuns ? [...insertedRuns] : undefined
+  const projectedReferences = replacementRuns ? documentNoteReferenceOffsets([...before, ...replacementRuns, ...after]) : undefined
   if (normalizedText === '\n' && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
     startBlock.type = 'paragraph'
     startBlock.level = 0
@@ -961,7 +975,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
         blockId: additions.at(-1)!.id,
         firstBreakOffset: start.offset + normalizedText.indexOf('\n'),
         lastParagraphOffset: start.offset + normalizedText.lastIndexOf('\n') + 1,
-      } : undefined, false, controlEdit)
+      } : undefined, false, projectedReferences ? { ...controlEdit, projectedNoteReferences: projectedReferences } : controlEdit)
   }
 
   if (startContainer !== endContainer) {
@@ -969,15 +983,17 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     targets.forEach((target, index) => {
       const block = blockAtPoint(model, target)
       if (block) {
+        const future = index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : []
+        const references = replacementRuns ? documentNoteReferenceOffsets(future) : undefined
         transformContentControlsForBlockEdit(model, block.id, index === 0 ? start.offset : 0,
           index === targets.length - 1 ? end.offset : runText(block.runs).length, index === 0 ? normalizedText.length : 0,
-          undefined, false, index === 0 ? controlEdit : {})
-        if (index === 0) transformDocumentTextFieldsForBlockEdit(block, start.offset, runText(block.runs).length, normalizedText, undefined, model)
-        else if (index === targets.length - 1) transformDocumentTextFieldsForBlockEdit(block, 0, end.offset, '', undefined, model)
-        else transformDocumentTextFieldsForBlockEdit(block, 0, runText(block.runs).length, '', undefined, model)
+          undefined, false, { ...(index === 0 ? controlEdit : {}), ...(references ? { projectedNoteReferences: references } : {}) })
+        if (index === 0) transformDocumentTextFieldsForBlockEdit(block, start.offset, runText(block.runs).length, normalizedText, undefined, model, references)
+        else if (index === targets.length - 1) transformDocumentTextFieldsForBlockEdit(block, 0, end.offset, '', undefined, model, references)
+        else transformDocumentTextFieldsForBlockEdit(block, 0, runText(block.runs).length, '', undefined, model, references)
       }
       const previousParagraphs = documentTextFieldParagraphs(model)
-      setEditingRuns(model, target, index === 0 ? [...before, createRun(normalizedText, inherited)] : index === targets.length - 1 ? after : [], inherited)
+      setEditingRuns(model, target, index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : [], inherited)
       const paragraph = previousParagraphs.find(paragraph => paragraph.block.id === (target.cellBlockId ?? target.blockId))
       if (paragraph) transformDocumentCommentAnchorsForBodyRangeEdit(model, previousParagraphs, documentTextFieldParagraphs(model),
         paragraph.absoluteStart + (index === 0 ? start.offset : 0),
@@ -990,10 +1006,11 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const startIndex = startContainer.findIndex((block) => block.id === startBlock.id)
   const endBlock = blockAtPoint(model, end)
   const endIndex = startContainer.findIndex((block) => block.id === endBlock?.id)
-  transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, normalizedText, [startBlock, ...additions], undefined, model)
+  transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, normalizedText, [startBlock, ...additions], undefined, model,
+    projectedReferences ? [projectedReferences] : undefined)
   if (endIndex > startIndex) startContainer.splice(startIndex + 1, endIndex - startIndex)
   if (paragraphs.length === 1) {
-    setEditingRuns(model, start, [...before, createRun(normalizedText, inherited), ...after], inherited)
+    setEditingRuns(model, start, [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)]), ...after], inherited)
     if (startTargetId !== endTargetId) transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, false, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),

@@ -6,6 +6,7 @@ import { formatSheetValue } from './sheet-number-format.ts'
 import { clearSheetCellRichTextFonts } from './sheet-cell-rich-text-style.ts'
 import { reanchorSheetDataValidationRule } from '../sheet-validation/validation-formulas.ts'
 import { reanchorConditionalFormatRule } from '../conditional-formatting/conditional-format-formulas.ts'
+import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { assertSheetRangesEditable, sheetCommandRangesWithoutFilteredRows, sheetRangeContainsCell, sheetRangesIntersect,
   subtractSheetCommandRange, type SheetRangeCommandInput } from './sheet-range-command.ts'
 
@@ -52,13 +53,19 @@ export function clearModeForCommand(id: string, input?: SheetClearCommandInput):
 /** Clearing a value invalidates every cached representation while retaining cell identity and formatting. */
 export function clearSpreadsheetCellContent(cell: SpreadsheetCell): SpreadsheetCell {
   const metadata = cell.metadata ? { ...cell.metadata } : undefined
-  if (metadata) { delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId }
+  if (metadata) {
+    delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation
+  }
   return { ...cell, value: null, formula: null, display: '', dataType: 'blank', cachedDataType: null,
     richText: undefined, hyperlink: null, sparkline: undefined, image: undefined, metadata }
 }
 export function clearSheetViewCellContent(cell: ExcelCellView): ExcelCellView {
   const metadata = cell.metadata ? { ...cell.metadata } : cell.metadata
-  if (metadata) { delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId }
+  if (metadata) {
+    delete metadata.formulaError; delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+    delete metadata.formulaSpill; delete metadata.formulaSpillOwner; delete metadata.formulaPresentation
+  }
   return { ...cell, value: '', rawValue: null, formula: undefined, cachedValue: undefined, displayValue: '',
     dataType: 'blank', cachedDataType: null, richText: null, hyperlink: null, sparkline: undefined, image: null, metadata }
 }
@@ -90,7 +97,9 @@ function clearScope(
   const removedMerges = mode === 'format' || mode === 'all' ? merges.filter(merge => ranges.some(range => sheetRangesIntersect(range, merge))) : []
   // Even a one-cell API request must be authorized for the entire topology it removes.
   assertSheetRangesEditable(sheet, [...ranges, ...removedMerges], userId)
-  return { removedMerges, visibleRanges: sheetCommandRangesWithoutFilteredRows(ranges, filteredRows) }
+  const visibleRanges = sheetCommandRangesWithoutFilteredRows(ranges, filteredRows)
+  if (mode === 'content' || mode === 'all') assertFormulaSpillContentEdit(sheet, visibleRanges)
+  return { removedMerges, visibleRanges }
 }
 
 /** Sparse cells and resource rectangles are changed once, regardless of selection area or overlap. */

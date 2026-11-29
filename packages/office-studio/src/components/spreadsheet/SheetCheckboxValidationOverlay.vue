@@ -24,10 +24,11 @@ function onPointerdown(event: PointerEvent): void { event.stopPropagation(); pre
 function onChange(event: { target: { checked: boolean } }): void {
   const entry = pressedEntry.value ?? props.entry
   pressedEntry.value = undefined
+  if (props.entry.disabled || entry.disabled || entry.hostKey !== props.entry.hostKey) return
   entry.activate(event.target.checked)
 }
 function onKeydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+  if (props.entry.disabled || event.isComposing || event.keyCode === 229) return
   if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); props.entry.activate() }
   else if (event.key === ' ') { event.stopPropagation(); pressedEntry.value = props.entry }
 }

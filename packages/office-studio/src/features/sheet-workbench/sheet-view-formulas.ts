@@ -1,9 +1,10 @@
 import { createBlankWorkbook } from '../../domain/model.ts'
 import type { WorkbookModel } from '../../domain/model.ts'
-import { applyExcelWorkbookView, parseCellKey } from '../../services/excelViewAdapter.ts'
+import { applyExcelWorkbookView, cellKey, parseCellKey, toExcelCellView } from '../../services/excelViewAdapter.ts'
 import type { ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { recalculateWorkbookFormulas } from '../formula/formula-engine.ts'
 import type { FormulaEngineDiagnostic, FormulaEvaluationOptions } from '../formula/formula-types.ts'
+import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 
 export interface SheetViewRecalculationResult {
   workbook: ExcelWorkbookView
@@ -32,8 +33,8 @@ function seedRawValues(workbook: WorkbookModel, view: ExcelWorkbookView): Workbo
 
 /**
  * The workbench uses the domain formula engine, not a second UI evaluator.
- * Only formula result fields are projected back; sheet dimensions, resources,
- * source formulas, formats and non-formula cells remain those of the view.
+ * Formula roots and calculated spill children use one domain result. Author
+ * formats and resources remain those of the view; stale children are cleared.
  */
 export function recalculateSheetViewFormulas(view: ExcelWorkbookView, original?: WorkbookModel, options: FormulaEvaluationOptions = {}): SheetViewRecalculationResult {
   const baseline = original ?? seedRawValues(applyExcelWorkbookView(createBlankWorkbook(), view, options.numberFormatLocale), view)
@@ -48,25 +49,32 @@ export function recalculateSheetViewFormulas(view: ExcelWorkbookView, original?:
     if (!computed) return sheet
     const cells = { ...sheet.cells }
     let changed = false
-    for (const [address, cell] of Object.entries(sheet.cells)) {
-      if (!cell.formula) continue
+    const addresses = new Set(Object.entries(sheet.cells).filter(([, cell]) => cell.formula || cell.metadata?.formulaSpillOwner
+      || cell.metadata?.formulaPresentation).map(([address]) => address))
+    for (const cell of Object.values(computed.cells)) if (readFormulaSpillOwner(cell)) addresses.add(cellKey(cell.row, cell.col))
+    for (const address of addresses) {
+      const cell = sheet.cells[address]
       const position = parseCellKey(address)
       if (!position) continue
       const key = `${position.row}:${position.col}`
       const calculated = computed.cells[key]
       if (!calculated) continue
+      const source = cell ?? toExcelCellView(calculated)
       const preserved = preservedCaches.has(`${sheet.id}!${key}`)
-      const unchangedValue = cell.rawValue !== undefined && cell.rawValue === calculated.value
-      const cachedValue = (preserved || unchangedValue) && cell.cachedValue !== undefined ? cell.cachedValue : calculated.display
-      if (cell.cachedValue === cachedValue && cell.rawValue === calculated.value && cell.displayValue === cachedValue
-        && cell.dataType === calculated.dataType && cell.cachedDataType === calculated.cachedDataType) continue
-      cells[address] = { ...cell, cachedValue, rawValue: calculated.value, displayValue: cachedValue,
-        dataType: calculated.dataType, cachedDataType: calculated.cachedDataType }
+      const unchangedValue = source.rawValue !== undefined && source.rawValue === calculated.value
+      const display = (preserved || unchangedValue) && source.cachedValue !== undefined ? source.cachedValue : calculated.display
+      const cachedValue = calculated.formula ? display : undefined
+      const value = calculated.formula ? source.value : calculated.value === null ? '' : String(calculated.value)
+      if (cell && source.value === value && source.cachedValue === cachedValue && source.rawValue === calculated.value && source.displayValue === display
+        && source.dataType === calculated.dataType && source.cachedDataType === calculated.cachedDataType
+        && JSON.stringify(source.metadata) === JSON.stringify(calculated.metadata)) continue
+      cells[address] = { ...source, value, formula: calculated.formula ?? undefined, cachedValue, rawValue: calculated.value, displayValue: display,
+        dataType: calculated.dataType, cachedDataType: calculated.cachedDataType, metadata: calculated.metadata }
       changed = true
     }
-    if (!changed) return sheet
+    if (!changed && computed.rowCount === sheet.rowCount && computed.columnCount === sheet.columnCount) return sheet
     workbookChanged = true
-    return { ...sheet, cells }
+    return { ...sheet, cells, rowCount: computed.rowCount, columnCount: computed.columnCount }
   })
   return { workbook: workbookChanged ? { ...view, sheets } : view, diagnostics: result.diagnostics }
 }

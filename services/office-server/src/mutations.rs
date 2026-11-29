@@ -4,7 +4,23 @@ use serde_json::{Value,json};
 use crate::{error::{ApiError,Result},protocol::{Mutation,Path,Segment}};
 
 pub fn prefix(left:&Path,right:&Path)->bool{left.len()<=right.len()&&left.iter().zip(right).all(|(left,right)|left==right)}
-pub fn path(mutation:&Mutation)->&Path{match mutation{Mutation::Set{path,..}|Mutation::Remove{path}|Mutation::Insert{path,..}|Mutation::Text{path,..}=>path}}
+pub fn path(mutation:&Mutation)->&Path{match mutation{Mutation::Set{path,..}|Mutation::Remove{path,..}|Mutation::Insert{path,..}|Mutation::Move{path,..}|Mutation::Text{path,..}=>path}}
+pub fn permission_paths(mutation:&Mutation)->Vec<Path>{
+    match mutation {
+        Mutation::Move{path,id,..}=>{let mut target=path.clone();target.push(Segment::Id(id.clone()));vec![crate::structural_mutations::source(mutation).unwrap_or_default(),target]},
+        Mutation::Insert{path,value,..} if value.get("id").and_then(Value::as_str).is_some()=>{let mut target=path.clone();target.push(Segment::Id(value.get("id").and_then(Value::as_str).unwrap_or_default().into()));vec![target]},
+        _=>vec![path(mutation).clone()],
+    }
+}
+pub fn prepare(value:&Value,mutation:&mut Mutation)->Result<()> {
+    let (owner,id,next)=match mutation{
+        Mutation::Remove{path,next_id}=>match path.split_last(){Some((Segment::Id(id),owner))=>(owner,id,next_id),_=>return Ok(())},
+        Mutation::Move{path,from_path,id,next_id,..}=>(from_path.as_ref().unwrap_or(path).as_slice(),&*id,next_id),
+        _=>return Ok(()),
+    };
+    let items=read(value,owner)?.as_array().ok_or_else(||ApiError::invalid("An author movement needs a source collection."))?;
+    let index=identity_index(items,id)?;*next=items.get(index+1).and_then(|value|value.get("id")).and_then(Value::as_str).map(str::to_owned);Ok(())
+}
 fn identity_index(items:&[Value],id:&str)->Result<usize>{let mut matches=items.iter().enumerate().filter(|(_,item)|item.get("id").and_then(Value::as_str)==Some(id));let index=matches.next().map(|(index,_)|index).ok_or_else(ApiError::not_found)?;if matches.next().is_some(){return Err(ApiError::invalid("The requested author identity is ambiguous."));}Ok(index)}
 pub fn read<'a>(value:&'a Value,path:&[Segment])->Result<&'a Value>{
     let mut current=value;for segment in path{current=match segment{Segment::Key(key)=>current.get(key).ok_or_else(ApiError::not_found)?,Segment::Index(index)=>current.get(index).ok_or_else(ApiError::not_found)?,Segment::Id(id)=>{let items=current.as_array().ok_or_else(ApiError::not_found)?;&items[identity_index(items,id)?]}};}Ok(current)
@@ -21,34 +37,55 @@ pub fn apply(value:&mut Value,mutation:&Mutation)->Result<()>{
     if matches!(target.first(),Some(Segment::Key(key))if key=="id"||key=="kind"){return Err(ApiError::invalid("Unit identity cannot be changed by a content mutation."));}
     match mutation{
         Mutation::Set{path,value:next}=>{let(parent,last)=path.split_at(path.len()-1);let owner=read_mut(value,parent)?;match &last[0]{Segment::Key(key)=>{owner.as_object_mut().ok_or_else(||ApiError::invalid("Set property has no object owner."))?.insert(key.clone(),next.clone());},Segment::Index(index)=>{let slot=owner.as_array_mut().and_then(|items|items.get_mut(*index)).ok_or_else(ApiError::not_found)?;*slot=next.clone();},Segment::Id(id)=>{if next.get("id").and_then(Value::as_str)!=Some(id){return Err(ApiError::invalid("An object replacement cannot change its identity."));}*read_mut(owner,last)?=next.clone();}}},
-        Mutation::Remove{path}=>{let(parent,last)=path.split_at(path.len()-1);let owner=read_mut(value,parent)?;match &last[0]{Segment::Key(key)=>{owner.as_object_mut().ok_or_else(||ApiError::invalid("Remove property has no object owner."))?.remove(key);},Segment::Index(index)=>{let items=owner.as_array_mut().ok_or_else(||ApiError::invalid("Remove index has no array owner."))?;if *index>=items.len(){return Err(ApiError::not_found());}items.remove(*index);},Segment::Id(id)=>{let items=owner.as_array_mut().ok_or_else(||ApiError::invalid("Remove identity has no array owner."))?;let index=items.iter().position(|item|item.get("id").and_then(Value::as_str)==Some(id)).ok_or_else(ApiError::not_found)?;items.remove(index);}}},
+        Mutation::Remove{path,..}=>{let(parent,last)=path.split_at(path.len()-1);let owner=read_mut(value,parent)?;match &last[0]{Segment::Key(key)=>{owner.as_object_mut().ok_or_else(||ApiError::invalid("Remove property has no object owner."))?.remove(key);},Segment::Index(index)=>{let items=owner.as_array_mut().ok_or_else(||ApiError::invalid("Remove index has no array owner."))?;if *index>=items.len(){return Err(ApiError::not_found());}items.remove(*index);},Segment::Id(id)=>{let items=owner.as_array_mut().ok_or_else(||ApiError::invalid("Remove identity has no array owner."))?;let index=identity_index(items,id)?;items.remove(index);}}},
         Mutation::Insert{path,before_id,value:next}=>{let items=read_mut(value,path)?.as_array_mut().ok_or_else(||ApiError::invalid("Insert needs an author array."))?;let id=next.get("id").and_then(Value::as_str).filter(|id|!id.is_empty()).ok_or_else(||ApiError::invalid("Inserted objects need a stable identity."))?;if items.iter().any(|item|item.get("id").and_then(Value::as_str)==Some(id)){return Err(ApiError::conflict("The inserted identity already exists."));}let index=match before_id{Some(before)=>items.iter().position(|item|item.get("id").and_then(Value::as_str)==Some(before)).ok_or_else(||ApiError::conflict("The insertion neighbour no longer exists."))?,None=>items.len()};items.insert(index,next.clone());},
+        Mutation::Move{path,from_path,id,before_id,..}=>{
+            let origin=from_path.as_ref().unwrap_or(path);let mut author=origin.clone();author.push(Segment::Id(id.clone()));
+            if origin.is_empty()||origin.len()>127||origin.iter().any(|part|matches!(part,Segment::Index(_)))||prefix(&author,path)||before_id.as_ref()==Some(id){return Err(ApiError::invalid("Move source, destination or neighbour is invalid."));}
+            for part in origin{if let Segment::Key(key)|Segment::Id(key)=part{if key.is_empty()||key.len()>4096||matches!(key.as_str(),"__proto__"|"constructor"|"prototype"){return Err(ApiError::invalid("Move source contains an invalid property or identity."));}}}
+            let index=identity_index(read(value,origin)?.as_array().ok_or_else(||ApiError::invalid("Move source is not a collection."))?,id)?;
+            let destination=read(value,path)?.as_array().ok_or_else(||ApiError::invalid("Move destination is not a collection."))?;
+            if origin!=path&&destination.iter().any(|item|item.get("id").and_then(Value::as_str)==Some(id)){return Err(ApiError::conflict("Move destination already contains the author."));}
+            if let Some(before)=before_id{identity_index(destination,before)?;}
+            let moved=read_mut(value,origin)?.as_array_mut().ok_or_else(||ApiError::invalid("Move source is not a collection."))?.remove(index);
+            let destination=read_mut(value,path)?.as_array_mut().ok_or_else(||ApiError::invalid("Move destination is not a collection."))?;
+            let index=match before_id{Some(before)=>identity_index(destination,before)?,None=>destination.len()};destination.insert(index,moved);
+        },
         Mutation::Text{path,offset,delete,insert}=>{let owner=read_mut(value,path)?;let old=owner.as_str().ok_or_else(||ApiError::invalid("A text mutation needs a text author."))?;let end=offset.checked_add(*delete).ok_or_else(||ApiError::invalid("Text interval overflow."))?;let(start,finish)=(utf16_byte(old,*offset)?,utf16_byte(old,end)?);let mut next=String::with_capacity(old.len()-finish+start+insert.len());next.push_str(&old[..start]);next.push_str(insert);next.push_str(&old[finish..]);*owner=Value::String(next);},
     }Ok(())
 }
-/** Overlapping structural/replacement changes are explicit conflicts. Stable
- * independent fields and native text splices have deterministic transforms. */
+/** Stable moves preserve author fields. Destructive ancestor replacements and
+ * intersecting move constraints retain an explicit recoverable conflict. */
 pub fn rebase(mut incoming:Vec<Mutation>,remote:&[crate::protocol::Changeset],identity:(&str,&str))->Result<Vec<Mutation>>{
     for changeset in remote{
-        let mut groups=Vec::<Path>::new();for mutation in &incoming{if let Mutation::Text{path,..}=mutation{if !groups.contains(path){groups.push(path.clone());}}}
-        for text_path in groups{
-            let remote_text=changeset.mutations.iter().filter(|mutation|matches!(mutation,Mutation::Text{path,..}if path==&text_path)).collect::<Vec<_>>();if remote_text.is_empty(){continue;}
-            if incoming.iter().chain(&changeset.mutations).any(|mutation|!matches!(mutation,Mutation::Text{..})&&(prefix(path(mutation),&text_path)||prefix(&text_path,path(mutation)))){return Err(ApiError::conflict("A transaction mixes a text author with overlapping structural edits."));}
-            let local=incoming.iter().filter(|mutation|matches!(mutation,Mutation::Text{path,..}if path==&text_path)).collect::<Vec<_>>();
-            let replacement=crate::text_delta::rebase(&local,&remote_text,&text_path,identity<(changeset.client_id.as_str(),changeset.transaction_id.as_str()))?;
-            let first=incoming.iter().position(|mutation|matches!(mutation,Mutation::Text{path,..}if path==&text_path)).unwrap();let mut next=Vec::with_capacity(incoming.len()+replacement.len());
-            for(index,mutation)in incoming.into_iter().enumerate(){if index==first{next.extend(replacement.clone());}if !matches!(&mutation,Mutation::Text{path,..}if path==&text_path){next.push(mutation);}}incoming=next;
+        let local_later=identity>(changeset.client_id.as_str(),changeset.transaction_id.as_str());
+        let moves=changeset.mutations.iter().filter(|mutation|matches!(mutation,Mutation::Move{..})).collect::<Vec<_>>();
+        for movement in &moves{incoming=crate::structural_mutations::transform_move_sequence(incoming,movement,local_later)?;}
+        let located=changeset.mutations.iter().map(|mutation|if matches!(mutation,Mutation::Move{..}){mutation.clone()}else{crate::structural_mutations::located(mutation,&moves)}).collect::<Vec<_>>();
+        for removal in located.iter().filter(|mutation|matches!(mutation,Mutation::Remove{..})){let mut next=Vec::new();for mutation in incoming{next.extend(crate::structural_mutations::transform(mutation.clone(),removal,local_later)?.unwrap_or_else(||vec![mutation]));}incoming=next;}
+        let own_moves=incoming.iter().filter(|mutation|matches!(mutation,Mutation::Move{..})).cloned().collect::<Vec<_>>();
+        let mut groups=Vec::<(Path,Path)>::new();for mutation in &incoming{if let Mutation::Text{path,..}=mutation{let original=crate::structural_mutations::original(path,&own_moves);if !groups.iter().any(|(source,_)|source==&original){groups.push((original,path.clone()));}}}
+        for (text_path,output_path) in groups{
+            let remote_text=located.iter().filter(|mutation|matches!(mutation,Mutation::Text{path,..}if path==&text_path)).collect::<Vec<_>>();if remote_text.is_empty(){continue;}
+            if incoming.iter().chain(&located).any(|mutation|!matches!(mutation,Mutation::Text{..}|Mutation::Move{..})&&(prefix(path(mutation),&text_path)||prefix(&text_path,path(mutation)))){return Err(ApiError::conflict("A transaction mixes a text author with overlapping structural edits."));}
+            let local=incoming.iter().filter(|mutation|matches!(mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path)).collect::<Vec<_>>();
+            let replacement=crate::text_delta::rebase(&local,&remote_text,&output_path,identity<(changeset.client_id.as_str(),changeset.transaction_id.as_str()))?;
+            let first=incoming.iter().position(|mutation|matches!(mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path)).unwrap();let mut next=Vec::with_capacity(incoming.len()+replacement.len());
+            for(index,mutation)in incoming.into_iter().enumerate(){if index==first{next.extend(replacement.clone());}if !matches!(&mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path){next.push(mutation);}}incoming=next;
         }
-        for other in &changeset.mutations{let mut next=Vec::new();for mut mutation in incoming{
+        for other in &located{if matches!(other,Mutation::Move{..}){continue;}let mut next=Vec::new();for mut mutation in incoming{
+        if let Some(structure)=crate::structural_mutations::transform(mutation.clone(),other,local_later)?{next.extend(structure);continue;}
         if let(Mutation::Insert{path,before_id,value},Mutation::Insert{path:remote_path,before_id:remote_before,value:remote_value})=(&mut mutation,other){
             let inserted=value.get("id").and_then(Value::as_str);let remote_id=remote_value.get("id").and_then(Value::as_str);
             if path==remote_path&&inserted!=remote_id{if before_id==remote_before&&identity<(changeset.client_id.as_str(),changeset.transaction_id.as_str()){*before_id=remote_id.map(str::to_owned);}next.push(mutation);continue;}
         }
         let(a,b)=(path(&mutation),path(other));if !prefix(a,b)&&!prefix(b,a){next.push(mutation);continue;}
-        if a==b&&matches!((&mutation,other),(Mutation::Text{..},Mutation::Text{..})){next.push(mutation);continue;}
+        if matches!((&mutation,other),(Mutation::Text{..},Mutation::Text{..}))&&crate::structural_mutations::original(a,&own_moves)==*b{next.push(mutation);continue;}
         let independent_insert=match other{Mutation::Insert{path,value,..}=>{let id=value.get("id").and_then(Value::as_str);matches!(a.get(path.len()),Some(Segment::Id(target))if Some(target.as_str())!=id)||matches!(&mutation,Mutation::Insert{path:incoming,value:inserted,..}if incoming==path&&inserted.get("id").and_then(Value::as_str)!=id)},_=>false};
         if independent_insert{next.push(mutation);continue;}
         if mutation==*other{continue;}
+        if a==b&&matches!((&mutation,other),(Mutation::Set{..},Mutation::Set{..})){if local_later{next.push(mutation);}continue;}
+        if matches!(&mutation,Mutation::Remove{..})&&prefix(a,b){next.push(mutation);continue;}
         return Err(ApiError::conflict("Concurrent structural or property edits require rebasing against the confirmed snapshot.").detail(json!({"serverRevision":changeset.server_revision,"path":a,"remotePath":b})));
     }incoming=next;}}Ok(incoming)
 }

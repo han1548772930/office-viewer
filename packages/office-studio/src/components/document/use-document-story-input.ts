@@ -1,6 +1,7 @@
 import { nextTick, ref, watch } from 'vue'
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentLayout } from '../../features/document/layout/document-layout'
+import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { cloneDocument, type RunPatch } from '../../features/document/model/document-model'
 import { cloneDocumentInputMarks, type DocumentInputSession, type DocumentStoryInputCommit } from '../../features/document/model/document-input-session'
 import { clampDocumentTextRange } from '../../features/document/model/document-story'
@@ -14,6 +15,7 @@ interface StoryInputProps {
   storyValue?: string
   storySelection?: StoryRange
   storyReadonly?: boolean
+  permissionContext?: DocumentPermissionContext
   typingMarks?: RunPatch
   captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined
 }
@@ -31,6 +33,7 @@ interface StoryInputHost {
 
 /** TextArea owns only the current native input draft; the document remains authoritative. */
 export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHost) {
+  const readOnly = () => props.storyReadonly || props.permissionContext?.readOnly === true
   const inputValue = ref(props.storyValue ?? '')
   const composing = ref(false)
   const bridgeVersion = ref(0)
@@ -144,12 +147,12 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     if (refocus && hadComposition && host.active() && props.story) scheduleRestore(true)
   }
   function compositionIsCurrent(): boolean {
-    return !!composition && host.active() && !props.storyReadonly && composition.scope === scope()
+    return !!composition && host.active() && !readOnly() && composition.scope === scope()
       && composition.model === props.model && composition.value === (props.storyValue ?? '') && composition.element === host.element()
       && inputSessionIsCurrent(composition.input)
   }
   function commit(value: string, marks = inputMarksBeforeEdit ?? props.typingMarks ?? {}, source = inputSessionBeforeEdit, sourceRange = inputRangeBeforeEdit) {
-    if (!host.active() || !scope() || props.storyReadonly || host.element() === blockedElement) { scheduleRestore(false); return }
+    if (!host.active() || !scope() || readOnly() || host.element() === blockedElement) { scheduleRestore(false); return }
     const key = scope()
     if ((value === (props.storyValue ?? '') && (!sourceRange || sourceRange.start === sourceRange.end)) || committed?.scope === key && committed.value === value) {
       inputRangeBeforeEdit = undefined; inputMarksBeforeEdit = undefined; inputSessionBeforeEdit = undefined
@@ -190,7 +193,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     storyValueChanged(event.target.value)
   }
   function captureStoryInput(event: InputEvent) {
-    if (!storyEventIsCurrent(event) || props.storyReadonly) return
+    if (!storyEventIsCurrent(event) || readOnly()) return
     if (!composing.value && !event.isComposing && !event.inputType.startsWith('history')) {
       syncStorySelection(event)
       const captured = captureInput()
@@ -199,7 +202,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
   }
   function storyCompositionStart(event?: CompositionEvent) {
     const element = host.element()
-    if (!storyEventIsCurrent(event) || props.storyReadonly || !element) return
+    if (!storyEventIsCurrent(event) || readOnly() || !element) return
     epoch++
     pending = undefined
     scheduled = false
@@ -246,7 +249,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     syncStorySelection()
   }
 
-  watch([() => props.model, () => scope(), () => props.storyReadonly, () => props.storyValue], ([model, key, readonly, value], [previousModel, previousKey]) => {
+  watch([() => props.model, () => scope(), readOnly, () => props.storyValue], ([model, key, readonly, value], [previousModel, previousKey]) => {
     if (composition && !compositionIsCurrent()) cancelStoryInput()
     if (key !== previousKey || readonly || model !== previousModel && committed?.value !== value) committed = undefined
     if (!composing.value) { inputValue.value = props.storyValue ?? ''; scheduleRestore(false) }

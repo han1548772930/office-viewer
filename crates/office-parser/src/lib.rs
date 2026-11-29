@@ -40,6 +40,7 @@ mod story_fields;
 mod document_text_fields;
 mod document_notes;
 mod document_comment_notes;
+mod document_bookmarks;
 mod document_custom_xml;
 mod document_watermark;
 mod document_shapes;

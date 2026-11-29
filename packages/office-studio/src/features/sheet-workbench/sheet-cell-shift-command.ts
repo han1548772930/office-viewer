@@ -12,6 +12,8 @@ import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-p
 import { compactSheetClipboardRanges } from './sheet-clipboard-changes.ts'
 import { assertSheetRangeChangedValuesValid } from './sheet-range-editor-validation.ts'
 import { reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
+import { assertFormulaSpillCellShift } from './sheet-formula-spill-protection.ts'
+import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 
 export const SHEET_CELL_SHIFT_COMMANDS = Object.freeze({
   right: 'sheet.command.insert-range-move-right', down: 'sheet.command.insert-range-move-down',
@@ -133,6 +135,7 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   }
   const scope = sheetCellShiftAffectedRange(edit)
   assertSheetRangesEditable(sheet, [scope], userId)
+  assertFormulaSpillCellShift(sheet, edit)
   const merges = shiftedMerges(sheet, edit)
   // A dismantled merge may extend outside the band; its complete original extent needs permission.
   assertSheetRangesEditable(sheet, merges.dismantled, userId)
@@ -142,7 +145,16 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
     if (!Number.isSafeInteger(source.row) || !Number.isSafeInteger(source.col) || source.row < 0 || source.row >= 1_048_576
       || source.col < 0 || source.col >= 16_384 || sourceKey !== `${source.row}:${source.col}`) throw new RangeError('移位来源单元格坐标无效。')
     const point = mapSheetCellShiftPosition(source.row, source.col, edit)
-    if (point) { const key = `${point.row}:${point.col}`; cells[key] = { ...cloneModel(source), id: key, ...point } }
+    if (point) {
+      const key = `${point.row}:${point.col}`, cell = { ...cloneModel(source), id: key, ...point }
+      const owner = readFormulaSpillOwner(source)
+      if (owner?.sheetId === sheet.id) {
+        const anchor = mapSheetCellShiftPosition(owner.row, owner.column, edit)
+        if (anchor) cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...owner, row: anchor.row, column: anchor.col } }
+        else if (cell.metadata) delete cell.metadata.formulaSpillOwner
+      }
+      cells[key] = cell
+    }
     if (edit.kind === 'insert' && sheetRangeContainsCell(range, source.row, source.col)) {
       const blank = styleOnlyCell(source)
       if (blank) cells[blank.id] = blank

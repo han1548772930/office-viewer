@@ -135,6 +135,11 @@ export function formulaImportEnvironment(workbook: WorkbookModel, sheet: Spreads
         : formulaCalendarSerial(value, workbook.date1904, source.date1904)
   }
   mappedResolve.canReadRange = resolve.canReadRange
+  mappedResolve.arrayAt = resolve.arrayAt
+  mappedResolve.calculatedRanges = resolve.calculatedRanges
+  mappedResolve.presentationAt = resolve.presentationAt
+  mappedResolve.numericKernel = resolve.numericKernel
+  mappedResolve.random = resolve.random
   return { workbook: source.date1904 === workbook.date1904 ? workbook : { ...workbook, date1904: source.date1904 }, source,
     aliases: aliasOwner ? readFormulaImportAliases(aliasOwner) : { sheets: {}, names: {}, tables: {} }, resolve: mappedResolve }
 }

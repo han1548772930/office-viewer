@@ -361,10 +361,13 @@ test('formula categories expose populated dropdowns and dispatch the selected fu
     const entry = categories.find(item => item.title === '数学').children.find(item => item.title === name)
     assert.deepEqual(ribbonInvocation(entry), { commandId: 'formula-ui.operation.insert-function', params: { value: name } })
   }
-  assert.equal(categories.at(-1).title, '信息')
-  assert.equal(categories.at(-1).icon, Info)
-  assert.deepEqual(categories.at(-1).children.map(item => item.title), [
-    'ERROR.TYPE', 'ISBETWEEN', 'ISBLANK', 'ISDATE', 'ISEMAIL', 'ISERR', 'ISERROR', 'ISEVEN', 'ISFORMULA', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISREF', 'ISTEXT', 'ISURL', 'N', 'NA', 'SHEET', 'SHEETS', 'TYPE',
+  assert.equal(categories.at(-1).title, '数据库')
+  assert.equal(categories.find(item => item.title === '工程').children.length, 57)
+  assert.equal(categories.at(-1).children.length, 12)
+  const information = categories.find(item => item.title === '信息')
+  assert.equal(information.icon, Info)
+  assert.deepEqual(information.children.map(item => item.title), [
+    'ERROR.TYPE', 'ISBETWEEN', 'ISBLANK', 'ISDATE', 'ISEMAIL', 'ISERR', 'ISERROR', 'ISEVEN', 'ISFORMULA', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISREF', 'ISTEXT', 'ISURL', 'N', 'NA', 'SHEET', 'SHEETS', 'TYPE', 'CELL',
   ])
   assert.equal(categories[0].children.at(-1), picker)
   assert.deepEqual(categories[0].children.slice(0, -1).map(item => item.title), [
@@ -378,8 +381,9 @@ test('formula categories expose populated dropdowns and dispatch the selected fu
     assert.deepEqual(ribbonInvocation(entry), { commandId: 'formula-ui.operation.insert-function', params: { value: name } })
   }
   const functionItems = categories.flatMap(category => category.children.filter(item => item.commandId === 'formula-ui.operation.insert-function'))
-  assert.equal(functionItems.length, SHEET_FUNCTION_CATALOG.length + SHEET_COMMON_FUNCTION_CATALOG.length)
-  assert.equal(new Set(functionItems.map(item => item.params.value)).size, SHEET_FUNCTION_CATALOG.length)
+  const ribbonFunctions = SHEET_FUNCTION_CATALOG.filter(entry => supportedCategories.includes(entry.category))
+  assert.equal(functionItems.length, ribbonFunctions.length + SHEET_COMMON_FUNCTION_CATALOG.length)
+  assert.equal(new Set(functionItems.map(item => item.params.value)).size, ribbonFunctions.length)
   for (const category of categories) {
     const functions = category === categories[0] ? SHEET_COMMON_FUNCTION_CATALOG
       : SHEET_FUNCTION_CATALOG.filter(entry => entry.category === category.title)

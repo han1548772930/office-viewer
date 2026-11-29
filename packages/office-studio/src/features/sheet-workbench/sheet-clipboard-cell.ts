@@ -10,8 +10,12 @@ import { formatSheetValue, isSheetTextNumberFormat } from './sheet-number-format
 import type { SheetPasteMode } from './sheet-paste.ts'
 import { explicitSheetCellStyle, isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
+import { decodeSheetImageDataUrl } from '../sheet-images/sheet-image-bytes.ts'
+import { readFormulaPresentation, formulaPresentationImage } from '../formula/formula-presentation.ts'
+import { clearFormulaSpillCell, readFormulaSpill, readFormulaSpillOwner } from '../formula/formula-spill.ts'
+import type { SheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 
-export interface SheetClipboardCellOptions {
+export interface SheetClipboardCellOptions extends SheetClipboardSpillProjection {
   rowDelta: number
   columnDelta: number
   externalFormat?: 'text' | 'html'
@@ -31,7 +35,45 @@ function presentation(value: CellScalar, cell: SpreadsheetCell, options: SheetCl
 }
 
 function invalidateContentMetadata(cell: SpreadsheetCell): void {
-  if (cell.metadata) { delete cell.metadata.formulaError; delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId }
+  if (cell.metadata) {
+    delete cell.metadata.formulaError; delete cell.metadata.publicBody; delete cell.metadata.sheetImagePublicDrawingId
+    delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
+  }
+}
+
+export function finalizeSheetClipboardFormulaContent(cell: SpreadsheetCell, source: SpreadsheetCell | undefined,
+  mode: Exclude<SheetPasteMode, 'columnWidths'>,
+  options: Pick<SheetClipboardCellOptions, 'copiedSpillOwner' | 'sourceSpillAnchorIncluded' | 'preserveFormulaReferences'>): SpreadsheetCell {
+  const owner = readFormulaSpillOwner(source), calculated = readFormulaPresentation(source)
+  if (cell.metadata) {
+    delete cell.metadata.formulaError; delete cell.metadata.formulaSpill
+    delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
+  }
+  if (cell.formula && options.preserveFormulaReferences) {
+    const footprint = readFormulaSpill(source)
+    if (footprint || calculated) cell.metadata = { ...cell.metadata,
+      ...(footprint ? { formulaSpill: { ...footprint } } : {}),
+      ...(calculated ? { formulaPresentation: cloneModel(calculated) } : {}) }
+  }
+  if (owner && mode !== 'values' && options.copiedSpillOwner) {
+    cell.metadata = { ...cell.metadata, formulaSpillOwner: { ...options.copiedSpillOwner },
+      ...(calculated ? { formulaPresentation: cloneModel(calculated) } : {}) }
+    return cell
+  }
+  if (owner && mode !== 'values' && options.sourceSpillAnchorIncluded) return clearFormulaSpillCell(cell)
+  if (calculated && !cell.formula) {
+    if (calculated.kind === 'hyperlink') cell.hyperlink = calculated.target
+    else {
+      const image = formulaPresentationImage(calculated, crypto.randomUUID())
+      if (/^data:/i.test(image.resource.source)) {
+        const decoded = decodeSheetImageDataUrl(image.resource.source)
+        image.resource = { ...image.resource, mimeType: decoded.header.mimeType,
+          width: decoded.header.width, height: decoded.header.height, byteLength: decoded.bytes.byteLength }
+      }
+      cell.image = image
+    }
+  }
+  return cell
 }
 
 function hasUniformSheetClipboardRun(cell: SpreadsheetCell): boolean {
@@ -77,7 +119,7 @@ export function createSheetClipboardPastedCell(
       : translateFormulaReferenceAreas(source.formula, options.rowDelta, options.columnDelta))
     target.value = null; target.display = target.formula; target.dataType = 'formula'; target.cachedDataType = null
     delete target.richText; delete target.sparkline; delete target.image; invalidateContentMetadata(target)
-    return { ...target, id: `${position.row}:${position.col}`, ...position }
+    return { ...finalizeSheetClipboardFormulaContent(target, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
   if (mode === 'formulas' && options.externalFormat && !originalTarget?.formula) return originalTarget ? cloneModel(originalTarget) : undefined
   if (mode === 'values' || mode === 'formulas') {
@@ -99,13 +141,14 @@ export function createSheetClipboardPastedCell(
         sheetImagePublicDrawingId: source.metadata.sheetImagePublicDrawingId ?? source.image.id }
     }
     else delete target.image
-    return originalTarget || source && !options.sourceIsVirtual ? { ...target, id: `${position.row}:${position.col}`, ...position } : undefined
+    return originalTarget || source && !options.sourceIsVirtual
+      ? { ...finalizeSheetClipboardFormulaContent(target, source, mode, options), id: `${position.row}:${position.col}`, ...position } : undefined
   }
   if (options.preserveRangeThemeSource && mode === 'all' && !options.externalFormat && !options.contentOnly) {
     if (!source || options.sourceIsVirtual) return undefined
     const cell = cloneModel(source)
     if (cell.image && !options.preserveFormulaReferences) cell.image = copySheetCellImage(cell.image)
-    return { ...cell, id: `${position.row}:${position.col}`, ...position }
+    return { ...finalizeSheetClipboardFormulaContent(cell, source, mode, options), id: `${position.row}:${position.col}`, ...position }
   }
   if (options.sourceIsVirtual && source && !options.contentOnly && !options.targetHasInheritedStyle && isDefaultSheetCellStyle(source.style)
     && (mode === 'all' || !originalTarget)) return undefined
@@ -121,7 +164,7 @@ export function createSheetClipboardPastedCell(
   }
   if (options.contentOnly) {
     const content = createSheetClipboardPastedCell(source, target, position, source?.formula ? 'formulas' : 'values', options)
-    if (content) content.hyperlink = source?.hyperlink ?? null
+    if (content && !readFormulaPresentation(source)) content.hyperlink = source?.hyperlink ?? null
     return content
   }
   if (!source && (mode === 'all' || target.style.border === undefined)) return undefined
@@ -145,5 +188,5 @@ export function createSheetClipboardPastedCell(
   } else if (!cell.formula) cell.display = presentation(cell.value, cell, options)
   if (cell.sparkline && !options.preserveFormulaReferences) cell.sparkline.sourceRange = options.externalFormat ? cell.sparkline.sourceRange
     : translateFormulaReferenceAreas(cell.sparkline.sourceRange, options.rowDelta, options.columnDelta)
-  return { ...cell, id: `${position.row}:${position.col}`, ...position }
+  return { ...finalizeSheetClipboardFormulaContent(cell, source, mode, options), id: `${position.row}:${position.col}`, ...position }
 }

@@ -43,6 +43,7 @@ pub mod filter_date_groups;
 pub mod document_table_source;
 pub mod document_numbering_source;
 pub mod document_note_source;
+pub mod document_bookmarks;
 
 pub const MAXIMUM_DIGIT_WIDTH_PIXELS: f64 = 7.0;
 pub const CSS_PIXELS_PER_POINT: f64 = 4.0 / 3.0;

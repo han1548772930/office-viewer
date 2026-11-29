@@ -14,6 +14,7 @@ import { documentContentControlNoteBoundaryRanks, partitionDocumentContentContro
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, remapDocumentNoteReferenceBoundary } from '../model/document-note-boundary'
 import { compareDocumentNoteBoundaries } from '../model/document-note-boundary-edit'
 import { documentBlockChildContainers, documentStructuredChildContainers } from '../model/document-structural-blocks'
+import { copyDocumentRepeatingContentControlBookmarks } from './document-bookmark-duplicates'
 
 export interface DocumentRepeatingContentControlCopyIds {
   block: Map<string, string>
@@ -25,6 +26,7 @@ export interface DocumentRepeatingContentControlCopyIds {
   control: Map<string, string>
   note: Map<string, string>
   comment: Map<string, string>
+  bookmark: Map<string, string>
 }
 
 export interface DocumentRepeatingContentControlInlineCopyRange {
@@ -80,7 +82,7 @@ export function documentRepeatingContentControlInlineCopySource(block: DocumentB
 
 export function createDocumentRepeatingContentControlCopyIds(): DocumentRepeatingContentControlCopyIds {
   return { block: new Map(), run: new Map(), row: new Map(), cell: new Map(), column: new Map(), field: new Map(),
-    control: new Map(), note: new Map(), comment: new Map() }
+    control: new Map(), note: new Map(), comment: new Map(), bookmark: new Map() }
 }
 
 /** The regular clipboard copier owns ID allocation; this records its actual structural correspondence. */
@@ -310,6 +312,7 @@ export function copyDocumentRepeatingContentControlNoteControls(before: Document
 
 export function copyDocumentRepeatingContentControlComments(before: DocumentModel, after: DocumentModel, ids: DocumentRepeatingContentControlCopyIds,
   inline?: DocumentRepeatingContentControlInlineCopyRange): void {
+  copyDocumentRepeatingContentControlBookmarks(before, after, ids, inline)
   const paragraphs = noteBlocksById(before)
   for (const comment of Object.values(before.comments ?? {})) {
     const anchor = comment.anchor.flatMap(segment => {

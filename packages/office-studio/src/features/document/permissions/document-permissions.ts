@@ -23,12 +23,14 @@ export interface DocumentPermissionContext {
   documentId: string
   userId: string
   defaultAllow?: boolean
+  /** A detached history/inspection view can navigate and copy, but cannot author content. */
+  readOnly?: boolean
   /** Local workbench administrator identity, not authenticated server authorization. */
   permissionAdminUserId?: string
 }
 
 export function canManageDocumentPermissions(context: DocumentPermissionContext): boolean {
-  return context.userId === (context.permissionAdminUserId ?? context.userId)
+  return !context.readOnly && context.userId === (context.permissionAdminUserId ?? context.userId)
 }
 
 export interface DocumentPermissionDecision {
@@ -80,6 +82,7 @@ export function resolveDocumentPermission(
   targets: readonly DocumentPermissionTarget[] = [],
 ): DocumentPermissionDecision {
   validateDocumentPermissionRules(rules)
+  if (context.readOnly && action === 'edit') return { allowed: false, action }
   const documentRule = matchingRule(rules, context.userId, action, 'document')
   if (documentRule?.effect === 'deny') return { allowed: false, action, deniedBy: documentRule }
   if (action !== 'view' && action !== 'edit' || targets.length === 0) {

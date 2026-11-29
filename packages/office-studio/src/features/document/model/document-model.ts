@@ -13,6 +13,7 @@ import { normalizeDocumentDrawingState, normalizeDocumentShapes } from '../shape
 import { assertDocumentShapePlaceholders, documentShapeAtom, documentShapePlaceholderIndex, setDocumentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentShapeClipboardProjection } from '../shapes/document-shape-copy'
 import {documentChartAtom,documentChartPlaceholderIndex,normalizeDocumentCharts,setDocumentChartAtom} from '../charts/document-chart-model'
+import { DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE, readDocumentRichClipboardPayload } from '../services/document-clipboard-payload'
 
 export interface DocumentRun extends InlineRun { highlight?: string; href?: string }
 export interface TextTarget { blockId: string; row?: number; col?: number; cellBlockId?: string }
@@ -477,6 +478,19 @@ export function blocksFromHtml(html: string): DocumentBlock[] {
   const root = document.createElement('div')
   root.innerHTML = html
   root.querySelectorAll('script,style,iframe,object,embed,meta,link,title,base').forEach((node) => node.remove())
+  const richPayloads = root.querySelectorAll<HTMLElement>(`[${DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE}]`)
+  if (richPayloads.length > 1) throw new TypeError('Office 剪贴板内容来源重复。')
+  if (richPayloads[0]) {
+    const copies = readDocumentRichClipboardPayload(richPayloads[0].getAttribute(DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE)!)
+    const drawings = root.querySelectorAll<HTMLElement>('[data-office-document-shapes]')
+    if (drawings.length > 1) throw new TypeError('HTML 复制形状来源重复。')
+    if (drawings[0]) {
+      const raw = drawings[0].getAttribute('data-office-document-shapes')!
+      if (raw.length > 32 * 1024 * 1024) throw new RangeError('HTML 复制形状来源超过预算。')
+      copies[0]!.metadata.documentClipboardDrawings = JSON.parse(raw)
+    }
+    return copies
+  }
   let blockCount = 0, logicalCells = 0
   const structural = 'p,div,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,pre,table,hr,img,section,article,main'
   const countBlock = (block: DocumentBlock): DocumentBlock => {

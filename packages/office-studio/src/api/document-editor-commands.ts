@@ -52,6 +52,9 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'docs.command.add-hyper-link': '插入链接',
   'docs.command.update-hyper-link': '修改链接',
   'docs.command.delete-hyper-link': '移除链接',
+  'doc.command.add-bookmark': '添加书签',
+  'doc.command.update-bookmark': '修改书签',
+  'doc.command.remove-bookmark': '删除书签',
   'doc.command.apply-format-painter': '应用格式刷',
   'doc.command.clear-formatting': '清除格式',
   'doc.command.format-paragraph': '设置段落格式',
@@ -220,7 +223,8 @@ function tableTextInputCommand(command: DocumentCommand, selection: DocumentSele
 
 /** Both UI and facade commands edit a transaction draft with the same logical selection. */
 export function applyDocumentEditorCommand(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
-  if (request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks') {
+  if (request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
+    || ['doc.command.add-bookmark', 'doc.command.update-bookmark', 'doc.command.remove-bookmark'].includes(request.command.id)) {
     executeDocumentCommand(model, request.selection, request.command, permissionContext)
     return cloneDocumentSelection(request.selection)
   }

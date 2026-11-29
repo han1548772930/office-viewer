@@ -9,7 +9,8 @@ import { documentTocHighlightLayout } from '../toc/document-toc-layout'
 import { appendDocumentTableCell } from './document-table-scene'
 import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange } from '../model/document-table-grid'
 import type { DocumentTableGesturePreview } from '../layout/document-table-interaction'
-import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { resolveDocumentBlockHost } from '../services/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
 import type { LayoutImage } from '../layout/document-layout-types'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
@@ -35,7 +36,7 @@ export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
 export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
-export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
+export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
@@ -204,8 +205,24 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const last = targets.findIndex((target) => sameTarget(target, ordered.end))
   const selected = new Set(targets.slice(first, last + 1).map(targetKey))
   const matchesByTarget = new Map<string, Array<{ start: number; end: number }>>()
+  const searchSourceHosts = new Map<string, string | null>()
+  const searchTargetKey = (target: TextTarget, host?: DocumentAuxiliaryBlockHost) => {
+    let sourceId = ''
+    if (host) {
+      const hostId = documentBlockHostId(host)
+      if (!searchSourceHosts.has(hostId)) {
+        try { searchSourceHosts.set(hostId, documentBlockHostId(resolveDocumentBlockHost(model, host).sourceHost)) }
+        catch { searchSourceHosts.set(hostId, null) }
+      }
+      const resolved = searchSourceHosts.get(hostId)
+      if (resolved === null || resolved === undefined) return undefined
+      sourceId = resolved
+    }
+    return JSON.stringify([sourceId, targetKey(target)])
+  }
   for (const match of options.searchMatches ?? []) {
-    const key = targetKey(match.target)
+    const key = searchTargetKey(match.target, match.host)
+    if (key === undefined) continue
     const matches = matchesByTarget.get(key) ?? []
     matches.push({ start: match.start, end: match.end })
     matchesByTarget.set(key, matches)
@@ -220,7 +237,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
     const hasSelection = !options.story && !tableView && !selectionCollapsed(options.selection) && selected.has(targetKey(line.target))
-    const lineMatches = matchesByTarget.get(targetKey(line.target)) ?? []
+    const lineMatchKey = searchTargetKey(line.target, line.host)
+    const lineMatches = lineMatchKey === undefined ? [] : matchesByTarget.get(lineMatchKey) ?? []
     const start = sameTarget(line.target, ordered.start) ? ordered.start.offset : 0
     const end = sameTarget(line.target, ordered.end) ? ordered.end.offset : Number.POSITIVE_INFINITY
     const codeKey = line.codeBlock?.containerId ?? line.target.cellBlockId ?? line.target.blockId

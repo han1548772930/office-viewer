@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict'
+import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
+import { chromium, expect } from '@playwright/test'
+import vue from '@vitejs/plugin-vue'
+import { createServer } from 'vite'
+
+// DOC-08/09 and detached history input drafts; no runtime acceptance is claimed.
+const fixturePath = '/__document-content-search__'
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}#preview{position:absolute;inset:0;background:white;z-index:100}</style></head><body><div id="app"></div><script type="module">
+import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument } from '/packages/office-studio/src/api/facade'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph, normalizeDocument, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
+import { documentContentSearchHosts } from '/packages/office-studio/src/features/document/services/document-content-search'
+import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
+const copy = value => JSON.parse(JSON.stringify(value))
+const paragraph = (id, text) => ({ ...createParagraph(text), id })
+const content = (id, text) => ({ blocks: [paragraph(id, text)], runs: [], paragraphs: [] })
+const initial = normalizeDocument({ ...createBlankDocument(), id: 'search-browser', name: '跨内容区查找', blocks: [paragraph('body', 'alpha body'), paragraph('reference', '1')] })
+initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'alpha header', storyContent: { header: content('header', 'alpha header') } } }
+initial.blocks[1].runs[0].metadata = { note: { type: 'footnote', noteId: 'foot' } }
+initial.footnotes = { foot: { id: 'foot', text: 'alpha note', referenceBlockId: 'reference', referenceRunId: initial.blocks[1].runs[0].id, content: content('note', 'alpha note') } }
+const studio = new OfficeStudio({ document: initial, currentUserId: 'local-user' }); studio.activateDocument(initial.id)
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), visible = ref(true), preview = ref(false)
+const previewModel = copy(initial), previewSelection = ref({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } }), previewCommands = []
+const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
+window.documentContentSearchFixture = {
+  toggle: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-find'),
+  history: () => { const unit = studio.editor.history.units[api.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
+  text: () => documentContentSearchHosts(model.value).map(host => (host ? documentModelForBlockHost(model.value, host) : model.value).blocks.map(block => runText(block.runs)).join('\\n')).filter(Boolean),
+  snapshot: () => copy(model.value), input: () => copy(api.value.getInputState()), undo: () => api.value.undo(), redo: () => api.value.redo(),
+  dark: value => { dark.value = value }, show: value => { visible.value = value },
+  reopenOther: () => { const next = copy(initial); next.id = 'other-search'; next.blocks[0].runs[0].text = 'omega'; studio.createDocument(next); studio.activateDocument(next.id); api.value = new FDocument(studio, next.id); model.value = api.value.getModel() },
+  select: (start, end = start) => api.value.setInputSelection({ anchor: { blockId: 'body', offset: start }, focus: { blockId: 'body', offset: end } }),
+  preview: value => { preview.value = value }, previewSnapshot: () => copy(previewModel), previewCommands: () => copy(previewCommands),
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, { default: () => [
+  h(KeepAlive, {}, { default: () => visible.value ? h(DocumentWorkbench, { key: 'editor', modelValue: model.value, documentApi: api.value,
+    canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, 'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo() }) : h('div', { key: 'away' }, '暂时隐藏') }),
+  preview.value ? h('div', { id: 'preview' }, [h(DocumentCanvasViewport, { model: previewModel, selection: previewSelection.value, zoom: 100,
+    permissionContext: { documentId: previewModel.id, userId: 'local-user', readOnly: true },
+    onSelection: value => { previewSelection.value = value }, onCommand: value => previewCommands.push(value), onPaste: value => previewCommands.push(value) })]) : null,
+] }) })
+app.mount('#app'); window.addEventListener('pagehide', () => { stop(); app.unmount(); studio.dispose() }, { once: true })
+</script></body></html>`
+
+let server, browser, page, baseURL, errors
+beforeAll(async () => {
+  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'document-content-search-fixture', configureServer(vite) {
+    vite.middlewares.use(fixturePath, async (_request, response, next) => {
+      try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
+    })
+  } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  await server.listen(); const address = server.httpServer.address()
+  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
+  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
+}, { timeout: 60000 })
+afterAll(async () => { await browser?.close(); await server?.close() })
+beforeEach(async () => {
+  errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
+  await page.goto(baseURL); await expect.poll(() => page.evaluate(() => !!window.documentContentSearchFixture)).toBe(true)
+})
+afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
+const query = () => page.locator('[data-document-search-input]')
+const replacement = () => page.locator('[data-document-replace-input]')
+const count = () => page.locator('.find-replace-toolbar .match-count')
+async function open() { await page.evaluate(() => window.documentContentSearchFixture.toggle()); await expect(query()).toBeFocused() }
+async function allStories() {
+  await page.locator('.find-replace-toolbar .ant-select').click()
+  await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
+}
+
+test('real Ant find controls navigate body/header/note results and replace all in one undoable transaction', async () => {
+  await open(); await query().fill('alpha'); await allStories(); await expect(count()).toHaveText('0 / 3')
+  await page.getByRole('button', { name: '结果列表', exact: true }).click()
+  await page.locator('.search-result').filter({ hasText: 'alpha header' }).click()
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.input().location.host?.story)).toBe('header')
+  await page.locator('.search-result').filter({ hasText: 'alpha note' }).click()
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.input().location.host?.kind)).toBe('note')
+  const before = await page.evaluate(() => ({ text: window.documentContentSearchFixture.text(), history: window.documentContentSearchFixture.history().undo }))
+  await replacement().fill('beta'); await page.getByRole('button', { name: /Replace all|全部替换/ }).click()
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.history().undo)).toBe(before.history + 1)
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.text().filter(value => value.includes('beta')).length)).toBe(3)
+  await page.evaluate(() => window.documentContentSearchFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentContentSearchFixture.text()), before.text)
+  await page.evaluate(() => window.documentContentSearchFixture.redo())
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.text().filter(value => value.includes('beta')).length)).toBe(3)
+}, { timeout: 60000 })
+
+test('cancel and document replacement discard pending results while a later query can complete', async () => {
+  await open(); await query().fill('alpha')
+  await page.getByRole('button', { name: /取消查找/ }).click()
+  await expect(page.getByText('查找已取消。', { exact: true })).toBeVisible()
+  await query().fill('body'); await expect(count()).toHaveText('0 / 1')
+  await query().fill('alpha'); await page.evaluate(() => window.documentContentSearchFixture.reopenOther())
+  await expect(query()).toHaveCount(0)
+  await open(); await query().fill('omega'); await expect(count()).toHaveText('0 / 1')
+})
+
+test('query composition prevents replacement and restores completed lookup with the active theme', async () => {
+  await open(); await query().fill('alpha'); await expect(count()).toHaveText('0 / 1')
+  const before = await page.evaluate(() => window.documentContentSearchFixture.history().undo)
+  await query().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '中' })))
+  await expect(page.getByRole('button', { name: /Replace all|全部替换/ })).toBeDisabled()
+  await query().evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', isComposing: true })))
+  assert.equal(await page.evaluate(() => window.documentContentSearchFixture.history().undo), before)
+  await query().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' })))
+  await expect(count()).toHaveText('0 / 1')
+  const light = await page.locator('.find-replace-toolbar').evaluate(element => getComputedStyle(element).backgroundColor)
+  await page.evaluate(() => window.documentContentSearchFixture.dark(true))
+  await expect.poll(() => page.locator('.find-replace-toolbar').evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
+})
+
+test('detached history Canvas input stays readonly through typing, IME, paste, cut and content shortcuts', async () => {
+  await page.evaluate(() => window.documentContentSearchFixture.preview(true))
+  const input = page.locator('#preview .document-input-bridge').locator('textarea').or(page.locator('#preview textarea.document-input-bridge')).first()
+  await expect(input).toHaveAttribute('readonly', '')
+  const before = await page.evaluate(() => window.documentContentSearchFixture.previewSnapshot())
+  await input.focus(); await page.keyboard.insertText('修改'); await page.keyboard.press('Backspace'); await page.keyboard.press('Control+b')
+  await input.evaluate(element => {
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '中' }))
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+    element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'X' }))
+    const data = new DataTransfer(); data.setData('text/plain', '粘贴')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+    element.dispatchEvent(new ClipboardEvent('cut', { bubbles: true, cancelable: true, clipboardData: data }))
+  })
+  assert.deepEqual(await page.evaluate(() => window.documentContentSearchFixture.previewSnapshot()), before)
+  assert.deepEqual(await page.evaluate(() => window.documentContentSearchFixture.previewCommands()), [])
+})

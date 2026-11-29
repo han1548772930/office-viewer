@@ -8,6 +8,7 @@ import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 import type { DocumentBodyDecodeResult, UniverDocumentBodyResources } from './document-body-types'
 import { documentBodyContentIdentities } from './document-body-identities'
 import { readDocumentPluginResources } from './document-plugin-resources'
+import { copyDocumentBookmarkContent, documentBookmarkContentIdentities, reserveDocumentBookmarkContentNames } from '../features/document/services/document-bookmark-copy'
 
 export function publicDocumentRecord(value: unknown, label: string): UniverBodyRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${label} 必须为对象。`)
@@ -34,18 +35,19 @@ export function publicDocumentResources(value: UniverBodyRecord, fallback: Unive
 
 export function reservePublicDocumentContent(content: DocumentStoryContent, controls: readonly DocumentContentControl[], claimed: Set<string>): void {
   const own = new Set<string>()
-  for (const id of documentBodyContentIdentities(content.blocks ?? [], controls)) {
+  for (const id of [...documentBodyContentIdentities(content.blocks ?? [], controls), ...documentBookmarkContentIdentities(content.metadata)]) {
     if (own.has(id) || claimed.has(id)) throw new TypeError(`文档内容区身份重复：${id}`)
     own.add(id)
   }
   for (const id of own) claimed.add(id)
+  reserveDocumentBookmarkContentNames(content.metadata, claimed)
 }
 
 /** Shared source parts keep their public IDs at first use; copied hosts obtain
  * one real ID map for blocks, fields, table owners and SDT wrappers. */
 export function claimPublicDocumentBody(decoded: DocumentBodyDecodeResult, claimed: Set<string>): DocumentBodyDecodeResult {
   const sourceBlocks = decoded.content.blocks ?? []
-  if (!documentBodyContentIdentities(sourceBlocks, decoded.contentControls).some(id => claimed.has(id))) {
+  if (![...documentBodyContentIdentities(sourceBlocks, decoded.contentControls), ...documentBookmarkContentIdentities(decoded.content.metadata)].some(id => claimed.has(id))) {
     reservePublicDocumentContent(decoded.content, decoded.contentControls, claimed)
     return decoded
   }
@@ -70,7 +72,7 @@ export function claimPublicDocumentBody(decoded: DocumentBodyDecodeResult, claim
     for (const run of block.runs) if (run.metadata) run.metadata = remapDocumentRepeatingContentControlMetadata(run.metadata, ids)
   })
   const content = projectDocumentStoryBlocks({ ...decoded.content, blocks,
-    metadata: { ...decoded.content.metadata, univerBodyCopiedSource: true } }, 'display').content
+    metadata: { ...copyDocumentBookmarkContent(decoded.content.metadata, blocks, ids.block, claimed), univerBodyCopiedSource: true } }, 'display').content
   reservePublicDocumentContent(content, controls, claimed)
   return { ...decoded, content, contentControls: controls }
 }

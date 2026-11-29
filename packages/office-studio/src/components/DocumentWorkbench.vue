@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, FileText, FileUp, Printer, Save, Search, X } from 'lucide-vue-next'
+import { FileText, FileUp, Printer, Save, X } from 'lucide-vue-next'
 import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
 import type { MenuItemType } from 'antdv-next'
 import { createPinia, getActivePinia } from 'pinia'
@@ -16,10 +16,12 @@ import { normalizeDocumentHeadingSelection, SET_DOCUMENT_HEADING_COLLAPSED_COMMA
 import type { DocumentTocLayoutPublication } from '../features/document/toc/document-toc-pagination'
 import type { ApiEventMap } from '../api/events'
 import { applyDocumentEditorCommand } from '../api/document-editor-commands'
-import { documentHyperlinkTargetSelection, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
+import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
 import { createBlankDocument } from '../domain/model'
 import DocumentCanvasViewport from './document/DocumentCanvasViewport.vue'
 import DocumentContentControlPanel from './document/DocumentContentControlPanel.vue'
+import DocumentFindReplacePanel from './document/DocumentFindReplacePanel.vue'
+import DocumentBookmarkDialog, { type DocumentBookmarkDialogAction } from './document/DocumentBookmarkDialog.vue'
 import DocumentOutline from './document/DocumentOutline.vue'
 import DocumentFooter from './document/DocumentFooter.vue'
 import DocumentPageSettings from './document/DocumentPageSettings.vue'
@@ -96,6 +98,7 @@ import { headerFooterActionDisabled, headerFooterRequestScopeMatches, parseHeade
 import { documentPageOrientation, documentSectionSetup } from '../features/document/services/document-settings.ts'
 import { documentEffectiveZoomRatio } from '../features/document/services/document-zoom'
 import { useDocumentCharacterPreferencesStore } from '../features/document/stores/document-character-preferences-store'
+import { useDocumentSearchStore, type DocumentSearchPreferences } from '../features/document/stores/document-search-store'
 import { selectedDocumentContentControlForSelection } from '../features/document/services/content-controls'
 import { contentControlCheckboxStyle } from '../features/document/services/content-control-presentation'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest } from '../features/document/commands/content-control-command-types'
@@ -128,7 +131,13 @@ import { documentNoteReferenceLocation } from '../features/document/notes/docume
 import { createDocumentThreadComment, documentCommentAnchorsForSelection, documentCommentTableSelection, deleteDocumentCommentMessage, deleteDocumentThreadComment, editDocumentCommentMessage, replyToDocumentThreadComment, setDocumentThreadCommentResolved } from '../features/document/comments/thread-comments.ts'
 import { canManageDocumentPermissions, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
 import { documentPermissionTargetOptions } from '../features/document/permissions/permission-rules.ts'
-import { findDocumentMatches, pointForMatch, replaceDocumentMatches } from '../features/document/services/document-search.ts'
+import { pointForMatch } from '../features/document/services/document-search.ts'
+import { findDocumentContentMatchesAsync, prepareDocumentContentSearchReplacement, type DocumentContentSearchMatch, type DocumentSearchScope } from '../features/document/services/document-content-search'
+import { DocumentTextSearchComputeService } from '../features/document/compute/document-text-search-service'
+import type { DocumentSearchReplaceResult } from '../api/document-search-commands'
+import type { DocumentHyperlinkOperationRequest } from '../api/document-hyperlink-operations'
+import type { DocumentCanvasHyperlinkInfo, DocumentHyperlinkPopupAction } from '../features/document/controllers/document-hyperlink-popup'
+import { adjacentDocumentSearchMatch, documentSearchMatchIndex } from '../features/document/controllers/document-search-navigation'
 import { collectDocumentTocHeadings, DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocIdForSelection, documentTocOptionsAtBlock, documentTocPageNumbers, supportsDocumentTableOfContents, type DocumentTocOptions, type DocumentTocUpdateMode } from '../features/document/toc/document-toc.ts'
 import { documentTocActionState, documentTocInsertionState, type DocumentTocActionState } from '../features/document/toc/document-toc-command'
 import { createRibbonTranslator, provideWorkbenchRegionalSettings } from '../i18n/office-i18n'
@@ -137,6 +146,8 @@ import { documentClearFormattingState, prepareDocumentStoryClearFormatting } fro
 import { documentStoryTextFormattingState, prepareDocumentStoryTextFormatting } from '../features/document/services/document-story-formatting'
 import { documentTextFormattingState } from '../features/document/services/document-text-formatting'
 import { documentHyperlinkSelectionState, type DocumentHyperlink, type DocumentHyperlinkCommand } from '../features/document/services/document-hyperlinks'
+import { documentBookmarkLocation, documentBookmarkMutationCapability, documentBookmarkSelectionCapability, isDocumentBookmarkCommand,
+  visibleDocumentBookmarks, type DocumentBookmarkCommand } from '../features/document/services/document-bookmarks'
 import { DOCUMENT_STORY_KEYS, clampDocumentTextRange, type DocumentStoryKey, type DocumentStoryRange } from '../features/document/model/document-story'
 import type { DocumentInputSession, DocumentStoryInputCommit } from '../features/document/model/document-input-session'
 import { sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
@@ -231,7 +242,8 @@ const workbenchStyle = computed(() => ({
 }))
 const colorMemory = shallowRef<DocumentColorMemory>({})
 const inheritedCharacterPinia = getActivePinia()
-const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(inheritedCharacterPinia ?? createPinia())
+const documentPreferencePinia = inheritedCharacterPinia ?? createPinia()
+const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(documentPreferencePinia)
 const characterPreferences = computed(() => props.documentApi?.getCharacterPreferences() ?? standaloneCharacterPreferences)
 const documentTitle = ref(props.fileName || '无标题文档')
 const displayPreference = useWorkbenchDisplay()
@@ -253,24 +265,37 @@ const outlineMode = computed(() => documentOutlinePlacement({ availableWidth: wo
 const outlineItems = computed(() => buildDocumentOutline(model.value))
 const activeOutlineId = computed(() => activeOutlineIdForBlock(outlineItems.value, model.value, visibleBlockId.value ?? selection.value.focus.cellBlockId ?? selection.value.focus.blockId))
 const outlineParagraphBounds = computed(() => layoutSource.value === model.value ? documentOutlineParagraphBounds(model.value, layout.value.lines) : [])
-const showFind = ref(false)
-const searchText = ref('')
-const replaceText = ref('')
-const searchCaseSensitive = ref(false)
-const searchWholeWord = ref(false)
-const searchInSelection = ref(false)
+const searchStore = useDocumentSearchStore(documentPreferencePinia)
+const searchPreferences = computed(() => searchStore.read(model.value.id ?? 'standalone'))
+function searchPreference<K extends keyof DocumentSearchPreferences>(key: K) {
+  return computed({ get: () => searchPreferences.value[key], set: (value: DocumentSearchPreferences[K]) => searchStore.update(model.value.id ?? 'standalone', { [key]: value }) })
+}
+const showFind = searchPreference('open'), searchText = searchPreference('query'), replaceText = searchPreference('replacement')
+const searchCaseSensitive = searchPreference('caseSensitive'), searchWholeWord = searchPreference('wholeWord'), searchInSelection = searchPreference('inSelection'), searchScope = searchPreference('scope')
+const searchPanelRef = ref<InstanceType<typeof DocumentFindReplacePanel>>()
+const searchInputComposing = ref(false)
+const searchFeedback = shallowRef<Pick<DocumentSearchReplaceResult, 'success' | 'failure'>>()
+const searchActionError = ref('')
+const searchBusy = ref(false), searchProgress = ref<number>(), searchStatus = ref('')
+const documentSearchCompute = new DocumentTextSearchComputeService()
+let searchEpoch = 0, searchAbort: AbortController | undefined, searchSchedule: ReturnType<typeof setTimeout> | undefined
 const searchScopeSelection = shallowRef<DocumentSelection>()
+const searchSelectionHost = shallowRef<DocumentAuxiliaryBlockHost>()
 watch(searchInSelection, (enabled) => {
   searchScopeSelection.value = enabled && !selectionCollapsed(selection.value)
     ? cloneDocumentSelection(selection.value)
     : undefined
+  searchSelectionHost.value = enabled && editingHost.value ? { ...editingHost.value } : undefined
+  if (enabled) searchScope.value = 'current'
 })
-const searchMatches = computed(() => showFind.value ? findDocumentMatches(editingModel.value, searchText.value, {
-  caseSensitive: searchCaseSensitive.value,
-  wholeWord: searchWholeWord.value,
-  locale: officeLocale.value,
-  selection: searchInSelection.value ? searchScopeSelection.value : undefined,
-}) : [])
+watch(searchScope, value => { if (value !== 'current') searchInSelection.value = false })
+watch([searchText, searchCaseSensitive, searchWholeWord, searchScope, searchInSelection], () => { searchFeedback.value = undefined; searchActionError.value = '' })
+const searchHost = computed(() => searchInSelection.value ? searchSelectionHost.value : editingHost.value)
+const searchResult = shallowRef<{ matches: DocumentContentSearchMatch[]; error: string }>({ matches: [], error: '' })
+const searchMatches = computed(() => searchResult.value.matches)
+const searchDisabled = computed(() => !inputStateActive || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
+const canReplaceCurrentSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && !!searchMatches.value[currentSearchMatchIndex()]?.replaceable)
+const canReplaceAllSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && searchMatches.value.some(match => match.replaceable))
 const activePageIndex = ref(0)
 const standalonePendingMarks = shallowRef<RunPatch>({})
 let modelReceived = false
@@ -292,6 +317,26 @@ const modalLabel = ref('')
 const modalError = ref('')
 const hyperlinkDialog = shallowRef<{ target: StructureDialogTarget; link?: DocumentHyperlink }>()
 let pendingHyperlinkFocus: StructureDialogTarget | undefined
+const bookmarkPanelOpen = ref(false), bookmarkIncludeHidden = ref(false), bookmarkPanelComposing = ref(false), bookmarkPanelError = ref('')
+const bookmarkPanelTarget = shallowRef<StructureDialogTarget>()
+let bookmarkClosingTarget: StructureDialogTarget | undefined
+const hyperlinkInfoTarget = shallowRef<{ target: StructureDialogTarget; link: DocumentHyperlink; host?: DocumentAuxiliaryBlockHost;
+  params: Record<string, unknown>; fromHover: boolean }>()
+const hyperlinkInfoError = ref(''), hyperlinkInfoCopying = ref(false)
+let hyperlinkInfoHideTimer: ReturnType<typeof setTimeout> | undefined
+const canvasHyperlinkInfo = computed<DocumentCanvasHyperlinkInfo | undefined>(() => {
+  const info = hyperlinkInfoTarget.value
+  if (!info || !structureTargetCurrent(info.target)) return undefined
+  const scoped = info.host ? documentModelForBlockHost(model.value, info.host) : model.value
+  const state = documentHyperlinkSelectionState(scoped, info.link.selection, permissionContext.value)
+  return { link: info.link, host: info.host, disabled: !structureTargetCurrent(info.target), editable: state.available,
+    reason: state.reason, error: hyperlinkInfoError.value, copying: hyperlinkInfoCopying.value }
+})
+const bookmarkItems = computed(() => bookmarkPanelOpen.value ? visibleDocumentBookmarks(model.value, permissionContext.value, bookmarkIncludeHidden.value) : [])
+const bookmarkEditableIds = computed(() => bookmarkItems.value.filter(bookmark => documentBookmarkMutationCapability(model.value, bookmark.id, permissionContext.value).available).map(bookmark => bookmark.id))
+const bookmarkSelectionState = computed(() => documentBookmarkSelectionCapability(model.value,
+  { range: paragraphContext.value.selection, rangeHost: paragraphContext.value.host }, permissionContext.value))
+const bookmarkPanelCurrent = computed(() => !!bookmarkPanelTarget.value && structureTargetCurrent(bookmarkPanelTarget.value))
 const pictureImageBusy = ref(false)
 const insertModalComposing = ref(false)
 const imageOverlayActive = ref(false)
@@ -800,6 +845,7 @@ const ribbonTabs = computed(() => {
     clearFormatting: clearFormattingState.value,
     clipboard: clipboardRibbonState.value,
     hyperlink: hyperlinkState.value,
+    bookmarks: { disabled: !inputStateActive || documentInputComposing.value },
     shortcutPanelOpen: shortcutPanelOpen.value,
     mode: pageMode.value,
     editingDisabled: !inputStateActive || documentInputComposing.value || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
@@ -906,10 +952,14 @@ onActivated(() => {
   const api = props.documentApi
   if (api) applyInputState(api, { unitId: api.id, state: api.getInputState() })
   refreshDocumentFieldsOnOpen()
+  refreshContentSearch()
 })
-onUnmounted(() => { inputStateActive = false; tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose() } })
+onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive = false
+  bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
+  hideHyperlinkInfo(true)
+  cancelContentSearch()
   tocLayoutHandle?.dispose()
   tocDialogEditorHandle?.dispose()
   inputStateEpoch++
@@ -955,6 +1005,11 @@ watch([latexPanelOpen, () => props.documentApi], ([open, api], _previous, onClea
 }, { flush: 'post' })
 watch(() => props.documentApi, (api, _previous, onCleanup) => {
   if (!api) return
+  const handle = api.bindHyperlinkEditor({ execute: request => acceptHyperlinkOperation(api, request), hideInfo: force => hideHyperlinkInfo(force) })
+  onCleanup(() => handle.dispose())
+}, { immediate: true, flush: 'sync' })
+watch(() => props.documentApi, (api, _previous, onCleanup) => {
+  if (!api) return
   const handle = api.bindLatexPopupEditor({ open: acceptLatexPopupTarget, close: closeLatexPopup })
   latexPopupOwner.value = handle
   onCleanup(() => { if (latexPopupOwner.value === handle) latexPopupOwner.value = undefined; handle.dispose() })
@@ -980,6 +1035,8 @@ watch([() => props.documentApi, () => model.value, () => selection.value, () => 
   const request = pictureReplacementRequest.value
   if (modalOpen.value && request && !pictureRequestCurrent(request)) { abortPictureImageRead(); modalOpen.value = false }
   if (modalOpen.value && modalKind.value === 'link' && hyperlinkDialog.value && !structureTargetCurrent(hyperlinkDialog.value.target)) modalOpen.value = false
+  if (bookmarkPanelOpen.value && bookmarkPanelTarget.value && !structureTargetCurrent(bookmarkPanelTarget.value)) bookmarkPanelOpen.value = false
+  if (hyperlinkInfoTarget.value && !structureTargetCurrent(hyperlinkInfoTarget.value.target)) hideHyperlinkInfo()
 }, { flush: 'post' })
 watch(modalOpen, open => { insertModalComposing.value = false; if (!open) abortPictureImageRead() }, { flush: 'sync' })
 
@@ -1253,7 +1310,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     || ['doc.command.format-text', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
-      'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id))
+      'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
     && (!inputStateActive || documentInputComposing.value)) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting') activateStoryBlockEditing()
@@ -1275,7 +1332,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
-  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
+  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
   try {
     if (derivedFieldRefresh && !documentApi) {
       if (command.id !== 'doc.command.refresh-header-footer-fields') return false
@@ -1303,7 +1360,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     }
     const nextCommand = !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
     if (documentApi) {
-      const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND
+      const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command)
       const pageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
       const result = documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
@@ -1330,7 +1387,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     } else {
       const next = cloneDocument(model.value)
       selection.value = applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: selection.value, command: nextCommand }, permissionContext.value)
-      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND)
+      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command))
     }
     if (textInput) {
       const control = editingModel.value.contentControls?.find(control => control.id === command.activeContentControlId)
@@ -1345,7 +1402,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
         storySelection.value = { start: clearedStory.start, end: clearedStory.end }
       }
     }
-    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !collapsedFormat && !fieldRefresh) standalonePendingMarks.value = {}
+    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !collapsedFormat && !fieldRefresh) standalonePendingMarks.value = {}
     if (outlineNavigationTarget.value !== (selection.value.focus.cellBlockId ?? selection.value.focus.blockId)) outlineNavigationTarget.value = undefined
     colorMemory.value = rememberDocumentColors(colorMemory.value, command)
     if (command.id === 'doc.command.table-set-background' && typeof command.color === 'string') tableColors.value = { ...tableColors.value, background: command.color }
@@ -1363,8 +1420,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     return false
   }
 }
-function captureStructureTarget(): StructureDialogTarget | undefined {
-  if (!inputStateActive || documentInputComposing.value || !canEditContextSelection.value) return undefined
+function captureStructureTarget(requireEdit = true): StructureDialogTarget | undefined {
+  if (!inputStateActive || documentInputComposing.value || requireEdit && !canEditContextSelection.value) return undefined
   if (legacyStoryActive.value) activateStoryBlockEditing()
   const api = props.documentApi, source = model.value, input = api && captureInputSession(source)
   if (api && (!input?.valid || input.location.kind !== 'body' || api.id !== source.id)) return undefined
@@ -2412,6 +2469,7 @@ function onImageOperation(request: DocumentImageCanvasOperationRequest) {
 function insertImage(paragraphMenuPlacement?: 'below') { imageEditor.show('insert', undefined, paragraphMenuPlacement) }
 function insertLink(params?: unknown) {
   if (!inputStateActive || documentInputComposing.value || insertModalComposing.value) return
+  hideHyperlinkInfo()
   const resolved = resolveDocumentHyperlinkOperation(model.value, 'doc.operation.show-hyper-link-edit-popup', params, permissionContext.value)
   if (!resolved) return
   if (resolved.kind === 'link') {
@@ -2453,22 +2511,125 @@ function removeHyperlink() {
   if (link) applyHyperlink({ id: 'docs.command.delete-hyper-link', linkId: link.id })
 }
 function openHyperlink(target: string) {
-  if (!inputStateActive || documentInputComposing.value) return
+  if (!inputStateActive || documentInputComposing.value) return false
   if (!target.startsWith('#')) {
     const url = safeUrl(target)
-    if (url) window.open(url, '_blank', 'noopener,noreferrer')
+    if (!url) return false
+    const browser = workbenchRef.value?.ownerDocument.defaultView ?? window
+    browser.open(url, '_blank', 'noopener,noreferrer')
+    return true
+  }
+  const destination = documentHyperlinkTargetLocation(model.value, target, permissionContext.value)
+  return !!destination && activateSearchSelection(destination.selection, destination.host)
+}
+function acceptHyperlinkOperation(api: FDocument, request: DocumentHyperlinkOperationRequest): boolean {
+  if (!inputStateActive || documentInputComposing.value || insertModalComposing.value || api !== props.documentApi || api.id !== model.value.id
+    || request.unitId !== api.id || request.source !== api.getModel() || request.revision !== api.getModelRevision()
+    || request.historyGeneration !== api.getHistoryGeneration() || request.inputGeneration !== api.getInputState()?.generation || request.userId !== api.getCurrentUserId()) return false
+  if (request.id === 'doc.operation.toggle-hyper-link-info-popup') return toggleHyperlinkInfo(request.params)
+  if (request.id === 'doc.operation.click-hyper-link') return request.target.kind === 'link' && openHyperlink(request.target.link.target)
+  insertLink(request.params)
+  return modalOpen.value && modalKind.value === 'link' && !!hyperlinkDialog.value
+    && (request.target.kind !== 'link' || hyperlinkDialog.value.link?.id === request.target.link.id)
+}
+function hideHyperlinkInfo(force = false): boolean {
+  if (hyperlinkInfoHideTimer) clearTimeout(hyperlinkInfoHideTimer)
+  hyperlinkInfoHideTimer = undefined; hyperlinkInfoTarget.value = undefined; hyperlinkInfoError.value = ''; hyperlinkInfoCopying.value = false
+  if (force && modalKind.value === 'link') { modalOpen.value = false; hyperlinkDialog.value = undefined; pendingHyperlinkFocus = undefined }
+  return true
+}
+function keepHyperlinkInfo() {
+  if (hyperlinkInfoHideTimer) clearTimeout(hyperlinkInfoHideTimer)
+  hyperlinkInfoHideTimer = undefined
+}
+function deferHyperlinkInfoHide() {
+  const current = hyperlinkInfoTarget.value
+  if (!current?.fromHover) return
+  keepHyperlinkInfo()
+  hyperlinkInfoHideTimer = setTimeout(() => { if (current === hyperlinkInfoTarget.value) hideHyperlinkInfo() }, 500)
+}
+function toggleHyperlinkInfo(params?: unknown): boolean {
+  if (params === undefined) return hideHyperlinkInfo()
+  if (!inputStateActive || documentInputComposing.value || insertModalComposing.value || bookmarkPanelComposing.value || !params || typeof params !== 'object' || Array.isArray(params)) return false
+  const input = params as Record<string, unknown>
+  if (input.source !== undefined && input.source !== model.value) return false
+  const resolved = resolveDocumentHyperlinkOperation(model.value, 'doc.operation.toggle-hyper-link-info-popup', params, permissionContext.value)
+  if (!resolved || resolved.kind !== 'link') return false
+  if (!sameDocumentBlockHost(resolved.host, editingHost.value) || legacyStoryActive.value) {
+    if (input.fromHover === true || !activateSearchSelection(resolved.link.selection, resolved.host)) return false
+  }
+  const target = captureStructureTarget(false)
+  if (!target) return false
+  keepHyperlinkInfo(); hyperlinkInfoError.value = ''; hyperlinkInfoCopying.value = false
+  const { source: _source, fromHover: _fromHover, ...publicParams } = input
+  hyperlinkInfoTarget.value = { target, link: resolved.link, host: resolved.host, params: publicParams, fromHover: input.fromHover === true }
+  return true
+}
+function onHyperlinkPopupAction(action: DocumentHyperlinkPopupAction) {
+  if (action === 'close') { hideHyperlinkInfo(); return }
+  const info = hyperlinkInfoTarget.value
+  if (!info || !structureTargetCurrent(info.target)) return
+  keepHyperlinkInfo(); hyperlinkInfoError.value = ''
+  if (action === 'open') { if (openHyperlink(info.link.target)) hideHyperlinkInfo(); return }
+  if (action === 'copy') {
+    const clipboard = workbenchRef.value?.ownerDocument.defaultView?.navigator.clipboard
+    if (!clipboard) { hyperlinkInfoError.value = '当前环境未提供剪贴板写入接口。'; return }
+    hyperlinkInfoCopying.value = true
+    void clipboard.writeText(info.link.target).then(() => {
+      if (info === hyperlinkInfoTarget.value && structureTargetCurrent(info.target)) notify('链接已复制。')
+    }).catch(error => { if (info === hyperlinkInfoTarget.value) hyperlinkInfoError.value = error instanceof Error ? error.message : String(error) })
+      .finally(() => { if (info === hyperlinkInfoTarget.value) hyperlinkInfoCopying.value = false })
     return
   }
-  const destination = documentHyperlinkTargetSelection(model.value, target)
-  if (!destination || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(model.value, destination)).allowed) return
-  const source = model.value, api = props.documentApi
-  closeStory(false); onSelection(destination)
-  if (source !== model.value || api !== props.documentApi) return
-  scheduleInputFocus(() => {
-    if (source !== model.value || documentInputComposing.value) return
-    canvasRef.value?.scrollToBlock(destination.focus.cellBlockId ?? destination.focus.blockId)
-    canvasRef.value?.focus()
-  })
+  const scoped = info.host ? documentModelForBlockHost(model.value, info.host) : model.value
+  if (!documentHyperlinkSelectionState(scoped, info.link.selection, permissionContext.value).available) return
+  if (action === 'edit') { insertLink({ link: info.params }); return }
+  if (!activateSearchSelection(info.link.selection, info.host)) return
+  const feedback: { selectionCurrent: boolean; error?: string } = { selectionCurrent: true }
+  if (execute({ id: 'docs.command.delete-hyper-link', linkId: info.link.id }, true, feedback)) hideHyperlinkInfo()
+  else {
+    const target = captureStructureTarget(false)
+    if (target) hyperlinkInfoTarget.value = { ...info, target }
+    hyperlinkInfoError.value = feedback.error ?? '无法移除此链接。'
+  }
+}
+function openBookmarks() {
+  if (bookmarkPanelComposing.value) return
+  const target = captureStructureTarget(false)
+  if (!target) return
+  bookmarkPanelTarget.value = target; bookmarkClosingTarget = undefined; bookmarkPanelError.value = ''; bookmarkPanelOpen.value = true
+}
+function setBookmarkPanelOpen(open: boolean) {
+  if (!open && bookmarkPanelComposing.value) return
+  bookmarkPanelOpen.value = open
+  if (!open) bookmarkClosingTarget = bookmarkPanelTarget.value
+}
+function onBookmarkPanelClosed() {
+  const target = bookmarkClosingTarget ?? bookmarkPanelTarget.value
+  bookmarkPanelTarget.value = undefined; bookmarkClosingTarget = undefined
+  closeStructureDialog(target)
+}
+function onBookmarkAction(action: DocumentBookmarkDialogAction) {
+  const target = bookmarkPanelTarget.value
+  if (!target || !bookmarkPanelOpen.value || bookmarkPanelComposing.value || !structureTargetCurrent(target)) return
+  bookmarkPanelError.value = ''
+  try {
+    if (action.type === 'navigate') {
+      const location = documentBookmarkLocation(model.value, action.id, permissionContext.value)
+      if (!location || !activateSearchSelection(location.selection, location.host)) return
+      bookmarkClosingTarget = captureStructureTarget(false); bookmarkPanelOpen.value = false
+      return
+    }
+    const range = { range: cloneDocumentSelection(target.selection), rangeHost: target.host }
+    const command: DocumentBookmarkCommand = action.type === 'add' ? { id: 'doc.command.add-bookmark', name: action.name, ...range }
+      : action.type === 'rename' ? { id: 'doc.command.update-bookmark', bookmarkId: action.id, name: action.name, hidden: action.name.startsWith('_') }
+        : action.type === 'move' ? { id: 'doc.command.update-bookmark', bookmarkId: action.id, ...range }
+          : { id: 'doc.command.remove-bookmark', bookmarkId: action.id }
+    const feedback: { selectionCurrent: boolean; error?: string } = { selectionCurrent: true }
+    if (!execute(command, false, feedback)) { bookmarkPanelError.value = feedback.error ?? '无法修改此书签。'; return }
+    if (!feedback.selectionCurrent) { bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined; return }
+    bookmarkPanelTarget.value = captureStructureTarget(false)
+  } catch (error) { bookmarkPanelError.value = error instanceof Error ? error.message : String(error) }
 }
 function pictureRequestCurrent(request: DocumentPictureReplacementRequest): boolean {
   return request === pictureReplacementRequest.value && request.api === props.documentApi && contentControlRequestCurrent(request, true)
@@ -2551,7 +2712,7 @@ function confirmModal() {
   modalError.value = ''
   if (modalKind.value === 'link') {
     const target = modalValue.value.trim()
-    if (target.startsWith('#') && !documentHyperlinkTargetSelection(model.value, target)) {
+    if (target.startsWith('#') && !documentHyperlinkTargetLocation(model.value, target, permissionContext.value)) {
       modalError.value = t('document.hyperlink.missing-target', '找不到链接指向的书签或标题。')
       return
     }
@@ -2632,75 +2793,145 @@ function replaceSelectedPicture(image: DocumentImage): boolean {
     return false
   }
 }
+function cancelContentSearch(status = '') {
+  searchEpoch++; searchAbort?.abort(); searchAbort = undefined
+  if (searchSchedule !== undefined) clearTimeout(searchSchedule)
+  searchSchedule = undefined; searchBusy.value = false; searchProgress.value = undefined
+  searchStatus.value = status
+}
+function refreshContentSearch() {
+  cancelContentSearch()
+  searchResult.value = { matches: [], error: '' }
+  if (!inputStateActive || !showFind.value || !searchText.value || searchInputComposing.value || documentInputComposing.value) return
+  const epoch = searchEpoch, source = model.value, api = props.documentApi
+  const owner = api?.getModel(), revision = api?.getModelRevision(), history = api?.getHistoryGeneration(), permission = permissionContext.value
+  const query = searchText.value, host = searchHost.value ? { ...searchHost.value } : undefined
+  const options = { scope: searchScope.value, host, caseSensitive: searchCaseSensitive.value, wholeWord: searchWholeWord.value,
+    locale: officeLocale.value.replaceAll('_', '-'), selection: searchInSelection.value && searchScopeSelection.value ? cloneDocumentSelection(searchScopeSelection.value) : undefined,
+    permissionContext: permission }
+  const abort = new AbortController(); searchAbort = abort; searchBusy.value = true; searchProgress.value = 0
+  const current = () => epoch === searchEpoch && !abort.signal.aborted && inputStateActive && showFind.value
+    && source === model.value && api === props.documentApi && permission === permissionContext.value
+    && !searchInputComposing.value && !documentInputComposing.value
+    && (!api || api.id === source.id && api.getModel() === owner && api.getModelRevision() === revision && api.getHistoryGeneration() === history)
+  searchSchedule = setTimeout(() => {
+    searchSchedule = undefined
+    if (!current()) { if (epoch === searchEpoch) cancelContentSearch(); return }
+    void findDocumentContentMatchesAsync(source, query, { ...options, signal: abort.signal, computeService: documentSearchCompute, revision,
+      assertCurrent: () => { if (!current()) throw new DOMException('查找宿主或文档版本已变化。', 'AbortError') },
+      onProgress: progress => { if (current()) searchProgress.value = progress.totalTargets ? progress.processedTargets / progress.totalTargets : 1 },
+    }).then(matches => { if (current()) searchResult.value = { matches, error: '' } }, error => {
+      if (current()) searchResult.value = { matches: [], error: error instanceof Error ? error.message : String(error) }
+    }).finally(() => { if (epoch === searchEpoch) { searchAbort = undefined; searchBusy.value = false; searchProgress.value = undefined } })
+  }, 100)
+}
+watch([model, () => props.documentApi, showFind, searchText, searchCaseSensitive, searchWholeWord, searchScope,
+  searchInSelection, searchScopeSelection, () => searchHost.value ? documentBlockHostId(searchHost.value) : '',
+  officeLocale, permissionContext, searchInputComposing, documentInputComposing,
+  () => { void inputStateVersion.value; return props.documentApi?.getModelRevision() },
+], refreshContentSearch, { immediate: true, flush: 'sync' })
+
 function currentSearchMatchIndex() {
-  return searchMatches.value.findIndex((match) => JSON.stringify(pointForMatch(match)) === JSON.stringify(selection.value))
+  return documentSearchMatchIndex(searchMatches.value, selection.value, editingHost.value)
+}
+function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost): boolean {
+  if (searchDisabled.value || searchInputComposing.value) return false
+  const source = model.value, api = props.documentApi
+  const scoped = host ? documentModelForBlockHost(source, host) : source
+  if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(scoped, range)).allowed) return false
+  canvasRef.value?.cancelInput(false)
+  if (api) {
+    if (api.id !== source.id) return false
+    const owner = api.getModel(), revision = api.getModelRevision()
+    // The operation returns whether input state changed. An already selected
+    // range is still a successful navigation after its actual state is checked.
+    api.setInputSelection(range, undefined, host)
+    const state = api.getInputState()
+    if (api !== props.documentApi || source !== model.value || api.getModel() !== owner || api.getModelRevision() !== revision
+      || !state?.valid || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, host)
+      || JSON.stringify(state.location.selection) !== JSON.stringify(range)) return false
+    syncCurrentInput(api)
+  } else {
+    if (source !== model.value || !inputStateActive) return false
+    if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(source, selection.value)
+    updateBlockHostInspection(source, host)
+    editingHost.value = host ? { ...host } : undefined
+    if (host?.kind === 'story') {
+      const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
+      const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: storyLocation.value?.page })
+      if (!storyLocation.value) previousStoryTab.value = activeTab.value
+      headerFooterRibbonVisible.value = true
+      if (page !== undefined) storyLocation.value = { page, area }
+    } else {
+      storyLocation.value = undefined; headerFooterRibbonVisible.value = false
+      if (activeTab.value === 'header-footer') activeTab.value = previousStoryTab.value
+      if (!host) returnBodySelection.value = undefined
+    }
+    selection.value = cloneDocumentSelection(range); standalonePendingMarks.value = {}
+    visibleBlockId.value = range.focus.cellBlockId ?? range.focus.blockId
+  }
+  activeContentControlId.value = undefined; documentContextMenu.value = undefined
+  const state = api?.getInputState(), epoch = inputStateEpoch
+  void nextTick(() => {
+    if (api !== props.documentApi || !inputStateActive || searchInputComposing.value || documentInputComposing.value || epoch !== inputStateEpoch
+      || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(selection.value) !== JSON.stringify(range)) return
+    const latest = api?.getInputState()
+    if (api && (!state?.valid || !latest?.valid || state.generation !== latest.generation || state.modelRevision !== api.getModelRevision())) return
+    canvasRef.value?.scrollToBlock(range.focus.cellBlockId ?? range.focus.blockId); canvasRef.value?.focus()
+  })
+  return true
+}
+function selectSearchMatch(match: DocumentContentSearchMatch) {
+  if (!searchMatches.value.some(current => current.key === match.key && current.matchedText === match.matchedText)) return
+  try { activateSearchSelection(pointForMatch(match), match.host) }
+  catch (error) { searchActionError.value = error instanceof Error ? error.message : String(error) }
 }
 function navigateSearch(direction: -1 | 1) {
-  const matches = searchMatches.value
-  if (!matches.length) return
-  const selectedIndex = currentSearchMatchIndex()
-  let index = selectedIndex + direction
-  if (selectedIndex < 0) {
-    const targets = textTargets(editingModel.value)
-    const targetIndex = targets.findIndex((target) => target.blockId === selection.value.focus.blockId && target.row === selection.value.focus.row && target.col === selection.value.focus.col && target.cellBlockId === selection.value.focus.cellBlockId)
-    const isEligible = (match: typeof matches[number]) => {
-      const matchTargetIndex = targets.findIndex((target) => target.blockId === match.target.blockId && target.row === match.target.row && target.col === match.target.col && target.cellBlockId === match.target.cellBlockId)
-      const sameTextTarget = match.target.blockId === selection.value.focus.blockId && match.target.row === selection.value.focus.row && match.target.col === selection.value.focus.col && match.target.cellBlockId === selection.value.focus.cellBlockId
-      return direction > 0
-        ? matchTargetIndex > targetIndex || (sameTextTarget && match.start >= selection.value.focus.offset)
-        : matchTargetIndex < targetIndex || (sameTextTarget && match.end <= selection.value.focus.offset)
-    }
-    if (direction > 0) index = matches.findIndex(isEligible)
-    else {
-      for (let candidate = matches.length - 1; candidate >= 0; candidate--) {
-        if (isEligible(matches[candidate]!)) { index = candidate; break }
-      }
-    }
-    if (index < 0) index = direction > 0 ? 0 : matches.length - 1
-  }
-  index = (index + matches.length) % matches.length
-  const match = matches[index]!
-  onSelection(pointForMatch(match))
-  canvasRef.value?.scrollToBlock(match.target.blockId)
-  canvasRef.value?.focus()
+  if (searchDisabled.value || searchBusy.value || searchInputComposing.value) return
+  const match = adjacentDocumentSearchMatch(model.value, searchMatches.value, selection.value, editingHost.value, direction)
+  if (match) selectSearchMatch(match)
 }
 function findNext() { navigateSearch(1) }
 function findPrevious() { navigateSearch(-1) }
 function findLabel(key: string, fallback: string) { return createRibbonTranslator(officeLocale.value, 'doc')(`document.search.${key}`, fallback) }
-function searchPermissionTargets(matches: typeof searchMatches.value) {
-  const targets = matches.flatMap((match) => permissionTargetsForSelection(editingModel.value, pointForMatch(match)))
-  return [...new Map(targets.map((target) => [`${target.scope}:${target.id}`, target])).values()]
-}
 function replaceCurrent() {
   const match = searchMatches.value[currentSearchMatchIndex()]
   if (!match) { findNext(); return }
-  if (!canDocumentPermission('edit', searchPermissionTargets([match]))) return
-  try {
-    const next = cloneDocument(model.value)
-    const range = replaceDocumentMatches(next, [match], replaceText.value, permissionContext.value, editingHost.value)
-    if (!range) return
-    selection.value = range
-    if (!publishEditingCandidate(next, editingCandidate(next))) return
-    searchInSelection.value = false
-    void nextTick(() => canvasRef.value?.focus())
-  } catch (error) {
-    notify(error instanceof Error ? error.message : String(error))
-  }
+  replaceSearchMatches([match])
 }
 function replaceAll() {
-  const matches = searchMatches.value
-  if (!matches.length || !canDocumentPermission('edit', searchPermissionTargets(matches))) return
+  replaceSearchMatches(searchMatches.value)
+}
+function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
+  if (!matches.length || searchDisabled.value || searchBusy.value || searchInputComposing.value) return
+  const source = model.value, api = props.documentApi
   try {
-    const next = cloneDocument(model.value)
-    const range = replaceDocumentMatches(next, matches, replaceText.value, permissionContext.value, editingHost.value)
-    if (!range) return
-    selection.value = range
-    if (!publishEditingCandidate(next, editingCandidate(next))) return
-    searchInSelection.value = false
-    void nextTick(() => canvasRef.value?.focus())
+    searchActionError.value = ''
+    if (api) {
+      if (api.id !== source.id) return
+      const result = api.replaceMatches({ findString: searchText.value, caseSensitive: searchCaseSensitive.value, matchesTheWholeWord: searchWholeWord.value },
+        replaceText.value, { scope: searchScope.value, host: searchHost.value, matches,
+          selection: searchInSelection.value ? searchScopeSelection.value : undefined })
+      if (api !== props.documentApi || api.id !== model.value.id || !inputStateActive) return
+      searchFeedback.value = { success: result.success, failure: result.failure }
+      if (result.selectionCurrent) {
+        model.value = api.getModel(); syncCurrentInput(api)
+        if (result.selection) activateSearchSelection(result.selection, result.host)
+      }
+    } else {
+      const result = prepareDocumentContentSearchReplacement(source, matches, replaceText.value, permissionContext.value)
+      if (source !== model.value || api !== props.documentApi || !inputStateActive) return
+      if (result.changed) publish(result.model)
+      searchFeedback.value = { success: result.success, failure: result.failure }
+      if (result.changed && result.selection) activateSearchSelection(result.selection, result.host)
+    }
   } catch (error) {
-    notify(error instanceof Error ? error.message : String(error))
+    searchActionError.value = error instanceof Error ? error.message : String(error)
   }
+}
+function closeFind() {
+  if (searchInputComposing.value) return
+  showFind.value = false; scheduleInputFocus(() => canvasRef.value?.focus())
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
@@ -3428,6 +3659,8 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.operation.replace-image': if (selectedImageIds.value.length === 1) imageEditor.show('replace', selectedImageId.value); break
     case 'doc.operation.show-hyper-link-edit-popup':
     case 'doc.operation.open-link': insertLink(params); break
+    case 'doc.operation.open-bookmarks': openBookmarks(); break
+    case 'doc.operation.toggle-hyper-link-info-popup': toggleHyperlinkInfo(params); break
     case 'doc.operation.click-hyper-link': {
       if (params && typeof params === 'object' && 'source' in params && params.source !== model.value) break
       if (params && typeof params === 'object' && 'target' in params && typeof params.target === 'string') {
@@ -3548,7 +3781,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       if (!params || typeof params !== 'object' || !('zoomRatio' in params) || typeof params.zoomRatio !== 'number') break
       if (setZoom(params.zoomRatio * 100)) scheduleInputFocus(() => canvasRef.value?.focus())
       break
-    case 'doc.operation.toggle-find': showFind.value = !showFind.value; if (showFind.value) void nextTick(() => workbenchRef.value?.querySelector<HTMLInputElement>('[data-document-search-input] input')?.focus()); break
+    case 'doc.operation.toggle-find': if (!searchInputComposing.value) { showFind.value = !showFind.value; if (showFind.value) void nextTick(() => { if (showFind.value && inputStateActive) searchPanelRef.value?.focus() }) }; break
     case 'doc.operation.open-page-settings':
       setPageSettingsOpen(true)
       break
@@ -3589,24 +3822,12 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       @context-command="(key, commandId, params) => selectDocumentContextMenuItem({ key, commandId, params }, featureSearchTarget)"
       @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="onRibbonExecute">
       <template #tab-extra>
-        <div v-if="showFind" class="find-replace-toolbar">
-          <div class="find-row">
-            <Search :size="14" />
-            <Input v-model:value="searchText" data-document-search-input variant="borderless" :placeholder="findLabel('find-placeholder', 'Find')" :aria-label="findLabel('find-placeholder', 'Find')" @press-enter="findNext" @keydown.esc="showFind = false; canvasRef?.focus()" />
-            <span class="match-count">{{ searchMatches.length ? `${currentSearchMatchIndex() + 1} / ${searchMatches.length}` : '0 / 0' }}</span>
-            <Tooltip :title="findLabel('previous', 'Previous match')"><Button type="text" size="small" :aria-label="findLabel('previous', 'Previous match')" @mousedown.prevent @click="findPrevious"><ChevronLeft :size="14" /></Button></Tooltip>
-            <Tooltip :title="findLabel('next', 'Next match')"><Button type="text" size="small" :aria-label="findLabel('next', 'Next match')" @mousedown.prevent @click="findNext"><ChevronRight :size="14" /></Button></Tooltip>
-            <Tooltip :title="findLabel('close', 'Close find')"><Button type="text" size="small" :aria-label="findLabel('close', 'Close find')" @click="showFind = false; canvasRef?.focus()"><X :size="14" /></Button></Tooltip>
-          </div>
-          <div class="replace-row">
-            <Input v-model:value="replaceText" variant="borderless" :placeholder="findLabel('replace-placeholder', 'Replace with')" :aria-label="findLabel('replace-placeholder', 'Replace with')" @press-enter="replaceCurrent" />
-            <Button size="small" @click="replaceCurrent">{{ findLabel('replace', 'Replace') }}</Button>
-            <Button size="small" @click="replaceAll">{{ findLabel('replace-all', 'Replace all') }}</Button>
-            <Checkbox v-model:checked="searchCaseSensitive">{{ findLabel('case-sensitive', 'Match case') }}</Checkbox>
-            <Checkbox v-model:checked="searchWholeWord">{{ findLabel('whole-word', 'Whole words') }}</Checkbox>
-            <Checkbox v-model:checked="searchInSelection" :disabled="selectionCollapsed(selection)">{{ findLabel('selection-only', 'Selection only') }}</Checkbox>
-          </div>
-        </div>
+        <DocumentFindReplacePanel v-if="showFind" ref="searchPanelRef" v-model:query="searchText" v-model:replacement="replaceText"
+          v-model:case-sensitive="searchCaseSensitive" v-model:whole-word="searchWholeWord" v-model:in-selection="searchInSelection" v-model:scope="searchScope"
+          :matches="searchMatches" :selected-index="currentSearchMatchIndex()" :disabled="searchDisabled" :selection-available="!selectionCollapsed(selection)"
+          :can-replace-current="canReplaceCurrentSearch" :can-replace-all="canReplaceAllSearch" :error="searchActionError || searchResult.error" :result="searchFeedback" :label="findLabel"
+          :busy="searchBusy" :progress="searchProgress" :status="searchStatus"
+          @next="findNext" @previous="findPrevious" @replace="replaceCurrent" @replace-all="replaceAll" @select="selectSearchMatch" @close="closeFind" @cancel="cancelContentSearch(findLabel('cancelled', '查找已取消。'))" @composing="searchInputComposing = $event" />
       </template>
     </WorkbenchRibbon>
     <div v-if="blockHostInspection" class="document-note-editing" data-document-content-inspection :data-document-inspection-host="documentBlockHostId(blockHostInspection.host)">
@@ -3622,6 +3843,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :model="model" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+            :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
@@ -3664,6 +3886,9 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       </Splitter>
     </main>
     <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="pages.length" :character-count="wordCount" :selected-characters="selectedCharacters" :zoom="zoom" :zoom-disabled="zoomDisabled" :modified="model.modified" :focus-mode="isFocusMode" @navigate="movePage" @zoom="setZoom" @exit-focus="isFocusMode = false" />
+    <DocumentBookmarkDialog :open="bookmarkPanelOpen" :items="bookmarkItems" :editable-ids="bookmarkEditableIds" :can-add="bookmarkSelectionState.available"
+      :disabled="!bookmarkPanelCurrent" :error="bookmarkPanelError" :locale="officeLocale.replaceAll('_', '-')" :include-hidden="bookmarkIncludeHidden"
+      @update:open="setBookmarkPanelOpen" @update:include-hidden="bookmarkIncludeHidden = $event" @action="onBookmarkAction" @composing="bookmarkPanelComposing = $event" @closed="onBookmarkPanelClosed" />
     <div v-if="notice" class="document-notice" role="status"><span>{{ notice }}</span><Tooltip title="关闭提示"><Button type="text" aria-label="关闭提示" @click="notice = ''"><X :size="14" /></Button></Tooltip></div>
     <div v-if="documentContextMenu" class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }">
       <Menu mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" />
@@ -3744,14 +3969,6 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
 .document-editor-splitter :deep(.document-canvas-viewport) { background: var(--document-background); }
 .document-settings-dock, .document-comments-dock { z-index: 30; width: 100%; height: 100%; min-height: 0; border-inline-start: 1px solid var(--document-secondary-border); background: var(--document-surface); }
 .find-replace-toolbar { position: absolute; z-index: 30; top: calc(100% - 1px); inset-inline-end: 8px; width: min(620px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--document-border); border-radius: 4px; background: var(--document-surface); box-shadow: var(--document-shadow); }
-.find-row, .replace-row { min-width: 0; display: flex; align-items: center; gap: 4px; }
-.find-row { color: var(--document-secondary-text); }
-.find-row :deep(.ant-input), .replace-row :deep(.ant-input) { min-width: 0; padding: 0 4px; color: var(--document-text); background: transparent; font: inherit; }
-.find-row :deep(.ant-input) { flex: 1; }
-.replace-row :deep(.ant-input) { width: 145px; }
-.find-row :deep(.ant-btn) { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; color: var(--document-secondary-text); }
-.match-count { flex: 0 0 auto; min-width: 42px; color: var(--document-secondary-text); font-variant-numeric: tabular-nums; text-align: center; }
-.replace-row :deep(.ant-checkbox-wrapper) { flex: 0 0 auto; white-space: nowrap; font-size: 12px; }
 .document-notice { position: absolute; z-index: 40; bottom: 44px; inset-inline: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--document-info-border); border-radius: 4px; color: var(--document-info-text); background: var(--document-info-background); font-size: 12px; box-shadow: var(--document-shadow); }
 .document-notice :deep(.ant-btn) { display: grid; place-items: center; padding: 0; color: inherit; }
 .document-context-menu { position: absolute; z-index: 60; width: 230px; overflow: auto; border-radius: 4px; }
@@ -3759,6 +3976,6 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
 .document-note-editing { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; border-block-end: 1px solid var(--document-border); color: var(--document-text); background: var(--document-surface); }
 .insert-form { display: flex; flex-direction: column; gap: 16px; padding: 12px 0; }
 .insert-form :deep(.ant-form-item) { margin-bottom: 0; }
-@media (max-width: 650px) { .find-replace-toolbar { inset-inline-end: 4px; width: calc(100vw - 16px); } .replace-row { flex-wrap: wrap; } .replace-row :deep(.ant-input) { flex: 1 1 100px; } .document-header { padding: 0 6px; } }
+@media (max-width: 650px) { .find-replace-toolbar { inset-inline-end: 4px; width: calc(100vw - 16px); } .document-header { padding: 0 6px; } }
 @media print { .document-header, .document-ribbon, .document-notice, :deep(.document-outline), :deep(.document-statusbar) { display: none !important; } .document-workbench, .editor-workspace { height: auto; overflow: visible; background: #fff; } }
 </style>

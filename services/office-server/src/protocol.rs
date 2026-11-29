@@ -9,8 +9,9 @@ pub type Path=Vec<Segment>;
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
 #[serde(rename_all="camelCase",rename_all_fields="camelCase",tag="kind",deny_unknown_fields)]
 pub enum Mutation {
-    Set{path:Path,value:Value},Remove{path:Path},
+    Set{path:Path,value:Value},Remove{path:Path,#[serde(default,skip_serializing_if="Option::is_none")]next_id:Option<String>},
     Insert{path:Path,#[serde(default)]before_id:Option<String>,value:Value},
+    Move{path:Path,#[serde(default,skip_serializing_if="Option::is_none")]from_path:Option<Path>,id:String,#[serde(default)]before_id:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]next_id:Option<String>},
     Text{path:Path,offset:usize,delete:usize,insert:String},
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]

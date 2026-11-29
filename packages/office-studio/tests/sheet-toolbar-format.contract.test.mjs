@@ -8,7 +8,7 @@ import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts
 import { ribbonInvocation } from '../src/platform/ribbon/ribbon-schema.ts'
 import { createSpreadsheetScene, displayCell } from '../src/rendering/spreadsheet/scene.ts'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
-import { buildSheetFunctionFormula, SHEET_FUNCTION_CATALOG } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
+import { buildSheetFunctionFormula, SHEET_FUNCTION_EXAMPLES } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 
 test('numeric presentation uses raw types, fixed decimals, currency/accounting and preserved custom display', () => {
@@ -190,8 +190,10 @@ test('expanded Ribbon offers executable style/data intents and Pro analysis entr
   assert.ok(tabs.find(tab => tab.id === 'data').groups.flatMap(group => group.items).some(item => item.commandId === 'sheet.operation.open-slicer'))
 })
 
-test('the function picker lists only formulas that the real engine can evaluate', () => {
-  for (const entry of SHEET_FUNCTION_CATALOG) {
+test('concrete function examples retain their scalar fixture results as the source descriptor catalog expands', () => {
+  // Source parameter examples can contain symbolic placeholders and require
+  // function-specific datasets. Those contracts live in their feature tests.
+  for (const entry of SHEET_FUNCTION_EXAMPLES) {
     const workbook = createBlankWorkbook()
     const cells = workbook.sheets[0].cells
     const fixtureValues = [

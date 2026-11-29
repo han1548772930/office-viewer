@@ -8,6 +8,7 @@ import { bodyBoolean, bodyRecord } from './document-body-style'
 import { documentBodyOfficeSource, documentBodySourceMetadata } from './document-body-source'
 import { applyDocumentBodyControlOwnership } from './document-body-control-ranges'
 import { documentBodyNoteReferenceCount } from './document-body-note-boundaries'
+import type { DocumentBookmark } from '../features/document/model/document-bookmark-anchors'
 import { isDocumentBodyLatexRange } from './document-body-latex'
 import { getLatexFormula, latexFormulaRangeId } from '../features/document/latex/latex-formula'
 import { DOCUMENT_BODY_TOKENS as T, documentBodyArray, documentBodyIdentity, documentBodyLocalOffset, documentBodyOffset,
@@ -20,7 +21,7 @@ const locks = new Set<string>(['unlocked', 'controlLocked', 'contentLocked', 'sd
 /** Range endpoints include sentinels in the public stream, but never in model text. */
 export function applyDocumentBodyRanges(value: unknown, positions: readonly DocumentBodyParagraphPosition[], diagnostics: string[],
   options: Pick<DocumentBodyDecodeOptions, 'note'> = {}, structures: DocumentBodyStructureIndex = { blocks: [], rows: [], cells: [] },
-  modeledRangeIds: Set<string> = new Set()): DocumentContentControl[] {
+  modeledRangeIds: Set<string> = new Set(), bookmarks: DocumentBookmark[] = []): DocumentContentControl[] {
   const body = bodyRecord(value), stream = typeof body.dataStream === 'string' ? body.dataStream : '', controls: DocumentContentControl[] = [], ids = new Set<string>()
   for (const [sourceOrder, raw] of documentBodyArray(body.customRanges, 'customRanges').entries()) {
     const start = documentBodyOffset(raw.startIndex, stream.length, 'customRanges.startIndex'), inclusiveEnd = documentBodyOffset(raw.endIndex, stream.length - 1, 'customRanges.endIndex')
@@ -113,6 +114,13 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
       applyDocumentBodyControlOwnership(control, raw, from, to, positions, structures, stream)
       if (first !== last && !control.blockRange && !control.tableRowRange) throw new RangeError('跨段内容控件必须拥有真实的完整连续块。')
       controls.push(control)
+      modeledRangeIds.add(id)
+    } else if (rangeType === 3) {
+      const name = typeof properties.bookmarkId === 'string' && properties.bookmarkId ? properties.bookmarkId : id
+      const start = { blockId: first.block.id, offset: startOffset, ...(startNoteReferenceCount === undefined ? {} : { noteReferenceCount: startNoteReferenceCount }) }
+      bookmarks.push({ id, name, start, end: properties.collapsed === true ? { ...start }
+        : { blockId: last.block.id, offset: endOffset, ...(endNoteReferenceCount === undefined ? {} : { noteReferenceCount: endNoteReferenceCount }) },
+        hidden: name.startsWith('_'), metadata: { nameContract: 'univer', univerBodyBookmarkSource: cloneModel(raw), univerBodyBookmarkOrder: { version: 1, order: sourceOrder } } })
       modeledRangeIds.add(id)
     } else if (rangeType === 8 || rangeType === 9) {
       const noteId = documentBodyIdentity(properties.noteId, '注释范围'), kind = rangeType === 8 ? 'footnote' : 'endnote'

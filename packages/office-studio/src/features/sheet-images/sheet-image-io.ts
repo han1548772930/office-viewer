@@ -97,7 +97,9 @@ export async function prepareSheetImageResources(resources: readonly SheetImageR
   let totalBytes = 0
   for (const value of resources) {
     assertLive(options.signal, options.current)
-    const resource = normalizeSheetImageResource(value)
+    const resource = value.metadata?.formulaLinkedImage === true
+      ? { ...await prepareSheetImageUrl(value.source, { signal: options.signal, name: value.name }), id: value.id, metadata: value.metadata }
+      : normalizeSheetImageResource(value)
     const actual = /^https?:/i.test(resource.source)
       ? { ...resource, ...await prepareSheetImageUrl(resource.source, { signal: options.signal, name: resource.name }), id: resource.id, metadata: resource.metadata }
       : resource

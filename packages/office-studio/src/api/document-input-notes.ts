@@ -2,7 +2,7 @@ import type { DocumentBlock, DocumentEndnoteSettings, DocumentFootnoteSettings, 
 import { cloneModel } from '../domain/serialization'
 import { tableForBlock } from '../features/document/model/document-model'
 import { documentTableCellContentContainers } from '../features/document/model/document-table-continuations'
-import { normalizeDocumentNotes, renumberDocumentNotes } from '../features/document/notes/document-notes'
+import { normalizeDocumentNotes } from '../features/document/notes/document-notes'
 import { appendDocumentNoteContentControls, prepareDocumentNoteContentWithControls } from '../features/document/notes/document-note-content'
 import { DOCUMENT_NOTE_DECORATION_KEYS, validateDocumentNoteSettings, type DocumentNoteSettingsValue } from '../features/document/notes/document-note-settings'
 import { decodeDocumentBody } from './document-body-codec'
@@ -118,5 +118,4 @@ export function applyPublicDocumentNotes(model: DocumentModel, input: UniverBody
     }
   }
   visit(referenceBlocks(model))
-  renumberDocumentNotes(model)
 }

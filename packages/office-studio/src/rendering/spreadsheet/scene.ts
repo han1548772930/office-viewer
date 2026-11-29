@@ -23,7 +23,8 @@ import type { CellRange } from '../../domain/model.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { SheetDrawingLeafRef } from '../../domain/sheet-drawings.ts'
 import { orderSheetDrawingCommands } from './drawing-order.ts'
-import { fitSheetCellImage } from '../../features/sheet-images/sheet-image-layout.ts'
+import { effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
+import { formulaCellImageRect, formulaImageIntrinsicSize } from '../../features/formula/formula-image-layout.ts'
 import { createSheetValidationTagCommands, type SheetValidationTagTheme } from './validation-cell-tags.ts'
 import { createSheetValidationInvalidMarker } from './validation-cell-markers.ts'
 import { sheetValidationCellArrowSpace, sheetValidationListRuleAt, sheetValidationSingleOptionColor,
@@ -169,9 +170,12 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
     if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, clip })
-    const decodedImage = cell?.image && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(cell.image.resource)
-    if (decodedImage && cell?.image && !foregroundOnly) foreground.push({ kind: 'image', ...fitSheetCellImage(rect,
-      cell.image.resource.width, cell.image.resource.height, 2 * z), source: decodedImage, clip: intersectRect(rect, clip) })
+    const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
+    const decodedImage = effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
+    const presentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
+    if (decodedImage && effectiveImage && !foregroundOnly) foreground.push({ kind: 'image', ...formulaCellImageRect(rect,
+      formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), presentation?.kind === 'image' ? presentation : undefined, z),
+      source: decodedImage, clip: intersectRect(rect, clip) })
     if (isSelected(row, column) && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'rgba(36,107,253,0.09)', clip })
     if ((cell?.border || merge) && !foregroundOnly) {
       const segments = merge ? sheetMergedBorderSegments({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn },

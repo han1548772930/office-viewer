@@ -56,6 +56,12 @@ export interface DocumentContentControlBindingOptions {
   sourceSelection?: DocumentSelection
   /** Whole-cell and replace-all commands address actual ranges independently of the UI caret. */
   originTextEdits?: readonly DocumentContentControlBindingOriginTextEdit[]
+  /** One candidate can replace text in several independent stored stories.
+   * Each origin keeps its own UTF-16 coordinate system and source owner. */
+  originTextEditsByHost?: readonly {
+    host?: DocumentAuxiliaryBlockHost
+    edits: readonly DocumentContentControlBindingOriginTextEdit[]
+  }[]
   activeControlId?: string
   editResult?: DocumentContentControlEditResult
   /** Explicit value/reset commands can supply the scalar after their temporary source has disappeared. */
@@ -281,14 +287,22 @@ export function documentContentControlBindingSources(before: DocumentModel, afte
     return preparedEdits
   }
   if (options.originTextEdits) originEdits()
+  const hostOrigins = options.originTextEditsByHost?.map(origin => {
+    const sourceOptions = { ...options, host: origin.host, originTextEdits: origin.edits, originTextEditsByHost: undefined }
+    return { host: origin.host, options: sourceOptions, edits: plannedOriginTextEdits(before, after, sourceOptions) }
+  })
+  if (hostOrigins?.some((origin, index) => hostOrigins.slice(0, index).some(previous => sameDocumentBlockHost(previous.host, origin.host)))) {
+    throw new RangeError('绑定源编辑不能重复声明同一个内容区。')
+  }
   for (const control of before.contentControls ?? []) {
     const key = documentContentControlBindingKey(control)
     if (!key || !scalarTypes.has(control.type) || control.metadata?.officeStoryLockSource) continue
     const current = next.get(control.id)
     if (current && (documentContentControlBindingKey(current) !== key || current.type !== control.type)) continue
     const oldValue = documentContentControlBindingValue(before, control)
+    const origin = hostOrigins?.find(origin => sameDocumentBlockHost(origin.host, hostForControl(before, control)))
     const value = current ? documentContentControlBindingValue(after, current)
-      : control.temporary ? removedSourceValue(before, after, control, options, originEdits) : undefined
+      : control.temporary ? removedSourceValue(before, after, control, origin?.options ?? options, origin ? () => origin.edits : originEdits) : undefined
     if (value === undefined || current && oldValue === value && control.showingPlaceholder === current.showingPlaceholder) continue
     result.push({ control: cloneModel(current ?? control), key, value })
   }

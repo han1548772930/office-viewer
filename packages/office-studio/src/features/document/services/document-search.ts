@@ -11,11 +11,10 @@ import { applyDocumentBlockHostModel, documentModelForBlockHost } from './docume
 import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForSelection } from '../permissions/document-permissions'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { editCodeBlockText } from '../code-blocks/code-blocks'
+import { assertDocumentTextSearchScope, createDocumentTextSearcher, type DocumentTextMatchingOptions } from '../compute/document-text-matcher'
+export { createDocumentTextSearcher } from '../compute/document-text-matcher'
 
-export interface DocumentSearchOptions {
-  caseSensitive?: boolean
-  wholeWord?: boolean
-  locale?: string
+export interface DocumentSearchOptions extends DocumentTextMatchingOptions {
   selection?: DocumentSelection
 }
 
@@ -25,46 +24,39 @@ export interface DocumentSearchMatch {
   end: number
 }
 
-export function findDocumentMatches(
-  model: DocumentModel,
-  query: string,
-  options: DocumentSearchOptions = {},
-): DocumentSearchMatch[] {
-  if (!query) return []
-  const expression = new RegExp(escapeRegExp(query), options.caseSensitive ? 'gu' : 'giu')
-  const segmenter = options.wholeWord ? new Intl.Segmenter(options.locale, { granularity: 'word' }) : undefined
-  const matches: DocumentSearchMatch[] = []
+export interface DocumentSearchTextScope { target: TextTarget; text: string; from: number; to: number }
+
+/** Shared by synchronous API queries and cooperative/Worker search planners. */
+export function documentSearchTextScopes(model: DocumentModel, options: DocumentSearchOptions = {}): DocumentSearchTextScope[] {
   const targets = textTargets(model)
   let selectedTableTargets: Set<string> | undefined
   if (options.selection?.tableSelection) {
     try { selectedTableTargets = new Set(documentTableSelectedTextTargets(model, options.selection.tableSelection).map(targetKey)) }
     catch (error) { if (error instanceof RangeError || error instanceof TypeError) return []; throw error }
   }
-  const scope = options.selection && !options.selection.tableSelection ? orderedSelection(model, options.selection) : undefined
-  const firstTarget = scope ? targets.findIndex((target) => sameTarget(target, scope.start)) : 0
-  const lastTarget = scope ? targets.findIndex((target) => sameTarget(target, scope.end)) : targets.length - 1
-  for (const [targetIndex, target] of targets.entries()) {
-    if (targetIndex < firstTarget || targetIndex > lastTarget) continue
-    if (selectedTableTargets && !selectedTableTargets.has(targetKey(target))) continue
+  const selection = options.selection && !options.selection.tableSelection ? orderedSelection(model, options.selection) : undefined
+  const firstTarget = selection ? targets.findIndex(target => sameTarget(target, selection.start)) : 0
+  const lastTarget = selection ? targets.findIndex(target => sameTarget(target, selection.end)) : targets.length - 1
+  return targets.flatMap((target, index) => {
+    if (index < firstTarget || index > lastTarget || selectedTableTargets && !selectedTableTargets.has(targetKey(target))) return []
     const text = runText(runsForTarget(model, target))
-    const from = scope && targetIndex === firstTarget ? scope.start.offset : 0
-    const to = scope && targetIndex === lastTarget ? scope.end.offset : text.length
-    const wordStarts = new Set<number>()
-    const wordEnds = new Set<number>()
-    if (segmenter) {
-      for (const segment of segmenter.segment(text)) {
-        if (!segment.isWordLike) continue
-        wordStarts.add(segment.index)
-        wordEnds.add(segment.index + segment.segment.length)
-      }
-    }
-    expression.lastIndex = from
-    for (const match of text.matchAll(expression)) {
-      const end = match.index + match[0].length
-      if (end > to) break
-      if (segmenter && (!wordStarts.has(match.index) || !wordEnds.has(end))) continue
-      matches.push({ target: { ...target }, start: match.index, end })
-    }
+    const from = selection && index === firstTarget ? selection.start.offset : 0
+    const to = selection && index === lastTarget ? selection.end.offset : text.length
+    assertDocumentTextSearchScope(text, from, to)
+    return [{ target, text, from, to }]
+  })
+}
+
+export function findDocumentMatches(
+  model: DocumentModel,
+  query: string,
+  options: DocumentSearchOptions = {},
+): DocumentSearchMatch[] {
+  if (!query) return []
+  const search = createDocumentTextSearcher(query, options)
+  const matches: DocumentSearchMatch[] = []
+  for (const scope of documentSearchTextScopes(model, options)) for (const match of search(scope.text, scope.from, scope.to)) {
+    matches.push({ target: { ...scope.target }, ...match })
   }
   return matches
 }
@@ -85,6 +77,26 @@ export function replaceDocumentMatches(
 ): DocumentSelection | undefined {
   if (!matches.length) return undefined
   const candidate = cloneModel(model), scoped = host ? documentModelForBlockHost(candidate, host, true) : candidate
+  const replacementResult = applyDocumentSearchMatchesInScope(scoped, matches, replacement, permissionContext)
+  const { originTextEdits, selection } = replacementResult
+  if (host) applyDocumentBlockHostModel(candidate, host, scoped)
+  const editResult = synchronizeDocumentContentControlsAfterEdit(model, candidate, { origin: 'text-input' })
+  const bindings = synchronizeDocumentContentControlBindings(model, candidate, { selection, host: host ?? documentEditingBlockHost(model),
+    originTextEdits, editResult, permissionContext })
+  if (permissionContext) assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+  Object.assign(model, candidate)
+  return bindings.selection ?? selection
+}
+
+/** The caller owns a detached scope. Multi-story replacement applies every
+ * source edit before synchronizing bindings and publishing one transaction. */
+export function applyDocumentSearchMatchesInScope(
+  scoped: DocumentModel,
+  matches: readonly DocumentSearchMatch[],
+  replacement: string,
+  permissionContext?: DocumentPermissionContext,
+): { selection?: DocumentSelection; originTextEdits: DocumentContentControlBindingOriginTextEdit[] } {
+  if (typeof replacement !== 'string') throw new TypeError('替换文本必须为字符串。')
   const targets = textTargets(scoped)
   const paragraphs = new Map(documentTextFieldParagraphs(scoped).map(paragraph => [paragraph.block.id, paragraph]))
   const originTextEdits: DocumentContentControlBindingOriginTextEdit[] = []
@@ -96,29 +108,22 @@ export function replaceDocumentMatches(
   let selection: DocumentSelection | undefined
   for (const match of ordered) {
     const target = targets.find((candidate) => sameTarget(candidate, match.target))
-    if (!target) continue
+    if (!target || !Number.isSafeInteger(match.start) || !Number.isSafeInteger(match.end)
+      || match.start < 0 || match.end <= match.start || match.end > runText(runsForTarget(scoped, target)).length) {
+      throw new RangeError('查找结果的文字范围已失效，请重新查找。')
+    }
     const range = pointForMatch({ ...match, target })
     const activeContentControlId = resolveDocumentContentControlTextInputId(scoped, range)
     const paragraph = paragraphs.get(target.cellBlockId ?? target.blockId)
     if (!paragraph) throw new RangeError('查找替换的源段落不存在。')
     originTextEdits.push({ startOffset: paragraph.absoluteStart + match.start, endOffset: paragraph.absoluteStart + match.end,
       text: replacement.replace(/\r\n?/g, '\n') })
-    if (permissionContext) assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForSelection(scoped, range))
+    if (permissionContext) assertDocumentPermission(scoped.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForSelection(scoped, range))
     selection = editCodeBlockText(scoped, range, { text: replacement }, { activeControlId: activeContentControlId }) ?? executeDocumentCommand(scoped, range, {
       id: 'doc.command.insert-text',
       text: replacement,
       activeContentControlId,
     }, permissionContext)
   }
-  if (host) applyDocumentBlockHostModel(candidate, host, scoped)
-  const editResult = synchronizeDocumentContentControlsAfterEdit(model, candidate, { origin: 'text-input' })
-  const bindings = synchronizeDocumentContentControlBindings(model, candidate, { selection, host: host ?? documentEditingBlockHost(model),
-    originTextEdits, editResult, permissionContext })
-  if (permissionContext) assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
-  Object.assign(model, candidate)
-  return bindings.selection ?? selection
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return { selection, originTextEdits }
 }

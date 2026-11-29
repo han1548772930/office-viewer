@@ -93,12 +93,15 @@ import { sheetCheckboxCellPositions } from '../../rendering/spreadsheet/validati
 import SheetValidationFeedbackPopup from './SheetValidationFeedbackPopup.vue'
 import type { SheetValidationFeedbackReader } from '../../features/sheet-validation/validation-cell-feedback.ts'
 import type { SheetValidationTagOptionsReader } from '../../features/sheet-validation/validation-cell-options.ts'
+import { sheetCanvasReadOnlyEventAllowed } from './sheet-canvas-read-only.ts'
+import { effectiveFormulaHyperlink, effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
+import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-formula-spill-protection.ts'
 
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
-const emit = defineEmits<{
+const props = defineProps<{ readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
   (event: 'selection-end', value: { canceled: boolean; ranges: GridRange[]; key: string }): void
@@ -143,9 +146,14 @@ const emit = defineEmits<{
   (event: 'open-filter-column', column: number): void
   (event: 'open-table-filter-column', tableId: string, column: number, row: number): void
 }>()
+// Keep every input path behind the same boundary, including callbacks from overlays and late async gestures.
+const emit = ((event: string, ...values: unknown[]) => {
+  if (props.readOnly && !sheetCanvasReadOnlyEventAllowed(event, values[0])) return
+  ;(forwardEvent as (event: string, ...values: unknown[]) => void)(event, ...values)
+}) as typeof forwardEvent
 const root = ref<HTMLElement | null>(null), canvasHost = ref<HTMLElement | null>(null), scroller = ref<HTMLElement | null>(null), input = ref<{ focus: () => void } | null>(null)
 // The synchronous callback also owns "no session" while Vue is still flushing the previous props.
-const inputSessionId = () => props.inputContext ? props.inputContext().sessionId : props.editSessionId
+const inputSessionId = () => props.readOnly ? undefined : props.inputContext ? props.inputContext().sessionId : props.editSessionId
 const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: inputSessionId,
   value: () => props.inputContext?.().value ?? props.editValue, contains: element => Boolean(root.value?.contains(element) && element.closest('.canvas-cell-input')),
   emit: event => emit('input-event', event) })
@@ -163,17 +171,17 @@ const filterHeaderPermissionRanges = computed(() => sheetFilterPermissionRanges(
   startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
 })) }, props.sheet.autoFilter?.range))
 const worksheetFilterHeaderControls = computed(() => sheetFilterHeaderControls(geometry.value, viewport.value, props.sheet.autoFilter,
-  () => !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
+  () => !props.readOnly && !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
     && !!props.sheet.autoFilter && canEditProtectedRanges(props.sheet, filterHeaderPermissionRanges.value, props.currentUserId ?? '')))
 const tableFilterHeaderControls = computed(() => sheetTableFilterHeaderControls(geometry.value, viewport.value, props.filterTables ?? [], table =>
-  !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
+  !props.readOnly && !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
   && canViewWorksheetProtection(props.sheet, props.currentUserId ?? '')
   && canViewProtectedRanges(props.sheet, [table.range], props.currentUserId ?? '')
   && canEditProtectedRanges(props.sheet, [table.range], props.currentUserId ?? '')))
 const filterHeaderControls = computed(() => [...worksheetFilterHeaderControls.value.filter(control => !tableFilterHeaderControls.value
   .some(tableControl => tableControl.row === control.row && tableControl.column === control.column)), ...tableFilterHeaderControls.value])
 function openFilterHeader(control: SheetFilterHeaderControl): void {
-  if (control.disabled || !filterHeaderControls.value.some(item => item.key === control.key && item.tableId === control.tableId && !item.disabled)) return
+  if (props.readOnly || control.disabled || !filterHeaderControls.value.some(item => item.key === control.key && item.tableId === control.tableId && !item.disabled)) return
   if (control.tableId) emit('open-table-filter-column', control.tableId, control.column, control.row)
   else emit('open-filter-column', control.column)
 }
@@ -212,7 +220,7 @@ const scene = computed(() => {
       width: preview.width, height: preview.height, matrix: { ...preview.matrix, e: preview.matrix.e + GRID_HEADER_WIDTH, f: preview.matrix.f + GRID_HEADER_HEIGHT } }] : [command]
   })
   const result = createSpreadsheetScene(geometry.value, viewport.value, {
-    region: region.value, activeCell: props.selectedKey, editing: Boolean(props.editingKey), selectedCells: props.selectedRange,
+    region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, fillPreviewRange: fillPreview.value,
     formatPainterSource: props.formatPainter?.sourceSheetId === props.sheet.id ? props.formatPainter.sourceRange : undefined,
     conditionalFormatPreviewRanges: !props.editingKey && canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
@@ -231,7 +239,7 @@ const scene = computed(() => {
       return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
         && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user')
     },
-    formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
+    formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
     searchText: props.searchText, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
     sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
       canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user') },
@@ -275,7 +283,7 @@ function outlineOwnerCurrent(owner: SheetOutlineCommandInput): boolean {
 }
 function canChangeOutline(axis: 'row' | 'column', groupId?: string): boolean {
   const userId = props.currentUserId ?? 'local-user'
-  if (!active || disposed || props.editingKey || composing.value || props.imageInteractionBlocked || props.formatPainter
+  if (props.readOnly || !active || disposed || props.editingKey || composing.value || props.imageInteractionBlocked || props.formatPainter
     || !canEditWorksheetProtection(props.sheet, userId)) return false
   const groups = props.sheet.outline?.groups.filter(group => group.axis === axis && (!groupId || group.id === groupId)) ?? []
   return groups.length > 0 && canEditProtectedRanges(props.sheet, groups.map(group => axis === 'row'
@@ -321,7 +329,7 @@ const retainedMultiline = ref(false)
 const useMultilineEditor = computed(() => useRichTextEditor.value || sheetCellNeedsMultilineEditor(editedCell.value, props.editValue, retainedMultiline.value))
 const editFont = computed(() => sheetCellTextFont(editedCell.value, viewport.value.zoom))
 const editLayout = computed(() => {
-  if (!props.editingKey) return undefined
+  if (props.readOnly || !props.editingKey) return undefined
   const position = parseAddress(props.editingKey)
   if (!useMultilineEditor.value || !position) return createCellEditorLayout(geometry.value, props.editingKey, viewport.value)
   const rect = geometry.value.cellRect(position.row, position.column, viewport.value)
@@ -334,7 +342,9 @@ const { token } = theme.useToken()
 const checkboxControls = computed(() => {
   const entries = new Map<string, SheetCheckboxCellEntry>()
   const positions = sheetCheckboxCellPositions(geometry.value, viewport.value, (row, column) => {
-    const entry = props.validationCheckboxAt?.(row, column)
+    const source = props.validationCheckboxAt?.(row, column)
+    const entry: SheetCheckboxCellEntry | undefined = source && props.readOnly ? { ...source, disabled: true,
+      activate: () => ({ accepted: false, changed: false, issues: [], message: '历史预览为只读。' }) } : source
     if (entry) entries.set(entry.key, entry)
     return !!entry
   })
@@ -389,7 +399,7 @@ watch(() => [props.workbookId, props.sheet.id, props.currentUserId, props.select
 watch(() => [viewport.value.scrollLeft, viewport.value.scrollTop, viewport.value.zoom], clearValidationHover)
 const validationCellControlPosition = computed(() => {
   const rect = sheetValidationCellControlRect(geometry.value, viewport.value, props.validationCellEntry?.key)
-  return rect && !props.formatPainter && !props.selectedDrawingRefs?.length && !composing.value
+  return rect && !props.readOnly && !props.formatPainter && !props.selectedDrawingRefs?.length && !composing.value
     ? { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } : undefined
 })
 const richTextEditorScene = computed(() => {
@@ -409,10 +419,10 @@ const pasteOptionsOpen = ref(false)
 const pasteOptionsOwner = useId().replace(/:/g, '-')
 const pasteOptionsPopupClass = `sheet-paste-options-popup-${pasteOptionsOwner}`
 let pasteOptionsFocusRequest = 0, pasteOptionsFocusFrame = 0
-const pasteOptionsPosition = computed(() => props.editingKey ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.pasteOptions?.range))
+const pasteOptionsPosition = computed(() => props.readOnly || props.editingKey ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.pasteOptions?.range))
 const pasteOptionsStyle = computed(() => pasteOptionsPosition.value
   ? { left: `${pasteOptionsPosition.value.left}px`, top: `${pasteOptionsPosition.value.top}px` } : undefined)
-const fillOptionsPosition = computed(() => props.editingKey || props.formatPainter || props.fillOptions?.sheetId !== props.sheet.id
+const fillOptionsPosition = computed(() => props.readOnly || props.editingKey || props.formatPainter || props.fillOptions?.sheetId !== props.sheet.id
   ? undefined : sheetClipboardOverlayPosition(geometry.value, viewport.value, props.fillOptions?.range))
 const fillOptionsStyle = computed(() => fillOptionsPosition.value
   ? { left: `${fillOptionsPosition.value.left}px`, top: `${fillOptionsPosition.value.top}px` } : undefined)
@@ -546,7 +556,7 @@ function drawingVisible(ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeome
 const drawingCanvas = useSheetDrawingCanvas({
   scene: () => props.drawingScene, geometry: () => geometry.value, viewport: () => viewport.value,
   selection: () => props.selectedDrawingRefs ?? [], revision: () => props.workbookRevision, userId: () => props.currentUserId ?? 'local-user',
-  blocked: () => Boolean(props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  blocked: () => Boolean(props.readOnly || props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
   contentEditing: () => props.selectedDrawingRefs?.length === 1 && ['slicer', 'timeline'].includes(props.selectedDrawingRefs[0]!.kind)
     && slicerContentId.value === props.selectedDrawingRefs[0]?.id,
   contentControlAt: (ref, position, pane) => {
@@ -566,7 +576,7 @@ const drawingCanvas = useSheetDrawingCanvas({
 const smartArtChildMode = ref(false)
 const shapeHandles = useSheetShapeHandles({ unitId: () => props.workbookId, sheetId: () => props.sheet.id, shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
   geometry: () => geometry.value, viewport: () => viewport.value, selection: () => props.selectedDrawingRefs ?? [], revision: () => props.workbookRevision, generation: () => props.workbookHistoryGeneration,
-  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(smartArtChildMode.value || props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.readOnly || smartArtChildMode.value || props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
   canEdit: shapeHandlesCanEdit, canBind: shape => drawingVisible({ kind: 'shape', id: shape.id }, shape.geometry),
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer, adjustmentColor: () => token.value.colorWarning, connectedColor: () => token.value.colorSuccess,
   command: (id, input) => emit('context-command', id, input), focus: () => root.value?.focus({ preventScroll: true }),
@@ -589,7 +599,7 @@ function shapeHandlesCanEdit(shape: ShapeRenderInput, candidate: ShapeRenderInpu
 const smartArtCanvas = useSheetSmartArtCanvas({ unitId: () => props.workbookId, sheetId: () => props.sheet.id,
   parents: () => (props.sheet.shapes ?? []).map(shape => ({ ...shape, geometry: drawingCanvas.previewGeometry.value.get(`shape:${shape.id}`) ?? props.drawingScene?.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id)?.geometry ?? shape.geometry })),
   selection: () => props.selectedDrawingRefs ?? [], geometry: () => geometry.value, viewport: () => viewport.value, revision: () => props.workbookRevision, generation: () => props.workbookHistoryGeneration,
-  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.readOnly || props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
   canEdit: shapeHandlesCanEdit, color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer,
   select: id => emit('select-drawing', { kind: 'shape', id }), command: (id, input) => emit('context-command', id, input), focus: () => root.value?.focus({ preventScroll: true }),
   capture: id => root.value?.setPointerCapture(id), release: id => { if (root.value?.hasPointerCapture(id)) root.value.releasePointerCapture(id) }, render: queueRender,
@@ -604,9 +614,9 @@ const imageCanvas = useSheetImageCanvas({
   selectedIds: () => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []),
   drawingOrder: () => drawingOrder.value?.filter(ref => ref.kind === 'image').map(ref => ref.id) ?? (props.sheet.images ?? []).map(image => image.id),
   drawingPreview: id => drawingCanvas.previewGeometry.value.get(`image:${id}`),
-  selectionControls: () => !drawingCanvas.sharedControls.value,
+  selectionControls: () => !props.readOnly && !drawingCanvas.sharedControls.value,
   hitAllowed: (id, position) => !props.drawingScene || drawingCanvas.pick(position)?.leaf.kind === 'image' && drawingCanvas.pick(position)?.leaf.id === id,
-  editing: () => Boolean(props.editingKey || props.imageInteractionBlocked), composing: () => composing.value, painter: () => Boolean(props.formatPainter),
+  editing: () => Boolean(props.readOnly || props.editingKey || props.imageInteractionBlocked), composing: () => composing.value, painter: () => Boolean(props.formatPainter),
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer,
   select: (id, additive, preserve) => emit('select-image', id, additive, preserve), edit: (id, row, column) => emit('edit-image', id, row, column),
   update: (id, image, expectedRevision) => emit('image-command', SHEET_IMAGE_COMMANDS.update, {
@@ -671,7 +681,7 @@ const drawingMenuShape = computed(() => {
 })
 function shapeAction(id: string, extra: Record<string, unknown> = {}): void {
   const shapeId = typeof extra.shapeId === 'string' ? extra.shapeId : drawingMenuShape.value?.id
-  if (!shapeId || props.imageInteractionBlocked || composing.value || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')) return
+  if (props.readOnly || !shapeId || props.imageInteractionBlocked || composing.value || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')) return
   emit('context-command', id, { sheetId: props.sheet.id, shapeId, expectedRevision: props.workbookRevision, ...extra })
 }
 const drawingContextMenu = computed(() => ({ selectable: false, items: [
@@ -751,16 +761,17 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
           : { startRow: 0, endRow: props.sheet.rowCount - 1, startCol: 0, endCol: props.sheet.columnCount - 1 }]
   const merge = hit.kind === 'cell' ? geometry.value.mergeAt(hit.row, hit.column) : undefined
   const imagePosition = hit.kind === 'cell' ? { row: merge?.startRow ?? hit.row, column: merge?.startColumn ?? hit.column } : undefined
-  const image = imagePosition ? props.sheet.cells[cellAddress(imagePosition.row, imagePosition.column)]?.image : undefined
+  const imageCell = imagePosition ? props.sheet.cells[cellAddress(imagePosition.row, imagePosition.column)] : undefined
+  const image = imagePosition ? effectiveFormulaImage(imageCell, formulaImageCellId(props.sheet.id, imagePosition.row, imagePosition.column)) : undefined
   const imageRanges = Object.entries(props.sheet.cells).flatMap(([key, cell]) => {
-    const point = cell.image && parseAddress(key)
+    const point = (cell.image || readFormulaPresentation(cell)?.kind === 'image') && parseAddress(key)
     return point && ranges.some(range => point.row >= range.startRow && point.row <= range.endRow && point.column >= range.startCol && point.column <= range.endCol)
       ? [{ startRow: point.row, endRow: point.row, startCol: point.column, endCol: point.column }] : []
   })
   const structure = { sheetId: props.sheet.id, rowCount: props.sheet.rowCount, columnCount: props.sheet.columnCount, selectedRanges }
   const rowRanges = sheetContextStructureTarget(hit, structure, 'row').params.ranges
   const columnRanges = sheetContextStructureTarget(hit, structure, 'column').params.ranges
-  const canEditSheet = canEditWorksheetProtection(props.sheet, userId)
+  const canEditSheet = !props.readOnly && canEditWorksheetProtection(props.sheet, userId)
   const tableRange = ranges.length === 1 ? ranges[0] : undefined
   const table = hit.kind === 'cell' && tableRange && props.workbookId ? props.filterTables?.find(table => table.sheetId === props.sheet.id
     && tableRange.startRow >= table.range.startRow && tableRange.endRow <= table.range.endRow
@@ -782,7 +793,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
       && address.column >= range.startColumn && address.column <= range.endColumn) : key === props.selectedKey
     return selected && Boolean(convertTextToNumber(cell))
   })
-  return { ...structure, clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
+  return { ...structure, readOnly: props.readOnly, clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
     table: table && props.workbookId ? { target: { unitId: props.workbookId, sheetId: props.sheet.id, tableId: table.id,
       expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId, host: 'workbench' },
       ...table.range, firstDataRow: table.range.startRow + Number(table.showHeaderRow), lastDataRow: table.range.endRow - Number(table.showTotalsRow), canEdit: tableEditable,
@@ -792,9 +803,9 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     frozen: Boolean(props.sheet.freeze?.rows || props.sheet.freeze?.columns),
     hasHiddenRows: sheetAxisVisibilityTargetHasHidden(props.sheet, 'row', rowRanges),
     hasHiddenColumns: sheetAxisVisibilityTargetHasHidden(props.sheet, 'column', columnRanges),
-    hasHyperlink: hit.kind === 'cell' && Boolean(props.sheet.cells[hit.key]?.hyperlink),
+    hasHyperlink: hit.kind === 'cell' && Boolean(effectiveFormulaHyperlink(props.sheet.cells[hit.key])),
     hasCellImages: imageRanges.length > 0, canSaveCellImages: canViewProtectedRanges(props.sheet, imageRanges, userId),
-    contextImage: imagePosition && image && canViewProtectedRanges(props.sheet, [{ startRow: imagePosition.row, endRow: imagePosition.row,
+    contextImage: imagePosition && image && readFormulaPresentation(imageCell)?.kind !== 'image' && canViewProtectedRanges(props.sheet, [{ startRow: imagePosition.row, endRow: imagePosition.row,
       startCol: imagePosition.column, endCol: imagePosition.column }], userId) ? { id: image.id, ...imagePosition } : undefined,
     canShiftHorizontally: Boolean(selection && canEditProtectedRanges(props.sheet, [{ startRow: selection.startRow, endRow: selection.endRow,
       startCol: selection.startColumn, endCol: MAX_SHEET_COLUMNS - 1 }], userId)),
@@ -908,7 +919,7 @@ function slicerGestureContext(controlId = props.selectedSlicerId) {
     sheetId: props.sheet.id, revision: props.workbookRevision, userId: props.currentUserId ?? 'local-user', viewport: viewport.value }
 }
 function currentSlicerGesture(press: NonNullable<typeof slicerPress>): boolean {
-  return active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked && !props.formatPainter
+  return !props.readOnly && active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked && !props.formatPainter
     && props.selectedSlicerId === press.start.id
     && (!props.drawingScene || props.selectedDrawingRefs?.length === 1 && props.selectedDrawingRefs[0]?.id === press.start.id
       && props.selectedDrawingRefs[0]?.kind === press.gesture.layout.model.type)
@@ -920,7 +931,7 @@ let slicerMenuGesture: SlicerCanvasGesture | undefined
 let slicerAntScrollPress: { gesture: SlicerCanvasGesture; pane?: SlicerControlPaneLayout; pointerId?: number; part: 'track' | 'thumb' } | undefined
 function slicerControlEditable(layout: SlicerObjectLayout): boolean {
   const userId = props.currentUserId ?? 'local-user'
-  return active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked && !props.formatPainter
+  return !props.readOnly && active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked && !props.formatPainter
     && drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)
     && canEditWorksheetProtection(props.sheet, userId) && canEditProtectedRanges(props.sheet, [sheetDrawingGeometryRange(geometry.value, layout.geometry)], userId)
 }
@@ -1105,7 +1116,7 @@ function emitChartEvent(event: MouseEvent, hit: DrawingHit): void {
 }
 /** Native chart hitboxes are an input bridge. Common Canvas order decides which drawing receives the event. */
 function routeDrawingEvent(event: MouseEvent, chartId: string): boolean {
-  if (!props.drawingScene || !root.value || !active || disposed) return false
+  if (props.readOnly || !props.drawingScene || !root.value || !active || disposed) return false
   const position = point(event), hit = drawingCanvas.pick(position), controls = drawingCanvas.hasControlAt(position) || imageCanvas.hasControlAt(position),
     sharedSelection = drawingCanvas.sharedControls.value && !!hit && props.selectedDrawingRefs?.some(ref => ref.kind === hit.target.kind && ref.id === hit.target.id),
     additive = event.type === 'pointerdown' && (event.ctrlKey || event.metaKey || event.shiftKey
@@ -1226,7 +1237,7 @@ function onEditorPointerDownCapture(event: PointerEvent): void {
   root.value?.setPointerCapture(event.pointerId)
 }
 function selectedAxisMoveSource(hit: GridHit): SheetAxisHeaderMoveSource | undefined {
-  if (props.editingKey || props.formatPainter || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')) return undefined
+  if (props.readOnly || props.editingKey || props.formatPainter || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')) return undefined
   const axis = hit.kind === 'row' ? 'row' : hit.kind === 'column' ? 'column' : undefined
   if (!axis) return undefined
   const ranges = (props.selectedRanges ?? []).map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }))
@@ -1282,6 +1293,7 @@ function captureFillPointer(pointerId: number): boolean {
   }
 }
 function onEditorFillPointerDown(event: PointerEvent): void {
+  if (props.readOnly) return
   if (event.button !== 0 || !props.editingKey || props.formatPainter || !active || disposed) return
   const position = point(event)
   const handle = event.target instanceof Element ? event.target.closest('.canvas-cell-fill-handle') : null
@@ -1329,20 +1341,20 @@ function onPointerDown(event: PointerEvent) {
   const position = point(event)
   const selectedControl = props.selectedDrawingRefs?.length === 1 ? props.selectedDrawingRefs[0] : undefined
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
-  if (shapeHandles.begin(position, event)) return
-  if (smartArtCanvas.begin(position, event)) return
-  if (drawingCanvas.begin(position, event)) return
-  if (imageCanvas.begin(position, event)) {
+  if (!props.readOnly && shapeHandles.begin(position, event)) return
+  if (!props.readOnly && smartArtCanvas.begin(position, event)) return
+  if (!props.readOnly && drawingCanvas.begin(position, event)) return
+  if (!props.readOnly && imageCanvas.begin(position, event)) {
     event.preventDefault(); event.stopPropagation(); root.value?.focus({ preventScroll: true })
     if (imageCanvas.hasGesture()) { gesturePointerId = event.pointerId; root.value?.setPointerCapture(event.pointerId) }
     return
   }
-  const drawingHit = drawingCanvas.pick(position)
+  const drawingHit = props.readOnly ? undefined : drawingCanvas.pick(position)
   if (drawingHit?.leaf.kind === 'chart') {
     root.value?.focus({ preventScroll: true }); emitChartEvent(event, drawingHit); return
   }
   const content = drawingContentPoint(position, drawingHit)
-  const slicerHit = hitTestSlicerObjects(drawingHit ? slicerLayouts.value.filter(layout => layout.id === drawingHit.leaf.id) : slicerLayouts.value, content.x, content.y)
+  const slicerHit = props.readOnly ? undefined : hitTestSlicerObjects(drawingHit ? slicerLayouts.value.filter(layout => layout.id === drawingHit.leaf.id) : slicerLayouts.value, content.x, content.y)
   if (slicerHit) {
     if (event.button !== 0) return
     event.preventDefault()
@@ -1368,10 +1380,10 @@ function onPointerDown(event: PointerEvent) {
     root.value?.setPointerCapture(event.pointerId)
     return
   }
-  const fillRange = event.button === 0 && !props.editingKey && !props.formatPainter ? hitSelectionFillHandle(geometry.value, props.selectedRanges ?? [], viewport.value, position.x, position.y) : undefined
+  const fillRange = !props.readOnly && event.button === 0 && !props.editingKey && !props.formatPainter ? hitSelectionFillHandle(geometry.value, props.selectedRanges ?? [], viewport.value, position.x, position.y) : undefined
   let hit: GridHit | undefined = fillRange ? { kind: 'fill-handle', range: fillRange } : geometry.value.hitTest(position.x, position.y, viewport.value)
-  if (event.button === 2 && hit?.kind === 'resize-row') hit = { kind: 'row', row: hit.row }
-  else if (event.button === 2 && hit?.kind === 'resize-column') hit = { kind: 'column', column: hit.column }
+  if ((event.button === 2 || props.readOnly) && hit?.kind === 'resize-row') hit = { kind: 'row', row: hit.row }
+  else if ((event.button === 2 || props.readOnly) && hit?.kind === 'resize-column') hit = { kind: 'column', column: hit.column }
   if (!hit) return
   if (event.button !== 0 && event.button !== 2) return
   event.preventDefault(); root.value?.focus({ preventScroll: true })
@@ -1399,7 +1411,7 @@ function onPointerDown(event: PointerEvent) {
   } else if (hit.kind === 'resize-column' || hit.kind === 'resize-row') {
     resizeDrag = { axis: hit.kind === 'resize-column' ? 'column' : 'row', index: hit.kind === 'resize-column' ? hit.column : hit.row, size: hit.size, origin: hit.kind === 'resize-column' ? position.x : position.y }
   } else if (hit.kind === 'cell') {
-    if (event.button === 0 && (event.ctrlKey || event.metaKey) && !props.editingKey && !props.formatPainter && props.sheet.cells[hit.key]?.hyperlink) {
+    if (event.button === 0 && (event.ctrlKey || event.metaKey) && !props.editingKey && !props.formatPainter && effectiveFormulaHyperlink(props.sheet.cells[hit.key])) {
       emit('open-hyperlink', hit.key)
       return
     }
@@ -1427,7 +1439,7 @@ function onPointerMove(event: PointerEvent) {
   if (imageCanvas.move(point(event), event)) { clearValidationHover(); return }
   if (!active || disposed || gesturePointerId !== undefined && gesturePointerId !== event.pointerId) return
   if (richTextPress) { updateRichTextPointer(point(event)); return }
-  if (gesturePointerId === undefined) {
+  if (!props.readOnly && gesturePointerId === undefined) {
     const drawingHit = drawingCanvas.pick(point(event))
     if (drawingHit?.leaf.kind === 'chart' && drawingHit.target.kind === 'chart') { clearValidationHover(); emitChartEvent(event, drawingHit); return }
     if (drawingHit?.target.kind === 'group' || drawingHit?.target.kind === 'shape') { clearValidationHover(); if (root.value) root.value.style.cursor = 'move'; return }
@@ -1447,13 +1459,13 @@ function onPointerMove(event: PointerEvent) {
   if (dragging && hit?.kind === 'cell') { emit('extend-selection', hit.key); queueRender() }
   if (root.value && !dragging && !fillDrag) {
     const hover = geometry.value.hitTest(position.x, position.y, viewport.value)
-    const fillHandle = !props.formatPainter && (props.editingKey
+    const fillHandle = !props.readOnly && !props.formatPainter && (props.editingKey
       ? hitCellEditorFillHandle(geometry.value, props.editingKey, viewport.value, position.x, position.y)
       : hitSelectionFillHandle(geometry.value, props.selectedRanges ?? [], viewport.value, position.x, position.y))
     fillHandleHovered.value = Boolean(fillHandle)
     scheduleValidationHover(!props.editingKey && !fillHandle && hover?.kind === 'cell' ? hover.key : undefined)
-    const hasHyperlink = hover?.kind === 'cell' && Boolean(props.sheet.cells[hover.key]?.hyperlink)
-    root.value.style.cursor = fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeDrag?.axis === 'column' || hover?.kind === 'resize-column' ? 'col-resize' : resizeDrag?.axis === 'row' || hover?.kind === 'resize-row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
+    const hasHyperlink = hover?.kind === 'cell' && Boolean(effectiveFormulaHyperlink(props.sheet.cells[hover.key]))
+    root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeDrag?.axis === 'column' || hover?.kind === 'resize-column' ? 'col-resize' : resizeDrag?.axis === 'row' || hover?.kind === 'resize-row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
 function onPointerUp(event: PointerEvent) {
@@ -1616,6 +1628,7 @@ function clearPointerGesture() {
   queueRender()
 }
 function onDoubleClick(event: MouseEvent) {
+  if (props.readOnly) { event.preventDefault(); return }
   if (richTextEditorScene.value && props.editingKey && !composing.value) {
     const position = point(event), scene = richTextEditorScene.value, clip = scene.clip
     if (position.x >= clip.x && position.x <= clip.x + clip.width && position.y >= clip.y && position.y <= clip.y + clip.height) {
@@ -1646,7 +1659,7 @@ function onDoubleClick(event: MouseEvent) {
     return
   }
   const hit = geometry.value.hitTest(p.x, p.y, viewport.value)
-  if (hit?.kind === 'cell') emit('edit-cell', hit.key)
+  if (hit?.kind === 'cell') emit('edit-cell', formulaSpillEditorKey(props.sheet, hit.key))
   else if (hit?.kind === 'resize-row' || hit?.kind === 'resize-column') emit('context-command',
     hit.kind === 'resize-row' ? 'sheet.command.auto-fit-row' : 'sheet.command.auto-fit-column', {
       sheetId: props.sheet.id, index: hit.kind === 'resize-row' ? hit.row : hit.column,
@@ -1660,8 +1673,8 @@ function onContextMenu(event: MouseEvent) {
   if (!bounds) return
   const localX = event.clientX - bounds.left
   const localY = event.clientY - bounds.top
-  const drawingHit = drawingCanvas.pick({ x: localX, y: localY })
-  if (drawingCanvas.selectAt({ x: localX, y: localY })) {
+  const drawingHit = props.readOnly ? undefined : drawingCanvas.pick({ x: localX, y: localY })
+  if (!props.readOnly && drawingCanvas.selectAt({ x: localX, y: localY })) {
     contextMenuOpen.value = false; drawingContextPosition.value = { x: localX, y: localY }
     const sheetId = props.sheet.id, revision = props.workbookRevision
     void nextTick(() => { if (active && !disposed && props.sheet.id === sheetId && props.workbookRevision === revision
@@ -1669,9 +1682,9 @@ function onContextMenu(event: MouseEvent) {
     return
   }
   if (drawingHit?.leaf.kind === 'chart') { emitChartEvent(event, drawingHit); return }
-  if (imageCanvas.selectAt({ x: localX, y: localY })) { contextMenuOpen.value = false; return }
+  if (!props.readOnly && imageCanvas.selectAt({ x: localX, y: localY })) { contextMenuOpen.value = false; return }
   const content = drawingContentPoint({ x: localX, y: localY }, drawingHit)
-  const slicerHit = hitTestSlicerObjects(slicerLayouts.value, content.x, content.y)
+  const slicerHit = props.readOnly ? undefined : hitTestSlicerObjects(slicerLayouts.value, content.x, content.y)
   if (slicerHit) { emit('select-slicer', slicerHit.id); emit('slicer-settings', slicerHit.id); return }
   const actual = geometry.value.hitTest(localX, localY, viewport.value)
   const hit = actual?.kind === 'resize-row' ? { kind: 'row' as const, row: actual.row }
@@ -1690,7 +1703,7 @@ function onInputKeydown(event: KeyboardEvent) {
   if (!event.defaultPrevented && !composing.value && !event.isComposing && event.keyCode !== 229) emit('editor-keydown', event)
 }
 function openValidationFromKey(event: KeyboardEvent): boolean {
-  if (!active || disposed || composing.value || event.isComposing || event.keyCode === 229 || event.defaultPrevented
+  if (props.readOnly || !active || disposed || composing.value || event.isComposing || event.keyCode === 229 || event.defaultPrevented
     || !event.altKey || event.ctrlKey || event.metaKey || event.key !== 'ArrowDown' || props.formatPainter
     || props.selectedDrawingRefs?.length || !props.validationCellEntry || props.validationCellEntry.disabled) return false
   if (!props.validationCellEntry.open()) return false
@@ -1786,14 +1799,22 @@ function onEditorBlur(event: FocusEvent): void {
   })
 }
 function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): void {
+  if (props.readOnly && kind !== 'copy') { event.preventDefault(); return }
   if (event.defaultPrevented || !active || disposed || !(event.target instanceof Element)
     || event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return
+  const ranges = (props.selectedRanges ?? []).map(range => ({ startRow: range.startRow, endRow: range.endRow,
+    startCol: range.startColumn, endCol: range.endColumn }))
+  const cell = parseAddress(props.selectedKey)
+  if (!ranges.length && cell) ranges.push({ startRow: cell.row, endRow: cell.row, startCol: cell.column, endCol: cell.column })
+  if (props.readOnly && (!canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
+    || !canViewProtectedRanges(props.sheet, ranges, props.currentUserId ?? 'local-user'))) { event.preventDefault(); return }
   if (kind === 'copy') emit('copy', event)
   else if (kind === 'cut') emit('cut', event)
   else emit('paste', event)
 }
 function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) {shapeHandles.cancel(true);smartArtCanvas.focusOut()} }
 function onWheel(event: WheelEvent) {
+  if (props.readOnly) return
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
     const scale = event.deltaMode === 1 ? editFont.value.lineHeight : event.deltaMode === 2 ? editLayout.value?.clip.height ?? 1 : 1
@@ -1825,6 +1846,14 @@ function onWheel(event: WheelEvent) {
 function clampOffset(value: number, max: number): number { return Math.min(max, Math.max(0, Math.round(value))) }
 function onKeydown(event: KeyboardEvent) {
   if (!active || disposed || event.defaultPrevented) return
+  if (props.readOnly) {
+    if (event.key === 'Escape') { clearPointerGesture(); contextMenuOpen.value = false }
+    if (event.key === 'Delete' || event.key === 'Backspace' || event.key === 'F2'
+      || (event.ctrlKey || event.metaKey) && /^(?:x|v|z|y)$/iu.test(event.key)) {
+      event.preventDefault(); event.stopPropagation()
+    }
+    return
+  }
   if (!props.editingKey && event.target === root.value && event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
     && !composing.value && !event.isComposing && event.keyCode !== 229 && !props.formatPainter && !props.selectedDrawingRefs?.length) {
     const checkbox = checkboxControls.value.entries.get(props.selectedKey)
@@ -1926,6 +1955,7 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault(); event.stopPropagation(); queueRender()
 }
 function focusEditor(selection?: { start: number; end: number }) {
+  if (props.readOnly) { focus(); return }
   const key = props.editingKey, sessionId = inputSessionId(), request = ++editorFocusRequest
   editorHasPendingFocus = true
   void nextTick(() => {
@@ -1942,6 +1972,7 @@ function focusEditor(selection?: { start: number; end: number }) {
   })
 }
 function insertEditorText(text: string): void {
+  if (props.readOnly) return
   const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
   if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return
   const selection = { start: element.selectionStart ?? element.value.length, end: element.selectionEnd ?? element.value.length }
@@ -1999,7 +2030,16 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
   } catch (error) { screenshotError.value = error instanceof Error ? error.message : '无法生成选区截图。'; return false }
   finally { for (const canvas of shapeCanvases) canvas.width = canvas.height = 1 }
 }
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend, operateImageCrop: imageCanvas.operateImageCrop, routeDrawingEvent, isShapeTextEditing:()=>!!smartArtCanvas.textEdit.value })
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend,
+  operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
+    ? { handled: true } : imageCanvas.operateImageCrop(...args),
+  routeDrawingEvent, isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })
+watch(() => props.readOnly, value => {
+  if (!value) return
+  clearPointerGesture(); resetSlicerInteraction(); imageCanvas.cancel(); drawingCanvas.cancel(); shapeHandles.cancel(); smartArtCanvas.cancel()
+  contextMenuOpen.value = false; drawingContextOpen.value = false; pasteOptionsOpen.value = false
+  editorFocusRequest++; editorHasPendingFocus = false; composing.value = false
+}, { flush: 'sync' })
 watch(scene, queueRender)
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
@@ -2139,13 +2179,13 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       @level-close="id => { if (timelineMenuId === id && slicerMenuPaneKey === pane.key) closeSlicerLevel(true) }"
       @scroll-pointer="beginSlicerAntScroll" @scroll-change="previewSlicerAntScroll" @scroll-complete="finishSlicerAntScroll"
       @scroll-leave="leaveSlicerAntScroll" @cancel="cancelSlicerControl" @retry="id => emit('slicer-retry', id)" />
-    <div v-if="smartArtCanvas.menuPosition.value&&shapeToolbarVisible!==false" class="sheet-drawing-float-menu" role="toolbar" aria-label="SmartArt 对象工具" :style="{left:`${smartArtCanvas.menuPosition.value.left}px`,top:`${smartArtCanvas.menuPosition.value.top}px`,background:token.colorBgElevated,borderColor:token.colorBorder}" @pointerdown.stop @dblclick.stop @keydown.stop>
+    <div v-if="!readOnly&&smartArtCanvas.menuPosition.value&&shapeToolbarVisible!==false" class="sheet-drawing-float-menu" role="toolbar" aria-label="SmartArt 对象工具" :style="{left:`${smartArtCanvas.menuPosition.value.left}px`,top:`${smartArtCanvas.menuPosition.value.top}px`,background:token.colorBgElevated,borderColor:token.colorBorder}" @pointerdown.stop @dblclick.stop @keydown.stop>
       <Form layout="inline" :disabled="!smartArtCanvas.editable.value"><FormItem><SheetShapeColor :color="smartArtCanvas.presentation.value?.data.fill?.color" :disabled="!smartArtCanvas.editable.value" @select="color=>smartArtCanvas.patch({fill:{kind:'solid',color:String(color)}})" /></FormItem><FormItem><Button size="small" :disabled="!smartArtCanvas.editable.value||smartArtCanvas.presentation.value?.role==='image'||smartArtCanvas.presentation.value?.role==='connector'" @click="smartArtCanvas.openText">编辑文字</Button></FormItem><FormItem><Button size="small" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">SmartArt 设计</Button></FormItem><FormItem><Button size="small" @click="smartArtCanvas.cancel(true)">完成</Button></FormItem></Form>
     </div>
-    <div v-if="smartArtCanvas.textEdit.value" class="sheet-smart-art-text-clip" :style="smartArtCanvas.textClip.value" @pointerdown.stop @dblclick.stop @keydown.stop="smartArtCanvas.keydown">
+    <div v-if="!readOnly&&smartArtCanvas.textEdit.value" class="sheet-smart-art-text-clip" :style="smartArtCanvas.textClip.value" @pointerdown.stop @dblclick.stop @keydown.stop="smartArtCanvas.keydown">
       <Form class="sheet-smart-art-text-editor" :style="smartArtCanvas.textStyle.value" layout="vertical" :disabled="!smartArtCanvas.editable.value"><FormItem><Input.TextArea :ref="smartArtCanvas.setTextInput" v-model:value="smartArtCanvas.draft.value" :style="{width:'100%',height:'100%',resize:'none'}" @compositionstart="smartArtCanvas.composition(true)" @compositionend="smartArtCanvas.composition(false)" @blur="smartArtCanvas.blurText" /></FormItem></Form>
     </div>
-    <div v-if="!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
+    <div v-if="!readOnly&&!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
       <Button v-if="drawingMenuShape" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.format)">形状格式</Button>
@@ -2163,7 +2203,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       </Dropdown>
       <Tooltip title="删除当前选择的绘图对象"><Button size="small" danger :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('remove')">删除</Button></Tooltip>
     </div>
-    <div v-if="drawingContextOpen" class="sheet-drawing-context-anchor" :style="{ left: `${drawingContextPosition.x}px`, top: `${drawingContextPosition.y}px` }">
+    <div v-if="!readOnly&&drawingContextOpen" class="sheet-drawing-context-anchor" :style="{ left: `${drawingContextPosition.x}px`, top: `${drawingContextPosition.y}px` }">
       <Dropdown :trigger="[]" :open="drawingContextOpen" :menu="drawingContextMenu" :classes="{ root: drawingContextPopupClass }"
         :popup-render="drawingContextPopup" auto-focus destroy-on-hidden @update:open="onDrawingContextOpenChange">
         <span aria-hidden="true" />
@@ -2174,7 +2214,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     <Alert v-if="shapeHandles.error.value" class="sheet-drawing-error" type="error" :title="shapeHandles.error.value" show-icon closable @close="shapeHandles.error.value = ''" @pointerdown.stop />
     <Alert v-if="smartArtCanvas.error.value" class="sheet-drawing-error" type="error" :title="smartArtCanvas.error.value" show-icon closable @close="smartArtCanvas.error.value=''" @pointerdown.stop />
     <Alert v-else-if="shapeHandles.siteWarning.value" class="sheet-drawing-error" type="warning" :title="shapeHandles.siteWarning.value" show-icon @pointerdown.stop />
-    <div v-if="imageCanvas.menuPosition.value && selectedImageId" class="sheet-image-float-menu" role="toolbar" aria-label="图片工具"
+    <div v-if="!readOnly&&imageCanvas.menuPosition.value && selectedImageId" class="sheet-image-float-menu" role="toolbar" aria-label="图片工具"
       :style="{ left: `${imageCanvas.menuPosition.value.left}px`, top: `${imageCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
       <Tooltip v-if="!imageCanvas.isCropping.value && !multipleImagesSelected" :title="translate('sheet.image.properties', '图片属性')"><Button size="small" :disabled="!imageCanvas.selectedEditable.value" @click="emit('edit-image', selectedImageId)">{{ translate('sheet.image.properties', '图片属性') }}</Button></Tooltip>
@@ -2227,7 +2267,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
         :type="control.active ? 'primary' : 'default'" size="small" :aria-label="control.label" :aria-pressed="control.active" :disabled="control.disabled"
         @pointerdown.stop @keydown.stop @dblclick.stop @click.stop="changeOutlineLevel(control)">{{ control.level }}</Button>
     </Tooltip>
-    <SheetValidationCellControl v-if="validationCellEntry && validationCellControlPosition" :key="validationCellEntry.hostKey"
+    <SheetValidationCellControl v-if="!readOnly && validationCellEntry && validationCellControlPosition" :key="validationCellEntry.hostKey"
       :entry="validationCellEntry" :popup="validationCellPopup" :position="validationCellControlPosition" :region="region"
       :current-year="validationCurrentYear ?? new Date().getFullYear()" :dropdown-ui="validationDropdownUi" />
     <SheetCheckboxValidationOverlay v-for="control in checkboxControls.controls" :key="control.entry.hostKey"
@@ -2239,10 +2279,10 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       :composing="composing" :dismiss="dismissValidationPrompt" />
     <SheetValidationFeedbackPopup v-if="hoveredValidationPosition && hoveredValidationFeedback" :key="`invalid:${hoveredValidationFeedback.key}`"
       :feedback="hoveredValidationFeedback" :position="hoveredValidationPosition" mode="invalid" :input-owner="validationInputOwner ?? ''" :composing="composing" />
-    <AutoComplete v-if="editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @keydown.stop="onInputKeydown">
+    <AutoComplete v-if="!readOnly && editingKey" :key="editSessionId ?? editingKey" ref="input" class="canvas-cell-input" :style="editStyle" :styles="editInputStyles" variant="borderless" :value="editValue" :options="(validationOptions ?? []).map(value => ({ value, label: value }))" aria-label="单元格编辑" @change="onEditValueChange" @select="onAutoCompleteSelect" @blur="onEditorBlur" @keydown.stop="onInputKeydown">
       <Input.TextArea v-if="useMultilineEditor" :rows="1" :auto-size="false" :change-on-composing="true" :styles="editTextAreaStyles" :wrap="sheetCellWrapStrategy(editedCell) === 'wrap' ? 'soft' : 'off'" variant="borderless" spellcheck="false" aria-label="单元格编辑" @change="onTextAreaChange" />
     </AutoComplete>
-    <span v-if="editingKey && editLayout && !formatPainter" class="canvas-cell-fill-handle" :style="fillHandleStyle" aria-hidden="true" @pointerdown="onEditorFillPointerDown" />
+    <span v-if="!readOnly && editingKey && editLayout && !formatPainter" class="canvas-cell-fill-handle" :style="fillHandleStyle" aria-hidden="true" @pointerdown="onEditorFillPointerDown" />
     <div class="a11y-cell" role="row"><span role="gridcell" aria-selected="true" :aria-invalid="selectedValidationFeedback?.issues.length ? 'true' : undefined">{{ selectedKey }} {{ selectedCellText }}</span></div>
     <Alert v-if="surfaceError" class="canvas-surface-error" type="error" :title="`画布初始化失败：${surfaceError}`" show-icon />
     <SheetContextMenu
