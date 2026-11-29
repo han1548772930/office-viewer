@@ -1,0 +1,100 @@
+// Deferred model/layout/page targets/scene/output-task contracts. No execution.
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
+import { normalizeDocumentPrintSettings, assertDocumentPrintTask, waitForDocumentPrint } from '../src/features/document/printing/document-print-task.ts'
+import { selectDocumentPrintPages } from '../src/features/document/printing/document-print-preparation.ts'
+import { documentPrintPageTargets, assertDocumentPrintPages } from '../src/features/document/printing/document-print-permissions.ts'
+import { documentWatermarkPageAnchors } from '../src/features/document/watermark/document-watermark-page-anchors.ts'
+import { createSheetWatermark } from '../src/features/sheet-watermark/sheet-watermark-model.ts'
+import { applyImportedDocumentWatermark } from '../src/parser/documentWatermarks.ts'
+
+const measurer = { measure: text => [...text].length * 8 }, context = { documentId: 'print-layout', userId: 'editor' }
+const copy = value => JSON.parse(JSON.stringify(value))
+function fixture() {
+  const model = createBlankDocument(); model.id = context.documentId
+  model.page = { width: 360, height: 200, marginTop: 25, marginBottom: 25, marginLeft: 25, marginRight: 25 }
+  const body = createParagraph('A😀 current '.repeat(100)); body.id = 'body'
+  model.blocks = [body, { ...createParagraph(), type: 'sectionBreak', id: 'second', runs: [], sectionBreak: { type: 'nextPage', setup: { pageNumberStart: 1, width: 420, height: 240 } } }, { ...createParagraph('Tail'), id: 'tail' }]
+  return model
+}
+const author = scope => ({ version: 1, rules: [{ id: 'author', scope, layer: 'behindText', watermark: createSheetWatermark('text', { content: '作者水印' }) }] })
+
+test.each([{ scope: 'pages', startPage: 0 }, { startPage: 2.5 }, { endPage: 40001 }, { startPage: 3, endPage: 2 }, { copies: 0 }, { copies: 1000 }, { dpr: 1.5 }, { color: 'sepia' }])('invalid print settings %j cannot enter a page job', patch => {
+  assert.throws(() => normalizeDocumentPrintSettings(patch))
+})
+test('print settings descriptor validation rejects getters without invoking them and unknown fields are explicit', () => {
+  let reads = 0; const input = {}
+  Object.defineProperty(input, 'scope', { enumerable: true, get() { reads++; return 'all' } })
+  assert.throws(() => normalizeDocumentPrintSettings(input)); assert.equal(reads, 0)
+  assert.throws(() => normalizeDocumentPrintSettings({ native: true }))
+})
+test('physical current/range/reverse order is independent from section logical PAGE reset and preserves real paper geometry', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer), last = layout.pages.at(-1)
+  assert.ok(layout.pages.length > 2); assert.equal(last.pageNumber, 1)
+  const pages = selectDocumentPrintPages(layout, normalizeDocumentPrintSettings({ scope: 'pages', startPage: 2, endPage: 3, reverse: true }))
+  assert.deepEqual(pages.map(page => page.index), [2, 1])
+  assert.deepEqual(selectDocumentPrintPages(layout, normalizeDocumentPrintSettings({ scope: 'current', currentPage: last.index + 1 })).map(page => page.index), [last.index])
+  assert.equal(last.width, 420); assert.equal(last.height, 240)
+  assert.throws(() => selectDocumentPrintPages(layout, normalizeDocumentPrintSettings({ scope: 'pages', startPage: 1, endPage: 40000 })))
+})
+test('selected print pages collect source body, inherited story and author targets before rendering', () => {
+  const model = fixture(); model.watermark = author({ kind: 'document' })
+  const blank = { header: 'Shared', footer: 'Footer', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '', differentFirstPage: false, differentOddEven: false, linkToPrevious: false }
+  model.sectionHeaderFooters = { first: blank, second: { ...blank, linkToPrevious: true } }
+  const layout = layoutDocument(model, measurer), page = layout.pages.at(-1), targets = documentPrintPageTargets(model, layout, page)
+  for (const id of ['second', 'first']) assert.ok(targets.some(target => target.scope === 'section' && target.id === id))
+  for (const id of ['first:header', 'second:header', 'watermark:author']) assert.ok(targets.some(target => target.scope === 'entity' && target.id === id))
+  model.permissionRules = [{ id: 'hidden-header', scope: 'entity', targetId: 'first:header', action: 'view', effect: 'deny', userIds: [] }]
+  assert.throws(() => assertDocumentPrintPages(model, layout, [page], context))
+})
+test('print permission remains independent from export and scoped view denial stops page output', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer)
+  model.permissionRules = [{ id: 'no-export', scope: 'document', action: 'export', effect: 'deny', userIds: [] }]
+  assert.doesNotThrow(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
+  model.permissionRules.push({ id: 'no-print', scope: 'document', action: 'print', effect: 'deny', userIds: [] })
+  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
+  model.permissionRules = [{ id: 'hidden-body', scope: 'paragraph', targetId: 'body', action: 'view', effect: 'deny', userIds: [] }]
+  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
+})
+test('print scene reuses content and page-watermark ordering without selection/caret/page shadow', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer), page = layout.pages[0], back = {}, front = {}, point = { blockId: 'body', offset: 0 }
+  const scene = sceneFromDocument(model, layout, { width: page.width, height: page.height, scrollLeft: page.x, scrollTop: page.y, zoom: 100 }, {
+    printing: true, selection: { anchor: point, focus: point }, focused: false, caretVisible: false, composing: false, images: new Map(), authorWatermarks: new Map([[0, [
+      { id: 'back', layer: 'behindText', source: back, sourceVersion: 1 }, { id: 'front', layer: 'inFrontOfText', source: front, sourceVersion: 2 }]]]) })
+  const text = scene.commands.findIndex(command => command.kind === 'text')
+  assert.ok(scene.commands.findIndex(command => command.source === back) < text); assert.ok(scene.commands.findIndex(command => command.source === front) > text)
+  assert.equal(scene.commands.some(command => command.fill === '#dce1e8' || command.fill === '#24569c' || command.stroke === '#d9dfe7'), false)
+  assert.deepEqual(scene.commands[0], { kind: 'rect', x: 0, y: 0, width: page.width, height: page.height, fill: '#ffffff' })
+})
+test('physical projections use fresh source paragraphs and keep continuation-only pages as explicit native gaps', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer), source = copy(model), authored = author({ kind: 'pages', startPage: 1, endPage: 3 })
+  const plan = documentWatermarkPageAnchors(model, authored, layout)
+  assert.deepEqual(plan.anchors.map(anchor => anchor.pageIndex), [0]); assert.deepEqual(plan.unprojectedPages.map(page => page.pageIndex), [1, 2])
+  for (const anchor of plan.anchors) {
+    assert.equal(anchor.blockId, 'body'); assert.equal(anchor.owner, 'document')
+    const line = layout.pageContent[anchor.pageIndex].lines.find(line => !line.repeatedHeader)
+    assert.equal(anchor.offset, line.start); assert.equal(anchor.width, layout.pages[anchor.pageIndex].width)
+  }
+  assert.deepEqual(model, source)
+})
+test('physical parity blank pages remain explicit projection gaps instead of acquiring fabricated text anchors', () => {
+  const model = fixture(), layout = layoutDocument(model, measurer)
+  layout.pages[1].isParityBlank = true
+  const plan = documentWatermarkPageAnchors(model, author({ kind: 'pages', startPage: 2, endPage: 2 }), layout)
+  assert.deepEqual(plan.anchors, []); assert.deepEqual(plan.unprojectedPages, [{ ruleId: 'author', pageIndex: 1, reason: 'parityBlank' }])
+})
+test('print waits reject stale/aborted/over-budget ownership and release cancellation without waiting for the underlying operation', async () => {
+  assert.throws(() => assertDocumentPrintTask({ isCurrent: () => false })); assert.throws(() => assertDocumentPrintTask({ maxWorkingBytes: 1 }))
+  const controller = new AbortController(), waiting = waitForDocumentPrint(new Promise(() => {}), { signal: controller.signal, deadline: performance.now() + 1000 })
+  controller.abort(); await assert.rejects(waiting, error => error.code === 'CANCELLED')
+})
+test('only verified native story associations restore original links and malformed indices cannot partly apply author data', () => {
+  const model = fixture(), input = { version: 1, author: author({ kind: 'document' }), projections: [], storyLinks: [{ sectionIndex: 1, story: 'header', linkedToPrevious: true }] }
+  applyImportedDocumentWatermark(model, input); assert.equal(model.sectionHeaderFooters.second.storyLinkToPrevious.header, true)
+  const before = copy(model); input.storyLinks[0].sectionIndex = 900
+  assert.throws(() => applyImportedDocumentWatermark(model, input)); assert.deepEqual(model, before)
+})

@@ -5,6 +5,7 @@ import { cloneModel } from '../domain/serialization.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
 import type { HistorySavepoint } from '../platform/history/history-types.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
+import { validateSheetRangeChangedValues } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { normalizeSheetCommandRange, sheetRangesEqual, type SheetCommandRange } from '../features/sheet-workbench/sheet-range-command.ts'
 import { copySheetImageObjects, pasteSheetImageObjects } from './sheet-image-object-clipboard.ts'
 import { SHEET_IMAGE_OBJECT_COMMANDS, sheetImageObjectClipboardFromHtml, sheetImageObjectClipboardIdFromHtml } from '../features/sheet-images/sheet-image-object-clipboard.ts'
@@ -114,10 +115,14 @@ function restoreRecentOriginals(current: WorkbookModel, recent: SheetClipboardRe
     if (recent.originalMetadata === undefined) delete workbook.metadata
     else workbook.metadata = cloneModel(recent.originalMetadata)
   }
-  if (recent.originalResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) {
+  if (recent.originalResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes'] as const) {
     const value = recent.originalResources[key]
     if (value === undefined) delete workbook[key]
     else Object.assign(workbook, { [key]: cloneModel(value) })
+  }
+  if (recent.stylesChanged) {
+    if (recent.originalStyles === undefined) delete workbook.styles
+    else workbook.styles = cloneModel(recent.originalStyles)
   }
   return workbook
 }
@@ -180,7 +185,19 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
     if (!plan.result.accepted) return cloneModel(plan.result)
     const candidate = cloneModel(original)
     applySheetClipboardPastePlan(candidate, plan)
-    assertSheetClipboardWorkbookChangesEditable(current, candidate, api.currentUserId)
+    const affected = assertSheetClipboardWorkbookChangesEditable(current, candidate, api.currentUserId)
+    for (const [sheetId, ranges] of Object.entries(affected)) {
+      api.assertCanViewWorksheet(target.unitId, sheetId); api.assertCanEditWorksheet(target.unitId, sheetId)
+      for (const range of ranges) { api.assertCanViewRange(target.unitId, sheetId, range); api.assertCanEditRange(target.unitId, sheetId, range) }
+    }
+    if (recent) {
+      const validations = current.sheets.map(sheet => validateSheetRangeChangedValues(sheet, candidate, sheet.id,
+        { userId: api.currentUserId, region: api.regionalSettings.region.value }))
+      const issues = [...new Map([...plan.result.issues, ...validations.flatMap(result => result.issues)]
+        .map(issue => [JSON.stringify(issue), issue])).values()]
+      if (validations.some(result => result.blocked)) return { accepted: false, changed: false, reason: 'validation', ranges: cloneModel(plan.result.ranges), issues }
+      plan.result.issues = issues
+    }
     const differs = !equivalentModelData(current, candidate, ['modified', 'activeSheetId'])
     if (!differs) {
       if (recent) api.sheetClipboard.setRecentPaste({ ...recent, mode, ranges: cloneModel(plan.result.ranges) })
@@ -188,12 +205,12 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       return { ...cloneModel(plan.result), changed: false }
     }
     const originals = new Map((recent?.originalSheets ?? []).map(sheet => [sheet.id, cloneModel(sheet)]))
-    for (const sheet of original.sheets) if (!originals.has(sheet.id) && plan.sheetChanges.some(changed => changed.id === sheet.id)) originals.set(sheet.id, cloneModel(sheet))
+    for (const sheet of original.sheets) if (!originals.has(sheet.id) && !equivalentModelData(sheet, candidate.sheets.find(changed => changed.id === sheet.id))) originals.set(sheet.id, cloneModel(sheet))
     const originalMetadata = recent ? recent.originalMetadata : original.metadata
     let committed: HistorySavepoint | undefined
     const selection = pasteSelection(api, input, target, plan.result.ranges)
     const changed = api.commitWorkbook(target.unitId, '粘贴', draft => {
-      for (const key of ['metadata', 'tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) if (!Object.hasOwn(candidate, key)) delete draft[key]
+      for (const key of ['metadata', 'tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes', 'styles'] as const) if (!Object.hasOwn(candidate, key)) delete draft[key]
       Object.assign(draft, cloneModel(candidate))
     }, {
       expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, amend: recent?.savepoint,
@@ -204,6 +221,8 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       api.sheetClipboard.setRecentPaste({ clipboard, target: cloneModel(target), ranges: cloneModel(plan.result.ranges), mode, originalSheets: [...originals.values()],
         originalMetadata: originalMetadata === undefined ? undefined : cloneModel(originalMetadata), metadataChanged: !!recent?.metadataChanged || plan.metadataChanged,
         originalResources: recent?.originalResources ?? (plan.workbookResources ? workbookResources(original) : undefined),
+        originalStyles: recent ? recent.originalStyles : original.styles === undefined ? undefined : cloneModel(original.styles),
+        stylesChanged: !!recent?.stylesChanged || JSON.stringify(original.styles) !== JSON.stringify(candidate.styles),
         savepoint: committed, contentRevision: baseRevision + 1 })
     }
     if (changed && clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)

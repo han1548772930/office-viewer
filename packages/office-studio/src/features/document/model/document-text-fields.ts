@@ -6,8 +6,11 @@ import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, remapDocumentNoteReferenceBoundary, type DocumentNoteReferenceOffset } from './document-note-boundary'
 import { assertDocumentNoteReferenceOffsets, compareDocumentNoteBoundaries, remapDocumentNoteBoundaryParagraph, type DocumentNoteEditRanks } from './document-note-boundary-edit'
 import { documentTextFieldTopologyParents } from './document-text-field-topology'
+import { documentFieldNativeFlag as nativeFlag, documentFieldRetainsNestedFields } from './document-field-refresh'
 import { assertDocumentNoteReferenceParagraphIds, documentNoteEmptyReplacementBoundary, documentNoteInsertionBoundary,
   documentNoteReferenceEmptyRemovalRange, documentNoteReferenceEmptyReplacementAffinity, documentNoteReferenceInsertionAffinity } from './document-note-insertion-affinity'
+
+export { documentFieldLocked, documentFieldRetainsNestedFields, documentFieldAutomaticRefreshBlocked } from './document-field-refresh'
 
 /** A native field result is ordinary Canvas text; offsets exclude file-format delimiters. */
 export interface DocumentTextField {
@@ -189,32 +192,6 @@ export function documentTextFieldBlocks(model: Pick<DocumentModel, 'blocks'>): D
   const paragraphs = documentTextFieldParagraphs(model)
   rangesForParagraphs(paragraphs)
   return paragraphs.filter(({ block }) => block.metadata.documentTextFields !== undefined).map(({ block }) => block)
-}
-
-type RefreshField = Pick<DocumentTextField, 'locked' | 'containsNestedFields' | 'metadata'>
-
-function nativeFlag(field: RefreshField, key: 'locked' | 'containsNestedFields'): boolean {
-  // An explicit false supersedes immutable import provenance after an API edit.
-  if (field[key] !== undefined) return field[key] === true
-  const source = field.metadata?.source
-  const properties = isRecord(source) && isRecord(source.properties) ? source.properties : undefined
-  const value = isRecord(source) ? source[key] ?? properties?.[key] : undefined
-  return value === true || value === 1 || value === '1' || value === 'true'
-}
-
-export function documentFieldRetainsNestedFields(field: RefreshField): boolean {
-  const source = field.metadata?.source
-  // These records are written back with offsets relative to the current cache.
-  // A flag override cannot make their ranges safe after changing that cache.
-  return isRecord(source) && Array.isArray(source.nestedFields) && source.nestedFields.length > 0
-}
-
-export function documentFieldLocked(field: RefreshField): boolean {
-  return nativeFlag(field, 'locked')
-}
-
-export function documentFieldAutomaticRefreshBlocked(field: RefreshField): boolean {
-  return documentFieldLocked(field) || nativeFlag(field, 'containsNestedFields') || documentFieldRetainsNestedFields(field)
 }
 
 export function documentTextFieldContainsNestedRange(field: DocumentTextField, fields: readonly DocumentTextField[], references?: readonly DocumentNoteReferenceOffset[]): boolean {

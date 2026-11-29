@@ -1,0 +1,192 @@
+//! Deferred real ZIP/native print/writer/parser contracts. Not yet executed.
+use std::io::{Cursor, Read, Write};
+use serde_json::{Value, json};
+use office_io_common::{sheet_print as contract, conditional_format_xml as xml};
+
+fn model() -> Value {
+    let print = contract::normalize(json!({"version":1,"layout":{"paperSize":"Letter","direction":"Landscape","scale":"FitWidth","pageOrder":"downThenOver",
+        "margin":"Custom","marginCustom":{"top":48,"bottom":60,"left":24,"right":36}},
+        "render":{"gridlines":false,"hAlign":"Middle","rowColumnHeadings":true,"isCustomHeaderFooter":true,
+            "headerFooterSetting":{"topLeft":"A & B","topCenter":"@WorkbookTitle","topRight":"@WorksheetTitle","bottomLeft":"@DateB","bottomCenter":"@Page / @TotalPage","bottomRight":"@TimeD"}},
+        "sheets":{"data":{"printAreas":[{"startRow":1,"endRow":9,"startCol":2,"endCol":5}],"repeatRows":{"start":0,"end":1},"repeatColumns":{"start":0,"end":0},"rowBreaks":[5,8],"columnBreaks":[4],"firstPageNumber":3}}})).unwrap();
+    json!({"kind":"workbook","id":"print","name":"Print Book","sheets":[{"id":"data","name":"Data ' & More","cells":{"A1":{"value":"print"}}}],"printSettings":print})
+}
+fn encode(value: &Value) -> Vec<u8> { office_writer::export_xlsx_bytes(&value.to_string()).unwrap().0 }
+fn payload(bytes: &[u8]) -> Value { serde_json::to_value(crate::parser::parse_office_bytes(bytes,"print.xlsx").unwrap()).unwrap()["payload"]["data"].clone() }
+fn text(bytes: &[u8],path: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut text = String::new(); archive.by_name(path).unwrap().read_to_string(&mut text).unwrap(); text
+}
+fn rewrite(bytes: &[u8],mut edit: impl FnMut(String,Vec<u8>)->Option<(String,Vec<u8>)>) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() { let mut part = archive.by_index(index).unwrap(); let name = part.name().unwrap().into_owned(); let mut bytes = Vec::new(); part.read_to_end(&mut bytes).unwrap();
+        if let Some((name,bytes)) = edit(name,bytes) { writer.start_file(name,options).unwrap(); writer.write_all(&bytes).unwrap(); }
+    } writer.finish().unwrap().into_inner()
+}
+fn edit_text(bytes: &[u8],path: &str,edit: impl Fn(String)->String) -> Vec<u8> {
+    rewrite(bytes,|name,bytes| { let bytes = if name == path {edit(String::from_utf8(bytes).unwrap()).into_bytes()} else {bytes}; Some((name,bytes)) })
+}
+fn remove_source(bytes: &[u8]) -> Vec<u8> {
+    let bytes = rewrite(bytes,|name,bytes| (name != contract::PART_NAME).then_some((name,bytes)));
+    edit_text(&bytes,"xl/_rels/workbook.xml.rels",|source| { let mut root = xml::parse(&source).unwrap(); root.replace_children(|n| n.attribute_ns("","Id") == Some("rIdSheetPrint"),Vec::new()); root.render() })
+}
+fn with_printer_settings(bytes: &[u8]) -> Vec<u8> {
+    let bytes = edit_text(bytes,"xl/worksheets/sheet1.xml",|xml| xml.replace("<pageSetup ","<pageSetup r:id=\"printerOriginal\" "));
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() { let mut part = archive.by_index(index).unwrap(); let name = part.name().unwrap().into_owned(); let mut content = Vec::new(); part.read_to_end(&mut content).unwrap(); writer.start_file(name,options).unwrap(); writer.write_all(&content).unwrap(); }
+    writer.start_file("xl/worksheets/_rels/sheet1.xml.rels",options).unwrap();
+    writer.write_all(b"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"printerOriginal\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings\" Target=\"../printerSettings/original.bin\"/></Relationships>").unwrap();
+    writer.start_file("xl/printerSettings/original.bin",options).unwrap(); writer.write_all(b"test DEVMODE\0\x01\x02\xff").unwrap(); writer.finish().unwrap().into_inner()
+}
+fn model_from_print_import(imported: &Value) -> Value {
+    let source = &imported["printSettings"]["sheets"][0]; let mut value = model();
+    value["sheets"][0]["id"] = source["id"].clone(); value["sheets"][0]["name"] = source["sheetName"].clone();
+    value["sheets"][0]["metadata"] = json!({"printOfficeSource":{"version":1,"sheetName":source["sheetName"],"native":source["native"],"baseline":source["baseline"],"unresolved":source["unresolved"]}});
+    value["printSettings"] = imported["printSettings"]["settings"].clone(); value
+}
+fn with_header_picture(bytes: &[u8]) -> Vec<u8> {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    let bytes = edit_text(bytes,"xl/worksheets/sheet1.xml",|xml| xml.replace("</oddHeader>","&amp;G</oddHeader>").replace("</worksheet>","<legacyDrawingHF r:id=\"originalHeader\"/></worksheet>"));
+    let bytes = edit_text(&bytes,"[Content_Types].xml",|xml| xml.replace("</Types>","<Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"vml\" ContentType=\"application/vnd.openxmlformats-officedocument.vmlDrawing\"/></Types>"));
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() { let mut part = archive.by_index(index).unwrap(); let name = part.name().unwrap().into_owned(); let mut content = Vec::new(); part.read_to_end(&mut content).unwrap(); writer.start_file(name,options).unwrap(); writer.write_all(&content).unwrap(); }
+    for (path,content) in [
+        ("xl/worksheets/_rels/sheet1.xml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"originalHeader\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing\" Target=\"../drawings/originalHeader.vml\"/></Relationships>"),
+        ("xl/drawings/originalHeader.vml","<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\"><v:shapetype id=\"_x0000_t75\"/><v:shape id=\"LH\" type=\"#_x0000_t75\" style=\"width:40pt;height:20pt\"><v:imagedata o:relid=\"imageOriginal\" o:title=\"Header logo\"/></v:shape></xml>"),
+        ("xl/drawings/_rels/originalHeader.vml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"imageOriginal\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/headerOriginal.png\"/></Relationships>"),
+    ] { writer.start_file(path,options).unwrap(); writer.write_all(content.as_bytes()).unwrap(); }
+    writer.start_file("xl/media/headerOriginal.png",options).unwrap(); writer.write_all(&office_io_common::document_custom_xml::decode_resource(PNG).unwrap()).unwrap(); writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn writes_real_native_page_setup_margins_repeat_titles_print_area_and_manual_breaks() {
+    let bytes = encode(&model()); let sheet = xml::parse(&text(&bytes,"xl/worksheets/sheet1.xml")).unwrap();
+    assert_eq!(sheet.child("pageSetup").unwrap().attribute_ns("","orientation"),Some("landscape"));
+    assert_eq!(sheet.child("pageSetup").unwrap().attribute_ns("","fitToWidth"),Some("1"));
+    assert_eq!(sheet.child("sheetPr").unwrap().child("pageSetUpPr").unwrap().attribute_ns("","fitToPage"),Some("1"));
+    assert_eq!(sheet.child("pageMargins").unwrap().attribute_ns("","left"),Some("0.25"));
+    assert_eq!(sheet.child("rowBreaks").unwrap().children[0].attribute_ns("","id"),Some("5"));
+    let names = xml::parse(&text(&bytes,"xl/workbook.xml")).unwrap().child("definedNames").unwrap().clone();
+    assert!(names.children.iter().any(|n| n.text == "'Data '' & More'!$C$2:$F$10"));
+    assert!(names.children.iter().any(|n| n.text == "'Data '' & More'!$1:$2,'Data '' & More'!$A:$A"));
+}
+#[test]
+fn untouched_native_projection_restores_exact_author_fields_and_native_identity_map() {
+    let value = model(); let imported = payload(&encode(&value));
+    assert_eq!(imported["printSettings"]["settings"],value["printSettings"]);
+    assert_eq!(imported["printSettings"]["sheets"][0]["id"],"data");
+    assert_eq!(imported["printSettings"]["sheets"][0]["officeSheetId"],1);
+    assert!(imported["printSettings"]["retainedAuthors"].as_array().unwrap().is_empty());
+}
+#[test]
+fn external_margin_edits_take_precedence_and_retain_the_previous_author_separately() {
+    let bytes = edit_text(&encode(&model()),"xl/worksheets/sheet1.xml",|xml| xml.replace("left=\"0.25\"","left=\"1.25\""));
+    let imported = payload(&bytes); let print = &imported["printSettings"];
+    assert_eq!(print["settings"]["sheets"]["office-sheet-1"]["layout"]["marginCustom"]["left"].as_f64(),Some(120.0));
+    assert_eq!(print["retainedAuthors"][0],model()["printSettings"]);
+}
+#[test]
+fn native_only_file_reconstructs_print_areas_titles_and_header_tokens_without_sidecar() {
+    let imported = payload(&remove_source(&encode(&model()))); let settings = &imported["printSettings"]["settings"]["sheets"]["office-sheet-1"];
+    assert_eq!(settings["printAreas"],model()["printSettings"]["sheets"]["data"]["printAreas"]);
+    assert_eq!(settings["repeatRows"],json!({"start":0,"end":1})); assert_eq!(settings["repeatColumns"],json!({"start":0,"end":0}));
+    assert_eq!(settings["render"]["headerFooterSetting"]["topLeft"],"A & B");
+    assert_eq!(settings["render"]["headerFooterSetting"]["topCenter"],"@WorkbookTitle");
+}
+#[test]
+fn source_part_relocation_follows_the_current_opc_relationship() {
+    let bytes = rewrite(&encode(&model()),|mut path,bytes| {
+        if path == contract::PART_NAME {path = "customXml/movedPrint.xml".into();}
+        let bytes = if path.ends_with(".rels") || path == "[Content_Types].xml" {String::from_utf8(bytes).unwrap().replace("officeSheetPrint.xml","movedPrint.xml").into_bytes()} else {bytes}; Some((path,bytes))
+    }); assert_eq!(payload(&bytes)["printSettings"]["settings"],model()["printSettings"]);
+}
+#[test]
+fn duplicate_native_print_nodes_fail_instead_of_selecting_an_arbitrary_setup() {
+    let bytes = edit_text(&encode(&model()),"xl/worksheets/sheet1.xml",|xml| xml.replace("</worksheet>","<pageSetup paperSize=\"9\"/></worksheet>"));
+    assert!(crate::parser::parse_office_bytes(&bytes,"duplicate-print.xlsx").is_err());
+}
+#[test]
+fn a_workbook_without_authored_or_native_print_metadata_does_not_gain_a_print_snapshot() {
+    let bytes = encode(&json!({"kind":"workbook","sheets":[{"id":"s","name":"Data","cells":{"A1":{"value":"a"}}}]}));
+    assert!(payload(&bytes).get("printSettings").is_none());
+}
+#[test]
+fn native_unknown_print_attributes_and_first_even_headers_remain_in_source() {
+    let bytes = edit_text(&remove_source(&encode(&model())),"xl/worksheets/sheet1.xml",|xml| xml.replace("<pageSetup ","<pageSetup horizontalDpi=\"600\" ")
+        .replace("differentOddEven=\"0\"","differentOddEven=\"1\"").replace("</headerFooter>","<evenHeader>&amp;C&amp;BAlternate</evenHeader></headerFooter>"));
+    let imported = payload(&bytes); let source = &imported["printSettings"]["sheets"][0];
+    assert!(source["native"]["nodes"]["pageSetup"].as_str().unwrap().contains("horizontalDpi=\"600\""));
+    assert!(source["native"]["nodes"]["headerFooter"].as_str().unwrap().contains("Alternate"));
+    assert!(source["unresolved"].as_array().unwrap().iter().any(|v| v == "SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER"));
+}
+#[test]
+fn reserved_print_names_have_one_native_owner_and_new_author_areas_replace_imported_ones() {
+    let mut value = model(); value["metadata"] = json!({"localDefinedNames":[{"name":"_xlnm.Print_Area","sheetId":"data","refersTo":"'Data '' & More'!$Z$1:$Z$9"}]});
+    let bytes = encode(&value); let xml = text(&bytes,"xl/workbook.xml"); assert_eq!(xml.matches("name=\"_xlnm.Print_Area\"").count(),1); assert!(!xml.contains("$Z$1"));
+}
+#[test]
+fn custom_paper_dimensions_and_scale_have_real_native_physical_values() {
+    let mut value = model(); value["printSettings"]["layout"]["pageSizeCustom"] = json!({"w":960,"h":1440}); value["printSettings"]["layout"]["scale"] = json!("Custom"); value["printSettings"]["layout"]["customScale"] = json!(0.75);
+    let bytes = encode(&value); let sheet = xml::parse(&text(&bytes,"xl/worksheets/sheet1.xml")).unwrap(); let setup = sheet.child("pageSetup").unwrap();
+    assert_eq!(setup.attribute_ns("","paperWidth"),Some("10in")); assert_eq!(setup.attribute_ns("","paperHeight"),Some("15in")); assert_eq!(setup.attribute_ns("","scale"),Some("75"));
+    assert_eq!(payload(&bytes)["printSettings"]["settings"],value["printSettings"]);
+}
+#[test]
+fn native_full_column_and_row_print_areas_remain_compact_ranges() {
+    let bytes = edit_text(&remove_source(&encode(&model())),"xl/workbook.xml",|xml| xml.replace("$C$2:$F$10","$A:$C"));
+    assert_eq!(payload(&bytes)["printSettings"]["settings"]["sheets"]["office-sheet-1"]["printAreas"][0],json!({"startRow":0,"endRow":1048575,"startCol":0,"endCol":2}));
+}
+#[test]
+fn overlong_native_headers_are_rejected_without_truncating_the_author_data() {
+    let mut value = model(); value["printSettings"]["render"]["headerFooterSetting"]["topLeft"] = json!("word".repeat(100));
+    let error = office_writer::export_xlsx_bytes(&value.to_string()).unwrap_err(); assert!(error.message.contains("SHEET_PRINT_HEADER_NATIVE_LIMIT"));
+}
+#[test]
+fn native_printer_settings_bytes_get_a_real_rebound_relationship_on_reexport() {
+    let bytes = with_printer_settings(&remove_source(&encode(&model()))); let imported = payload(&bytes); let printer = &imported["printSettings"]["sheets"][0]["native"]["printerSettings"];
+    let expected = b"test DEVMODE\0\x01\x02\xff";
+    assert_eq!(office_io_common::document_custom_xml::decode_resource(printer["dataBase64"].as_str().unwrap()).unwrap(),expected);
+    let output = encode(&model_from_print_import(&imported)); let sheet = text(&output,"xl/worksheets/sheet1.xml"); assert!(sheet.contains("rIdOfficePrinterSettings"));
+    let mut zip = zip::ZipArchive::new(Cursor::new(&output)).unwrap(); let mut actual = Vec::new(); zip.by_name("xl/printerSettings/printerSettings1.bin").unwrap().read_to_end(&mut actual).unwrap(); assert_eq!(actual,expected);
+    assert!(text(&output,"xl/worksheets/_rels/sheet1.xml.rels").contains("printerSettings1.bin"));
+    assert_eq!(payload(&output)["printSettings"]["settings"],model_from_print_import(&imported)["printSettings"]);
+}
+#[test]
+fn an_external_printer_settings_relationship_is_rejected_before_native_source_application() {
+    let bytes = with_printer_settings(&remove_source(&encode(&model())));
+    let changed = edit_text(&bytes,"xl/worksheets/_rels/sheet1.xml.rels",|xml| xml.replace("Target=\"../printerSettings/original.bin\"","Target=\"https://example.test/printer.bin\" TargetMode=\"External\""));
+    assert!(crate::parser::parse_office_bytes(&changed,"external-printer.xlsx").is_err());
+}
+#[test]
+fn untouched_unknown_native_print_attributes_and_page_variant_headers_survive_reexport() {
+    let bytes = edit_text(&remove_source(&encode(&model())),"xl/worksheets/sheet1.xml",|xml| xml.replace("<pageSetup ","<pageSetup horizontalDpi=\"600\" ")
+        .replace("differentOddEven=\"0\"","differentOddEven=\"1\"").replace("</headerFooter>","<evenHeader>&amp;C&amp;BAlternate</evenHeader></headerFooter>"));
+    let output = encode(&model_from_print_import(&payload(&bytes))); let native = text(&output,"xl/worksheets/sheet1.xml");
+    assert!(native.contains("horizontalDpi=\"600\"")); assert!(native.contains("differentOddEven=\"1\"")); assert!(native.contains("Alternate"));
+    assert!(payload(&output)["printSettings"]["sheets"][0]["unresolved"].as_array().unwrap().iter().any(|code| code == "SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER"));
+}
+#[test]
+fn native_header_vml_and_actual_image_bytes_survive_reexport_with_live_opc_relationships() {
+    let imported = payload(&with_header_picture(&remove_source(&encode(&model())))); let source = &imported["printSettings"]["sheets"][0]["native"]["headerFooterDrawing"];
+    assert!(source["vmlXml"].as_str().unwrap().contains("Header logo")); assert_eq!(source["images"][0]["contentType"],"image/png");
+    let output = encode(&model_from_print_import(&imported)); let sheet = xml::parse(&text(&output,"xl/worksheets/sheet1.xml")).unwrap();
+    assert_eq!(sheet.child("legacyDrawingHF").unwrap().attribute_ns(contract::REL_NAMESPACE,"id"),Some("rIdOfficeHeaderFooter"));
+    assert!(text(&output,"xl/drawings/officeHeaderFooter1.vml").contains("Header logo"));
+    assert!(text(&output,"xl/drawings/_rels/officeHeaderFooter1.vml.rels").contains("../media/officeHeaderFooter1_1.png"));
+    assert_eq!(payload(&output)["printSettings"]["sheets"][0]["native"]["headerFooterDrawing"]["images"][0]["dataBase64"],source["images"][0]["dataBase64"]);
+}
+#[test]
+fn external_native_header_picture_relationships_are_retained_without_fetching_them() {
+    let bytes = with_header_picture(&remove_source(&encode(&model())));
+    let bytes = edit_text(&bytes,"xl/drawings/_rels/originalHeader.vml.rels",|xml| xml.replace("Target=\"../media/headerOriginal.png\"","Target=\"https://example.test/logo.png\" TargetMode=\"External\""));
+    let imported = payload(&bytes); assert_eq!(imported["printSettings"]["sheets"][0]["native"]["headerFooterDrawing"]["images"][0]["externalTarget"],"https://example.test/logo.png");
+    let output = encode(&model_from_print_import(&imported)); let relations = text(&output,"xl/drawings/_rels/officeHeaderFooter1.vml.rels"); assert!(relations.contains("https://example.test/logo.png")); assert!(relations.contains("TargetMode=\"External\""));
+}
+#[test]
+fn native_header_drawing_requires_every_referenced_image_relationship() {
+    let bytes = with_header_picture(&remove_source(&encode(&model())));
+    let bytes = edit_text(&bytes,"xl/drawings/originalHeader.vml",|xml| xml.replace("imageOriginal","imageMissing"));
+    assert!(crate::parser::parse_office_bytes(&bytes,"missing-header-image.xlsx").is_err());
+}

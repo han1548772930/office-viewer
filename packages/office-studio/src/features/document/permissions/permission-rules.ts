@@ -40,6 +40,8 @@ export function documentPermissionTargetOptions(
     id: block.id,
     label: `${translate('doc.permissions.scope.entity', 'Object')} ${index + 1}`,
   }))
+  entities.push(...(model.watermark?.rules ?? []).map((rule, index) => ({ scope: 'entity' as const, id: `watermark:${rule.id}`,
+    label: `${translate('doc.permissions.host.watermark', '水印')} ${index + 1}` })))
   const auxiliary = new Map<string, { host: DocumentAuxiliaryBlockHost; label: string }>()
   const add = (host: DocumentAuxiliaryBlockHost, label: string) => { auxiliary.set(documentBlockHostId(host), { host, label }) }
   const storyNames = { header: 'Header', footer: 'Footer', firstPageHeader: 'First page header', firstPageFooter: 'First page footer',

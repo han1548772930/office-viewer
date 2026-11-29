@@ -5,12 +5,13 @@ import { assertSheetCommandRanges, sheetRangeContainsCell } from '../sheet-workb
 import { expandSheetDataRange } from './sheet-data-range.ts'
 import { createSheetFilterColorReader } from './sheet-filter-colors.ts'
 import { clearFilter, compileSheetCellFilterCriteria, readCellValue, refreshAutoFilter, setAutoFilter, setFilterCriteria, sheetFilterColumnHiddenRows } from './sort-filter-engine'
-import { sheetFilterColumnEntries } from './sheet-filter-column.ts'
+import { sheetFilterColumnEntries, type SheetFilterDataRows } from './sheet-filter-column.ts'
 import type { SheetFilterValueCandidate } from './sheet-filter-value-tree.ts'
 import { classifySheetNumberFormat, formatSheetValue } from '../sheet-workbench/sheet-number-format.ts'
 import { resolveSheetCellStyle } from '../sheet-workbench/sheet-style-inheritance.ts'
 import { excelSerialToDateTimeParts } from '../sheet-workbench/number-format-engine/serial-date.ts'
 import { DateSystem } from '../sheet-workbench/number-format-engine/date-system.ts'
+import { SHEET_TABLE_FILTER_EMPTY_VALUE, sheetTableFilterText } from './sheet-filter-table-text.ts'
 
 export const CONFIGURE_SHEET_FILTER_COMMAND = 'sheet.command.configure-filter'
 export interface ConfigureSheetFilterInput {
@@ -75,28 +76,29 @@ export function readDataPanelFields(sheet: SpreadsheetSheet, range: CellRange, h
 export function dataPanelValueKey(value: CellScalar): string { return JSON.stringify([typeof value, value]) }
 
 /** Read sparse cells without materializing the full rectangle or coercing typed values. */
-export function readDataPanelValues(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel): DataPanelValue[] {
+export function readDataPanelValues(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows): DataPanelValue[] {
   if (!Number.isInteger(column) || column < range.startCol || column > range.endCol) throw new RangeError('筛选字段必须位于数据区域内。')
   const values = new Map<string, DataPanelValue>()
-  const rowAllowed = dataPanelOtherColumnPredicate(sheet, range, column, workbook)
+  const criterion = sheet.autoFilter?.columns[column], tableText = criterion?.kind === 'values' && criterion.comparison === 'tableText'
+  const rowAllowed = dataPanelOtherColumnPredicate(sheet, range, column, workbook, dataRows)
   const add = (value: CellScalar, count: number, calendar?: SheetFilterValueCandidate['calendar'], dateLabel?: string) => {
     const key = dataPanelValueKey(value)
     const existing = values.get(key)
     if (existing) { existing.count += count; if (calendar) { existing.calendar = calendar; if (dateLabel) existing.label = dateLabel } return }
     values.set(key, { key, value, count, ...(calendar ? { calendar } : {}), label: dateLabel ?? (value === null ? '（空白）' : value === '' ? '（空文本）' : typeof value === 'number' ? `${value}（数值）` : typeof value === 'boolean' ? (value ? 'TRUE（逻辑值）' : 'FALSE（逻辑值）') : value) })
   }
-  for (const entry of sheetFilterColumnEntries(sheet, range, column)) {
+  for (const entry of sheetFilterColumnEntries(sheet, range, column, false, dataRows)) {
     let count = 0
     for (let offset = 0; offset < entry.rowSpan; offset++) if (rowAllowed(entry.row + offset)) count++
     if (!count) continue
-    const value = readCellValue(entry.cell)
+    const value = tableText ? sheetTableFilterText(entry.cell) : readCellValue(entry.cell)
     if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' && !(typeof value === 'number' && Number.isFinite(value))) continue
     const style = resolveSheetCellStyle(sheet, entry.row, entry.column, entry.cell, workbook)
     const format = classifySheetNumberFormat(style.numberFormat)
-    const calendar = typeof value === 'number' && !entry.cell?.richText?.length && entry.cell?.metadata?.publicBody === undefined && (format === 'date' || format === 'datetime')
+    const calendar = !tableText && typeof value === 'number' && !entry.cell?.richText?.length && entry.cell?.metadata?.publicBody === undefined && (format === 'date' || format === 'datetime')
       ? excelSerialToDateTimeParts(value, { dateSystem: workbook?.date1904 ? DateSystem.Date1904 : DateSystem.Date1900 }) : null
     const day = calendar && calendar.day > 0 ? { year: calendar.year, month: calendar.month, day: calendar.day } : undefined
-    add(value, count, day, day ? formatSheetValue(value, style.numberFormat, workbook?.date1904) : undefined)
+    add(value, count, day, tableText && value === SHEET_TABLE_FILTER_EMPTY_VALUE ? '（空白）' : day ? formatSheetValue(value, style.numberFormat, workbook?.date1904) : undefined)
   }
   return [...values.values()]
 }
@@ -111,21 +113,21 @@ export function parseDataPanelScalar(value: string, type: 'text' | 'number' | 'b
   return Number(value)
 }
 export function readDataPanelSelectedValueKeys(sheet: SpreadsheetSheet, range: CellRange, column: number,
-  values: readonly DataPanelValue[], criteria: SheetFilterCriteria | undefined, workbook?: WorkbookModel): string[] {
+  values: readonly DataPanelValue[], criteria: SheetFilterCriteria | undefined, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows): string[] {
   if (criteria?.kind !== 'values') return values.map(item => item.key)
-  const matches = compileSheetCellFilterCriteria(criteria, { sheet, workbook }), selected = new Set<string>()
-  for (const entry of sheetFilterColumnEntries(sheet, range, column)) {
+  const matches = compileSheetCellFilterCriteria(criteria, { sheet, workbook, range, column, dataRows }), selected = new Set<string>()
+  for (const entry of sheetFilterColumnEntries(sheet, range, column, false, dataRows)) {
     if (!matches(entry.cell, entry.row, entry.column)) continue
-    const value = readCellValue(entry.cell)
+    const value = criteria.comparison === 'tableText' ? sheetTableFilterText(entry.cell) : readCellValue(entry.cell)
     if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') selected.add(dataPanelValueKey(value))
   }
   return values.filter(item => selected.has(item.key)).map(item => item.key)
 }
-export function readDataPanelColors(workbook: WorkbookModel, sheet: SpreadsheetSheet, range: CellRange, column: number, target: 'fill' | 'text'): DataPanelColor[] {
+export function readDataPanelColors(workbook: WorkbookModel, sheet: SpreadsheetSheet, range: CellRange, column: number, target: 'fill' | 'text', dataRows?: SheetFilterDataRows): DataPanelColor[] {
   if (!Number.isInteger(column) || column < range.startCol || column > range.endCol) throw new RangeError('颜色筛选字段必须位于数据区域内。')
   const colors = new Map<string, DataPanelColor>()
-  const readColors = createSheetFilterColorReader(sheet, workbook), rowAllowed = dataPanelOtherColumnPredicate(sheet, range, column, workbook)
-  for (const entry of sheetFilterColumnEntries(sheet, range, column, true)) {
+  const readColors = createSheetFilterColorReader(sheet, workbook), rowAllowed = dataPanelOtherColumnPredicate(sheet, range, column, workbook, dataRows)
+  for (const entry of sheetFilterColumnEntries(sheet, range, column, true, dataRows)) {
     if (!rowAllowed(entry.row)) continue
     const color = readColors(entry.row, entry.column, entry.cell), value = target === 'fill' ? color.fill : color.text
     const key = value ?? 'default-fill'
@@ -133,12 +135,12 @@ export function readDataPanelColors(workbook: WorkbookModel, sheet: SpreadsheetS
   }
   return [...colors.values()]
 }
-function dataPanelOtherColumnPredicate(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel): (row: number) => boolean {
+function dataPanelOtherColumnPredicate(sheet: SpreadsheetSheet, range: CellRange, column: number, workbook?: WorkbookModel, dataRows?: SheetFilterDataRows): (row: number) => boolean {
   const filter = sheet.autoFilter
   const hidden = new Set<number>()
   if (filter && dataPanelAddress(filter.range) === dataPanelAddress(range)) {
     for (const [key, criteria] of Object.entries(filter.columns)) if (Number(key) !== column) {
-      for (const row of sheetFilterColumnHiddenRows(sheet, range, Number(key), criteria, workbook)) hidden.add(row)
+      for (const row of sheetFilterColumnHiddenRows(sheet, range, Number(key), criteria, workbook, dataRows)) hidden.add(row)
     }
   }
   return row => !hidden.has(row)

@@ -64,6 +64,10 @@ export function rewriteFormulaImportCell<T extends { formula?: string | null; me
   if (object(date) && date.targetFormula === cell.formula) {
     cell.metadata = { ...cell.metadata, chartDependencyDateSource: { ...date, targetFormula: formula } }
   }
+  for (const key of ['tableCalculatedColumn', 'nativeFormula', 'unresolvedNativeFormula']) {
+    const source = cell.metadata?.[key]
+    if (object(source) && source.formula === cell.formula) cell.metadata = { ...cell.metadata, [key]: { ...source, formula } }
+  }
   cell.formula = formula
 }
 
@@ -79,6 +83,17 @@ export function rewriteFormulaImportSheetAliases(sheet: SpreadsheetSheet, oldNam
   if (!changed.length && !nameScopes.length) return
   for (const [key] of changed) aliases.sheets[key] = newName ?? '#REF!'
   for (const [key] of nameScopes) aliases.nameSheets![key] = newName ?? '#REF!'
+  sheet.metadata = { ...sheet.metadata, chartDependencyImport: { ...provenance, formulaAliases: aliases } }
+}
+
+/** Retained INDIRECT strings are source text. Update only their explicit
+ * import alias mapping so a removed table cannot bind to a later namesake. */
+export function rewriteFormulaImportTableAliases(sheet: SpreadsheetSheet, oldName: string, newName?: string): void {
+  const provenance = sheet.metadata?.chartDependencyImport, aliases = readFormulaImportAliases(sheet)
+  if (!object(provenance) || !aliases) return
+  const entries = Object.entries(aliases.tables).filter(([, value]) => value.toLowerCase() === oldName.toLowerCase())
+  if (!entries.length) return
+  for (const [key] of entries) aliases.tables[key] = newName ?? '#REF!'
   sheet.metadata = { ...sheet.metadata, chartDependencyImport: { ...provenance, formulaAliases: aliases } }
 }
 export function readFormulaImportAliases(sheet: SpreadsheetSheet): FormulaImportAliases | undefined {

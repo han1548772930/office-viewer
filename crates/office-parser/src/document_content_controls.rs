@@ -347,3 +347,7 @@ pub(crate) fn restore(document: &StructuredDocument, source: &DocModel, archive:
     }
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "document_structures_roundtrip_tests.rs"]
+mod structure_roundtrip_tests;

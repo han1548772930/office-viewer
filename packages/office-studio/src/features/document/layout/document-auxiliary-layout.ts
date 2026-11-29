@@ -2,11 +2,12 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { paragraphListMarkers } from '../model/document-lists'
-import { documentFieldAutomaticRefreshBlocked, documentTextFieldParagraphs, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
+import { documentFieldAutomaticRefreshBlocked, documentTextFieldContainsNestedRange, documentTextFieldParagraphs, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
 import { documentModelForBlockHost, resolveDocumentBlockHost } from '../services/document-block-host'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { remapDocumentStoryFieldRuns } from '../model/document-story'
-import { sliceRuns } from '../model/document-model'
+import { runText, sliceRuns } from '../model/document-model'
+import { resolveDocumentPageFieldResult } from '../model/document-page-field-result'
 import { splitDocumentRunRange } from '../model/document-run-range'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
@@ -18,17 +19,24 @@ interface FieldDisplayMap { sourceStart: number; sourceEnd: number; start: numbe
 function storyPageDisplay(model: DocumentModel, pageNumber: number, total: number): { model: DocumentModel; offsets: Map<string, FieldDisplayMap[]> } {
   const display = cloneModel(model), offsets = new Map<string, FieldDisplayMap[]>()
   for (const paragraph of documentTextFieldParagraphs(display)) {
-    const fields = [...documentTextFields(paragraph.block)].filter(field => ['PAGE', 'NUMPAGES'].includes(field.field.toUpperCase())
-      && !field.endBlockId && !documentFieldAutomaticRefreshBlocked(field)).sort((a, b) => a.startOffset - b.startOffset)
+    const paragraphFields = documentTextFields(paragraph.block).map(field => field.endBlockId === paragraph.block.id ? { ...field, endBlockId: undefined } : field)
+    const fields = paragraphFields.flatMap(field => {
+      const kind = field.field.toUpperCase()
+      if (kind !== 'PAGE' && kind !== 'NUMPAGES' || field.endBlockId !== undefined && field.endBlockId !== paragraph.block.id
+        || documentFieldAutomaticRefreshBlocked(field) || documentTextFieldContainsNestedRange(field, paragraphFields, paragraph.noteReferences)) return []
+      // Native cached results are ordinary source runs in block hosts. Unknown
+      // switches retain those actual runs rather than a possibly stale cache.
+      const cachedResult = runText(sliceRuns(paragraph.block.runs, field.startOffset, field.endOffset))
+      const result = resolveDocumentPageFieldResult({ field: kind, instruction: field.instruction, cachedResult }, pageNumber, total)
+      return result === cachedResult ? [] : [{ field, result }]
+    }).sort((a, b) => a.field.startOffset - b.field.startOffset)
     const maps: FieldDisplayMap[] = []
     let delta = 0
-    for (const field of fields) {
-      const result = String(field.field.toUpperCase() === 'PAGE' ? pageNumber : total)
+    for (const { field, result } of fields) {
       maps.push({ sourceStart: field.startOffset, sourceEnd: field.endOffset, start: field.startOffset + delta, end: field.startOffset + delta + result.length })
       delta += result.length - (field.endOffset - field.startOffset)
     }
-    for (const field of [...fields].reverse()) {
-      const result = String(field.field.toUpperCase() === 'PAGE' ? pageNumber : total)
+    for (const { field, result } of [...fields].reverse()) {
       const { before, after } = splitDocumentRunRange(paragraph.block.runs, field.startOffset, field.endOffset)
       const cache = remapDocumentStoryFieldRuns(sliceRuns(paragraph.block.runs, field.startOffset, field.endOffset), result, documentDefaultStyle(display).text)
       transformDocumentTextFieldsForBlockEdit(paragraph.block, field.startOffset, field.endOffset, result, field.id, display)

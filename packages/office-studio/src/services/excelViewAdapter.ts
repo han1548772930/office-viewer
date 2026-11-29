@@ -2,6 +2,7 @@ import type { CellScalar, CellStyle, ChartModel, PivotCacheModel, PivotTableMode
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
+import { refreshSheetTableFilter } from '../features/sheet-tables/sheet-table-filter.ts'
 import { getSheetOutlineHiddenSpans } from '../features/sheet-outline/sheet-outline.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType, parseSheetCellText } from '../domain/sheet-cell-value.ts'
 import type { SheetAxisSpan } from '../domain/sheet-axis.ts'
@@ -10,6 +11,11 @@ import type { SheetCellStylePatch, SheetCellStyleProperty, SheetStyleSource } fr
 import type { SheetRangeThemeRule, SheetRangeThemeStyle } from '../domain/model.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage } from '../domain/sheet-images.ts'
 import type { SheetDrawingShapeDTO, SheetDrawingState } from '../domain/sheet-drawings.ts'
+import type { SheetWatermarkModel } from '../domain/sheet-watermark.ts'
+import type { SheetPrintSettings } from '../domain/sheet-print.ts'
+import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { resetWorkbookPrintSettings } from '../features/sheet-print/sheet-print-resources.ts'
 import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from '../domain/slicer-styles.ts'
 import { composeSheetCellStyles, mergeSheetCellStylePatch, refreshWorkbookCellStyles, resolveSheetCellStyle, sheetStyleResetsAfterPatch,
   type SheetStyleContext } from '../features/sheet-workbench/sheet-style-inheritance.ts'
@@ -55,6 +61,12 @@ export interface ExcelCellView {
   metadata?: Record<string, unknown> | null
 }
 export interface ExcelSheetView {
+  /** Workbook author watermark, distinct from worksheet background images. */
+  watermark?: SheetWatermarkModel
+  /** Derived visible table-header controls; never authoritatively saved. */
+  tableFilterHeaders?: Array<{ row: number; columns: number[] }>
+  /** Detached rendering contexts retain table themes for sparse empty cells. */
+  tables?: SheetTableModel[]
   id: string
   name: string
   tabColor?: string
@@ -111,7 +123,7 @@ export interface ExcelSheetView {
   worksheetProtection?: SheetWorksheetProtectionRule
   conditionalFormats?: SheetConditionalFormatRule[]
 }
-export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
+export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
 export const cellKey = (row: number, col: number): string => {
   let result = ''
   for (let index = col; index >= 0; index = Math.floor(index/26)-1) result = String.fromCharCode(index%26+65)+result
@@ -151,6 +163,8 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
 export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
   return {
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
+    watermark: workbook.watermark ? cloneModel(workbook.watermark) : null,
+    printSettings: workbook.printSettings ? cloneModel(workbook.printSettings) : null,
     defaultStyle: workbook.defaultStyle === undefined ? undefined : cloneModel(workbook.defaultStyle),
     styles: workbook.styles ? cloneModel(workbook.styles) : undefined,
     rangeThemes: workbook.rangeThemes ? cloneModel(workbook.rangeThemes) : undefined,
@@ -174,6 +188,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
       }
       return {
         id: sheet.id, name: sheet.name, tabColor: sheet.tabColor, cells, rowCount, columnCount,
+        watermark: workbook.watermark ? cloneModel(workbook.watermark) : undefined,
         images: sheet.images ? cloneModel(sheet.images) : undefined,
         drawingState: sheet.drawingState ? cloneModel(sheet.drawingState) : undefined,
         shapes: sheet.shapes ? cloneModel(sheet.shapes) : undefined,
@@ -186,6 +201,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
         rowStylePriority: sheet.rowStylePriority,
         rangeThemeRules: sheet.rangeThemeRules ? cloneModel(sheet.rangeThemeRules) : undefined,
         rangeThemes: workbook.rangeThemes ? cloneModel(workbook.rangeThemes) : undefined,
+        tables: workbook.tables?.filter(table => table.sheetId === sheet.id).map(cloneSheetTable),
         workbookDefaultStyle: workbook.defaultStyle === undefined ? undefined : cloneModel(workbook.defaultStyle),
         styles: workbook.styles ? cloneModel(workbook.styles) : undefined,
         merges: sheet.mergedRanges.map((r) => cellKey(r.startRow,r.startCol)+':'+cellKey(r.endRow,r.endCol)),
@@ -201,9 +217,11 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
         outlineHiddenColumnSpans: sheet.outline ? getSheetOutlineHiddenSpans(sheet.outline, 'column', columnCount) : [],
         filteredRows: [...new Set([...(sheet.autoFilter?.filteredRows ?? []), ...(workbook.tables ?? []).filter(table => table.sheetId === sheet.id).flatMap(table => {
           if (!table.autoFilter) return []
-          return refreshAutoFilter({ ...sheet, autoFilter: structuredClone(table.autoFilter) }, workbook)
+          return refreshSheetTableFilter(sheet, structuredClone(table), workbook)
         })])],
         autoFilter: sheet.autoFilter ? structuredClone(sheet.autoFilter) : undefined,
+        tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
+          .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
         showGridlines: sheet.showGridlines, visible: sheet.visible,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
@@ -299,6 +317,8 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
   const date1904 = view.date1904 ?? workbook.date1904
   const result: WorkbookModel = {
     ...workbook, id: view.id ?? workbook.id, name: view.name, activeSheetId: view.activeSheetId ?? workbook.activeSheetId, date1904,
+    watermark: view.watermark === null ? undefined : view.watermark === undefined ? workbook.watermark : normalizeSheetWatermark(view.watermark),
+    printSettings: view.printSettings === null ? undefined : view.printSettings === undefined ? workbook.printSettings : normalizeSheetPrintSettings(view.printSettings),
     metadata: view.metadata ? structuredClone(view.metadata) : workbook.metadata,
     defaultStyle: view.defaultStyle === undefined ? workbook.defaultStyle : cloneModel(view.defaultStyle),
     styles: view.styles ? cloneModel(view.styles) : workbook.styles,
@@ -371,6 +391,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
       return next
     }),
   }
+  if (view.printSettings === null && workbook.printSettings !== undefined) resetWorkbookPrintSettings(result)
   refreshWorkbookCellStyles(result, workbook, true, numberFormatLocale)
   for (const sheet of result.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, result)
   return result
@@ -404,7 +425,7 @@ export function sheetViewCellAt(sheet: ExcelSheetView, row: number, col: number,
     authoredStyle: cell.authoredStyle === null ? {} : cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited),
     authoredStyleReference: cell.authoredStyleReference ?? undefined, clearedStyleProperties: cell.clearedStyleProperties ?? undefined,
     themeStyle: cell.themeStyle } : undefined,
-    context ?? { defaultStyle: sheet.workbookDefaultStyle, styles: sheet.styles, rangeThemes: sheet.rangeThemes })
+    context ?? { defaultStyle: sheet.workbookDefaultStyle, styles: sheet.styles, rangeThemes: sheet.rangeThemes, tables: sheet.tables })
   const result = toExcelCellView({ id: `${row}:${col}`, row, col, value: cell?.rawValue ?? null, formula: cell?.formula ?? null,
     display: cell?.displayValue ?? cell?.value ?? '', style, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle,
     authoredStyleReference: cell?.authoredStyleReference ?? undefined, clearedStyleProperties: cell?.clearedStyleProperties ?? undefined })
@@ -432,7 +453,7 @@ export function setSheetViewCellStyleProperties(sheet: ExcelSheetView, row: numb
 }
 
 function cloneSheetTable(table: SheetTableModel): SheetTableModel {
-  return { ...table, range: { ...table.range }, columns: table.columns.map(column => ({ ...column })), autoFilter: table.autoFilter === null ? null : table.autoFilter ? structuredClone(table.autoFilter) : undefined }
+  return cloneModel(table)
 }
 
 function cloneChartModel(chart: ChartModel): ChartModel {

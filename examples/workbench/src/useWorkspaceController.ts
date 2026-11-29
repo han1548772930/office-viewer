@@ -32,6 +32,7 @@ export function useWorkspaceController() {
   const excelView = computed(() => toExcelWorkbookView(editor.state.workbook))
   const documentApi = computed(() => editor.state.document.id ? officeAPI.getDocument(editor.state.document.id) ?? undefined : undefined)
   const modified = computed(() => activeModel.value.modified)
+  const workbookExportPresentations = new WeakMap<WorkbookModel | DocumentModel, { generation: number; userId: string; permissionGeneration: number }>()
 
   function showNotice(type: NoticeType, message: string): void {
     notice.value = { type, message }
@@ -57,7 +58,10 @@ export function useWorkspaceController() {
     const id = snapshot.savepoint.unitId
     const model = snapshot.kind === 'workbook' ? studio.getWorkbookModel(id) : studio.getDocumentModel(id)
     const revision = snapshot.kind === 'workbook' ? studio.getWorkbookRevision(id) : studio.getDocumentRevision(id)
-    return !!model && model.id === snapshot.model.id && revision === snapshot.modelRevision
+    const presentation = workbookExportPresentations.get(snapshot.model)
+    return (!presentation || !!model && presentation.generation === studio.instanceSheetWatermarkGeneration && presentation.userId === studio.currentUserId
+      && presentation.permissionGeneration === (snapshot.kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(id) : studio.getDocumentOutputPermissionGeneration(id)))
+      && !!model && model.id === snapshot.model.id && revision === snapshot.modelRevision
       && editor.history.units[id]?.generation === snapshot.savepoint.generation
   }
 
@@ -65,18 +69,29 @@ export function useWorkspaceController() {
     importFile: (file) => editor.importFile(file),
     cancelImport: () => editor.parser.cancel(),
     capture: (kind = editor.state.activeKind) => {
-      const model = cloneModel(kind === 'workbook' ? editor.state.workbook : editor.state.document)
+      if (kind === 'workbook') studio.assertCanExportWorkbook(editor.state.workbook.id!)
+      else studio.assertCanExportDocument(editor.state.document.id!)
+      const author = cloneModel(kind === 'workbook' ? editor.state.workbook : editor.state.document)
+      const model = author.kind === 'workbook' ? studio.applyInstanceSheetWatermark(author) : author
+      workbookExportPresentations.set(model, { generation: studio.instanceSheetWatermarkGeneration, userId: studio.currentUserId,
+        permissionGeneration: kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(model.id!) : studio.getDocumentOutputPermissionGeneration(model.id!) })
       const modelRevision = kind === 'workbook' ? studio.getWorkbookRevision(model.id!) : studio.getDocumentRevision(model.id!)
       return { kind, model, modelRevision, fileName: officeDownloadName(model, kind), savepoint: editor.captureSavepoint(kind) }
     },
     isCurrent: fileSnapshotCurrent,
     write: (snapshot, options) => exportOfficeModel(snapshot.kind, snapshot.model, {
       ...options,
+      watermarkUser: { name: workbookExportPresentations.get(snapshot.model)?.userId ?? studio.currentUserId,
+        uid: workbookExportPresentations.get(snapshot.model)?.userId ?? studio.currentUserId },
       modelRevision: snapshot.modelRevision,
       isCurrent: context => context.unitId === snapshot.savepoint.unitId && context.baseRevision === snapshot.modelRevision
         && fileSnapshotCurrent(snapshot),
     }),
-    download: (bytes, snapshot) => downloadOfficeBytes(bytes, snapshot.fileName, snapshot.kind),
+    download: (bytes, snapshot) => {
+      if (snapshot.kind === 'workbook') studio.assertCanExportWorkbook(snapshot.savepoint.unitId)
+      else studio.assertCanExportDocument(snapshot.savepoint.unitId)
+      downloadOfficeBytes(bytes, snapshot.fileName, snapshot.kind)
+    },
     markSaved: (savepoint) => editor.markSaved(savepoint),
     onExportTask: (task) => { exportTask.value = task },
     notify: showNotice,

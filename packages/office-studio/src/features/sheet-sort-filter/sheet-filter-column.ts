@@ -6,6 +6,7 @@ export interface SheetFilterColumnEntry {
   rowSpan: number
   cell: SpreadsheetCell | undefined
 }
+export interface SheetFilterDataRows { startRow: number; endRow: number }
 
 /** Match Studio range capabilities: preserve disjoint merge scopes instead of widening to a bounding rectangle. */
 export function sheetFilterPermissionRanges(sheet: Pick<SpreadsheetSheet, 'mergedRanges'>, range: CellRange | null | undefined): CellRange[] {
@@ -15,12 +16,13 @@ export function sheetFilterPermissionRanges(sheet: Pick<SpreadsheetSheet, 'merge
 }
 
 /** Match Worksheet.iterateByColumn(false, skipNonTopLeft), including a merge's complete rowSpan. */
-export function* sheetFilterColumnEntries(sheet: SpreadsheetSheet, range: CellRange, column: number, skipNonTopLeft = false): Generator<SheetFilterColumnEntry> {
+export function* sheetFilterColumnEntries(sheet: SpreadsheetSheet, range: CellRange, column: number, skipNonTopLeft = false,
+  dataRows: SheetFilterDataRows = { startRow: range.startRow + 1, endRow: range.endRow }): Generator<SheetFilterColumnEntry> {
   if (!Number.isSafeInteger(column) || column < range.startCol || column > range.endCol) throw new RangeError('筛选列必须位于筛选区域内。')
   const merges = sheet.mergedRanges.filter(merge => column >= merge.startCol && column <= merge.endCol
-    && merge.endRow > range.startRow && merge.startRow <= range.endRow).sort((left, right) => left.startRow - right.startRow)
-  let mergeIndex = 0, row = range.startRow + 1
-  while (row <= range.endRow) {
+    && merge.endRow >= dataRows.startRow && merge.startRow <= dataRows.endRow).sort((left, right) => left.startRow - right.startRow)
+  let mergeIndex = 0, row = dataRows.startRow
+  while (row <= dataRows.endRow) {
     while (mergeIndex < merges.length && merges[mergeIndex]!.endRow < row) mergeIndex++
     const merge = merges[mergeIndex]
     if (merge && merge.startRow <= row && row <= merge.endRow) {

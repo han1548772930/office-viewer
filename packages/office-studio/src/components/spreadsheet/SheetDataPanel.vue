@@ -16,21 +16,32 @@ import { buildSheetFilterValueTree, searchSheetFilterValueTree, sheetFilterValue
   type SheetFilterValueTreeNode } from '../../features/sheet-sort-filter/sheet-filter-value-tree.ts'
 import { sheetCompoundFilterFromDrafts, sheetFilterConditionDraft } from '../../features/sheet-sort-filter/sheet-filter-condition-draft.ts'
 import SheetFilterConditionFields from './SheetFilterConditionFields.vue'
+import SheetTableConditionFields from './SheetTableConditionFields.vue'
+import SheetTableRowFields from './SheetTableRowFields.vue'
+import SheetTableConfigFields from './SheetTableConfigFields.vue'
+import SheetTableConvertFields from './SheetTableConvertFields.vue'
+import type { SheetTableConfigPublication } from '../../features/sheet-tables/sheet-table-config.ts'
+import { sheetTableConditionDraft, sheetTableConditionInfoFromDraft } from '../../features/sheet-tables/sheet-table-condition-draft.ts'
 import { sheetFilterColumnHiddenRows } from '../../features/sheet-sort-filter/sort-filter-engine.ts'
+import { SHEET_TABLE_FILTER_COMMANDS, sheetTableAutoFilterRange, sheetTableDataRows, sheetTableFilterSource } from '../../features/sheet-tables/sheet-table-filter.ts'
+import { SHEET_TABLE_COLUMN_COMMANDS, SheetTableColumnMergeConfirmationError, type SheetTableColumnCommandInput,
+  type SheetTableColumnPublication } from '../../features/sheet-tables/sheet-table-columns.ts'
 
 const props = withDefaults(defineProps<{
   open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; sourceRange: string; initialMode?: 'filter' | 'sort'
-  sourcePrimary?: { row: number; column: number }; initialColumn?: number; editable?: boolean
+  sourcePrimary?: { row: number; column: number }; initialColumn?: number; tableId?: string; editable?: boolean
   requestSortRange?: (input: PanelSortRangeSelection) => boolean; assertCurrent?: (revision?: number) => void
 }>(), { initialMode: 'filter', editable: true })
-const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [] }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [structure?: SheetTableConfigPublication] }>()
 const formId = useId()
 const { token } = theme.useToken()
 const mode = ref<'filter' | 'sort'>('filter')
 const address = ref(''), error = ref(''), status = ref(''), busy = ref(false)
 const range = ref<CellRange>(), fields = ref<DataPanelField[]>([]), values = ref<DataPanelValue[]>([])
 const revision = ref(0), columns = ref<Record<number, SheetFilterCriteria>>({}), column = ref(0)
-const kind = ref<'values' | 'condition' | 'color' | 'compound'>('values'), selectedKeys = ref<string[]>([]), search = ref(''), page = ref(0)
+const kind = ref<'values' | 'condition' | 'color' | 'compound' | 'tableCondition'>('values'), selectedKeys = ref<string[]>([]), search = ref(''), page = ref(0)
+const tableCondition = ref(sheetTableConditionDraft())
+const columnConfirmation = ref<{ action: 'insert' | 'remove'; input: SheetTableColumnCommandInput; merges: number }>()
 const compoundJoin = ref<'and' | 'or'>('or'), firstCondition = ref(sheetFilterConditionDraft()), secondCondition = ref(sheetFilterConditionDraft())
 const fillColors = ref<DataPanelColor[]>([]), textColors = ref<DataPanelColor[]>([])
 const selectedFillColors = ref<Array<string | null>>([]), selectedTextColors = ref<string[]>([])
@@ -43,11 +54,21 @@ const sortSource = ref<CellRange>(), sortPrimary = ref<{ row: number; column: nu
 const formDisabled = computed(() => !props.editable || busy.value)
 const controlsDisabled = computed(() => formDisabled.value || composing.value)
 let generation = 0, controller: AbortController | undefined
-const sheet = computed(() => {
+const worksheet = computed(() => {
   modelReadVersion.value
   return props.studio.getWorkbookModel(props.workbookId)?.sheets.find(item => item.id === props.sheetId)
 })
+const table = computed(() => {
+  modelReadVersion.value
+  return props.tableId ? props.studio.getWorkbookModel(props.workbookId)?.tables?.find(table => table.id === props.tableId && table.sheetId === props.sheetId) : undefined
+})
+const sheet = computed(() => worksheet.value && table.value ? sheetTableFilterSource(worksheet.value, table.value,
+  props.studio.getWorkbookModel(props.workbookId)) : worksheet.value)
+const dataRows = computed(() => table.value ? sheetTableDataRows(table.value) : undefined)
 const fieldOptions = computed(() => fields.value.map(field => ({ label: field.label, value: field.column })))
+const filterOptions = computed(() => [{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' },
+  { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' },
+  ...(props.tableId || kind.value === 'tableCondition' ? [{ label: '表格日期、动态与逻辑条件', value: 'tableCondition' }] : [])])
 const valueTree = computed(() => buildSheetFilterValueTree(values.value, props.studio.regionalSettings.region.value))
 const filteredValueTree = computed(() => searchSheetFilterValueTree(valueTree.value, search.value, values.value))
 const hasDateGroups = computed(() => values.value.some(item => item.calendar !== undefined))
@@ -74,7 +95,9 @@ const operators: Array<{ label: string; value: SheetFilterConditionOperator }> =
 function requireRange(): CellRange {
   assertPanelCurrent(revision.value)
   if (!sheet.value) throw new Error('目标工作表已关闭。')
-  const parsed = parseDataPanelRange(sheet.value, address.value)
+  if (props.tableId && !table.value) throw new Error('目标表格已移除。')
+  if (table.value && address.value !== dataPanelAddress(table.value.range)) throw new Error('表格范围已更改，请重新打开表格面板。')
+  const parsed = table.value ? sheetTableAutoFilterRange(table.value) : parseDataPanelRange(sheet.value, address.value)
   if (!range.value || dataPanelAddress(parsed) !== dataPanelAddress(range.value)) throw new Error('数据区域已改变，请先读取字段。')
   return parsed
 }
@@ -84,7 +107,7 @@ function assertPanelCurrent(expectedRevision?: number): void {
 }
 function close(): void {
   if (composing.value) return
-  generation++; controller?.abort(); controller = undefined; busy.value = false
+  generation++; controller?.abort(); controller = undefined; busy.value = false; columnConfirmation.value = undefined
   emit('update:open', false)
 }
 function beginSortRange(): void {
@@ -116,12 +139,13 @@ function loadColumn(): void {
   if (!sheet.value || !range.value) return
   const workbook = props.studio.getWorkbookModel(props.workbookId)
   if (!workbook) return
-  values.value = readDataPanelValues(sheet.value, range.value, column.value, workbook)
-  fillColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'fill')
-  textColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'text')
+  values.value = readDataPanelValues(sheet.value, range.value, column.value, workbook, dataRows.value)
+  fillColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'fill', dataRows.value)
+  textColors.value = readDataPanelColors(workbook, sheet.value, range.value, column.value, 'text', dataRows.value)
   const criterion = columns.value[column.value]
   kind.value = criterion?.kind ?? 'values'
-  selectedKeys.value = readDataPanelSelectedValueKeys(sheet.value, range.value, column.value, values.value, criterion, workbook)
+  tableCondition.value = sheetTableConditionDraft(criterion?.kind === 'tableCondition' ? criterion.filterInfo : undefined)
+  selectedKeys.value = readDataPanelSelectedValueKeys(sheet.value, range.value, column.value, values.value, criterion, workbook, dataRows.value)
   compoundJoin.value = criterion?.kind === 'compound' ? criterion.join : 'or'
   firstCondition.value = sheetFilterConditionDraft(criterion?.kind === 'compound' ? criterion.conditions[0] : criterion?.kind === 'condition' ? criterion : undefined)
   secondCondition.value = sheetFilterConditionDraft(criterion?.kind === 'compound' ? criterion.conditions[1] : undefined)
@@ -141,9 +165,12 @@ function loadFields(): void {
     assertPanelCurrent()
     modelReadVersion.value++
     if (!sheet.value) throw new Error('目标工作表已关闭。')
-    const parsed = parseDataPanelRange(sheet.value, address.value)
+    if (props.tableId && !table.value) throw new Error('目标表格已移除。')
+    const parsed = table.value ? sheetTableAutoFilterRange(table.value) : parseDataPanelRange(sheet.value, address.value)
+    if (table.value) address.value = dataPanelAddress(table.value.range)
     range.value = parsed
     fields.value = readDataPanelFields(sheet.value, parsed, hasHeader.value)
+    if (table.value) fields.value = fields.value.map((field, index) => ({ ...field, label: table.value!.columns[index]?.name ?? field.label }))
     const filter = sheet.value.autoFilter
     columns.value = filter && dataPanelAddress(filter.range) === dataPanelAddress(parsed) ? JSON.parse(JSON.stringify(filter.columns)) : {}
     if (!fields.value.some(field => field.column === column.value)) column.value = fields.value[0]!.column
@@ -160,7 +187,7 @@ watch(kind, (next, previous) => {
   if (next !== 'values' || previous === 'values' || !sheet.value || !range.value) return
   const criterion = columns.value[column.value]
   if (criterion && criterion.kind !== 'values' && sheetFilterColumnHiddenRows(sheet.value, range.value, column.value, criterion,
-    props.studio.getWorkbookModel(props.workbookId)).size) selectedKeys.value = []
+    props.studio.getWorkbookModel(props.workbookId), dataRows.value).size) selectedKeys.value = []
 })
 watch(search, () => { page.value = 0 })
 watch([filteredValueTree, search], ([nodes, query]) => {
@@ -171,19 +198,31 @@ watch([filteredValueTree, search], ([nodes, query]) => {
 const checkValueTree: TreeEmits['check'] = (_checked, info) => {
   if (!controlsDisabled.value && typeof info.node.key === 'string') selectedKeys.value = toggleSheetFilterValueTreeNode(filteredValueTree.value, selectedKeys.value, info.node.key)
 }
-watch(hasHeader, () => { if (sheet.value && range.value) fields.value = readDataPanelFields(sheet.value, range.value, hasHeader.value) })
-watch(mode, value => { if (value === 'sort' && props.open && !sortRangeReady.value) beginSortRange() })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.initialMode, () => props.initialColumn], () => {
+watch(hasHeader, () => { if (!table.value && sheet.value && range.value) fields.value = readDataPanelFields(sheet.value, range.value, hasHeader.value) })
+watch(mode, value => { if (value === 'sort' && props.open && !sortRangeReady.value && !props.tableId) beginSortRange() })
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.initialMode, () => props.initialColumn, () => props.tableId], () => {
   generation++; controller?.abort(); busy.value = false
+  columnConfirmation.value = undefined
   if (!props.open) return
   composing.value = false; sortRangeReady.value = false; choosingRange.value = false
   mode.value = props.initialMode; hasHeader.value = true; error.value = ''; status.value = ''; keys.value = []
   if (props.initialColumn !== undefined) column.value = props.initialColumn
-  if (mode.value === 'sort') { beginSortRange(); return }
+  else if (props.tableId && props.sourcePrimary) column.value = props.sourcePrimary.column
+  if (mode.value === 'sort' && !props.tableId) { beginSortRange(); return }
   try {
     assertPanelCurrent(); modelReadVersion.value++
     if (!sheet.value) throw new Error('目标工作表已关闭。')
-    address.value = sheet.value.autoFilter ? dataPanelAddress(sheet.value.autoFilter.range)
+    if (props.tableId && !table.value) throw new Error('目标表格已移除。')
+    if (table.value) {
+      hasHeader.value = table.value.showHeaderRow; sortRangeReady.value = true
+      keys.value = (table.value.sortInfo?.criteria ?? []).flatMap(key => {
+        const index = table.value!.columns.findIndex(column => column.id === key.columnId)
+        return index < 0 ? [] : [{ column: table.value!.range.startCol + index, direction: key.direction }]
+      })
+      locale.value = table.value.sortInfo?.locale ?? 'zh-CN'
+      if (!keys.value.length) keys.value = [{ column: column.value, direction: 'ascending' }]
+    }
+    address.value = table.value ? dataPanelAddress(table.value.range) : sheet.value.autoFilter ? dataPanelAddress(sheet.value.autoFilter.range)
       : dataPanelAddress(prepareSmartSheetFilterRange(sheet.value, parseDataPanelSourceRange(sheet.value, props.sourceRange)))
     loadFields()
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
@@ -204,11 +243,69 @@ function configure(columnsInput: Record<number, SheetFilterCriteria>, remove = f
     }
   }
   assertCurrent()
-  const accepted = props.studio.executeCommandSync(CONFIGURE_SHEET_FILTER_COMMAND, bindWorkbookCommandGuard({ unitId: props.workbookId,
-    sheetId: props.sheetId, range: remove ? null : selectedRange, columns: columnsInput, expectedRevision }, assertCurrent))
+  const accepted = props.tableId ? props.studio.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.configure, bindWorkbookCommandGuard({ unitId,
+    sheetId, tableId: props.tableId, columns: columnsInput, remove, expectedRevision, expectedHistoryGeneration: historyGeneration,
+    expectedUserId: userId, host: 'workbench' }, assertCurrent))
+    : props.studio.executeCommandSync(CONFIGURE_SHEET_FILTER_COMMAND, bindWorkbookCommandGuard({ unitId,
+      sheetId, range: remove ? null : selectedRange, columns: columnsInput, expectedRevision }, assertCurrent))
   if (!accepted) return false
   loadFields(); emit('changed')
   return true
+}
+function reapplyTableFilter(): void {
+  if (controlsDisabled.value || !props.tableId) return
+  try {
+    requireRange()
+    props.studio.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.reapply, bindWorkbookCommandGuard({ unitId: props.workbookId, sheetId: props.sheetId,
+      tableId: props.tableId, expectedRevision: revision.value, expectedHistoryGeneration: props.studio.editor.history.captureSavepoint(props.workbookId).generation,
+      expectedUserId: props.studio.currentUserId, host: 'workbench' }, () => assertPanelCurrent(revision.value)))
+    loadFields(); emit('changed'); status.value = `表格筛选已重新应用，隐藏 ${hiddenCount.value} 行。`
+  } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
+}
+function runTableColumn(action: 'left' | 'right' | 'remove'): void {
+  if (controlsDisabled.value || !table.value) return
+  try {
+    requireRange()
+    publishTableColumn(action === 'remove' ? 'remove' : 'insert', { unitId: props.workbookId, sheetId: props.sheetId, tableId: table.value.id,
+      index: column.value + (action === 'right' ? 1 : 0), count: 1, host: 'workbench', expectedRevision: revision.value,
+      expectedHistoryGeneration: props.studio.editor.history.captureSavepoint(props.workbookId).generation, expectedUserId: props.studio.currentUserId })
+  } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
+}
+function receiveTableRowChange(structure?: SheetTableColumnPublication): void {
+  if (structure) { emit('changed', structure); close() }
+  else { loadFields(); emit('changed') }
+}
+function receiveTableConfigChange(structure: SheetTableConfigPublication): void { emit('changed', structure); close() }
+function publishTableColumn(action: 'insert' | 'remove', input: SheetTableColumnCommandInput): void {
+  const version = generation, studio = props.studio
+  assertPanelCurrent(input.expectedRevision)
+  try {
+    const changed = studio.executeCommandSync(SHEET_TABLE_COLUMN_COMMANDS[action], bindWorkbookCommandGuard(input, () => {
+      assertPanelCurrent(input.expectedRevision)
+      if (version !== generation || props.studio !== studio || props.workbookId !== input.unitId || props.sheetId !== input.sheetId || props.tableId !== input.tableId) throw new Error('表格列宿主已切换。')
+    }))
+    if (!changed || version !== generation || props.studio !== studio || props.workbookId !== input.unitId || props.sheetId !== input.sheetId || props.tableId !== input.tableId) return
+    const table = studio.getWorkbookModel(input.unitId)?.tables?.find(table => table.id === input.tableId && table.sheetId === input.sheetId)
+    const nextRevision = studio.getWorkbookRevision(input.unitId)
+    if (table && nextRevision === (input.expectedRevision ?? -1) + 1 && studio.currentUserId === input.expectedUserId
+      && studio.editor.history.captureSavepoint(input.unitId).generation === input.expectedHistoryGeneration) {
+      emit('changed', { unitId: input.unitId, sheetId: table.sheetId, tableId: table.id, baseRevision: input.expectedRevision!, revision: nextRevision,
+        historyGeneration: input.expectedHistoryGeneration!, userId: studio.currentUserId, range: { ...table.range }, columnIds: table.columns.map(column => column.id),
+        primary: { row: table.range.startRow, column: Math.min(input.index, table.range.endCol) } })
+    }
+    close()
+  } catch (failure) {
+    if (failure instanceof SheetTableColumnMergeConfirmationError && !input.dismantlePartialMerges) {
+      columnConfirmation.value = { action, input: { ...input }, merges: failure.ranges.length }; return
+    }
+    throw failure
+  }
+}
+function confirmTableColumn(): void {
+  const confirmation = columnConfirmation.value
+  if (!confirmation || controlsDisabled.value) return
+  try { publishTableColumn(confirmation.action, { ...confirmation.input, dismantlePartialMerges: true }) }
+  catch (failure) { columnConfirmation.value = undefined; error.value = failure instanceof Error ? failure.message : String(failure) }
 }
 function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): void {
   if (controlsDisabled.value) return
@@ -216,9 +313,14 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): v
     let next = { ...columns.value }
     if (action === 'apply') {
       let criterion: SheetFilterCriteria | undefined
-      if (kind.value === 'values') criterion = { kind: 'values', selectedItems: matched.value.filter(item => selectedKeys.value.includes(item.key)).map(item => item.value) }
+      if (kind.value === 'values') {
+        const original = columns.value[column.value]
+        criterion = { kind: 'values', selectedItems: matched.value.filter(item => selectedKeys.value.includes(item.key)).map(item => item.value),
+          ...(original?.kind === 'values' && original.comparison === 'tableText' ? { comparison: 'tableText' as const } : {}) }
+      }
       else if (kind.value === 'condition') criterion = { kind: 'condition', operator: operator.value, ...(needsValue.value ? { value: parseDataPanelScalar(expected.value, valueType.value) } : {}), ...(needsSecond.value ? { secondValue: parseDataPanelScalar(second.value, valueType.value) } : {}), caseSensitive: caseSensitive.value }
       else if (kind.value === 'compound') criterion = sheetCompoundFilterFromDrafts(compoundJoin.value, [firstCondition.value, secondCondition.value])
+      else if (kind.value === 'tableCondition') criterion = { kind: 'tableCondition', filterInfo: sheetTableConditionInfoFromDraft(tableCondition.value) }
       else if (selectedFillColors.value.length) criterion = { kind: 'color', cellFillColors: [...selectedFillColors.value] }
       else if (selectedTextColors.value.length) criterion = { kind: 'color', cellTextColors: [...selectedTextColors.value] }
       if (criterion) next[column.value] = criterion
@@ -226,7 +328,7 @@ function runFilter(action: 'apply' | 'clear-column' | 'clear-all' | 'remove'): v
     } else if (action === 'clear-column') delete next[column.value]
     else next = {}
     if (!configure(next, action === 'remove')) return
-    status.value = action === 'remove' ? '已移除筛选区域。' : `筛选已应用，隐藏 ${hiddenCount.value} 行；手动隐藏的行保持不变。`
+    status.value = action === 'remove' ? (props.tableId ? '已移除表格筛选并隐藏筛选按钮。' : '已移除筛选区域。') : `筛选已应用，隐藏 ${hiddenCount.value} 行；手动隐藏的行保持不变。`
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }
 function toggle(key: string): void {
@@ -258,12 +360,17 @@ async function applySort(): Promise<void> {
     const worksheet = FOffice.newAPI(props.studio).getWorkbook(props.workbookId)?.getSheetBySheetId(props.sheetId)
     if (!worksheet) throw new Error('目标工作表已关闭。')
     const expectedRevision = revision.value
-    await worksheet.sortRange(address.value, criteria, { hasHeader: hasHeader.value, locale: locale.value, signal: task.signal,
+    const sortOptions = { hasHeader: hasHeader.value, locale: locale.value, signal: task.signal,
       assertCurrent: () => {
         task.signal.throwIfAborted()
         if (version !== generation) throw new Error('排序请求已被替换，旧结果没有应用。')
         assertPanelCurrent(expectedRevision)
-      }, onProgress: progress => { if (version === generation && props.editable) status.value = `正在排序：${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}` } })
+      }, onProgress: (progress: import('../../compute/protocol.ts').ComputeProgress) => { if (version === generation && props.editable) status.value = `正在排序：${progress.processed.toLocaleString()} / ${progress.total.toLocaleString()}` } }
+    if (props.tableId) {
+      const target = worksheet.getTableById(props.tableId)
+      if (!target) throw new Error('排序的表格已移除。')
+      await target.sort(criteria, sortOptions)
+    } else await worksheet.sortRange(address.value, criteria, sortOptions)
     if (version !== generation) return
     loadFields(); status.value = '已完成排序，可通过文档撤销恢复。'; emit('changed')
   } catch (failure) { if (version === generation) {
@@ -275,7 +382,7 @@ async function applySort(): Promise<void> {
 </script>
 
 <template>
-  <Modal :open="open" :title="choosingRange ? '排序区域' : '排序与筛选'" :footer="null" :width="choosingRange ? 400 : 700" :keyboard="!composing" @cancel="close">
+  <Modal :open="open" :title="choosingRange ? '排序区域' : table ? `${table.name} · 排序与筛选` : '排序与筛选'" :footer="null" :width="choosingRange ? 400 : 700" :keyboard="!composing" @cancel="close">
     <Form layout="vertical" class="sheet-data-panel" :style="{ '--data-border': token.colorBorderSecondary, '--data-error': token.colorError }"
       :disabled="formDisabled" :aria-busy="busy" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
       <p v-if="error" class="data-error" role="alert">{{ error }}</p><p v-if="status" role="status">{{ status }}</p>
@@ -290,11 +397,19 @@ async function applySort(): Promise<void> {
       </template>
       <template v-else>
       <Segmented v-model:value="mode" :options="[{ label: '筛选设置', value: 'filter' }, { label: '排序设置', value: 'sort' }]" :disabled="controlsDisabled" aria-label="筛选或排序设置" />
-      <FormItem label="数据区域"><Input v-model:value="address" aria-label="排序筛选数据区域" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
+      <p v-if="table">只处理此表格的数据行，标题行和汇总行保持原位。</p>
+      <FormItem label="数据区域"><Input v-model:value="address" aria-label="排序筛选数据区域" :readonly="!!table" :disabled="formDisabled" placeholder="A1:C20" @press-enter="loadFields" /></FormItem>
       <Button :disabled="controlsDisabled" @click="loadFields">读取字段</Button>
+      <SheetTableConfigFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :revision="revision" :column="column"
+        :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @completed="close" @error="message => { error = message }" />
+      <SheetTableConvertFields v-if="tableId" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table-id="tableId" :table="table" :revision="revision"
+        :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @converted="close" @error="message => { error = message }" />
       <template v-if="fields.length && mode === 'filter'">
         <FormItem label="筛选字段"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
-        <FormItem label="筛选方式"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="[{ label: '按值选择', value: 'values' }, { label: '按条件筛选', value: 'condition' }, { label: '自定义复合条件', value: 'compound' }, { label: '按颜色筛选', value: 'color' }]" /></FormItem>
+        <div v-if="table" class="data-actions"><Button :disabled="controlsDisabled" @click="runTableColumn('left')">在左侧插入表格列</Button><Button :disabled="controlsDisabled" @click="runTableColumn('right')">在右侧插入表格列</Button><Button danger :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">删除此表格列</Button></div>
+        <SheetTableRowFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
+          :revision="revision" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableRowChange" @error="message => { error = message }" />
+        <FormItem label="筛选方式"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
         <template v-if="kind === 'values'">
           <FormItem label="搜索筛选值"><Input v-model:value="search" aria-label="搜索筛选值" placeholder="搜索字段值" /></FormItem>
           <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = matched.map(item => item.key)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = []">全不选</Button><span>{{ matched.filter(item => selectedKeys.includes(item.key)).length }} / {{ matched.length }} 个值</span></div>
@@ -323,6 +438,7 @@ async function applySort(): Promise<void> {
           <SheetFilterConditionFields v-model:draft="secondCondition" :index="2" :disabled="formDisabled" :blocked="composing" />
           <p>文本条件中，? 匹配一个字符，* 匹配任意数量的字符。</p>
         </template>
+        <SheetTableConditionFields v-else-if="kind === 'tableCondition'" v-model:draft="tableCondition" :disabled="formDisabled" :blocked="composing" />
         <template v-else>
           <FormItem label="填充颜色">
             <div class="data-values"><Checkbox v-for="item in fillColors" :key="item.key" :aria-label="`填充颜色 ${item.label}`" :checked="selectedFillColors.includes(item.value)" :disabled="controlsDisabled" @change="toggleColor(item, 'fill')">
@@ -335,10 +451,10 @@ async function applySort(): Promise<void> {
             </Checkbox><span v-if="!textColors.length">没有可选颜色</span></div>
           </FormItem>
         </template>
-        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">移除筛选区域</Button></div>
+        <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
       </template>
       <template v-if="fields.length && mode === 'sort'">
-        <FormItem label="数据包含标题行"><Switch v-model:checked="hasHeader" aria-label="排序包含标题行" :disabled="controlsDisabled" /></FormItem>
+        <FormItem label="数据包含标题行"><Switch v-model:checked="hasHeader" aria-label="排序包含标题行" :disabled="controlsDisabled || !!table" /></FormItem>
         <FormItem label="比较语言"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
         <div v-for="(key, index) in keys" :key="index" class="data-sort-key">
           <FormItem class="data-sort-item" :label="`排序字段 ${index + 1}`"><Select :id="`${formId}-field-${index}`" v-model:value="key.column" :aria-label="`排序字段 ${index + 1}`" :disabled="formDisabled" :options="fieldOptions" /></FormItem>
@@ -349,6 +465,10 @@ async function applySort(): Promise<void> {
       </template>
       </template>
     </Form>
+  </Modal>
+  <Modal :open="!!columnConfirmation" title="拆分合并并移动表格列" :footer="null" :width="420" :keyboard="!composing" @cancel="!composing && (columnConfirmation = undefined)">
+    <p>移动尾部需要拆分 {{ columnConfirmation?.merges }} 个跨越表格行带的合并单元格。拆分和表格列更改将一起执行，可通过一次撤销恢复。</p>
+    <div class="data-actions"><Button :disabled="composing" @click="columnConfirmation = undefined">取消</Button><Button type="primary" :disabled="controlsDisabled" @click="confirmTableColumn">确认拆分并继续</Button></div>
   </Modal>
 </template>
 

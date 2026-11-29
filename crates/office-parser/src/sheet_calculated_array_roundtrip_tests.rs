@@ -1,0 +1,114 @@
+use super::{parsed, rewrite};
+use serde_json::{Value, json};
+
+fn model() -> Value {
+    json!({ "kind": "workbook", "sheets": [{ "id": "data", "name": "Data", "cells": {
+        "0:0": { "row": 0, "col": 0, "value": "X" }, "0:1": { "row": 0, "col": 1, "value": "Y" },
+        "1:0": { "row": 1, "col": 0, "value": 10 },
+        "1:1": { "row": 1, "col": 1, "value": 20, "formula": "=SUM(A2:A2)*2", "cachedDataType": "number",
+            "metadata": { "nativeFormula": { "type": "array", "formula": "=SUM(A2:A2)*2", "attributes": { "aca": "1" } },
+                "tableCalculatedColumn": { "tableId": "orders", "columnId": "y", "formulaIsArray": true, "formula": "=SUM(A2:A2)*2" } } }
+    } }], "tables": [{ "id": "orders", "name": "Orders", "sheetId": "data", "range": { "startRow": 0, "endRow": 1, "startCol": 0, "endCol": 1 },
+        "showHeaderRow": true, "showTotalsRow": false, "columns": [{ "id": "x", "name": "X" }, { "id": "y", "name": "Y", "formula": "=SUM(A2:A2)*2", "formulaIsArray": true }] }] })
+}
+fn encode(value: &Value) -> Vec<u8> { office_writer::export_xlsx_bytes(&value.to_string()).unwrap().0 }
+fn cell(reopened: &Value) -> &Value { reopened["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 1 && cell["col"] == 1).unwrap() }
+
+#[test]
+fn per_cell_array_intent_writes_a_real_cse_anchor_and_reopens_current_formula_attributes() {
+    let reopened = parsed(&encode(&model())); let source = &cell(&reopened)["nativeFormula"];
+    assert_eq!(source["type"], "array"); assert_eq!(source["reference"], "B2"); assert_eq!(source["formula"], "=SUM(A2:A2)*2");
+    assert_eq!(source["attributes"]["aca"], "1");
+    assert_eq!(reopened["payload"]["data"]["tables"][0]["columns"][1]["formulaIsArray"], true);
+}
+
+#[test]
+fn stopping_future_calculated_fill_keeps_existing_native_cse_cells() {
+    let mut value = model(); value["tables"][0]["columns"][1]["formula"] = json!("");
+    value["tables"][0]["columns"][1].as_object_mut().unwrap().remove("formulaIsArray");
+    assert_eq!(cell(&parsed(&encode(&value)))["nativeFormula"]["reference"], "B2");
+}
+
+#[test]
+fn a_generated_table_marker_requires_the_real_data_column_and_matching_formula_without_reviving_stale_intent() {
+    let mut value = model(); value["sheets"][0]["cells"]["1:1"]["metadata"].as_object_mut().unwrap().remove("nativeFormula");
+    assert_eq!(cell(&parsed(&encode(&value)))["nativeFormula"]["type"], "array");
+    for marker in [json!({ "tableId": "orders", "columnId": "missing", "formulaIsArray": true, "formula": "=SUM(A2:A2)*2" }),
+        json!({ "tableId": "orders", "columnId": "y", "formulaIsArray": true, "formula": "=Old()" })] {
+        value["sheets"][0]["cells"]["1:1"]["metadata"]["tableCalculatedColumn"] = marker;
+        let reopened = parsed(&encode(&value)); assert!(cell(&reopened).get("nativeFormula").is_none());
+        assert_eq!(cell(&reopened)["formula"].as_str().unwrap().trim_start_matches('='), "SUM(A2:A2)*2");
+    }
+}
+
+#[test]
+fn external_array_text_or_type_edits_take_precedence_over_old_table_definitions() {
+    let bytes = encode(&model());
+    let text = rewrite(&bytes, |xml| xml.replace("SUM(A2:A2)*2</f>", "SUM(A2:A2)*3</f>"));
+    assert_eq!(cell(&parsed(&text))["nativeFormula"]["formula"], "=SUM(A2:A2)*3");
+    let ordinary = rewrite(&bytes, |xml| xml.replace(" t=\"array\" ref=\"B2\"", ""));
+    assert!(cell(&parsed(&ordinary)).get("nativeFormula").is_none());
+}
+
+#[test]
+fn a_real_multi_cell_array_range_is_retained_as_source_and_lossy_export_is_rejected() {
+    let bytes = rewrite(&encode(&model()), |xml| xml.replace("ref=\"B2\"", "ref=\"B2:C3\""));
+    assert_eq!(cell(&parsed(&bytes))["nativeFormula"]["reference"], "B2:C3");
+    let mut value = model(); value["sheets"][0]["cells"]["1:1"]["metadata"]["unresolvedNativeFormula"] = json!({ "type": "array", "formula": "=SUM(A2:A2)*2", "reference": "B2:C3" });
+    assert!(office_writer::export_xlsx_bytes(&value.to_string()).is_err());
+}
+
+#[test]
+fn array_attribute_xml_is_preserved_and_invalid_managed_attributes_are_not_injected() {
+    for attributes in [json!({ "t": "shared" }), json!({ "ref": "A1:B2" }), json!({ "x:foreign": "1" }), json!({ "aca": 1 })] {
+        let mut value = model(); value["sheets"][0]["cells"]["1:1"]["metadata"]["nativeFormula"]["attributes"] = attributes;
+        assert!(office_writer::export_xlsx_bytes(&value.to_string()).is_err());
+    }
+}
+
+fn totals_model() -> Value {
+    let mut value = model(); value["tables"][0]["range"]["endRow"] = json!(2); value["tables"][0]["showTotalsRow"] = json!(true);
+    value["tables"][0]["columns"][1]["totalsRowFunction"] = json!("custom");
+    value["tables"][0]["columns"][1]["totalsRowFormula"] = json!("=SUM(B2)");
+    value["tables"][0]["columns"][1]["totalsRowFormulaIsArray"] = json!(true);
+    value["sheets"][0]["cells"]["2:1"] = json!({"row":2,"col":1,"formula":"=SUM(B2)","value":20,
+        "metadata":{"nativeFormula":{"type":"array","formula":"=SUM(B2)"}}});
+    value
+}
+fn totals_part(bytes: &[u8], name: &str) -> office_io_common::conditional_format_xml::Element {
+    use std::io::{Cursor, Read};
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut xml = String::new();
+    archive.by_name(name).unwrap().read_to_string(&mut xml).unwrap(); office_io_common::conditional_format_xml::parse(&xml).unwrap()
+}
+
+#[test]
+fn single_cell_totals_cse_and_table_formula_array_intent_roundtrip_independently_of_the_data_column() {
+    let bytes = encode(&totals_model()); let reopened = parsed(&bytes); let current = &reopened["payload"]["data"];
+    let column = &current["tables"][0]["columns"][1]; assert_eq!(column["totalsRowFormulaIsArray"], true); assert_eq!(column["formulaIsArray"], true);
+    let footer = current["sheets"][0]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 2 && cell["col"] == 1).unwrap();
+    assert_eq!(footer["nativeFormula"]["reference"], "B3"); assert_eq!(footer["nativeFormula"]["formula"], "=SUM(B2)");
+    let table = totals_part(&bytes, "xl/tables/table1.xml"); let columns = table.child("tableColumns").unwrap();
+    assert_eq!(columns.children[1].child("totalsRowFormula").unwrap().attrs["array"], "1");
+}
+
+#[test]
+fn explicit_false_totals_array_clears_the_native_type_without_changing_data_cse_or_reviving_old_worksheet_intent() {
+    let mut value = totals_model(); let bytes = encode(&value);
+    let native = totals_part(&bytes, "xl/tables/table1.xml").render();
+    value["tables"][0]["officeSource"] = json!({"partName":"xl/tables/table1.xml","xml":native});
+    value["tables"][0]["columns"][1]["totalsRowFormulaIsArray"] = json!(false);
+    value["sheets"][0]["cells"]["2:1"]["metadata"] = json!({});
+    let output = encode(&value); let current = parsed(&output);
+    assert_eq!(current["payload"]["data"]["tables"][0]["columns"][1]["totalsRowFormulaIsArray"], false);
+    let cells = current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
+    assert!(cells.iter().find(|cell| cell["row"] == 2 && cell["col"] == 1).unwrap().get("nativeFormula").is_none());
+    assert!(cells.iter().find(|cell| cell["row"] == 1 && cell["col"] == 1).unwrap()["nativeFormula"].is_object());
+}
+
+#[test]
+fn current_external_totals_array_type_and_unmodeled_attributes_are_read_from_the_actual_table_xml() {
+    let bytes = super::rewrite_part(&encode(&totals_model()), "xl/tables/table1.xml", |xml| xml.replace("<totalsRowFormula array=\"1\">", "<totalsRowFormula array=\"0\" vendor=\"retained\">"));
+    let current = parsed(&bytes); let column = &current["payload"]["data"]["tables"][0]["columns"][1];
+    assert_eq!(column["totalsRowFormulaIsArray"], false);
+    assert!(current["payload"]["data"]["tables"][0]["officeSource"]["xml"].as_str().unwrap().contains("vendor=\"retained\""));
+}

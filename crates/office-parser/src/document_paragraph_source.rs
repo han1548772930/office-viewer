@@ -10,6 +10,12 @@ use zip::ZipArchive;
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 use crate::document_story_source::{SourceAddress, collect, stories};
 
+#[path = "document_heading_source.rs"]
+mod heading_source;
+
+#[path = "document_tab_source.rs"]
+mod tab_source;
+
 fn scope(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut result = inherited.clone();
     result.extend(node.namespaces.iter().map(|(prefix, namespace)| (prefix.clone(), namespace.clone())));
@@ -31,6 +37,8 @@ fn property(node: Option<&Element>, tag: &str, xml: &str, style_id: Option<&str>
 
 pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut archive: Option<&mut ZipArchive<Cursor<&[u8]>>>) -> Result<Vec<String>, String> {
     let canonical = canonical_scope(source)?;
+    let heading_styles = archive.as_mut().map(|archive| heading_source::Styles::read(archive)).transpose()?.unwrap_or_default();
+    let tab_styles = archive.as_mut().map(|archive| tab_source::Styles::read(archive)).transpose()?.unwrap_or_default();
     let sources = stories(source).iter().flat_map(|story| collect(story).paragraphs).collect::<HashMap<_, _>>();
     let mut scopes = HashMap::<String, BTreeMap<String, String>>::new();
     for address in sources.keys() {
@@ -44,7 +52,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
         scopes.insert(address.part.clone(), namespaces);
     }
     fn visit(blocks: &mut [DocumentBlock], inherited_note: Option<i64>, sources: &HashMap<SourceAddress, &duke_pages::ParagraphNode>,
-        scopes: &HashMap<String, BTreeMap<String, String>>, warnings: &mut Vec<String>) {
+        scopes: &HashMap<String, BTreeMap<String, String>>, heading_styles: &heading_source::Styles, tab_styles:&tab_source::Styles, warnings: &mut Vec<String>) {
         for block in blocks {
             let note_id = block.note_id.or(inherited_note);
             let paragraph = matches!(&block.details, BlockDetails::Paragraph(_))
@@ -63,7 +71,16 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                 let style_id = properties.and_then(|properties| properties.child("pStyle")).and_then(|style| style.attribute("val"))
                                     .or_else(|| source.style.as_ref().and_then(|style| style.style_id.as_deref()));
                                 let mut details = block.details.to_json_value();
+                                match heading_source::read(&root, xml, &inherited, heading_styles, source.style.as_ref().and_then(|style| style.style_id.as_deref())) {
+                                    Ok(Some(value)) => details["headingCollapsed"] = json!(value),
+                                    Ok(None) => {},
+                                    Err(error) => warnings.push(format!("DOCX heading collapse for {} could not be mapped: {error}; paragraph source was retained.", block.id)),
+                                }
                                 details["sourceFormat"] = property(properties, "pPr", xml, style_id, &namespaces);
+                                match tab_source::read(&root,xml,&inherited,tab_styles,source.style.as_ref().and_then(|style|style.style_id.as_deref()),source.style.as_ref().and_then(|style|style.tab_stops.as_deref())){
+                                    Ok(Some(value))=>details["officeParagraphTabs"]=value,Ok(None)=>{},
+                                    Err(error)=>warnings.push(format!("DOCX tab/direction source for {} could not be resolved: {error}; complete paragraph source was retained.",block.id)),
+                                }
                                 let mark_scope = properties.map(|properties| scope(properties, &namespaces)).unwrap_or_else(|| namespaces.clone());
                                 details["paragraphMarkSourceFormat"] = property(properties.and_then(|properties| properties.child("rPr")), "rPr", xml, style_id, &mark_scope);
                                 if !xml.contains("fldChar") && !xml.contains("fldSimple") {
@@ -78,10 +95,10 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                     }
                 }
             }
-            visit(&mut block.children, note_id, sources, scopes, warnings);
+            visit(&mut block.children, note_id, sources, scopes, heading_styles, tab_styles, warnings);
         }
     }
     let mut warnings = Vec::new();
-    visit(&mut document.blocks, None, &sources, &scopes, &mut warnings);
+    visit(&mut document.blocks, None, &sources, &scopes, &heading_styles, &tab_styles, &mut warnings);
     Ok(warnings)
 }

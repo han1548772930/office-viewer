@@ -19,6 +19,9 @@ use quick_xml::{Reader, XmlVersion};
 use rxls::{Cell, Workbook};
 use serde_json::{Value, json};
 
+#[path = "document_section_geometry.rs"]
+pub(crate) mod section_geometry;
+
 pub fn parse_office_bytes(bytes: &[u8], file_name: &str) -> Result<ParseEnvelope, ParseFailure> {
     validate_input(bytes, file_name)?;
     let format = detect_format(file_name, bytes);
@@ -59,6 +62,15 @@ fn parse_document_impl(
     format: String,
 ) -> Result<ParseEnvelope, ParseFailure> {
     let is_docx = format == "docx";
+    let mut watermark_restoration = if is_docx {
+        let mut original = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| ParseFailure::office_file(error.to_string()))?;
+        crate::document_watermark::restore(&mut original).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current DOCX author watermark", Some(details),
+        ))?
+    } else { crate::document_watermark::DocumentWatermarkRestoration::default() };
+    // Proven project drawings are removed once from a detached package before
+    // the one Duke parse. Every later story reader sees exactly the same input.
+    let document_input = watermark_restoration.sanitized_package.as_deref().unwrap_or(bytes);
     // DOC defaults and content share one complete conversion. Reading defaults
     // must not call parse_doc/parse_document_model a second time.
     let doc_package = if format == "doc" {
@@ -66,15 +78,15 @@ fn parse_document_impl(
     } else { None };
     // Keep the one native DOCX package through SDT projection, so nested runs
     // resolve the owning story's links/media without parsing the file twice.
-    let docx_package = if is_docx { Some(duke_pages::parse_docx(bytes).map_err(ParseFailure::office_file)?) } else { None };
+    let docx_package = if is_docx { Some(duke_pages::parse_docx(document_input).map_err(ParseFailure::office_file)?) } else { None };
     let mut source_model = match doc_package.as_ref().or(docx_package.as_ref()) {
         Some(package) => build_doc_model(package),
         None => parse_document_model(bytes).map_err(ParseFailure::office_file)?,
     };
     let mut archive = if matches!(format.as_str(), "docx" | "odt") {
-        Some(zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| ParseFailure::office_file(error.to_string()))?)
+        Some(zip::ZipArchive::new(std::io::Cursor::new(document_input)).map_err(|error| ParseFailure::office_file(error.to_string()))?)
     } else { None };
-    let mut format_warnings = Vec::new();
+    let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
     let custom_xml_parts = archive.as_mut().filter(|_| is_docx).map(crate::document_custom_xml::read).transpose()
         .map_err(ParseFailure::office_file)?.flatten();
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
@@ -213,7 +225,7 @@ fn parse_document_impl(
         .map(|(section, (note_properties, suppress_endnotes, _))| {
             let (margin_header, margin_footer) =
                 story_distances(section.section_properties_xml.as_deref().unwrap_or_default());
-            DocumentSectionLayoutPayload {
+            Ok(DocumentSectionLayoutPayload {
                 margin_header,
                 margin_footer,
                 start_node_index: section.start_node_index,
@@ -222,9 +234,10 @@ fn parse_document_impl(
                 footer_sections: section.footer_sections.iter().map(|r| story_reference(&r.part_name, &r.reference_type, false)).collect(),
                 note_properties,
                 suppress_endnotes,
-            }
+                geometry: section_geometry::read(section.section_properties_xml.as_deref(),&note_scope)?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>,String>>().map_err(ParseFailure::office_file)?;
     let even_and_odd_headers = source_model
         .metadata
         .compatibility
@@ -270,7 +283,9 @@ fn parse_document_impl(
         size: bytes.len(),
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
+            document_watermark: watermark_restoration.watermark.take(),
             document,
+            default_tab_stop_twips: source_model.metadata.default_tab_stop_twips,
             numbering_definitions: numbering_restoration.definitions,
             section_layout,
             even_and_odd_headers,
@@ -681,6 +696,11 @@ fn parse_workbook(
     } else {
         crate::sheet_dimension_sidecar::SheetDimensionSidecar::default()
     };
+    let mut formula_source = if format == "xlsx" {
+        crate::sheet_formula_source::SheetFormulaSource::read(bytes).map_err(|details| ParseFailure::new(
+            if details.contains("LIMIT") { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
+            "Could not preserve native array formulas from the XLSX file", Some(details)))?
+    } else { crate::sheet_formula_source::SheetFormulaSource::default() };
     let mut outline_sidecar = if format == "xlsx" {
         crate::sheet_outline_sidecar::SheetOutlineSidecar::read(bytes)
     } else {
@@ -698,7 +718,8 @@ fn parse_workbook(
     let native_filter_hidden_rows = sheets.iter().map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone())).collect::<std::collections::BTreeMap<_, _>>();
     for sheet in &mut sheets {
         validation_sidecar.restore(sheet);
-        dimension_sidecar.restore(sheet);
+        formula_source.restore(sheet);
+        dimension_sidecar.restore(sheet, workbook.date1904);
         outline_sidecar.restore(sheet);
         if let Some(details) = outline_sidecar.failure.as_deref() {
             return Err(outline_import_failure(details));
@@ -736,8 +757,15 @@ fn parse_workbook(
         }
     }
     validation_sidecar.warn_unmatched_rules();
-    table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows);
+    table_sidecar.restore_styles(&mut sheets);
+    table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        print_settings: None,
+        watermark: None,
+        default_font: table_sidecar.default_font,
+        range_themes: table_sidecar.range_themes,
+        range_theme_order: table_sidecar.range_theme_order,
+        native_table_themes: table_sidecar.native_table_themes,
         formula_calendar_source: None,
         sheets,
         pivot_tables: pivot_sidecar.pivot_tables,
@@ -782,9 +810,15 @@ fn parse_workbook(
     warnings.extend(dimension_sidecar.warnings);
     warnings.extend(outline_sidecar.warnings);
     if format == "xlsx" {
+        crate::sheet_watermark_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX watermark", Some(details),
+        ))?;
         warnings.extend(crate::formula_calendar_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
             if details.contains("LIMIT") || details.contains("limit") { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
             "Could not preserve imported formula calendars from the XLSX file", Some(details),
+        ))?);
+        warnings.extend(crate::sheet_print_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX print settings", Some(details),
         ))?);
     }
     if workbook.text_truncated {
@@ -829,6 +863,9 @@ fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut Val
                 },
                 display: cell.formatted.to_owned(),
                 formula,
+                native_formula: None,
+                direct_style_properties: None,
+                authored_style: None,
                 style: sheet
                     .resolved_cell_style(cell.row, cell.col)
                     .as_ref()
@@ -855,8 +892,8 @@ fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut Val
         if known.insert((row, col)) {
             cells.push(CellPayload {
                 row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
-                display: String::new(), formula: None, style: None, rich_text: Vec::new(),
-                hyperlink: None, sparkline: Some(sparkline),
+                display: String::new(), formula: None, native_formula: None, style: None, rich_text: Vec::new(),
+                hyperlink: None, sparkline: Some(sparkline), direct_style_properties: None, authored_style: None,
             });
         }
     }

@@ -1,0 +1,8 @@
+[
+  { "name": "table-default-0", "header": "#6280F9", "first": "#FFFFFF", "second": "#EEF2FF", "last": "#DCE4FF", "text": "#FFFFFF" },
+  { "name": "table-default-1", "header": "#16BDCA", "first": "#FFFFFF", "second": "#EDFAFA", "last": "#AFECEF", "text": "#000000" },
+  { "name": "table-default-2", "header": "#31C48D", "first": "#FFFFFF", "second": "#F3FAF7", "last": "#BCF0DA", "text": "#FFFFFF" },
+  { "name": "table-default-3", "header": "#AC94FA", "first": "#FFFFFF", "second": "#F6F5FF", "last": "#EDEBFE", "text": "#FFFFFF" },
+  { "name": "table-default-4", "header": "#F17EBB", "first": "#FFFFFF", "second": "#FDF2F8", "last": "#FCE8F3", "text": "#FFFFFF" },
+  { "name": "table-default-5", "header": "#F98080", "first": "#FFFFFF", "second": "#FDF2F2", "last": "#FDE8E8", "text": "#FFFFFF" }
+]

@@ -7,6 +7,8 @@ use super::{RangeInput, SheetInput, StyleRegistry, range_ref};
 
 #[path = "xlsx_table_sort.rs"]
 mod sort;
+#[path = "xlsx_table_view.rs"]
+mod view;
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -17,12 +19,29 @@ pub(crate) struct TableInput {
     pub(crate) range: RangeInput,
     #[serde(default)]
     pub(crate) columns: Vec<TableColumnInput>,
+    #[serde(default, deserialize_with = "office_io_common::table_view::deserialize_meta")]
+    pub(crate) meta: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    pub(crate) totals_row_source: Option<office_io_common::table_totals_source::TotalsRowSource>,
     #[serde(default = "default_true")]
     pub(crate) show_header_row: bool,
     #[serde(default)]
     pub(crate) show_totals_row: bool,
+    #[serde(default)]
+    pub(crate) show_auto_filter: Option<bool>,
+    #[serde(default)]
+    pub(crate) sort_info: Option<TableSortInput>,
     #[serde(default = "default_style")]
     pub(crate) style_name: String,
+    #[serde(default)]
+    pub(crate) style_definition: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Derived export binding, distinct from an independent inline definition.
+    #[serde(default)]
+    pub(crate) style_catalog_name: Option<String>,
+    #[serde(default)]
+    pub(crate) native_style_source: Option<office_io_common::table_theme::NativeStyleSource>,
+    #[serde(skip)]
+    pub(crate) theme_projection: Option<office_io_common::table_theme::ThemeState>,
     #[serde(default)]
     #[serde(deserialize_with = "present_optional")]
     pub(super) auto_filter: Option<Option<super::auto_filter::AutoFilterInput>>,
@@ -31,14 +50,21 @@ pub(crate) struct TableInput {
     #[serde(default)]
     pub(crate) office_source: Option<OfficeTableSource>,
     #[serde(default)]
-    show_first_column: Option<bool>,
+    pub(crate) show_first_column: Option<bool>,
     #[serde(default)]
-    show_last_column: Option<bool>,
+    pub(crate) show_last_column: Option<bool>,
     #[serde(default)]
-    show_row_stripes: Option<bool>,
+    pub(crate) show_row_stripes: Option<bool>,
     #[serde(default)]
-    show_column_stripes: Option<bool>,
+    pub(crate) show_column_stripes: Option<bool>,
 }
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TableSortInput { pub(crate) criteria: Vec<TableSortCriterion>, pub(crate) locale: Option<String> }
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TableSortCriterion { pub(crate) column_id: String, pub(crate) direction: office_io_common::table_view::SortDirection }
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -58,7 +84,11 @@ pub(crate) struct TableColumnInput {
     #[serde(default, deserialize_with = "present_optional")]
     pub(crate) totals_row_formula: Option<Option<String>>,
     #[serde(default)]
+    pub(crate) totals_row_formula_is_array: Option<bool>,
+    #[serde(default)]
     show_filter_button: Option<bool>,
+    #[serde(default)]
+    pub(crate) public_source: Option<office_io_common::table_view::PublicColumnSource>,
 }
 
 fn present_optional<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
@@ -114,6 +144,7 @@ pub(crate) fn prepare_identities(tables: &mut [TableInput], reserved: &[u32]) ->
 pub(crate) fn clear_calculation_source(table: &mut TableInput) {
     table.office_table_id = None;
     table.office_source = None;
+    table.totals_row_source = None;
     table.auto_filter = Some(None);
     for (index, column) in table.columns.iter_mut().enumerate() {
         column.id = format!("{}:column:{}", table.id, index + 1);
@@ -121,6 +152,7 @@ pub(crate) fn clear_calculation_source(table: &mut TableInput) {
         column.formula = Some(None);
         column.formula_is_array = None;
         column.totals_row_formula = Some(None);
+        column.totals_row_formula_is_array = None;
         column.totals_row_function = Some(None);
         column.totals_row_label = Some(None);
         column.show_filter_button = None;
@@ -150,6 +182,7 @@ pub(crate) fn validate(tables: &[TableInput], table: &TableInput) -> Result<(), 
         return Err(ExportError::invalid(format!("table {} overlaps another table", table.id)));
     }
     for column in &table.columns {
+        if let Some(source) = &column.public_source { source.validate().map_err(ExportError::invalid)?; }
         for formula in [&column.formula, &column.totals_row_formula].into_iter().flatten().flatten() {
             if formula.len() > 32_768 || !valid_text(formula) { return Err(ExportError::invalid("TABLE_SOURCE_INVALID: invalid table formula")); }
         }
@@ -159,10 +192,11 @@ pub(crate) fn validate(tables: &[TableInput], table: &TableInput) -> Result<(), 
         }
     }
     if let Some(Some(filter)) = &table.auto_filter {
-        super::auto_filter::validate_filter(filter, None, None, false)?;
+        super::auto_filter::validate_filter_scope(filter, None, None, false, table.show_header_row)?;
         let filter_bounds = super::range_bounds(&filter.range).ok_or_else(|| ExportError::invalid("TABLE_SOURCE_INVALID: invalid table filter range"))?;
-        if !table.show_header_row || filter_bounds.0 != start_row || filter_bounds.1 != start_col || filter_bounds.3 != end_col
-            || ![end_row, end_row - u32::from(table.show_totals_row)].contains(&filter_bounds.2) {
+        let data_end = end_row.checked_sub(u32::from(table.show_totals_row)).filter(|end| *end >= start_row).unwrap_or(end_row);
+        if filter_bounds.0 != start_row || filter_bounds.1 != start_col || filter_bounds.3 != end_col
+            || ![end_row, data_end].contains(&filter_bounds.2) {
             return Err(ExportError::invalid("TABLE_SOURCE_INVALID: filter must cover the table header and data columns"));
         }
     }
@@ -194,7 +228,7 @@ pub(crate) fn write(table: &TableInput, id: u32, sheet: &SheetInput, registry: &
         let mut node = original_columns.get(&id).cloned().unwrap_or_else(|| Element::new(native_xml::MAIN_NAMESPACE, "tableColumn"));
         node.set_attr("id", id.to_string()); node.set_attr("name", &column.name);
         patch_formula(&mut node, "calculatedColumnFormula", &column.formula, column.formula_is_array);
-        patch_formula(&mut node, "totalsRowFormula", &column.totals_row_formula, None);
+        patch_formula(&mut node, "totalsRowFormula", &column.totals_row_formula, column.totals_row_formula_is_array);
         patch_attribute(&mut node, "totalsRowLabel", &column.totals_row_label);
         patch_attribute(&mut node, "totalsRowFunction", &column.totals_row_function);
         node.order_children(&["calculatedColumnFormula", "totalsRowFormula", "xmlColumnPr", "extLst"]);
@@ -203,15 +237,19 @@ pub(crate) fn write(table: &TableInput, id: u32, sheet: &SheetInput, registry: &
     columns.replace_children(|child| source::spreadsheet(child, "tableColumn"), replacement);
     root.replace_children(|child| source::spreadsheet(child, "tableColumns"), vec![columns]);
     let mut style = root.child("tableStyleInfo").cloned().unwrap_or_else(|| Element::new(native_xml::MAIN_NAMESPACE, "tableStyleInfo"));
-    style.set_attr("name", &table.style_name);
+    style.set_attr("name", table.theme_projection.as_ref().map_or(table.style_name.as_str(), |theme| theme.native_name.as_str()));
     for (name, flag, default) in [("showFirstColumn", table.show_first_column, false), ("showLastColumn", table.show_last_column, false),
         ("showRowStripes", table.show_row_stripes, true), ("showColumnStripes", table.show_column_stripes, false)] {
         if flag.is_some() || !style.attrs.contains_key(name) { style.set_attr(name, u8::from(flag.unwrap_or(default)).to_string()); }
     }
+    if table.theme_projection.is_some() { style.set_attr("showFirstColumn", "1"); style.set_attr("showLastColumn", "1"); }
     root.replace_children(|child| source::spreadsheet(child, "tableStyleInfo"), vec![style]);
     patch_filter(&mut root, table, &original_order, sheet, registry, warnings)?;
-    patch_filter_snapshot(&mut root, table, registry)?;
     sort::patch(&mut root, original_geometry.as_ref(), table, &original_order)?;
+    view::patch_sort(&mut root, table, warnings)?;
+    root.order_children(&["autoFilter", "sortState", "tableColumns", "tableStyleInfo", "extLst"]);
+    patch_filter_snapshot(&mut root, table, registry)?;
+    view::patch_snapshot(&mut root, table, registry)?;
     root.order_children(&["autoFilter", "sortState", "tableColumns", "tableStyleInfo", "extLst"]);
     root.validate_fragment().map_err(|error| ExportError::invalid(format!("TABLE_SOURCE_LIMIT: {error}")))?;
     Ok(format!("{}{}", xml::DECL, root.render()))
@@ -221,17 +259,19 @@ fn patch_filter_snapshot(root: &mut Element, table: &TableInput, registry: &Styl
     use office_io_common::filter_color::{TABLE_FILTER_NAMESPACE, TABLE_FILTER_EXTENSION_URI};
     let mut extensions = root.child("extLst").cloned().unwrap_or_else(|| Element::new(native_xml::MAIN_NAMESPACE, "extLst"));
     extensions.replace_children(|node| node.is_main("ext") && node.attribute_ns("", "uri") == Some(TABLE_FILTER_EXTENSION_URI), vec![]);
-    if let (Some(Some(filter)), Some(native)) = (&table.auto_filter, root.child("autoFilter")) {
-        let fingerprint = office_io_common::office_filter_fingerprint(Some(&office_io_common::OfficeFilterNode::from_element(native)),
+    if let Some(Some(filter)) = &table.auto_filter {
+        let native = root.child("autoFilter").map(office_io_common::OfficeFilterNode::from_element);
+        let fingerprint = office_io_common::office_filter_fingerprint(native.as_ref(),
             |node| super::auto_filter::color_signature(node, registry)).map_err(ExportError::invalid)?;
         let mut filter = filter.clone();
         let (r1, c1, r2, c2) = bounds(&table.range).ok_or_else(|| ExportError::invalid("invalid table snapshot range"))?;
-        filter.range = RangeInput { start_row: Some(r1), start_col: Some(c1), end_row: Some(r2 - u32::from(table.show_totals_row)), end_col: Some(c2), ..RangeInput::default() };
+        let last = r2.checked_sub(u32::from(table.show_totals_row)).filter(|last| *last >= r1).unwrap_or(r2);
+        filter.range = RangeInput { start_row: Some(r1), start_col: Some(c1), end_row: Some(last), end_col: Some(c2), ..RangeInput::default() };
         let state = super::auto_filter::filter_snapshot_value(&filter)?.to_string();
         if state.len() > 16 * 1024 * 1024 { return Err(ExportError::invalid("TABLE_FILTER_LIMIT: snapshot exceeds 16 MiB")); }
         let mut extension = Element::new(native_xml::MAIN_NAMESPACE, "ext"); extension.set_attr("uri", TABLE_FILTER_EXTENSION_URI);
         let mut snapshot = Element::new(TABLE_FILTER_NAMESPACE, "filterState");
-        snapshot.set_attr("version", "1"); snapshot.set_attr("fingerprint", fingerprint); snapshot.set_text(&state);
+        snapshot.set_attr("version", "2"); snapshot.set_attr("fingerprint", fingerprint); snapshot.set_attr("header", u8::from(table.show_header_row).to_string()); snapshot.set_text(&state);
         extension.push(snapshot); extensions.push(extension);
     }
     root.replace_children(|node| node.is_main("extLst"), if extensions.children.is_empty() { vec![] } else { vec![extensions] });
@@ -256,6 +296,9 @@ fn patch_formula(node: &mut Element, name: &str, value: &Option<Option<String>>,
 fn patch_filter(root: &mut Element, table: &TableInput, original_order: &[u32], sheet: &SheetInput, registry: &mut StyleRegistry, warnings: &mut Vec<ExportWarning>) -> Result<(), ExportError> {
     let (r1, c1, r2, c2) = bounds(&table.range).ok_or_else(|| ExportError::invalid("invalid table filter range"))?;
     if !table.show_header_row || matches!(table.auto_filter, Some(None)) {
+        if !table.show_header_row && table.auto_filter.as_ref().and_then(Option::as_ref).is_some_and(|filter| !filter.columns.is_empty()) {
+            warnings.push(ExportWarning::new("TABLE_HEADERLESS_FILTER_SNAPSHOT", "A table without a header retains complete criteria in the project extension and current row visibility; native Office AutoFilter requires a header, so later reapply is not equivalent."));
+        }
         root.replace_children(|child| source::spreadsheet(child, "autoFilter"), vec![]); return Ok(());
     }
     let range = RangeInput { start_row: Some(r1), start_col: Some(c1), end_row: Some(r2 - u32::from(table.show_totals_row)), end_col: Some(c2), ..RangeInput::default() };
@@ -299,7 +342,7 @@ fn patch_filter(root: &mut Element, table: &TableInput, original_order: &[u32], 
         Some((index, position))
     }).collect::<BTreeMap<_, _>>();
     for (index, column) in table.columns.iter().enumerate() {
-        let Some(show) = column.show_filter_button else { continue; };
+        let Some(show) = (if table.show_auto_filter == Some(false) { Some(false) } else { column.show_filter_button }) else { continue; };
         if let Some(position) = filter_positions.get(&index) {
             filter.children[*position].set_attr("hiddenButton", u8::from(!show).to_string());
             filter.children[*position].set_attr("showButton", u8::from(show).to_string());
@@ -316,7 +359,7 @@ fn filter_predicate(node: &Element) -> bool {
         && matches!(node.name.as_str(), "filters" | "top10" | "customFilters" | "dynamicFilter" | "colorFilter" | "iconFilter")
 }
 
-fn normalize_namespaces(node: &mut Element) {
+pub(crate) fn normalize_namespaces(node: &mut Element) {
     if node.namespace == native_xml::STRICT_MAIN_NAMESPACE { node.namespace = native_xml::MAIN_NAMESPACE.into(); }
     for value in node.attrs.values_mut().chain(node.attribute_namespaces.values_mut()) {
         if value == native_xml::STRICT_MAIN_NAMESPACE { *value = native_xml::MAIN_NAMESPACE.into(); }
@@ -341,7 +384,7 @@ fn valid_name(value: &str) -> bool {
 
 fn default_true() -> bool { true }
 fn default_style() -> String { "TableStyleMedium2".to_owned() }
-fn bounds(range: &RangeInput) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn bounds(range: &RangeInput) -> Option<(u32, u32, u32, u32)> {
     Some((range.start_row.or(range.first_row)?, range.start_col.or(range.first_col)?, range.end_row.or(range.last_row)?, range.end_col.or(range.last_col)?))
 }
 

@@ -1,4 +1,5 @@
 import { createPinia } from 'pinia'
+import { prepareDocumentSnapshotInput, type DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import type { Pinia } from 'pinia'
 import { shallowReactive, watch } from 'vue'
 import { OfficeRegionalSettings } from '../i18n/regional-settings.ts'
@@ -23,6 +24,13 @@ import { clampPoint, createParagraph, runText, runsForTarget, textTargets, type 
 import { documentEffectiveZoomRatio, equivalentDocumentContent, preserveDocumentZoomRatio } from '../features/document/services/document-zoom'
 import { DOCUMENT_ZOOM_COMMANDS, registerDocumentZoomCommands, resolveDocumentZoomCommand, type DocumentZoomOperationParams } from './document-zoom-commands'
 import { DOCUMENT_PAGE_SETUP_COMMAND, registerDocumentPageSetupCommand } from './document-page-setup-commands'
+import { registerDocumentWatermarkCommand, assertDocumentWatermarkCommandParams } from './document-watermark-commands'
+import { clearDocumentWatermarkEditors } from './document-watermark-editors'
+import { DOCUMENT_WATERMARK_COMMAND } from '../features/document/watermark/document-watermark'
+import { registerDocumentPrintCommand, assertDocumentPrintCommandParams } from './document-print-commands'
+import { clearDocumentPrintEditors, getDocumentPrintEditorOwner } from './document-print-editors'
+import { DOCUMENT_PRINT_COMMAND } from '../features/document/printing/document-print-task'
+import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
 import { DOCUMENT_TOC_INSERT_COMMAND, registerDocumentTocInsertCommand } from './document-toc-commands'
 import { DOCUMENT_TOC_UPDATE_COMMAND, DOCUMENT_TOC_DELETE_COMMAND, registerDocumentTocActionCommands } from './document-toc-action-commands'
 import { DOCUMENT_TOC_DIALOG_OPERATION, registerDocumentTocDialogOperation, disposeDocumentTocDialogEditors } from './document-toc-dialog-editors'
@@ -32,7 +40,7 @@ import { cancelDocumentTocPagination } from './document-toc-pagination'
 import { registerDocumentHeaderFooterCommands } from './document-header-footer-commands'
 import { captureDocumentHeaderFooterEditorTarget, documentHeaderFooterEditorTargetCurrent, disposeDocumentHeaderFooterEditors } from './document-header-footer-editors'
 import { isDocumentHeaderFooterCommand, resolveDocumentHeaderFooterRequest } from '../features/document/controllers/document-header-footer-editor'
-import { workbookCommandGuard } from './workbook-command-guards'
+import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection.ts'
 import type { DocumentStoryRange } from '../features/document/model/document-story.ts'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
@@ -56,7 +64,8 @@ import { prepareWorkbookSheetImageInput, type SheetImageInputPreparationOptions 
 import { EventHub, type ApiEventMap, type ApiRange, type ApiSheetSelection, type Disposable } from './events'
 import { registerSheetRangeEditorCommands } from './sheet-range-editor-commands.ts'
 import { registerSheetCellInputCommands } from './sheet-cell-input-commands.ts'
-import { registerSheetFilterPanelCommands, disposeSheetFilterPanelEditors } from './sheet-filter-panel-commands.ts'
+import { COMMIT_SHEET_CELL_INPUT_COMMAND } from '../features/sheet-workbench/sheet-cell-input-command.ts'
+import { registerSheetFilterPanelCommands, disposeSheetFilterPanelEditors, SHEET_FILTER_PANEL_COMMANDS } from './sheet-filter-panel-commands.ts'
 import { registerSheetFunctionCommands, disposeSheetFunctionEditors } from './sheet-function-commands.ts'
 import { sheetFilterCommandContext } from './sheet-filter-command-context.ts'
 import { registerSheetCellInlineFormatCommands } from './sheet-cell-inline-format-commands.ts'
@@ -87,6 +96,34 @@ import { registerSheetAxisStructureCommands } from './sheet-axis-structure-comma
 import { registerSheetCellShiftCommands } from './sheet-cell-shift-commands.ts'
 import { registerSheetConditionalFormattingCommands } from './sheet-conditional-formatting-commands.ts'
 import { registerSheetTableCommands } from './sheet-table-commands.ts'
+import { SHEET_TABLE_COMMANDS } from '../features/sheet-tables/sheet-table-create.ts'
+import { registerSheetTableFilterCommands } from './sheet-table-filter-commands.ts'
+import { SHEET_TABLE_FILTER_COMMANDS, refreshSheetTableFilter } from '../features/sheet-tables/sheet-table-filter.ts'
+import { registerSheetTableColumnCommands } from './sheet-table-column-commands.ts'
+import { SHEET_TABLE_COLUMN_COMMANDS } from '../features/sheet-tables/sheet-table-columns.ts'
+import { registerSheetTableRowCommands } from './sheet-table-row-commands.ts'
+import { registerSheetTableConfigCommands } from './sheet-table-config-commands.ts'
+import { registerSheetTableThemeCommands } from './sheet-table-theme-commands.ts'
+import { SHEET_TABLE_THEME_COMMANDS } from '../features/sheet-tables/sheet-table-theme.ts'
+import { registerSheetTableConvertCommands } from './sheet-table-convert-commands.ts'
+import { registerSheetTableDesignCommands } from './sheet-table-design-commands.ts'
+import { registerSheetWatermarkCommands } from './sheet-watermark-commands.ts'
+import { clearSheetWatermarkEditors } from './sheet-watermark-editors.ts'
+import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import type { SheetWatermarkModel } from '../domain/sheet-watermark.ts'
+import { SHEET_INSTANCE_WATERMARK_COMMANDS, sheetInstanceWatermarkCommandInput, useSheetWatermarkInstance, type SheetWatermarkInstanceOptions } from '../features/sheet-watermark/sheet-watermark-instance.ts'
+import { SHEET_WATERMARK_COMMANDS, sheetWatermarkCommandInput } from '../features/sheet-watermark/sheet-watermark-commands.ts'
+import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { SHEET_PRINT_COMMANDS, sheetPrintCommandInput } from '../features/sheet-print/sheet-print-commands.ts'
+import { registerSheetPrintCommands } from './sheet-print-commands.ts'
+import { clearSheetPrintEditors } from './sheet-print-editors.ts'
+import { WORKBOOK_OUTPUT_PERMISSION_COMMAND, useWorkbookOutputPermissions, workbookOutputPermissionCommandInput,
+  workbookOutputPermissionDefaults, workbookOutputPermissionPatch, normalizeWorkbookOutputTargets, type WorkbookOutputPermissions, type WorkbookOutputTarget } from '../features/sheet-protection/workbook-output-permissions.ts'
+import { SHEET_TABLE_DESIGN_COMMAND } from '../features/sheet-tables/sheet-table-design.ts'
+import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
+import { SHEET_TABLE_CONVERT_COMMAND, sheetTableConvertOptions } from '../features/sheet-tables/sheet-table-convert.ts'
+import { SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND } from '../features/sheet-tables/sheet-table-config.ts'
+import { SHEET_TABLE_ROW_COMMANDS } from '../features/sheet-tables/sheet-table-rows.ts'
 import { registerSheetValidationInputCommands } from './sheet-validation-input-commands.ts'
 import { registerSheetDataValidationCommands } from './sheet-data-validation-commands.ts'
 import { registerSheetValidationDropdownOperations } from './sheet-validation-dropdown-operations.ts'
@@ -159,7 +196,7 @@ import { registerSheetOutlineCommands } from './sheet-outline-commands.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
 import { assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
-import { assertDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
+import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
 import { registerDocumentCustomXmlCommands } from './document-custom-xml-commands'
 import { registerDocumentLatexCommands } from './document-latex-commands'
@@ -176,6 +213,10 @@ import { prepareDocumentCustomXmlCandidate } from '../features/document/services
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
 
 export interface OfficeStudioOptions {
+  /** Host-authorized output capabilities for this studio's current user. */
+  workbookOutputPermissions?: Record<string, Partial<WorkbookOutputPermissions>>
+  /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
+  watermark?: SheetWatermarkInstanceOptions
   locale?: string
   region?: string
   workbook?: WorkbookInput
@@ -190,6 +231,7 @@ export interface OfficeStudioOptions {
   /** Inject font measurement for deterministic/headless axis layout. Browser defaults to shared Canvas metrics. */
   sheetTextMeasure?: SheetTextMeasure
 }
+export interface DocumentOutputPermissions { print: boolean; export: boolean }
 
 export type OfficeCommandHandler<P = unknown, R = unknown> = (params: P) => R
 
@@ -225,6 +267,9 @@ export class OfficeStudio {
   readonly sheetFormatPainter: ReturnType<typeof useSheetFormatPainterStore>
   readonly sheetSelections: ReturnType<typeof useSheetSelectionStore>
   readonly sheetClipboard: ReturnType<typeof useSheetClipboardStore>
+  private readonly instanceSheetWatermark: ReturnType<typeof useSheetWatermarkInstance>
+  private readonly workbookOutputPermissions: ReturnType<typeof useWorkbookOutputPermissions>
+  private readonly configuredWorkbookOutputPermissions: Map<string, Partial<WorkbookOutputPermissions>>
   readonly sheetFill: ReturnType<typeof useSheetFillStore>
   readonly documentInput: ReturnType<typeof useDocumentInputStore>
   readonly documentCharacterPreferences: DocumentCharacterPreferencesStore
@@ -241,6 +286,7 @@ export class OfficeStudio {
   private readonly asynchronousCommands = new Set<string>()
   private readonly workbenchUiOwners = new Map<string, WorkbenchUiOperationHandler>()
   private readonly workbookCreationTasks = new Set<AbortController>()
+  private readonly documentCreationTasks = new Set<AbortController>()
   private _activeWorkbookId: string
   private _activeDocumentId: string
   private disposed = false
@@ -265,6 +311,11 @@ export class OfficeStudio {
     this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
     this.sheetSelections = useSheetSelectionStore(this.pinia)
     this.sheetClipboard = useSheetClipboardStore(this.pinia)
+    this.instanceSheetWatermark = useSheetWatermarkInstance(this.pinia)
+    this.instanceSheetWatermark.initialize(options.watermark)
+    this.workbookOutputPermissions = useWorkbookOutputPermissions(this.pinia)
+    this.configuredWorkbookOutputPermissions = workbookOutputPermissionDefaults(options.workbookOutputPermissions ?? {})
+    for (const [unitId, permissions] of this.configuredWorkbookOutputPermissions) this.workbookOutputPermissions.set(unitId, permissions)
     this.sheetFill = useSheetFillStore(this.pinia)
     this.documentInput = useDocumentInputStore(this.pinia)
     this.documentCharacterPreferences = useDocumentCharacterPreferencesStore(this.pinia)
@@ -280,6 +331,7 @@ export class OfficeStudio {
     workbook.activeSheetId = this.activeWorksheetIdForView(workbook)
     this.sheetTextMeasure = options.sheetTextMeasure ?? measureSpreadsheetText
     this.workbooks.set(workbook.id!, workbook)
+    this.workbookOutputPermissions.ensure(workbook.id!)
     this.workbookRevisions.set(workbook.id!, 0)
     this.ownsComputeClient = options.computeClient === undefined
     this.computeClient = options.computeClient ?? new OfficeComputeClient()
@@ -359,6 +411,25 @@ export class OfficeStudio {
   get activeWorkbookId(): string { return this._activeWorkbookId }
   get activeDocumentId(): string { return this._activeDocumentId }
   get isDisposed(): boolean { return this.disposed }
+  getInstanceSheetWatermark(): SheetWatermarkModel | null | undefined { return this.instanceSheetWatermark.snapshot() }
+  get instanceSheetWatermarkGeneration(): number { return this.instanceSheetWatermark.generation }
+  setInstanceSheetWatermark(value: SheetWatermarkModel | null | undefined): void {
+    this.assertAlive()
+    const generation = this.instanceSheetWatermark.generation
+    this.instanceSheetWatermark.set(value)
+    if (this.instanceSheetWatermark.generation !== generation) this.publishObserverEvent('SheetWatermarkChanged', () => ({
+      scope: 'instance', watermark: this.instanceSheetWatermark.snapshot(),
+    }))
+  }
+  /** Apply the effective presentation to a detached save/export snapshot. */
+  applyInstanceSheetWatermark<T extends object>(snapshot: T): T {
+    const override = this.instanceSheetWatermark.snapshot()
+    if (override === undefined) return snapshot
+    const next = { ...snapshot } as T & { watermark?: SheetWatermarkModel }
+    if (override === null) delete next.watermark
+    else next.watermark = override
+    return next
+  }
   getEventListenerErrors(): ApiEventMap['EventListenerError'][] { return this.eventListenerErrors.map(failure => ({ ...failure })) }
 
   /** Feature observations report subscriber failures without turning a completed edit into a failed command. */
@@ -513,6 +584,37 @@ export class OfficeStudio {
     }
   }
 
+  getWorkbookOutputPermissions(unitId: string): WorkbookOutputPermissions {
+    this.assertAlive()
+    if (!this.getWorkbookModel(unitId)) throw new Error(`Workbook not found: ${unitId}`)
+    if (this.workbookOutputPermissions.generation(unitId) === 0) {
+      this.workbookOutputPermissions.ensure(unitId)
+      const configured = this.configuredWorkbookOutputPermissions.get(unitId)
+      if (configured) this.workbookOutputPermissions.set(unitId, configured)
+    }
+    return this.workbookOutputPermissions.snapshot(unitId)
+  }
+  getWorkbookOutputPermissionGeneration(unitId: string): number {
+    this.getWorkbookOutputPermissions(unitId)
+    return this.workbookOutputPermissions.generation(unitId)
+  }
+  setWorkbookOutputPermissions(unitId: string, permissions: Partial<WorkbookOutputPermissions>): boolean {
+    return this.executeCommandSync(WORKBOOK_OUTPUT_PERMISSION_COMMAND, { unitId, permissions: workbookOutputPermissionPatch(permissions),
+      expectedGeneration: this.getWorkbookOutputPermissionGeneration(unitId) })
+  }
+  assertCanPrintWorkbook(unitId: string, targets?: readonly WorkbookOutputTarget[]): void { this.assertWorkbookOutput('print', unitId, targets) }
+  assertCanExportWorkbook(unitId: string, targets?: readonly WorkbookOutputTarget[]): void { this.assertWorkbookOutput('export', unitId, targets) }
+  private assertWorkbookOutput(action: keyof WorkbookOutputPermissions, unitId: string, targets?: readonly WorkbookOutputTarget[]): void {
+    if (!this.getWorkbookOutputPermissions(unitId)[action]) throw new Error(action === 'print' ? '当前用户没有工作簿打印权限。' : '当前用户没有工作簿导出权限。')
+    const workbook = this.getWorkbookModel(unitId)!
+    const scopes: WorkbookOutputTarget[] = targets === undefined ? workbook.sheets.filter(sheet => action === 'export' || sheet.visible !== false).map(sheet => ({ sheetId: sheet.id })) : normalizeWorkbookOutputTargets(targets)
+    if (!scopes.length) throw new Error('没有可输出的工作表。')
+    for (const target of scopes) {
+      this.assertCanViewWorksheet(unitId, target.sheetId)
+      this.assertCanViewRange(unitId, target.sheetId, 'range' in target && target.range ? target.range : { startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 })
+    }
+  }
+
   assertCanViewRange(unitId: string, sheetId: string, range: CellRange): void {
     const workbook = this.getWorkbookModel(unitId)
     if (!workbook) throw new Error(`Workbook not found: ${unitId}`)
@@ -537,6 +639,32 @@ export class OfficeStudio {
     return id === this._activeDocumentId ? this.editor.document.model : this.documents.get(id)
   }
 
+  getDocumentOutputPermissions(unitId: string): DocumentOutputPermissions {
+    this.assertAlive()
+    const model = this.getDocumentModel(unitId)
+    if (!model) throw new Error(`Document not found: ${unitId}`)
+    const context = { documentId: unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
+    return { print: resolveDocumentPermission(model.permissionRules ?? [], context, 'print').allowed,
+      export: resolveDocumentPermission(model.permissionRules ?? [], context, 'export').allowed }
+  }
+  getDocumentOutputPermissionGeneration(unitId: string): number {
+    this.getDocumentOutputPermissions(unitId)
+    return this.getDocumentRevision(unitId)
+  }
+  assertCanPrintDocument(unitId: string): void { this.assertDocumentOutput('print', unitId) }
+  assertCanExportDocument(unitId: string): void { this.assertDocumentOutput('export', unitId) }
+  private assertDocumentOutput(action: keyof DocumentOutputPermissions, unitId: string): void {
+    this.assertAlive()
+    const model = this.getDocumentModel(unitId)
+    if (!model) throw new Error(`Document not found: ${unitId}`)
+    const context = { documentId: unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
+    assertDocumentPermission(model.permissionRules ?? [], context, action)
+    assertDocumentPermission(model.permissionRules ?? [], context, 'view')
+    // Physical-page print preparation checks its selected content scopes.
+    // Office export includes every stored/hidden story and author watermark.
+    if (action === 'export') assertDocumentSnapshotViewPermission(model, this.currentUserId)
+  }
+
   createWorkbook(input: WorkbookInput = {}, makeCurrent = true): WorkbookModel {
     this.assertAlive()
     const model = workbookFromInput(input)
@@ -544,6 +672,9 @@ export class OfficeStudio {
     this.assertContentUnitIdentity('workbook', model.id!)
     model.activeSheetId = this.activeWorksheetIdForView(model)
     this.workbooks.set(model.id!, model)
+    this.workbookOutputPermissions.ensure(model.id!)
+    const configuredOutput = this.configuredWorkbookOutputPermissions.get(model.id!)
+    if (configuredOutput) this.workbookOutputPermissions.set(model.id!, configuredOutput)
     this.workbookRevisions.set(model.id!, 0)
     this.numericIndexService.setDocumentRevision(model.id!, 0)
     this.chartStatisticsService.setDocumentRevision(model.id!, 0)
@@ -565,6 +696,21 @@ export class OfficeStudio {
       if (controller.signal.aborted) throw new DOMException('工作簿图片读取已取消。', 'AbortError')
       return this.createWorkbook(prepared, makeCurrent)
     } finally { options.signal?.removeEventListener('abort', cancel); this.workbookCreationTasks.delete(controller) }
+  }
+
+  async createDocumentAsync(input: Partial<DocumentModel> & Record<string, unknown> = {}, makeCurrent = true, options: DocumentSnapshotPreparationOptions = {}): Promise<DocumentModel> {
+    this.assertAlive()
+    const controller = new AbortController(), cancel = () => controller.abort()
+    this.documentCreationTasks.add(controller); options.signal?.addEventListener('abort', cancel, { once: true })
+    if (options.signal?.aborted) controller.abort()
+    try {
+      const prepared = await prepareDocumentSnapshotInput(input, { ...options, signal: controller.signal,
+        current: () => !this.disposed && (options.current?.() ?? true) })
+      this.assertAlive()
+      if (controller.signal.aborted) throw new DOMException('文档快照打开已取消。', 'AbortError')
+      if (options.current && !options.current()) throw new Error('文档快照打开上下文已失效。')
+      return this.createDocument(prepared, makeCurrent)
+    } finally { options.signal?.removeEventListener('abort', cancel); this.documentCreationTasks.delete(controller) }
   }
 
   createDocument(input: Partial<DocumentModel> & Record<string, unknown> = {}, makeCurrent = true): DocumentModel {
@@ -875,6 +1021,10 @@ export class OfficeStudio {
     const before = cloneModel(current)
     const after = cloneModel(current)
     update(after)
+    if (after.watermark !== undefined) after.watermark = normalizeSheetWatermark(after.watermark)
+    if (after.printSettings !== undefined) after.printSettings = normalizeSheetPrintSettings(after.printSettings)
+    for (const table of after.tables ?? []) if (table.totalsRowSource) normalizeSheetTableTotalsRowSource(table.totalsRowSource, table)
+    hydrateSheetTableTotalsStyleDependencies(after)
     const removedReportResource = (['pivotTables', 'charts', 'tables'] as const).some(key => {
       const surviving = new Set((after[key] ?? []).map(resource => resource.id))
       return (before[key] ?? []).some(resource => !surviving.has(resource.id))
@@ -899,6 +1049,12 @@ export class OfficeStudio {
       ? recalculateWorkbookFormulas(after, before, { numberFormatLocale: this.regionalSettings.region.value }).workbook
       : after
     for (const sheet of recalculated.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, recalculated)
+    const tableFilterTime = Date.now(), tableFilterSheets = new Map(recalculated.sheets.map(sheet => [sheet.id, sheet]))
+    for (const table of recalculated.tables ?? []) if (table.autoFilter) {
+      const sheet = tableFilterSheets.get(table.sheetId)
+      if (!sheet) throw new TypeError('表格筛选没有对应的工作表。')
+      refreshSheetTableFilter(sheet, table, recalculated, tableFilterTime)
+    }
     refreshWorkbookAutoRowHeights(recalculated, before, { measure: this.sheetTextMeasure, region: this.regionalSettings.region.value })
     reconcileWorkbookDrawingStates(before, recalculated)
     recalculated.id = id
@@ -1300,6 +1456,8 @@ export class OfficeStudio {
     if (this.workbooks.has(id)) {
       disposeSheetFilterPanelEditors(this, id)
       disposeSheetFunctionEditors(this, id)
+      clearSheetWatermarkEditors(this, id)
+      this.releaseSheetPrintEditors(id)
       this.sheetClipboard.clearUnit(id)
       chartObjectClipboardStore(this.pinia).clearUnit(id)
       this.sheetFill.clear(id)
@@ -1310,6 +1468,7 @@ export class OfficeStudio {
       this.workbookRevisions.delete(id)
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
+      this.workbookOutputPermissions.remove(id)
       this.editor.history.clear(id)
       this.events.emit('WorkbookDisposed', { workbookId: id })
       if (id === this._activeWorkbookId) {
@@ -1319,6 +1478,8 @@ export class OfficeStudio {
       return true
     }
     if (this.documents.has(id)) {
+      this.releaseDocumentWatermarkEditors(id)
+      this.releaseDocumentPrintEditors(id)
       disposeDocumentImageEditors(this, id)
       disposeDocumentLatexTemplateEditors(this, id)
       disposeDocumentLatexPopupEditors(this, id)
@@ -1345,13 +1506,19 @@ export class OfficeStudio {
     if (this.disposed) return
     disposeSheetFilterPanelEditors(this)
     disposeSheetFunctionEditors(this)
+    clearSheetWatermarkEditors(this)
     disposeDocumentImageEditors(this)
     disposeDocumentHeaderFooterEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this)
     disposeDocumentTocDialogEditors(this)
+    this.releaseDocumentWatermarkEditors()
+    this.releaseDocumentPrintEditors()
+    this.releaseSheetPrintEditors()
     this.disposed = true
     for (const controller of this.workbookCreationTasks) controller.abort()
     this.workbookCreationTasks.clear()
+    for (const controller of this.documentCreationTasks) controller.abort()
+    this.documentCreationTasks.clear()
     disposeDocumentLatexTemplateEditors(this)
     disposeDocumentLatexPopupEditors(this)
     for (const stop of this.stopModelSync) stop()
@@ -1365,6 +1532,10 @@ export class OfficeStudio {
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
     this.workbooks.clear()
+    this.workbookOutputPermissions.clear()
+    this.workbookOutputPermissions.$dispose()
+    this.configuredWorkbookOutputPermissions.clear()
+    this.instanceSheetWatermark.$dispose()
     this.borderFormatStates.clear()
     this.sheetSelections.clear()
     this.sheetSelections.$dispose()
@@ -1540,7 +1711,8 @@ export class OfficeStudio {
         ...(prepared.location.kind === 'body' && prepared.location.host ? { host: { ...prepared.location.host } } : {}) }
     }
     const globalCommand = request.command.id === 'doc.command.set-section-header-footer' || request.command.id === 'doc.command.set-section-setup'
-      || request.command.id === 'docs.command.page-setup' || request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND || !!fieldRefresh || tocRefresh
+      || request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
+      || request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND || !!fieldRefresh || tocRefresh
     // Global commands still operate on the full model. Their view selection
     // retains its independent block host instead of being resolved as body text.
     const selectionHost = request.selectionHost !== undefined ? request.selectionHost ?? undefined
@@ -1797,6 +1969,31 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetCellShiftCommands(this).dispose)
     this.stopModelSync.push(registerSheetConditionalFormattingCommands(this).dispose)
     this.stopModelSync.push(registerSheetTableCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableFilterCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableColumnCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableRowCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableConfigCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableThemeCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableConvertCommands(this).dispose)
+    this.stopModelSync.push(registerSheetTableDesignCommands(this).dispose)
+    this.stopModelSync.push(registerSheetWatermarkCommands(this).dispose)
+    this.stopModelSync.push(registerSheetPrintCommands(this).dispose)
+    this.stopModelSync.push(this.registerCommand(WORKBOOK_OUTPUT_PERMISSION_COMMAND, (raw: unknown) => {
+      const input = workbookOutputPermissionCommandInput(raw)
+      if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿输出权限。')
+      if (!this.getWorkbookModel(input.unitId)) throw new Error(`Workbook not found: ${input.unitId}`)
+      if (input.expectedGeneration !== undefined && input.expectedGeneration !== this.workbookOutputPermissions.generation(input.unitId)) throw new Error('工作簿输出权限已改变，请重新设置。')
+      const changed = this.workbookOutputPermissions.set(input.unitId, input.permissions)
+      const generation = this.workbookOutputPermissions.generation(input.unitId)
+      if (changed) this.publishObserverEvent('WorkbookOutputPermissionsChanged', () => ({ workbookId: input.unitId,
+        permissions: this.workbookOutputPermissions.snapshot(input.unitId), generation }),
+        () => this.getWorkbookModel(input.unitId) !== undefined && this.workbookOutputPermissions.generation(input.unitId) === generation)
+      return changed
+    }).dispose)
+    for (const id of Object.values(SHEET_INSTANCE_WATERMARK_COMMANDS)) this.stopModelSync.push(this.registerCommand(id, (raw: unknown) => {
+      this.setInstanceSheetWatermark(sheetInstanceWatermarkCommandInput(id, raw))
+      return true
+    }).dispose)
     this.stopModelSync.push(registerSheetValidationInputCommands(this).dispose)
     this.stopModelSync.push(registerSheetDataValidationCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetValidationDropdownOperations(this).dispose)
@@ -2376,11 +2573,13 @@ export class OfficeStudio {
     })
     for (const commandId of Object.keys(DOCUMENT_EDITOR_COMMAND_LABELS)) {
       if (commandId === 'doc.command.insert-text' || commandId === 'doc.command.create-table'
-        || commandId === DOCUMENT_PAGE_SETUP_COMMAND || commandId === DOCUMENT_TOC_INSERT_COMMAND
+        || commandId === DOCUMENT_PAGE_SETUP_COMMAND || commandId === DOCUMENT_WATERMARK_COMMAND || commandId === DOCUMENT_PRINT_COMMAND || commandId === DOCUMENT_TOC_INSERT_COMMAND
         || commandId === DOCUMENT_TOC_UPDATE_COMMAND || commandId === DOCUMENT_TOC_DELETE_COMMAND || commandId === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND) continue
       this.registerCommand<DocumentEditorCommandRequest, DocumentEditorCommandResult>(commandId, request => this.commitDocumentEditorCommand(commandId, request))
     }
     registerDocumentPageSetupCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_PAGE_SETUP_COMMAND, request))
+    registerDocumentWatermarkCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_WATERMARK_COMMAND, request))
+    registerDocumentPrintCommand(this)
     registerDocumentTocInsertCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_TOC_INSERT_COMMAND, request))
     registerDocumentTocActionCommands(this, (request, amendment) => this.commitDocumentEditorCommand(request.command.id, request, amendment))
     registerDocumentTocDialogOperation(this)
@@ -2570,6 +2769,7 @@ export class OfficeStudio {
   }
 
   private commandKind(commandId: string, params: unknown): OfficeKind | undefined {
+    if (Object.values(SHEET_INSTANCE_WATERMARK_COMMANDS).some(id => id === commandId)) return undefined
     const unitId = commandUnitId(params)
     if (unitId && this.documents.has(unitId)) return 'document'
     if (unitId && this.workbooks.has(unitId)) return 'workbook'
@@ -2581,11 +2781,16 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    const watermark = commandId === DOCUMENT_WATERMARK_COMMAND
+    const print = commandId === DOCUMENT_PRINT_COMMAND
+    if (watermark) assertDocumentWatermarkCommandParams(params)
+    if (print) assertDocumentPrintCommandParams(params)
+    const watermarkParams = watermark || print ? workbookCommandParamsSignature(params) : undefined
     const zoom = commandId === DOCUMENT_ZOOM_COMMANDS.SetRatio || commandId === DOCUMENT_ZOOM_COMMANDS.SetRatioCommand
     const headerFooter = isDocumentHeaderFooterCommand(commandId)
     const tocCommand = commandId === DOCUMENT_TOC_INSERT_COMMAND || commandId === DOCUMENT_TOC_UPDATE_COMMAND
       || commandId === DOCUMENT_TOC_DELETE_COMMAND || commandId === DOCUMENT_TOC_DIALOG_OPERATION || commandId === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND
-    if (!zoom && !headerFooter && !tocCommand && commandId !== DOCUMENT_PAGE_SETUP_COMMAND) return undefined
+    if (!zoom && !headerFooter && !tocCommand && !watermark && !print && commandId !== DOCUMENT_PAGE_SETUP_COMMAND) return undefined
     const headerFooterTarget = headerFooter ? captureDocumentHeaderFooterEditorTarget(this,
       resolveDocumentHeaderFooterRequest(commandId, params)) : undefined
     const resolveUnitId = () => zoom ? resolveDocumentZoomCommand(commandId, params, this._activeDocumentId).unitId
@@ -2594,31 +2799,102 @@ export class OfficeStudio {
     const unitId = resolveUnitId(), source = this.getDocumentModel(unitId)
     const generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined
     const history = this.editor.history.units[unitId]
-    const revision = tocCommand && source ? this.getDocumentRevision(unitId) : undefined
-    const inputGeneration = tocCommand && source ? this.getDocumentInputState(unitId)?.generation : undefined
+    const revision = (tocCommand || watermark || print) && source ? this.getDocumentRevision(unitId) : undefined
+    const inputGeneration = (tocCommand || watermark || print) && source ? this.getDocumentInputState(unitId)?.generation : undefined
     const userId = this.currentUserId, activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
+    const printOwner = print ? getDocumentPrintEditorOwner(this, unitId) : undefined
+    if (print && source) this.assertCanPrintDocument(unitId)
     return { unitId, assertCurrent: () => {
+      if (watermark) assertDocumentWatermarkCommandParams(params)
+      if (print) assertDocumentPrintCommandParams(params)
       if (resolveUnitId() !== unitId || this.getDocumentModel(unitId) !== source || this.editor.history.units[unitId] !== history
         || source && this.editor.history.captureSavepoint(unitId).generation !== generation
         || tocCommand && (this.currentUserId !== userId || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
           || source && (this.getDocumentRevision(unitId) !== revision || this.getDocumentInputState(unitId)?.generation !== inputGeneration))
+        || (watermark || print) && (this.currentUserId !== userId || workbookCommandParamsSignature(params) !== watermarkParams
+          || source && (this.getDocumentRevision(unitId) !== revision || this.getDocumentInputState(unitId)?.generation !== inputGeneration))
+        || print && (this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind)
+        || print && getDocumentPrintEditorOwner(this, unitId) !== printOwner
         || headerFooterTarget && !documentHeaderFooterEditorTargetCurrent(this, headerFooterTarget)) {
         throw new Error('命令执行前文档或打开代数已更改，请重新执行。')
       }
+      if (print && source) this.assertCanPrintDocument(unitId)
     } }
   }
 
-  private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+  private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (commandId === WORKBOOK_OUTPUT_PERMISSION_COMMAND) {
+      const input = workbookOutputPermissionCommandInput(params), model = this.getWorkbookModel(input.unitId)
+      if (!model) throw new Error(`Workbook not found: ${input.unitId}`)
+      if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有权限管理员可以修改工作簿输出权限。')
+      this.getWorkbookOutputPermissions(input.unitId)
+      const generation = this.workbookOutputPermissions.generation(input.unitId), signature = workbookCommandParamsSignature(params)
+      return { unitId: input.unitId, assertCurrent: () => {
+        this.assertAlive(); workbookOutputPermissionCommandInput(params)
+        if (this.getWorkbookModel(input.unitId) !== model || this.workbookOutputPermissions.generation(input.unitId) !== generation
+          || workbookCommandParamsSignature(params) !== signature) throw new Error('命令执行前工作簿输出权限或参数已改变。')
+      } }
+    }
+    if (Object.values(SHEET_INSTANCE_WATERMARK_COMMANDS).some(id => id === commandId)) {
+      sheetInstanceWatermarkCommandInput(commandId, params)
+      const signature = workbookCommandParamsSignature(params), generation = this.instanceSheetWatermark.generation
+      return { assertCurrent: () => {
+        this.assertAlive()
+        sheetInstanceWatermarkCommandInput(commandId, params)
+        if (generation !== this.instanceSheetWatermark.generation || workbookCommandParamsSignature(params) !== signature) throw new Error('命令执行前实例水印或参数已改变，请重新执行。')
+      } }
+    }
+    const watermarkCommand = Object.values(SHEET_WATERMARK_COMMANDS).some(id => id === commandId)
+    if (watermarkCommand) sheetWatermarkCommandInput(params, commandId === SHEET_WATERMARK_COMMANDS.set)
+    const printCommand = Object.values(SHEET_PRINT_COMMANDS).some(id => id === commandId)
+    const printInput = printCommand ? sheetPrintCommandInput(params) : undefined
+    if (commandId === SHEET_PRINT_COMMANDS.cancel || commandId === SHEET_PRINT_COMMANDS.closeGrid) {
+      const signature = workbookCommandParamsSignature(params)
+      return { unitId: printInput!.unitId, assertCurrent: () => {
+        sheetPrintCommandInput(params)
+        if (workbookCommandParamsSignature(params) !== signature) throw new Error('命令执行前打印取消参数已改变。')
+      } }
+    }
     const guard = workbookCommandGuard(params)
+    const inputCommand = commandId === COMMIT_SHEET_CELL_INPUT_COMMAND
+    const convertOptions = commandId === SHEET_TABLE_CONVERT_COMMAND ? sheetTableConvertOptions(params) : undefined
+    const tableCommand = Object.values(SHEET_TABLE_FILTER_COMMANDS).some(id => id === commandId)
+      || Object.values(SHEET_TABLE_COLUMN_COMMANDS).some(id => id === commandId)
+      || Object.values(SHEET_TABLE_ROW_COMMANDS).some(id => id === commandId) || commandId === SHEET_TABLE_CONFIG_COMMAND || commandId === DELETE_SHEET_TABLE_COMMAND
+      || Object.values(SHEET_TABLE_THEME_COMMANDS).some(id => id === commandId)
+      || commandId === SHEET_TABLE_CONVERT_COMMAND
+      || commandId === SHEET_TABLE_COMMANDS.add
+      || commandId === SHEET_TABLE_DESIGN_COMMAND
+      || Object.values(SHEET_WATERMARK_COMMANDS).some(id => id === commandId)
+      || printCommand
+      || commandId === SHEET_FILTER_PANEL_COMMANDS.openTable || commandId === SHEET_FILTER_PANEL_COMMANDS.closeTable
     if (!guard && commandId !== 'sheet.command.sort-range' && commandId !== 'sheet.command.toggle-auto-filter'
-      && commandId !== CONFIGURE_SHEET_FILTER_COMMAND) return undefined
+      && commandId !== CONFIGURE_SHEET_FILTER_COMMAND && !tableCommand && !inputCommand) return undefined
+    const frozenParams = tableCommand || inputCommand ? workbookCommandParamsSignature(params) : undefined
     const unitId = commandUnitId(params) ?? this._activeWorkbookId
     const source = this.getWorkbookModel(unitId), revision = this.getWorkbookRevision(unitId), userId = this.currentUserId
+    const outputPermissionGeneration = printCommand && source ? this.getWorkbookOutputPermissionGeneration(unitId) : undefined
+    const tableSelectionCommand = commandId === SHEET_TABLE_ROW_COMMANDS.insertSelection || commandId === SHEET_TABLE_ROW_COMMANDS.removeSelection
+      || commandId === SHEET_TABLE_CONVERT_COMMAND
+      || commandId === SHEET_TABLE_DESIGN_COMMAND
+    const tableSelectionInput = (tableSelectionCommand || inputCommand) && params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : undefined
+    const tableSelectionSheet = tableSelectionCommand ? source?.tables?.find(table => table.id === tableSelectionInput?.tableId)?.sheetId
+      ?? (typeof tableSelectionInput?.sheetId === 'string' ? tableSelectionInput.sheetId : typeof tableSelectionInput?.subUnitId === 'string' ? tableSelectionInput.subUnitId : source?.activeSheetId) : undefined
+    const inputSelectionSheet = inputCommand && tableSelectionInput?.navigation !== undefined
+      ? typeof tableSelectionInput.sheetId === 'string' ? tableSelectionInput.sheetId : typeof tableSelectionInput.subUnitId === 'string' ? tableSelectionInput.subUnitId : source?.activeSheetId : undefined
+    const selectionSheet = inputSelectionSheet ?? tableSelectionSheet
+    const selectionSignature = selectionSheet === undefined ? undefined : workbookCommandParamsSignature(this.getSelectionState(unitId, selectionSheet))
     const generation = source ? this.editor.history.captureSavepoint(unitId).generation : undefined
     const history = this.editor.history.units[unitId]
     const assertCurrent = (): void => {
+      if (watermarkCommand) sheetWatermarkCommandInput(params, commandId === SHEET_WATERMARK_COMMANDS.set)
+      if (printCommand) sheetPrintCommandInput(params)
       guard?.()
       if ((commandUnitId(params) ?? this._activeWorkbookId) !== unitId || this.currentUserId !== userId
+        || (tableCommand || inputCommand) && workbookCommandParamsSignature(params) !== frozenParams
+        || printCommand && source && this.getWorkbookOutputPermissionGeneration(unitId) !== outputPermissionGeneration
+        || commandId === SHEET_TABLE_CONVERT_COMMAND && sheetTableConvertOptions(params) !== convertOptions
+        || selectionSheet !== undefined && workbookCommandParamsSignature(this.getSelectionState(unitId, selectionSheet)) !== selectionSignature
         || this.getWorkbookModel(unitId) !== source || this.getWorkbookRevision(unitId) !== revision || this.editor.history.units[unitId] !== history
         || source && this.editor.history.captureSavepoint(unitId).generation !== generation) {
         throw new Error('命令执行前工作簿、用户或打开代数已更改，请重新执行。')
@@ -2665,6 +2941,33 @@ export class OfficeStudio {
 
   private assertAlive(): void {
     if (this.disposed) throw new Error('OfficeStudio has been disposed')
+  }
+
+  private releaseDocumentWatermarkEditors(unitId?: string): void {
+    try { clearDocumentWatermarkEditors(this, unitId) }
+    catch (error) {
+      const failure = { eventName: 'DocDisposed' as const, error }
+      this.eventListenerErrors.push(failure)
+      this.publishObserverEvent('EventListenerError', () => failure)
+    }
+  }
+
+  private releaseDocumentPrintEditors(unitId?: string): void {
+    try { clearDocumentPrintEditors(this, unitId) }
+    catch (error) {
+      const failure = { eventName: 'DocDisposed' as const, error }
+      this.eventListenerErrors.push(failure)
+      this.publishObserverEvent('EventListenerError', () => failure)
+    }
+  }
+
+  private releaseSheetPrintEditors(unitId?: string): void {
+    try { clearSheetPrintEditors(this, unitId) }
+    catch (error) {
+      const failure = { eventName: 'WorkbookDisposed' as const, error }
+      this.eventListenerErrors.push(failure)
+      this.publishObserverEvent('EventListenerError', () => failure)
+    }
   }
 }
 

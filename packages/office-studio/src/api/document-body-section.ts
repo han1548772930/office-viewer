@@ -39,7 +39,9 @@ export function documentSectionSetupFromBody(value: unknown): DocumentSectionSet
     }
     result.columnCount = columns.length
     result.columnGap = Number(columns[0]!.paddingEnd)
+    if (bodyRecord(raw.officeStudio).sectionColumnsMode !== 'equal') result.columnProperties = columns.map(column => ({ width: Number(column.width), paddingEnd: Number(column.paddingEnd) }))
   }
+  if (bodyRecord(raw.officeStudio).sectionColumnSource !== undefined) result.columnSource = cloneModel(bodyRecord(raw.officeStudio).sectionColumnSource) as DocumentSectionSetup['columnSource']
   if (raw.columnSeparatorType !== undefined && raw.columnSeparatorType !== null) {
     if (![0, 1, 2].includes(Number(raw.columnSeparatorType)) || typeof raw.columnSeparatorType !== 'number') throw new RangeError('分节栏分隔线无效。')
     result.columnSeparator = raw.columnSeparatorType === 2 ? 'line' : 'none'
@@ -64,18 +66,20 @@ export function documentSectionSetupToBody(setup: DocumentSectionSetup | undefin
   if (setup.orientation !== undefined) raw.pageOrient = setup.orientation === 'landscape' ? 1 : 0
   if (setup.sectionStart !== undefined) raw.sectionType = DOCUMENT_BODY_SECTION_TYPES.indexOf(setup.sectionStart)
   if (setup.columnSeparator !== undefined) raw.columnSeparatorType = setup.columnSeparator === 'line' ? 2 : 1
-  if (setup.columnCount !== undefined) {
+  if (setup.columnProperties) {
+    const prior = documentBodyArray(raw.columnProperties, '分节栏定义')
+    raw.columnProperties = setup.columnProperties.map((column, index) => ({ ...prior[index], ...column }))
+    raw.officeStudio = { ...bodyRecord(raw.officeStudio), sectionColumnsMode: 'explicit' }
+  } else if (setup.columnCount !== undefined) {
     const prior = documentBodyArray(raw.columnProperties, '分节栏定义'), gap = setup.columnGap ?? 18
     const width = setup.width ?? Number(size.width), left = setup.marginLeft ?? Number(raw.marginLeft ?? 0), right = setup.marginRight ?? Number(raw.marginRight ?? 0)
     const available = width - left - right - gap * (setup.columnCount - 1)
     if (Number.isFinite(available) && available <= 0) throw new RangeError('分节栏没有可用内容宽度。')
-    const unchanged = prior.length === setup.columnCount && prior.slice(0, -1).every(column => column.paddingEnd === gap)
-      && (setup.width === undefined || Number(size.width) === setup.width)
-      && (setup.marginLeft === undefined || Number(bodyRecord(source).marginLeft ?? 0) === setup.marginLeft)
-      && (setup.marginRight === undefined || Number(bodyRecord(source).marginRight ?? 0) === setup.marginRight)
-    if (!unchanged && Number.isFinite(available)) raw.columnProperties = Array.from({ length: setup.columnCount }, (_, index) => ({
+    if (Number.isFinite(available)) raw.columnProperties = Array.from({ length: setup.columnCount }, (_, index) => ({
       ...prior[index], width: available / setup.columnCount, paddingEnd: index + 1 === setup.columnCount ? 0 : gap,
     }))
+    raw.officeStudio = { ...bodyRecord(raw.officeStudio), sectionColumnsMode: 'equal' }
   }
+  if (setup.columnSource) raw.officeStudio = { ...bodyRecord(raw.officeStudio), sectionColumnSource: cloneModel(setup.columnSource) }
   return raw
 }

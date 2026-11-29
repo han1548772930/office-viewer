@@ -1,4 +1,4 @@
-import type { DocumentBlock } from '../../../domain/model'
+import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableCellTarget, documentTableGrid, type DocumentTableGridCell } from '../model/document-table-grid'
 import { documentTableCellBorders, documentTableCellFill, documentTableCellMargin,
@@ -38,17 +38,17 @@ function prefix(values: readonly number[]): number[] {
 }
 /** Relative measurement is shared by pagination and table resize controls, without mutating the model. */
 export function measureDocumentTable(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY,
-  display?: DocumentTextLayoutDisplay): DocumentTableMeasurement {
+  display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): DocumentTableMeasurement {
   const table = tableForBlock(block)
   if (!table) throw new RangeError('表格模型不存在')
-  const grid = documentTableGrid(table), widths = measureDocumentTableColumnWidths(block, available, markers, measurer, display), columns = prefix(widths)
+  const grid = documentTableGrid(table), widths = measureDocumentTableColumnWidths(block, available, markers, measurer, display, code), columns = prefix(widths)
   const contents = grid.anchors.map((owner): CellContent => {
     const margin = documentTableCellMargin(table, owner.cell), width = columns[owner.column + owner.colSpan]! - columns[owner.column]!
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const content = measureDocumentBlockCollections(documentTableCellContentContainers(owner.cell), { width: contentWidth, markers, measurer,
       measureTable: measureDocumentTable, target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
       tableDepth: depth + 1, nextTableDepth: depth + 1, maximumObjectHeight,
-      maximumImageHeight: maximumObjectHeight - margin.top - margin.bottom, display })
+      maximumImageHeight: maximumObjectHeight - margin.top - margin.bottom, display, code })
     return { ...content, owner, width, x: columns[owner.column]!, height: content.height + margin.top + margin.bottom }
   })
   const properties = table.rows.map((_row, index) => documentTableRowProperties(table, index))

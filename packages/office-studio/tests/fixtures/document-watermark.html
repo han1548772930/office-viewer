@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Docs instance watermark contracts</title><style>body{margin:0}#app{height:100vh}</style></head>
+<body><div id="app"></div><script type="module">
+import { createApp, h, KeepAlive, ref, shallowRef } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument, FOffice } from '/packages/office-studio/src/api/facade'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { appendDocumentWatermarkScene } from '/packages/office-studio/src/features/document/rendering/document-watermark-scene'
+import { createRenderSurface } from '/packages/office-studio/src/rendering/createRenderSurface'
+import { createSheetWatermark } from '/packages/office-studio/src/features/sheet-watermark/sheet-watermark-model'
+import { SheetWatermarkRenderCache } from '/packages/office-studio/src/features/sheet-watermark/sheet-watermark-raster'
+import { DocumentWatermarkPageCache } from '/packages/office-studio/src/features/document/watermark/document-watermark-page-cache'
+import { prepareDocumentPrint } from '/packages/office-studio/src/features/document/printing/document-print-preparation'
+import { DocumentPrintPageRasterOwner } from '/packages/office-studio/src/features/document/printing/document-print-scene'
+import { printDocumentModel } from '/packages/office-studio/src/features/document/services/document-print'
+import { exportOfficeModel, resetOfficeWriter } from '/packages/office-studio/src/services/exportService'
+import { parseOfficeFile, resetParser } from '/packages/office-studio/src/services/wasmAdapter'
+import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '/packages/office-studio/src/features/sheet-watermark/sheet-watermark-instance'
+const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+localStorage.removeItem('office-studio:watermark:1')
+const sources = new WeakSet(), information = new WeakMap(), configurations = new WeakMap()
+const counters = { canvasDraws: 0, gpuUploads: 0, clears: 0, disposals: 0 }
+let presentation = { available: false }, latestSource
+function fingerprint(canvas) { let hash = 2166136261; for (const character of canvas.toDataURL('image/png')) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619); return (hash >>> 0).toString(16) }
+const originalSync = SheetWatermarkRenderCache.prototype.sync
+SheetWatermarkRenderCache.prototype.sync = function(model, user) { configurations.set(this, { model: copy(model), user: copy(user) }); return originalSync.call(this, model, user) }
+const originalSource = SheetWatermarkRenderCache.prototype.source
+SheetWatermarkRenderCache.prototype.source = function(width, height) {
+  const result = originalSource.call(this, width, height), config = configurations.get(this)
+  if (result instanceof HTMLCanvasElement) {
+    const prior = information.get(result)
+    const data = prior && prior.version === this.version ? prior : { available: true, width, height, version: this.version, fingerprint: fingerprint(result), ...config }
+    sources.add(result); information.set(result, data); latestSource = result; presentation = data
+  } else presentation = { available: false, ...config }
+  return result
+}
+let authorPages = []
+const originalAuthorSources = DocumentWatermarkPageCache.prototype.sources
+DocumentWatermarkPageCache.prototype.sources = function() {
+  const result = originalAuthorSources.call(this)
+  authorPages = [...result].map(([page, images]) => ({ page, images: images.map(image => ({ id: image.id, layer: image.layer, width: image.source.width, height: image.source.height, version: image.sourceVersion, fingerprint: fingerprint(image.source) })) }))
+  return result
+}
+const originalClear = SheetWatermarkRenderCache.prototype.clear
+SheetWatermarkRenderCache.prototype.clear = function() { counters.clears++; presentation = { available: false }; return originalClear.call(this) }
+const originalDispose = SheetWatermarkRenderCache.prototype.dispose
+SheetWatermarkRenderCache.prototype.dispose = function() { counters.disposals++; presentation = { available: false }; return originalDispose.call(this) }
+const originalDraw = CanvasRenderingContext2D.prototype.drawImage
+CanvasRenderingContext2D.prototype.drawImage = function(...args) {
+  if (sources.has(args[0])) { counters.canvasDraws++; sources.add(this.canvas); information.set(this.canvas, information.get(args[0])) }
+  return originalDraw.apply(this, args)
+}
+if (globalThis.GPUQueue) {
+  const originalCopy = GPUQueue.prototype.copyExternalImageToTexture
+  GPUQueue.prototype.copyExternalImageToTexture = function(...args) { if (sources.has(args[0].source)) counters.gpuUploads++; return originalCopy.apply(this, args) }
+}
+function documentModel(id) {
+  const model = createBlankDocument(); model.id = id; model.name = id
+  model.page = { width: 400, height: 300, marginTop: 30, marginBottom: 30, marginLeft: 30, marginRight: 30 }
+  const p = createParagraph('中文😀 editable text '.repeat(80)); p.id = id + '-p'; model.blocks = [p]; return model
+}
+let studio = new OfficeStudio({ document: documentModel('first'), currentUserId: 'watermark-editor' })
+studio.createDocument(documentModel('second'), false)
+const api = shallowRef(), model = shallowRef(), visible = ref(true), dark = ref(false), variant = ref('classic'), workbench = ref(null)
+const fallback = shallowRef(), user = ref({ name: '显示用户', email: 'visible@example.test' }), notices = []
+let subscription
+function activate(id) {
+  subscription?.dispose(); studio.activateDocument(id); api.value = new FDocument(studio, id); model.value = api.value.getModel()
+  subscription = api.value.onModelChanged(() => { model.value = api.value.getModel() })
+}
+activate('first')
+window.documentWatermarkFixture = {
+  presentation: () => copy(presentation), counters: () => ({ ...counters }), snapshot: () => copy(api.value.getModel()),
+  author: () => copy(api.value.getWatermark()), authorOpen: () => api.value.openWatermarkEditor(),
+  authorSet: value => api.value.setWatermark(value), authorPages: () => copy(authorPages),
+  printOpen: settings => api.value.print(settings), permissions: rules => api.value.setPermissionRules(rules),
+  publicSave: () => copy(api.value.save()),
+  publicReopen: () => { const saved = copy(api.value.save()); subscription?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); activate(saved.id) },
+  async printTrial(backend) {
+    const prepared = await prepareDocumentPrint(api.value.getModel(), { settings: { scope: 'pages', startPage: 1, endPage: 2 }, user: user.value, permission: { documentId: api.value.id, userId: 'watermark-editor' }, instanceWatermark: studio.getInstanceSheetWatermark() })
+    const owner = new DocumentPrintPageRasterOwner(), host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-20000px;top:0'; document.body.append(host)
+    const surface = await createRenderSurface(host, { preferredBackend: backend })
+    try {
+      const pages = []
+      for (const physical of prepared.pages) { const scene = owner.scene(prepared, physical); surface.resize(physical.width, physical.height, 1); surface.render(scene); await new Promise(resolve => setTimeout(resolve, 0)); pages.push({ page: physical.index, width: physical.width, height: physical.height, images: scene.commands.filter(command => command.kind === 'image').length, texts: scene.commands.filter(command => command.kind === 'text').length, fingerprint: fingerprint(surface.canvas) }) }
+      return { backend: surface.backend, pages }
+    } finally { surface.dispose(); host.remove(); owner.dispose(); prepared.dispose() }
+  },
+  async printOutput(settings) {
+    let capture
+    const observer = new MutationObserver(records => { for (const record of records) for (const element of record.addedNodes) if (element instanceof HTMLIFrameElement && element.title.endsWith(' — 打印')) {
+      const output = element.contentWindow
+      output.print = () => { capture = { title: element.contentDocument.title, pages: [...element.contentDocument.querySelectorAll('.office-print-page')].map(section => ({ physical: Number(section.dataset.physicalPage), logical: Number(section.dataset.logicalPage), width: section.style.width, height: section.style.height, loaded: section.querySelector('img').complete && section.querySelector('img').naturalWidth > 0 })) }; output.dispatchEvent(new Event('afterprint')) }
+    } })
+    observer.observe(document.body, { childList: true })
+    try { const invoked = await printDocumentModel(api.value.getModel(), { settings, user: user.value, permission: { documentId: api.value.id, userId: 'watermark-editor' } }); return { invoked, capture, remainingFrames: document.querySelectorAll('iframe').length } } finally { observer.disconnect() }
+  },
+  async authorOffice() {
+    const current = api.value, revision = current.getModelRevision(), original = copy(current.getModel())
+    const output = await exportOfficeModel('document', current.getModel(), { watermarkUser: user.value, modelRevision: revision, isCurrent: () => current === api.value && current.getModelRevision() === revision })
+    const imported = await parseOfficeFile(new File([output.bytes], 'author-watermark.docx'), { unitId: 'author-native-reopen' })
+    if (imported.kind !== 'document') throw new Error('Wrong native document product')
+    return { before: original.watermark, author: imported.model.watermark, warnings: output.warnings, bytes: output.bytes.length, live: copy(current.getModel()), body: imported.model.blocks.map(block => runText(block.runs)).join('\n') }
+  },
+  history: () => ({ revision: api.value.getModelRevision(), undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0,
+    redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(api.value.id) }),
+  text: () => api.value.getModel().blocks.map(block => runText(block.runs)).join('\n'),
+  textWatermark: content => FOffice.newAPI(studio).addWatermark('text', { content, fontSize: 22, opacity: .25, rotate: -25, x: 12.5, y: 24.25 }),
+  imageWatermark: url => FOffice.newAPI(studio).addWatermark('image', { url, width: 64, height: 64, originRatio: 1, opacity: .2 }),
+  userWatermark: () => studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.set, { watermark: createSheetWatermark('userInfo', { name: true, email: true }) }),
+  hide: () => FOffice.newAPI(studio).deleteWatermark(), delegate: () => FOffice.newAPI(studio).useWorkbookWatermark(),
+  fallback: content => { fallback.value = createSheetWatermark('text', { content }) }, user: value => { user.value = value },
+  switch: activate, show: value => { visible.value = value }, appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
+  undo: () => api.value.undo(), redo: () => api.value.redo(), zoom: value => api.value.setZoomRatio(value),
+  scroll: value => { const scroll = document.querySelector('.document-scroll'); scroll.scrollTop = value; scroll.dispatchEvent(new Event('scroll')) },
+  point: () => {
+    const current = workbench.value.$refs.canvasRef.getLayout(), line = current.lines.find(line => line.glyphs.length), glyph = line.glyphs[0]
+    const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
+    const offset = sceneOffset(current, { width: scroll.clientWidth, height: scroll.clientHeight, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft, zoom: 100 })
+    return { x: bounds.left + offset.x + glyph.x + 1, y: bounds.top + offset.y + line.y + line.height / 2, offset: glyph.offset }
+  },
+  reopen: () => {
+    const saved = copy(api.value.getModel()); api.value.save(); subscription?.dispose(); studio.dispose()
+    studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); activate(saved.id)
+  },
+  async trial(backend) {
+    if (!latestSource || !presentation.available) throw new Error('No production Docs watermark raster is ready')
+    const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:-20000px;top:0'; document.body.append(host)
+    const surface = await createRenderSurface(host, { preferredBackend: backend }), width = latestSource.width, height = latestSource.height
+    try {
+      surface.resize(width, height, 1)
+      const scene = { width, height, background: '#fff', commands: [{ kind: 'text', text: 'Document content', x: 20, y: 40, font: '16px Arial', color: '#123456' }] }
+      appendDocumentWatermarkScene(scene, { watermarkImageSource: latestSource, watermarkImageVersion: presentation.version }); surface.render(scene)
+      return { backend: surface.backend, origin: { x: scene.commands.at(-1).x, y: scene.commands.at(-1).y }, width, height }
+    } finally { surface.dispose(); host.remove() }
+  },
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+  default: () => h(KeepAlive, { max: 3 }, { default: () => visible.value ? h(DocumentWorkbench, { key: api.value.id, ref: workbench, modelValue: model.value,
+    documentApi: api.value, ribbonVariant: variant.value, watermark: fallback.value, watermarkUser: user.value,
+    'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: value => notices.push(value) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台已隐藏') })
+}) })
+app.mount('#app')
+window.addEventListener('pagehide', () => { subscription?.dispose(); app.unmount(); studio.dispose(); resetOfficeWriter(); resetParser() }, { once: true })
+</script></body></html>

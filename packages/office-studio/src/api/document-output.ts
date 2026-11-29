@@ -13,6 +13,7 @@ import { assertOfficeDocumentSnapshotCommentAnchors } from './document-snapshot-
 import type { UniverDocumentData } from './document-snapshot-types'
 import { readDocumentPluginResources, refreshDocumentLatexPluginWrapper, writeDocumentPluginResources } from './document-plugin-resources'
 import { documentEffectiveZoomRatio } from '../features/document/services/document-zoom'
+import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
 
 /** Detached v1.6.0 snapshot. It is built from the current command model, not
  * the unchanged input stream retained for Office/source preservation. */
@@ -56,7 +57,8 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     footnotes: Object.keys(notes.footnotes).length ? notes.footnotes : undefined, endnotes: Object.keys(notes.endnotes).length ? notes.endnotes : undefined,
     noteSettings: Object.keys(notes.noteSettings).length ? notes.noteSettings : undefined,
     customXmlParts: model.customXmlParts === undefined ? undefined : cloneModel(model.customXmlParts),
-    officeStudio: { version: 1, metadata, ...(model.permissionRules === undefined ? {} : { permissionRules: cloneModel(model.permissionRules) }),
+    officeStudio: { version: 1, metadata, ...(model.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(model.watermark) }),
+      ...(model.permissionRules === undefined ? {} : { permissionRules: cloneModel(model.permissionRules) }),
       ...(model.comments === undefined ? {} : { comments: cloneModel(model.comments) }) } }
   delete snapshot.text
   // Legacy input aliases and deleted modeled resources must not supersede

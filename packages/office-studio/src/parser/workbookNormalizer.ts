@@ -2,7 +2,7 @@ import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, 
 import { normalizeWorkbookSparkline } from './workbookSparkline.ts'
 import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from '../features/conditional-formatting/conditional-format-office-source.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
-import type { ParseEnvelope } from './contracts.ts'
+import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeWorkbookAxisDimensions } from './workbookAxisDimensions.ts'
@@ -14,7 +14,17 @@ import { normalizeSlicerCaches } from '../features/slicer/slicer-connections.ts'
 import { importSlicerStyleResources } from '../features/slicer/slicer-style-resources.ts'
 import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from '../features/sheet-outline/sheet-outline-import.ts'
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
+import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { applyImportedWorkbookPrintSettings } from './workbookPrintSettings.ts'
 import { conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
+import { normalizeWorkbookNativeFormula } from './workbookNativeFormula.ts'
+import { normalizeSheetTableColumnPublicSource } from '../features/sheet-tables/sheet-table-column-source.ts'
+import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
+import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
+import { normalizeSheetRangeThemeStyle } from '../features/sheet-workbench/sheet-range-theme-style.ts'
+import { normalizeSheetStyleInput } from '../features/sheet-workbench/sheet-style-inheritance.ts'
+import { normalizeWorkbookNativeTableTheme, normalizeWorkbookNativeTableThemes, normalizeWorkbookTableThemes,
+  type WorkbookTableThemeSourceBudget } from './workbookTableThemes.ts'
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
@@ -28,7 +38,7 @@ function normalizeCell(value: unknown): SpreadsheetCell {
   const scalar: CellScalar = raw.value === null || typeof raw.value === 'string' ||
     typeof raw.value === 'boolean' || (typeof raw.value === 'number' && Number.isFinite(raw.value)) ? raw.value : null
   const formula = typeof raw.formula === 'string' && raw.formula.length ? (raw.formula.startsWith('=') ? raw.formula : '='+raw.formula) : null
-  return {
+  const cell: SpreadsheetCell = {
     id: row+':'+col, row, col, value: scalar, formula,
     display: text(raw.display, scalar === null ? '' : String(scalar)),
     dataType: text(raw.dataType),
@@ -51,8 +61,22 @@ function normalizeCell(value: unknown): SpreadsheetCell {
       rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
       shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,
     },
-    metadata: { source: raw },
+    metadata: { source: raw, ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
   }
+  if (raw.directStyleProperties !== undefined) {
+    const allowed = NATIVE_CELL_STYLE_PROPERTIES
+    if (!Array.isArray(raw.directStyleProperties) || raw.directStyleProperties.some(property => !allowed.some(key => key === property))) throw new TypeError('TABLE_STYLE_INVALID: 单元格原生格式归属无效。')
+    cell.authoredStyle = {}
+    cell.styleMaterialized = true
+    for (const property of allowed) if (raw.directStyleProperties.includes(property)) Object.assign(cell.authoredStyle, { [property]: cloneModel(cell.style[property]) })
+  }
+  if (raw.authoredStyle !== undefined) {
+    const direct = normalizeSheetStyleInput(record(raw.authoredStyle))
+    if (direct === null || typeof direct === 'string') throw new TypeError('TABLE_STYLE_INVALID: 原生格式来源必须是样式对象。')
+    cell.authoredStyle = direct
+    cell.styleMaterialized = true
+  }
+  return cell
 }
 
 function normalizeSheet(value: unknown, index: number, id: string, reconcileFilters: Array<(workbook: WorkbookModel) => void>): SpreadsheetSheet {
@@ -313,8 +337,7 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
   })
 }
 
-function normalizeTables(value: unknown, sheets: SpreadsheetSheet[]): SheetTableModel[] {
-  let sourceBytes = 0
+function normalizeTables(value: unknown, sheets: SpreadsheetSheet[], sourceBudget: WorkbookTableThemeSourceBudget): SheetTableModel[] {
   const positiveId = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0xffff_ffff ? value : undefined
   const optionalText = (raw: Record<string, unknown>, key: string): string | null | undefined => {
     const value = raw[key]
@@ -342,33 +365,60 @@ function normalizeTables(value: unknown, sheets: SpreadsheetSheet[]): SheetTable
         ...(item.formula !== undefined ? { formula: optionalText(item, 'formula') } : {}),
         ...(item.formulaIsArray !== undefined ? { formulaIsArray: optionalBoolean(item, 'formulaIsArray') } : {}),
         ...(item.totalsRowFormula !== undefined ? { totalsRowFormula: optionalText(item, 'totalsRowFormula') } : {}),
+        ...(item.totalsRowFormulaIsArray !== undefined ? { totalsRowFormulaIsArray: optionalBoolean(item, 'totalsRowFormulaIsArray') } : {}),
         ...(item.totalsRowFunction !== undefined ? { totalsRowFunction: optionalText(item, 'totalsRowFunction') } : {}),
         ...(item.totalsRowLabel !== undefined ? { totalsRowLabel: optionalText(item, 'totalsRowLabel') } : {}),
         ...(item.showFilterButton !== undefined ? { showFilterButton: optionalBoolean(item, 'showFilterButton') } : {}),
+        ...(item.publicSource !== undefined ? { publicSource: normalizeSheetTableColumnPublicSource(item.publicSource) } : {}),
       }] : []
     })
-    if (!sheet || range.endCol < range.startCol || range.endRow < range.startRow || !text(raw.name) || !columns.length) return []
+    if (!sheet || range.endCol < range.startCol || range.endRow < range.startRow || !text(raw.name) || !columns.length) {
+      if (raw.totalsRowSource !== undefined) throw new TypeError('TABLE_TOTALS_SOURCE_INVALID: 不可丢弃没有有效表格归属的隐藏作者内容。')
+      return []
+    }
     const source = record(raw.officeSource)
     let officeSource: SheetTableModel['officeSource']
     if (raw.officeSource !== undefined && raw.officeSource !== null) {
       if (typeof source.partName !== 'string' || !source.partName || typeof source.xml !== 'string' || !source.xml) throw new TypeError('TABLE_SOURCE_INVALID: 结构化表格来源无效。')
       const bytes = conditionalFormatUtf8Size(source.xml, 16 * 1024 * 1024)
-      if (bytes > 16 * 1024 * 1024 || sourceBytes + bytes > 64 * 1024 * 1024) throw new RangeError('TABLE_SOURCE_LIMIT: 结构化表格来源超过字节预算。')
-      sourceBytes += bytes
+      if (bytes > 16 * 1024 * 1024 || sourceBudget.bytes + bytes > 64 * 1024 * 1024) throw new RangeError('TABLE_SOURCE_LIMIT: 结构化表格来源超过字节预算。')
+      sourceBudget.bytes += bytes
       officeSource = { partName: source.partName, xml: source.xml }
     }
     const officeTableId = positiveId(raw.officeTableId), officeSheetId = positiveId(raw.officeSheetId)
-    return [{
+    const nativeStyleSource = raw.nativeStyleSource === undefined ? undefined : normalizeWorkbookNativeTableTheme(raw.nativeStyleSource, sourceBudget)
+    let sortInfo: SheetTableModel['sortInfo']
+    if (raw.sortInfo !== undefined) {
+      const sort = record(raw.sortInfo)
+      if (!Array.isArray(sort.criteria) || sort.criteria.length > columns.length || sort.locale !== undefined && (typeof sort.locale !== 'string' || !sort.locale || sort.locale.length > 256)) throw new TypeError('TABLE_SOURCE_INVALID: 表格排序状态无效。')
+      const seen = new Set<string>()
+      const criteria = Array.from<unknown, NonNullable<SheetTableModel['sortInfo']>['criteria'][number]>(sort.criteria, item => {
+        const criterion = record(item)
+        if (typeof criterion.columnId !== 'string' || !columns.some(column => column.id === criterion.columnId) || seen.has(criterion.columnId)
+          || criterion.direction !== 'ascending' && criterion.direction !== 'descending') throw new TypeError('TABLE_SOURCE_INVALID: 表格排序列无效。')
+        seen.add(criterion.columnId)
+        return { columnId: criterion.columnId, direction: criterion.direction }
+      })
+      sortInfo = { criteria, ...(typeof sort.locale === 'string' ? { locale: sort.locale } : {}) }
+    }
+    const table: SheetTableModel = {
       id: text(raw.id) || text(raw.name), name: text(raw.name), sheetId: sheet.id, range, columns,
+      ...(raw.meta === undefined ? {} : { meta: normalizeSheetTableMeta(raw.meta) }),
       showHeaderRow: raw.showHeaderRow !== false, showTotalsRow: raw.showTotalsRow === true,
+      ...(raw.showAutoFilter !== undefined ? { showAutoFilter: optionalBoolean(raw, 'showAutoFilter') } : {}),
+      ...(sortInfo ? { sortInfo } : {}),
       styleName: text(raw.styleName) || 'TableStyleMedium2',
+      ...(raw.styleDefinition !== undefined ? { styleDefinition: normalizeSheetRangeThemeStyle(raw.styleDefinition) } : {}),
+      ...(nativeStyleSource ? { nativeStyleSource } : {}),
       ...(raw.showFirstColumn !== undefined ? { showFirstColumn: optionalBoolean(raw, 'showFirstColumn') } : {}),
       ...(raw.showLastColumn !== undefined ? { showLastColumn: optionalBoolean(raw, 'showLastColumn') } : {}),
       ...(raw.showRowStripes !== undefined ? { showRowStripes: optionalBoolean(raw, 'showRowStripes') } : {}),
       ...(raw.showColumnStripes !== undefined ? { showColumnStripes: optionalBoolean(raw, 'showColumnStripes') } : {}),
-      ...(raw.autoFilter === null ? { autoFilter: null } : raw.autoFilter !== undefined ? { autoFilter: normalizeWorkbookAutoFilter(raw.autoFilter) } : {}),
+      ...(raw.autoFilter === null ? { autoFilter: null } : raw.autoFilter !== undefined ? { autoFilter: normalizeWorkbookAutoFilter(raw.autoFilter, { hasHeader: raw.showHeaderRow !== false, allowEmpty: true }) } : {}),
       ...(officeTableId ? { officeTableId } : {}), ...(officeSheetId ? { officeSheetId } : {}), ...(officeSource ? { officeSource } : {}),
-    }]
+    }
+    if (raw.totalsRowSource !== undefined) table.totalsRowSource = normalizeSheetTableTotalsRowSource(raw.totalsRowSource, table)
+    return [table]
   })
 }
 
@@ -383,12 +433,18 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const pivotTables = normalizePivotTables(data.pivotTables, sheets, id)
   const chartImport = normalizeWorkbookCharts(data.sheets, sheets, pivotTables)
   if (!sheets.length) throw new Error('解析结果不包含工作表，未用空白工作簿替代原文件')
+  const themeSourceBudget = { bytes: 0 }, tables = normalizeTables(data.tables, sheets, themeSourceBudget)
+  const rangeThemes = normalizeWorkbookTableThemes(data.rangeThemes, data.rangeThemeOrder)
+  const nativeTableThemes = normalizeWorkbookNativeTableThemes(data.nativeTableThemes, themeSourceBudget)
   const workbook: WorkbookModel = {
     id, kind: 'workbook', name: envelope.fileName, sheets,
     activeSheetId: sheets[finite(data.activeSheet)]?.id ?? sheets[0]!.id,
     date1904: data.date1904 === true, modified: false,
+    ...(data.watermark === undefined ? {} : { watermark: normalizeSheetWatermark(data.watermark) }),
+    ...(data.defaultFont !== undefined ? { defaultStyle: normalizeSheetStyleInput({ font: record(data.defaultFont) }) } : {}),
     pivotTables,
-    tables: normalizeTables(data.tables, sheets),
+    tables,
+    ...(rangeThemes ? { rangeThemes } : {}), ...(nativeTableThemes ? { nativeTableThemes } : {}),
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
@@ -398,9 +454,11 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     },
   }
   const styleImport = importSlicerStyleResources(data)
+  applyImportedWorkbookPrintSettings(workbook, data.printSettings, array(data.sheets))
   if (styleImport.slicerStyles) workbook.slicerStyles = styleImport.slicerStyles
   if (styleImport.timelineStyles) workbook.timelineStyles = styleImport.timelineStyles
   if (styleImport.metadata) Object.assign(workbook.metadata!, styleImport.metadata)
+  hydrateSheetTableTotalsStyleDependencies(workbook, true)
   applyWorkbookFormulaCalendarSource(workbook, data.sheets, data.tables, formulaCalendarSource)
   normalizeSlicerCaches(workbook)
   for (const reconcile of reconcileFilters) reconcile(workbook)

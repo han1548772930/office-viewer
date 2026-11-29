@@ -8,12 +8,15 @@ export interface CreateSheetTableInput {
   name: string
   id?: string
   columnPrefix?: string
+  showHeaderRow?: boolean
+  showTotalsRow?: boolean
 }
 
 export function createSheetTable(workbook: WorkbookModel, input: CreateSheetTableInput): WorkbookModel {
   const sheet = requireSheet(workbook, input.sheetId)
   validateRange(input.range)
-  if (input.range.endRow <= input.range.startRow) throw new RangeError('A table needs a header row and at least one data row')
+  const showHeaderRow = input.showHeaderRow ?? true, showTotalsRow = input.showTotalsRow ?? false
+  if (input.range.endRow - input.range.startRow + 1 < Math.max(1, Number(showHeaderRow) + Number(showTotalsRow))) throw new RangeError('The table range cannot contain its header and totals rows')
   if (sheet.mergedRanges.some(range => input.range.startRow <= range.endRow && input.range.endRow >= range.startRow
     && input.range.startCol <= range.endCol && input.range.endCol >= range.startCol)) {
     throw new RangeError('A table cannot intersect merged cells')
@@ -31,9 +34,9 @@ export function createSheetTable(workbook: WorkbookModel, input: CreateSheetTabl
     sheetId: sheet.id,
     range: { ...input.range },
     columns: readUniqueHeaders(sheet, input.range, input.columnPrefix),
-    showHeaderRow: true,
-    showTotalsRow: false,
-    styleName: 'TableStyleMedium2',
+    showHeaderRow,
+    showTotalsRow,
+    styleName: 'table-default-0',
   }
   ensureNoOverlap(workbook.tables ?? [], table)
   return { ...workbook, tables: [...(workbook.tables ?? []), table], modified: true }
@@ -95,14 +98,17 @@ function validateRange(range: CellRange): void {
 function readUniqueHeaders(sheet: SpreadsheetSheet, range: CellRange, columnPrefix?: string): SheetTableModel['columns'] {
   const used = new Set<string>()
   return Array.from({ length: range.endCol - range.startCol + 1 }, (_, offset) => {
-    const cell = Object.values(sheet.cells).find(candidate => candidate.row === range.startRow && candidate.col === range.startCol + offset)
+    const cell = sheet.cells[`${range.startRow}:${range.startCol + offset}`]
     const type = normalizeSheetCellValueType(cell?.formula ? cell.cachedDataType : cell?.dataType)
     const rawName = cell?.richText ? cell.richText.map(run => run.text).join('')
       : type === 'boolean' || type !== 'text' && typeof cell?.value === 'boolean' ? cell?.value ? 'TRUE' : 'FALSE'
         : String(cell?.value ?? '')
     const base = rawName.trim() || (columnPrefix === undefined ? `Column${offset + 1}` : `${columnPrefix} ${offset + 1}`)
     let name = base
-    for (let suffix = 2; used.has(name.toLocaleLowerCase()); suffix += 1) name = `${base}_${suffix}`
+    for (let suffix = 2; used.has(name.toLocaleLowerCase()); suffix += 1) {
+      const ending = `_${suffix}`, prefix = base.slice(0, 255 - ending.length).replace(/[\uD800-\uDBFF]$/, '')
+      name = `${prefix}${ending}`
+    }
     used.add(name.toLocaleLowerCase())
     return { id: randomId('column'), name }
   })

@@ -2,6 +2,7 @@ import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { createRun, runText, sliceRuns, type DocumentRun } from '../model/document-model'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
+import { documentCodeTabFont, documentCodeTabGrid, documentCodeTabRun } from '../code-blocks/document-code-tabs'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
 import { paragraphLineHeight, positionLine, runFont, wrapRuns, type RawLine } from './document-text-layout'
@@ -73,14 +74,14 @@ export interface DocumentImageTextRow {
 /** Each fragment consumes the same source suffix once; all share one baseline. */
 export function measureDocumentImageTextRow(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
-  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER): DocumentImageTextRow {
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentImageTextRow {
   const geometry = paragraphGeometry(block, list, available, measurer), indent = lineIndex === 0 ? geometry.firstIndent : geometry.indent
   const fragments: DocumentImageTextRow['fragments'] = []
   let nextOffset = baseOffset, complete = false
   for (const band of bands) {
     const fragmentDisplay = fragments.length && display ? { ...display, leadingLabels: undefined } : display
     const measured = measureDocumentParagraphLines(block, list, band.width + indent + geometry.rightIndent,
-      measurer, fragmentDisplay, parentCode, lineIndex, nextOffset, maximumImageHeight), first = measured.lines[0]!, following = measured.lines[1]
+      measurer, fragmentDisplay, parentCode, lineIndex, nextOffset, maximumImageHeight, nativeTable), first = measured.lines[0]!, following = measured.lines[1]
     fragments.push({ band, raw: { ...first, start: nextOffset + first.start, end: nextOffset + first.end,
       glyphs: first.glyphs.map(glyph => ({ ...glyph, offset: nextOffset + glyph.offset, end: nextOffset + glyph.end })) } })
     nextOffset += following?.start ?? first.end
@@ -98,10 +99,14 @@ export function measureDocumentImageTextRow(block: DocumentBlock, list: Paragrap
  * code settings and actual line heights. Only geometry is returned here. */
 export function measureDocumentParagraphLines(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
-  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER): DocumentParagraphLineMeasurement {
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentParagraphLineMeasurement {
   const codeData = codeBlockData(block), geometry = paragraphGeometry(block, list, available, measurer)
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
-  const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize } : {}), maximumImageHeight }
+  const codeTabGrid = code ? documentCodeTabGrid(block, code.tabSize,
+    measurer.measure(' '.repeat(code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(block)))), undefined, nativeTable) : undefined
+  const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
+    codeTabGrid,
+    tabOriginPx: (index: number) => index + lineIndex === 0 ? geometry.firstIndent : geometry.indent } : {}), maximumImageHeight }
   const pageTab = documentTocPageTab(block)
   const rightTabs = (index: number) => !pageTab || pageTab.offset < baseOffset ? [] : pageTab.stops.map(stop => ({ ...stop,
     offset: pageTab.offset - baseOffset,
@@ -115,8 +120,10 @@ export function measureDocumentParagraphLines(block: DocumentBlock, list: Paragr
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
 }
 
+export interface DocumentParagraphContinuation { offset: number; lineIndex: number }
+
 export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphListMarker | undefined, flow: DocumentSectionFlow, result: DocumentLayout, measurer: LayoutMeasurer,
-  display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0): void {
+  display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0, continuation?: DocumentParagraphContinuation): void {
   const codeData = codeBlockData(block), text = runText(block.runs)
   const flowKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
   let floatingFrame = '', floatingCommitted = false
@@ -140,7 +147,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
           anchor: { target: { blockId: block.id }, startOffset: sourceOffset, endOffset: sourceOffset + run.text.length } }
         result.images.push(positioned)
         const obstacle = documentImageObstacle(positioned, image)
-        if (obstacle) flow.addImageObstacle(obstacle)
+        if (obstacle) flow.addImageObstacle(obstacle, positioned.blockId)
         floating.push({ image: positioned, obstacle })
       }
       sourceOffset += run.text.length
@@ -151,8 +158,9 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
     if (!floatingCommitted && floating.some(placed => placed.obstacle) && (frame !== flowKey()
       || flow.cursor > cursor + 1e-6 && flow.cursor + height > flow.column.y + flow.column.height + 1e-6)) floatingCommitted = true
   }
-  let available = flow.column.width, measured = measureDocumentParagraphLines(block, list, available, measurer, display, parentCode, 0, 0, flow.fullPageContentHeight)
-  let geometry = measured.geometry, lines = measured.lines, rawIndex = 0, lineIndex = 0, baseOffset = 0, fragmentEnd = -1
+  let lineIndex = continuation?.lineIndex ?? 0, baseOffset = continuation?.offset ?? 0
+  let available = flow.column.width, measured = measureDocumentParagraphLines(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+  let geometry = measured.geometry, lines = measured.lines, rawIndex = 0, fragmentEnd = -1
   let fragmentKey = '', imageBandHeightFloor = 0
   const pagination = flow.paragraphPagination(block.style)
   while (rawIndex < lines.length) {
@@ -204,6 +212,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
         if (codeData) {
           line.codeBlock = { language: codeData.language, lineNumber: lineIndex + 1, numberVisible: fragmentIndex === 0 }
           line.x += 8; line.width = Math.max(2, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
+          if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
         }
         if (first && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
         appendDocumentInlineImages(line, result.images)
@@ -273,6 +282,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       line.x += 8
       line.width = Math.max(2, line.width - 16)
       for (const glyph of line.glyphs) glyph.x += 8
+      if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
     }
     if (lineIndex === 0 && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
     appendDocumentInlineImages(line, result.images)
@@ -291,13 +301,13 @@ function appendNoteSeparator(block: DocumentBlock, geometry: ParagraphGeometry, 
   const fieldType = Reflect.get(separator, 'fieldType')
   if (Reflect.get(separator, 'version') === 1 && (fieldType === 'FOOTNOTE_SEPARATOR' || fieldType === 'FOOTNOTE_CONTINUATION_SEPARATOR')) {
     const em = block.runs[0]!.fontSize * 4 / 3, thickness = em / 20
-    result.dividers.push({ x: flow.column.x + geometry.firstIndent, y: line.baseline - em / 4 - thickness / 2,
+    result.dividers.push({ blockId: block.id, x: flow.column.x + geometry.firstIndent, y: line.baseline - em / 4 - thickness / 2,
       width: fieldType === 'FOOTNOTE_SEPARATOR' ? Math.min(192, flow.column.width) : flow.column.width,
       height: thickness, noteSeparator: true, page: flow.page.index, ...flow.location, ...(typeof color === 'string' ? { color } : {}) })
     return
   }
   if (Reflect.get(separator, 'version') === 1 && typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1) {
-    result.dividers.push({ x: flow.column.x + geometry.firstIndent, y: line.y + Math.max(1, line.height - 2), width: geometry.width(0) * fraction,
+    result.dividers.push({ blockId: block.id, x: flow.column.x + geometry.firstIndent, y: line.y + Math.max(1, line.height - 2), width: geometry.width(0) * fraction,
       height: 1, page: flow.page.index, ...flow.location, ...(typeof color === 'string' ? { color } : {}) })
   }
 }

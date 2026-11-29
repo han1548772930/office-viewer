@@ -11,6 +11,7 @@ import { transformWorkbookCellShiftResources } from './sheet-cell-shift-resource
 import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-permissions.ts'
 import { compactSheetClipboardRanges } from './sheet-clipboard-changes.ts'
 import { assertSheetRangeChangedValuesValid } from './sheet-range-editor-validation.ts'
+import { reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 
 export const SHEET_CELL_SHIFT_COMMANDS = Object.freeze({
   right: 'sheet.command.insert-range-move-right', down: 'sheet.command.insert-range-move-down',
@@ -47,6 +48,9 @@ export interface SheetCellShiftPlan {
   mergeRanges: CellRange[]
   requiresConfirmation: boolean
 }
+/** Internal synchronous completion of the planner-owned draft. It never enters
+ * command DTOs and runs before final capacity, styles, DV and permission checks. */
+export type SheetCellShiftCandidateFinalizer = (candidate: WorkbookModel) => void
 export function sheetCellShiftDirectionForCommand(id: string): SheetCellShiftDirection | undefined {
   return (Object.keys(SHEET_CELL_SHIFT_COMMANDS) as SheetCellShiftDirection[]).find(direction =>
     SHEET_CELL_SHIFT_COMMANDS[direction] === id || SHEET_CELL_SHIFT_CONFIRM_COMMANDS[direction] === id)
@@ -115,13 +119,15 @@ function shiftedMerges(sheet: SpreadsheetSheet, edit: SheetCellShiftEdit): { ran
 
 /** Build and validate the complete candidate before asking about partial merges or publishing any content. */
 export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: string, range: CellRange, direction: SheetCellShiftDirection,
-  userId = 'local-user', dismantlePartialMerges = false, selections: readonly CellRange[] = [range], region?: string): SheetCellShiftPlan {
+  userId = 'local-user', dismantlePartialMerges = false, selections: readonly CellRange[] = [range], region?: string,
+  tableColumnTarget?: string, tableRowTarget?: string, finalizeCandidate?: SheetCellShiftCandidateFinalizer): SheetCellShiftPlan {
   assertSheetCommandRanges(selections)
   const edit = sheetCellShiftEdit(range, direction), workbook = cloneModel(model), sheet = workbook.sheets.find(item => item.id === sheetId)
   if (!sheet) throw new Error('找不到移位目标工作表。')
   if (!Number.isSafeInteger(sheet.rowCount ?? 1_048_576) || (sheet.rowCount ?? 1_048_576) < 1 || (sheet.rowCount ?? 1_048_576) > 1_048_576
     || !Number.isSafeInteger(sheet.columnCount ?? 16_384) || (sheet.columnCount ?? 16_384) < 1 || (sheet.columnCount ?? 16_384) > 16_384) throw new RangeError('移位工作表行列容量无效。')
-  if (range.endRow >= (sheet.rowCount ?? 1_048_576) || range.endCol >= (sheet.columnCount ?? 16_384)) throw new RangeError('移位选区超出工作表。')
+  if (range.endRow >= (sheet.rowCount ?? 1_048_576) && !(tableRowTarget !== undefined && direction === 'down') || range.endCol >= (sheet.columnCount ?? 16_384)
+    && !(tableColumnTarget !== undefined && direction === 'right')) throw new RangeError('移位选区超出工作表。')
   if (edit.kind === 'insert' && selections.some((first, index) => selections.slice(index + 1).some(second => sheetRangesIntersect(first, second)))) {
     throw new RangeError('选区相互重叠，无法插入并移动单元格。')
   }
@@ -144,7 +150,9 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   }
   sheet.cells = cells; sheet.mergedRanges = merges.ranges
   if (before.rangeThemeRules) sheet.rangeThemeRules = planSheetRangeThemeCellShift(before.rangeThemeRules, edit)
-  transformWorkbookCellShiftResources(workbook, model, sheetId, edit)
+  transformWorkbookCellShiftResources(workbook, model, sheetId, edit, tableColumnTarget, tableRowTarget, finalizeCandidate ? tableRowTarget : undefined)
+  finalizeCandidate?.(workbook)
+  if (finalizeCandidate) reconcileSheetTableTotalsRowSources(workbook, model)
   // Axis geometry, manual hides, outline and freeze remain axis properties; only the necessary canvas capacity grows.
   let rows = sheet.rowCount ?? 1_048_576, columns = sheet.columnCount ?? 16_384
   const includeRange = (item: CellRange): void => {

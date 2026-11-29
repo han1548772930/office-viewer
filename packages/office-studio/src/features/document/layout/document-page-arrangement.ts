@@ -18,6 +18,7 @@ export function arrangeDocumentPages(layout: DocumentLayout): void {
   }
   const shiftLine = (line: LayoutStoryLine & { clip?: LayoutRect; markerStyle?: { x: number } }, dx: number) => {
     if (!shiftRect(line, dx)) return
+    if (line.tabBars) line.tabBars = line.tabBars.map(position => position + dx)
     if (line.clip) shiftRect(line.clip, dx)
     if (line.markerStyle && !moved.has(line.markerStyle)) { moved.add(line.markerStyle); line.markerStyle.x += dx }
     for (const glyph of line.glyphs) shiftRect(glyph, dx)

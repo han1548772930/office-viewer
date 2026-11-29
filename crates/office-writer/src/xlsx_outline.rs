@@ -247,6 +247,10 @@ impl WorksheetOutlinePlan {
 
     pub fn row_indices(&self) -> impl Iterator<Item = u32> + '_ { self.rows.iter().flat_map(|run| run.start..=run.end) }
     pub fn row_hidden(&self, row: u32) -> bool { projection_at(&self.rows, row).is_some_and(|run| run.hidden) }
+    pub(super) fn hidden_ranges(&self, axis: &str) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let runs = if axis == "row" { &self.rows } else { &self.columns };
+        runs.iter().filter(|run| run.hidden).map(|run| (run.start, run.end))
+    }
     pub fn row_attributes(&self, row: u32) -> String {
         let Some(run) = projection_at(&self.rows, row) else { return String::new(); };
         let mut output = run.extra_attributes.clone();

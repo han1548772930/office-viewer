@@ -9,6 +9,11 @@ import { sheetClipboardBoundsContain, type SheetClipboardObjectBounds } from './
 import type { SheetClipboardLocation, SheetClipboardWorkbookResources } from './sheet-clipboard-types.ts'
 import { samePivotSource, sourceFieldId } from '../slicer/slicer-connections.ts'
 import { isChartType } from '../charts/chart-catalog.ts'
+import { normalizePivotRecordSelection } from '../pivot/services/pivot-filter-predicate.ts'
+import { normalizeSheetTableConditionInfo } from '../sheet-tables/sheet-table-condition.ts'
+import { normalizeSheetTableColumnPublicSource } from '../sheet-tables/sheet-table-column-source.ts'
+import { assertCopiedTableThemes } from '../sheet-tables/sheet-table-copy-themes.ts'
+import { normalizeSheetTableTotalsRowSource } from '../sheet-tables/sheet-table-totals-source.ts'
 
 export const SHEET_CLIPBOARD_RESOURCE_BUDGET = 100_000
 const identifier = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
@@ -164,6 +169,7 @@ function assertSourceResources(resources: SheetClipboardWorkbookResources, conte
 
 function assertFilterCriterion(criterion: SheetFilterCriteria): void {
   if (!record(criterion)) throw new TypeError('剪贴板筛选条件无效。')
+  if (criterion.kind === 'tableCondition') { normalizeSheetTableConditionInfo(criterion.filterInfo); return }
   if (criterion.kind === 'compound') {
     if ((criterion.join !== 'and' && criterion.join !== 'or') || !Array.isArray(criterion.conditions)
       || criterion.conditions.length < 1 || criterion.conditions.length > 2) throw new TypeError('剪贴板复合筛选条件无效。')
@@ -182,7 +188,13 @@ function assertFilterCriterion(criterion: SheetFilterCriteria): void {
     return
   }
   if (criterion.kind === 'values') {
-    if (!Array.isArray(criterion.selectedItems) || !criterion.selectedItems.every(scalar)) throw new TypeError('剪贴板筛选值无效。')
+    if (!Array.isArray(criterion.selectedItems) || !Array.from(criterion.selectedItems).every(scalar)) throw new TypeError('剪贴板筛选值无效。')
+    if (criterion.selectionMode !== undefined && criterion.selectionMode !== 'include' && criterion.selectionMode !== 'exclude'
+      || criterion.recordDate1904 !== undefined && typeof criterion.recordDate1904 !== 'boolean') throw new TypeError('剪贴板筛选成员模式或日期系统无效。')
+    if (criterion.recordSelection !== undefined) normalizePivotRecordSelection(criterion.recordSelection)
+    if (criterion.comparison !== undefined && criterion.comparison !== 'tableText'
+      || criterion.comparison === 'tableText' && Array.from(criterion.selectedItems).some(value => typeof value !== 'string')) throw new TypeError('剪贴板表格文本比较规则无效。')
+    if (criterion.comparison !== undefined && criterion.recordSelection !== undefined) throw new TypeError('剪贴板表格文本比较不能与类型化成员规则混用。')
   } else if (criterion.kind !== 'condition' || !['equals', 'doesNotEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual',
     'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'endsWith', 'isBlank', 'isNotBlank', 'isError'].includes(criterion.operator)
     || criterion.value !== undefined && !scalar(criterion.value) || criterion.secondValue !== undefined && !scalar(criterion.secondValue)
@@ -197,7 +209,7 @@ function assertTableFilter(filter: SheetAutoFilter, table: SheetTableModel): voi
   if (!contains(table.range, filter.range) || !record(filter.columns) || !Array.isArray(filter.filteredRows)
     // The derived cache includes the complete merged row group, which can end
     // below the native filter reference. Keep the same absolute bound as IO.
-    || filter.filteredRows.some(row => !index(row, 1_048_576) || row <= filter.range.startRow)
+    || filter.filteredRows.some(row => !index(row, 1_048_576) || row < filter.range.startRow || table.showHeaderRow && row === filter.range.startRow)
     || new Set(filter.filteredRows).size !== filter.filteredRows.length) {
     throw new TypeError('剪贴板表格筛选范围无效。')
   }
@@ -352,6 +364,7 @@ function assertSlicerCache(cache: SlicerCacheModel): void {
 /** Validate imported clipboard object contracts before they can be installed in a candidate. */
 export function assertSheetClipboardWorkbookResources(resources: SheetClipboardWorkbookResources, context?: SheetClipboardResourceValidationContext): void {
   if (!record(resources)) throw new TypeError('剪贴板工作簿资源无效。')
+  if (resources.rangeThemes !== undefined) assertCopiedTableThemes(resources.rangeThemes)
   for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) {
     const entries = resources[key]
     if (entries === undefined) continue
@@ -388,6 +401,17 @@ export function assertSheetClipboardWorkbookResources(resources: SheetClipboardW
       || new Set(table.columns.map(column => column.id)).size !== table.columns.length
       || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length
       || typeof table.showHeaderRow !== 'boolean' || typeof table.showTotalsRow !== 'boolean' || typeof table.styleName !== 'string') throw new TypeError('剪贴板结构化表格无效。')
+    if (table.showAutoFilter !== undefined && typeof table.showAutoFilter !== 'boolean') throw new TypeError('剪贴板表格筛选按钮状态无效。')
+    for (const column of table.columns) if (column.publicSource !== undefined) normalizeSheetTableColumnPublicSource(column.publicSource)
+    if (table.totalsRowSource !== undefined) normalizeSheetTableTotalsRowSource(table.totalsRowSource, table)
+    if (table.sortInfo !== undefined) {
+      const sort = table.sortInfo
+      if (!record(sort) || !Array.isArray(sort.criteria) || sort.criteria.length > table.columns.length
+        || sort.locale !== undefined && (typeof sort.locale !== 'string' || !sort.locale || sort.locale.length > 256)
+        || Array.from(sort.criteria).some(criterion => !record(criterion) || typeof criterion.columnId !== 'string'
+          || !table.columns.some(column => column.id === criterion.columnId) || !['ascending', 'descending'].includes(criterion.direction))
+        || new Set(sort.criteria.map(criterion => criterion.columnId)).size !== sort.criteria.length) throw new TypeError('剪贴板表格排序状态无效。')
+    }
     names.add(table.name.toLowerCase())
     if (table.autoFilter) assertTableFilter(table.autoFilter, table)
   }

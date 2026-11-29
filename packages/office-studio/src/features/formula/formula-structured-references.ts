@@ -14,11 +14,8 @@ export function readFormulaStructuredSpecifier(source: string, start: number): {
 }
 const unescapeColumn = (name: string): string => name.replace(/'([\[\]#@'])/g, '$1')
 
-/** Table metadata owns column identity, while its current range and flags own
- * the header/data/total footprint. Hidden and filtered rows remain references. */
-export function resolveFormulaStructuredRange(workbook: WorkbookModel, table: SheetTableModel,
-  specifier: string, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): CellRange | undefined {
-  if (!workbook.sheets.some(sheet => sheet.id === table.sheetId)) return undefined
+/** Shared lexical structure for evaluation and column-deletion rewrites. */
+export function readFormulaStructuredParts(specifier: string): { selectors: Set<string>; columns: string[]; thisRow: boolean; interval: boolean } | undefined {
   const parts: string[] = []
   let current = '', nesting = 0, thisRow = false, interval = false
   const compound = specifier.startsWith('[[') || specifier.startsWith('[@[')
@@ -43,6 +40,17 @@ export function resolveFormulaStructuredRange(workbook: WorkbookModel, table: Sh
   const legal = new Set(['#all', '#data', '#headers', '#totals', '#this row'])
   if ([...selectors].some(selector => !legal.has(selector))) return undefined
   thisRow ||= selectors.has('#this row')
+  return { selectors, columns, thisRow, interval }
+}
+
+/** Table metadata owns column identity, while its current range and flags own
+ * the header/data/total footprint. Hidden and filtered rows remain references. */
+export function resolveFormulaStructuredRange(workbook: WorkbookModel, table: SheetTableModel,
+  specifier: string, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): CellRange | undefined {
+  if (!workbook.sheets.some(sheet => sheet.id === table.sheetId)) return undefined
+  const parts = readFormulaStructuredParts(specifier)
+  if (!parts) return undefined
+  const { selectors, columns, thisRow, interval } = parts
   const header = table.range.startRow, total = table.range.endRow
   const startData = header + Number(table.showHeaderRow), endData = total - Number(table.showTotalsRow)
   let startRow = startData, endRow = endData

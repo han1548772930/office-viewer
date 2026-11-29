@@ -3,12 +3,19 @@ import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, o
 import { Alert, AutoComplete, Button, Dropdown, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
-import type { CellRange, TimelineLevel } from '../../domain/model'
+import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/model'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
 import { createSpreadsheetScene, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
+import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
+import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
+import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-screenshot.ts'
+import { normalizeSheetPrintRange } from '../../features/sheet-print/sheet-print-model.ts'
+import { prepareSheetPrintShape } from '../../features/sheet-print/sheet-print-shapes.ts'
+import type { SheetPrintPage } from '../../features/sheet-print/sheet-print-layout.ts'
+import { sheetPrintGridCommands } from '../../features/sheet-print/sheet-print-grid.ts'
 import type { SheetNumberFormatPreview } from '../../rendering/spreadsheet/scene'
 import { createCellEditorLayout, hitCellEditorFillHandle } from '../../rendering/spreadsheet/editor-layout'
 import { createSheetRichTextEditorScene, hitSheetRichTextEditor, hitSheetRichTextEditorPosition, moveSheetRichTextEditorCaret,
@@ -37,7 +44,7 @@ import { layoutSheetCellText, sheetCellTextFont } from '../../features/sheet-wor
 import { layoutSheetCellRichText } from '../../features/sheet-workbench/sheet-cell-rich-text-layout.ts'
 import { measureSpreadsheetText } from '../../rendering/spreadsheet/text-metrics.ts'
 import { ChevronDown, ClipboardPaste, Filter, ListFilter, Minus, Plus } from 'lucide-vue-next'
-import { sheetFilterHeaderControls } from '../../features/sheet-sort-filter/sheet-filter-header.ts'
+import { sheetFilterHeaderControls, sheetTableFilterHeaderControls, type SheetFilterHeaderControl } from '../../features/sheet-sort-filter/sheet-filter-header.ts'
 import { sheetFilterPermissionRanges } from '../../features/sheet-sort-filter/sheet-filter-column.ts'
 import { hitTestSlicerObjects, slicerObjectContentPoint, slicerObjectDrawCommands, slicerObjectLayouts, slicerObjectLocalPoint,
   timelineSerialAtOffset, type SlicerCanvasControl, type SlicerCanvasHit, type SlicerObjectLayout } from '../../features/slicer/slicer-renderer'
@@ -81,7 +88,7 @@ import type { SheetValidationTagOptionsReader } from '../../features/sheet-valid
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<{ printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const emit = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -125,6 +132,7 @@ const emit = defineEmits<{
   (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void
   (event: 'clear-checkbox-error'): void
   (event: 'open-filter-column', column: number): void
+  (event: 'open-table-filter-column', tableId: string, column: number, row: number): void
 }>()
 const root = ref<HTMLElement | null>(null), canvasHost = ref<HTMLElement | null>(null), scroller = ref<HTMLElement | null>(null), input = ref<{ focus: () => void } | null>(null)
 // The synchronous callback also owns "no session" while Vue is still flushing the previous props.
@@ -135,17 +143,30 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: 
 const geometry = computed(() => new SpreadsheetGeometry(props.sheet))
 const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100,
   headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
+const watermarkCanvas = useSheetWatermarkCanvas({
+  model: () => props.watermark === undefined ? props.sheet.watermark : props.watermark,
+  user: () => ({ name: props.currentUserId ?? 'local-user', uid: props.currentUserId ?? 'local-user', ...props.watermarkUser }),
+  size: () => viewport.value,
+})
 const fillPreview = ref<GridRange>()
 const fillHandleHovered = ref(false)
 const filterHeaderPermissionRanges = computed(() => sheetFilterPermissionRanges({ mergedRanges: geometry.value.merges.map(range => ({
   startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
 })) }, props.sheet.autoFilter?.range))
-const filterHeaderControls = computed(() => sheetFilterHeaderControls(geometry.value, viewport.value, props.sheet.autoFilter,
+const worksheetFilterHeaderControls = computed(() => sheetFilterHeaderControls(geometry.value, viewport.value, props.sheet.autoFilter,
   () => !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
     && !!props.sheet.autoFilter && canEditProtectedRanges(props.sheet, filterHeaderPermissionRanges.value, props.currentUserId ?? '')))
-function openFilterHeader(column: number): void {
-  const control = filterHeaderControls.value.find(control => control.column === column && !control.disabled)
-  if (control) emit('open-filter-column', column)
+const tableFilterHeaderControls = computed(() => sheetTableFilterHeaderControls(geometry.value, viewport.value, props.filterTables ?? [], table =>
+  !props.filterHeaderBlocked && !composing.value && canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')
+  && canViewWorksheetProtection(props.sheet, props.currentUserId ?? '')
+  && canViewProtectedRanges(props.sheet, [table.range], props.currentUserId ?? '')
+  && canEditProtectedRanges(props.sheet, [table.range], props.currentUserId ?? '')))
+const filterHeaderControls = computed(() => [...worksheetFilterHeaderControls.value.filter(control => !tableFilterHeaderControls.value
+  .some(tableControl => tableControl.row === control.row && tableControl.column === control.column)), ...tableFilterHeaderControls.value])
+function openFilterHeader(control: SheetFilterHeaderControl): void {
+  if (control.disabled || !filterHeaderControls.value.some(item => item.key === control.key && item.tableId === control.tableId && !item.disabled)) return
+  if (control.tableId) emit('open-table-filter-column', control.tableId, control.column, control.row)
+  else emit('open-filter-column', control.column)
 }
 const headerDrag = ref<(SheetAxisHeaderMoveSource & { pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
 const region = useOfficeRegion()
@@ -209,8 +230,13 @@ const scene = computed(() => {
       drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)), { controlUI: 'antd', theme: slicerTheme.value,
       styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
       focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
-    crosshairHighlight: props.crosshairHighlight, ...imageCanvas.sceneOptions.value,
+    crosshairHighlight: props.crosshairHighlight, ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
   })
+  if (props.printPages?.length) {
+    const grid = sheetPrintGridCommands(geometry.value, viewport.value, props.printPages, token.value.colorPrimary)
+    const watermark = watermarkCanvas.sceneOptions.value.watermarkImageSource
+    result.commands.splice(watermark ? result.commands.length - 1 : result.commands.length, 0, ...grid)
+  }
   result.commands.push(...drawingCanvas.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
@@ -672,6 +698,12 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
   const rowRanges = sheetContextStructureTarget(hit, structure, 'row').params.ranges
   const columnRanges = sheetContextStructureTarget(hit, structure, 'column').params.ranges
   const canEditSheet = canEditWorksheetProtection(props.sheet, userId)
+  const tableRange = ranges.length === 1 ? ranges[0] : undefined
+  const table = hit.kind === 'cell' && tableRange && props.workbookId ? props.filterTables?.find(table => table.sheetId === props.sheet.id
+    && tableRange.startRow >= table.range.startRow && tableRange.endRow <= table.range.endRow
+    && tableRange.startCol >= table.range.startCol && tableRange.endCol <= table.range.endCol) : undefined
+  const tableEditable = !!table && canEditSheet && !props.filterHeaderBlocked && !composing.value
+    && canViewWorksheetProtection(props.sheet, userId) && canViewProtectedRanges(props.sheet, [table.range], userId) && canEditProtectedRanges(props.sheet, [table.range], userId)
   function canStructureAxis(axis: 'row' | 'column'): boolean {
     const first = (axis === 'row' ? rowRanges : columnRanges)[0]
     if (!first || !canEditSheet) return false
@@ -688,6 +720,11 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     return selected && Boolean(convertTextToNumber(cell))
   })
   return { ...structure, clipboardCapabilities: props.clipboardCapabilities, canFormat: props.canFormat, canConvertText,
+    table: table && props.workbookId ? { target: { unitId: props.workbookId, sheetId: props.sheet.id, tableId: table.id,
+      expectedRevision: props.workbookRevision, expectedHistoryGeneration: props.workbookHistoryGeneration, expectedUserId: userId, host: 'workbench' },
+      ...table.range, firstDataRow: table.range.startRow + Number(table.showHeaderRow), lastDataRow: table.range.endRow - Number(table.showTotalsRow), canEdit: tableEditable,
+      canEditRows: tableEditable && canEditProtectedRanges(props.sheet, [{ ...table.range, startRow: tableRange!.startRow, endRow: MAX_SHEET_ROWS - 1 }], userId),
+      canEditColumns: tableEditable && canEditProtectedRanges(props.sheet, [{ ...table.range, startCol: tableRange!.startCol, endCol: MAX_SHEET_COLUMNS - 1 }], userId) } : undefined,
     canDeleteRow: props.sheet.rowCount > 1, canDeleteColumn: props.sheet.columnCount > 1,
     frozen: Boolean(props.sheet.freeze?.rows || props.sheet.freeze?.columns),
     hasHiddenRows: sheetAxisVisibilityTargetHasHidden(props.sheet, 'row', rowRanges),
@@ -1846,7 +1883,44 @@ function ensureVisible(address: string) {
   onScroll()
 }
 function focus() { root.value?.focus({ preventScroll: true }) }
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getBackend: () => surface?.backend, operateImageCrop: imageCanvas.operateImageCrop, routeDrawingEvent })
+const screenshotError = ref('')
+function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
+  if (!active || disposed || !root.value?.isConnected || !surface) return false
+  const shapeCanvases: HTMLCanvasElement[] = []; let shapeBytes = 0
+  try {
+    if (document.fonts?.status === 'loading') throw new Error('截图字体仍在加载，请等待字体准备完成。')
+    const range = normalizeSheetPrintRange(raw), canRead = (source: typeof props.sheet, target: CellRange) => {
+      const merges = geometry.value.merges.filter(merge => target.startRow <= merge.endRow && target.endRow >= merge.startRow && target.startCol <= merge.endColumn && target.endCol >= merge.startColumn)
+      return canViewWorksheetProtection(source, props.currentUserId ?? 'local-user') && canViewProtectedRanges(source, [target, ...merges.map(merge => ({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }))], props.currentUserId ?? 'local-user')
+    }
+    if (!canRead(props.sheet, range)) throw new Error('没有读取完整截图区域的权限。')
+    const intersects = (target: CellRange) => target.startRow <= range.endRow && target.endRow >= range.startRow && target.startCol <= range.endCol && target.endCol >= range.startCol
+    const overlays = [...props.overlayCommands ?? []]
+    for (const object of props.drawingScene?.objects ?? []) {
+      if (!intersects(sheetDrawingGeometryRange(geometry.value, object.geometry))) continue
+      if (!drawingVisible(object.ref, object.geometry)) throw new Error('没有读取截图图形完整范围的权限。')
+      if (object.ref.kind === 'chart' && !overlays.some(command => command.drawingRef?.kind === 'chart' && command.drawingRef.id === object.ref.id)) throw new Error('截图图表尚未加载，请先查看目标区域。')
+    }
+    for (const shape of props.sheet.shapes ?? []) {
+      if (!intersects(sheetDrawingGeometryRange(geometry.value, shape.geometry))) continue
+      const prepared = prepareSheetPrintShape(shape, 64 * 1024 * 1024 - shapeBytes); shapeBytes += prepared.bytes
+      shapeCanvases.push(prepared.canvas); overlays.push(prepared.command)
+    }
+    const slicers = slicerObjectLayouts(geometry.value, props.slicers ?? [], props.sheet.date1904 ?? false, region.value).filter(layout => intersects(sheetDrawingGeometryRange(geometry.value, layout.geometry)))
+    if (slicers.some(layout => layout.dataStatus?.pending || layout.dataStatus?.error)) throw new Error('截图切片器数据尚未准备完成。')
+    overlays.push(...slicerObjectDrawCommands(slicers, { theme: slicerTheme.value, styleProfiles: slicerStyleProfiles.value }))
+    const result = captureSheetScreenshot({ sheet: props.sheet, range, includeHeaders, locale: region.value, imageSource: imageCanvas.sceneOptions.value.imageSource,
+      overlayCommands: overlays, drawingOrder: drawingOrder.value, canViewCell: (row, column) => canRead(props.sheet, { startRow: row, endRow: row, startCol: column, endCol: column }),
+      checkboxState: (row, column) => { const value = props.validationCheckboxAt?.(row, column); return value ? { checked: value.checked } : undefined },
+      sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, target) => {
+        if (!canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') || !canViewProtectedRanges(sheet, [target], props.currentUserId ?? 'local-user')) throw new Error('没有读取截图迷你图来源的权限。')
+        return true
+      } }, watermark: !!props.watermark, captureWatermark: (width, height) => watermarkCanvas.capture(width, height, 1.5) })
+    screenshotError.value = ''; return result
+  } catch (error) { screenshotError.value = error instanceof Error ? error.message : '无法生成选区截图。'; return false }
+  finally { for (const canvas of shapeCanvases) canvas.width = canvas.height = 1 }
+}
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend, operateImageCrop: imageCanvas.operateImageCrop, routeDrawingEvent })
 watch(scene, queueRender)
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
@@ -2027,6 +2101,8 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       <Tooltip v-if="!imageCanvas.isCropping.value" :title="translate('sheet.image.delete', '删除图片')"><Button size="small" danger :disabled="!imageCanvas.selectedEditable.value" @click="emit('image-command', SHEET_IMAGE_COMMANDS.remove, { sheetId: sheet.id, imageIds: imageSelectionIds, expectedRevision: workbookRevision })">{{ translate('sheet.image.delete', '删除图片') }}</Button></Tooltip>
     </div>
     <Alert v-if="imageCanvas.imageError.value" class="sheet-image-error" type="error" :title="imageCanvas.imageError.value" show-icon closable @close="imageCanvas.imageError.value = ''" @pointerdown.stop />
+    <Alert v-if="watermarkCanvas.error.value" class="sheet-watermark-error" type="error" :title="watermarkCanvas.error.value" show-icon closable @close="watermarkCanvas.error.value = ''" @pointerdown.stop />
+    <Alert v-if="screenshotError" class="sheet-watermark-error" type="error" :title="screenshotError" show-icon closable @close="screenshotError = ''" @pointerdown.stop />
     <SheetFillOptions v-if="fillOptionsStyle && fillOptions" :options="fillOptions" :position="fillOptionsStyle"
       :revision="workbookRevision" :selection-key="JSON.stringify(selectedRanges)" :label="translate('sheet.fill-options', '自动填充选项')"
       :labels="{ COPY: translate('sheet.fill.copy', '复制单元格'), SERIES: translate('sheet.fill.series', '填充序列'),
@@ -2047,10 +2123,10 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       </Button>
     </Tooltip>
     <Tooltip v-for="control in filterHeaderControls" :key="`filter-${control.key}`" :title="control.active ? '筛选条件已应用' : '筛选'">
-      <Button class="sheet-filter-header" type="default" size="small" :data-filter-column="control.column"
+      <Button class="sheet-filter-header" type="default" size="small" :data-filter-column="control.column" :data-filter-table="control.tableId"
         :style="{ left: `${control.rect.x}px`, top: `${control.rect.y}px`, width: `${control.rect.width}px`, height: `${control.rect.height}px`, clipPath: control.clipPath }"
-        :aria-label="`筛选第 ${control.column + 1} 列`" :aria-pressed="control.active" :disabled="control.disabled"
-        @pointerdown.stop.prevent @keydown.stop @dblclick.stop @contextmenu.prevent.stop @click.stop="openFilterHeader(control.column)">
+        :aria-label="control.tableId ? `表格筛选第 ${control.column + 1} 列` : `筛选第 ${control.column + 1} 列`" :aria-pressed="control.active" :disabled="control.disabled"
+        @pointerdown.stop.prevent @keydown.stop @dblclick.stop @contextmenu.prevent.stop @click.stop="openFilterHeader(control)">
         <component :is="control.active ? Filter : ListFilter" :size="Math.max(8, 12 * viewport.zoom)" aria-hidden="true" />
       </Button>
     </Tooltip>
@@ -2123,4 +2199,5 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
 .sheet-drawing-context-anchor > span { display: block; width: 1px; height: 1px; }
 .sheet-drawing-error { position: absolute; z-index: 7; top: 32px; left: 48px; max-width: calc(100% - 70px); }
 .sheet-image-error { position: absolute; z-index: 6; top: 32px; left: 48px; max-width: calc(100% - 70px); }
+.sheet-watermark-error { position: absolute; z-index: 6; bottom: 48px; inset-inline-start: 48px; max-width: calc(100% - 70px); }
 </style>

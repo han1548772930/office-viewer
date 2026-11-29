@@ -97,3 +97,52 @@ fn real_docx_tree_export_writes_the_current_table_field_and_empty_tree_does_not_
         assert_eq!(xml.contains("New"), !empty);
     }
 }
+
+fn mapped_native_header(raw: &str, body: &str) -> Value {
+    let mut header=content(&format!("<w:sdt>{raw}<w:sdtContent>{body}</w:sdtContent></w:sdt>"));
+    header["blocks"]=json!([{"id":"header-p","type":"paragraph","runs":[{"text":"Current text"}],"style":{},"metadata":{}}]);
+    let mut model=model_with_header(header);
+    model["contentControls"]=json!([{"id":"mapped","type":"richText","placement":"block","blockId":"header-p","startOffset":0,"endOffset":12,
+      "blockRange":{"blockIds":["header-p"]},"alias":"Native alias","tag":"author","lock":"sdtLocked","rawSdtPr":raw}]);
+    model
+}
+
+#[test]
+fn mapped_native_story_sdt_preserves_alias_locks_and_unknown_namespaced_properties(){
+    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\" xmlns:f=\"urn:future\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/><w:tag w:val=\"author\"/><w:lock w:val=\"sdtLocked\"/><f:preserve f:hint=\"keep\"/></w:sdtPr>");
+    let model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old text</w:t></w:r></w:p>");
+    let (bytes,_)=crate::export_docx_bytes(&model.to_string()).unwrap();let mut archive=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();let mut xml=String::new();
+    archive.by_name("word/header1.xml").unwrap().read_to_string(&mut xml).unwrap();
+    for text in ["Current text","Native alias","sdtLocked","preserve","hint=\"keep\""]{assert!(xml.contains(text));}assert!(!xml.contains("Old text"));
+}
+
+#[test]
+fn a_mapped_control_in_another_story_cannot_prove_an_unmapped_source_wrapper(){
+    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
+    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["contentControls"][0]["blockId"]=json!("body");model["contentControls"][0]["blockRange"]=json!({"blockIds":["body"]});model["contentControls"][0]["endOffset"]=json!(4);
+    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
+}
+
+#[test]
+fn stale_native_properties_and_duplicate_wrappers_cannot_reuse_a_single_sdt_proof(){
+    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/><w:alias w:val=\"Native alias\"/></w:sdtPr>");
+    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["contentControls"][0]["rawSdtPr"]=json!(raw.replace("Native alias","Stale alias"));
+    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
+    let mut model=mapped_native_header(&raw,"<w:p><w:r><w:t>Old</w:t></w:r></w:p>");
+    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"]=json!(format!("<w:hdr xmlns:w=\"{WORD}\"><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt><w:sdt>{raw}<w:sdtContent><w:p/></w:sdtContent></w:sdt></w:hdr>"));
+    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControls"));
+}
+
+#[test]
+fn a_proven_sdt_does_not_hide_unsupported_actual_content_or_wrapper_attributes(){
+    let raw=format!("<w:sdtPr xmlns:w=\"{WORD}\"><w:id w:val=\"17\"/></w:sdtPr>");
+    for (body,feature) in [("<w:p><w:r><w:drawing/></w:r></w:p>","drawing"),("<w:p><w:ins><w:r><w:t>Added</w:t></w:r></w:ins></w:p>","trackedChanges")]{
+        let model=mapped_native_header(&raw,body);assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains(feature));
+    }
+    let mut model=mapped_native_header(&raw,"<w:p/>");
+    let xml=model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"].as_str().unwrap().replace("<w:sdt>","<w:sdt w:custom=\"keep\">");
+    model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["metadata"]["officeSource"]["xml"]=json!(xml);
+    assert!(crate::export_docx_bytes(&model.to_string()).unwrap_err().message.contains("contentControlWrapperAttributes"));
+}

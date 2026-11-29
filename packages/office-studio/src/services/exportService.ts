@@ -6,6 +6,13 @@ import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, serializeWasmError,
 } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskBudget, WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import { workbookTableThemeExportContext } from '../features/sheet-tables/sheet-table-export-context.ts'
+import { prepareDocumentCodeTabExport } from '../features/document/services/document-code-tab-export.ts'
+import { cloneModel } from '../domain/serialization.ts'
+import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
+import { prepareSheetWatermarkExport, type SheetWatermarkExportWorkbook } from '../features/sheet-watermark/sheet-watermark-export.ts'
+import { normalizeSheetWatermarkUser } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { prepareDocumentWatermarkExport, type DocumentWatermarkExportModel } from '../features/document/watermark/document-watermark-export.ts'
 
 export interface ExportOptions {
   onProgress?: (progress: ExportProgress) => void
@@ -14,6 +21,8 @@ export interface ExportOptions {
   modelRevision?: number
   budget?: Partial<WasmTaskBudget>
   isCurrent?: (context: WasmTaskControl) => boolean
+  /** The same real user fields used by the editor watermark renderer. */
+  watermarkUser?: SheetWatermarkUser
 }
 export class OfficeExportError extends Error {
   readonly code: string
@@ -32,6 +41,8 @@ interface PendingExport {
 }
 let worker: Worker | undefined
 let pending: PendingExport | undefined
+let exportGeneration = 0
+let exportPreparation: AbortController | undefined
 
 function exportFailure(error: unknown): OfficeExportError {
   if (error instanceof OfficeExportError) return error
@@ -97,6 +108,21 @@ function ensureWorker(): Worker {
   return instance
 }
 
+/** Count the exact UTF-8 input without allocating a second full snapshot. */
+function snapshotBytes(snapshot: string, maximum: number): number {
+  let bytes = 0
+  for (let index = 0; index < snapshot.length; index++) {
+    const point = snapshot.charCodeAt(index)
+    if (point < 0x80) bytes++
+    else if (point < 0x800) bytes += 2
+    else if (point >= 0xd800 && point <= 0xdbff && index + 1 < snapshot.length
+      && snapshot.charCodeAt(index + 1) >= 0xdc00 && snapshot.charCodeAt(index + 1) <= 0xdfff) { bytes += 4; index++ }
+    else bytes += 3
+    if (bytes > maximum) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照超过写出内存预算')
+  }
+  return bytes
+}
+
 export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel | DocumentModel, options: ExportOptions = {}): Promise<ExportOutcome> {
   if (model.kind !== kind) throw new OfficeExportError('EXPORT_INVALID_INPUT', '导出类型与当前模型不一致')
   if (options.signal?.aborted) throw new OfficeExportError('CANCELLED', 'Office 文件导出已取消')
@@ -109,8 +135,62 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
   catch (error) { throw exportFailure(error) }
   if (options.isCurrent && !options.isCurrent(context)) throw new OfficeExportError('EXPORT_STALE_RESULT', '文档版本已失效')
   const startedAt = performance.now()
-  const snapshot = JSON.stringify(model)
-  if (snapshot.length > context.budget.maxInputBytes || snapshot.length > context.budget.maxWorkingBytes) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照超过写出内存预算')
+  const generation = ++exportGeneration
+  exportPreparation?.abort(); exportPreparation = undefined
+  if (pending) fail(new OfficeExportError('CANCELLED', '已被新的导出任务替代'))
+  let candidate: WorkbookModel | DocumentModel = model
+  if (model.kind === 'workbook') {
+    const { officeSheetWatermarkTile: _old, ...author } = model as SheetWatermarkExportWorkbook
+    candidate = author
+  } else {
+    const { officeDocumentWatermarkTiles: _old, ...author } = model as DocumentWatermarkExportModel
+    candidate = author
+  }
+  if (model.kind === 'document' || model.watermark !== undefined) {
+    const controller = new AbortController(), abort = () => controller.abort()
+    let timedOut = false
+    let preparationFailure: OfficeExportError | undefined
+    exportPreparation = controller
+    options.signal?.addEventListener('abort', abort, { once: true })
+    const timeout = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
+    const checkPreparation = (): void => {
+      if (preparationFailure) throw preparationFailure
+      if (generation !== exportGeneration) throw new OfficeExportError('CANCELLED', '已被新的导出任务替代')
+      if (timedOut || performance.now() - startedAt >= timeoutMs) throw new OfficeExportError('EXPORT_TIMEOUT', 'Office 文件导出准备超时')
+      if (options.signal?.aborted || controller.signal.aborted) throw new OfficeExportError('CANCELLED', 'Office 文件导出已取消')
+      if (options.isCurrent?.(context) === false) throw new OfficeExportError('EXPORT_STALE_RESULT', '准备快照期间文档已变化')
+    }
+    const validity = setInterval(() => {
+      try { checkPreparation() }
+      catch (error) { preparationFailure = exportFailure(error); controller.abort() }
+    }, 50)
+    try {
+      checkPreparation()
+      const watermarkUser = options.watermarkUser === undefined ? undefined : normalizeSheetWatermarkUser(options.watermarkUser)
+      // Capture all content before yielding for fonts/network/raster work.
+      // The caller may retain and edit its live model while preparation awaits.
+      const detached = cloneModel(candidate)
+      checkPreparation()
+      options.onProgress?.({ stage: 'loading', message: detached.kind === 'workbook' ? '正在准备工作表水印' : '正在准备文档字体' })
+      checkPreparation()
+      const preparationOptions = { signal: controller.signal, deadline: startedAt + timeoutMs,
+        isCurrent: () => { checkPreparation(); return true }, maxWorkingBytes: context.budget.maxWorkingBytes }
+      if (detached.kind === 'document') {
+        const measured = await prepareDocumentCodeTabExport(detached, { ...preparationOptions, requestId })
+        checkPreparation()
+        candidate = await prepareDocumentWatermarkExport(measured, { ...preparationOptions, user: watermarkUser })
+      } else candidate = await prepareSheetWatermarkExport(detached, { ...preparationOptions, user: watermarkUser })
+      checkPreparation()
+    } catch (error) { checkPreparation(); throw exportFailure(error) }
+    finally {
+      clearTimeout(timeout); clearInterval(validity); options.signal?.removeEventListener('abort', abort)
+      if (exportPreparation === controller) exportPreparation = undefined
+    }
+  }
+  if (generation !== exportGeneration) throw new OfficeExportError('CANCELLED', '已被新的导出任务替代')
+  const snapshot = JSON.stringify(candidate.kind === 'workbook' ? workbookTableThemeExportContext(candidate) : candidate)
+  const inputBytes = snapshotBytes(snapshot, Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes))
+  if (snapshot.length * 2 + inputBytes > context.budget.maxWorkingBytes) throw new OfficeExportError('WASM_MEMORY_LIMIT', 'Office 快照和 UTF-8 输入超过写出工作内存预算')
   if (options.isCurrent && !options.isCurrent(context)) throw new OfficeExportError('EXPORT_STALE_RESULT', '准备快照期间文档已变化')
   if (options.signal?.aborted) throw new OfficeExportError('CANCELLED', 'Office 文件导出已取消')
   if (pending) fail(new OfficeExportError('CANCELLED', '已被新的导出任务替代'))
@@ -132,7 +212,10 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
     } catch (error) { fail(exportFailure(error), task) }
   })
 }
-export function resetOfficeWriter(): void { fail(new OfficeExportError('CANCELLED', 'Office 写出器已重置')) }
+export function resetOfficeWriter(): void {
+  exportGeneration++; exportPreparation?.abort(); exportPreparation = undefined
+  fail(new OfficeExportError('CANCELLED', 'Office 写出器已重置'))
+}
 
 export function officeDownloadName(model: WorkbookModel | DocumentModel, kind: OfficeKind): string {
   const base = model.name.replace(/\.[^.]+$/, '') || (kind === 'workbook' ? '未命名工作簿' : '未命名文档')

@@ -149,6 +149,41 @@ pub(super) fn prepare(sheet: &SheetInput) -> Result<WorksheetAxisPlan, ExportErr
 }
 
 impl WorksheetAxisPlan {
+    /// Integrate compact author runs; no row-by-column grid is materialized.
+    pub(super) fn pixel_extent(&self, sheet: &SheetInput, row_count: u32, column_count: u32) -> Result<(f64, f64), ExportError> {
+        fn visible_sum(runs: &[(u32, u32, f64)], mut hidden: Vec<(u32, u32)>) -> f64 {
+            hidden.sort_unstable();
+            let mut merged: Vec<(u32, u32)> = Vec::new();
+            for (start, end) in hidden {
+                if let Some(previous) = merged.last_mut().filter(|previous| start <= previous.1.saturating_add(1)) { previous.1 = previous.1.max(end); }
+                else { merged.push((start, end)); }
+            }
+            let mut position = 0usize; let mut total = 0.0;
+            for &(start, end, size) in runs {
+                while position < merged.len() && merged[position].1 < start { position += 1; }
+                let mut hidden_count = 0u64; let mut scan = position;
+                while scan < merged.len() && merged[scan].0 <= end {
+                    hidden_count += u64::from(end.min(merged[scan].1) - start.max(merged[scan].0)) + 1; scan += 1;
+                }
+                total += (u64::from(end - start) + 1 - hidden_count) as f64 * size;
+            }
+            total
+        }
+        if row_count == 0 || column_count == 0 { return Ok((0.0, 0.0)); }
+        let outline = super::outline::prepare(sheet)?;
+        let row_runs = self.rows.iter().filter(|run| run.start < row_count).map(|run| (run.start, run.end.min(row_count - 1), run.size.height)).collect::<Vec<_>>();
+        let row_hidden = self.manual_hidden_rows.iter().filter(|span| span.value).map(|span| (span.start, span.end))
+            .chain(super::auto_filter::hidden_rows(sheet).into_iter().map(|index| (index, index))).chain(outline.hidden_ranges("row")).collect();
+        let height = visible_sum(&row_runs, row_hidden);
+        let mut column_runs = Vec::new(); let mut next = 0u32;
+        for run in self.columns.iter().filter(|run| run.start < column_count) {
+            if next < run.start { column_runs.push((next, run.start - 1, self.default_column_width)); }
+            let end = run.end.min(column_count - 1);
+            column_runs.push((run.start, end, if run.size.hidden { 0.0 } else { run.size.width })); next = end + 1;
+        }
+        if next < column_count { column_runs.push((next, column_count - 1, self.default_column_width)); }
+        Ok((visible_sum(&column_runs, outline.hidden_ranges("column").collect()), height))
+    }
     pub fn row_size(&self, row: u32) -> RowSize {
         let position = self.rows.partition_point(|run| run.start <= row);
         self.rows[position - 1].size

@@ -5,10 +5,17 @@ mod sheet_dimension_sidecar;
 mod sheet_outline_sidecar;
 mod sheet_filter_import;
 mod sheet_filter_color;
+mod sheet_formula_source;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
 mod formula_calendar_sidecar;
+mod sheet_watermark_sidecar;
+mod sheet_print_sidecar;
+#[cfg(test)]
+mod sheet_print_roundtrip_tests;
+#[cfg(test)]
+mod sheet_watermark_roundtrip_tests;
 #[cfg(test)]
 mod formula_calendar_roundtrip_tests;
 #[cfg(test)]
@@ -27,7 +34,9 @@ mod document_text_fields;
 mod document_notes;
 mod document_comment_notes;
 mod document_custom_xml;
+mod document_watermark;
 mod document_native_xml;
+mod document_snapshot;
 mod document_content_controls;
 #[cfg(test)]
 mod document_custom_xml_roundtrip_tests;
@@ -61,4 +70,5 @@ pub use model::{
     SCHEMA_VERSION,
 };
 #[cfg(target_arch = "wasm32")]
-pub use wasm_api::{parse_document, parse_excel, parse_office};
+pub use wasm_api::{parse_document, parse_excel, parse_office,normalize_document_snapshot};
+pub use document_snapshot::{normalize_document_snapshot_bytes,DocumentSnapshotNormalization};

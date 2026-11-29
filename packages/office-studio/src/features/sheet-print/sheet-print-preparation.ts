@@ -1,0 +1,197 @@
+import type { CellRange, WorkbookModel } from '../../domain/model.ts'
+import type { SheetPrintSelection, SheetPrintSettings } from '../../domain/sheet-print.ts'
+import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
+import type { DrawCommand } from '../../rendering/contracts.ts'
+import { drawingAffineBounds, multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
+import { OfficeComputeClient } from '../../compute/client.ts'
+import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress } from '../../rendering/spreadsheet/layout.ts'
+import { sheetCellTextFont } from '../sheet-workbench/sheet-cell-text-layout.ts'
+import { sheetCellRichTextRunView } from '../sheet-workbench/sheet-cell-rich-text-style.ts'
+import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { prepareSheetImageResources, decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
+import { sheetImageGeometryRange } from '../sheet-images/sheet-image-layout.ts'
+import { chartRenderCommands } from '../charts/chart-engine.ts'
+import { ChartStatisticsService, assertChartReadPermission } from '../charts/services/chart-statistics-service.ts'
+import { chartDrawingWorldBounds } from '../charts/chart-drawing-affine.ts'
+import { assertSlicerSourceReadPermission } from '../slicer/slicer-permissions.ts'
+import { SlicerMemberQueryService, type SlicerDisplayMember } from '../slicer/slicer-member-query.ts'
+import { slicerDrawingGeometry } from '../slicer/slicer-drawing.ts'
+import { slicerMemberViewport } from '../slicer/slicer-member-viewport.ts'
+import { slicerObjectDrawCommands, slicerObjectLayouts, type SlicerCanvasControl } from '../slicer/slicer-renderer.ts'
+import { resolveSparklineSource } from '../sparkline/sparkline-source.ts'
+import { prepareSheetWatermarkRasterTile, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
+import { normalizeSheetWatermarkUser } from '../sheet-watermark/sheet-watermark-model.ts'
+import { SheetPrintError } from './sheet-print-model.ts'
+import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint as wait, type SheetPrintPage, type SheetPrintPlan, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
+import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
+import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
+import { prepareSheetPrintShape } from './sheet-print-shapes.ts'
+import { unresolvedSheetPrintSource } from './sheet-print-office-source.ts'
+
+export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
+  activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
+  chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
+  assertPrintTargets?(targets: SheetPrintPlan['targets']): void
+}
+export interface PreparedSheetPrint extends SheetPrintSceneResources { readonly estimatedWorkingBytes: number; dispose(): void }
+const intersects = (a: CellRange, b: CellRange) => a.startRow <= b.endRow && a.endRow >= b.startRow && a.startCol <= b.endCol && a.endCol >= b.startCol
+const resourceKey = (resource: SheetImageResource) => `${resource.id}\0${resource.source}`
+export async function prepareSheetPrint(workbook: WorkbookModel, settings: SheetPrintSettings, options: SheetPrintPreparationOptions = {}): Promise<PreparedSheetPrint> {
+  assertSheetPrintTask(options)
+  const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
+  if (!Number.isSafeInteger(maximum) || maximum < 1024 * 1024) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印工作内存预算无效或过小。')
+  const now = new Date(), plan = await planSheetPrint(workbook, settings, options), userId = options.userId ?? 'local-user', user = normalizeSheetWatermarkUser(options.user ?? { name: userId, uid: userId })
+  options.assertPrintTargets?.(plan.targets); assertSheetPrintTask(options)
+  const sources = new Map<string, HTMLImageElement>(), ownedImages = new Set<HTMLImageElement>(), tiles = new Map<SheetWatermarkModel, SheetWatermarkRasterTile>(),
+    pageTiles = new Map<string, SheetWatermarkRasterTile>(), overlays = new Map<string, DrawCommand[]>(), media = new Map<string, SheetImageResource>(), fonts = new Set<string>(['13px Arial']), shapeCanvases = new Set<HTMLCanvasElement>(),
+    shapes: Array<{ sheetId: string; shape: NonNullable<WorkbookModel['sheets'][number]['shapes']>[number] }> = []
+  let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
+  const current = () => !disposed && !options.signal?.aborted && (!options.current || options.current())
+  const task = { ...options, current }, assertCurrent = () => assertSheetPrintTask(task)
+  const canRead = (sheetId: string, ranges: CellRange[]) => {
+    const sheet = workbook.sheets.find(sheet => sheet.id === sheetId)
+    return !!sheet && canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, ranges, userId)
+  }
+  const assertRead = (sheetId: string, range: CellRange) => {
+    const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), merged = sheet?.mergedRanges.filter(merge => intersects(merge, range)) ?? []
+    if (!canRead(sheetId, [range, ...merged])) throw new SheetPrintError('SHEET_PRINT_PERMISSION', '没有查看打印内容或其完整来源的权限。')
+  }
+  const selected = (sheetId: string, range: CellRange) => plan.targets.some(target => target.sheetId === sheetId && intersects(target.range, range))
+  const budget = (bytes: number) => { if (!Number.isSafeInteger(bytes) || bytes < 0 || residentBytes + bytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '字体、图片、图表或水印超过打印内存预算。') }
+  const client = () => localClient ??= new OfficeComputeClient({ memoryBudgetBytes: maximum })
+  const charts = () => {
+    if (options.chartStatisticsService) return options.chartStatisticsService
+    if (!localCharts) { localCharts = new ChartStatisticsService(client(), { memoryBudgetBytes: maximum }); localCharts.setDocumentRevision(workbook.id!, options.modelRevision ?? 0) }
+    return localCharts
+  }
+  const slicers = () => options.slicerMemberQueryService ?? (localSlicers ??= new SlicerMemberQueryService({ computeClient: client(), memoryBudgetBytes: maximum }))
+  const dispose = () => {
+    if (disposed) return
+    disposed = true; for (const image of ownedImages) image.src = ''; ownedImages.clear(); sources.clear()
+    for (const tile of tiles.values()) tile.canvas.width = tile.canvas.height = 1; tiles.clear(); pageTiles.clear(); overlays.clear()
+    for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
+    localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
+  }
+  try {
+    for (const target of plan.targets) assertRead(target.sheetId, target.range)
+    for (const [sheetId, sheet] of plan.sheets) {
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings)
+      if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
+      for (const [address, cell] of Object.entries(sheet.sheet.cells)) {
+        const position = parseAddress(address); if (!position) continue
+        const merge = sheet.geometry.mergeAt(position.row, position.column), range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+          : { startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }
+        if (!selected(sheetId, range)) continue
+        if (sheet.geometry.rows.offset(range.endRow + 1) === sheet.geometry.rows.offset(range.startRow) || sheet.geometry.columns.offset(range.endCol + 1) === sheet.geometry.columns.offset(range.startCol)) continue
+        fonts.add(sheetCellTextFont(cell).font)
+        for (const run of cell.richText ?? []) fonts.add(sheetCellTextFont(sheetCellRichTextRunView(cell, run)).font)
+        if (cell.image) media.set(resourceKey(cell.image.resource), cell.image.resource)
+        if (cell.sparkline) {
+          const resolved = resolveSparklineSource(cell.sparkline, sheet.sheet, { sheets: plan.sourceSheets, metadata: workbook.metadata })
+          if (resolved.status !== 'resolved') throw new SheetPrintError('SHEET_PRINT_SPARKLINE_SOURCE', '无法解析打印迷你图的完整来源。')
+          assertRead(resolved.sheet.id, resolved.range)
+        }
+      }
+      for (const shape of workbook.sheets.find(item => item.id === sheetId)?.shapes ?? []) {
+        const bounds = drawingAffineBounds(shape.geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
+          startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
+        if (!selected(sheetId, range)) continue
+        assertRead(sheetId, range)
+        shapes.push({ sheetId, shape })
+        if (shape.text?.content) {
+          const style = shape.text.style ?? {}
+          fonts.add(`${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${typeof style.fontSize === 'number' ? style.fontSize : 13}px ${typeof style.fontFamily === 'string' ? style.fontFamily : 'Arial'}`)
+        }
+      }
+      for (const image of sheet.sheet.images ?? []) {
+        const range = sheetImageGeometryRange(sheet.geometry, image)
+        if (!selected(sheetId, range)) continue
+        assertRead(sheetId, range); media.set(resourceKey(image.resource), image.resource)
+      }
+    }
+    if (fonts.size > 512) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单次打印字体组合超过512种。')
+    await wait(document.fonts.ready, task)
+    for (const font of fonts) { await wait(document.fonts.load(font), task); assertCurrent() }
+    for (const { sheetId, shape } of shapes) {
+      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
+    }
+    let completed = 0
+    for (const [key, resource] of media) {
+      const actual = (await prepareSheetImageResources([resource], { signal: options.signal, current }))[0]!
+      budget(actual.width * actual.height * 4)
+      const image = await decodeSheetImageSource(actual.source, options.signal); ownedImages.add(image)
+      const bytes = image.naturalWidth * image.naturalHeight * 4; budget(bytes); residentBytes += bytes; sources.set(key, image)
+      options.onProgress?.('media', ++completed, media.size); await yieldSheetPrint(task)
+    }
+    for (const chart of workbook.charts ?? []) {
+      const sheet = plan.sheets.get(chart.sheetId); if (!sheet) continue
+      const bounds = chartDrawingWorldBounds(chart), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top - GRID_HEADER_HEIGHT)),
+        endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - GRID_HEADER_HEIGHT)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left - GRID_HEADER_WIDTH)),
+        endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - GRID_HEADER_WIDTH)) }
+      if (!selected(chart.sheetId, range)) continue
+      assertRead(chart.sheetId, range); assertChartReadPermission(workbook, chart, userId)
+      const computed = await charts().request(workbook, chart, { documentId: workbook.id!, modelRevision: options.modelRevision ?? 0, userId,
+        signal: options.signal, assertCurrent, memoryBudgetBytes: Math.max(1, maximum - residentBytes), priority: 'interactive' }).promise
+      budget(computed.estimatedCacheBytes); residentBytes += computed.estimatedCacheBytes
+      const local = { ...chart, position: { x: 0, y: 0 }, drawingGeometry: undefined }, raw = chartRenderCommands(workbook, local, computed.statistics), geometry = chart.drawingGeometry,
+        matrix = geometry ? { a: geometry.matrix.a * geometry.width / chart.size.width, b: geometry.matrix.b * geometry.width / chart.size.width,
+          c: geometry.matrix.c * geometry.height / chart.size.height, d: geometry.matrix.d * geometry.height / chart.size.height, e: geometry.matrix.e + GRID_HEADER_WIDTH, f: geometry.matrix.f + GRID_HEADER_HEIGHT }
+          : { a: 1, b: 0, c: 0, d: 1, e: chart.position.x, f: chart.position.y }
+      const commands = raw.map<DrawCommand>(command => ({ ...command, matrix: multiplyDrawingAffine(matrix, command.matrix ?? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+        localClip: command.clip ?? command.localClip, clip: undefined, drawingRef: { kind: 'chart', id: chart.id } }))
+      budget(commands.length * 512); residentBytes += commands.length * 512; overlays.set(chart.sheetId, [...overlays.get(chart.sheetId) ?? [], ...commands]); await yieldSheetPrint(task)
+    }
+    for (const slicer of workbook.slicers ?? []) {
+      const sheet = plan.sheets.get(slicer.hostSheetId); if (!sheet) continue
+      const frame = slicerDrawingGeometry(slicer, sheet.geometry), bounds = drawingAffineBounds(frame), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)),
+        endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
+      if (!selected(slicer.hostSheetId, range)) continue
+      assertRead(slicer.hostSheetId, range)
+      assertSlicerSourceReadPermission(workbook, slicer, userId)
+      const context = { unitId: workbook.id!, baseRevision: options.modelRevision ?? 0, locale: options.locale, assertCurrent }, query = slicers(),
+        metadata = await query.getSourceMetadata(workbook, slicer, context, options.signal),
+        initialViewport = slicerMemberViewport(slicer, frame.width, frame.height), items: SlicerDisplayMember[] = []
+      let total = 0
+      let viewport = initialViewport
+      if (slicer.type === 'slicer') {
+        const first = await query.getDisplayMemberWindow(workbook, slicer, { start: initialViewport.start, count: Math.min(200, initialViewport.count), signal: options.signal }, context)
+        total = first.total; viewport = slicerMemberViewport(slicer, frame.width, frame.height, total)
+        if (viewport.start === initialViewport.start) items.push(...first.items)
+        for (let offset = items.length; offset < Math.min(viewport.count, total - viewport.start); offset += 200) {
+          const count = Math.min(200, viewport.count - offset, total - viewport.start - offset),
+            window = await query.getDisplayMemberWindow(workbook, slicer, { start: viewport.start + offset, count, signal: options.signal }, context)
+          items.push(...window.items); if (window.items.length < count) break
+        }
+      }
+      const control: SlicerCanvasControl = { model: slicer, items: [], styleOwner: workbook, timeline: metadata.timeline,
+        memberWindow: { start: viewport.start, total, items }, dataStatus: { pending: false, total, metadata } },
+        commands = slicerObjectDrawCommands(slicerObjectLayouts(sheet.geometry, [control], workbook.date1904 ?? false, options.locale))
+      budget(commands.length * 512); residentBytes += commands.length * 512
+      overlays.set(slicer.hostSheetId, [...overlays.get(slicer.hostSheetId) ?? [], ...commands]); await yieldSheetPrint(task)
+    }
+    for (const page of plan.pages) {
+      const model = page.render.watermark === undefined ? workbook.watermark : page.render.watermark
+      if (!model) continue
+      let tile = tiles.get(model)
+      if (!tile) {
+        const prepared = await prepareSheetWatermarkRasterTile(model, { signal: options.signal, current, user, maxWorkingBytes: Math.max(1, maximum - residentBytes) })
+        tile = prepared.tile
+        const bytes = tile.canvas.width * tile.canvas.height * 4
+        try { budget(bytes) } catch (error) { tile.canvas.width = tile.canvas.height = 1; throw error }
+        residentBytes += bytes; tiles.set(model, tile)
+      }
+      pageTiles.set(page.id, tile)
+    }
+    options.assertPrintTargets?.(plan.targets); assertCurrent()
+    return { workbook, plan, now, estimatedWorkingBytes: residentBytes, locale: options.locale, imageSource: resource => {
+      const source = sources.get(resourceKey(resource))
+      if (!source && media.has(resourceKey(resource))) throw new SheetPrintError('SHEET_PRINT_MEDIA', '打印所需图片尚未准备完成。')
+      return source
+    }, checkboxState: createSheetPrintCheckboxReader(workbook, (sheetId, range) => { assertRead(sheetId, range); return true }),
+      canViewCell: (sheetId, row, col) => canRead(sheetId, [{ startRow: row, endRow: row, startCol: col, endCol: col }]),
+      canReadSource: (sheetId, range) => { assertRead(sheetId, range); return true }, overlayCommands: overlays,
+      watermark: (page: SheetPrintPage) => pageTiles.get(page.id), dispose }
+  } catch (error) { dispose(); throw error }
+}

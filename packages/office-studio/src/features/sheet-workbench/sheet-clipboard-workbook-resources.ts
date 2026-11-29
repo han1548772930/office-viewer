@@ -1,7 +1,15 @@
+import { remapCopiedFormulaTableReferences, type FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
+import { sheetClipboardTableCopyContext } from './sheet-clipboard-table-bindings.ts'
+import { indexFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { assertCopiedTableThemeBinding, captureTableThemeDependencies, importTableThemeDependencies, remapCopiedTableTheme } from '../sheet-tables/sheet-table-copy-themes.ts'
 import type { CellRange, PivotTableModel, SheetAutoFilter, SheetTableModel, SlicerModel, WorkbookModel } from '../../domain/model.ts'
 import { sheetImageClipboardBounds } from '../sheet-images/sheet-image-clipboard.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
+import { translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
+import { moveSheetClipboardCellReferences, moveSheetClipboardFormulaReferences } from './sheet-clipboard-references.ts'
+import { reconcileSheetTableTotalsRowSources, hydrateSheetTableTotalsStyleDependencies, captureSheetTableTotalsStyleDependencies } from '../sheet-tables/sheet-table-totals-source.ts'
+import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { resolveSlicerBounds, slicerGeometryWithBounds } from '../slicer/slicer-drawing.ts'
 import { chartDrawingWorldBounds } from '../charts/chart-drawing-affine.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from './sheet-range-command.ts'
@@ -41,6 +49,7 @@ export function cloneSheetClipboardWorkbookResources(workbook: SheetClipboardWor
   if (workbook.charts !== undefined) result.charts = cloneModel(workbook.charts)
   if (workbook.slicers !== undefined) result.slicers = cloneModel(workbook.slicers)
   if (workbook.slicerCaches !== undefined) result.slicerCaches = cloneModel(workbook.slicerCaches)
+  if (workbook.rangeThemes !== undefined) result.rangeThemes = cloneModel(workbook.rangeThemes)
   return result
 }
 
@@ -65,6 +74,12 @@ export function captureSheetClipboardWorkbookResources(workbook: WorkbookModel, 
       // Collapsed controls have no visible contained footprint; their native models remain in the source.
       return layout.width > 0 && layout.height > 0 && sheetClipboardBoundsContain(bounds, layout) ? [{ ...slicer, layout }] : []
     }),
+  }
+  const themes = captureTableThemeDependencies(workbook, resources.tables ?? [])
+  if (Object.keys(themes).length) resources.rangeThemes = themes
+  for (const table of resources.tables ?? []) for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
+    const styles = captureSheetTableTotalsStyleDependencies(workbook, saved.cell)
+    if (Object.keys(styles).length) saved.styles = styles
   }
   const controlCacheIds = new Set((resources.slicers ?? []).flatMap(view => view.cacheId ? [view.cacheId] : []))
   resources.slicerCaches = (workbook.slicerCaches ?? []).filter(cache => controlCacheIds.has(cache.id))
@@ -149,27 +164,8 @@ function placedSlicer(workbook: WorkbookModel, slicer: SlicerModel, sheetId: str
 }
 
 /** Structured table names are identifiers; quoted text and bracketed column captions remain data. */
-export function remapSheetClipboardTableFormula(formula: string, names: ReadonlyMap<string, string>): string {
-  let result = '', cursor = 0
-  while (cursor < formula.length) {
-    const start = cursor, character = formula[cursor]
-    if (character === '"') {
-      cursor++
-      while (cursor < formula.length) { if (formula[cursor++] !== '"') continue; if (formula[cursor] === '"') { cursor++; continue } break }
-    } else if (character === '[') {
-      let depth = 1; cursor++
-      while (cursor < formula.length && depth) { if (formula[cursor] === '[') depth++; else if (formula[cursor] === ']') depth--; cursor++ }
-    } else {
-      const identifier = /^[\p{L}_\\][\p{L}\p{N}_.\\]*/u.exec(formula.slice(cursor))
-      if (identifier) {
-        cursor += identifier[0].length
-        const mapped = formula[cursor] === '[' ? names.get(identifier[0].toLowerCase()) : undefined
-        if (mapped) { result += mapped; continue }
-      } else cursor++
-    }
-    result += formula.slice(start, cursor)
-  }
-  return result
+export function remapSheetClipboardTableFormula(formula: string, names: ReadonlyMap<string, string>, context: FormulaTableCopyContext = {}): string {
+  return remapCopiedFormulaTableReferences(formula, names, context)
 }
 
 /** Modify only a detached candidate. Identity-preserving moves and identity-remapped copies share one resource transaction. */
@@ -198,6 +194,7 @@ export function pasteSheetClipboardWorkbookResources(
     }
   }
   const resources = cloneSheetClipboardWorkbookResources(original)
+  const newTotalsIds = new Set<string>()
   const pivotMoveTransform: PivotSourceStructureTransform | undefined = move ? {
     sheetId: move.sourceSheetId,
     range: range => contains(move.sourceRange, range) ? movedRange(range, move) : { ...range },
@@ -253,11 +250,17 @@ export function pasteSheetClipboardWorkbookResources(
       return { ...placedSlicer(candidate, slicer, move.targetSheetId, { ...bounds, left: bounds.left + leftDelta, top: bounds.top + topDelta }), revision: slicer.revision + 1 }
     })
   } else if (carryObjects && copied) {
-    const names = new Set((resources.tables ?? []).map(table => table.name.toLowerCase()))
+    const names = new Set([...(resources.tables ?? []).map(table => table.name.toLowerCase()),
+      ...[...indexFormulaDefinedNames(original).values()].map(name => name.name.toLowerCase())])
     const sourceResources: WorkbookModel = { ...original, ...copied, id: snapshot.source?.unitId ?? original.id }
+    const sourceThemes = copied.rangeThemes ?? (snapshot.source?.unitId === original.id ? original.rangeThemes : undefined)
+    for (const table of copied.tables ?? []) assertCopiedTableThemeBinding(table, { rangeThemes: sourceThemes }, resources)
+    const themeNames = importTableThemeDependencies(resources, captureTableThemeDependencies({ rangeThemes: sourceThemes }, copied.tables ?? []), snapshot.source?.unitId === original.id)
+    const copyContext = sheetClipboardTableCopyContext(snapshot, original, candidate.sheets.find(sheet => sheet.id === target.sheetId)!.name)
     for (let rowTile = 0; rowTile < geometry.rows.length; rowTile += snapshot.rows.length) for (let colTile = 0; colTile < geometry.columns.length; colTile += snapshot.columns.length) {
       const tableIds = new Map<string, { id: string; columns: Map<string, string> }>(), pivotIds = new Map<string, string>(), formulaNames = new Map<string, string>()
       const pivotCacheIds = new Map<string, string>(), slicerCacheIds = new Map<string, string>(), chartIds = new Map<string, string>()
+      const copiedTotalsTables = new Map<string, string>()
       for (const table of copied.tables ?? []) {
         const range = projectedRange(table.range, snapshot, geometry, rowTile, colTile)
         if (snapshot.source?.unitId === candidate.id && table.sheetId === target.sheetId && sheetRangesEqual(range, table.range)) {
@@ -265,7 +268,15 @@ export function pasteSheetClipboardWorkbookResources(
         }
         const next = { ...cloneModel(table), id: newId('table'), name: uniqueTableName(table.name, names), sheetId: target.sheetId, range,
           columns: table.columns.map(column => ({ ...column, id: newId('column') })), autoFilter: projectedFilter(table.autoFilter, snapshot, geometry, rowTile, colTile) }
+        remapCopiedTableTheme(next, themeNames)
+        if (next.totalsRowSource) next.totalsRowSource.columns = Object.fromEntries(table.columns.flatMap((column, index) => {
+          const saved = next.totalsRowSource!.columns[column.id]; return saved ? [[next.columns[index]!.id, saved]] : []
+        }))
+        copiedTotalsTables.set(next.id, table.id)
+        newTotalsIds.add(next.id)
         assertNoTableOverlap(resources.tables ?? [], next, new Set())
+        if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.map(criterion => ({ ...criterion,
+          columnId: next.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
         tableIds.set(table.id, { id: next.id, columns: new Map(table.columns.map((column, index) => [column.id, next.columns[index]!.id])) })
         formulaNames.set(table.name.toLowerCase(), next.name)
         resources.tables ??= []; resources.tables.push(next)
@@ -344,13 +355,44 @@ export function pasteSheetClipboardWorkbookResources(
       }
       if (formulaNames.size) for (let row = rowTile; row < rowTile + snapshot.rows.length; row++) for (let col = colTile; col < colTile + snapshot.columns.length; col++) {
         const cell = targetSheet.cells[`${geometry.rows[row]}:${geometry.columns[col]}`]
-        if (cell?.formula) rewriteFormulaImportCell(cell, remapSheetClipboardTableFormula(cell.formula, formulaNames))
+        if (cell?.formula) rewriteFormulaImportCell(cell, remapSheetClipboardTableFormula(cell.formula, formulaNames, copyContext))
       }
+      for (const table of resources.tables ?? []) {
+        const oldId = copiedTotalsTables.get(table.id), before = (copied.tables ?? []).find(before => before.id === oldId)
+        if (!before) continue
+        const rewrite = (formula: string) => remapSheetClipboardTableFormula(translateFormulaReferenceAreas(formula,
+          table.range.startRow - before.range.startRow, table.range.startCol - before.range.startCol), formulaNames, copyContext)
+        for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+          const formula = column[key]; if (typeof formula === 'string') column[key] = rewrite(formula)
+        }
+        for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
+          if (saved.cell.formula) rewriteFormulaImportCell(saved.cell, rewrite(saved.cell.formula))
+          if (saved.cell.sparkline) saved.cell.sparkline.sourceRange = rewrite(saved.cell.sparkline.sourceRange)
+          if (saved.cell.image) saved.cell.image = copySheetCellImage(saved.cell.image)
+        }
+      }
+      reconcileSheetTableTotalsRowSources({ ...candidate, tables: resources.tables?.filter(table => copiedTotalsTables.has(table.id)) }, sourceResources, copiedTotalsTables)
       for (const entries of [resources.tables, resources.pivotTables, resources.pivotCaches, resources.charts, resources.slicers, resources.slicerCaches]) if ((entries?.length ?? 0) > RESOURCE_BUDGET) {
         throw new RangeError('粘贴的工作簿对象数量超出当前同步预算。')
       }
     }
   }
+  if (move) {
+    const models = { ...candidate, ...resources }
+    for (const table of models.tables ?? []) {
+      const before = original.tables?.find(before => before.id === table.id), beforeOwner = original.sheets.find(sheet => sheet.id === before?.sheetId)?.name
+      const afterOwner = models.sheets.find(sheet => sheet.id === table.sheetId)?.name
+      if (!beforeOwner || !afterOwner) continue
+      for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) saved.cell = moveSheetClipboardCellReferences(saved.cell, beforeOwner, afterOwner, original, move)
+      for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+        const formula = column[key]; if (typeof formula === 'string') column[key] = moveSheetClipboardFormulaReferences(formula, beforeOwner, afterOwner, move)
+      }
+    }
+    reconcileSheetTableTotalsRowSources(models, original)
+  }
+  const totalsStyles = { ...candidate, tables: resources.tables?.filter(table => newTotalsIds.has(table.id)) }
+  hydrateSheetTableTotalsStyleDependencies(totalsStyles, true)
+  if (totalsStyles.styles) candidate.styles = totalsStyles.styles
   if (move) for (const pivot of resources.pivotTables ?? []) {
     const previous = original.pivotTables?.find(item => item.id === pivot.id)
     if (JSON.stringify(previous) !== JSON.stringify(pivot)) assertNoPivotOverlap(resources.pivotTables ?? [], pivot, resources.tables ?? [])
@@ -389,6 +431,7 @@ export function pasteSheetClipboardWorkbookResources(
   const changed = JSON.stringify(cloneSheetClipboardWorkbookResources(original)) !== JSON.stringify(resources)
   if (changed) {
     const updated: SheetClipboardWorkbookResources = {}
+    if (JSON.stringify(resources.rangeThemes) !== JSON.stringify(original.rangeThemes)) updated.rangeThemes = resources.rangeThemes
     for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) {
       const previous = new Map((original[key] ?? []).map(item => [item.id, JSON.stringify(item)]))
       Object.assign(updated, { [key]: resources[key]?.filter(item => previous.get(item.id) !== JSON.stringify(item)) })

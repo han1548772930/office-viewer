@@ -43,6 +43,7 @@ export function intersectDocumentRect(a: LayoutRect, b: LayoutRect): LayoutRect 
 }
 export function translateDocumentLine(line: LayoutLine, dx: number, dy: number): LayoutLine {
   return { ...line, x: line.x + dx, y: line.y + dy, baseline: line.baseline + dy,
+    ...(line.tabBars ? { tabBars: line.tabBars.map(position => position + dx) } : {}),
     ...(line.clip ? { clip: translateDocumentRect(line.clip, dx, dy) } : {}),
     ...(line.markerStyle ? { markerStyle: { ...line.markerStyle, x: line.markerStyle.x + dx } } : {}),
     ...(line.codeBlock ? { codeBlock: { ...line.codeBlock,
@@ -117,7 +118,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           }
         }
       } else if (paragraph.type === 'table') {
-        const nested = options.measureTable(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0, maximumObjectHeight, display)
+        const nested = options.measureTable(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0, maximumObjectHeight, display, parentCode)
         const table = tableForBlock(paragraph)!, dx = left + documentTableHorizontalOffset(table, nested.width, contentWidth), offsetY = table.style?.offsetY ?? 0
         if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
         cursor += Math.max(0, offsetY)
@@ -152,7 +153,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
         }
       } else if (paragraph.type === 'divider') {
         const border = documentHorizontalLineBorder(paragraph)
-        output.dividers.push({ x: left, y: cursor + border.padding + border.width / 2, width: contentWidth, height: border.width, page: 0,
+        output.dividers.push({ blockId: paragraph.id, x: left, y: cursor + border.padding + border.width / 2, width: contentWidth, height: border.width, page: 0,
           color: border.color, style: border.style })
         cursor += Math.max(18, border.padding * 2 + border.width)
       } else if (!['pageBreak', 'columnBreak', 'sectionBreak'].includes(paragraph.type)) {
@@ -174,7 +175,8 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           }
           sourceOffset += run.text.length
         }
-        let available = contentWidth, measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, 0, 0, maximumImageHeight)
+        const nativeTable = parentCode !== undefined || options.tableCellId !== undefined
+        let available = contentWidth, measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, 0, 0, maximumImageHeight, nativeTable)
         let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = 0, baseOffset = 0, heightFloor = 0
         while (rawIndex < rawLines.length) {
           const raw = rawLines[rawIndex]!
@@ -186,7 +188,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           cursor = bands[0]!.y
           if (bands.length > 1) {
             const rowStart = baseOffset + raw.start, row = measureDocumentImageTextRow(paragraph, list, contentWidth, bands,
-              measurer, display, parentCode, lineIndex, rowStart, maximumImageHeight)
+              measurer, display, parentCode, lineIndex, rowStart, maximumImageHeight, nativeTable)
             if (row.height > Math.max(minimumHeight, heightFloor) + 1e-6) { heightFloor = row.height; continue }
             const rowKey = `${paragraph.id}:relative:${cursor}:${rowStart}`
             for (const [fragmentIndex, fragment] of row.fragments.entries()) {
@@ -199,13 +201,14 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
               if (code) {
                 line.codeBlock = { language: code.language, lineNumber: lineIndex + 1, numberVisible: fragmentIndex === 0 }
                 line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
+                if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
               }
               if (first && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
               appendDocumentInlineImages(line, output.images); output.lines.push(line)
             }
             cursor += row.height; baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; heightFloor = 0
             available = contentWidth
-            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight)
+            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
             geometry = measured.geometry; rawLines = row.complete ? [] : measured.lines
             continue
           }
@@ -220,7 +223,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
             // Rewrap only the unplaced suffix, retaining original UTF-16 offsets
             // for selection, note references, fields and nested-cell commands.
             baseOffset += raw.start; available = measurementWidth
-            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight)
+            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
             geometry = measured.geometry; rawLines = measured.lines; rawIndex = 0
             continue
           }
@@ -230,7 +233,8 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           rawIndex < rawLines.length - 1, lineIndex === 0 ? list?.marker ?? (paragraph.type === 'quote' ? '│' : undefined) : undefined)
           if (options.tableCellId) line.tableCellId = options.tableCellId
           if (lineIndex === 0) appendListMarker(line, paragraph, list, geometry, band.x - wholeIndent, output.images)
-          if (code) { line.codeBlock = { language: code.language, lineNumber: lineIndex + 1 }; line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8 }
+          if (code) { line.codeBlock = { language: code.language, lineNumber: lineIndex + 1 }; line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
+            if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8) }
           if (lineIndex === 0 && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
           appendDocumentInlineImages(line, output.images)
           output.lines.push(line); cursor += height

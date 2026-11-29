@@ -18,6 +18,12 @@ import { transformSheetAutoFilterForAxisEdit, transformSheetChartForAxisEdit, tr
 import { reconcileSlicerConnectionResources } from '../slicer/slicer-connections-lifecycle.ts'
 import { refreshPivotSourceWorksheetOutputs, transformWorkbookPivotSourceReports } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
+import { transformTargetSheetTableColumns, writeInsertedTableColumnHeaders } from './sheet-table-column-structure.ts'
+import { refreshSheetTableFilter } from '../sheet-tables/sheet-table-filter.ts'
+import { rewriteWorkbookTableColumnReferences } from './sheet-table-column-references.ts'
+import { transformTargetSheetTableRows } from './sheet-table-row-structure.ts'
+import { fillSheetTableCalculatedColumns } from '../sheet-tables/sheet-table-calculated-columns.ts'
+import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 
 const MAX_RULE_FRAGMENTS = 100_000
 function assertBudget(length: number): void {
@@ -90,9 +96,15 @@ function internalHyperlink(value: string, original: WorkbookModel, targetId: str
   return `${value.slice(0, value.lastIndexOf('!') + 1)}${address}`
 }
 /** All resources read original coordinates and write only a detached workbook candidate. */
-export function transformWorkbookCellShiftResources(workbook: WorkbookModel, original: WorkbookModel, targetId: string, edit: SheetCellShiftEdit): void {
+export function transformWorkbookCellShiftResources(workbook: WorkbookModel, original: WorkbookModel, targetId: string, edit: SheetCellShiftEdit,
+  tableColumnTarget?: string, tableRowTarget?: string, deferTotalsSourceForTable?: string): void {
   const target = original.sheets.find(sheet => sheet.id === targetId)
   if (!target) throw new Error('找不到移位目标工作表。')
+  const columnTable = tableColumnTarget === undefined ? undefined : original.tables?.find(table => table.id === tableColumnTarget && table.sheetId === targetId)
+  if (tableColumnTarget !== undefined && !columnTable) throw new Error('找不到表格列移位的目标表格。')
+  const rowTable = tableRowTarget === undefined ? undefined : original.tables?.find(table => table.id === tableRowTarget && table.sheetId === targetId)
+  if (tableRowTarget !== undefined && !rowTable) throw new Error('找不到表格行移位的目标表格。')
+  if (columnTable && rowTable) throw new TypeError('同一次移位不能同时指定表格行与列。')
   const affected = sheetCellShiftAffectedRange(edit)
   for (const sheet of workbook.sheets) {
     const before = original.sheets.find(item => item.id === sheet.id)!, local = sheet.id === targetId
@@ -118,10 +130,20 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
   }
   if (original.tables) workbook.tables = original.tables.flatMap(table => {
     if (table.sheetId !== targetId) return [cloneModel(table)]
+    if (table.id === tableColumnTarget) return [transformTargetSheetTableColumns(table, edit)]
+    if (table.id === tableRowTarget) return [transformTargetSheetTableRows(table, edit)]
     const range = oneRange(table.range, edit, `表格“${table.name}”`)
     if (!range) return []
     return sheetCellShiftContainsBand(table.range, edit) ? transformSheetTableForAxisEdit(table, edit) : [{ ...cloneModel(table), range }]
   })
+  const structureTable = columnTable ?? rowTable
+  if (structureTable) {
+    const table = workbook.tables!.find(table => table.id === structureTable.id)!, sheet = workbook.sheets.find(sheet => sheet.id === targetId)!
+    rewriteWorkbookTableColumnReferences(workbook, original, structureTable, edit)
+    if (columnTable) writeInsertedTableColumnHeaders(sheet, table, edit)
+    if (rowTable && edit.kind === 'insert') fillSheetTableCalculatedColumns(sheet, table, edit.start, edit.start + edit.count - 1)
+    refreshSheetTableFilter(sheet, table, workbook)
+  }
   if (original.charts) workbook.charts = original.charts.flatMap(chart => {
     if ((chart.source.sheetId ?? chart.sheetId) !== targetId || chart.pivotTableId || chart.ownedPivot) return [cloneModel(chart)]
     if (!sheetRangesIntersect(chart.source.range, affected)) return [cloneModel(chart)]
@@ -184,6 +206,20 @@ export function transformWorkbookCellShiftResources(workbook: WorkbookModel, ori
   reconcileSlicerConnectionResources(original, workbook, pivotTransform)
   refreshPivotSourceWorksheetOutputs(original, workbook)
   synchronizeLinkedPivotChartReports(original, workbook)
+  for (const sheet of workbook.sheets) for (const cell of sheetTableTotalsSourceCells(workbook, sheet.id)) {
+    if (cell.formula) rewriteFormulaImportCell(cell, reference(cell.formula, sheet.name, target.name, edit))
+    if (cell.sparkline) cell.sparkline.sourceRange = reference(cell.sparkline.sourceRange, sheet.name, target.name, edit)
+    if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, targetId, target.name, edit)
+    if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
+      ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, targetId, target.name, edit) } : run)
+  }
+  if (!structureTable) for (const table of workbook.tables ?? []) {
+    const owner = workbook.sheets.find(sheet => sheet.id === table.sheetId)?.name
+    for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+      const formula = column[key]; if (typeof formula === 'string') column[key] = reference(formula, owner, target.name, edit)
+    }
+  }
+  reconcileSheetTableTotalsRowSources(workbook, original, new Map(), deferTotalsSourceForTable)
   let overlapWork = 0
   const budget = () => { if (++overlapWork > 5_000_000) throw new RangeError('单元格移位对象重叠检查超出当前同步计算预算。') }
   const tables = workbook.tables ?? [], pivots = workbook.pivotTables ?? []

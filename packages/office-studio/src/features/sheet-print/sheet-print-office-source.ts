@@ -1,0 +1,34 @@
+import type { WorkbookModel } from '../../domain/model.ts'
+import type { SheetPrintSettings } from '../../domain/sheet-print.ts'
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+function same(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((value, index) => same(value, right[index]))
+  if (!record(left) || !record(right)) return false
+  return Object.keys(left).length === Object.keys(right).length && Object.entries(left).every(([key, value]) => Object.hasOwn(right, key) && same(value, right[key]))
+}
+/** A native field that the browser cannot interpret remains explicit until
+ * the user supplies a different supported setting for that same field. */
+export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings): string[] {
+  const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), source = sheet?.metadata?.printOfficeSource
+  if (!record(source) || !Array.isArray(source.unresolved)) return []
+  const rawBaseline = source.diagnosticBaseline ?? source.baseline
+  const baseline = record(rawBaseline) ? rawBaseline : {}, perSheet = settings.sheets?.[sheetId]
+  const layout = { ...settings.layout, ...perSheet?.layout }, render = { ...settings.render, ...perSheet?.render }
+  const changed = (group: 'layout' | 'render', keys: readonly string[]): boolean => {
+    if (!record(baseline[group])) return false
+    const before = baseline[group], after: Record<string, unknown> = group === 'layout' ? layout : render
+    return keys.some(key => !same(before[key], after[key]))
+  }
+  const localChanged = (keys: readonly string[]): boolean => keys.some(key => !same(baseline[key], perSheet?.[key as keyof NonNullable<typeof perSheet>]))
+  return source.unresolved.filter((code): code is string => typeof code === 'string').filter(code => {
+    if (code === 'SHEET_PRINT_PAPER_SIZE_UNMAPPED') return !changed('layout', ['paperSize', 'pageSizeCustom'])
+    if (code === 'SHEET_PRINT_NATIVE_MULTI_PAGE_FIT') return !changed('layout', ['scale', 'customScale'])
+    if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_AREA') return !localChanged(['printAreas'])
+    if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_TITLES') return !localChanged(['repeatRows', 'repeatColumns']) && !changed('layout', ['freeze'])
+    if (code === 'SHEET_PRINT_NATIVE_PARTIAL_BREAK') return !localChanged(['rowBreaks', 'columnBreaks'])
+    if (['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(code)) return !changed('render', ['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'])
+    return true
+  })
+}

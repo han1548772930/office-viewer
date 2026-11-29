@@ -1,9 +1,11 @@
+import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
 import { mapFormulaReferenceAreas, mapFormulaSheetQualifiers } from '../formula/formula-reference-areas.ts'
 import { rewriteFormulaImportCell, rewriteFormulaImportSheetAliases } from '../formula/formula-import-context.ts'
 import { normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
 import { renamePivotSourceWorksheet } from '../pivot/services/pivot-source-lifecycle.ts'
+import { rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
 
 export interface WorksheetReferenceChange {
   sheetId: string
@@ -132,7 +134,8 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
     return normalizeSheetHyperlinkTarget(link, original) ?? link
   }
   for (const sheet of candidate.sheets) {
-    for (const cell of Object.values(sheet.cells)) {
+    rewriteWorksheetNativePrintReferences(sheet, rewrite)
+    for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
       if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula))
       if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange)
       if (cell.hyperlink) cell.hyperlink = rewriteLink(cell.hyperlink) ?? null
@@ -153,5 +156,9 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
     rewriteFormulaImportSheetAliases(sheet, change.oldName, change.newName)
   }
   rebindWorksheetScopedNames(candidate.metadata, original.sheets, candidate.sheets, rewrite, change)
+  for (const table of candidate.tables ?? []) for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+    const formula = column[key]; if (typeof formula === 'string') column[key] = rewrite(formula)
+  }
+  reconcileSheetTableTotalsRowSources(candidate, original)
   if (change.newName !== undefined) renamePivotSourceWorksheet(original, candidate, change.sheetId, change.newName)
 }

@@ -1,4 +1,4 @@
-import type { CellScalar, ChartModel, PivotFieldModel, PivotRecordValue, PivotTableModel, SheetConditionFilter, SheetFilterCriteria, SpreadsheetCell } from '../../domain/model'
+import type { CellScalar, ChartModel, PivotFieldModel, PivotRecordValue, PivotTableModel, SheetConditionFilter, SheetFilterCriteria, SheetTableConditionInfo, SpreadsheetCell } from '../../domain/model'
 import { classifySheetNumberFormat, formatSheetValue } from '../sheet-workbench/sheet-number-format'
 import { formulaCalendarDelta, formulaCalendarSerial, readFormulaCalendarValue } from '../formula/formula-import-context'
 
@@ -37,6 +37,16 @@ function remapRecordDate(value: PivotRecordValue, delta: number, dateColumn: boo
 }
 export function remapChartSourceDateFilter(criteria: SheetFilterCriteria, delta: number, targetDate1904: boolean, dateColumn: boolean): SheetFilterCriteria {
   if (!delta) return criteria
+  if (criteria.kind === 'tableCondition') {
+    const remap = (info: SheetTableConditionInfo): SheetTableConditionInfo => {
+      if (info.conditionType === 'logic') return { ...info, expectedValue: info.expectedValue.map(remap) }
+      if (!dateColumn || info.conditionType !== 'number' || info.compareType === 'above' || info.compareType === 'below' || info.compareType === 'topN') return info
+      return { ...info, expectedValue: Array.isArray(info.expectedValue)
+        ? [Number(remapChartSourceDateValue(info.expectedValue[0], delta)), Number(remapChartSourceDateValue(info.expectedValue[1], delta))]
+        : Number(remapChartSourceDateValue(info.expectedValue, delta)) }
+    }
+    return { ...criteria, filterInfo: remap(criteria.filterInfo) }
+  }
   if (criteria.kind === 'values') {
     return { ...criteria,
       selectedItems: dateColumn ? criteria.selectedItems.map(value => remapChartSourceDateValue(value, delta, true)) : criteria.selectedItems,

@@ -45,11 +45,131 @@
 
 本次恢复原 Sheets/Docs 两个子任务，主线继续共享模型与Office边界，没有重置工作区。日期树和一至两个条件的AND/OR已接原面板、谓词及统一命令，见[日期树/复合条件前端证据](SHEET-11-date-tree-compound-2026-11-29.md)；共享解析、结构化表格剪贴板、跨日期系统导入、worksheet/table快照与原生customFilters已同步，文本`*`/`?`与字面`~`按固定语义接通。来源、6个Rust和4个共享TS未运行草稿、原生表达限制及剩余适配见[复合条件Office证据](SHEET-11-29-compound-filter-office-2026-11-29.md)。
 
-Docs现代标题折叠接实际Canvas/Ant覆盖层、独立流可见投影、公开命令、历史和选区归一，见[标题折叠证据](DOC-04-heading-collapse-2026-11-29.md)。项目JSON/快照保留标志与DOCX原生保存分别记录，未宣称新flag已有原生写出。
+Docs现代标题折叠接实际Canvas/Ant覆盖层、独立流可见投影、公开命令、历史和选区归一，并续补真实Title、全树target/sourceOrder、cell段落视口、大纲导航权限/输入法及主题生命周期，见[标题折叠/大纲证据](DOC-04-heading-collapse-2026-11-29.md)。项目JSON/快照保留标志与DOCX原生保存分别记录，未宣称新flag已有原生写出。
 
 用户明确要求修复实际WASM错误/警告后，提前执行对应release打包，修复ZIP9名称迭代、坐标类型、借用生命周期并清理实际Rust警告；四模块聚合已完整通过，退出码0、Rust错误0/警告0。用户后贴Vite日志后移除HistorySavepoint重复导入，真实OXC转换warnings为空，1142份前端源文件import绑定扫描重复0，现有dev的该模块HTTP200。没有新启dev，也没有运行测试、类型、前端完整构建、浏览器、Office或性能；详见[构建与Vite修复证据](COMMON-11-wasm-build-and-vite-import-2026-11-29.md)。全部65组仍未验收。
 
+2026-11-29收尾静态快照：以`d1179d6`为基线跨自动保存提交`46ca340`复核累计64文件，33段脚本、6份Vue模板、6份样式、527处本地import/export/type/dynamic引用、674个本地文档链接，错误0；其中16段生产TS另经实际Vite/OXC转换，错误和warning均0，diff空白检查通过。这是累计变更范围，包含前批遗留改动及新大纲草稿，不是本批新增功能或新增文件总数；不能用自动保存后仅剩的未提交文档数量替代该范围，也不覆盖快照后的修改。样式解析经Vue编译器自身的PostCSS依赖完成，没有添加依赖。
+
+同日后续继续原两子任务：Sheets补[结构化表格专属列按钮、统一筛选/排序命令及FSheetTable](SHEET-11-18-table-filter-sort-2026-11-29.md)，主线协调按钮/排序状态、typed成员与排除/日期系统、复制/重绑定/剪贴板和Office快照，见[共享表格/成员保存证据](SHEET-11-18-29-table-filter-persistence-2026-11-29.md)。公开manual文本比较另按固定源码保留数字/布尔/error/body/空白键与显式v:null来源，不用本地typed集合冒充。Docs补[w15:collapsed原生读写及样式继承](DOC-04-22-native-heading-collapse-2026-11-29.md)，保留未知来源。新批生产Rust只做只读语法解析，不借用上一批构建通过结论；运行/类型/编译/Office/浏览器/性能继续后置。常规Ribbon根及函数目录本批增量0，65组全部未验收。
+
+该后续批以`46ca340`为基线的收尾静态范围为60文件：33段脚本、3份Vue模板、3份样式、1204处本地静态/类型/动态引用、697个本地文档链接，错误0；19份Rust通过只读rustfmt语法解析，diff空白检查通过，没有执行OXC转换、类型、Rust借用/编译或业务测试。Docs新增14、Sheets新增18+4、主线新增8条Rust/4条TS测试声明及旧身份草稿追加断言均未运行；声明数与循环/浏览器each计划不同，不能当执行通过数。
+
+同日完整条件续批复用原两个子任务，Sheets补[string/number/date/logic完整条件、真实平均值/Top N与动态时钟、递归Ant Form和Facade](SHEET-11-18-table-condition-2026-11-29.md)，主线补[共享DTO、parser/clipboard、跨日期系统、native dynamicFilter/Top N/条件快照](SHEET-11-18-29-table-condition-office-2026-11-29.md)。未设anchor的规则继续动态，显式0可固定；数字区间与日期区间各按明确合同处理，不猜原公开Logic数字比较器的含义。59个canonical比较选项是已有筛选入口的子行为，不新增常驻根；原生34种动态类型与分类别名分开计数。TS/Rust共用25项日期样本，覆盖两个日历、负阈值、时区跨1900虚构闰日及秒小数舍入边界。新增主线4条common/8条二进制Rust、4条共享TS以及Sheets14条契约/3条浏览器声明均未运行。
+
+随后继续表格列结构，Sheets接[前插/后插/删除三Ant动作、两个真实公共命令和Facade](SHEET-18-table-column-commands-2026-11-29.md)；主线补[共享行带移位、稳定/native列身份、实际表头、筛选/排序/隐藏缓存、全部模型公式所有者与依赖变换](SHEET-18-table-column-shared-2026-11-29.md)。目标tableId使前插/后插扩表时保留左边界，普通单元格插入保持旧边界；同带右侧表外内容移动，带外内容和轴属性保持。已删除但仍在Office source中的native列ID不分配给新列，避免旧未知属性复活；实际源内容、权限、验证、拆分合并确认和一次历史共用现有候选。定向静态审阅补外部[B]!Table前缀保护、native主/strict直属列ID扫描，以及最终重算后/历史发布前统一刷新table筛选缓存，防Canvas副本与权威保存结果不同。新增主线7条共享结构契约草稿；Sheets12条契约/3条浏览器声明单列，全部未运行。完整表格行操作/自动扩展、复杂原生引用和Office、大型Worker/性能及全部真实验收继续推进。
+
+Docs同批补[四类结构容器的真实DOCX表格/段落/SDT投影与当前内容水合](DOC-13-14-16-17-22-native-structures-2026-11-29.md)，body、实际页眉页脚、脚注尾注及active/dormant注释装饰共用投影；容器属性描述和原生外观骨架不存旧正文。flat锁按段落ID、UTF-16与字段input object双向重映射，同宿主来源guard核对完整SDT属性；锁定边界、变拓扑或装饰承载额外语义时保留真实表格/控件。新增43条草稿（16writer、4guard、5parser ZIP、16TS、2browser）全部未运行；无共享DTO/Worker/WASM接口变化。Office响应式stack/shrink、节几何、Callout圆角/透明度和Code Tab/gutter，以及休眠linked页眉来源和所有真实运行验收仍缺，65组保持未验收。
+
+本次两子任务冻结、定向审阅修正后的累计静态快照：当前工作树105份修改/新增文件，55段TS/JS脚本、4份Vue模板、4份样式、1339处本地静态/类型/动态引用、867个Markdown相对链接均0错误；35份Rust只做只读rustfmt语法解析通过，新增JSON样本25项语法有效，无冲突标记，git diff空白检查通过。此范围包括前批未提交改动，不是本批新增文件或新增功能数量。没有加载产品模块或执行测试、类型、前端构建、Rust借用/编译、WASM、OXC、dev、浏览器、Office及性能；当前结果不覆盖随后新增生产改动，也不提升任何功能组的验收状态。
+
 旧记录中的字符选择器、页面设置、表格 selector 和页眉页脚 editor 方案已经有生产实现；仍须按入口追踪权限、命令、模型、历史与重开，不将“已有代码”改成“已验收”。完整函数/数组、复杂 Docs 排版、Pro 深层行为、协作/服务、Office 和性能目标继续推进。
+
+### 2026-11-29 行结构、原生公式与容器几何续批
+
+沿用原 Sheets/Docs 两子任务，Sheets接[表格行/计算列命令、Facade、Ant字段与固定context](SHEET-18-table-rows-calculated-columns-2026-11-29.md)，主线接[同列带尾部、首数据模板、全部公式来源、最终过滤缓存和真实单格CSE读写](SHEET-18-29-row-structure-calculated-office-2026-11-29.md)。三个固定行命令及本地remove-at/append共用同一候选与历史；两个selection命令在BeforeCommand之前冻结原表所在sheet选区。停止未来填充保留已有CSE，普通API/Canvas内容提交清旧类型，结构/日历重写同步匹配旧formula的全部来源；真实多格array保留范围并拒绝丢范围导出，不宣称已实现完整数组引擎。
+
+主线补[六粒度dateGroupItem原生读写](SHEET-11-29-native-date-groups-2026-11-29.md)：纯Gregorian组使用有界OR和精确半开日期区间，反向写出当前真实日期组；1900虚构闰日、1904及9999上界按合同处理。混合scalar/blank、非Gregorian、未知扩展或超预算保留完整来源/隐藏行，仍需后续真实投影，不能把部分OR当完整结果。新增common5与真实ZIP4条Rust草稿，全部未运行。
+
+Docs补[节、各story/note、合并表格及嵌套容器实际宽度、stack/shrink和原生节几何读回](DOC-14-22-native-structure-widths-2026-11-29.md)。stack使用N行1列表格，shrink保留固定minima并允许真实溢出；gap计入物理cell再扣回语义宽。统一section plan驱动body、sectPr、辅助宿主，真实0margin不丢失；DocumentSectionLayout DTO仅新增optional geometry。linked story/重复note/全局装饰当前用最窄实际consumer静态宽，Canvas逐frame布局；动态跨页等价、非等宽节栏、auto表固有度量和原生外观继续有缺口。
+
+本批Sheets新增21条契约及4条浏览器声明；主线共享行6/CSE6条TS、CSE真实ZIP6/Rust单元1条，日期组common5/ZIP4条；Docs新增24条（writer12、parser3/ZIP2、TS6、browser1）及8项共享JSON样本。上述全部为未运行草稿，不把声明或样本数当执行通过数。常规Ribbon仍Sheets72/Docs54，唯一函数215/8类；新增context根2及叶项8按专项独立口径记录，所有65组保持未验收。
+
+### 2026-11-29 表格配置/原生样式与非等宽节栏续批
+
+复用同两个子任务。Sheets接[固定8字段配置及5项设置动作](SHEET-18-table-config-settings-2026-11-29.md)，主线接[跨owner的rename/delete/shrink、own undefined签名、实际主题继承、custom tableStyle/DXF与当前XF来源](SHEET-18-29-table-config-native-style-2026-11-29.md)。metadata范围/行列配置不物理移位；真实行列命令与固定delete-table语义分别保留。table绑定切片器按stableID协调，静态图表/透视不因range相同被重绑定。公开列dataType/meta/style通过同一有限JSON和native身份sidecar保存。
+
+六个主题使用TS/Rust共享色值；已有格、稀疏空格和native文件共用真实定义。导出snapshot去除table层派生样式，保留基底/direct；无totals末行格式格的原direct仅在当前XF和字体/填充/边框/数字格式资源指纹匹配时恢复。原生默认字体和格式组进入normalizer，避免默认null/false或旧主题缓存遮蔽新主题。定向审阅修复同笔双diagonal、wrapStrategy/null清除、逐区段关闭wrap、CSS rgb、稀疏及已有但缺style末行的默认字体；附加扫描/克隆/100,000稀疏格式格预算均未测性能，不宣称优化。复杂named style/theme资源和物理末行外移仍需继续。
+
+Docs接[非等宽节栏](DOC-03-12-22-explicit-section-columns-2026-11-29.md)：固定逐栏width/paddingEnd、真实拟合/换栏、普通和跨页脚注继承、Ant分节设置、公开body/internal重开及真实cols/col写出。ECMA实际XSD确认全局缺省gap=48 CSS px、单col gap=0、最多45栏；作者请求仅在当前native几何/host基线匹配时恢复。无width/未知Word正文保source并拒绝损失；节尾均衡、writer物理页所在栏、共享story动态宽与旧来源标志迁移仍缺。
+
+新增Sheets28契约/6浏览器，主线12 TS/8 ZIP/2 common/2 writer，Docs33声明（参数化展开34例）及8项共享案例，全部运行0。常规Ribbon72/54和215函数/8类保持；5项设置、8字段、6主题、45节栏上限与测试声明各属不同口径，不能相加当作完成的功能数。全部65组保持未验收。
+
+本批收尾累计只读静态覆盖当前179文件：100段脚本、9份Vue模板、9份样式、1656处本地引用、1035个Markdown相对链接均0错误；54份Rust仅用rustfmt读取语法通过，git diff空白检查通过。六主题及八个Docs新案例JSON语法和声明计数已核；固定参考HEAD未变且工作树干净。该累计范围包含前批未提交改动，不是本批新增文件数；未运行OXC、业务算法、类型、前端构建、Rust借用/编译、WASM、dev、浏览器、Office或基准，不能据此声称错误/警告清零或功能验收。
+
+### 2026-11-29 自动扩表与非等宽均衡续批
+
+继续复用原 Sheets / Docs 两个子任务。本批 Sheets 补[真实输入/粘贴/Tab 自动扩表、Ant确认、Studio与standalone同一candidate](SHEET-18-auto-expand-input-tab-2026-11-29.md)；主线补[完整候选权限/DV、单历史、optional-paste恢复、发布后选区守卫，以及native theme/indexed palette原生依赖](SHEET-18-29-auto-expand-shared-theme-dependencies-2026-11-29.md)。确认拆合并前不提交输入，明确粘贴空格不被计算列覆盖，筛选后的可见点按最终模型归一，observer新选区不被Tab拉回。原生DXF保留theme/indexed链接，真正不兼容的全书资源明确报冲突，未冒称任意多主题支持。
+
+Docs补[continuous+几何变化的最后文本片段同引擎源后缀均衡，以及两旧flag的owned导出候选迁移](DOC-03-12-14-22-column-balance-source-migration-2026-11-29.md)。真实宽度重新度量，不搬旧栏宽行；UTF-16 continuation、keep/widow、note floor与原子coverage检查进入实际布局。只有已确定的旧`explicitSectionColumnWidths`/`implicitSectionColumnGap`被受控处理，未知/冲突保留失败。旧内部快照打开时Rust水合、对象/多栏组均衡、writer物理分页和全部真实运行仍缺；原两子任务继续下一实现，不把此批替代完整目标。
+
+新增草稿均未运行：Sheets 27契约+6浏览器声明；主线15共享输入/粘贴/API、2 TS来源、2 common和3 ZIP依赖；Docs24声明/25参数展开例。所有数字属于源码声明口径，不能作执行通过数。常规Ribbon仍Sheets72 / Docs54、唯一函数215/8类，全部65组未验收。
+
+本批冻结点的累计只读静态快照为209文件、121段脚本、11份Vue模板、10份样式、1957处本地引用和1089个Markdown相对链接，错误0；60份Rust仅rustfmt只读语法通过，diff空白检查通过。该范围含前批改动及后续在途文件，既不是本批新增文件数，也不覆盖快照后的新修改。参考仓库HEAD仍为固定eaf4cfa04fabdbcfc922c692f3450459f8a29546，工作树干净。没有运行OXC、业务测试、类型、前端构建、Rust借用/编译、WASM、dev、浏览器、Office或基准；本批不能据此称错误/警告清零或产品验收。
+
+### 2026-11-29 自定义主题、转换共享与旧快照打开续批
+
+Sheets固定新增/编辑/删除主题已落到同一目录与内容历史，见[自定义主题专项](SHEET-18-custom-table-themes-2026-11-29.md)。Studio注册和BeforeCommand冻结同时覆盖真实JSON与RangeThemeStyle构建器。该冻结点尚无未使用主题的XLSX目录保存/恢复；后续已补[全书目录生产链路](SHEET-18-29-table-theme-catalog-2026-11-29.md)，仍未运行Office验收，不能把内部JSON保存等同Office目录验收。
+
+主线补[转换回区域共享引用准备](SHEET-18-29-convert-shared-preparation-2026-11-29.md)：同一词法边界供rename/delete/convert复用；结构化和bare引用按当前表范围转绝对A1，CF/DV/显式name及其它表计算模板的this-row保持调用行；全部公式owner和有效array/import/calendar来源同步，移除真实table-bound控制而不猜静态pivot/chart。helper内部候选原子发布；联合引用和不可确定implicit caller上下文明确拒绝，不丢半个表达式。新增8个共享草稿未运行。Sheets随后已冻结[独立异步命令、格式固化和Ant入口](SHEET-18-convert-to-range-2026-11-29.md)，注册/参数/选区/私有任务context冻结已接；20契约及3浏览器声明仍未运行，不能把shared helper或生产接线替代完整验收。
+
+Docs已接[旧快照Rust来源恢复的真实打开链路](DOC-03-22-legacy-snapshot-open-2026-11-29.md)：纯Rust策略与writer共用，parser复用原生节读取；新Promise端点、协议2 Worker、OfficeStudio/FOffice异步创建和factory、.office.json及两处Ant Upload，恢复后才发布模型/干净历史。普通完整快照保留同步API，不让缺字段旧快照先按等宽显示。新增21声明/22参数展开例，运行0；子任务31文件的语法/引用/JSON/TOML/链接/diff检查0错误。新parser端点必需、wasm-bindgen-test dev依赖和匹配锁/产物尚未解析或构建，统一验证时补齐。
+
+主题新增18契约/4浏览器草稿和转换共享8草稿均未运行。常驻Ribbon72/54、215函数/8类保持，全部65组仍未验收；继续两原子任务推进剩余范围。Docs下一项已明确定位并开始接口准备：代码块Canvas真实字体tab度量与DOCX原8px近似的差异，尚不计作完成。当前读写/布局/异步改动没有运行类型、前端构建、Rust编译、WASM、dev、浏览器、Office或性能，不外推旧构建0错误/警告结论。
+
+同轮后续只读静态快照：230文件、134段脚本、13份Vue模板、10份样式、2059处本地引用、1137个Markdown相对链接，错误0；63份Rust仅rustfmt语法读取通过，diff空白检查通过，OXC转换0。包含转换/Docs下一批在途文件，不是新增数量，不覆盖快照后继续修改；没有执行类型或任何业务/构建验收。原生palette协调补等价6/8位、大小写和sparkline既有前导#归一，避免同色误报冲突及非法rgb输出；现有writer草稿仅追加断言，未运行。
+
+### 2026-11-29 全书主题目录、固定表格API与代码停站续批
+
+继续复用原两个子任务，没有重建分支或覆盖在途文件。Sheets已冻结[转换回区域](SHEET-18-convert-to-range-2026-11-29.md)与[固定Facade/公开列/7项创建选项](SHEET-18-public-table-api-options-2026-11-29.md)；主线补add-table的BeforeCommand冻结及公开创建预算导出。Workbook6/Worksheet11方法、5枚举67成员、7创建字段是固定API清点口径；创建真实标题、计算列/汇总、筛选及完整候选一次提交，不把声明数当作功能完成。该冻结点meta为空对象，其后主线补[真实表级meta/有限JSON及Office sidecar](SHEET-18-29-table-meta-2026-11-29.md)，不把当时缺口继续当作当前空实现。
+
+主线已补[全书主题Office目录及独立native来源](SHEET-18-29-table-theme-catalog-2026-11-29.md)：全部未使用主题/无table也写真实tableStyles/DXF和有限目录，保显式顺序。双重当前证明恢复live catalog consumer，相等inline或同名native不猜共享；外部编辑保当前来源。首末列选项独立变体与corner/末行同一有效定义，列条纹missing才回退row；不完整无关native保原DXF索引和诊断，不能连带丢其他表格。该共享边界没有新增UI，完整设计命令/真实totals/Ant仍由Sheets下一批在途推进，不提前标为闭环。
+
+Docs已冻结[字体度量与派生Tab导出候选](DOC-13-22-code-tab-metrics-2026-11-29.md)和[原生left/center/right及leader Canvas链](DOC-13-22-native-code-tab-alignment-2026-11-29.md)。真实Canvas字体/正文extent替换8px近似，metadata度量只在导出候选；源字体/正文/运行分区变化拒绝陈旧来源，writer无度量保真实Tab并诊断。DTO只增加parser optional defaultTabStopTwips，无新Worker envelope；十进制/bar/start/end/RTL、长域跨行和真实Office继续下一批，不借这些改动声称已经完整对齐。
+
+新增草稿运行均0：Sheets公开API20契约/2浏览器、转换20/3（共享引用8另见前批）；主线catalog15 parser ZIP/3 common/2 writer/8 TS/2实际IO浏览器共30声明；Docs字体批34声明/35展开，原生对齐批10/13。常规Ribbon72/54、215函数/8类、65组未验收不变。测试、类型、前端构建、Rust借用/编译、WASM、OXC、dev、浏览器、Office和基准仍全部后置。之前四WASM0警告和HistorySavepoint修复只属于旧定向例外，不证明当前新增代码。
+
+中途只读静态快照为260个累计文件、156脚本、13模板、10样式、2222本地引用和1203相对链接，0错误；66份Rust仅只读语法解析通过，新增两份mjs的node --check与diff空白检查通过。此快照在本节文档落盘前，且包含Sheets/Docs下一批在途文件；不作为最终新增数量或后续修改的验证结果。
+
+主线随后按固定Table/Manager/mutation源码补[表级meta](SHEET-18-29-table-meta-2026-11-29.md)：独立顶层创建输入、真实info副本、内部/公共输入在克隆前校验、同一table view Office来源及当前身份恢复，不增加第8个ITableOptions字段。7 TS/1 common/1 XML JSON/2真实ZIP新增声明及既有浏览器追加断言均未运行；_xlsx DXF特定语义、损坏/未知扩展编辑和Office程序保留仍未完成或未验收。该次文档前静态快照为273累计文件、167脚本、14模板、10样式、2306引用、1249链接及67 Rust语法，0错误；只读mjs/diff通过，不含后续修改。
+
+主线又补目录读取错误边界2条ZIP草稿：合法无styles关系用空资源，存在但不可读styles失败保原，不静默忽略未使用目录；writer原生table XML/style/theme依赖共用64MiB准入。设计在途批已接internal owned finalizer：几何/共享refs后完成footer和最终组合配置，再进行容量/样式/DV/完整权限校验，防中间计算行误拒合法footer；新增2条共享草稿。`totalsRowFormulaIsArray`独立贯通模型、公共列、创建/配置、parser和原生totalsRowFormula，新增3条真实ZIP草稿，Cells本身的CSE保持唯一来源；Sheets正补show/hide采样及Ant字段，带未知attrs/多格来源仍保原。该5条共享草稿与子任务设计草稿分开，全部未运行。
+
+Docs再冻结[小数停站与无Tab的bar竖线](DOC-13-22-code-decimal-bars-2026-11-29.md)：当前平台小数/分组符、无分隔符首数值锚点、body/story/note及表格裁剪/横滚/混合页宽scene均已接线；16声明/22展开，运行0。start/end/num、真实pPr继承方向及RTL内核仍由原子任务继续；未知方向不凭字体/语言猜测，不能反转字符冒充完整双向排版。
+
+紧接着Docs冻结[逻辑停站与真实原生方向来源](DOC-13-22-code-logical-tab-source-2026-11-29.md)：parser解析docDefaults/defaultStyle/basedOn/direct/clear并保原始类型/leader；Duke未知枚举不再伪装left。LTR start/end接实际布局，RTL不生成LTR度量并保源/明确差异。新增19声明/19例，运行0，未增共享领域/公共contracts或Worker版本。完整Unicode双向/shaping/RTL、num、隐含cell Tab与同位bar继续下一批。
+
+### 2026-11-29 隐藏汇总来源、完整复制与故事区字段续批
+
+继续使用原Sheets/Docs两个子任务，没有重置现有工作树。用户粘贴文本仍为旧HistorySavepoint重复导入；当前仅一个导入，构建入口仍是四WASM全部成功再启动workbench，pnpm内固定wasm-pack依赖保持。此轮没有重新执行定向构建或Vite例外。
+
+Sheets先冻结[设计23契约/3浏览器](SHEET-18-table-design-totals-2026-11-29.md)，再补[隐藏作者内容17/2](SHEET-18-hidden-totals-author-content-2026-11-29.md)。这些替代旧冻结点“设计在途/typed-rich-direct-footer临时拒绝”的描述：首次开启为空，真正列带插删、8种SUBTOTAL/custom/label、dirty字段、单格CSE attrs、完整cell内容和Named资源显隐同一finalizer/历史。真正多格或未解析数组继续保原拒绝并保留后续映射目标，不把临时限制改成最终缩减。
+
+主线落盘[严格source/当前归属/全部引用owner与Office sidecar](SHEET-18-29-hidden-totals-source-2026-11-29.md)。按稳定列ID保隐藏作者内容，原生按当前native列证明恢复；损坏/陈旧source明确失败，不能降级丢唯一内容。有限JSON克隆前拒绝getter/JSON转换/非有限scalar，逐格1MiB和全footer16MiB由TS/Rust共守；Named live编辑和独立导入alias保持。日历恢复重绑hidden alias并保helper family，计算镜像不复制作者source。
+
+随后补[clipboard/worksheet/axis词法、跨簿scope、主题目录、图表来源](SHEET-08-18-29-hidden-totals-copy-2026-11-29.md)：新table/column identity同步source；bare按真正源global/local遮蔽，限定表token不从目标反查外部sheet；同时重命名保护字符串/外部/3D。foreign同名主题独立导入，inline/native不猜共享。rangeThemes进入完整pastePlan/recent恢复，Named styles恢复最初内容，all→formats→all共用原历史。图表依赖选择追踪hidden公式/alias/链接/sparkline并按新ID、样式、主题和日历重绑；hidden日期不污染真实数据列的筛选日期判断，ghost不进cells。
+
+Sheets另冻结[轴复制专项](SHEET-03-18-axis-copy-table-formulas-2026-11-29.md)，26声明，运行0。copy delta从插入后原表几何计算，列formula/totals、hidden、真实复制cell、新CF/DV规则使用同一表名映射，非复制规则和checkbox/literal沿原行为。源定义名称命名空间和UTF-16安全后缀、CSE/日期来源、媒体/过滤排序身份保留；稀疏表靠Office边界被裁剪的旧问题另按后续边界批记录。
+
+root来源专项累计36声明，运行0：共享TS10、copy/主题12、chart追加4、common来源3、parser真实ZIP5、hidden实际IO浏览器2。原root13和本轮新增23分开；Sheets设计/作者、26轴和16词法不重复并入root计数。实际浏览器文件现5声明（catalog2、设计1、hidden1、copy-hidden1）；真实命令与二次XLSX草稿存在不等于已经运行。
+
+Docs依次补[隐含decimal单行](DOC-13-22-code-implicit-decimal-2026-11-29.md)、[每实际行/软换行/续排](DOC-13-22-code-implicit-lines-2026-11-29.md)、[格式化字段与代码停站](DOC-03-13-22-code-field-display-2026-11-29.md)和[原生字段锁/嵌套一致性](DOC-03-22-native-field-display-locks-2026-11-29.md)。第7批14声明/22例，第8批8/13，八批累计134/159，运行0；Docs结构浏览器54/56、原生structures roundtrip25。解析与writer继续保当前原生pPr、指令、缓存和锁，布局派生结果不冒充作者修改；SDT内容锁与native字段锁分开。
+
+所有草稿、类型、前端构建、Cargo/WASM、OXC、dev、浏览器、Office和基准均未运行。完整num/list、隐含leader、Unicode双向/shaping、复杂对象/多片段避让/跨页cell、跨段字段、全部格式与原生来源、完整数组、协作和真实大样本继续推进。常规Ribbon72/54、唯一函数215/8类及65组未验收保持。
+
+Sheets最后冻结同文件的[稀疏Office边界修复](SHEET-03-18-axis-copy-table-formulas-2026-11-29.md)：tableForEdit在insert/copy实际影响原table且end+count超过Office上限时提前抛TABLE_AXIS_LIMIT，直接shared copy也校验新表目标。没有修改axis-command或cellshift/finalizer。新增14条契约，原26条copy预期保持，文件现40声明/运行0；保留原表格的范围、来源、meta/public/style及API历史/选区/事件，合法末行owned显隐继续通过其原独立候选路径。实际运行仍待统一验证。
+
+两子任务冻结后的只读静态快照：累计工作树316文件、191段脚本、14份Vue模板、10份样式、2515处本地引用和1457个Markdown相对链接，错误0，transforms=0；74份Rust仅rustfmt只读语法读取通过。root本批四份mjs的node --check、声明计数和git diff空白检查通过，参考仓库仍干净，HistorySavepoint仅一处import。该快照在本段文档落盘前，不是本轮新增文件数，不外推到后续修改；没有加载业务模块，没有运行类型、OXC、Cargo、WASM、dev、浏览器、Office或性能。
+
+该冻结点累计只读静态为282文件、169脚本、14模板、10样式、2319本地引用、1313相对链接和71份Rust语法，0错误；Rust模块路径另读151处无缺失，功能表65唯一ID。node --check及diff空白检查通过，OXC0。该快照包含在途设计和方向来源文件，但不覆盖本段之后继续改动，不是新增文件数或运行验收。
+
+### 2026-11-29 水印、对象来源与下一打印批的共享续接
+
+冻结结果：Sheets[水印模型/Ant/Canvas](SHEET-19-watermark-2026-11-29.md)68声明，root[实例/Facade/保存/XLSX](SHEET-19-29-COMMON-05-instance-watermark-office-2026-11-29.md)49声明/53展开，运行均0。root配置有 startup user→text→image 优先级、storage三态与错误、BeforeCommand descriptor/参数/generation冻结、scope正确事件、公开/内部snapshot与示例host副本投影；不会把实例水印回写作者。导出复用实际Canvas tile，配置/PNG指纹及native OPC关系证明当前来源；异常拒绝旧配置。writer移动作者和decoded PNG所有权，一次写media、复用media hash；parser对同一不可变package路径只验一次PNG/指纹，并限制不同媒体累计64MiB。不声称零拷贝或已测性能。
+
+Docs冻结第九至十一批：[完整对象尾片段均衡](DOC-03-07-12-14-22-continuous-object-balance-2026-11-29.md)、[完整来源行按后续异宽栏重测](DOC-03-06-12-14-22-table-source-row-reflow-2026-11-29.md)、[同实例水印Canvas层](DOC-20-instance-watermark-canvas-2026-11-29.md)。十一批累计184声明/224展开、运行0。更早页表格在当前完整非跨span来源行边界可重放；已拆单行/跨span起点/跨页container、完整RTL/note/原生物理投影及运行仍继续。第十一批没有DocumentModel作者字段，其后第十二批正在追加，不能将旧冻结点解释为当前最终范围。
+
+该水印冻结点常规Ribbon为Sheets73/Docs54（本地水印+1根/3子项；固定OSS无水印根），函数215/8类，65组未验收。测试、类型、前端构建、Cargo/WASM、OXC、dev、浏览器、Office、性能仍全部后置。中途393累计文件/250脚本/17模板/13样式/3035引用/1535相对链接与82 Rust只读语法通过，transforms=0；不是后续在途文件的最终检查。
+
+后续继续原两子任务，当前边界与文件归属：
+
+- Sheets转SHEET-28真实打印。它独占`domain/sheet-print.ts`、`features/sheet-print/*`、打印UI/Canvas/controller、`api/sheet-print-{commands,editors}.ts`及专项草稿。已落单一`WorkbookModel.printSettings`精确合同，公共Infinity只在maxRows/maxColumns转null，持久化32MiB/32层/100k节点，物理量CSSpx。root已接domain/model、model-utils（clone前normalize）、view省略/显式null、Workbook公共输入/快照、parser normalizer、候选更新；Rust WorkbookPayload.print_settings暂仅None占位，**原生XLSX页设置/打印区域/标题/页眉页脚及sheet身份重绑还未接，不能以字段存在声称Office保真**。
+- root新增`features/sheet-protection/workbook-output-permissions.ts`及`tests/workbook-output-permissions.contract.test.mjs`9条未运行草稿。Studio提供独立当前用户print/export能力、host初始化、管理员operation、逐目标view检查与generation；与内容/编辑锁/历史分离。Facade扩展getOutputPermissions/setOutputPermissions，示例export capture及download执行export判断并冻结generation。这是前端授权缓存，不冒称持久身份/服务端ACL；后端仍遵从已有暂缓要求。root负责共享模型/API/native/总清单。
+- 固定打印6 Workbook方法：`updatePrintConfig`、`updatePrintRenderConfig`、`print`、`openPrintDialog`、`closePrintDialog`、`saveScreenshotToClipboard`；另FRange.getScreenshot。`SHEET_PRINT_COMMANDS`与bind/clear editor、register函数由Sheets落盘，root待接内建注册、BeforeCommand/权限版本冻结与Facade。固定六事件为BeforeSheetPrintOpen/SheetPrintOpen（workbook/worksheet），BeforeSheetPrintConfirm/SheetPrintConfirmed、BeforeSheetPrintCanceled/SheetPrintCanceled（layoutConfig/renderConfig，Before可cancel）。新SheetPrintSettingsChanged另计。
+- Docs第十二批继续作者水印：`domain/document-watermark.ts`的version1/rules（id、document/section/pages scope、behindText/inFrontOfText、复用SheetWatermarkModel），最多256规则、总16MiB。Docs独占新feature/命令核心/labels、UI/页面Canvas、原生Docx writer与新reader、专项草稿；root持有共享model、facade、OfficeStudio、parser Rust model/lib/parser和公共snapshot文件。root已接DocumentModel.watermark、OfficeDocumentSnapshotSource.watermark、公共snapshot读写与FDocument.getWatermark/setWatermark。新wrapper`api/document-watermark-commands.ts`已由Docs提供，root已排除generic枚举并调用registerDocumentWatermarkCommand，纳入globalCommand、严格Before/after参数/owner/revision/history/input generation/user冻结；aux/story光标走原事务保留。
+- Docs将提供`api/document-watermark-editors.ts`的bind/request/clear及open operation；root待接FDocument.bindWatermarkEditor/openWatermarkEditor和dispose清理。Rust DocumentPayload.document_watermark目前None占位；待它提供`document_watermark.rs::restore`结果和`parser/documentWatermarks.ts`import helper后，由root接RawParserPayloadData.documentWatermark、native restore/warnings与TS归一化。reader须凭已证明projection身份去掉派生story对象，避免双画；editor customXML不得当用户数据重复保存。页范围native必须真实物理投影，不能只存sidecar。
+
+本段只保存继续工作的真实状态，不是收缩打印或作者水印范围，不把在途字段/提示/prop计为完整能力。`HistorySavepoint`仍唯一import，`pnpm dev`仍依次build四WASM后启动；旧release零警告不能代表当前新增Rust。
 
 ## 检查记录
 

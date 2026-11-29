@@ -10,11 +10,16 @@ use crate::{ExportError, ExportWarning};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use office_io_common::filter_values::ValueFilter;
 
 #[path = "xlsx_filter_color.rs"]
 mod color;
 #[path = "xlsx_filter_compound.rs"]
 mod compound;
+#[path = "xlsx_filter_values.rs"]
+mod values;
+#[path = "xlsx_table_condition.rs"]
+mod table_condition;
 
 pub(super) use color::color_signature;
 
@@ -35,7 +40,9 @@ pub(super) fn filter_snapshot_value(filter: &AutoFilterInput) -> Result<Value, E
 
 fn criterion_snapshot(criterion: &Criterion) -> Value {
     match criterion {
-            Criterion::Values { selected_items } => serde_json::json!({ "kind": "values", "selectedItems": selected_items }),
+            Criterion::Values(selection) => {
+                let mut value = serde_json::json!(selection); value["kind"] = Value::String("values".into()); value
+            }
             Criterion::Color { cell_fill_colors, cell_text_colors } => {
                 let mut value = serde_json::Map::new(); value.insert("kind".into(), Value::String("color".into()));
                 if let Some(colors) = cell_fill_colors { value.insert("cellFillColors".into(), serde_json::json!(colors)); }
@@ -53,6 +60,7 @@ fn criterion_snapshot(criterion: &Criterion) -> Value {
             }
             Criterion::Compound { join, conditions } => serde_json::json!({ "kind": "compound", "join": join,
                 "conditions": conditions.iter().map(criterion_snapshot).collect::<Vec<_>>() }),
+            Criterion::TableCondition { filter_info } => serde_json::json!({ "kind": "tableCondition", "filterInfo": filter_info }),
     }
 }
 
@@ -69,10 +77,7 @@ pub(super) struct AutoFilterInput {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(super) enum Criterion {
-    Values {
-        #[serde(rename = "selectedItems")]
-        selected_items: Vec<Value>,
-    },
+    Values(ValueFilter),
     Color {
         #[serde(default, rename = "cellFillColors")]
         cell_fill_colors: Option<Vec<Option<String>>>,
@@ -89,6 +94,7 @@ pub(super) enum Criterion {
         case_sensitive: bool,
     },
     Compound { join: String, conditions: Vec<Criterion> },
+    TableCondition { #[serde(rename = "filterInfo")] filter_info: office_io_common::table_condition::ConditionInfo },
 }
 
 // Preserve an explicit null separately from a missing comparison operand.
@@ -108,6 +114,10 @@ pub(super) fn validate(sheet: &SheetInput) -> Result<(), ExportError> {
 }
 
 pub(super) fn validate_filter(filter: &AutoFilterInput, row_count: Option<u32>, column_count: Option<u32>, require_data: bool) -> Result<(), ExportError> {
+    validate_filter_scope(filter, row_count, column_count, require_data, true)
+}
+
+pub(super) fn validate_filter_scope(filter: &AutoFilterInput, row_count: Option<u32>, column_count: Option<u32>, require_data: bool, has_header: bool) -> Result<(), ExportError> {
     let (first_row, first_col, last_row, last_col) = range_bounds(&filter.range)
         .ok_or_else(|| ExportError::invalid("autoFilter must have a complete worksheet range"))?;
     if last_row < first_row || require_data && last_row == first_row
@@ -124,7 +134,7 @@ pub(super) fn validate_filter(filter: &AutoFilterInput, row_count: Option<u32>, 
     if filter
         .filtered_rows
         .iter()
-        .any(|row| *row <= first_row || *row > MAX_ROW_INDEX || row_count.is_some_and(|count| *row >= count))
+        .any(|row| *row < first_row || has_header && *row == first_row || *row > MAX_ROW_INDEX || row_count.is_some_and(|count| *row >= count))
     {
         return Err(ExportError::invalid(
             "autoFilter filteredRows must be data rows within worksheet bounds (merged groups may extend past the filter reference)",
@@ -138,18 +148,13 @@ pub(super) fn validate_filter(filter: &AutoFilterInput, row_count: Option<u32>, 
         }
         match criterion {
             Criterion::Color { cell_fill_colors, cell_text_colors } => color::validate(cell_fill_colors.as_deref(), cell_text_colors.as_deref())?,
-            Criterion::Values { selected_items } => {
-                if selected_items.iter().any(|value| !scalar(value)) {
-                    return Err(ExportError::invalid(
-                        "autoFilter values must be JSON scalars",
-                    ));
-                }
-            }
+            Criterion::Values(selection) => selection.validate().map_err(ExportError::invalid)?,
             Criterion::Condition { .. } => validate_condition(criterion)?,
             Criterion::Compound { join, conditions } => {
                 if !matches!(join.as_str(), "and" | "or") || !(1..=2).contains(&conditions.len()) { return Err(ExportError::invalid("autoFilter compound must join one or two conditions with and/or")); }
                 for condition in conditions { validate_condition(condition)?; }
             }
+            Criterion::TableCondition { filter_info } => filter_info.validate().map_err(ExportError::invalid)?,
         }
     }
     Ok(())
@@ -489,7 +494,8 @@ pub(super) fn write_filter_xml(sheet: &SheetInput, filter: &AutoFilterInput, reg
         out.push_str(&format!("<filterColumn colId=\"{}\">", column - first_col));
         match criterion {
             Criterion::Color { cell_fill_colors, cell_text_colors } => out.push_str(&color::write_xml(sheet, *column, cell_fill_colors.as_deref(), cell_text_colors.as_deref(), registry, warnings)?),
-            Criterion::Values { selected_items } => {
+            Criterion::Values(selection) => {
+                let selected_items = &selection.selected_items;
                 let null = selected_items.iter().any(Value::is_null);
                 let empty = selected_items
                     .iter()
@@ -526,12 +532,13 @@ pub(super) fn write_filter_xml(sheet: &SheetInput, filter: &AutoFilterInput, reg
                         "XLSX member values cannot preserve distinctions between scalar types with the same text",
                     );
                 }
-                out.push_str(&values_xml(selected_items));
+                out.push_str(&values::write_xml(sheet, *column, filter, selection, warnings)?);
             }
             Criterion::Condition { .. } => {
                 out.push_str(&condition_projection(sheet, *column, filter, criterion, warnings)?.xml())
             }
             Criterion::Compound { join, conditions } => out.push_str(&compound::write_xml(sheet, *column, filter, join, conditions, warnings)?),
+            Criterion::TableCondition { filter_info } => out.push_str(&table_condition::write_xml(sheet, *column, filter, filter_info, warnings)?),
         }
         out.push_str("</filterColumn>");
     }

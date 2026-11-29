@@ -1,19 +1,23 @@
-import type { CellRange, ChartModel, SheetAutoFilter, SheetConditionalFormatRule, SheetDataValidationRule, SheetTableModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
-import { sheetAxisEditSegments, sheetAxisInsertionEdit, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
+import type { CellRange, ChartModel, SheetAutoFilter, SheetConditionalFormatRule, SheetDataValidationRule, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { sheetAxisEditSegments, sheetAxisInsertionEdit, sheetAxisMaximum, sheetRangeAxisInterval, sheetRangeWithAxisInterval,
   transformSheetAxisRange, transformSheetAxisReferenceInterval, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { conditionalFormatFormulaAnchor, mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
 import { sheetValidationFormulaAnchor, sheetValidationUsesRelativeAnchor } from '../sheet-validation/validation-formulas.ts'
 import { transformFormulaReferenceAreasForAxisEdit, translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
-import { rewriteWorkbookFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { indexFormulaDefinedNames, resolveFormulaDefinedName, rewriteWorkbookFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { remapCopiedFormulaTableReferences } from '../formula/formula-table-copy.ts'
 import { parseSheetHyperlinkTarget } from './sheet-hyperlink.ts'
 import { formatProtectionRange } from '../sheet-protection/range-protection.ts'
 import { transformSheetImagesForAxisEdit } from '../sheet-images/sheet-image-structure.ts'
+import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { sheetClipboardObjectAxes } from './sheet-clipboard-object-geometry.ts'
 import { reconcileSlicerConnectionResources } from '../slicer/slicer-connections-lifecycle.ts'
 import { refreshPivotSourceWorksheetOutputs, transformWorkbookPivotSourceReports } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
 import { transformSheetOutlineForAxisEdit } from '../sheet-outline/sheet-outline-structure.ts'
+import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
+import { transformWorkbookPrintAxisResources, rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
 
 const object = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined
@@ -122,6 +126,13 @@ function transformedTableColumns(table: SheetTableModel, range: CellRange, edit:
   })
 }
 function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableModel[] {
+  const insertion = sheetAxisInsertionEdit(edit), interval = sheetRangeAxisInterval(table.range, edit.axis)
+  // Table definitions are authored content even when the worksheet has no
+  // materialized cells at their far edge. Generic range clipping cannot own
+  // the decision to discard their columns, public metadata or native source.
+  if (insertion?.kind === 'insert' && interval.end >= insertion.start && interval.end + insertion.count >= sheetAxisMaximum(edit.axis)) {
+    throw new RangeError(`TABLE_AXIS_LIMIT: ${edit.kind === 'copy' ? '复制' : '插入'}会把表格“${table.name}”推过Office${edit.axis === 'row' ? '行' : '列'}上限，原表格保持不变。`)
+  }
   const range = singleResourceRange(table.range, edit, `表格“${table.name}”`)
   if (!range) return []
   if (edit.kind === 'move' && edit.axis === 'row' && table.showHeaderRow && table.range.startRow >= edit.start
@@ -129,13 +140,22 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
     throw new Error(`移动会将表格“${table.name}”的表头与数据拆开。请一起移动表格。`)
   }
   const next = { ...table, range, columns: transformedTableColumns(table, range, edit),
+    ...(table.totalsRowSource ? { totalsRowSource: structuredClone(table.totalsRowSource) } : {}),
     autoFilter: table.autoFilter === null ? null : transformSheetAutoFilterForAxisEdit(table.autoFilter, edit) }
-  const interval = sheetRangeAxisInterval(table.range, edit.axis), copies = copiedRanges([table.range], edit)
+  if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.filter(criterion => next.columns.some(column => column.id === criterion.columnId)) }
+  const copies = copiedRanges([table.range], edit)
   if (edit.kind !== 'copy' || interval.start < edit.start || interval.end >= edit.start + edit.count || !copies[0]) return [next]
   const copied = copies[0]
+  if (sheetRangeAxisInterval(copied, edit.axis).end >= sheetAxisMaximum(edit.axis)) throw new RangeError('TABLE_AXIS_LIMIT: 新复制的表格超出Office行列上限，原表格保持不变。')
   if (copied.startRow <= range.endRow && copied.endRow >= range.startRow && copied.startCol <= range.endCol && copied.endCol >= range.startCol) return [next]
   const duplicate: SheetTableModel = { ...structuredClone(table), id: `table-${crypto.randomUUID()}`, name: table.name,
-    range: copied, columns: table.columns.map(column => ({ ...column, id: `table-column-${crypto.randomUUID()}` })) }
+    range: copied }
+  duplicate.columns = duplicate.columns.map(column => ({ ...column, id: `table-column-${crypto.randomUUID()}` }))
+  if (duplicate.totalsRowSource) duplicate.totalsRowSource.columns = Object.fromEntries(table.columns.flatMap((column, index) => {
+    const source = duplicate.totalsRowSource!.columns[column.id]; return source ? [[duplicate.columns[index]!.id, source]] : []
+  }))
+  if (duplicate.sortInfo) duplicate.sortInfo = { ...duplicate.sortInfo, criteria: duplicate.sortInfo.criteria.map(criterion => ({ ...criterion,
+    columnId: duplicate.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
   if (duplicate.autoFilter) {
     const delta = edit.destination - edit.start
     duplicate.autoFilter.range = sheetRangeWithAxisInterval(duplicate.autoFilter.range, edit.axis,
@@ -171,9 +191,83 @@ function internalHyperlink(value: string, original: WorkbookModel, targetId: str
   if (value.slice(1).includes('=')) { const params = new URLSearchParams(value.slice(1)); params.set('range', address); return `#${params}` }
   return `${value.slice(0, value.lastIndexOf('!') + 1)}${address}`
 }
+
+/** Insertion references already ran for every owner. Copies now translate from
+ * the moved original footprint, matching the outer planner's real-cell pass. */
+function copyAxisTableFormulaResources(workbook: WorkbookModel, original: WorkbookModel, copiedTables: ReadonlyMap<string, string>,
+  definedNames: ReturnType<typeof indexFormulaDefinedNames>): void {
+  const tables = new Map(workbook.tables?.map(table => [table.id, table]))
+  const originals = new Map(original.tables?.map(table => [table.id, table]))
+  const sheets = new Map(original.sheets.map(sheet => [sheet.name.toLowerCase(), sheet.id]))
+  const names = new Map([...copiedTables].map(([id, source]) => [originals.get(source)!.name, tables.get(id)!.name]))
+  const remap = (formula: string, ownerSheetId: string) => remapCopiedFormulaTableReferences(formula, names, {
+    bareNameIsTable: (name, qualifier) => {
+      const owner = qualifier === undefined ? ownerSheetId : sheets.get(qualifier.toLowerCase())
+      return owner !== undefined && resolveFormulaDefinedName(definedNames, name, owner) === undefined
+    },
+  })
+  for (const [id, sourceId] of copiedTables) {
+    const table = tables.get(id)!, before = originals.get(sourceId)!, moved = tables.get(sourceId)!
+    const rowDelta = table.range.startRow - moved.range.startRow, colDelta = table.range.startCol - moved.range.startCol
+    const rename = (formula: string) => remap(formula, before.sheetId)
+    const translate = (formula: string) => rename(translateFormulaReferenceAreas(formula, rowDelta, colDelta))
+    const rebindCalculatedColumn = (cell: SpreadsheetCell, index = cell.col - table.range.startCol): void => {
+      const marker = object(cell.metadata?.tableCalculatedColumn)
+      if (marker?.tableId === before.id && marker.formula === cell.formula && marker.columnId === before.columns[index]?.id) {
+        cell.metadata = { ...cell.metadata, tableCalculatedColumn: { ...marker, tableId: table.id, columnId: table.columns[index]!.id } }
+      }
+    }
+    const sheet = workbook.sheets.find(sheet => sheet.id === table.sheetId)!
+    for (const cell of Object.values(sheet.cells)) {
+      if (cell.row < table.range.startRow || cell.row > table.range.endRow || cell.col < table.range.startCol || cell.col > table.range.endCol) continue
+      // The outer copies loop owns the one relative A1 translation for these
+      // physical cells. Only table bindings and proven identities change here.
+      if (cell.formula) rewriteFormulaImportCell(cell, rename(cell.formula))
+      if (cell.sparkline) cell.sparkline.sourceRange = rename(cell.sparkline.sourceRange)
+      rebindCalculatedColumn(cell)
+    }
+    for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+      const formula = column[key]; if (typeof formula === 'string') column[key] = translate(formula)
+    }
+    const columnIndexes = new Map(table.columns.map((column, index) => [column.id, index]))
+    for (const [columnId, saved] of Object.entries(table.totalsRowSource?.columns ?? {})) {
+      if (saved.cell.formula) rewriteFormulaImportCell(saved.cell, translate(saved.cell.formula))
+      if (saved.cell.sparkline) saved.cell.sparkline.sourceRange = translate(saved.cell.sparkline.sourceRange)
+      if (saved.cell.image) saved.cell.image = copySheetCellImage(saved.cell.image)
+      // Reconciliation owns virtual row/column relocation, after this formula
+      // rewrite has retained the old columnFormula as its provenance proof.
+      rebindCalculatedColumn(saved.cell, columnIndexes.get(columnId)!)
+    }
+  }
+  const copiedHosts = new Set([...copiedTables.keys()].map(id => tables.get(id)!.sheetId))
+  for (const sheet of workbook.sheets) {
+    if (!copiedHosts.has(sheet.id)) continue
+    const before = original.sheets.find(before => before.id === sheet.id)!
+    const conditionalIds = new Set(before.conditionalFormats?.map(rule => rule.id)), validationIds = new Set(before.dataValidations?.map(rule => rule.id))
+    // Conditional/DV copy helpers already own their one relative translation.
+    // Only newly copied rule identities receive the copied table bindings.
+    sheet.conditionalFormats = sheet.conditionalFormats?.map(rule => conditionalIds.has(rule.id) ? rule
+      : mapConditionalFormatFormulas(rule, formula => remap(formula, before.id)))
+    sheet.dataValidations = sheet.dataValidations?.map(rule => {
+      if (validationIds.has(rule.id) || rule.type === 'checkbox') return rule
+      const transform = (formula: string | undefined) => !formula || (rule.type === 'list' || rule.type === 'listMultiple') && !formula.trimStart().startsWith('=')
+        ? formula : remap(formula, before.id)
+      return { ...rule, formula1: transform(rule.formula1), formula2: transform(rule.formula2) }
+    })
+  }
+}
+function axisCopiedTableName(source: string, sequence: number): string {
+  const suffix = `_${sequence}`
+  let base = source.slice(0, 255 - suffix.length)
+  const last = base.charCodeAt(base.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) base = base.slice(0, -1)
+  return base + suffix
+}
 /** Update typed resources and formula-bearing fields against the same original coordinates. */
 export function transformWorkbookAxisResources(workbook: WorkbookModel, original: WorkbookModel, target: SpreadsheetSheet, edit: SheetAxisEdit): void {
+  transformWorkbookPrintAxisResources(workbook, original, target.id, edit)
   for (const sheet of workbook.sheets) {
+    rewriteWorksheetNativePrintReferences(sheet, formula => referenceFormula(formula, sheet.name, target.name, edit))
     const before = original.sheets.find(item => item.id === sheet.id)!, local = sheet.id === target.id
     sheet.conditionalFormats = before.conditionalFormats?.flatMap(rule => conditionalForEdit(rule, sheet.name, target.name, edit, local))
     sheet.dataValidations = before.dataValidations?.flatMap(rule => validationForEdit(rule, sheet.name, target.name, edit, local))
@@ -198,12 +292,20 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
     }
   }
   const tableNames = new Set((original.tables ?? []).map(table => table.name.toLowerCase()))
+  const copiedTables = new Map<string, string>()
+  let copiedNameScope: ReturnType<typeof indexFormulaDefinedNames> | undefined
   workbook.tables = original.tables?.flatMap(table => {
     if (table.sheetId !== target.id) return [structuredClone(table)]
     const tables = tableForEdit(table, edit)
     for (const duplicate of tables.slice(1)) {
-      let sequence = 2, name = `${table.name}_${sequence}`
-      while (tableNames.has(name.toLowerCase())) { sequence++; name = `${table.name}_${sequence}` }
+      if (!copiedNameScope) {
+        copiedNameScope = indexFormulaDefinedNames(original)
+        for (const name of copiedNameScope.values()) tableNames.add(name.name.toLowerCase())
+        for (const sheet of original.sheets) tableNames.add(sheet.name.toLowerCase())
+      }
+      copiedTables.set(duplicate.id, table.id)
+      let sequence = 2, name = axisCopiedTableName(table.name, sequence)
+      while (tableNames.has(name.toLowerCase())) { sequence++; name = axisCopiedTableName(table.name, sequence) }
       duplicate.name = name; tableNames.add(name.toLowerCase())
     }
     return tables
@@ -257,4 +359,19 @@ export function transformWorkbookAxisResources(workbook: WorkbookModel, original
   reconcileSlicerConnectionResources(original, workbook, pivotTransform)
   refreshPivotSourceWorksheetOutputs(original, workbook)
   synchronizeLinkedPivotChartReports(original, workbook)
+  for (const sheet of workbook.sheets) for (const cell of sheetTableTotalsSourceCells(workbook, sheet.id)) {
+    if (cell.formula) rewriteFormulaImportCell(cell, referenceFormula(cell.formula, sheet.name, target.name, edit))
+    if (cell.sparkline) cell.sparkline.sourceRange = referenceFormula(cell.sparkline.sourceRange, sheet.name, target.name, edit)
+    if (cell.hyperlink) cell.hyperlink = internalHyperlink(cell.hyperlink, original, target.id, edit)
+    if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string'
+      ? { ...run, hyperlink: internalHyperlink(run.hyperlink, original, target.id, edit) } : run)
+  }
+  for (const table of workbook.tables ?? []) {
+    const owner = workbook.sheets.find(sheet => sheet.id === table.sheetId)?.name
+    for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+      const formula = column[key]; if (typeof formula === 'string') column[key] = referenceFormula(formula, owner, target.name, edit)
+    }
+  }
+  if (copiedTables.size) copyAxisTableFormulaResources(workbook, original, copiedTables, copiedNameScope!)
+  reconcileSheetTableTotalsRowSources(workbook, original, copiedTables)
 }

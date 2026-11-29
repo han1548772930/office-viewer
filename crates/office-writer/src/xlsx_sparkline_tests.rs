@@ -98,6 +98,11 @@ fn custom_palette_is_written_once_and_conflicting_or_changed_default_bindings_fa
     let styles = format!("<styleSheet xmlns=\"{}\"><fonts count=\"0\"/></styleSheet>", source_xml::MAIN_NAMESPACE);
     let output = apply_indexed_colors(&workbook(&[("G1", first.clone())]), styles.clone()).unwrap();
     let root = source_xml::parse(&output).unwrap(); assert_eq!(root.child("colors").unwrap().child("indexedColors").unwrap().children.len(), 3);
+    let mut equivalent = first.clone();
+    equivalent.office_source.as_mut().unwrap().indexed_colors = Some(vec!["#000000".into(), "ffffff".into(), "ff102030".into()]);
+    let equivalent_book = workbook(&[("G1", first.clone()), ("G2", equivalent)]);
+    let normalized = source_xml::parse(&apply_indexed_colors(&equivalent_book, styles.clone()).unwrap()).unwrap();
+    assert_eq!(normalized.child("colors").unwrap().child("indexedColors").unwrap().children[2].attrs["rgb"], "FF102030");
     let mut second = first.clone(); second.office_source.as_mut().unwrap().indexed_colors.as_mut().unwrap()[2] = "FF445566".into();
     assert!(apply_indexed_colors(&workbook(&[("G1", first.clone()), ("G2", second)]), styles.clone()).unwrap_err().message.contains("SPARKLINE_PALETTE_CONFLICT"));
     let default = retained("indexed=\"2\"", None, None);

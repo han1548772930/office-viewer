@@ -9,14 +9,20 @@ import {
   type CellScalar,
   type CellStyle,
   type SheetCellStylePatch,
+  type SheetTableModel,
   type DocumentModel,
   type SpreadsheetCell,
   type SpreadsheetSheet,
   type WorkbookModel,
 } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
+import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
 import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCellValueType, parseSheetCellText, type SheetCellTypeInput } from '../domain/sheet-cell-value.ts'
 import { normalizeDocument } from '../features/document/model/document-model.ts'
+import { documentSnapshotNeedsNativePreparation, DocumentSnapshotPreparationRequiredError } from '../features/document/services/document-snapshot-preparation'
 import { setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
 import { formatSheetValue } from '../features/sheet-workbench/sheet-number-format.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
@@ -53,7 +59,16 @@ export function clone<T>(value: T): T {
 
 export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   assertWorkbookConditionalFormatBudget(model.sheets)
+  // Validate before JSON cloning can erase undefined/holes/non-finite input.
+  const tableMeta = model.tables?.map(table => table.meta === undefined ? undefined : normalizeSheetTableMeta(table.meta))
+  const totalsSources = model.tables?.map(table => table.totalsRowSource === undefined ? undefined : normalizeSheetTableTotalsRowSource(table.totalsRowSource, table))
+  const watermark = model.watermark === undefined ? undefined : normalizeSheetWatermark(model.watermark)
+  const printSettings = model.printSettings === undefined ? undefined : normalizeSheetPrintSettings(model.printSettings)
   const next = clone(model)
+  if (watermark !== undefined) next.watermark = watermark
+  if (printSettings !== undefined) next.printSettings = printSettings
+  next.tables?.forEach((table, index) => { const meta = tableMeta?.[index]; if (meta !== undefined) table.meta = meta })
+  next.tables?.forEach((table, index) => { const source = totalsSources?.[index]; if (source !== undefined) table.totalsRowSource = source })
   next.id ??= randomId('workbook')
   next.sheets = next.sheets.length ? next.sheets : [createBlankSheet()]
   next.sheets.forEach((sheet, index) => {
@@ -82,6 +97,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   Object.assign(next, styles)
   normalizeSlicerCaches(next)
   normalizeWorkbookRangeThemes(next)
+  hydrateSheetTableTotalsStyleDependencies(next)
   normalizeWorkbookSheetImages(next)
   initializeWorkbookDrawingStates(next)
   initializeWorkbookCellStyles(next)
@@ -109,8 +125,21 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   base.name = typeof input.name === 'string' ? input.name : typeof input.title === 'string' ? input.title : base.name
   base.date1904 = input.date1904 === true
   base.calculationMode = input.calculationMode === 'manual' ? 'manual' : 'automatic'
+  if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
+  if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']
-  if (Array.isArray(input.tables)) base.tables = clone(input.tables) as WorkbookModel['tables']
+  if (Array.isArray(input.tables)) {
+    const meta = input.tables.map((table: unknown) => table && typeof table === 'object' && 'meta' in table && table.meta !== undefined
+      ? normalizeSheetTableMeta(table.meta) : undefined)
+    const sources = input.tables.map((table: unknown) => {
+      if (!table || typeof table !== 'object' || !('totalsRowSource' in table) || table.totalsRowSource === undefined) return undefined
+      // Full table inputs are normalized below; the footer boundary first
+      // prevents JSON cloning from erasing invalid cell scalar/source values.
+      return normalizeSheetTableTotalsRowSource(table.totalsRowSource, table as SheetTableModel)
+    })
+    base.tables = clone(input.tables) as WorkbookModel['tables']
+    base.tables?.forEach((table, index) => { if (meta[index] !== undefined) table.meta = meta[index]; if (sources[index] !== undefined) table.totalsRowSource = sources[index] })
+  }
   if (Array.isArray(input.charts)) base.charts = clone(input.charts) as WorkbookModel['charts']
   if (Array.isArray(input.pivotTables)) base.pivotTables = clone(input.pivotTables) as WorkbookModel['pivotTables']
   if (Array.isArray(input.pivotCaches)) base.pivotCaches = clone(input.pivotCaches) as WorkbookModel['pivotCaches']
@@ -120,6 +149,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   if (input.defaultStyle !== undefined) base.defaultStyle = clone(input.defaultStyle) as WorkbookModel['defaultStyle']
   if (input.styles && typeof input.styles === 'object') base.styles = clone(input.styles) as WorkbookModel['styles']
   if (input.rangeThemes !== undefined) base.rangeThemes = clone(input.rangeThemes) as WorkbookModel['rangeThemes']
+  if (input.nativeTableThemes !== undefined) base.nativeTableThemes = clone(input.nativeTableThemes) as WorkbookModel['nativeTableThemes']
   const sourceSheets = input.sheets
   if (Array.isArray(sourceSheets)) {
     base.sheets = sourceSheets.map((sheet) => normalizeSheet(sheet as Partial<SpreadsheetSheet> & Record<string, unknown>, base))
@@ -142,6 +172,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
 }
 
 export function documentFromInput(input: Partial<DocumentModel> & Record<string, unknown> = {}): DocumentModel {
+  if (documentSnapshotNeedsNativePreparation(input)) throw new DocumentSnapshotPreparationRequiredError()
   if (input.kind === 'document' && Array.isArray(input.blocks)) return normalizeDocument(ensureDocumentId(input as DocumentModel))
   const base = createBlankDocument()
   base.id = typeof input.id === 'string' ? input.id : randomId('document')
@@ -206,6 +237,8 @@ export function cellFromApi(row: number, col: number, raw: unknown, context: She
   const source = apiCellSource(raw)
   const scalar = apiCellScalar(source ? source.v : raw, source?.t)
   const cell = createCell(row, col, scalar)
+  if (source && Object.hasOwn(source, 'v') && source.v === null) cell.metadata = { ...cell.metadata, publicTableValueNull: true }
+  if (source && source.v === undefined) cell.metadata = { ...cell.metadata, publicTableValueMissing: true }
   if (source?.f) {
     cell.formula = source.f
     cell.display = scalar === null ? source.f : String(scalar)
@@ -234,7 +267,12 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   next.value = next.formula && !source ? null : scalar
   next.display = next.formula && next.value === null ? next.formula : next.value === null ? '' : String(next.value)
   delete next.image
-  if (next.metadata) { delete next.metadata.publicBody; delete next.metadata.sheetImagePublicDrawingId }
+  if (next.metadata) {
+    delete next.metadata.publicBody; delete next.metadata.sheetImagePublicDrawingId; delete next.metadata.publicTableValueNull; delete next.metadata.publicTableValueMissing
+    delete next.metadata.tableCalculatedColumn; delete next.metadata.nativeFormula; delete next.metadata.unresolvedNativeFormula
+  }
+  if (source && Object.hasOwn(source, 'v') && source.v === null) next.metadata = { ...next.metadata, publicTableValueNull: true }
+  if (source && source.v === undefined) next.metadata = { ...next.metadata, publicTableValueMissing: true }
   applyApiCellTypes(next, source)
   if (next.metadata && 'formulaError' in next.metadata) delete next.metadata.formulaError
   if (source?.s !== undefined) applyApiCellStyle(next, source.s, context, sheet)

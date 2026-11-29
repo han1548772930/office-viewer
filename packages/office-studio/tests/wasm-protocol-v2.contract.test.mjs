@@ -85,7 +85,7 @@ test('controls reject old versions, unknown keys, unsafe revisions and altered b
 test('module initializers require protocol 2 interfaces and a real memory handle', async () => {
   await assert.rejects(() => initializeParserWasm({ default: async () => ({}), parse_office: () => '{}' }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ default: async () => ({}), write_office: () => ({ bytes: [] }) }), error => error.code === 'WASM_API_MISSING')
-  const parser = { default: async () => ({ memory: memory() }), parser_protocol_version: () => 1, parse_office: async () => ({}) }
+  const parser = { default: async () => ({ memory: memory() }), parser_protocol_version: () => 1, parse_office: async () => ({}), normalize_document_snapshot: async () => ({}) }
   await assert.rejects(() => initializeParserWasm(parser), error => error.code === 'WASM_PROTOCOL_MISMATCH')
   const compute = { default: async () => ({ memory: memory() }), compute_protocol_version: () => 1, compute_version: () => '1.0.0',
     compute_yield: async () => {}, create_numeric_aggregate() {}, create_numeric_sort() {}, create_numeric_filter() {}, create_chart_statistics() {}, create_slicer_members() {},

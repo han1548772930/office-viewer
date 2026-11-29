@@ -1,5 +1,14 @@
 //! Deferred binary fixtures for typed filters and independent hide reasons.
 
+#[path = "sheet_table_condition_roundtrip_tests.rs"]
+mod table_conditions;
+#[path = "sheet_date_group_roundtrip_tests.rs"]
+mod date_groups;
+#[path = "sheet_calculated_array_roundtrip_tests.rs"]
+mod calculated_arrays;
+#[path = "sheet_table_theme_roundtrip_tests.rs"]
+mod table_themes;
+
 use std::io::{Cursor, Read, Write};
 
 use serde_json::{Value, json};
@@ -146,6 +155,73 @@ fn explicit_null_conditions_reopen_without_becoming_missing_operands() {
 }
 
 #[test]
+fn value_selection_mode_record_identity_and_calendar_survive_worksheet_snapshots() {
+    for criterion in [
+        json!({ "kind": "values", "selectedItems": [1, "1"], "selectionMode": "exclude" }),
+        json!({ "kind": "values", "selectedItems": ["1", "TRUE", "__UNIVER_TABLE_FILTER_EMPTY__"], "comparison": "tableText" }),
+        json!({ "kind": "values", "selectedItems": [], "selectionMode": "exclude", "recordSelection": { "mode": "all" }, "recordDate1904": false }),
+        json!({ "kind": "values", "selectedItems": [1, "1", null], "selectionMode": "exclude", "recordDate1904": true,
+            "recordSelection": { "mode": "include", "values": [{ "type": "date", "value": 1.5 }, { "type": "number", "value": 1.5 },
+                { "type": "error", "value": "#N/A" }, { "type": "blank" }, true, "1"] } }),
+    ] {
+        let mut sheet = source(); sheet["autoFilter"]["columns"]["1"] = criterion.clone();
+        let reopened = parsed(&export(sheet)); let sheet = &reopened["payload"]["data"]["sheets"][0];
+        assert_eq!(sheet["autoFilter"]["columns"]["1"], criterion);
+        assert_eq!(sheet["hiddenRows"], json!([3])); assert_eq!(sheet["autoFilter"]["filteredRows"], json!([2, 3, 5]));
+    }
+}
+
+#[test]
+fn simple_exclusion_writes_native_not_equal_and_large_typed_selections_report_the_projection() {
+    for (criterion, diagnostic) in [
+        (json!({ "kind": "values", "selectedItems": [1, 2], "selectionMode": "exclude" }), None),
+        (json!({ "kind": "values", "selectedItems": [1, 2, 3], "selectionMode": "exclude" }), Some("AUTOFILTER_EXCLUDE_MEMBERS_SNAPSHOT")),
+        (json!({ "kind": "values", "selectedItems": [1], "recordSelection": { "mode": "include", "values": [{ "type": "date", "value": 1.5 }] } }), Some("AUTOFILTER_TYPED_MEMBERS_SNAPSHOT")),
+    ] {
+        let mut sheet = source(); sheet["autoFilter"]["columns"]["1"] = criterion;
+        let (bytes, warnings) = office_writer::export_xlsx_bytes(&json!({ "kind": "workbook", "sheets": [sheet] }).to_string()).unwrap();
+        let reopened = parsed(&bytes); let native = &reopened["payload"]["data"]["sheets"][0]["sourceAutoFilter"]["children"][0]["children"][0];
+        if let Some(code) = diagnostic { assert!(warnings.iter().any(|warning| warning.code == code)); }
+        else {
+            assert_eq!(native["name"], "customFilters"); assert_eq!(native["attributes"]["and"], "1");
+            assert!(native["children"].as_array().unwrap().iter().all(|child| child["attributes"]["operator"] == "notEqual"));
+        }
+    }
+}
+
+fn table_model(has_header: bool) -> Value {
+    let sheet = source(); let range = json!({ "startRow": 0, "startCol": 1, "endRow": 9, "endCol": 1 });
+    json!({ "kind": "workbook", "sheets": [sheet], "tables": [{ "id": "stable-table", "name": "Orders", "sheetId": "filter", "range": range,
+        "columns": [{ "id": "stable-column", "name": "Header", "showFilterButton": true }], "showHeaderRow": has_header, "showTotalsRow": false,
+        "showAutoFilter": false, "sortInfo": { "criteria": [{ "columnId": "stable-column", "direction": "descending" }], "locale": "zh-CN" },
+        "autoFilter": { "range": range, "columns": { "1": { "kind": "values", "selectedItems": [1], "selectionMode": "exclude", "recordDate1904": false } }, "filteredRows": if has_header { vec![2] } else { vec![0, 2] } } }] })
+}
+
+#[test]
+fn table_buttons_sort_and_member_modes_reopen_without_reusing_worksheet_filter_state() {
+    for header in [true, false] {
+        let model = table_model(header); let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+        let reopened = parsed(&bytes); let table = &reopened["payload"]["data"]["tables"][0];
+        assert_eq!(table["showAutoFilter"], false); assert_eq!(table["columns"][0]["showFilterButton"], true);
+        assert_eq!(table["autoFilter"]["columns"]["1"], model["tables"][0]["autoFilter"]["columns"]["1"]);
+        assert_eq!(table["autoFilter"]["filteredRows"], model["tables"][0]["autoFilter"]["filteredRows"]);
+        assert_eq!(table["sortInfo"]["criteria"][0]["columnId"], table["columns"][0]["id"]);
+        assert_eq!(table["sortInfo"]["criteria"][0]["direction"], "descending"); assert_eq!(table["sortInfo"]["locale"], "zh-CN");
+        assert_eq!(reopened["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"]["kind"], "values");
+    }
+}
+
+#[test]
+fn external_table_button_or_sort_edit_invalidates_just_the_authored_view_snapshot() {
+    let model = table_model(true); let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap();
+    let edited = rewrite_part(&bytes, "xl/tables/table1.xml", |xml| xml.replace("descending=\"1\"", "descending=\"0\""));
+    let reopened = parsed(&edited); let table = &reopened["payload"]["data"]["tables"][0];
+    assert_eq!(table["sortInfo"]["criteria"][0]["direction"], "ascending");
+    assert!(table["sortInfo"].get("locale").is_none());
+    assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|warning| warning.contains("TABLE_VIEW_SNAPSHOT_STALE"))));
+}
+
+#[test]
 fn compound_conditions_reopen_with_exact_join_operands_and_independent_hide_reasons() {
     for join in ["and", "or"] {
         let criterion = json!({ "kind": "compound", "join": join, "conditions": [
@@ -265,7 +341,7 @@ fn unprojected_standard_criteria_retain_the_complete_resolved_xml_and_visibility
     let edited = rewrite(&bytes, |xml| {
         let start = xml.find("<autoFilter ").unwrap();
         let end = xml[start..].find("</autoFilter>").unwrap() + start + "</autoFilter>".len();
-        format!("{}<autoFilter ref=\"B1:B10\"><filterColumn colId=\"0\"><top10 top=\"1\" percent=\"0\" val=\"3\" filterVal=\"2\"/></filterColumn></autoFilter>{}", &xml[..start], &xml[end..])
+        format!("{}<autoFilter ref=\"B1:B10\"><filterColumn colId=\"0\"><top10 top=\"0\" percent=\"0\" val=\"3\" filterVal=\"2\"/></filterColumn></autoFilter>{}", &xml[..start], &xml[end..])
     });
     let reopened = parsed(&edited);
     let sheet = &reopened["payload"]["data"]["sheets"][0];

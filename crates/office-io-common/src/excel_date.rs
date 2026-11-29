@@ -78,6 +78,42 @@ fn digits(text: &[u8]) -> Option<u32> {
 }
 
 fn iso_date(text: &str, date1904: bool) -> Option<ChartDate> {
+    let value = iso_date_operand(text, date1904)?;
+    let year = digits(text.as_bytes().get(..4)?)?;
+    (year >= if date1904 { 1904 } else { 1900 } && valid_date_serial(value.serial, date1904)).then_some(value)
+}
+
+/// A comparison threshold may precede the workbook epoch. It is a calendar
+/// operand, independently of which serials can be stored as Office dates.
+pub fn condition_date_serial(text: &str, date1904: bool) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 || bytes.len() > 10 && bytes[10] != b'T' { return None; }
+    let synthetic = text.starts_with("1900-01-00") || text.starts_with("1900-02-29");
+    if synthetic && bytes[10..].iter().any(|byte| matches!(*byte, b'Z' | b'+' | b'-')) { return None; }
+    let value = iso_date_operand(text, date1904)?;
+    let mut serial = value.serial;
+    // An explicit zone is an instant. Apply Excel's fictional leap day after
+    // crossing into the UTC civil date, as the application evaluator does.
+    if !date1904 && value.iso.is_some_and(|layout| layout.zone != DateZone::None) {
+        let year = digits(&bytes[..4])?;
+        let month = digits(&bytes[5..7])?;
+        let day = digits(&bytes[8..10])?;
+        let seconds = i64::from(digits(&bytes[11..13])? * 3600 + digits(&bytes[14..16])? * 60
+            + if bytes.get(16) == Some(&b':') { digits(&bytes[17..19])? } else { 0 });
+        let offset = if bytes.last() == Some(&b'Z') { 0 } else {
+            let start = bytes.len() - 6;
+            i64::from(digits(&bytes[start + 1..start + 3])? * 60 + digits(&bytes[start + 4..])?)
+                * if bytes[start] == b'-' { -1 } else { 1 }
+        };
+        // Classify the UTC day using integer seconds. Subsecond rounding at
+        // 23:59:59.999999999 must not invent a crossing of the fictional day.
+        let utc_day = date_serial(year, month, day, true)? + (seconds - offset * 60).div_euclid(86_400) as f64;
+        serial += u8::from(utc_day >= -1401.0) as f64 - u8::from(year > 1900 || year == 1900 && month > 2) as f64;
+    }
+    Some(serial)
+}
+
+fn iso_date_operand(text: &str, date1904: bool) -> Option<ChartDate> {
     let bytes = text.as_bytes();
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' { return None; }
     let year = digits(&bytes[..4])?;
@@ -120,12 +156,11 @@ fn iso_date(text: &str, date1904: bool) -> Option<ChartDate> {
     if index != bytes.len() { return None; }
     let base = date_serial(year, month, day, date1904)?;
     let serial = base + (f64::from(hours * 3600 + minutes * 60 + seconds) + fraction) / 86_400.0 - zone_minutes / 1440.0;
-    valid_date_serial(serial, date1904).then_some(ChartDate { serial, iso: Some(layout) })
+    serial.is_finite().then_some(ChartDate { serial, iso: Some(layout) })
 }
 
 fn date_serial(year: u32, month: u32, day: u32, date1904: bool) -> Option<f64> {
-    let minimum_year = if date1904 { 1904 } else { 1900 };
-    if year < minimum_year || year > 9999 || !(1..=12).contains(&month) { return None; }
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) { return None; }
     if !date1904 && year == 1900 {
         if month == 1 && day == 0 { return Some(0.0); }
         if month == 2 && day == 29 { return Some(60.0); }
@@ -133,16 +168,43 @@ fn date_serial(year: u32, month: u32, day: u32, date1904: bool) -> Option<f64> {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let months = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     if day == 0 || day > months[(month - 1) as usize] { return None; }
-    let before_year = |year: u32| { let previous = year - 1; previous * 365 + previous / 4 - previous / 100 + previous / 400 };
-    let calendar_days = before_year(year) - before_year(1900) + months[..(month - 1) as usize].iter().sum::<u32>() + day;
-    let serial = f64::from(calendar_days + u32::from(year > 1900 || month > 2));
-    Some(serial - if date1904 { DATE_1904_OFFSET } else { 0.0 })
+    let before_year = |year: u32| { let previous = i64::from(year) - 1; previous * 365 + previous / 4 - previous / 100 + previous / 400 };
+    let calendar_days = before_year(year) - before_year(1900) + i64::from(months[..(month - 1) as usize].iter().sum::<u32>() + day);
+    if date1904 { return Some((calendar_days - 1461) as f64); }
+    Some((calendar_days + i64::from(year > 1900 || year == 1900 && month > 2)) as f64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn table_comparison_operands_share_the_application_calendar_fixture() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!("../../../tests/fixtures/sheets/table-condition-dates.json")).unwrap();
+        for case in cases {
+            let actual = condition_date_serial(case["text"].as_str().unwrap(), case["date1904"].as_bool().unwrap());
+            if let Some(expected) = case["serial"].as_f64() {
+                assert!((actual.unwrap() - expected).abs() < 1e-9, "{case}");
+            } else { assert!(actual.is_none(), "{case}"); }
+        }
+    }
+
+    #[test]
+    fn comparison_thresholds_can_precede_storage_epochs_without_expanding_stored_chart_dates() {
+        assert_eq!(condition_date_serial("1899-12-31", false), Some(0.0));
+        assert_eq!(condition_date_serial("1899-12-30", false), Some(-1.0));
+        assert_eq!(condition_date_serial("1899-12-31", true), Some(-1461.0));
+        assert_eq!(condition_date_serial("1900-01-01", true), Some(-1460.0));
+        assert!(condition_date_serial("0001-01-01", false).unwrap() < -600_000.0);
+        assert!((condition_date_serial("1900-03-01T00:30:00+01:00", false).unwrap() - (60.0 - 0.5 / 24.0)).abs() < 1e-12);
+        assert!((condition_date_serial("1900-02-28T23:30:00-01:00", false).unwrap() - (61.0 + 0.5 / 24.0)).abs() < 1e-12);
+        assert!(condition_date_serial("1900-02-29T12:00:00Z", false).is_none());
+        assert!(condition_date_serial("2026-11-29 12:00:00", false).is_none());
+        assert!(chart_date(&json!("1899-12-31"), false).is_none());
+        assert!(chart_date(&json!("1900-01-01"), true).is_none());
+        assert!(condition_date_serial("2025-02-29", false).is_none());
+    }
 
     #[test]
     fn retained_calendar_carriers_include_fractions_and_the_ambiguous_leap_seam() {

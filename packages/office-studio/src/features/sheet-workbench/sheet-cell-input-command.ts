@@ -27,8 +27,10 @@ export interface SheetCellInputCommandInput {
   region?: string
   date1904?: boolean
   currentYear?: number
+  navigation?: 'tab' | 'shift-tab'
+  dismantleMerges?: boolean
 }
-export type SheetCellInputOptions = Pick<SheetCellInputCommandInput, 'session' | 'editTrace' | 'inlineFormats' | 'region' | 'date1904' | 'currentYear'>
+export type SheetCellInputOptions = Pick<SheetCellInputCommandInput, 'session' | 'editTrace' | 'inlineFormats' | 'region' | 'date1904' | 'currentYear' | 'navigation' | 'dismantleMerges'>
 export interface SheetCellInputCommandResult {
   accepted: boolean
   changed: boolean
@@ -36,13 +38,19 @@ export interface SheetCellInputCommandResult {
   reason?: 'conflict' | 'validation' | 'rich-text-source' | 'edit-trace' | 'inline-format'
   conflict?: SheetCellEditConflict
   message?: string
+  selection?: { row: number; column: number }
 }
 export interface SheetCellInputPlan {
   position: { row: number; column: number }
   cell?: SpreadsheetCell
+  formattingOnly?: boolean
   result: SheetCellInputCommandResult
 }
-export interface SheetCellInputDefaults { region: string; currentYear: number; userId: string }
+export interface SheetCellInputDefaults {
+  region: string; currentYear: number; userId: string
+  /** A transaction that adds table rows validates its complete candidate. */
+  deferValidation?: boolean
+}
 
 function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${label}必须是对象。`)
@@ -115,6 +123,15 @@ export function sheetCellInputCommandInput(value: unknown): SheetCellInputComman
     ...(session ? { session } : {}), ...(editTrace ? { editTrace } : {}), ...(inlineFormats ? { inlineFormats } : {}) }
   if (source.region !== undefined) parsed.region = region(source.region)
   if (source.currentYear !== undefined) parsed.currentYear = year(source.currentYear)
+  if (source.navigation !== undefined) {
+    if (source.navigation !== 'tab' && source.navigation !== 'shift-tab') throw new TypeError('单元格输入导航无效。')
+    parsed.navigation = source.navigation
+  }
+  if (source.dismantleMerges !== undefined) {
+    if (typeof source.dismantleMerges !== 'boolean') throw new TypeError('拆分合并选项必须是布尔值。')
+    if (source.dismantleMerges && source.navigation !== 'tab') throw new TypeError('拆分合并仅适用于表格Tab追加。')
+    parsed.dismantleMerges = source.dismantleMerges
+  }
   if (source.date1904 !== undefined) {
     if (typeof source.date1904 !== 'boolean') throw new TypeError('输入日期系统无效。')
     parsed.date1904 = source.date1904
@@ -190,15 +207,18 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
     setSheetCellStyleProperties(cell, { numberFormat: edited.rawNumberFormat })
   }
   cell.style = resolveSheetCellStyle(sheet, position.row, position.column, cell, workbook)
+  const formattingOnly = Boolean(input.inlineFormats?.length && previous && Object.is(previous.value, cell.value)
+    && previous.formula === cell.formula && normalizeSheetCellValueType(previous.dataType) === normalizeSheetCellValueType(cell.dataType))
+  if (!formattingOnly && cell.metadata) {
+    delete cell.metadata.nativeFormula; delete cell.metadata.tableCalculatedColumn; delete cell.metadata.unresolvedNativeFormula
+  }
   const candidate = { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id
     ? { ...sheet, cells: { ...sheet.cells, [cell.id]: cell } } : item) }
-  const formattingOnly = input.inlineFormats?.length && previous && Object.is(previous.value, cell.value)
-    && previous.formula === cell.formula && normalizeSheetCellValueType(previous.dataType) === normalizeSheetCellValueType(cell.dataType)
-  const validation = formattingOnly ? { blocked: false, issues: [] } : validateSheetDataValidationChanges(candidate, sheet.id,
+  const validation = formattingOnly || defaults.deferValidation ? { blocked: false, issues: [] } : validateSheetDataValidationChanges(candidate, sheet.id,
     [position], sheetValidationSourceReader(defaults.userId), interpretation.region)
   if (validation.blocked) {
     const issue = validation.issues.find(item => item.severity === 'stop')!
     return { position, result: { accepted: false, changed: false, reason: 'validation', issues: cloneModel(validation.issues), message: `${issue.title}：${issue.message}` } }
   }
-  return { position, cell, result: { accepted: true, changed: JSON.stringify(previous) !== JSON.stringify(cell), issues: cloneModel(validation.issues) } }
+  return { position, cell, formattingOnly, result: { accepted: true, changed: JSON.stringify(previous) !== JSON.stringify(cell), issues: cloneModel(validation.issues) } }
 }

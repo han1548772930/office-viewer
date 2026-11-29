@@ -5,6 +5,7 @@ import { getPivotSourceAvailability } from '../pivot/services/pivot-source-lifec
 import { CHART_IMAGE_RESOURCE_KEY, readChartImageResources, resolveChartImageResource } from './chart-image-resources'
 import type { ChartSourceImportPlan } from './chart-source-import'
 import { readFormulaImportSource } from '../formula/formula-import-context'
+import { normalizeSheetTableTotalsRowSource, sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source'
 
 const equal = (first: unknown, second: unknown): boolean => JSON.stringify(first) === JSON.stringify(second)
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -56,7 +57,7 @@ function assertBindings(workbook: WorkbookModel, plan: ChartSourceImportPlan, im
     style(sheet.defaultStyle)
     for (const axis of [sheet.rowStyles, sheet.columnStyles]) for (const value of Object.values(axis ?? {})) style(value)
     for (const spans of [sheet.rowStyleSpans, sheet.columnStyleSpans]) for (const span of spans ?? []) style(span.value)
-    for (const cell of Object.values(sheet.cells)) {
+    for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(workbook, sheet.id)]) {
       style(cell.authoredStyleReference); style(cell.themeStyle)
       const source = readFormulaImportSource(cell)
       if (source?.aliasSheetId && !sheets.has(source.aliasSheetId)) throw new TypeError('图表导入公式的名称别名所属工作表已丢失。')
@@ -71,6 +72,7 @@ function assertBindings(workbook: WorkbookModel, plan: ChartSourceImportPlan, im
       || new Set(table.columns.map(column => column.id)).size !== table.columns.length
       || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length) throw new TypeError('图表导入的结构化表格列身份无效。')
     if (!tables.has(table.id)) throw new TypeError('图表导入的结构化表格未完整绑定。')
+    if (table.totalsRowSource) normalizeSheetTableTotalsRowSource(table.totalsRowSource, table)
   }
   const reports: PivotTableModel[] = [...plan.pivotTables, ...(plan.chart.ownedPivot ? [plan.chart.ownedPivot] : [])]
   for (const report of reports) {

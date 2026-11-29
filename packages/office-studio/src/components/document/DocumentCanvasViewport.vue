@@ -61,8 +61,12 @@ import { captureDocumentImageCanvasTarget, documentImageCanvasTargetCurrent, doc
 import DocumentImageOverlay from './DocumentImageOverlay.vue'
 import DocumentHeadingCollapseOverlay from './DocumentHeadingCollapseOverlay.vue'
 import { normalizeDocumentHeadingSelection, visibleDocumentTextTargets } from '../../features/document/headings/heading-collapse'
+import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark'
+import { appendDocumentWatermarkScene } from '../../features/document/rendering/document-watermark-scene'
+import { useDocumentWatermarkCanvas } from './use-document-watermark-canvas'
+import { useDocumentAuthorWatermark } from './use-document-author-watermark'
 
-const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ target: TextTarget; start: number; end: number }> }>()
+const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ target: TextTarget; start: number; end: number }> }>()
 const emit = defineEmits<{
   command: [command: DocumentCommand]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
@@ -203,6 +207,11 @@ const bodyBridgeVersion = ref(0)
 const focused = ref(false)
 const caretVisible = ref(true)
 const viewport = ref<DocumentViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom })
+const watermarkCanvas = useDocumentWatermarkCanvas({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  model: () => props.watermark, user: () => props.watermarkUser ?? {}, size: () => viewport.value })
+const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  model: () => props.model, layout: () => layout.value, viewport: () => viewport.value,
+  user: () => props.watermarkUser ?? {}, permission: () => props.permissionContext })
 const backend = ref('初始化画布')
 const error = ref('')
 const images = new Map<string, HTMLImageElement>()
@@ -563,6 +572,8 @@ watch(() => props.activeContentControlId, () => {
   requestDraw()
 }, { flush: 'sync' })
 watch(tablePreview, requestDraw)
+watch(watermarkCanvas.sceneOptions, requestDraw)
+watch(authorWatermarkCanvas.sources, requestDraw)
 watch(() => props.zoom, (zoom) => {
   clearNoteHover()
   cancelSelectionDrag()
@@ -724,6 +735,7 @@ function requestDraw() {
   frame = requestAnimationFrame(() => {
     frame = 0
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
+      authorWatermarks: authorWatermarkCanvas.sources.value,
       imageSelection: imageGesturePreview.value?.rectangle ?? selectedImageFrame.value, imageHandleColor: token.value.colorBgElevated,
       imageHandles: !imageReadOnly.value && imageGeometryState.value.available,
       ...(selectedImageMembers.value.length > 1 ? { imageSelections: selectedImageMembers.value.map(member => {
@@ -740,8 +752,18 @@ function requestDraw() {
       ...(legacyStoryActive.value && props.story ? { story: { location: props.story, selection: props.storySelection ?? storyRange() } } : {}) })
     if (!legacyStoryActive.value) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
       { activeControlId: activeContentControl.value?.id, primary: token.value.colorPrimary, border: token.value.colorBorder })
+    appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
     surface?.render(scene)
   })
+}
+
+function closeWatermarkError() {
+  watermarkCanvas.error.value = ''
+  if (!composing.value && !storyComposing.value) focus()
+}
+function closeAuthorWatermarkError() {
+  authorWatermarkCanvas.error.value = ''
+  if (!composing.value && !storyComposing.value) focus()
 }
 
 function onScroll() {
@@ -1592,6 +1614,10 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <Input.TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" aria-label="文档文字输入" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <Input.TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
+    <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
+      :title="watermarkCanvas.error.value" aria-label="水印显示错误" @close="closeWatermarkError" @pointerdown.stop />
+    <Alert v-if="authorWatermarkCanvas.error.value" class="document-author-watermark-error" type="error" show-icon closable
+      :title="authorWatermarkCanvas.error.value" aria-label="作者水印显示错误" @close="closeAuthorWatermarkError" @pointerdown.stop />
     <span class="backend-announcement" aria-live="polite">{{ backend }}</span>
   </div>
 </template>
@@ -1610,4 +1636,6 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 .document-input-bridge :deep(textarea) { position: absolute; inset: 0; width: 1px; height: 1px; min-height: 1px; padding: 0; border: 0; outline: 0; opacity: 0.01; resize: none; overflow: hidden; caret-color: transparent; color: transparent; background: transparent; white-space: pre; }
 .backend-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .canvas-error { position: absolute; top: 20px; left: 20px; right: 20px; }
+.document-watermark-error { position: absolute; z-index: 6; bottom: 20px; inset-inline-start: 20px; max-width: calc(100% - 40px); }
+.document-author-watermark-error { position: absolute; z-index: 6; bottom: 70px; inset-inline-start: 20px; max-width: calc(100% - 40px); }
 </style>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
@@ -11,6 +12,10 @@ const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 import { computed, createApp, h, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { createOfficeStudioAsync } from '/packages/office-studio/src/api/office-studio-async'
+import legacySectionSnapshot from '/tests/fixtures/docs/legacy-section-snapshot.json'
+import objectColumnSnapshot from '/tests/fixtures/docs/continuous-object-columns.office.json'
+import rowContinuationSnapshot from '/tests/fixtures/docs/unequal-table-row-continuation.office.json'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
@@ -24,6 +29,10 @@ import { replaceStoryRange, storyBuffer } from '/packages/office-studio/src/feat
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display'
+import { DocumentSectionFlow } from '/packages/office-studio/src/features/document/layout/document-section-flow'
+import { appendDocumentBlocks } from '/packages/office-studio/src/features/document/layout/document-block-layout'
+import { exportOfficeModel } from '/packages/office-studio/src/services/exportService'
+import { parseOfficeFile } from '/packages/office-studio/src/services/wasmAdapter'
 import { createOfficeMessages, OfficeDirectionKey, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
 const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const initial = createBlankDocument(); initial.id = 'section-layout-browser'; initial.name = '节布局编辑'
@@ -65,6 +74,18 @@ function resetDocumentHost(source, useStandalone = false, prepare) {
   documentApi.value = api; model.value = api.getModel(); fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(source.id)
   standalone.value = useStandalone; workbenchGeneration.value++; commands.length = 0; cacheEvents.length = 0; contentEvents.length = 0; observe()
   return before
+}
+function adoptPreparedStudio(next) {
+  stopWatching?.(); studio.dispose(); studio = next
+  documentApi.value = new FDocument(next, next.activeDocumentId); model.value = documentApi.value.getModel()
+  fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(next.activeDocumentId)
+  standalone.value = false; workbenchGeneration.value++; commands.length = 0; observe()
+}
+async function importFixtureFile(file) {
+  const applied = await studio.editor.importFile(file)
+  if (!applied) throw new Error('Internal snapshot file did not open')
+  documentApi.value = new FDocument(studio, studio.activeDocumentId); model.value = documentApi.value.getModel()
+  fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(studio.activeDocumentId); workbenchGeneration.value++
 }
 function position(pageIndex, x, y) {
   const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect(), current = layout()
@@ -191,6 +212,71 @@ window.documentSectionFixture = {
   cancelTocCommands: value => { cancelTocCommands = value },
   history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(documentApi.value.id) } },
   geometry: () => layout().pages.map(page => ({ x: page.x, y: page.y, width: page.width, height: page.height, number: page.pageNumber, blank: page.isParityBlank, sectionId: page.sectionId })),
+  sectionColumns: () => liveCanvasLayout().pages[0].sections[0].columns.map(column => ({ x: column.x, width: column.width })),
+  balanceGeometry: () => liveCanvasLayout().pages[0].sections.map(section => ({ y: section.y, height: section.usedHeight, columns: section.columns.map(column => column.usedHeight) })),
+  seedUnequalContinuous: () => {
+    const source = copy(initial); source.id = 'unequal-balanced-browser'; source.page.height = 500
+    source.sectionSetup = { columnProperties: [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }] }
+    source.blocks[0].runs[0].text = 'A'.repeat(120)
+    source.blocks[1].sectionBreak = { type: 'continuous', setup: { columnCount: 1, columnGap: 0 } }
+    return resetDocumentHost(source)
+  },
+  seedObjectContinuous: () => {
+    return resetDocumentHost(copy(objectColumnSnapshot))
+  },
+  seedTableRowContinuation: () => resetDocumentHost(copy(rowContinuationSnapshot)),
+  tableRowContinuationGeometry: () => {
+    const current = liveCanvasLayout(), root = documentApi.value.getModel(), block = root.blocks.find(block => block.type === 'table'), table = block.metadata.table
+    const flow = new DocumentSectionFlow(root), normal = { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [] }
+    appendDocumentBlocks(root.blocks, flow, normal, createTextMeasurer(), { balanceColumns: false })
+    const fragments = current.tableFragments.filter(fragment => fragment.tableId === block.id && !fragment.repeatedHeader)
+    const last = fragments.at(-1), normalLast = normal.tableFragments.filter(fragment => fragment.tableId === block.id && !fragment.repeatedHeader).at(-1)
+    return copy({ lastPage: last.page, height: current.pages[last.page].sections.find(section => section.fragment === last.sectionFragment).usedHeight,
+      normalHeight: normal.pages[normalLast.page].sections.find(section => section.fragment === normalLast.sectionFragment).usedHeight,
+      rows: table.rows.map(row => row.cells.flatMap(cell => cell.blocks).map(block => runText(block.runs)).join('')),
+      renderedRows: table.rows.map(row => current.lines.filter(line => !line.repeatedHeader && row.cells.some(cell => cell.blocks.some(block => block.id === line.target.cellBlockId)))
+        .flatMap(line => line.glyphs).map(glyph => glyph.text).join('')),
+      fragments: fragments.map(fragment => ({ page: fragment.page, column: fragment.column, width: fragment.width, rows: fragment.rows
+        .filter(row => row.y < fragment.y + fragment.height && row.y + row.height > fragment.y).map(row => row.row) })) })
+  },
+  tableRowContinuationPoint: row => {
+    const current = liveCanvasLayout(), line = current.lines.find(line => line.target.row === row && !line.repeatedHeader), glyph = line.glyphs[0]
+    return { ...position(line.page, glyph.x + 1, line.y + line.height / 2), offset: glyph.offset }
+  },
+  objectBalanceGeometry: async () => {
+    await document.fonts.ready
+    const current = liveCanvasLayout(), root = documentApi.value.getModel(), flow = new DocumentSectionFlow(root)
+    const normal = { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [] }
+    appendDocumentBlocks(root.blocks, flow, normal, createTextMeasurer(), { balanceColumns: false })
+    return copy({ height: current.pages[0].sections[0].usedHeight, normalHeight: normal.pages[0].sections[0].usedHeight,
+      sections: current.pages[0].sections.map(section => ({ y: section.y, height: section.usedHeight })),
+      images: current.images.map(image => ({ id: image.blockId, alt: image.alt, x: image.x, y: image.y, width: image.width, height: image.height, column: image.column })),
+      cells: current.cells.map(cell => ({ id: cell.cellId, table: cell.tableId, row: cell.row, column: cell.columnIndex })),
+      containers: current.containers?.map(container => ({ id: container.blockId, kind: container.kind })),
+      text: current.lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('') })
+  },
+  flowImagePoint: () => { const image = liveCanvasLayout().images.find(image => image.alt === 'Flow image'); return position(image.page, image.x + image.width / 2, image.y + image.height / 2) },
+  resizeFlowImage: (width, height) => documentApi.value.getImages().find(image => image.getImage()?.alt === 'Flow image').setSize(width, height),
+  objectUndo: () => documentApi.value.undo(), objectRedo: () => documentApi.value.redo(),
+  objectOfficeReopen: async () => {
+    const source = documentApi.value.getModel(), before = copy(source), revision = documentApi.value.getModelRevision()
+    const result = await exportOfficeModel('document', source, { modelRevision: revision, isCurrent: () => documentApi.value.getModelRevision() === revision })
+    if (JSON.stringify(source) !== JSON.stringify(before)) throw new Error('Object export mutated the source document')
+    const parsed = await parseOfficeFile(new File([result.bytes], 'object-balanced.docx'))
+    if (parsed.kind !== 'document') throw new Error('Actual native reparse must produce a document')
+    resetDocumentHost(parsed.model); return { warnings: result.warnings, bytes: result.bytes.byteLength }
+  },
+  openLegacySnapshot: async asFile => {
+    if (asFile) {
+      const file = new File([JSON.stringify(legacySectionSnapshot)], 'legacy.office.json', { type: 'application/json' })
+      const before = copy(model.value)
+      await importFixtureFile(file)
+      return { before, task: studio.editor.parser.status }
+    }
+    const next = await createOfficeStudioAsync({ document: copy(legacySectionSnapshot), currentUserId: 'local-user' })
+    adoptPreparedStudio(next)
+    return { before: copy(legacySectionSnapshot) }
+  },
   storyGlyphs: (pageIndex, area = 'header') => layout().pageHeaderFooters[pageIndex][area + 'LayoutLines'].flatMap(line => line.glyphs)
     .map(glyph => ({ text: glyph.text, start: glyph.offset, end: glyph.end, color: glyph.run.color, bold: glyph.run.bold, italic: glyph.run.italic, underline: glyph.run.underline, href: glyph.run.href })),
   pointInColumn: column => {
@@ -239,7 +325,7 @@ const app = createApp({ render: () => h(ConfigProvider, { direction: direction.v
   default: () => h(DocumentWorkbench, { ref: mountedWorkbench, key: workbenchGeneration.value, modelValue: model.value, documentApi: standalone.value ? undefined : documentApi.value,
     fieldCacheAdapter: standalone.value ? fieldCacheAdapter.value : undefined, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value }, onDocumentCacheChange: value => cacheEvents.push(copy(value)), onDocumentChange: value => contentEvents.push(copy(value)),
-    onUndo: () => documentApi.value.undo(), onRedo: () => documentApi.value.redo(), onNotify: message => notices.push(message) }),
+    onUndo: () => documentApi.value.undo(), onRedo: () => documentApi.value.redo(), onNotify: message => notices.push(message), onImportFile: importFixtureFile }),
 }) })
 app.provide(OfficeLocaleKey, locale); app.provide(OfficeDirectionKey, direction); app.provide(OfficeTranslatorKey, translate)
 app.provide(WorkbenchDisplayKey, display)
@@ -405,6 +491,193 @@ test('Canvas input in the second column retains logical positions through edit, 
   await page.evaluate(() => window.documentSectionFixture.saveReopen())
   await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
   assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
+})
+
+test.each(['classic', 'grid'])('Ant section column controls update actual unequal Canvas widths, focus, history and public reopening in %s', async variant => {
+  await page.evaluate(value => window.documentSectionFixture.appearance(value === 'grid', value), variant)
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('body'))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '分节设置', exact: true }).click()
+  const drawer = page.locator('.ant-drawer-content').filter({ hasText: '分节设置' })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('switch', { name: '等宽分栏', exact: true }).click()
+  const first = drawer.getByRole('spinbutton', { name: '第 1 栏宽度', exact: true }), second = drawer.getByRole('spinbutton', { name: '第 2 栏宽度', exact: true })
+  await expect(first).toHaveClass(/ant-input-number-input/)
+  await first.fill('100'); await first.press('Tab')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties[0].width)).toBe(100)
+  await second.fill('220'); await second.press('Tab')
+  await drawer.getByRole('spinbutton', { name: '第 1 栏后间距', exact: true }).fill('40')
+  await drawer.getByRole('spinbutton', { name: '第 1 栏后间距', exact: true }).press('Tab')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([100, 220])
+  let actual = await page.evaluate(() => window.documentSectionFixture.sectionColumns())
+  assert.ok(Math.abs(actual[1].x - actual[0].x - 140) < 0.001)
+  const columns = await page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties)
+  await drawer.locator('.ant-drawer-close').click()
+  const caret = await page.evaluate(() => window.documentSectionFixture.pointInColumn(1))
+  await page.mouse.click(caret.x, caret.y)
+  const bridge = page.getByLabel('文档文字输入', { exact: true })
+  await expect(bridge).toBeFocused(); await expect(bridge).toHaveClass(/ant-input/)
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties[0].paddingEnd)).toBe(24)
+  await page.keyboard.press('Control+Shift+z')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties)).toEqual(columns)
+  const pointAfterHistory = await page.evaluate(() => window.documentSectionFixture.pointInColumn(1))
+  await page.mouse.click(pointAfterHistory.x, pointAfterHistory.y)
+  const before = await page.evaluate(() => window.documentSectionFixture.text())
+  await page.keyboard.insertText('分栏😀')
+  const edited = before.slice(0, pointAfterHistory.offset) + '分栏😀' + before.slice(pointAfterHistory.offset)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await page.keyboard.press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(before)
+  await page.keyboard.press('Control+Shift+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  const events = await page.evaluate(() => window.documentSectionFixture.commands())
+  assert.ok(events.filter(event => event.id === 'doc.command.set-section-setup').length >= 4)
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties)).toEqual(columns)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([100, 220])
+  actual = await page.evaluate(() => window.documentSectionFixture.sectionColumns())
+  assert.ok(Math.abs(actual[1].x - actual[0].x - 140) < 0.001)
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
+})
+
+test('switching an unequal section back to Ant equal mode keeps later page resizing equal after public reopening', async () => {
+  await page.evaluate(() => window.documentSectionFixture.setup('first', { columnProperties: [{ width: 100, paddingEnd: 24 }, { width: 220, paddingEnd: 0 }] }))
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('body'))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '分节设置', exact: true }).click()
+  const drawer = page.locator('.ant-drawer-content').filter({ hasText: '分节设置' })
+  await drawer.getByRole('switch', { name: '等宽分栏', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup.columnProperties)).toBe(undefined)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([168, 168])
+  await drawer.locator('.ant-drawer-close').click()
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await page.evaluate(() => window.documentSectionFixture.setup('first', { width: 540 }))
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([218, 218])
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.snapshot())).sectionSetup.columnProperties, undefined)
+})
+
+test.each(['classic', 'grid'])('unequal balanced Canvas input keeps its logical offset, shared history and public reopening in %s', async variant => {
+  await page.evaluate(value => { window.documentSectionFixture.seedUnequalContinuous(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.canvasReady('body'))).toBe(true)
+  const geometry = await page.evaluate(() => window.documentSectionFixture.balanceGeometry())
+  assert.equal(geometry[1].y, geometry[0].y + geometry[0].height)
+  assert.ok(geometry[0].columns.every(height => height > 0)); assert.ok(geometry[0].height < 220)
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInColumn(1)), before = await page.evaluate(() => window.documentSectionFixture.text())
+  await page.mouse.click(point.x, point.y)
+  await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
+  await expect.poll(async () => (await inputState()).location.selection.focus.offset).toBe(point.offset)
+  await page.keyboard.insertText('中文😀')
+  const edited = before.slice(0, point.offset) + '中文😀' + before.slice(point.offset)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await page.keyboard.press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(before)
+  await page.keyboard.press('Control+Shift+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  const savedGeometry = await page.evaluate(() => window.documentSectionFixture.balanceGeometry())
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.balanceGeometry())).toEqual(savedGeometry)
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
+})
+
+test.each(['classic', 'grid'])('real images, a table and an independent column group participate in balanced Canvas selection, resize and history in %s', async variant => {
+  await page.evaluate(value => { window.documentSectionFixture.seedObjectContinuous(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.canvasReady('body'))).toBe(true)
+  const before = await page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry()), previous = await page.evaluate(() => window.documentSectionFixture.history())
+  assert.ok(before.height < before.normalHeight); assert.equal(before.sections[1].y, before.sections[0].y + before.sections[0].height)
+  assert.deepEqual(before.images.map(image => image.alt).sort(), ['Flow image', 'Nested image']); assert.ok(before.cells.length > 0)
+  assert.ok(before.containers.some(container => container.id === 'object-group' && container.kind === 'columns'))
+  const point = await page.evaluate(() => window.documentSectionFixture.flowImagePoint()); await page.mouse.click(point.x, point.y)
+  await expect(page.locator('[data-document-image-selection-count]')).toHaveText('已选 1 张')
+  assert.equal(await page.evaluate(() => window.documentSectionFixture.resizeFlowImage(90, 100)), true)
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.history())).undo, previous.undo + 1)
+  await expect.poll(async () => (await page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())).images.find(image => image.alt === 'Flow image').height).toBe(100)
+  const changed = await page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())
+  assert.equal(changed.sections[1].y, changed.sections[0].y + changed.sections[0].height); assert.equal(changed.text, before.text)
+  await page.evaluate(() => window.documentSectionFixture.objectUndo())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())).toEqual(before)
+  await page.evaluate(() => window.documentSectionFixture.objectRedo())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
+})
+
+test('balanced object flow retains text input, native image dimensions, table contents and editable column sources through actual Office reopening', async () => {
+  await page.evaluate(() => window.documentSectionFixture.seedObjectContinuous())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.canvasReady('body'))).toBe(true)
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInColumn(1)), before = await page.evaluate(() => window.documentSectionFixture.text())
+  await page.mouse.click(point.x, point.y); await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
+  await page.keyboard.insertText('中文😀')
+  const edited = before.slice(0, point.offset) + '中文😀' + before.slice(point.offset)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  assert.equal(await page.evaluate(() => window.documentSectionFixture.resizeFlowImage(90, 100)), true)
+  const exported = await page.evaluate(() => window.documentSectionFixture.objectOfficeReopen()); assert.ok(exported.bytes > 0)
+  await expect.poll(async () => {
+    try { return (await page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())).images.length } catch { return 0 }
+  }).toBe(2)
+  const reopened = await page.evaluate(() => window.documentSectionFixture.objectBalanceGeometry())
+  assert.ok(reopened.text.includes(edited)); assert.ok(reopened.text.includes('Table content')); assert.ok(reopened.text.includes('Group text'))
+  assert.ok(Math.abs(reopened.images.find(image => image.alt === 'Flow image').height - 100) < 0.1)
+  assert.ok(reopened.cells.length > 0); assert.ok(reopened.containers.some(container => container.kind === 'columns'))
+  assert.equal(reopened.sections[1].y, reopened.sections[0].y + reopened.sections[0].height)
+})
+
+test.each(['classic', 'grid'])('a table begun on earlier pages reflows its final source rows through real Canvas editing, history and saving in %s', async variant => {
+  await page.evaluate(value => { window.documentSectionFixture.seedTableRowContinuation(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await expect.poll(() => page.evaluate(() => {
+    try { return window.documentSectionFixture.tableRowContinuationGeometry().renderedRows.length } catch { return 0 }
+  })).toBe(10)
+  const before = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry()), history = await page.evaluate(() => window.documentSectionFixture.history())
+  assert.ok(before.lastPage > 0); assert.ok(before.height < before.normalHeight); assert.deepEqual(before.renderedRows, before.rows)
+  assert.ok(before.fragments.some(fragment => fragment.column === 1 && fragment.width === 200))
+  const point = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationPoint(9))
+  await page.mouse.click(point.x, point.y); await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
+  await page.keyboard.insertText('续排😀')
+  const expected = before.rows[9].slice(0, point.offset) + '续排😀' + before.rows[9].slice(point.offset)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry().renderedRows[9])).toBe(expected)
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.history())).undo, history.undo + 1)
+  const changed = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())
+  await page.evaluate(() => window.documentSectionFixture.objectUndo())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())).toEqual(before)
+  await page.evaluate(() => window.documentSectionFixture.objectRedo())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())).toEqual(changed)
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())).toEqual(changed)
+})
+
+test('source-row continuation remains editable after actual native DOCX export and reopening', async () => {
+  await page.evaluate(() => window.documentSectionFixture.seedTableRowContinuation())
+  await expect.poll(() => page.evaluate(() => {
+    try { return window.documentSectionFixture.tableRowContinuationGeometry().renderedRows.length } catch { return 0 }
+  })).toBe(10)
+  const point = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationPoint(9))
+  await page.mouse.click(point.x, point.y); await page.keyboard.insertText('Office😀')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry().renderedRows[9].includes('Office😀'))).toBe(true)
+  const changed = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())
+  assert.ok((await page.evaluate(() => window.documentSectionFixture.objectOfficeReopen())).bytes > 0)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry().renderedRows)).toEqual(changed.renderedRows)
+  const reopened = await page.evaluate(() => window.documentSectionFixture.tableRowContinuationGeometry())
+  assert.deepEqual(reopened.rows, changed.rows); assert.ok(reopened.fragments.some(fragment => fragment.width === 200 && fragment.column === 1))
+})
+
+test.each([false, true])('real Rust snapshot preparation restores unequal Canvas columns before input and save/reopen (file=%s)', async asFile => {
+  let result
+  if (asFile) await page.locator('input[type="file"][accept*=".office.json"]').setInputFiles({ name: 'legacy.office.json', mimeType: 'application/json',
+    buffer: readFileSync(new URL('../../../tests/fixtures/docs/legacy-section-snapshot.json', import.meta.url)) })
+  else result = await page.evaluate(() => window.documentSectionFixture.openLegacySnapshot(false))
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([100, 240])
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.snapshot())).metadata.geometryStatus, 'native-section-geometry')
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
+  if (!asFile) assert.deepEqual((await page.evaluate(() => window.documentSectionFixture.snapshot())).blocks, result.before.blocks)
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInColumn(1)), before = await page.evaluate(() => window.documentSectionFixture.text())
+  await page.mouse.click(point.x, point.y)
+  await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
+  await page.keyboard.insertText('迁移😀')
+  const edited = before.slice(0, point.offset) + '迁移😀' + before.slice(point.offset)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await page.keyboard.press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(before)
+  await page.keyboard.press('Control+Shift+z'); await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await page.evaluate(() => window.documentSectionFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.text())).toBe(edited)
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.sectionColumns().map(column => column.width))).toEqual([100, 240])
 })
 
 test('standalone on-open field caches share the host redo/savepoint and emit only cache notifications across remounts', async () => {

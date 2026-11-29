@@ -47,6 +47,62 @@ function publish(source, target, chart, plan, clipboard) {
   target.charts ??= []; target.charts.push(created); return created
 }
 
+function hiddenTableFixture() {
+  const h = fixture(), formula = '=SUM(Sales[Value])+Other!A1'
+  h.other.cells['0:0'] = createCell(0, 0, 3)
+  const cell = createCell(3, 1, 14); cell.formula = formula; cell.authoredStyleReference = 'HiddenNamed'
+  cell.metadata = { nativeFormula: { type: 'array', formula, attributes: { aca: '1' } } }
+  h.source.styles = { HiddenNamed: { fill: '#123456' } }; h.target.styles = { HiddenNamed: { fill: '#FFFFFF' } }
+  h.source.rangeThemes = { 'table-custom-1': { name: 'table-custom-1', headerRowStyle: { fill: '#223344' } } }
+  h.target.rangeThemes = { 'table-custom-1': { name: 'table-custom-1', headerRowStyle: { fill: '#FFFFFF' } } }
+  h.source.tables = [{ id: 'sales', name: 'Sales', sheetId: h.first.id, range: range(0, 2, 0, 1), showHeaderRow: true, showTotalsRow: false,
+    styleName: 'table-custom-1', columns: [{ id: 'label', name: 'Label' }, { id: 'value', name: 'Value', totalsRowFunction: 'custom',
+      totalsRowFormula: formula, totalsRowFormulaIsArray: true }], totalsRowSource: { version: 1,
+      columns: { value: { cell, columnFormula: formula, formulaIsArray: true, styles: cloneModel(h.source.styles) } } } }]
+  h.target.tables = [{ ...cloneModel(h.source.tables[0]), id: 'existing', sheetId: h.target.activeSheetId, totalsRowSource: undefined }]
+  return { ...h, hidden: cell }
+}
+
+test('hidden table footer formulas extend chart dependency closure and import current column, style and theme identities', () => {
+  const h = hiddenTableFixture(), before = cloneModel(h.source), copied = h.capture()
+  const plan = planChartSourceImport(h.source, h.target, copied, h.options), table = plan.tables[0]
+  const source = table.totalsRowSource.columns[table.columns[1].id], other = importedSheet(plan, h.other.id)
+  assert.ok(other); assert.equal(plan.copiedCells, 8); assert.notEqual(table.columns[1].id, 'value')
+  assert.equal(source.cell.formula, table.columns[1].totalsRowFormula); assert.equal(source.columnFormula, source.cell.formula)
+  assert.ok(source.cell.formula.includes(`${table.name}[Value]`)); assert.ok(source.cell.formula.includes(`'${other.name}'!A1`))
+  assert.equal(source.cell.metadata.nativeFormula.formula, source.cell.formula); assert.equal(source.cell.metadata.nativeFormula.attributes.aca, '1')
+  assert.notEqual(source.cell.authoredStyleReference, 'HiddenNamed'); assert.equal(plan.styles[source.cell.authoredStyleReference].fill, '#123456')
+  assert.notEqual(table.styleName, 'table-custom-1'); assert.equal(plan.rangeThemes[table.styleName].headerRowStyle.fill, '#223344')
+  assert.equal(importedSheet(plan, h.first.id).cells['3:1'], undefined); assert.deepEqual(h.source, before)
+  publish(h.source, h.target, h.chart, plan, copied)
+  assert.equal(h.target.tables.find(item => item.id === table.id).totalsRowSource.columns[table.columns[1].id].cell.value, 14)
+})
+
+test('hidden date conversion uses the target calendar without converting ordinary data-column numeric filters', () => {
+  const h = hiddenTableFixture(), table = h.source.tables[0], saved = table.totalsRowSource.columns.value
+  table.columns[1].totalsRowFunction = 'none'; table.columns[1].totalsRowFormula = null; table.columns[1].totalsRowFormulaIsArray = false
+  saved.columnFormula = null; saved.formulaIsArray = false; saved.cell.formula = null; saved.cell.metadata = {}
+  saved.cell.value = 61; saved.cell.display = '1900-03-01'; saved.cell.style.numberFormat = 'yyyy-mm-dd'; h.target.date1904 = true
+  table.autoFilter = { range: range(0, 2, 0, 1), columns: { 1: { kind: 'values', selectedItems: [5] } }, filteredRows: [] }
+  const plan = planChartSourceImport(h.source, h.target, h.capture(), h.options), next = plan.tables[0], ghost = next.totalsRowSource.columns[next.columns[1].id].cell
+  assert.equal(ghost.value, -1401); assert.equal(ghost.metadata.chartDependencyDateSource.targetDate1904, true)
+  assert.deepEqual(next.autoFilter.columns[1].selectedItems, [5]); assert.equal(importedSheet(plan, h.first.id).cells['1:1'].value, 7)
+})
+
+test('late hidden author changes invalidate a prepared chart dependency plan', () => {
+  const h = hiddenTableFixture(), plan = planChartSourceImport(h.source, h.target, h.capture(), h.options)
+  h.hidden.metadata.author = { edited: true }
+  assert.throws(() => assertChartSourceImportSource(h.source, plan, h.options.userId), /已更改/)
+})
+
+test('missing hidden formula alias owners reject graph preparation without changing source or target', () => {
+  const h = hiddenTableFixture(); h.hidden.metadata.chartDependencyFormulaSource = { version: 1, formula: h.hidden.formula,
+    aliasSheetId: 'missing', date1904: false, dateResult: false }
+  const before = cloneModel(h.source), target = cloneModel(h.target)
+  assert.throws(() => planChartSourceImport(h.source, h.target, h.capture(), h.options), /工作表已经丢失/)
+  assert.deepEqual(h.source, before); assert.deepEqual(h.target, target)
+})
+
 test('a chart imports only its sparse dependency closure, preserving target content and detached author/model ownership', () => {
   const { source, target, first, other, chart, capture, options } = fixture(), before = JSON.stringify(source), targetBefore = cloneModel(target.sheets[0])
   const copied = capture(), plan = planChartSourceImport(source, target, copied, options)

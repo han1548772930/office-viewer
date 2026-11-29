@@ -5,8 +5,10 @@ import { compilePivotRecordSelection, normalizePivotRecordSelection } from '../p
 import { sheetCellRecordValue } from '../sheet-workbench/sheet-record-value.ts'
 import { getSheetOutlineHiddenSpans } from '../sheet-outline/sheet-outline.ts'
 import { canonicalSheetFilterColor, createSheetFilterColorReader } from './sheet-filter-colors.ts'
-import { sheetFilterColumnEntries } from './sheet-filter-column.ts'
+import { sheetFilterColumnEntries, type SheetFilterDataRows } from './sheet-filter-column.ts'
 import { matchesSheetFilterWildcard } from './sheet-filter-wildcard.ts'
+import { sheetTableFilterText } from './sheet-filter-table-text.ts'
+import { compileSheetTableCondition, normalizeSheetTableConditionInfo } from '../sheet-tables/sheet-table-condition.ts'
 export { canonicalSheetFilterColor } from './sheet-filter-colors.ts'
 export type { SheetSortDirection, SheetSortCriterion, SheetFilterConditionOperator, SheetValueFilter, SheetConditionFilter,
   SheetFilterCriteria, SheetAutoFilter } from '../../domain/model.ts'
@@ -48,8 +50,17 @@ export function setFilterCriteria(sheet: FilteredSpreadsheetSheet, column: numbe
 }
 
 /** Derive source UI state with the same native cell/error and condition semantics as row filtering. */
-export function compileSheetCellFilterCriteria(criteria: SheetFilterCriteria, context?: { sheet: SpreadsheetSheet; workbook?: WorkbookModel }): (cell: SpreadsheetCell | undefined, row?: number, column?: number) => boolean {
+export function compileSheetCellFilterCriteria(criteria: SheetFilterCriteria, context?: { sheet: SpreadsheetSheet; workbook?: WorkbookModel;
+  range?: CellRange; column?: number; dataRows?: SheetFilterDataRows; now?: number }): (cell: SpreadsheetCell | undefined, row?: number, column?: number) => boolean {
   const normalized = normalizeCriteria(criteria)
+  if (normalized.kind === 'tableCondition') {
+    if (!context?.range || context.column === undefined) throw new TypeError('表格条件需要所属数据区和完整列上下文。')
+    return compileSheetTableCondition(normalized.filterInfo, { ...context, range: context.range, column: context.column })
+  }
+  if (normalized.kind === 'values' && normalized.comparison === 'tableText') {
+    const selected = new Set(normalized.selectedItems)
+    return cell => selected.has(sheetTableFilterText(cell)) !== (normalized.selectionMode === 'exclude')
+  }
   if (normalized.kind === 'color') {
     const fills = normalized.cellFillColors && new Set(normalized.cellFillColors.map(color => color === null ? null : canonicalSheetFilterColor(color)))
     const text = normalized.cellTextColors && new Set(normalized.cellTextColors.map(canonicalSheetFilterColor))
@@ -91,9 +102,10 @@ export function refreshAutoFilter(sheet: FilteredSpreadsheetSheet, workbook?: Wo
 }
 
 /** Compute one column independently; unioning columns preserves merged group failures and other hide reasons. */
-export function sheetFilterColumnHiddenRows(sheet: SpreadsheetSheet, range: CellRange, column: number, criteria: SheetFilterCriteria, workbook?: WorkbookModel): Set<number> {
-  const matches = compileSheetCellFilterCriteria(criteria, { sheet, workbook }), hidden = new Set<number>()
-  for (const entry of sheetFilterColumnEntries(sheet, range, column)) {
+export function sheetFilterColumnHiddenRows(sheet: SpreadsheetSheet, range: CellRange, column: number, criteria: SheetFilterCriteria, workbook?: WorkbookModel,
+  dataRows?: SheetFilterDataRows, now?: number): Set<number> {
+  const matches = compileSheetCellFilterCriteria(criteria, { sheet, workbook, range, column, dataRows, now }), hidden = new Set<number>()
+  for (const entry of sheetFilterColumnEntries(sheet, range, column, false, dataRows)) {
     if (matches(entry.cell, entry.row, entry.column)) continue
     for (let offset = 0; offset < entry.rowSpan; offset++) hidden.add(entry.row + offset)
   }
@@ -235,6 +247,7 @@ export function readCellValue(cell: SpreadsheetCell | undefined): CellScalar | {
 function matchesCriteria(value: CellScalar | { error: string } | null, criteria: SheetFilterCriteria): boolean {
   if (criteria.kind === 'values') return criteria.selectedItems.some((item) => sameFilterValue(value, item)) !== (criteria.selectionMode === 'exclude')
   if (criteria.kind === 'color') throw new TypeError('Color filtering requires a cell style context')
+  if (criteria.kind === 'tableCondition') throw new TypeError('Table conditions require their column context')
   if (criteria.kind === 'compound') return criteria.join === 'and' ? criteria.conditions.every(condition => matchesCondition(value, condition))
     : criteria.conditions.some(condition => matchesCondition(value, condition))
   return matchesCondition(value, criteria)
@@ -268,7 +281,8 @@ function matchesCondition(value: CellScalar | { error: string } | null, criteria
 }
 
 function normalizeCriteria(criteria: SheetFilterCriteria): SheetFilterCriteria {
-  if (!criteria || (criteria.kind !== 'values' && criteria.kind !== 'condition' && criteria.kind !== 'color' && criteria.kind !== 'compound')) throw new TypeError('Invalid filter criteria')
+  if (!criteria || (criteria.kind !== 'values' && criteria.kind !== 'condition' && criteria.kind !== 'color' && criteria.kind !== 'compound' && criteria.kind !== 'tableCondition')) throw new TypeError('Invalid filter criteria')
+  if (criteria.kind === 'tableCondition') return { kind: 'tableCondition', filterInfo: normalizeSheetTableConditionInfo(criteria.filterInfo) }
   if (criteria.kind === 'compound') {
     if (criteria.join !== 'and' && criteria.join !== 'or' || !Array.isArray(criteria.conditions)
       || criteria.conditions.length < 1 || criteria.conditions.length > 2) throw new TypeError('Compound filters require one or two conditions and an AND/OR join')
@@ -290,8 +304,11 @@ function normalizeCriteria(criteria: SheetFilterCriteria): SheetFilterCriteria {
     for (const value of criteria.selectedItems) if (value !== null && typeof value !== 'string' && typeof value !== 'boolean'
       && !(typeof value === 'number' && Number.isFinite(value))) throw new TypeError('Value filter items must be null or finite scalar values')
     if (criteria.selectionMode !== undefined && criteria.selectionMode !== 'include' && criteria.selectionMode !== 'exclude') throw new TypeError('Invalid value filter selection mode')
+    if (criteria.comparison !== undefined && criteria.comparison !== 'tableText') throw new TypeError('Invalid value filter comparison mode')
+    if (criteria.comparison === 'tableText' && (criteria.recordSelection !== undefined || Array.from(criteria.selectedItems).some(item => typeof item !== 'string'))) throw new TypeError('Table text filters require string keys and cannot also contain typed record selection')
     if (criteria.recordDate1904 !== undefined && typeof criteria.recordDate1904 !== 'boolean') throw new TypeError('Invalid record calendar context')
     return { kind: 'values', selectedItems: [...criteria.selectedItems], ...(criteria.selectionMode === 'exclude' ? { selectionMode: 'exclude' as const } : {}),
+      ...(criteria.comparison === 'tableText' ? { comparison: 'tableText' as const } : {}),
       ...(criteria.recordSelection ? { recordSelection: normalizePivotRecordSelection(criteria.recordSelection) } : {}),
       ...(criteria.recordDate1904 !== undefined ? { recordDate1904: criteria.recordDate1904 } : {}) }
   }

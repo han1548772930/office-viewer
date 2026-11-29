@@ -4,6 +4,8 @@ import type { DocumentRun, TextTarget } from '../model/document-model'
 import { getLatexFormula, LatexFormulaError, layoutLatexFormula, type LatexLayout } from '../latex/latex-formula'
 import { documentImageAtom } from '../images/document-image-atom'
 import { documentImageBox } from './document-image-layout'
+import { documentCodeTabAdvance, type DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
+import { documentCodeDecimalAnchor, type DocumentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
 import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
@@ -17,9 +19,10 @@ export function runFont(run: DocumentRun, scale = 1, family = run.fontFamily): s
   return `${run.italic ? 'italic ' : ''}${run.bold ? 'bold ' : ''}${Math.max(1, run.fontSize) * 4 / 3 * verticalScale * scale}px ${family || 'Aptos'}, "Microsoft YaHei", sans-serif`
 }
 
-export function createTextMeasurer(hostDocument: Document = document): LayoutMeasurer {
+export function createTextMeasurer(hostDocument: Document = document, requireContext = false): LayoutMeasurer {
   const canvas = hostDocument.createElement('canvas')
   const context = canvas.getContext('2d')
+  if (!context && requireContext) throw new Error('EXPORT_CANVAS_UNAVAILABLE: 无法获取真实 Canvas2D 字体度量。')
   const cache = new Map<string, number>()
   return { measure(text, font) {
     const key = `${font}\u0000${text}`
@@ -34,8 +37,12 @@ export function createTextMeasurer(hostDocument: Document = document): LayoutMea
 }
 
 export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'>
-export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number }
-export interface TextWrappingOptions { softWrap?: boolean; tabSize?: number; maximumImageHeight?: number }
+export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number }
+export interface TextWrappingOptions {
+  softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
+  codeTabGrid?: DocumentCodeTabGrid
+  tabOriginPx?: (line: number) => number
+}
 
 /** Leader text is measured decoration; the original tab remains one UTF-16 glyph. */
 function tabLeaderGlyph(width: number, leader: LayoutTabLeader, font: string, measurer: LayoutMeasurer): LayoutTabGlyph {
@@ -54,6 +61,16 @@ function tabLeaderGlyph(width: number, leader: LayoutTabLeader, font: string, me
     count = low; text = character.repeat(count); measured = count ? measurer.measure(text, font) : 0
   }
   return { leader, leaderText: text, leaderWidth: Math.max(0, measured) }
+}
+
+function decimalAnchorWidth(glyphs: readonly RawGlyph[], format: DocumentCodeDecimalFormat, measurer: LayoutMeasurer): number {
+  let remaining = documentCodeDecimalAnchor(glyphs.map(glyph => glyph.text).join(''), format), anchor = 0
+  for (const glyph of glyphs) {
+    if (remaining <= 0) break
+    anchor += remaining >= glyph.text.length ? glyph.width : measurer.measure(glyph.text.slice(0, remaining), glyph.font)
+    remaining -= glyph.text.length
+  }
+  return anchor
 }
 
 export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
@@ -121,7 +138,18 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
   let glyphs: RawGlyph[] = []
   let lineStart = 0
   let lineWidth = 0
+  const implicit = options.codeTabGrid?.implicitDecimal && options.codeTabGrid.decimal && options.codeTabGrid.nativeStops?.find(stop => stop.alignment === 'decimal')
+  const availableWidth = () => Math.max(1, typeof width === 'number' ? width : width(lines.length))
   const commit = (end: number) => {
+    let leadingAdvance: number | undefined
+    if (implicit && options.codeTabGrid?.decimal && glyphs.length) {
+      // An automatic cell tab owns no source character. Finish the actual
+      // physical line first, then place its own decimal/numeric anchor. A full
+      // wrapped line can consume the gap, as in Word-compatible tab formatting.
+      const anchor = decimalAnchorWidth(glyphs, options.codeTabGrid.decimal, measurer)
+      leadingAdvance = Math.max(0, implicit.positionPx - (options.tabOriginPx?.(lines.length) ?? 0) - anchor)
+      if (options.softWrap !== false) leadingAdvance = Math.min(leadingAdvance, Math.max(0, availableWidth() - lineWidth))
+    }
     const textHeight = Math.max(minimumFontHeight, ...(glyphs.length ? glyphs.map(glyph => glyph.run.fontSize * 4 / 3)
       : [runs[0]?.fontSize ? runs[0].fontSize * 4 / 3 : minimumFontHeight]))
     let ascent = textHeight * 0.82, descent = textHeight * 0.18
@@ -132,11 +160,11 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       ascent = Math.max(ascent, inlineImage ? inlineImage.box.height : (glyph.latex?.baseline ?? glyph.run.fontSize * 4 / 3 * 0.82) - offset)
       descent = Math.max(descent, inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
     }
-    lines.push({ glyphs, start: lineStart, end, width: lineWidth, fontHeight: hasObject ? ascent + descent : textHeight,
-      ...(hasObject ? { ascent } : {}) })
+    lines.push({ glyphs, start: lineStart, end, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
+      ...(hasObject ? { ascent } : {}), ...(options.codeTabGrid?.barsPx?.length ? {
+        tabBars: options.codeTabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
     glyphs = []; lineWidth = 0; lineStart = end
   }
-  const availableWidth = () => Math.max(1, typeof width === 'number' ? width : width(lines.length))
   const currentRightTab = (offset: number): LayoutRightTabStop | undefined => {
     const stops = (typeof rightTabs === 'function' ? rightTabs(lines.length) : rightTabs ?? [])
       .filter(stop => stop.offset === offset && (stop.right === undefined || Number.isFinite(stop.right) && stop.right >= 0))
@@ -148,10 +176,27 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     const token = tokens[index]!
     if (token.text === '\n' || token.text === '\u2028') { commit(token.offset); lineStart = token.end; index++; continue }
     if (token.text === '\t' && options.tabSize !== undefined) {
-      const step = Math.max(1, measurer.measure(' '.repeat(options.tabSize), token.font))
-      let advance = step - lineWidth % step
-      if (options.softWrap !== false && lineWidth > 0 && lineWidth + advance > availableWidth()) { commit(token.offset); advance = step }
-      glyphs.push({ ...token, width: advance, tab: { leader: 'none', leaderText: '', leaderWidth: 0 } })
+      const grid: DocumentCodeTabGrid = options.codeTabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize), runFont(runs[0] ?? token.run)) * 15)) / 15 }
+      let followingWidth = 0
+      const followingGlyphs: RawGlyph[] = []
+      for (let next = index + 1; next < tokens.length; next++) {
+        const glyph = tokens[next]!
+        if (glyph.text === '\t' || glyph.text === '\n' || glyph.text === '\u2028') break
+        followingWidth += glyph.width; followingGlyphs.push(glyph)
+      }
+      const decimalWidth = grid.decimal ? decimalAnchorWidth(followingGlyphs, grid.decimal, measurer) : followingWidth
+      const placement = (): { advance: number; leader: LayoutTabLeader; aligned: boolean } => {
+        const origin = options.tabOriginPx?.(lines.length) ?? 0
+        const stop = grid.nativeStops?.find(stop => stop.positionPx > lineWidth + origin + 1e-7)
+        const anchor = stop?.alignment === 'right' ? followingWidth : stop?.alignment === 'center' ? followingWidth / 2 : stop?.alignment === 'decimal' ? decimalWidth : 0
+        return { advance: stop ? stop.positionPx - origin - lineWidth - anchor : documentCodeTabAdvance(grid, lineWidth, origin), leader: stop?.leader ?? 'none', aligned: anchor > 0 }
+      }
+      let target = placement()
+      if (options.softWrap !== false && lineWidth > 0 && (target.advance < -1e-7 || lineWidth + target.advance + (target.aligned ? followingWidth : 0) > availableWidth())) {
+        commit(token.offset); target = placement()
+      }
+      const advance = Math.max(0, target.advance)
+      glyphs.push({ ...token, width: advance, tab: tabLeaderGlyph(advance, target.leader, token.font, measurer) })
       lineWidth += advance; index++; continue
     }
     let tab = token.text === '\t' ? currentRightTab(token.offset) : undefined
@@ -189,13 +234,13 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
 }
 
 export function positionLine(raw: RawLine, target: TextTarget, x: number, y: number, width: number, lineHeight: number, page: number, align: DocumentBlock['style']['align'], justify: boolean, marker?: string): LayoutLine {
-  const tabbed = raw.glyphs.some(glyph => glyph.tab !== undefined)
+  const tabbed = raw.leadingAdvance !== undefined || raw.glyphs.some(glyph => glyph.tab !== undefined)
   const spare = Math.max(0, width - raw.width)
   const shift = !tabbed && align === 'center' ? spare / 2 : !tabbed && align === 'right' ? spare : 0
   const spaces = raw.glyphs.filter(glyph => glyph.text === ' ').length
   const gap = !tabbed && align === 'justify' && justify && spaces ? spare / spaces : 0
   const baseline = y + (lineHeight - raw.fontHeight) / 2 + (raw.ascent ?? raw.fontHeight * 0.82)
-  let cursor = x + shift
+  let cursor = x + shift + (raw.leadingAdvance ?? 0)
   const glyphs = raw.glyphs.map(glyph => {
     const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, width: glyph.width + (glyph.text === ' ' ? gap : 0) }
     if (glyph.latex) {
@@ -208,5 +253,6 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
     cursor += value.width
     return value
   })
-  return { x: x + shift, y, width: Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker }
+  return { x: x + shift, y, width: Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker,
+    ...(raw.tabBars?.length ? { tabBars: raw.tabBars.map(position => x + position) } : {}) }
 }

@@ -7,6 +7,7 @@ import type { CopyWorksheetCommandInput } from './sheet-worksheet-copy.ts'
 import { reconcileSlicerConnectionResources } from '../slicer/slicer-connections-lifecycle.ts'
 import { invalidateRemovedPivotSourceWorksheet } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
+import { removeWorksheetPrintSettings } from '../sheet-print/sheet-print-resources.ts'
 
 export const WORKSHEET_LIFECYCLE_COMMANDS = {
   insert: 'sheet.command.insert-sheet', remove: 'sheet.command.remove-sheet', rename: 'sheet.command.set-worksheet-name',
@@ -97,6 +98,7 @@ export function planWorksheetRemove(original: WorkbookModel, id: string, userId:
   if (!canEditProtectedRanges(source, [full], userId)) throw new Error('工作表包含当前用户无权删除的保护区域。')
   const candidate = cloneModel(original)
   candidate.sheets = candidate.sheets.filter(sheet => sheet.id !== id)
+  removeWorksheetPrintSettings(candidate, id)
   replaceActiveSheet(candidate, original, id, userId)
   const removedTables = new Set((candidate.tables ?? []).filter(table => table.sheetId === id).map(table => table.id))
   const removedTableNames = new Set((candidate.tables ?? []).filter(table => table.sheetId === id).map(table => table.name.toLowerCase()))

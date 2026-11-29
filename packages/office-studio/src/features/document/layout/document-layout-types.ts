@@ -26,6 +26,8 @@ export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
   target: TextTarget; start: number; end: number; baseline: number; glyphLineHeight?: number; glyphs: LayoutGlyph[]; page: number
   clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
+  /** Absolute Canvas x positions of native paragraph bar stops; derived decoration only. */
+  tabBars?: number[]
   /** A physical input line shares this image's bounds while retaining paragraph markers outside them. */
   pictureInputAnchorImageId?: string
   marker?: string; markerStyle?: { x: number; font: string; color: string }
@@ -52,7 +54,7 @@ export interface LayoutImage extends LayoutRect, Partial<LayoutFlowLocation> {
   anchor?: { target: TextTarget; startOffset: number; endOffset: number }
   objectImage?: boolean; angle?: number; flipX?: boolean; flipY?: boolean; crop?: DocumentImageCrop; paintWidth?: number; paintHeight?: number; wrappingStyle?: DocumentImageWrappingStyle; layer?: number
 }
-export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> { page: number; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean }
+export interface LayoutDivider extends LayoutRect, Partial<LayoutFlowLocation> { page: number; blockId?: string; clip?: LayoutRect; host?: DocumentAuxiliaryBlockHost; color?: string; style?: 'solid' | 'dot' | 'dash'; noteSeparator?: boolean }
 export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlowLocation> {
   blockId: string; kind: 'quote' | 'callout' | 'code' | 'columns'; page: number; host?: DocumentAuxiliaryBlockHost; clip?: LayoutRect
   callout?: DocumentCalloutConfig; quoteLineColor?: string; first: boolean; last: boolean; tableDepth?: number
@@ -72,7 +74,7 @@ export interface LayoutPageContent {
   containers?: LayoutContainerDecoration[]
 }
 export const STORY_LINE_HEIGHT = 14
-export type LayoutStoryLine = Pick<LayoutLine, 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs'>
+export type LayoutStoryLine = Pick<LayoutLine, 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars'>
 export interface LayoutPageHeaderFooter extends LayoutRect {
   page: number; sectionId: string; pageNumber: number; pageNumberStart: number; isParityBlank: boolean
   headerStory: DocumentPageField['story']; footerStory: DocumentPageField['story']; header: string; footer: string

@@ -5,6 +5,7 @@ export interface ParserWasmModule {
   default(): Promise<unknown>
   parser_protocol_version(): number
   parse_office(bytes: Uint8Array, fileName: string, context: WasmTaskControl): Promise<unknown>
+  normalize_document_snapshot(bytes: Uint8Array, context: WasmTaskControl): Promise<unknown>
 }
 export interface WriterWasmResult {
   copy_bytes(): Uint8Array
@@ -21,6 +22,7 @@ export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
 export function isParserWasmModule(value: unknown): value is ParserWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'
     && typeof value.parser_protocol_version === 'function' && typeof value.parse_office === 'function'
+    && typeof value.normalize_document_snapshot === 'function'
 }
 export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'

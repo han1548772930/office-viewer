@@ -8,6 +8,7 @@ import { documentRunHasNoteReference } from './document-note-reference'
 import { documentBlockChildContainers, documentStructuredChildContainers, isDocumentTextBlock, isDocumentStructuredBlock } from './document-structural-blocks'
 import type { DocumentImageCrop, DocumentImageDistances, DocumentImagePosition, DocumentImageWrappingStyle, DocumentImageWrapSide } from '../images/document-image-model'
 import { clearDocumentImageAtomStyleMetadata, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
+import { assertDocumentWatermarkSections, normalizeDocumentWatermark } from '../watermark/document-watermark-model'
 
 export interface DocumentRun extends InlineRun { highlight?: string; href?: string }
 export interface TextTarget { blockId: string; row?: number; col?: number; cellBlockId?: string }
@@ -190,7 +191,12 @@ export function applyRunPatch(run: DocumentRun, patch: RunPatch): DocumentRun {
 
 let sequence = 0
 export const documentId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(++sequence).toString(36)}`
-export const cloneDocument = (value: DocumentModel): DocumentModel => JSON.parse(JSON.stringify(value)) as DocumentModel
+export function cloneDocument(value: DocumentModel): DocumentModel {
+  const property = Object.getOwnPropertyDescriptor(value, 'watermark')
+  if (property && (!property.enumerable || !('value' in property))) throw new TypeError('文档作者水印必须是普通数据字段。')
+  const watermark = property?.value === undefined ? undefined : normalizeDocumentWatermark(property.value)
+  return JSON.parse(JSON.stringify(watermark === undefined ? value : { ...value, watermark })) as DocumentModel
+}
 export const defaultParagraphStyle = (): DocumentParagraphStyle => ({ align: 'left', indent: 0, lineHeight: 1.5, spaceBefore: 0, spaceAfter: 8 })
 export const createRun = (text = '', patch: RunPatch = {}): DocumentRun => applyRunPatch({ id: documentId('run'), text, ...createDocumentDefaultStyle().text }, patch)
 export const createParagraph = (text = '', patch: RunPatch = {}): DocumentBlock => ({ id: documentId('paragraph'), type: 'paragraph', level: 0, runs: [createRun(text, patch)], style: defaultParagraphStyle(), metadata: {} })
@@ -405,6 +411,9 @@ export function selectedPlainText(model: DocumentModel, selection: DocumentSelec
 
 export function normalizeDocument(model: DocumentModel): DocumentModel {
   const result = cloneDocument(model)
+  if (result.watermark !== undefined) {
+    if (!result.watermark.rules.length) delete result.watermark
+  }
   const normalizeBlocks = (blocks: DocumentBlock[]): DocumentBlock[] => blocks.flatMap((block) => {
     if (isDocumentStructuredBlock(block)) {
       if (block.children) block.children = normalizeBlocks(block.children)
@@ -435,6 +444,7 @@ export function normalizeDocument(model: DocumentModel): DocumentModel {
     for (const container of documentBlockChildContainers(block)) normalizeProperties(container)
   } }
   normalizeProperties(result.blocks)
+  if (result.watermark) assertDocumentWatermarkSections(result.watermark, ['first', ...result.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
   if (!textTargets(result).length) result.blocks.push(createParagraph())
   result.wordCount = textTargets(result).reduce((count, target) => count + runText(runsForTarget(result, target)).replace(/\s/g, '').length, 0)
   return result

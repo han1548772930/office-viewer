@@ -59,6 +59,7 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
     candidate.metadata.documentZoomRatio = settings.zoomRatio == null ? 1 : validateDocumentZoomRatio(settings.zoomRatio)
   }
   if (extension?.permissionRules !== undefined) candidate.permissionRules = extension.permissionRules
+  if (extension?.watermark !== undefined) candidate.watermark = extension.watermark
   const flavor = style.documentFlavor ?? 1
   if (![0, 1, 2, 3].includes(Number(flavor)) || typeof flavor !== 'number') throw new RangeError('文档模式无效。')
   candidate.metadata.documentFlavor = flavor

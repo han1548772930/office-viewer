@@ -43,7 +43,7 @@ export function documentCodeScrollRegions(layout: DocumentLayout): DocumentCodeS
       width: Math.max(1, container.width - inset - 12), height: container.height }
     const clip = container.clip ? intersect(content, container.clip) : content
     const right = Math.max(clip.x, ...owned.map(line => Math.max(line.x + line.width,
-      ...line.glyphs.map(glyph => glyph.x + glyph.width))))
+      ...line.glyphs.map(glyph => glyph.x + glyph.width), ...(line.tabBars ?? []))))
     regions.push({ key: documentCodeScrollKey(container), container, clip,
       maxScroll: container.codeWrap === false ? Math.max(0, right + 1.3 - clip.x - clip.width) : 0 })
   }
@@ -77,6 +77,7 @@ export function projectDocumentCodeScroll(layout: DocumentLayout, offsets: Docum
     const gutter = region.container.clip ? intersect(region.container, region.container.clip) : { ...region.container }
     const gutterClip = source.clip ? intersect(gutter, source.clip) : gutter
     const result = { ...source, x: source.x - offset, clip,
+      ...(source.tabBars ? { tabBars: source.tabBars.map(position => position - offset) } : {}),
       ...(source.markerStyle ? { markerStyle: { ...source.markerStyle, x: source.markerStyle.x - offset } } : {}),
       codeBlock: { ...source.codeBlock!, gutterX: source.x, gutterClip },
       glyphs: source.glyphs.map(glyph => ({ ...glyph, x: glyph.x - offset })) }

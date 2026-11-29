@@ -68,9 +68,9 @@ pub(super) fn validate_ownership(groups: &[&[Value]]) -> Result<(), ExportError>
 }
 
 #[derive(Clone, Copy)]
-struct FieldRange { start: usize, end: usize }
+pub(super) struct FieldRange { pub start: usize, pub end: usize }
 
-fn page_field_ranges(paragraphs: &[text_fields::Paragraph<'_>]) -> Result<Vec<FieldRange>, ExportError> {
+pub(super) fn page_field_ranges(paragraphs: &[text_fields::Paragraph<'_>]) -> Result<Vec<FieldRange>, ExportError> {
     let by_id = paragraphs.iter().map(|paragraph| (paragraph.id.as_str(), paragraph)).collect::<HashMap<_, _>>();
     let mut all = Vec::<(FieldRange, bool)>::new();
     for paragraph in paragraphs {
@@ -102,7 +102,7 @@ fn offset(value: &Value, key: &str) -> Result<usize, ExportError> {
         .ok_or_else(|| ExportError::invalid(format!("内容锁 {key} 必须为非负安全整数。")))
 }
 
-fn display_offset(offset: usize, ranges: &[FieldRange], ending: bool) -> Result<usize, ExportError> {
+pub(super) fn display_offset(offset: usize, ranges: &[FieldRange], ending: bool) -> Result<usize, ExportError> {
     let mut removed = 0i128;
     for range in ranges {
         let position = range.start as i128 - removed;

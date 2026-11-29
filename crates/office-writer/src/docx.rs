@@ -15,6 +15,14 @@ mod default_style;
 use default_style::RunDefaultEffects;
 #[path = "docx_story.rs"]
 mod story_writer;
+#[path = "docx_watermark.rs"]
+mod watermark_writer;
+#[path = "docx_heading.rs"]
+mod heading_writer;
+#[path = "docx_structures.rs"]
+mod structures;
+#[path = "docx_section_geometry.rs"]
+mod section_geometry;
 #[path = "docx_text_fields.rs"]
 mod text_fields;
 use text_fields::TextFieldPlan;
@@ -213,6 +221,7 @@ struct SectionHeaderFooterRefs {
     header_distance: u32,
     footer_distance: u32,
     note_properties_xml: String,
+    geometry: Option<section_geometry::Section>,
 }
 
 struct WriteContext<'a> {
@@ -242,6 +251,8 @@ struct WriteContext<'a> {
     text_fields: TextFieldPlan,
     tables: table_writer::TableWriteState,
     custom_xml_stores: BTreeSet<String>,
+    table_host_widths: HashMap<String,i64>,
+    physical_watermarks: HashMap<String, Vec<watermark_writer::PhysicalEvent>>,
 }
 
 impl<'a> WriteContext<'a> {
@@ -454,6 +465,12 @@ impl<'a> WriteContext<'a> {
             if control.start_boundary() > control.end_boundary() { return Err(ExportError::invalid("内容控件的注释引用端点顺序相反。")); }
         }
         let mut events = Vec::<(usize, usize, u8, std::cmp::Reverse<(u8, usize, usize)>, i64, String, EventScope)>::new();
+        for (order, event) in self.physical_watermarks.remove(&block_id).unwrap_or_default().into_iter().enumerate() {
+            if event.owner != self.relationship_owner { return Err(ExportError::invalid("Physical page watermark paragraph has a different native owner.")); }
+            let offset = prefix_length.checked_add(event.offset).ok_or_else(|| ExportError::invalid("Physical page watermark offset overflow."))?;
+            let rank = boundary_rank(offset, None)?;
+            events.push((offset, rank, 4, std::cmp::Reverse((0, 0, 0)), order as i64, event.xml, EventScope::Marker));
+        }
         for event in self.text_fields.take_boundaries(&block_id) {
             if event.offset < prefix_length {
                 return Err(ExportError::invalid("正文字段结果与原始编号域重叠；不能重复写出两个权威字段。"));
@@ -752,7 +769,7 @@ impl<'a> WriteContext<'a> {
                     .unwrap_or_else(|| "nextPage".to_owned());
                 if !matches!(
                     value.as_str(),
-                    "nextPage" | "continuous" | "nextColumn" | "evenPage" | "oddPage"
+                    "unspecified" | "nextPage" | "continuous" | "nextColumn" | "evenPage" | "oddPage"
                 ) {
                     return Err(ExportError::invalid(format!(
                         "Unsupported section break type {value:?}."
@@ -760,7 +777,7 @@ impl<'a> WriteContext<'a> {
                 }
                 let section = self.current_section.clone();
                 let refs = self.section_header_footer_refs.get(&section);
-                let properties = section_properties_with_headers(self.page, Some(&value), refs);
+                let properties = section_properties_with_headers(self.page, (value!="unspecified").then_some(value.as_str()), refs);
                 self.current_section = string(get(block, "id")).unwrap_or_default();
                 Ok(format!("<w:p><w:pPr>{properties}</w:pPr></w:p>"))
             }
@@ -855,6 +872,8 @@ impl<'a> WriteContext<'a> {
             properties.push_str("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"AAB3BF\"/></w:pBdr>");
         }
         let paragraph_properties = self.source_styles.block_paragraph_properties(&properties, block).map_err(ExportError::invalid)?;
+        let paragraph_properties = heading_writer::properties(paragraph_properties, block)?;
+        let paragraph_properties = structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
         let source_runs = field(block, "runs")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
@@ -1488,13 +1507,17 @@ fn comments_extended_xml(comments: &[CommentEntry]) -> String {
 }
 
 pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarning>, ExportError> {
-    let model: Value = serde_json::from_str(data)
+    let mut model: Value = serde_json::from_str(data)
         .map_err(|error| ExportError::invalid(format!("Invalid document JSON: {error}")))?;
     if string(get(&model, "kind")).as_deref() != Some("document") {
         return Err(ExportError::invalid(
             "The DOCX writer requires a document model.",
         ));
     }
+    section_geometry::migrate_legacy_section_geometry(&mut model)?;
+    let geometry=section_geometry::Plan::new(&model)?;
+    let prepared=structures::prepare_with_geometry(model,&geometry)?;
+    let model=prepared.model;
     let blocks = field(&model, "blocks")
         .and_then(Value::as_array)
         .ok_or_else(|| ExportError::invalid("The document model is missing its blocks array."))?;
@@ -1523,6 +1546,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .map_or(0, Vec::len);
     let page = page_geometry(get(&model, "page"))?;
     let section_header_footers = get(&model, "sectionHeaderFooters");
+    let mut watermarks = watermark_writer::Plan::new(&model, &geometry.sections)?;
     let title = string(get(&model, "name")).unwrap_or_else(|| "Document".to_owned());
     let core = core_properties(&model, &title);
     package.add_relationship(
@@ -1561,7 +1585,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
 
     let mut context = WriteContext {
         package,
-        warnings: Vec::new(),
+        warnings: prepared.warnings,
         list_ids: HashMap::new(),
         numbering: Vec::new(),
         sequences: SequencePlan { next_bookmark: 1, ..Default::default() },
@@ -1586,6 +1610,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         text_fields: TextFieldPlan::default(),
         tables: table_writer::TableWriteState::default(),
         custom_xml_stores: custom_xml.stores.clone(),
+        table_host_widths: prepared.table_host_widths,
+        physical_watermarks: HashMap::new(),
     };
     custom_xml.write(&mut context)?;
     if let Some(bytes) = legacy_source {
@@ -1608,7 +1634,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     context.text_fields = TextFieldPlan::prepare_groups(&mut context, &block_groups)?;
     let has_text_fields = context.text_fields.has_fields;
     let has_different_odd_even =
-        prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks)?;
+        prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks, &geometry, &mut watermarks)?;
+    context.physical_watermarks = watermarks.prepare_physical(&mut context, &block_groups)?;
     let mut body = context.blocks(blocks, None)?;
     if let Some(mapping) = context.sequences.mapping_xml.take() {
         context.package.add_xml("customXml/office-numbering.xml", "application/xml", mapping)?;
@@ -1674,6 +1701,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let declared_control_ids = get(&model, "contentControls").as_array().into_iter().flatten()
         .filter_map(|control| get(control, "id").as_str()).collect::<BTreeSet<_>>();
     let written_controls = context.used_controls.iter().filter(|id| declared_control_ids.contains(id.as_str())).count();
+    if !context.physical_watermarks.is_empty() { return Err(ExportError::invalid("DOCX_WATERMARK_UNWRITTEN: physical page anchors were not consumed by their native paragraphs.")); }
+    watermarks.write_source(&mut context)?;
     if written_controls < declared_control_count {
         return Err(ExportError::invalid(format!("DOCX_CONTENT_CONTROL_UNWRITTEN: {} content control(s) have no complete native wrapper; export cannot discard their semantics", declared_control_count - written_controls)));
     }
@@ -1687,11 +1716,16 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .package
         .add_xml("word/document.xml", DOCUMENT_CONTENT_TYPE, document_xml)?;
     let has_story_fields = section_header_footers.as_object().is_some_and(|sections| sections.values().any(|s| s["pageFields"].as_array().is_some_and(|fields| !fields.is_empty())));
-    if has_different_odd_even || has_story_fields || has_text_fields || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() {
+    let tab_default=get(get(get(&model,"metadata"),"source"),"defaultTabStopTwips");
+    let tab_settings=if tab_default.is_null(){String::new()}else{
+        let value=tab_default.as_i64().filter(|value|(1..=31680).contains(value)).ok_or_else(||ExportError::invalid("DOCX default tab stop must be an integer between 1 and 31680 twips"))?;
+        format!("<w:defaultTabStop w:val=\"{value}\"/>")
+    };
+    if has_different_odd_even || has_story_fields || has_text_fields || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
         context
             .package
-            .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &notes_settings))?;
+            .add_xml("word/settings.xml", SETTINGS_CONTENT_TYPE, settings_xml(has_different_odd_even, &format!("{notes_settings}{tab_settings}")))?;
         context.relationship(REL_SETTINGS, "settings.xml", false)?;
     }
     // Package global resources after body, tables, stories, notes and comments
@@ -1751,7 +1785,9 @@ fn section_properties_with_headers(
     section_type: Option<&str>,
     header_footer_refs: Option<&SectionHeaderFooterRefs>,
 ) -> String {
-    let orientation = if page.width > page.height {
+    let geometry=header_footer_refs.and_then(|refs|refs.geometry.as_ref());
+    let page=geometry.map_or(page,|geometry|geometry.page);
+    let orientation = if geometry.map_or(page.width > page.height,|geometry|geometry.orientation=="landscape") {
         " w:orient=\"landscape\""
     } else {
         ""
@@ -1776,8 +1812,10 @@ fn section_properties_with_headers(
         header_footer.push_str(&section_refs.note_properties_xml);
     }
     let title_page = if header_footer_refs.is_some_and(|r| r.different_first_page) { "<w:titlePg/>" } else { "" };
+    let columns=geometry.map_or_else(String::new,section_geometry::Section::columns_xml);
+    let numbering=geometry.and_then(|geometry|geometry.page_start).map(|start|format!("<w:pgNumType w:start=\"{start}\"/>")).unwrap_or_default();
     format!(
-        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{title_page}</w:sectPr>",
+        "<w:sectPr>{header_footer}{section_type}<w:pgSz w:w=\"{}\" w:h=\"{}\"{orientation}/><w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>{numbering}{columns}{title_page}</w:sectPr>",
         page.width, page.height, page.top, page.right, page.bottom, page.left,
         header_footer_refs.map_or(720, |r| r.header_distance), header_footer_refs.map_or(720, |r| r.footer_distance),
     )
@@ -1789,6 +1827,8 @@ fn prepare_section_header_footers(
     first_setup: &Value,
     note_settings: &Value,
     blocks: &[Value],
+    geometry: &section_geometry::Plan,
+    watermarks: &mut watermark_writer::Plan,
 ) -> Result<bool, ExportError> {
     let mut section_ids = vec![("first".to_owned(), first_setup)];
     section_ids.extend(
@@ -1799,6 +1839,8 @@ fn prepare_section_header_footers(
     );
     let mut has_different_odd_even = false;
     let mut next_part = 1usize;
+    let materialize_headers = watermarks.materialize_headers();
+    let mut effective_headers = HashMap::<&str, (String, Vec<Value>, Value)>::new();
     for (section_index, (section_id, setup)) in section_ids.iter().enumerate() {
         let value = get(sections, section_id);
         let legacy_linked = section_index > 0
@@ -1819,9 +1861,10 @@ fn prepare_section_header_footers(
         let mut refs = SectionHeaderFooterRefs {
             references: Vec::new(),
             different_first_page,
-            header_distance: twips(get(setup, "marginHeader").as_f64().unwrap_or(48.0)),
-            footer_distance: twips(get(setup, "marginFooter").as_f64().unwrap_or(48.0)),
+            header_distance: geometry.section(section_id)?.header,
+            footer_distance: geometry.section(section_id)?.footer,
             note_properties_xml: note_writer::section_properties(setup, note_settings)?,
+            geometry: Some(geometry.section(section_id)?.clone()),
         };
         for (story, page_type, field_name, relationship_type, content_type) in [
             ("header", "default", "header", REL_HEADER, HEADER_CONTENT_TYPE),
@@ -1832,6 +1875,17 @@ fn prepare_section_header_footers(
             ("footer", "even", "evenPageFooter", REL_FOOTER, FOOTER_CONTENT_TYPE),
         ] {
             let linked = section_index > 0 && get(story_links, field_name).as_bool().unwrap_or(legacy_linked);
+            if story == "header" && materialize_headers {
+                if !linked {
+                    effective_headers.insert(field_name, (string(get(value, field_name)).unwrap_or_default(), page_fields_for_story(value, field_name).into_iter().cloned().collect(), get(get(value, "storyContent"), field_name).clone()));
+                }
+                let (text, fields, content) = effective_headers.get(field_name).cloned().unwrap_or_else(|| (String::new(), Vec::new(), Value::Null));
+                let fields = fields.iter().collect::<Vec<_>>();
+                let part_number = next_part;
+                add_header_footer_part(context, &mut refs, &mut next_part, story, page_type, &text, &fields, &content, relationship_type, content_type)?;
+                watermarks.append_header(context.package, &format!("word/header{part_number}.xml"), section_id, section_index as u32, field_name, linked, geometry.section(section_id)?.page)?;
+                continue;
+            }
             if linked { continue; }
             // Dormant first/even variants are native parts too; toggling their option must not discard content.
             let text = string(get(value, field_name)).unwrap_or_default();
@@ -2022,10 +2076,10 @@ fn page_geometry(value: &Value) -> Result<PageGeometry, ExportError> {
             "Document page dimensions must fit Word's 0.5 to 22 inch page range.",
         ));
     }
-    let top = twips(positive(get(value, "marginTop"), 72.0));
-    let right = twips(positive(get(value, "marginRight"), 72.0));
-    let bottom = twips(positive(get(value, "marginBottom"), 72.0));
-    let left = twips(positive(get(value, "marginLeft"), 72.0));
+    let top = twips(nonnegative(get(value, "marginTop"), 72.0));
+    let right = twips(nonnegative(get(value, "marginRight"), 72.0));
+    let bottom = twips(nonnegative(get(value, "marginBottom"), 72.0));
+    let left = twips(nonnegative(get(value, "marginLeft"), 72.0));
     let page = PageGeometry {
         width: page_width as u32,
         height: page_height as u32,

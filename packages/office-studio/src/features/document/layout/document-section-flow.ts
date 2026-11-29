@@ -4,6 +4,7 @@ import { documentEffectiveSectionSetup, type EffectiveDocumentSectionSetup } fro
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds, resolveSectionHeaderFooter } from '../services/section-header-footer'
 import { PAGE_GAP, PAGE_INSET, type LayoutColumn, type LayoutFlowLocation, type LayoutPage, type LayoutSection } from './document-layout-types'
 import { documentImageWrapBands, type DocumentImageObstacle } from './document-image-layout'
+import { documentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 
 const EPSILON = 1e-6
 const equal = (left: number, right: number) => Math.abs(left - right) < EPSILON
@@ -12,15 +13,22 @@ export interface DocumentFlowPageFrame extends Pick<LayoutPage, 'index' | 'x' | 
   /** A partial first note column can defer an indivisible object to a full continuation page. */
   maximumContentHeight?: number
   columnCount?: number; columnGap?: number
+  columnProperties?: DocumentSectionColumn[]
+  /** A trial can narrow section capacity while retaining physical page/margin anchors. */
+  sectionFrame?: { x: number; y: number; width: number; height: number }
 }
 
 export interface DocumentSectionFlowOptions {
+  /** Internal replay starts at the real owner, without replaying earlier pages. */
+  initialSectionId?: string
   reservedPageBottom?: ReadonlyMap<number, number>
   pageFrame?: (localIndex: number) => DocumentFlowPageFrame
   referencePageFloors?: ReadonlyMap<string, number>
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
   onPageStart?: (flow: DocumentSectionFlow) => void
 }
+
+export class DocumentColumnBalanceOverflow extends Error {}
 
 export interface DocumentAuxiliaryFlowSegment {
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
@@ -47,17 +55,20 @@ export class DocumentSectionFlow {
   private readonly populatedPages = new Set<number>()
   private readonly populatedColumns = new Set<LayoutColumn>()
   private readonly maximumHeights = new Map<number, number>()
-  private readonly frameColumns = new Map<number, { count: number; gap: number }>()
+  private readonly frameColumns = new Map<number, { count: number; gap: number; columns?: DocumentSectionColumn[] }>()
+  private readonly sectionFrames = new Map<number, { x: number; y: number; width: number; height: number }>()
   private auxiliarySegment?: DocumentAuxiliaryFlowSegment
   private readonly columnInsets: Array<{ left: number; right: number }> = []
   private readonly columnBases = new Map<LayoutColumn, { x: number; width: number }>()
   private readonly imageObstacles = new Map<number, DocumentImageObstacle[]>()
+  private readonly imageObstacleOwners = new WeakMap<DocumentImageObstacle, string>()
 
   constructor(private readonly model: DocumentModel, private readonly options: DocumentSectionFlowOptions = {}) {
     const ids = documentSectionIds(model)
     this.settings = new Map(ids.map(id => [id, documentEffectiveSectionSetup(model, id)]))
     this.oddEvenSections = new Set(ids.filter(id => resolveSectionHeaderFooter(model, id).differentOddEven))
-    this.config = this.settings.get(DEFAULT_DOCUMENT_SECTION_ID)!
+    this.config = this.settings.get(options.initialSectionId ?? DEFAULT_DOCUMENT_SECTION_ID)!
+    if (!this.config) throw new RangeError('均衡重排的原始节不存在。')
     this.numberingStart = this.config.pageNumberStart ?? 1
     this.logicalPageNumber = this.numberingStart
     this.firstSectionPages.set(this.config.sectionId, 0)
@@ -69,7 +80,8 @@ export class DocumentSectionFlow {
   }
 
   get paginationEnabled(): boolean { return documentUsesTraditionalPagination(this.model) }
-  addImageObstacle(obstacle: DocumentImageObstacle): void {
+  addImageObstacle(obstacle: DocumentImageObstacle, ownerId?: string): void {
+    if (ownerId !== undefined) this.imageObstacleOwners.set(obstacle, ownerId)
     const items = this.imageObstacles.get(this.page.index) ?? []
     items.push(obstacle); this.imageObstacles.set(this.page.index, items)
   }
@@ -137,7 +149,47 @@ export class DocumentSectionFlow {
 
   /** Independent column contents share parent physical frames, rather than creating document pages. */
   fork(pageFrame: NonNullable<DocumentSectionFlowOptions['pageFrame']>): DocumentSectionFlow {
-    return new DocumentSectionFlow(this.model, { pageFrame })
+    return new DocumentSectionFlow(this.model, { pageFrame, initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors })
+  }
+
+  /** Replay uses the ordinary layout engine. Keeps still see the real physical
+   * capacity, while only this final fragment's usable height is reduced. */
+  columnBalanceTrial(height: number, replacedImageOwners: ReadonlySet<string> = new Set()): DocumentSectionFlow {
+    if (!Number.isFinite(height) || height <= 0 || height > this.section.height + EPSILON) throw new RangeError('均衡试排高度无效。')
+    const section = this.section, page = this.page, fullHeight = this.fullPageContentHeight
+    const columns = section.columns.map((column, index) => ({ width: column.width,
+      paddingEnd: index + 1 === section.columns.length ? 0 : Math.max(0, section.columns[index + 1]!.x - column.x - column.width) }))
+    const trial = new DocumentSectionFlow(this.model, {
+      initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
+      pageFrame: local => {
+        if (local > 0) throw new DocumentColumnBalanceOverflow()
+        return { ...page, content: { ...page.content }, sectionFrame: { x: section.x, y: section.y, width: section.width, height }, columnProperties: columns, maximumContentHeight: fullHeight }
+      },
+      beforePageOverflow: () => { throw new DocumentColumnBalanceOverflow() },
+    })
+    for (const obstacle of this.imageObstacles.get(page.index) ?? []) {
+      const owner = this.imageObstacleOwners.get(obstacle)
+      if (owner === undefined || !replacedImageOwners.has(owner)) trial.addImageObstacle({ ...obstacle }, owner)
+    }
+    return trial
+  }
+
+  /** Commit only completed derived geometry; persistent content is untouched. */
+  commitColumnBalance(candidate: LayoutSection, trial?: DocumentSectionFlow): void {
+    if (candidate.columns.length !== this.section.columns.length || candidate.columns.some((column, index) =>
+      !equal(column.width, this.section.columns[index]!.width) || !equal(column.x, this.section.columns[index]!.x))) throw new RangeError('均衡结果不属于当前栏几何。')
+    let last = 0
+    this.section.columns.forEach((column, index) => {
+      column.usedHeight = candidate.columns[index]!.usedHeight; column.full = false
+      this.populatedColumns.delete(column)
+      if (column.usedHeight > EPSILON) { this.populatedColumns.add(column); last = index }
+    })
+    this.section.usedHeight = candidate.usedHeight
+    this.column = this.section.columns[last]!; this.cursor = this.column.y + this.column.usedHeight
+    if (trial) {
+      this.imageObstacles.delete(this.page.index)
+      for (const obstacle of trial.imageObstacles.get(trial.page.index) ?? []) this.addImageObstacle({ ...obstacle }, trial.imageObstacleOwners.get(obstacle))
+    }
   }
 
   private applyColumnInsets(column: LayoutColumn): void {
@@ -169,7 +221,7 @@ export class DocumentSectionFlow {
   beginAuxiliarySegment(segment: DocumentAuxiliaryFlowSegment): void {
     const top = this.section.y + this.section.usedHeight
     this.auxiliarySegment = segment
-    this.config = { ...this.config, columnCount: 1, columnGap: 0, columnSeparator: 'none' }
+    this.config = { ...this.config, columnCount: 1, columnGap: 0, columns: [{ width: this.page.content.width, paddingEnd: 0 }], columnSeparator: 'none' }
     this.activateSection(this.createSection(this.page, top))
   }
 
@@ -253,9 +305,11 @@ export class DocumentSectionFlow {
   columnsChange(sectionId: string): boolean {
     const config = this.settings.get(sectionId)
     if (!config) throw new RangeError(`Unknown document section: ${sectionId}`)
-    const width = (config.page.width - config.page.marginLeft - config.page.marginRight - config.columnGap * (config.columnCount - 1)) / config.columnCount
-    return config.columnCount !== this.section.columns.length || !equal(config.columnGap, this.config.columnGap)
-      || this.section.columns.some(column => !equal(column.width, width))
+    let start = this.page.content.x
+    return config.columns.length !== this.section.columns.length || config.columns.some((expected, index) => {
+      const column = this.section.columns[index]!, changed = !equal(column.width, expected.width) || !equal(column.x, start)
+      start += expected.width + expected.paddingEnd; return changed
+    })
   }
 
   startSection(sectionId: string, type: DocumentSectionBreakType): void {
@@ -265,7 +319,7 @@ export class DocumentSectionFlow {
     const previousNumber = this.logicalPageNumber, previousColumn = this.column.index, previousTop = this.section.y
     const physicalCompatible = this.compatiblePage(config, false), marginsCompatible = this.compatiblePage(config, true)
     const bottom = this.section.y + this.section.usedHeight
-    const columnsFit = this.page.content.width - config.columnGap * (config.columnCount - 1) > 0
+    const columnsFit = config.columns.length > 0 && config.columns.every(column => column.width > 0)
     const reusePageBoundary = !this.populatedPages.has(this.page.index) && this.boundary === 'page'
       && (sectionType === 'nextPage' || sectionType === 'continuous')
     this.config = config
@@ -318,29 +372,32 @@ export class DocumentSectionFlow {
     const reserved = this.options.reservedPageBottom?.get(page.index) ?? 0
     if (!Number.isFinite(reserved) || reserved < 0 || reserved > page.content.height) throw new RangeError('脚注预留空间必须位于真实页面内容高度内。')
     this.maximumHeights.set(page.index, frame?.maximumContentHeight ?? page.content.height - reserved)
-    if (frame?.columnCount !== undefined) this.frameColumns.set(page.index, { count: frame.columnCount, gap: frame.columnGap ?? 0 })
+    if (frame?.sectionFrame) this.sectionFrames.set(page.index, { ...frame.sectionFrame })
+    if (frame?.columnCount !== undefined || frame?.columnProperties) this.frameColumns.set(page.index, { count: frame.columnProperties?.length ?? frame.columnCount!, gap: frame.columnGap ?? 0, columns: frame.columnProperties })
     this.pages.push(page)
     return page
   }
 
   private activatePage(page: LayoutPage): void {
     this.page = page
-    this.activateSection(this.createSection(page, page.content.y))
+    this.activateSection(this.createSection(page, this.sectionFrames.get(page.index)?.y ?? page.content.y))
   }
 
   private createSection(page: LayoutPage, y: number): LayoutSection {
-    const frame = this.frameColumns.get(page.index), count = this.auxiliarySegment ? 1 : frame?.count ?? this.config.columnCount,
-      gap = this.auxiliarySegment ? 0 : frame?.gap ?? this.config.columnGap
-    const available = page.content.width - gap * (count - 1)
-    if (available <= 0) throw new RangeError('Section columns and gaps must leave a positive content width')
-    const width = available / count
+    const frame = this.frameColumns.get(page.index)
+    const bounds = this.sectionFrames.get(page.index) ?? page.content
+    const dimensions = this.auxiliarySegment ? [{ width: page.content.width, paddingEnd: 0 }]
+      : frame ? documentSectionColumns({ columnCount: frame.count, columnGap: frame.gap, columnProperties: frame.columns }, bounds.width)
+        : documentSectionColumns({ columnProperties: this.config.columns }, bounds.width)
     const reserved = this.options.reservedPageBottom?.get(page.index) ?? 0
-    const height = Math.max(0, page.content.y + page.content.height - reserved - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y)
-    const columns = Array.from({ length: count }, (_, index): LayoutColumn => ({
-      index, x: page.content.x + index * (width + gap), y, width, height, usedHeight: 0, full: false,
-    }))
+    const height = Math.max(0, bounds.y + bounds.height - reserved - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y)
+    let x = bounds.x
+    const columns = dimensions.map((column, index): LayoutColumn => {
+      const result = { index, x, y, width: column.width, height, usedHeight: 0, full: false }
+      x += column.width + column.paddingEnd; return result
+    })
     const section: LayoutSection = { fragment: this.fragment++, sectionId: this.config.sectionId,
-      x: page.content.x, y, width: page.content.width, height, columns, usedHeight: 0,
+      x: bounds.x, y, width: bounds.width, height, columns, usedHeight: 0,
       hasExplicitColumnBreak: false, columnSeparator: this.config.columnSeparator }
     page.sections.push(section)
     return section

@@ -151,6 +151,22 @@ pub(super) fn content_groups(table: &Value) -> Result<Vec<ContentGroup<'_>>, Exp
     Ok(groups)
 }
 
+pub(super) struct ProjectionCell{pub row:usize,pub cell:usize,pub inner_width:f64}
+/// Borrow the same validated merged grid, native column rounding and inherited
+/// margins as the actual table writer; never infer a column from cell order.
+pub(super) fn projection_cells(table:&Value,available:f64)->Result<Vec<ProjectionCell>,ExportError>{
+    let grid=grid(table)?;
+    let widths=widths(table,grid.column_count,(available*15.0).round()as i64)?;
+    let mut output=Vec::new();
+    for (row,cells) in grid.rows.iter().enumerate(){for anchor in cells.iter().filter(|anchor|anchor.row==row){
+        let width=widths[anchor.column..anchor.column+anchor.col_span].iter().sum::<i64>();
+        let margins=styles::margins(table,Some(anchor.cell))?;
+        let inner=(width-((margins[1]+margins[3])*15.0).round()as i64).max(1);
+        output.push(ProjectionCell{row,cell:anchor.cell_index,inner_width:inner as f64/15.0});
+    }}
+    Ok(output)
+}
+
 pub(super) fn validate_document_tables(blocks: &[Value]) -> Result<(), ExportError> {
     fn visit(blocks: &[Value], depth: usize, count: &mut usize, slots: &mut usize) -> Result<(), ExportError> {
         for block in blocks {
@@ -227,7 +243,9 @@ pub(super) fn write(context: &mut WriteContext<'_>, block: &Value, available: Op
     let rows = get(table, "rows").as_array().ok_or_else(|| ExportError::invalid("DOCX table rows are missing"))?;
     let header_rows = integer(table.get("headerRowCount"), Some(0), "headerRowCount")?;
     if header_rows > rows.len() { return Err(ExportError::invalid("DOCX table headerRowCount exceeds its actual rows")); }
-    let available = available.unwrap_or(i64::from(context.page.width.saturating_sub(context.page.left + context.page.right).max(1)));
+    let available = available.or_else(||get(block,"id").as_str().and_then(|id|context.table_host_widths.get(id).copied()))
+        .or_else(||(context.relationship_owner=="word/document.xml").then(||context.section_header_footer_refs.get(&context.current_section).and_then(|refs|refs.geometry.as_ref()).map(|geometry|(geometry.body_width()*15.0).round()as i64)).flatten())
+        .unwrap_or(i64::from(context.page.width.saturating_sub(context.page.left + context.page.right).max(1)));
     let widths = widths(table, grid.column_count, available)?;
     let width = widths.iter().try_fold(0i64, |sum, value| sum.checked_add(*value)).filter(|width| *width <= 2_147_483_647)
         .ok_or_else(|| ExportError::invalid("DOCX table width exceeds the native range"))?;

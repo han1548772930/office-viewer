@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import { afterEach, test, vi } from 'vitest'
+vi.mock('../src/features/sheet-images/sheet-image-io.ts', () => ({ prepareSheetImageResources: vi.fn(async resources => resources), decodeSheetImageSource: vi.fn(async () => ({ naturalWidth: 10, naturalHeight: 10, src: 'decoded' })) }))
+import { prepareSheetPrint } from '../src/features/sheet-print/sheet-print-preparation.ts'
+import { prepareSheetImageResources, decodeSheetImageSource } from '../src/features/sheet-images/sheet-image-io.ts'
+import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
+import { defaultCellStyle } from '../src/domain/model.ts'
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+function sample() {
+  const workbook = createBlankWorkbook(); workbook.id = 'prepare'; const sheet = workbook.sheets[0]; sheet.id = workbook.activeSheetId = 's'; sheet.defaultRowHeight = 20; sheet.defaultColumnWidth = 40; sheet.rowCount = 20; sheet.columnCount = 20
+  sheet.cells['0:0'] = createCell(0, 0, 'Data'); const settings = createSheetPrintSettings(); settings.layout.freeze = []
+  const load = vi.fn(async () => []); vi.stubGlobal('document', { fonts: { ready: Promise.resolve(), load } })
+  return { workbook, sheet, settings, load }
+}
+test('exact resolved targets are authorized before media work and reauthorized on publication', async () => {
+  const { workbook, settings } = sample(), check = vi.fn(), output = await prepareSheetPrint(workbook, settings, { assertPrintTargets: check })
+  assert.equal(check.mock.calls.length, 2); assert.ok(check.mock.calls[0][0].every(target => target.sheetId === 's')); output.dispose(); output.dispose()
+})
+test('native unresolved print semantics refuse fallback until explicitly replaced', async () => {
+  const { workbook, sheet, settings } = sample(); sheet.metadata = { printOfficeSource: { version: 1, baseline: { layout: { ...settings.layout }, render: { ...settings.render } }, unresolved: ['SHEET_PRINT_NATIVE_DYNAMIC_AREA'] } }
+  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_UNRESOLVED/)
+  settings.sheets = { s: { printAreas: [{ startRow: 0, endRow: 2, startCol: 0, endCol: 2 }] } }; const output = await prepareSheetPrint(workbook, settings); output.dispose()
+})
+test('a merged cell image prepares its owner even when the requested range starts inside the merge', async () => {
+  const { workbook, sheet, settings } = sample(), resource = { id: 'merged', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10, height: 10 }
+  sheet.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]; sheet.cells['0:0'].image = { resource }
+  settings.layout.area = 'CurrentSelection'; const output = await prepareSheetPrint(workbook, settings, { selections: [{ sheetId: 's', ranges: [{ startRow: 0, endRow: 0, startCol: 1, endCol: 1 }] }] })
+  assert.equal(prepareSheetImageResources.mock.calls.length, 1); const source = output.imageSource(resource); assert.equal(source.src, 'decoded'); output.dispose(); assert.equal(source.src, '')
+})
+test('out-of-range unsupported shapes cannot block a safe selected print area', async () => {
+  const { workbook, sheet, settings } = sample(); sheet.shapes = [{ id: 'offpage', sheetId: 's', geometry: { width: 20, height: 20, matrix: { a: 1, b: 0, c: 0, d: 1, e: 400, f: 400 } }, source: { kind: 'preset', preset: 'unmapped' } }]
+  settings.layout.area = 'CurrentSelection'; const output = await prepareSheetPrint(workbook, settings, { selections: [{ sheetId: 's', ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }] }] }); output.dispose()
+})
+test('decoded media memory is preflighted before an oversized image decode', async () => {
+  const { workbook, sheet, settings } = sample(); sheet.cells['0:0'].image = { resource: { id: 'large', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10000, height: 10000 } }
+  await assert.rejects(prepareSheetPrint(workbook, settings, { maxWorkingBytes: 1024 * 1024 }), /SHEET_PRINT_LIMIT/); assert.equal(decodeSheetImageSource.mock.calls.length, 0)
+})
+test('font cancellation settles even if the browser font promise never resolves', async () => {
+  const { workbook, settings, load } = sample(), controller = new AbortController(); load.mockImplementation(() => new Promise(() => {}))
+  const output = prepareSheetPrint(workbook, settings, { signal: controller.signal }); while (!load.mock.calls.length) await new Promise(resolve => setTimeout(resolve, 0))
+  controller.abort(); await assert.rejects(output, /取消/)
+})
+test('rich text fonts are prepared alongside the cell base font', async () => {
+  const { workbook, sheet, settings, load } = sample(); sheet.cells['0:0'].style = defaultCellStyle(); sheet.cells['0:0'].richText = [{ text: 'Data', fontFamily: 'Print Font', fontSize: 20, bold: true }]
+  const output = await prepareSheetPrint(workbook, settings); assert.ok(load.mock.calls.some(([font]) => font.includes('Print Font') && font.includes('20'))); output.dispose()
+})

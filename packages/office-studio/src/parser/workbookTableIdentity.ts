@@ -49,7 +49,10 @@ export function restoreWorkbookTableIdentities(workbook: WorkbookModel, rawTable
   // All identities have been resolved before touching any table or binding.
   for (const plan of plans) {
     plan.table.id = plan.id
+    if (plan.table.totalsRowSource) plan.table.totalsRowSource.columns = Object.fromEntries(Object.entries(plan.table.totalsRowSource.columns).map(([id, source]) => [plan.columns.get(id) ?? id, source]))
     for (const column of plan.table.columns) column.id = plan.columns.get(column.id)!
+    if (plan.table.sortInfo) plan.table.sortInfo = { ...plan.table.sortInfo, criteria: plan.table.sortInfo.criteria.map(criterion => ({ ...criterion,
+      columnId: plan.columns.get(criterion.columnId) ?? criterion.columnId })) }
   }
   for (const slicer of workbook.slicers ?? []) if (slicer.tableId) {
     const plan = byPreviousId.get(slicer.tableId)

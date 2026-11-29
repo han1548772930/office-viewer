@@ -9,6 +9,7 @@ import { publicDocumentRecord } from './document-input-common'
 import { documentBodyIdentity, documentBodyOffset } from './document-body-types'
 import type { OfficeDocumentSnapshotSource } from './document-snapshot-types'
 import type { UniverBodyRecord } from './document-body-style'
+import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
 
 const SCOPES = ['document', 'section', 'paragraph', 'entity'] as const
 const ACTIONS = ['view', 'edit', 'copy', 'comment', 'print', 'export'] as const
@@ -75,6 +76,7 @@ export function readOfficeDocumentSnapshotSource(value: unknown): OfficeDocument
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
     'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds']) if (metadata) delete metadata[key]
   return { version: 1, ...(metadata === undefined ? {} : { metadata }),
+    ...(raw.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(raw.watermark) }),
     ...(raw.permissionRules === undefined ? {} : { permissionRules: permissionRules(raw.permissionRules) }),
     ...(raw.comments === undefined ? {} : { comments: comments(raw.comments) }) }
 }

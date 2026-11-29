@@ -368,3 +368,853 @@ test('a single-row smart filter extends downward without absorbing adjacent colu
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
 })
+
+async function seedStructuredTable(page: Page): Promise<void> {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI, studio } = await import(path) as Runtime
+    const book = officeAPI.createWorkbook({ id: 'toolbar-structured-table', name: '表格筛选' }), sheet = book.getActiveSheet()!
+    sheet.getRange('C3:E8').setValues([['Region', 'Sales', 'ID'], ['East', 30, 'a'], ['West', 10, 'b'], ['East', 20, 'c'], ['West', 40, 'd'], ['TOTAL', 100, 'summary']])
+    sheet.getRange('H1:H2').setValues([['Other filter'], ['keep']]); sheet.setAutoFilter('H1:H2')
+    studio.executeCommandSync('sheet.command.add-table', { unitId: book.getId(), sheetId: sheet.getSheetId(), id: 'orders', name: 'Orders', range: 'C3:E8' })
+    const saved = book.save(), table = saved.tables![0]!
+    table.showTotalsRow = true; table.columns[1]!.showFilterButton = false
+    officeAPI.createWorkbook({ ...saved, id: 'toolbar-structured-table-live' })
+  })
+  await expect(page.locator('[data-filter-table="orders"][data-filter-column="2"]')).toBeVisible()
+}
+
+test('structured table header applies and clears its own values while preserving worksheet filter and totals', async ({ page }) => {
+  await seedStructuredTable(page)
+  const initial = await snapshot(page), depth = await historyState(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await expect(panel).toBeVisible(); await expect(panel.getByRole('textbox', { name: '排序筛选数据区域' })).toHaveValue('C3:E8')
+  await expect(panel.getByRole('textbox', { name: '排序筛选数据区域' })).toHaveAttribute('readonly')
+  await expect(panel.getByRole('checkbox', { name: 'TOTAL', exact: true })).toHaveCount(0)
+  await panel.getByRole('checkbox', { name: 'West', exact: true }).uncheck()
+  await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 6])
+  expect((await snapshot(page)).sheets[0]!.autoFilter).toEqual(initial.sheets[0]!.autoFilter)
+  expect((await snapshot(page)).sheets[0]!.cells['7:2']).toEqual(initial.sheets[0]!.cells['7:2'])
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  await panel.getByRole('button', { name: '清除此列条件', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([])
+  await panel.getByRole('button', { name: '重新应用筛选', exact: true }).click()
+  expect((await historyState(page)).undo).toBe(depth.undo + 2)
+})
+
+test('table sorting starts on the active column and keeps title/totals with one undo record', async ({ page }) => {
+  await seedStructuredTable(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('D4'); await name.press('Enter')
+  const before = await snapshot(page), depth = await historyState(page)
+  await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序', exact: true }).click()
+  await page.getByRole('menuitem', { name: '自定义排序', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await expect(panel).toBeVisible(); await expect(page.getByRole('dialog', { name: '排序区域', exact: true })).toHaveCount(0)
+  await expect(panel.locator('.data-sort-key').first()).toContainText('Sales')
+  await expect(panel.getByRole('switch', { name: '排序包含标题行', exact: true })).toBeDisabled()
+  await panel.getByRole('button', { name: '应用排序', exact: true }).click()
+  await expect(panel.getByRole('status')).toContainText('已完成排序')
+  const sorted = await snapshot(page)
+  expect([3, 4, 5, 6].map(row => sorted.sheets[0]!.cells[`${row}:4`]?.value)).toEqual(['b', 'c', 'a', 'd'])
+  expect(sorted.sheets[0]!.cells['2:2']).toEqual(before.sheets[0]!.cells['2:2'])
+  expect(sorted.sheets[0]!.cells['7:2']).toEqual(before.sheets[0]!.cells['7:2'])
+  expect(sorted.tables![0]!.sortInfo?.criteria[0]!.columnId).toBe(before.tables![0]!.columns[1]!.id)
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  await panel.locator('.ant-modal-close').click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  expect((await snapshot(page)).tables![0]!.sortInfo).toBeUndefined()
+})
+
+test('table filter button visibility preserves criteria and draft cancellation preserves model and history', async ({ page }) => {
+  await seedStructuredTable(page)
+  await expect(page.locator('[data-filter-table="orders"][data-filter-column="3"]')).toHaveCount(0)
+  const before = await snapshot(page), depth = await historyState(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('checkbox', { name: 'East', exact: true }).uncheck(); await panel.locator('.ant-modal-close').click()
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const table = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getTableById('orders')!
+    table.setFilterCriteria(0, { kind: 'values', selectedItems: ['East'] }); table.setShowAutoFilter(false)
+  })
+  await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0)
+  expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 6])
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('C4'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: '筛选', exact: true }).click()
+  await expect(page.locator('[data-filter-table="orders"][data-filter-column="2"]')).toBeVisible()
+  expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 6])
+  expect((await snapshot(page)).sheets[0]!.autoFilter).toEqual(before.sheets[0]!.autoFilter)
+})
+
+test('headerless table filters include row zero through the shared panel and preserve totals on reopen', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const saved = officeAPI.getActiveWorkbook()!.save(), sheet = saved.sheets[0]!, table = saved.tables![0]!
+    const cells: typeof sheet.cells = {}
+    for (let row = 3; row <= 7; row++) for (let column = 2; column <= 4; column++) {
+      const cell = sheet.cells[`${row}:${column}`]!
+      cells[`${row - 3}:${column}`] = { ...cell, id: `${row - 3}:${column}`, row: row - 3 }
+    }
+    sheet.cells = cells; sheet.autoFilter = undefined
+    table.range = { startRow: 0, endRow: 4, startCol: 2, endCol: 4 }; table.showHeaderRow = false
+    officeAPI.createWorkbook({ ...saved, id: 'toolbar-headerless-table' })
+  })
+  await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
+  await name.fill('C1'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: '筛选选项', exact: true }).click()
+  await page.getByRole('menuitem', { name: '筛选条件', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('checkbox', { name: 'East', exact: true }).uncheck(); await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([0, 2])
+  expect((await snapshot(page)).sheets[0]!.cells['4:2']?.value).toBe('TOTAL')
+  await panel.locator('.ant-modal-close').click()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.createWorkbook({ ...officeAPI.getActiveWorkbook()!.save(), id: 'toolbar-headerless-table-reopened' })
+  })
+  expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([0, 2])
+})
+
+async function openStructuredCondition(page: Page): Promise<Locator> {
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'Sales')
+  await option(page, panel.getByRole('combobox', { name: '筛选方式', exact: true }), '表格日期、动态与逻辑条件')
+  return panel
+}
+
+test('structured condition form applies average/top-N over data only and restores the typed rule when reopened', async ({ page }) => {
+  await seedStructuredTable(page)
+  let panel = await openStructuredCondition(page)
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 类型', exact: true }), '数字')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 比较', exact: true }), '高于平均值')
+  const before = await historyState(page)
+  await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 5])
+  expect((await historyState(page)).undo).toBe(before.undo + 1)
+  await panel.locator('.ant-modal-close').click()
+  panel = await openStructuredCondition(page)
+  await expect(panel.getByRole('combobox', { name: '表格条件 1 比较', exact: true }).locator('..')).toContainText('高于平均值')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 比较', exact: true }), '前 N 项（包含并列）')
+  const count = panel.getByRole('spinbutton', { name: '表格条件 1 数值', exact: true })
+  await count.fill('1'); await count.press('Tab')
+  await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([3, 4, 5])
+  expect((await snapshot(page)).tables![0]!.autoFilter?.columns[3]).toEqual({ kind: 'tableCondition', filterInfo: { conditionType: 'number', compareType: 'topN', expectedValue: 1 } })
+})
+
+test('nested condition Form edits real AND/OR predicates and preserves them through undo/redo', async ({ page }) => {
+  await seedStructuredTable(page)
+  const panel = await openStructuredCondition(page)
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 类型', exact: true }), '逻辑组合')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1.1 类型', exact: true }), '数字')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1.1 比较', exact: true }), '大于')
+  await panel.getByRole('spinbutton', { name: '表格条件 1.1 数值', exact: true }).fill('20')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1.2 类型', exact: true }), '逻辑组合')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1.2 比较', exact: true }), '或者（OR）')
+  for (const [path, value] of [['1.2.1', '10'], ['1.2.2', '40']]) {
+    await option(page, panel.getByRole('combobox', { name: `表格条件 ${path} 类型`, exact: true }), '数字')
+    await panel.getByRole('spinbutton', { name: `表格条件 ${path} 数值`, exact: true }).fill(value)
+  }
+  const before = await historyState(page)
+  await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([3, 4, 5])
+  const filtered = await snapshot(page)
+  expect((await historyState(page)).undo).toBe(before.undo + 1)
+  await panel.locator('.ant-modal-close').click()
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables![0]!.autoFilter).toBeUndefined()
+  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  expect((await snapshot(page)).tables![0]!.autoFilter).toEqual(filtered.tables![0]!.autoFilter)
+})
+
+test('date condition keeps invalid ISO and composition drafts and applies the Excel compatibility date after composition ends', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D4:D7').setValues([[59], [60], [61], [61.5]])
+  })
+  const panel = await openStructuredCondition(page)
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 类型', exact: true }), '日期')
+  await option(page, panel.getByRole('combobox', { name: '表格条件 1 日期输入方式', exact: true }), 'ISO日期时间（含1900兼容日）')
+  const input = panel.getByRole('textbox', { name: '表格条件 1 比较值', exact: true }), before = await snapshot(page), history = await historyState(page)
+  await input.fill('2026-02-30'); await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect(panel.getByRole('alert')).toBeVisible(); await expect(input).toHaveValue('2026-02-30')
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(history)
+  await input.dispatchEvent('compositionstart'); await input.fill('1900-02-29')
+  await expect(input).toBeEnabled(); await expect(panel.getByRole('button', { name: '应用筛选', exact: true })).toBeDisabled()
+  expect(await snapshot(page)).toEqual(before)
+  await input.dispatchEvent('compositionend'); await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([3, 5, 6])
+  expect((await snapshot(page)).tables![0]!.autoFilter?.columns[3]).toEqual({ kind: 'tableCondition', filterInfo: { conditionType: 'date', compareType: 'equal', expectedValue: '1900-02-29' } })
+})
+
+test('table left-column insertion shifts the trailing row band, closes the old owner and retains one undo/redo identity', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('H4').setValue('tail'); sheet.getRange('C1').setValue('above')
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('button', { name: '在左侧插入表格列', exact: true }).click()
+  await expect(panel).toBeHidden()
+  const inserted = await snapshot(page), table = inserted.tables![0]!
+  expect(table.range).toEqual({ ...before.tables![0]!.range, endCol: 5 })
+  expect(table.columns.slice(1).map(column => column.id)).toEqual(before.tables![0]!.columns.map(column => column.id))
+  expect(inserted.sheets[0]!.cells['2:2']?.value).toBe(table.columns[0]!.name)
+  expect(inserted.sheets[0]!.cells['3:8']?.value).toBe('tail'); expect(inserted.sheets[0]!.cells['0:2']?.value).toBe('above')
+  expect(inserted.sheets[0]!.autoFilter).toEqual(before.sheets[0]!.autoFilter)
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('C3')
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  expect((await snapshot(page)).tables![0]!.columns.map(column => column.id)).toEqual(table.columns.map(column => column.id))
+})
+
+test('table right-column insertion appends after the active last column and delete removes the selected stable column', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await snapshot(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="4"]').click()
+  let panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('button', { name: '在右侧插入表格列', exact: true }).click(); await expect(panel).toBeHidden()
+  const appended = await snapshot(page)
+  expect(appended.tables![0]!.range.startCol).toBe(2); expect(appended.tables![0]!.range.endCol).toBe(5)
+  expect(appended.tables![0]!.columns.slice(0, 3).map(column => column.id)).toEqual(before.tables![0]!.columns.map(column => column.id))
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'Sales')
+  await panel.getByRole('button', { name: '删除此表格列', exact: true }).click(); await expect(panel).toBeHidden()
+  const removed = await snapshot(page)
+  expect(removed.tables![0]!.columns.map(column => column.id)).toEqual([before.tables![0]!.columns[0]!.id, before.tables![0]!.columns[2]!.id, appended.tables![0]!.columns[3]!.id])
+  expect(removed.sheets[0]!.cells['3:3']?.value).toBe('a')
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getTableById('orders')!.removeColumnsAt(3, 2)
+  })
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  await expect(page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }).getByRole('button', { name: '删除此表格列', exact: true })).toBeDisabled()
+})
+
+test('table-column partial merge confirmation cancels without mutation and confirms with one reversible transaction', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const saved = officeAPI.getActiveWorkbook()!.save()
+    saved.sheets[0]!.mergedRanges = [{ startRow: 1, endRow: 3, startCol: 7, endCol: 7 }]
+    officeAPI.createWorkbook({ ...saved, id: 'table-column-merge' })
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('button', { name: '在左侧插入表格列', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: '拆分合并并移动表格列', exact: true })
+  await expect(confirmation).toBeVisible(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(confirmation).toBeHidden(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await panel.getByRole('button', { name: '在左侧插入表格列', exact: true }).click()
+  await confirmation.getByRole('button', { name: '确认拆分并继续', exact: true }).click()
+  await expect(confirmation).toBeHidden(); await expect(panel).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual([]); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual(before.sheets[0]!.mergedRanges)
+  expect((await snapshot(page)).tables).toEqual(before.tables)
+})
+
+test('table row controls insert several data rows through the column band and keep one save/undo/redo result', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('C12').setValue('tail'); sheet.getRange('B12').setValue('left')
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('spinbutton', { name: '表格数据行号', exact: true }).fill('5')
+  await panel.getByRole('spinbutton', { name: '表格编辑行数', exact: true }).fill('2')
+  await panel.getByRole('button', { name: '在上方插入表格行', exact: true }).click(); await expect(panel).toBeHidden()
+  const inserted = await snapshot(page)
+  expect(inserted.tables![0]!.range.endRow).toBe(9); expect(inserted.sheets[0]!.cells['13:2']?.value).toBe('tail')
+  expect(inserted.sheets[0]!.cells['11:1']?.value).toBe('left'); expect(inserted.sheets[0]!.cells['9:2']?.value).toBe('TOTAL')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+  await ribbon.getByRole('button', { name: '重做', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(inserted.tables)
+})
+
+test('table calculated-column form fills data only, appends before totals and stopping retains existing formula values', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'Sales')
+  const formula = panel.getByRole('textbox', { name: '表格计算列公式', exact: true })
+  await formula.fill('=1+1'); await panel.getByRole('checkbox', { name: '每行使用单格数组公式', exact: true }).check()
+  const depth = await historyState(page)
+  await panel.getByRole('button', { name: '应用到此表格列', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['3:3']?.value).toBe(2)
+  const filled = await snapshot(page)
+  expect(filled.sheets[0]!.cells['7:3']?.value).toBe(100); expect(filled.sheets[0]!.cells['3:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=1+1' })
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  await panel.getByRole('spinbutton', { name: '表格编辑行数', exact: true }).fill('2')
+  await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click(); await expect(panel).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.cells['8:3']?.formula).toBe('=1+1'); expect((await snapshot(page)).sheets[0]!.cells['9:3']?.value).toBe(100)
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'Sales')
+  const beforeStop = await snapshot(page)
+  await panel.getByRole('button', { name: '停止此列自动填充', exact: true }).click()
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(beforeStop.sheets[0]!.cells)
+  await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click(); await expect(panel).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.cells['9:3']?.formula ?? null).toBeNull()
+})
+
+test('table-row split-merge confirmation cancels unchanged and commits the confirmed row shift as one undo item', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, saved = book.save()
+    saved.sheets[0]!.mergedRanges = [{ startRow: 11, endRow: 11, startCol: 1, endCol: 2 }]
+    officeAPI.createWorkbook({ ...saved, id: 'table-row-merge-live' })
+  })
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }), before = await snapshot(page), depth = await historyState(page)
+  await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click()
+  const confirm = page.getByRole('dialog', { name: '拆分合并并移动表格行', exact: true })
+  await confirm.getByRole('button', { name: '取消', exact: true }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click()
+  await confirm.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(panel).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual([]); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('table context menu exposes the fixed insert/remove groups and uses the selected data rows for the same public command', async ({ page }) => {
+  await seedStructuredTable(page)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('C5'); await name.press('Enter')
+  const point = await visibleCellPoint(page, 4, 2), before = await snapshot(page), depth = await historyState(page)
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '插入表格', exact: true }).hover()
+  await page.getByRole('menuitem', { name: '在上方插入表格行', exact: true }).click()
+  expect((await snapshot(page)).tables![0]!.range.endRow).toBe(before.tables![0]!.range.endRow + 1)
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+// Deferred settings coverage: these declarations have not been run in this implementation phase.
+async function openTableConfig(page: Page, action: string, title: string): Promise<Locator> {
+  await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
+  const panel = page.getByRole('dialog', { name: / · 排序与筛选$/ })
+  await expect(panel).toBeVisible(); await panel.getByRole('button', { name: action, exact: true }).click()
+  const modal = page.getByRole('dialog', { name: title, exact: true }); await expect(modal).toBeVisible(); return modal
+}
+
+test('table settings keep fixed action order and rename formulas with one undo item and an internal reopening', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  const modal = await openTableConfig(page, '重命名表格', '重命名表格')
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  expect(await panel.locator('.table-config-actions').first().getByRole('button').allTextContents()).toEqual(['重命名表格', '调整表格范围', '表格样式', '表格设置', '删除表格定义'])
+  await modal.getByRole('textbox', { name: '表格名称', exact: true }).fill('Revenue')
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
+  await expect(modal).toBeHidden(); await expect(panel).toBeHidden()
+  const renamed = await snapshot(page)
+  expect(renamed.tables![0]!.name).toBe('Revenue'); expect(renamed.sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Revenue[Sales])')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
+  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, saved = book.save(); officeAPI.disposeUnit(book.getId()); officeAPI.createWorkbook(saved)
+  })
+  expect((await snapshot(page)).tables).toEqual(renamed.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Revenue[Sales])')
+})
+
+test('resizing through the range dialog preserves intersecting fields and body/tail coordinates while hydrating new headings', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    sheet.getRange('B3').setValue('Region'); sheet.getRange('F3').setValue('Extra'); sheet.getRange('C12').setValue('tail')
+  })
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '调整表格范围', '调整表格范围')
+  await modal.getByRole('textbox', { name: '新表格范围', exact: true }).fill('B3:F9')
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page), table = after.tables![0]!
+  expect(table.range).toEqual({ startRow: 2, endRow: 8, startCol: 1, endCol: 5 }); expect(table.columns.slice(1, 4).map(column => column.id)).toEqual(before.tables![0]!.columns.map(column => column.id))
+  expect(table.columns[0]!.name).toBe('Region_2'); expect(after.sheets[0]!.cells['2:1']?.value).toBe('Region_2'); expect(after.sheets[0]!.cells['2:5']?.value).toBe('Extra')
+  expect(after.sheets[0]!.cells['11:2']?.value).toBe('tail'); expect(after.sheets[0]!.cells['7:2']?.value).toBe('TOTAL')
+  for (const row of [3, 4, 5, 6]) expect(after.sheets[0]!.cells[`${row}:3`]?.value).toBe(before.sheets[0]!.cells[`${row}:3`]?.value)
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('choosing a table theme reaches actual Canvas styles and survives theme-independent cell content', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格样式', '表格样式')
+  await option(page, modal.getByRole('combobox', { name: '表格样式', exact: true }), 'table-default-2')
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.tables![0]!.styleName).toBe('table-default-2'); expect(after.sheets[0]!.cells['2:3']?.style.fill).toBe('#31C48D')
+  expect(after.sheets[0]!.cells['3:3']?.value).toBe(before.sheets[0]!.cells['3:3']?.value); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const painted = await page.evaluate(async () => {
+    const loaded = performance.getEntriesByType('resource'), resolve = (suffix: string) => loaded.filter(entry => new URL(entry.name).pathname.endsWith(suffix)).at(-1)!.name
+    const { studio } = await import(resolve('/src/runtime.ts')) as Runtime
+    const { toExcelWorkbookView } = await import(resolve('/services/excelViewAdapter.ts')) as ViewAdapter
+    return toExcelWorkbookView(studio.getWorkbookModel(studio.activeWorkbookId)!).sheets[0]!.cells.D3!.background
+  })
+  expect(painted).toBe('#31C48D')
+})
+
+test('settings combine header/filter flags and CSE calculation over the final real data boundary in one history item', async ({ page }) => {
+  await seedStructuredTable(page)
+  const depth = await historyState(page), modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格标题行', exact: true }).uncheck()
+  await modal.getByRole('checkbox', { name: '显示表格筛选按钮', exact: true }).uncheck()
+  await modal.getByRole('checkbox', { name: '同时更新此字段计算列', exact: true }).check()
+  await option(page, modal.getByRole('combobox', { name: '配置计算列字段', exact: true }), 'Sales')
+  await modal.getByRole('textbox', { name: '配置计算列公式', exact: true }).fill('=1+1')
+  await modal.getByRole('checkbox', { name: '每行使用单格数组公式', exact: true }).check()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.tables![0]!.showHeaderRow).toBe(false); expect(after.tables![0]!.showAutoFilter).toBe(false)
+  expect(after.sheets[0]!.cells['2:3']?.formula).toBe('=1+1'); expect(after.sheets[0]!.cells['2:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=1+1' })
+  expect(after.sheets[0]!.cells['6:3']?.value).toBe(2); expect(after.sheets[0]!.cells['7:3']?.value).toBe(100)
+  await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('deleting a table cancels unchanged then preserves data, invalidates references and restores the definition with one undo', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  let modal = await openTableConfig(page, '删除表格定义', '删除表格定义')
+  await modal.getByRole('button', { name: '取消', exact: true }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
+  await panel.getByRole('button', { name: '删除表格定义', exact: true }).click(); modal = page.getByRole('dialog', { name: '删除表格定义', exact: true })
+  await modal.getByRole('button', { name: '确认删除表格', exact: true }).click(); await expect(modal).toBeHidden(); await expect(panel).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.tables).toEqual([]); expect(after.sheets[0]!.cells['0:9']?.formula).toBe('=SUM(#REF!)'); expect(after.sheets[0]!.autoFilter).toEqual(before.sheets[0]!.autoFilter)
+  for (const key of ['2:2', '3:3', '7:3']) expect(after.sheets[0]!.cells[key]?.value).toBe(before.sheets[0]!.cells[key]?.value)
+  await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
+})
+
+test('configuration modal blocks composition submission and rejects a document revision that invalidates its owner', async ({ page }) => {
+  await seedStructuredTable(page)
+  const modal = await openTableConfig(page, '重命名表格', '重命名表格'), input = modal.getByRole('textbox', { name: '表格名称', exact: true })
+  await input.fill('Revenue'); await input.dispatchEvent('compositionstart')
+  await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeDisabled()
+  await expect(modal.getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await input.dispatchEvent('compositionend'); await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeEnabled()
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C12').setValue('new revision')
+  })
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
+  await expect(modal.getByRole('alert')).toContainText('版本已更改'); expect((await snapshot(page)).tables![0]!.name).toBe('Orders')
+})
+
+// Deferred auto-expansion/input/Tab coverage; no browser has been started for this batch.
+async function seedAutoExpandingTable(page: Page, totals = false, merge = false): Promise<void> {
+  await seedStructuredTable(page)
+  await page.evaluate(async ({ totals, merge }) => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, saved = book.save(), table = saved.tables![0]!, sheet = saved.sheets[0]!
+    table.showTotalsRow = totals; table.autoFilter = null
+    if (!totals) table.range.endRow = 6
+    table.columns[1]!.formula = '=1+1'; table.columns[1]!.formulaIsArray = true
+    delete sheet.cells['7:2']; delete sheet.cells['7:3']; delete sheet.cells['7:4']
+    if (totals) for (const [column, value] of [[2, 'TOTAL'], [3, 100], [4, 'summary']] as const) {
+      sheet.cells[`7:${column}`] = { ...sheet.cells[`6:${column}`]!, id: `7:${column}`, row: 7, col: column, value, formula: null }
+    }
+    sheet.cells['11:2'] = { ...sheet.cells['3:2']!, id: '11:2', row: 11, col: 2, value: 'tail', formula: null }
+    if (merge) sheet.mergedRanges = [{ startRow: 11, endRow: 11, startCol: 1, endCol: 2 }]
+    officeAPI.createWorkbook({ ...saved, id: 'toolbar-auto-expand' })
+  }, { totals, merge })
+}
+async function selectAddress(page: Page, address: string): Promise<void> {
+  const input = page.getByRole('textbox', { name: '名称框', exact: true }); await input.fill(address); await input.press('Enter')
+}
+async function pasteGridText(page: Page, text: string): Promise<void> {
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).evaluate((element, text) => {
+    const data = new DataTransfer(); data.setData('text/plain', text)
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  }, text)
+}
+
+test('typing below a table grows it with missing calculated peers and one undo item', async ({ page }) => {
+  await seedAutoExpandingTable(page); await selectAddress(page, 'C8')
+  const before = await snapshot(page), depth = await historyState(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('F2'); const editor = page.locator('.canvas-cell-input input'); await editor.fill('North'); await editor.press('Enter')
+  const after = await snapshot(page)
+  expect(after.tables![0]!.range.endRow).toBe(7); expect(after.sheets[0]!.cells['7:2']?.value).toBe('North'); expect(after.sheets[0]!.cells['7:3']?.formula).toBe('=1+1')
+  expect(after.sheets[0]!.cells['7:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=1+1' })
+  expect(after.sheets[0]!.cells['11:2']?.value).toBe('tail'); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+})
+
+test('right-side editor formula grows a stable column and creates its calculated template without overwriting authored input', async ({ page }) => {
+  await seedAutoExpandingTable(page); await selectAddress(page, 'F5')
+  const before = await snapshot(page), depth = await historyState(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('F2'); const editor = page.locator('.canvas-cell-input input'); await editor.fill('=1+2'); await editor.press('Enter')
+  const after = await snapshot(page), table = after.tables![0]!
+  expect(table.range.endCol).toBe(5); expect(table.columns.slice(0, 3).map(column => column.id)).toEqual(before.tables![0]!.columns.map(column => column.id))
+  expect(after.sheets[0]!.cells['2:5']?.value).toBe(table.columns[3]!.name); expect(table.columns[3]!.formula).toBe('=1+2')
+  for (const row of [3, 4, 5, 6]) expect(after.sheets[0]!.cells[`${row}:5`]?.formula).toBe('=1+2')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('native paste below a table freezes explicit blank cells and grows multiple rows in the same history transaction', async ({ page }) => {
+  await seedAutoExpandingTable(page); await selectAddress(page, 'C8')
+  const depth = await historyState(page); await pasteGridText(page, 'North\t\nSouth\t')
+  await expect.poll(async () => (await snapshot(page)).tables![0]!.range.endRow).toBe(8)
+  const after = await snapshot(page)
+  expect(after.sheets[0]!.cells['7:2']?.value).toBe('North'); expect(after.sheets[0]!.cells['8:2']?.value).toBe('South')
+  expect(after.sheets[0]!.cells['7:3']?.formula ?? null).toBeNull(); expect(after.sheets[0]!.cells['8:3']?.formula ?? null).toBeNull()
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('editing the last table data cell and Tab append input plus totals/tail movement once, then undo restores the old selection', async ({ page }) => {
+  await seedAutoExpandingTable(page, true); await selectAddress(page, 'E7')
+  const before = await snapshot(page), depth = await historyState(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('F2'); const editor = page.locator('.canvas-cell-input input'); await editor.fill('new final value'); await editor.press('Tab')
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('C8')
+  const after = await snapshot(page)
+  expect(after.tables![0]!.range.endRow).toBe(8); expect(after.sheets[0]!.cells['6:4']?.value).toBe('new final value'); expect(after.sheets[0]!.cells['8:2']?.value).toBe('TOTAL')
+  expect(after.sheets[0]!.cells['12:2']?.value).toBe('tail'); expect(after.sheets[0]!.cells['7:3']?.formula).toBe('=1+1')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells); await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('E7')
+})
+
+test('unmodified table Tab stays row-major and Shift Tab reverses without adding content history', async ({ page }) => {
+  await seedAutoExpandingTable(page); await selectAddress(page, 'E4')
+  const depth = await historyState(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true }), name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await grid.press('Tab'); await expect(name).toHaveValue('C5'); expect((await historyState(page)).undo).toBe(depth.undo)
+  await grid.press('Shift+Tab'); await expect(name).toHaveValue('E4'); expect((await historyState(page)).undo).toBe(depth.undo)
+  await selectAddress(page, 'E7'); await grid.press('Tab'); await expect(name).toHaveValue('C8')
+  expect((await snapshot(page)).tables![0]!.range.endRow).toBe(7); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('Tab split-merge confirmation cancels with the editor draft intact and confirms input and append as one undo item', async ({ page }) => {
+  await seedAutoExpandingTable(page, true, true); await selectAddress(page, 'E7')
+  const before = await snapshot(page), depth = await historyState(page), grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('F2'); const editor = page.locator('.canvas-cell-input input'); await editor.fill('uncommitted Tab input'); await editor.press('Tab')
+  const modal = page.getByRole('dialog', { name: '拆分合并并继续输入', exact: true }); await expect(modal).toBeVisible()
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await modal.getByRole('button', { name: '取消', exact: true }).click(); await expect(modal).toBeHidden()
+  await expect(editor).toHaveValue('uncommitted Tab input'); await expect(editor).toBeFocused(); expect(await historyState(page)).toEqual(depth)
+  await editor.press('Tab'); await modal.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.sheets[0]!.cells['6:4']?.value).toBe('uncommitted Tab input'); expect(after.sheets[0]!.mergedRanges).toEqual([])
+  expect(after.tables![0]!.range.endRow).toBe(8); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('C8')
+})
+
+// Deferred custom table-theme browser drafts; no browser is run during implementation.
+test('custom table theme can be created and canceled without catalog or history changes, then saved as one transaction', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await snapshot(page), depth = await historyState(page)
+  let modal = await openTableConfig(page, '表格样式', '表格样式')
+  await modal.getByRole('button', { name: '新建自定义表格主题', exact: true }).click()
+  await expect(modal.locator('.ant-color-picker-trigger')).toHaveCount(4)
+  await modal.getByRole('button', { name: '取消', exact: true }).click()
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }).getByRole('button', { name: '表格样式', exact: true }).click()
+  modal = page.getByRole('dialog', { name: '表格样式', exact: true })
+  await modal.getByRole('button', { name: '新建自定义表格主题', exact: true }).click()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page), custom = after.tables![0]!.styleName
+  expect(custom).toBe('table-custom-1'); expect(after.rangeThemes?.[custom]?.headerRowStyle?.border?.top).toEqual({ style: 'thin', color: 'rgb(95,101,116)' })
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('custom table theme color controls persist changed header and automatic text contrast, with one undo restoring the old choice', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格样式', '表格样式')
+  await modal.getByRole('button', { name: '新建自定义表格主题', exact: true }).click()
+  await modal.locator('.ant-color-picker-trigger[aria-label="标题行颜色"]').click()
+  const hex = page.locator('.ant-color-picker-hex-input:visible input, input.ant-color-picker-hex-input:visible')
+  await hex.fill('123456'); await hex.press('Enter'); await modal.getByText('已保存', { exact: false }).click()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page), definition = after.rangeThemes?.[after.tables![0]!.styleName]
+  expect(definition?.headerRowStyle?.fill?.toLowerCase()).toBe('#123456'); expect(definition?.headerRowStyle?.font?.color).toBe('#ffffff')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  expect((await snapshot(page)).rangeThemes).toEqual(before.rangeThemes)
+})
+
+test('deleting a custom table theme uses a default fallback and a single undo restores the saved definition', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    await officeAPI.getActiveWorkbook()!.getActiveSheet()!.addTableTheme('orders', { name: 'table-custom-1', headerRowStyle: { bg: { rgb: '#123456' } } })
+  })
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格样式', '表格样式')
+  await modal.getByRole('button', { name: '删除此自定义主题', exact: true }).click()
+  await expect(modal.getByRole('status')).toContainText('相关表格切换')
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.rangeThemes?.['table-custom-1']).toBeUndefined(); expect(after.tables![0]!.styleName).toBe('table-default-0')
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).rangeThemes).toEqual(before.rangeThemes); expect((await snapshot(page)).tables).toEqual(before.tables)
+})
+
+test('table theme dialog exposes the fixed eleven-custom limit while retaining selection and deletion', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    for (let index = 1; index <= 11; index++) await sheet.addTableTheme('orders', { name: `table-custom-${index}`, firstRowStyle: { bg: { rgb: '#ffffff' } } })
+  })
+  const modal = await openTableConfig(page, '表格样式', '表格样式')
+  await expect(modal.getByRole('button', { name: '新建自定义表格主题', exact: true })).toBeDisabled()
+  await expect(modal.getByRole('button', { name: '删除此自定义主题', exact: true })).toBeEnabled()
+  await option(page, modal.getByRole('combobox', { name: '表格样式', exact: true }), 'table-custom-1')
+  await expect(modal.locator('.ant-color-picker-trigger')).toHaveCount(4)
+})
+
+// Deferred table-conversion browser drafts; conversion is separate from fixed table deletion.
+test('converting a table cancels untouched, then preserves data/totals/formatting and changes structured references with one undo', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
+  })
+  const before = await snapshot(page), depth = await historyState(page)
+  let modal = await openTableConfig(page, '转换为普通区域', '将表格转换为普通区域')
+  await modal.getByRole('button', { name: '取消', exact: true }).click()
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }).getByRole('button', { name: '转换为普通区域', exact: true }).click()
+  modal = page.getByRole('dialog', { name: '将表格转换为普通区域', exact: true })
+  await modal.getByRole('button', { name: '确认转换为普通区域', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.tables).toEqual([]); expect(after.sheets[0]!.cells['0:9']?.formula).toContain('$D$4:$D$7')
+  expect(after.sheets[0]!.cells['0:9']?.formula).not.toContain('Orders[')
+  for (const key of ['2:2', '3:3', '7:3']) expect(after.sheets[0]!.cells[key]?.value).toBe(before.sheets[0]!.cells[key]?.value)
+  expect(after.sheets[0]!.cells['2:2']?.authoredStyle?.fill).toBeTruthy(); expect(after.sheets[0]!.cells['3:3']?.authoredStyle).toBeTruthy()
+  await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
+})
+
+test('unprojected native table styles produce a real conversion error and keep all table resources and history', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const saved = officeAPI.getActiveWorkbook()!.save(), table = saved.tables![0]!
+    table.styleName = 'NativeUnknown'; table.nativeStyleSource = { styleXml: '<tableStyle name="NativeUnknown"/>', differentialFormatsXml: [] }
+    officeAPI.createWorkbook({ ...saved, id: 'toolbar-native-convert' })
+  })
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '转换为普通区域', '将表格转换为普通区域')
+  await modal.getByRole('button', { name: '确认转换为普通区域', exact: true }).click()
+  await expect(modal.getByRole('alert')).toContainText('保留原表格')
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+})
+
+test('table conversion obeys final dependent-cell permissions rather than removing a protected formula owner', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!; sheet.getRange('J1').setFormula('=SUM(Orders[Sales])')
+    const saved = book.save(); saved.sheets[0]!.rangeProtectionRules = [{ id: 'dependent', permissionId: 'dependent', ownerUserId: 'owner', allowedUserIds: [],
+      editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 0, endRow: 0, startCol: 9, endCol: 9 }] }]
+    officeAPI.createWorkbook({ ...saved, id: 'toolbar-protected-convert' })
+  })
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '转换为普通区域', '将表格转换为普通区域')
+  await modal.getByRole('button', { name: '确认转换为普通区域', exact: true }).click()
+  await expect(modal.getByRole('alert')).toContainText(/保护|权限/)
+  expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+})
+
+// Deferred fixed public-table API coverage; existing Canvas controls consume the same model.
+test('public table creation applies configured captions, calculated arrays, filters and theme with one undo and real header controls', async ({ page }) => {
+  await seed(page)
+  const before = await snapshot(page), depth = await historyState(page)
+  const info = await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, E = officeAPI.Enum
+    const id = await book.addTable(sheet.getSheetId(), 'Orders', { startRow: 0, endRow: 4, startColumn: 0, endColumn: 2 }, 'public-orders', {
+      tableStyleId: 'table-default-3', columns: [{ id: 'region', displayName: '地区', showFilterButton: false }, { id: 'sales', displayName: '销售', dataType: 'number' },
+        { id: 'double', displayName: '倍数', formula: '[@销售]*2', formulaIsArray: true }],
+      filters: [undefined, { filterType: E.TableColumnFilterTypeEnum.condition, filterInfo: { conditionType: E.TableConditionTypeEnum.Number,
+        compareType: E.TableNumberCompareTypeEnum.GreaterThan, expectedValue: 20 } }],
+    })
+    if (!id) throw new Error('Public table was not created')
+    return { info: book.getTableInfo(id), cell: sheet.getTableByCell(3, 2), tables: sheet.getSubTableInfos() }
+  })
+  const after = await snapshot(page)
+  expect(info.info?.range).toEqual({ startRow: 0, endRow: 4, startColumn: 0, endColumn: 2 }); expect(info.cell?.id).toBe('public-orders'); expect(info.tables).toHaveLength(1)
+  expect(after.tables![0]!.styleName).toBe('table-default-3'); expect(after.tables![0]!.autoFilter?.filteredRows).toEqual([1, 2])
+  expect(after.sheets[0]!.cells['0:2']?.value).toBe('倍数'); expect(after.sheets[0]!.cells['3:2']?.value).toBe(60)
+  expect(after.sheets[0]!.cells['3:2']?.metadata?.nativeFormula).toMatchObject({ type: 'array' })
+  await expect(page.locator('[data-filter-table="public-orders"]')).toHaveCount(2); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+})
+
+test('headerless public table options preserve first-row data and fixed resetFilter changes rows without revealing hidden buttons', async ({ page }) => {
+  await seed(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+    await sheet.addTable('RawData', { startRow: 1, endRow: 4, startColumn: 0, endColumn: 2 }, 'raw-table', { showHeader: false, showAutoFilter: false })
+    await sheet.setTableFilter('raw-table', 0, { filterType: 'manual', values: ['东'] })
+  })
+  const filtered = await snapshot(page)
+  expect(filtered.tables![0]!.showHeaderRow).toBe(false); expect(filtered.tables![0]!.autoFilter?.filteredRows).toEqual([2, 4])
+  expect(filtered.sheets[0]!.cells['1:0']?.value).toBe('东'); await expect(page.locator('[data-filter-table="raw-table"]')).toHaveCount(0)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    await officeAPI.getActiveWorkbook()!.getActiveSheet()!.resetFilter('raw-table', 0)
+  })
+  expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([]); await expect(page.locator('[data-filter-table="raw-table"]')).toHaveCount(0)
+})
+
+// Deferred table-design drafts: real totals geometry, style switches and confirmation.
+test('table design applies totals, aggregate and row/column style switches together, with real shifted tail and one undo', async ({ page }) => {
+  await seedAutoExpandingTable(page)
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check()
+  await modal.getByRole('checkbox', { name: '强调表格首列', exact: true }).check()
+  await modal.getByRole('checkbox', { name: '表格交替行底纹', exact: true }).uncheck()
+  await modal.getByRole('checkbox', { name: '表格交替列底纹', exact: true }).check()
+  await option(page, modal.getByRole('combobox', { name: '汇总字段', exact: true }), 'Sales')
+  await option(page, modal.getByRole('combobox', { name: '汇总方式', exact: true }), '求和')
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page), table = after.tables![0]!
+  expect(table.showTotalsRow).toBe(true); expect(table.range.endRow).toBe(7); expect(table.showFirstColumn).toBe(true)
+  expect(table.showRowStripes).toBe(false); expect(table.showColumnStripes).toBe(true)
+  expect(after.sheets[0]!.cells['7:3']?.formula).toBe('=SUBTOTAL(109,Orders[Sales])'); expect(after.sheets[0]!.cells['12:2']?.value).toBe('tail')
+  expect(after.sheets[0]!.cells['6:4']?.value).toBe(before.sheets[0]!.cells['6:4']?.value)
+  expect((await historyState(page)).undo).toBe(depth.undo + 1)
+  const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
+})
+
+test('table design merge confirmation cancels without applying the draft and retry commits the same settings once', async ({ page }) => {
+  await seedAutoExpandingTable(page, false, true)
+  const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
+  const confirmation = page.getByRole('dialog', { name: '拆分合并并更新表格设计', exact: true })
+  await expect(confirmation).toBeVisible(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click(); await expect(confirmation).toBeHidden()
+  await expect(modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true })).toBeChecked()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
+  await confirmation.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(modal).toBeHidden()
+  const after = await snapshot(page)
+  expect(after.tables![0]!.showTotalsRow).toBe(true); expect(after.sheets[0]!.mergedRanges).toEqual([]); expect((await historyState(page)).undo).toBe(depth.undo + 1)
+})
+
+test('custom totals use an actual one-cell array formula and a later hide/show restores the native marker', async ({ page }) => {
+  await seedAutoExpandingTable(page)
+  let modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check()
+  await option(page, modal.getByRole('combobox', { name: '汇总字段', exact: true }), 'Sales')
+  await option(page, modal.getByRole('combobox', { name: '汇总方式', exact: true }), '自定义公式')
+  await modal.getByRole('textbox', { name: '汇总公式', exact: true }).fill('=SUM(Orders[Sales])+1')
+  await modal.getByRole('checkbox', { name: '汇总格使用单格数组公式', exact: true }).check()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.cells['7:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=SUM(Orders[Sales])+1' })
+  modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).uncheck()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  expect((await snapshot(page)).tables![0]!.columns[1]!.totalsRowFormulaIsArray).toBe(true)
+  modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  expect((await snapshot(page)).sheets[0]!.cells['7:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=SUM(Orders[Sales])+1' })
+})
+
+// Deferred hidden-footer author source coverage, separate from the initial design batch.
+test('hiding a manually typed numeric footer stores its current author cell and showing restores the number through the existing settings UI', async ({ page }) => {
+  await seedStructuredTable(page)
+  const before = await snapshot(page), depth = await historyState(page)
+  let modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).uncheck()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const hidden = await snapshot(page), table = hidden.tables![0]!, salesId = table.columns[1]!.id
+  expect(table.showTotalsRow).toBe(false); expect(table.totalsRowSource?.columns[salesId]?.cell.value).toBe(100)
+  expect(hidden.sheets[0]!.cells['7:3']?.value ?? null).toBeNull()
+  modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check()
+  await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const shown = await snapshot(page)
+  expect(shown.tables![0]!.totalsRowSource).toBeUndefined(); expect(shown.sheets[0]!.cells['7:3']?.value).toBe(100)
+  expect(typeof shown.sheets[0]!.cells['7:3']?.value).toBe('number'); expect((await historyState(page)).undo).toBe(depth.undo + 2)
+  expect(shown.sheets[0]!.cells['7:3']?.dataType).toBe(before.sheets[0]!.cells['7:3']?.dataType)
+})
+
+test('rich totals author formatting, link and extension metadata survive hide/show without being converted to a label', async ({ page }) => {
+  await seedStructuredTable(page)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime, saved = officeAPI.getActiveWorkbook()!.save(), cell = saved.sheets[0]!.cells['7:3']!
+    cell.value = null; cell.richText = [{ text: 'Total', style: { bold: true, color: '#123456' } }, { text: ' sales', style: { italic: true } }]
+    cell.authoredStyle = { fill: '#abcdef', border: { top: { style: 'double', color: '#123456' } } }; cell.hyperlink = 'https://example.test/sales'
+    cell.metadata = { authorExtension: { source: 'team' } }; officeAPI.createWorkbook({ ...saved, id: 'rich-footer-source' })
+  })
+  const before = await snapshot(page)
+  let modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).uncheck(); await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  modal = await openTableConfig(page, '表格设置', '表格设置')
+  await modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true }).check(); await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  const cell = (await snapshot(page)).sheets[0]!.cells['7:3']!
+  expect(cell.richText).toEqual(before.sheets[0]!.cells['7:3']!.richText); expect(cell.authoredStyle).toEqual(before.sheets[0]!.cells['7:3']!.authoredStyle)
+  expect(cell.hyperlink).toBe('https://example.test/sales'); expect(cell.metadata).toEqual({ authorExtension: { source: 'team' } })
+})

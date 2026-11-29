@@ -85,6 +85,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.table-tab': '跳转表格单元格',
   'doc.command.set-section-header-footer': '设置页眉页脚',
   'doc.command.set-section-setup': '设置节格式',
+  'doc.command.set-document-watermarks': '设置文档作者水印',
   'docs.command.page-setup': '设置页面',
   'doc.command.refresh-header-footer-fields': '更新页眉页脚字段',
   'doc.command.update-selected-fields': '更新选中字段',
@@ -202,7 +203,7 @@ function tableTextInputCommand(command: DocumentCommand, selection: DocumentSele
 
 /** Both UI and facade commands edit a transaction draft with the same logical selection. */
 export function applyDocumentEditorCommand(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
-  if (request.command.id === 'docs.command.page-setup') {
+  if (request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks') {
     executeDocumentCommand(model, request.selection, request.command, permissionContext)
     return cloneDocumentSelection(request.selection)
   }

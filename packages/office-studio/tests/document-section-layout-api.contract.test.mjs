@@ -340,3 +340,81 @@ test('page setup with an emptied auxiliary block host preserves nonempty stale c
   assert.ok(published.every(event => event.state?.location.kind !== 'body'
     || event.state.location.selection.anchor.blockId && event.state.location.selection.focus.blockId))
 })
+
+test('unequal section columns share the canonical command history and survive internal and public save/reopen', () => {
+  const { studio, document, body } = open(sourceModel('unequal-section-history'))
+  const columns = [{ width: 80, paddingEnd: 20 }, { width: 160, paddingEnd: 7 }], before = copy(document.getModel())
+  const command = { id: 'doc.command.set-section-setup', sectionId: 'first', patch: { columnProperties: copy(columns), columnSeparator: 'line' } }
+  const result = document.executeCommand(command, body)
+  assert.equal(result.changed, true); assert.deepEqual(result.selection, body)
+  assert.deepEqual(layout(document).pages[0].sections[0].columns.map(column => column.width), [80, 160])
+  assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: true })
+  command.patch.columnProperties[0].width = 999
+  assert.deepEqual(document.getModel().sectionSetup.columnProperties, columns)
+  const edited = copy(document.getModel())
+  assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
+  assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), edited)
+  const internal = open(copy(document.saveModel())), snapshot = document.save(), publicReopened = openPublic(snapshot)
+  for (const reopened of [internal, publicReopened]) {
+    assert.deepEqual(reopened.document.getModel().sectionSetup.columnProperties, columns)
+    assert.deepEqual(layout(reopened.document).pages[0].sections[0].columns.map(column => column.width), [80, 160])
+    assert.deepEqual(history(reopened.studio, reopened.document.id), { undo: 0, redo: 0, dirty: false })
+  }
+  assert.deepEqual(snapshot.body.sectionBreaks[0].columnProperties.map(({ width, paddingEnd }) => ({ width, paddingEnd })), columns)
+})
+
+test('explicit equal-mode commands cannot revive dormant native widths after public reopening and another page resize', () => {
+  const source = sourceModel('equal-section-reopen')
+  source.sectionSetup = { columnProperties: [{ width: 80, paddingEnd: 20 }, { width: 160, paddingEnd: 0 }],
+    columnSource: { version: 1, xml: '<w:cols xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:equalWidth="0"><w:col w:w="1200"/><w:col w:w="2400"/></w:cols>' } }
+  const { document, body } = open(source)
+  document.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'first', patch: { columnCount: 2, columnGap: 20 } }, body)
+  assert.equal(document.getModel().sectionSetup.columnProperties, undefined)
+  assert.deepEqual(layout(document).pages[0].sections[0].columns.map(column => column.width), [120, 120])
+  const reopened = openPublic(document.save())
+  assert.equal(reopened.document.getModel().sectionSetup.columnProperties, undefined)
+  const caret = range(reopened.document.getModel().blocks[0].id)
+  reopened.document.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'first', patch: { width: 420 } }, caret)
+  assert.deepEqual(layout(reopened.document).pages[0].sections[0].columns.map(column => column.width), [170, 170])
+  assert.equal(reopened.document.getModel().sectionSetup.columnSource.version, 1)
+})
+
+test('later unequal sections retain their own columns when the first section is changed and undo restores both domains', () => {
+  const { document, body, sectionId } = open(sourceModel('section-column-isolation'))
+  const later = [{ width: 60, paddingEnd: 30 }, { width: 170, paddingEnd: 0 }]
+  document.executeCommand({ id: 'doc.command.set-section-setup', sectionId, patch: { columnProperties: later } }, body)
+  const firstEdit = copy(document.getModel())
+  document.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'first', patch: { columnProperties: [{ width: 200, paddingEnd: 0 }] } }, body)
+  assert.deepEqual(document.getModel().blocks.find(block => block.id === sectionId).sectionBreak.setup.columnProperties, later)
+  assert.deepEqual(layout(document).pages.at(-1).sections.at(-1).columns.map(column => column.width), [60, 170])
+  assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), firstEdit)
+  const reopened = openPublic(document.save())
+  assert.deepEqual(reopened.document.getModel().blocks.find(block => block.type === 'sectionBreak').sectionBreak.setup.columnProperties, later)
+})
+
+test('invalid unequal-column commands leave native source, selection, dirty state and history unchanged', () => {
+  const { studio, document, body } = open(sourceModel('invalid-unequal-section'))
+  document.setInputSelection(body)
+  const before = copy(document.getModel()), input = copy(document.getInputState())
+  for (const patch of [{ columnProperties: [{ width: 0, paddingEnd: 0 }] }, { columnCount: 1, columnProperties: [{ width: 100, paddingEnd: 20 }, { width: 100, paddingEnd: 0 }] },
+    { columnSource: { version: 2, xml: '<w:cols/>' } }]) {
+    assert.throws(() => document.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'first', patch }, body))
+    assert.deepEqual(document.getModel(), before); assert.deepEqual(document.getInputState(), input)
+    assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
+  }
+})
+
+test('unequal continuous-section balancing is derived from the canonical model and survives commands, history and public reopening', () => {
+  const source = sourceModel('balanced-continuous-history'); source.blocks[1].sectionBreak.type = 'continuous'
+  const { document, body } = open(source), before = geometry(document)
+  document.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'first', patch: { columnProperties: [{ width: 80, paddingEnd: 20 }, { width: 160, paddingEnd: 0 }] } }, body)
+  const current = layout(document), first = current.pages[0].sections[0], second = current.pages[0].sections[1]
+  assert.equal(second.y, first.y + first.usedHeight)
+  assert.ok(current.lines.some(line => line.target.blockId === source.blocks[0].id && line.column === 1))
+  const balanced = current.pages.map(page => page.sections.map(section => ({ y: section.y, height: section.usedHeight, columns: section.columns.map(column => column.usedHeight) })))
+  assert.equal(document.undo(), true); assert.deepEqual(geometry(document), before)
+  assert.equal(document.redo(), true)
+  const saved = document.save(), reopened = openPublic(saved), actual = layout(reopened.document)
+  assert.deepEqual(actual.pages.map(page => page.sections.map(section => ({ y: section.y, height: section.usedHeight, columns: section.columns.map(column => column.usedHeight) }))), balanced)
+  assert.deepEqual(reopened.document.getModel().sectionSetup.columnProperties, document.getModel().sectionSetup.columnProperties)
+})

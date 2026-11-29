@@ -1,4 +1,4 @@
-import type { DocumentBlock } from '../../../domain/model'
+import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
@@ -6,6 +6,8 @@ import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutR
 import type { DocumentSectionFlow } from './document-section-flow'
 import { insertDocumentTablePageGap, intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
+import { documentTableContinuationOffset, documentTableNextReflowOffset, documentTableReflowRow, documentTableReflowRows,
+  type DocumentTableContinuation } from './document-table-reflow'
 
 const EPSILON = 1e-6
 
@@ -99,29 +101,47 @@ function tableCut(measurement: DocumentTableMeasurement, start: number, room: nu
 }
 
 export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, flow: DocumentSectionFlow,
-  result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay): void {
+  result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig,
+  continuation?: DocumentTableContinuation): void {
   const table = tableForBlock(block)
   if (!table?.rows.length) return
   const offsetY = table.style?.offsetY ?? 0
   if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
   // Offset is retained in the model; a negative derived position is bounded by
   // this section column's top so it cannot paint into another physical page.
-  flow.addSpace(Math.max(offsetY, flow.column.y - flow.cursor))
+  if (!continuation) flow.addSpace(Math.max(offsetY, flow.column.y - flow.cursor))
+  const reflowRows = documentTableReflowRows(block), firstRow = continuation?.row ?? 0
   let available = flow.column.width
   let maximum = flow.fullPageContentHeight
-  let measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display)
+  let measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
+  const sourceStart = () => continuation ? documentTableContinuationOffset(block, reflowRows, measurement, continuation) : 0
   // Before publishing the first fragment, remeasure if a continuous section
   // sends the beginning of the table to a column with different margins.
   while (true) {
-    flow.ensureRoom(Math.min(measurement.rowHeights[0]!, Math.max(1, atomicRoom(measurement, 0))))
+    flow.ensureRoom(Math.min(measurement.rowHeights[firstRow]!, Math.max(1, atomicRoom(measurement, sourceStart()))))
     if (Math.abs(available - flow.column.width) <= EPSILON
       && (maximum === flow.fullPageContentHeight || Math.abs(maximum - flow.fullPageContentHeight) <= EPSILON)) break
     available = flow.column.width
     maximum = flow.fullPageContentHeight
-    measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display)
+    measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
   }
-  let start = 0, continued = false
+  let start = sourceStart(), continued = !!continuation, publishedFrame = ''
+  const frameKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
+  const geometryChanged = () => Math.abs(available - flow.column.width) > EPSILON
+    || Math.abs(maximum - flow.fullPageContentHeight) > EPSILON
   while (start < measurement.height - EPSILON) {
+    // Completed rows have stable source identities even when their physical
+    // heights change. A split row / crossing merge finishes in its old grid;
+    // only the next complete source boundary can adopt another column width.
+    if (geometryChanged()) {
+      const row = documentTableReflowRow(reflowRows, measurement, start)
+      if (row !== undefined) {
+        available = flow.column.width; maximum = flow.fullPageContentHeight
+        measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
+        start = measurement.rowStarts[row]!
+      }
+    }
+    const switchAt = geometryChanged() ? documentTableNextReflowOffset(reflowRows, measurement, start) : measurement.height
     let room = flow.column.y + flow.column.height - flow.cursor
     if (room <= EPSILON) { flow.nextColumn(); continued = true; continue }
     const futureReferences = measurement.lines.flatMap(line => {
@@ -141,13 +161,11 @@ export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, P
     const unsplit = measurement.indivisible.filter(interval => interval.kind === 'row' && interval.start <= start + EPSILON
       && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
     const required = Math.max(atomicRoom(measurement, start), ...unsplit.map(interval => interval.end - start))
-    const repeat = continued && start >= header - EPSILON && header > EPSILON
+    const repeat = continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
       && header + required <= fullRoom + EPSILON && header < room - EPSILON
-    let left = flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
-    if (repeat) { appendSlice(measurement, 0, header, flow, result, left, true); room -= header }
-    let end = tableCut(measurement, start, room, fullRoom - (repeat ? header : 0))
+    let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0))
     if (end <= start + EPSILON) {
-      const fresh = flow.cursor <= flow.column.y + (repeat ? header : 0) + EPSILON
+      const fresh = flow.cursor <= flow.column.y + EPSILON
       if (!fresh) { flow.nextColumn(); continued = true; continue }
       // A single glyph line larger than the physical page cannot be broken
       // without changing its text/size. Use the same one-time overflow rule
@@ -155,11 +173,20 @@ export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, P
       const object = measurement.indivisible.find(interval => interval.kind !== 'row' && interval.start <= start + EPSILON && interval.end > start + EPSILON)
       if (!object) throw new RangeError('表格分页无法推进')
       end = object.end
-      flow.ensureRoom(end - start)
-      left = flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
+      const previousFrame = frameKey()
+      flow.ensureRoom(end - start + (repeat ? header : 0))
+      if (frameKey() !== previousFrame) { continued = true; continue }
     }
+    const left = flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
+    // A header is published only after the body cut is known to make progress.
+    if (repeat) appendSlice(measurement, 0, header, flow, result, left, true)
     appendSlice(measurement, start, end, flow, result, left, false)
+    publishedFrame = frameKey()
     start = end
-    if (start < measurement.height - EPSILON) { flow.nextColumn(); continued = true }
+    if (start < measurement.height - EPSILON) {
+      continued = true
+      if (geometryChanged() && Math.abs(start - switchAt) <= EPSILON && flow.remainingContentHeight > EPSILON) continue
+      flow.nextColumn()
+    }
   }
 }

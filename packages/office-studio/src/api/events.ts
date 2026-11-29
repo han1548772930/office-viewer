@@ -10,12 +10,24 @@ import type { FWorkbook, FWorksheet } from './facade.ts'
 import type { ISparklineGroup } from '../features/sparkline/sparkline-api-types.ts'
 import type { SheetSelectionRange } from '../features/sheet-workbench/sheet-selection.ts'
 import type { SheetTableSelectorRequest } from '../features/sheet-tables/sheet-table-create.ts'
+import type { SheetWatermarkModel } from '../domain/sheet-watermark.ts'
+import type { SheetPrintSettings, SheetPrintRenderConfig } from '../domain/sheet-print.ts'
+import type { PublicSheetPrintLayoutConfig } from './sheet-print-public.ts'
 
 export interface Disposable {
   dispose(): void
 }
 
 export interface ApiEventMap {
+  BeforeSheetPrintOpen: { workbook: FWorkbook; worksheet: FWorksheet; cancel?: boolean }
+  SheetPrintOpen: { workbook: FWorkbook; worksheet: FWorksheet; cancel?: boolean }
+  BeforeSheetPrintConfirm: { layoutConfig: PublicSheetPrintLayoutConfig; renderConfig: SheetPrintRenderConfig; cancel?: boolean }
+  SheetPrintConfirmed: { layoutConfig: PublicSheetPrintLayoutConfig; renderConfig: SheetPrintRenderConfig; cancel?: boolean }
+  BeforeSheetPrintCanceled: { layoutConfig: PublicSheetPrintLayoutConfig; renderConfig: SheetPrintRenderConfig; cancel?: boolean }
+  SheetPrintCanceled: { layoutConfig: PublicSheetPrintLayoutConfig; renderConfig: SheetPrintRenderConfig; cancel?: boolean }
+  SheetPrintSettingsChanged: { workbookId: string; settings?: SheetPrintSettings | null }
+  WorkbookOutputPermissionsChanged: { workbookId: string; permissions: { print: boolean; export: boolean }; generation: number }
+  SheetWatermarkChanged: { scope: 'instance' | 'workbook'; unitId?: string; watermark?: SheetWatermarkModel | null }
   LifeCycleChanged: { stage: 'ready' | 'disposed' }
   CommandExecuted: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document' }
   EventListenerError: { eventName: keyof ApiEventMap; error: unknown }
@@ -61,6 +73,15 @@ export interface ApiEventMap {
 }
 
 export class FEventName {
+  readonly BeforeSheetPrintOpen = 'BeforeSheetPrintOpen'
+  readonly SheetPrintOpen = 'SheetPrintOpen'
+  readonly BeforeSheetPrintConfirm = 'BeforeSheetPrintConfirm'
+  readonly SheetPrintConfirmed = 'SheetPrintConfirmed'
+  readonly BeforeSheetPrintCanceled = 'BeforeSheetPrintCanceled'
+  readonly SheetPrintCanceled = 'SheetPrintCanceled'
+  readonly SheetPrintSettingsChanged = 'SheetPrintSettingsChanged'
+  readonly WorkbookOutputPermissionsChanged = 'WorkbookOutputPermissionsChanged'
+  readonly SheetWatermarkChanged = 'SheetWatermarkChanged'
   readonly LifeCycleChanged = 'LifeCycleChanged'
   readonly BeforeCommandExecute = 'BeforeCommandExecute'
   readonly CommandExecuted = 'CommandExecuted'

@@ -1,9 +1,9 @@
 //! A block-tree rewrite may replace only source structures mapped by the import
 //! adapters. The legacy flat reader's feature list also contains native tables
 //! and fields, so audit the actual XML instead of treating that list as a ban.
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::super::{get, source_xml};
 use crate::ExportError;
@@ -52,10 +52,53 @@ fn mapped_lock(node: &source_xml::Element, content: &Value) -> bool {
     get(content, "locks").as_array().into_iter().flatten().any(|lock| get(lock, "id").as_str() == id && get(lock, "lock").as_str() == Some(kind))
 }
 
+// Compare resolved names and every property, including unknown extension
+// attributes. Prefix and namespace-declaration spelling are not properties.
+fn property_key(properties: Option<&source_xml::Element>, end: Option<&source_xml::Element>) -> Result<String, ExportError> {
+    fn key(node: &source_xml::Element) -> Value {
+        let mut attributes = node.attributes.iter().filter(|attribute| attribute.namespace != source_xml::XMLNS_NAMESPACE)
+            .map(|attribute| (&attribute.namespace, &attribute.local, &attribute.value)).collect::<Vec<_>>();
+        attributes.sort();
+        json!([node.namespace, node.local, attributes, node.text().trim(), node.children().map(key).collect::<Vec<_>>()])
+    }
+    serde_json::to_string(&json!([properties.map(key), end.map(key)])).map_err(|error| ExportError::invalid(error.to_string()))
+}
+
+fn control_proofs(content: &Value, controls: &HashMap<String, Vec<super::super::ContentControl>>) -> Result<BTreeMap<String, usize>, ExportError> {
+    fn visit(blocks: &[Value], ids: &mut BTreeSet<String>, depth: usize) -> Result<(), ExportError> {
+        if depth > 64 { return Err(ExportError::invalid("辅助内容区内容控件的块树超过 64 层。")); }
+        for block in blocks {
+            if let Some(id) = get(block, "id").as_str() { ids.insert(id.to_owned()); }
+            if get(block, "type").as_str() == Some("table") {
+                for group in super::super::table_writer::content_groups(get(get(block, "metadata"), "table"))? { visit(group.blocks, ids, depth + 1)?; }
+            }
+        }
+        Ok(())
+    }
+    let mut ids = BTreeSet::new();
+    visit(get(content, "blocks").as_array().map_or(&[][..], Vec::as_slice), &mut ids, 0)?;
+    let mut result = BTreeMap::new();
+    for id in ids {
+        for control in controls.get(&id).into_iter().flatten() {
+            let Some(properties) = get(&control.value, "rawSdtPr").as_str().filter(|xml| !xml.is_empty()) else { continue; };
+            let end = get(&control.value, "rawSdtEndPr").as_str().unwrap_or_default();
+            let mut wrapper = source_xml::parse_xml(&format!("<office {}>{properties}{end}</office>", super::super::CONTENT_NAMESPACES), true).map_err(ExportError::invalid)?;
+            source_xml::canonicalize_office_namespaces(&mut wrapper).map_err(ExportError::invalid)?;
+            if wrapper.children().any(|node| !node.is_word("sdtPr") && !node.is_word("sdtEndPr"))
+                || wrapper.children().filter(|node| node.is_word("sdtPr")).count() != 1
+                || wrapper.children().filter(|node| node.is_word("sdtEndPr")).count() > 1 {
+                return Err(ExportError::invalid("辅助内容区内容控件的来源属性根无效。"));
+            }
+            *result.entry(property_key(wrapper.child("sdtPr"), wrapper.child("sdtEndPr"))?).or_insert(0) += 1;
+        }
+    }
+    Ok(result)
+}
+
 #[derive(Default)]
 struct Audit { gaps: BTreeSet<String>, has_native_tree_features: bool }
 
-fn audit(node: &source_xml::Element, content: &Value, links: &HashMap<String, String>, result: &mut Audit, properties: bool) {
+fn audit(node: &source_xml::Element, content: &Value, links: &HashMap<String, String>, proofs: &mut BTreeMap<String, usize>, result: &mut Audit, properties: bool) -> Result<(), ExportError> {
     if node.namespace != source_xml::WORD_NAMESPACE {
         if !properties { result.gaps.insert(node.name.clone()); }
     } else {
@@ -67,13 +110,25 @@ fn audit(node: &source_xml::Element, content: &Value, links: &HashMap<String, St
             "pPr" | "rPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" => {
                 // pPr/rPr and table provenance retain unmodeled properties through
                 // the shared resource adapter. Revisions still require a model.
-                for child in node.children() { audit(child, content, links, result, true); }
-                return;
+                for child in node.children() { audit(child, content, links, proofs, result, true)?; }
+                return Ok(());
             }
             "sdt" => {
-                if !mapped_lock(node, content) { result.gaps.insert("contentControls".into()); }
-                for child in node.children().filter(|child| child.is_word("sdtContent")) { audit(child, content, links, result, false); }
-                return;
+                let mapped = proofs.get_mut(&property_key(node.child("sdtPr"), node.child("sdtEndPr"))?).is_some_and(|count| {
+                    if *count == 0 { false } else { *count -= 1; true }
+                });
+                if !mapped && !mapped_lock(node, content) { result.gaps.insert("contentControls".into()); }
+                if node.attributes.iter().any(|attribute| attribute.namespace != source_xml::XMLNS_NAMESPACE) {
+                    result.gaps.insert("contentControlWrapperAttributes".into());
+                }
+                if node.children().any(|child| !child.is_word("sdtPr") && !child.is_word("sdtEndPr") && !child.is_word("sdtContent"))
+                    || node.children().filter(|child|child.is_word("sdtPr")).count()>1
+                    || node.children().filter(|child|child.is_word("sdtEndPr")).count()>1
+                    || node.children().filter(|child|child.is_word("sdtContent")).count()!=1 {
+                    result.gaps.insert("contentControlWrapperChildren".into());
+                }
+                for child in node.children().filter(|child| child.is_word("sdtContent")) { audit(child, content, links, proofs, result, false)?; }
+                return Ok(());
             }
             "hyperlink" => {
                 let target = node.attribute("anchor").map(|anchor| format!("#{anchor}"))
@@ -93,10 +148,16 @@ fn audit(node: &source_xml::Element, content: &Value, links: &HashMap<String, St
             _ => { result.gaps.insert(node.local.clone()); },
         }
     }
-    for child in node.children() { audit(child, content, links, result, properties); }
+    for child in node.children() { audit(child, content, links, proofs, result, properties)?; }
+    Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn validate(content: &Value, root: &str) -> Result<(), ExportError> {
+    validate_with_controls(content, root, &HashMap::new())
+}
+
+pub(super) fn validate_with_controls(content: &Value, root: &str, controls: &HashMap<String, Vec<super::super::ContentControl>>) -> Result<(), ExportError> {
     let source = get(get(content, "metadata"), "officeSource");
     if source.is_null() { return Ok(()); }
     if get(source, "version").as_u64() != Some(1) { return Err(ExportError::invalid("辅助内容区的来源版本无效。")); }
@@ -106,7 +167,8 @@ pub(super) fn validate(content: &Value, root: &str) -> Result<(), ExportError> {
     if !node.is_word(root) { return Err(ExportError::invalid("辅助内容区的来源 XML 根节点无效。")); }
     let links = relationships(source)?;
     let mut result = Audit::default();
-    audit(&node, content, &links, &mut result, false);
+    let mut proofs = control_proofs(content, controls)?;
+    audit(&node, content, &links, &mut proofs, &mut result, false)?;
     if let Some(features) = source.get("unsupportedFeatures") {
         for feature in features.as_array().ok_or_else(|| ExportError::invalid("辅助内容区的来源特征清单无效。"))? {
             let feature = feature.as_str().ok_or_else(|| ExportError::invalid("辅助内容区的来源特征名称无效。"))?;

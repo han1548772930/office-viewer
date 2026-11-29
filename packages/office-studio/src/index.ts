@@ -3,6 +3,13 @@ export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon
 export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
 
 export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions } from './api/office-studio'
+export type { DocumentOutputPermissions } from './api/office-studio'
+export type { DocumentPrintEditor, DocumentPrintEditorHandle } from './api/document-print-editors'
+export { DOCUMENT_PRINT_COMMAND, normalizeDocumentPrintSettings } from './features/document/printing/document-print-task'
+export type { DocumentPrintSettings, DocumentPrintOptions } from './features/document/printing/document-print-task'
+export { createOfficeStudioAsync } from './api/office-studio-async'
+export { prepareDocumentSnapshotInput, openDocumentSnapshotFile, documentSnapshotNeedsNativePreparation, DocumentSnapshotPreparationRequiredError,
+  type DocumentSnapshotPreparationOptions, type PreparedDocumentSnapshot } from './features/document/services/document-snapshot-preparation'
 export { DOCUMENT_ZOOM_COMMANDS, type DocumentZoomOperationParams, type DocumentZoomCommandParams } from './api/document-zoom-commands'
 export { DOCUMENT_ZOOM_SHORTCUTS, DOCUMENT_DEFAULT_ZOOM_RATIO } from './features/document/services/document-zoom'
 export { DOCUMENT_PAGE_SETUP_COMMAND, type DocumentPageSetupCommandParams } from './api/document-page-setup-commands'
@@ -192,6 +199,9 @@ export { nextSheetSelectionCell, planSheetSelectionShortcut, SheetSelectionDirec
 export { COMMIT_SHEET_CELL_INPUT_COMMAND, planSheetCellInput, sheetCellInputCommandInput, sheetCellInputConflictMessage,
   type SheetCellInputCommandInput, type SheetCellInputCommandResult, type SheetCellInputOptions,
   type SheetCellInputPlan, type SheetCellInputDefaults } from './features/sheet-workbench/sheet-cell-input-command.ts'
+export { planSheetCellInputTransaction, resolveSheetCellInputNavigationSelection, type SheetCellInputTransactionPlan } from './features/sheet-workbench/sheet-cell-input-transaction.ts'
+export { applySheetTableWriteExpansion, planSheetTableTabNavigation, type SheetTableWriteExpansionInput,
+  type SheetTableWriteExpansionResult, type SheetTableTabSelection, type SheetTableTabNavigationPlan } from './features/sheet-tables/sheet-table-auto-expand.ts'
 export { createSheetCellEditSession, getSheetCellEditConflict, resolveSheetDate1904,
   type SheetCellEditSession, type SheetCellEditContext, type SheetCellEditConflict } from './features/sheet-workbench/sheet-cell-edit-session.ts'
 export { sheetCellContentKey, sheetCellInputText, createSheetCellEditorStart } from './features/sheet-workbench/sheet-cell-edit.ts'
@@ -320,6 +330,49 @@ export { default as ExcelWorkbench } from './components/ExcelWorkbench.vue'
 export type { ExcelCell, ExcelSheet, ExcelWorkbook } from './components/ExcelWorkbench.vue'
 
 export * from './domain/model'
+export { registerSheetTableFilterCommands } from './api/sheet-table-filter-commands.ts'
+export { SHEET_TABLE_FILTER_COMMANDS } from './features/sheet-tables/sheet-table-filter.ts'
+export { TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum,
+  TableDateCompareTypeEnum, normalizeSheetTablePublicColumn, sheetTableColumnToPublic, sheetTableInfo,
+  isSheetTablePublicName, type SheetTablePublicColumn, type SheetTablePublicCondition, type SheetTablePublicFilter,
+  type SheetTablePublicOptions, type SheetTableInfo, type SheetTableInfoWithUnitId } from './features/sheet-tables/sheet-table-public-api.ts'
+export { normalizeSheetTableCreateOptions, applySheetTableCreationOptions, assertSheetTableCreateBudget, SHEET_TABLE_CREATE_MATERIALIZATION_BYTES, type SheetTableCreateOptions } from './features/sheet-tables/sheet-table-creation-options.ts'
+export { workbookTableThemeExportContext, type WorkbookTableThemeExportContext } from './features/sheet-tables/sheet-table-export-context.ts'
+export { registerSheetTableColumnCommands } from './api/sheet-table-column-commands.ts'
+export { SHEET_TABLE_COLUMN_COMMANDS, SheetTableColumnMergeConfirmationError } from './features/sheet-tables/sheet-table-columns.ts'
+export type { SheetTableColumnCommandInput, SheetTableColumnPublication } from './features/sheet-tables/sheet-table-columns.ts'
+export { registerSheetTableRowCommands } from './api/sheet-table-row-commands.ts'
+export { registerSheetTableConfigCommands } from './api/sheet-table-config-commands.ts'
+export { registerSheetTableThemeCommands } from './api/sheet-table-theme-commands.ts'
+export { registerSheetTableConvertCommands } from './api/sheet-table-convert-commands.ts'
+export { registerSheetTableDesignCommands } from './api/sheet-table-design-commands.ts'
+export { SHEET_TABLE_DESIGN_COMMAND, SheetTableDesignError, sheetTableDesignInput, planSheetTableDesignCommand, sheetTableDesignPrimary,
+  type SheetTableDesignInput, type SheetTableDesignPlan, type SheetTableDesignColumnInput, type SheetTableDesignChanges } from './features/sheet-tables/sheet-table-design.ts'
+export { SHEET_TABLE_TOTALS_FUNCTIONS, fillSheetTableTotalsRow, sheetTableTotalsFormula, captureSheetTableTotalsRowSource,
+  restoreSheetTableTotalsRowSource, updateHiddenSheetTableTotalsCell, type SheetTableTotalsFunction } from './features/sheet-tables/sheet-table-totals.ts'
+export { normalizeSheetTableMeta } from './features/sheet-tables/sheet-table-meta.ts'
+export { normalizeSheetTableTotalsRowSource, reconcileSheetTableTotalsRowSources, sheetTableTotalsSourceCells,
+  captureSheetTableTotalsStyleDependencies, hydrateSheetTableTotalsStyleDependencies } from './features/sheet-tables/sheet-table-totals-source.ts'
+export type { SheetTableTotalsRowSource, SheetTableTotalsCellSource } from './domain/model.ts'
+export { SHEET_TABLE_CONVERT_COMMAND, SHEET_TABLE_CONVERT_DEFAULT_MATERIALIZATION_BYTES, SheetTableConvertError,
+  sheetTableConvertInput, bindSheetTableConvertOptions, sheetTableConvertOptions, assertSheetTableConvertibleStyle,
+  prepareSheetTableConvertStyles, type SheetTableConvertInput, type SheetTableConvertOptions, type SheetTableConvertProgress,
+  type SheetTableConvertMetrics, type SheetTableConvertStylePlan } from './features/sheet-tables/sheet-table-convert.ts'
+export { SHEET_TABLE_THEME_COMMANDS, SHEET_TABLE_CUSTOM_THEME_LIMIT, SHEET_TABLE_CUSTOM_THEME_PREFIX,
+  SHEET_TABLE_THEME_COLOR_SECTIONS, sheetTableThemeInput, prepareSheetTableThemeChange, createSheetTableCustomTheme,
+  setSheetTableThemeColor, sheetTableCustomThemeNames, type AddSheetTableThemeInput, type RemoveSheetTableThemeInput,
+  type SheetTableThemeInput, type SheetTableThemePlan, type SheetTableThemeColorSection } from './features/sheet-tables/sheet-table-theme.ts'
+export { convertFormulaTableReferencesToRanges, type FormulaTableToRangeContext } from './features/formula/formula-table-to-range.ts'
+export { convertWorkbookTableReferencesToRanges } from './features/sheet-workbench/sheet-table-convert-resources.ts'
+export { SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND, OPEN_SHEET_TABLE_SETTINGS_OPERATION, sheetTableConfigInput, prepareSheetTableConfigMetadata } from './features/sheet-tables/sheet-table-config.ts'
+export type { SheetTableConfigInput, SheetTablePublicColumnInput, SheetTableConfigPublication, SheetTableConfigRange } from './features/sheet-tables/sheet-table-config.ts'
+export { SHEET_TABLE_BUILTIN_THEMES, SHEET_TABLE_BUILTIN_THEME_NAMES, resolveSheetTableStyle, sheetTableColumnOptionStyle } from './features/sheet-tables/sheet-table-style.ts'
+export type { SheetTableStyleContext, SheetTableStyleSheet } from './features/sheet-tables/sheet-table-style.ts'
+export { SHEET_TABLE_ROW_COMMANDS, SheetTableRowMergeConfirmationError } from './features/sheet-tables/sheet-table-rows.ts'
+export type { SheetTableRowCommandInput, SheetTableAppendRowsInput } from './features/sheet-tables/sheet-table-rows.ts'
+export { SHEET_TABLE_CALCULATED_COLUMN_COMMAND, normalizeSheetTableCalculatedFormula } from './features/sheet-tables/sheet-table-calculated-columns.ts'
+export type { SheetTableCalculatedColumnInput } from './features/sheet-tables/sheet-table-calculated-columns.ts'
+export { FSheetTable } from './api/facade'
 export { cloneModel } from './domain/serialization'
 export {
   getPivotSourceFields,
@@ -475,7 +528,7 @@ export {
 export { ParserError } from './parser/errors'
 export { parseOfficeFile, resetParser, type ImportOptions } from './services/wasmAdapter.ts'
 export { type ExportOutcome, type ExportProgress, type ExportWarning } from './parser/export-contracts'
-export type { ImportedOfficeModel, ParseEnvelope, ParseProgress } from './parser/contracts.ts'
+export type { ImportedOfficeModel, ParseEnvelope, ParseProgress, NativeCellFormulaDto, NativeCellStyleDto } from './parser/contracts.ts'
 export { WASM_PROTOCOL_VERSION, createWasmTaskControl, WasmProtocolError } from './platform/wasm/task-protocol.ts'
 export type { WasmTaskKind, WasmTaskControl, WasmTaskBudget, WasmTaskMetrics, BoundaryCopyStats, WorkerTransportStats } from './platform/wasm/task-protocol.ts'
 export * from './compute/index.ts'
@@ -583,3 +636,18 @@ export { SHEET_INSERT_FUNCTION_OPERATION, INSERT_SHEET_FUNCTION_COMMAND, registe
 export { planSheetFunctionInsertion, expandSheetFunctionInsertions, sheetFunctionNumberCell, sheetFunctionRangeReference,
   MAX_FUNCTION_INSERTION_CELLS, type SheetFunctionSelection, type SheetFunctionInsertion, type SheetFunctionWrite,
   type SheetFunctionInsertionPlan } from './features/formula/sheet-function-insertion.ts'
+export { SHEET_WATERMARK_TYPES } from './domain/sheet-watermark.ts'
+export type { SheetWatermarkType, SheetWatermarkModel, SheetWatermarkGeneralConfig, SheetWatermarkTextConfig,
+  SheetWatermarkImageConfig, SheetWatermarkUserInfoConfig, SheetWatermarkUser,
+  SheetWatermarkTextConfig as ITextWatermarkConfig, SheetWatermarkImageConfig as IImageWatermarkConfig,
+  SheetWatermarkUserInfoConfig as IUserInfoWatermarkConfig } from './domain/sheet-watermark.ts'
+export { SHEET_WATERMARK_COMMANDS } from './features/sheet-watermark/sheet-watermark-commands.ts'
+export { SHEET_INSTANCE_WATERMARK_COMMANDS } from './features/sheet-watermark/sheet-watermark-instance.ts'
+export { WORKBOOK_OUTPUT_PERMISSION_COMMAND } from './features/sheet-protection/workbook-output-permissions.ts'
+export type { WorkbookOutputPermissions, WorkbookOutputTarget } from './features/sheet-protection/workbook-output-permissions.ts'
+export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSheetSettings, SheetPrintSelection } from './domain/sheet-print.ts'
+export type { PublicSheetPrintLayoutConfig, PublicSheetPrintLayoutInput as ISheetPrintLayoutConfig,
+  PublicSheetPrintRenderConfig as ISheetPrintRenderConfig, PublicSheetPrintRange } from './api/sheet-print-public.ts'
+export type { DocumentWatermarkModel, DocumentWatermarkRule, DocumentWatermarkScope } from './domain/document-watermark.ts'
+export type { SheetWatermarkInstanceOptions, SheetWatermarkInstanceOptions as IUniverWatermarkConfig } from './features/sheet-watermark/sheet-watermark-instance.ts'
+export { normalizeSheetWatermark, createSheetWatermark } from './features/sheet-watermark/sheet-watermark-model.ts'

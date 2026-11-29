@@ -11,6 +11,7 @@ import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock } fro
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
 import { sameSectionStory, sectionStoryLinkedToPrevious } from '../model/document-section-stories'
 import { documentImageAtom } from '../images/document-image-atom'
+import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 
 export interface DocumentPermissionTarget {
   scope: Exclude<DocumentPermissionScope, 'document'>
@@ -298,6 +299,7 @@ export function permissionTargetsForChangedBlocks(before: DocumentModel, after: 
     }
   }
   if (JSON.stringify(before.sectionSetup) !== JSON.stringify(after.sectionSetup)) result.set('section:first', { scope: 'section', id: 'first' })
+  for (const target of documentWatermarkChangedTargets(before, after.watermark)) result.set(`${target.scope}:${target.id}`, target)
   return [...result.values()]
 }
 

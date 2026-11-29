@@ -6,6 +6,7 @@ import { documentModelForBlockHost } from '../features/document/services/documen
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer'
 import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
+import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions'
 
 /** A public snapshot exposes every body and auxiliary segment, including hidden
  * first/even stories and dormant special notes. Read permission applies to the
@@ -13,6 +14,7 @@ import { documentNotePermissionTargets } from '../features/document/permissions/
 export function assertDocumentSnapshotViewPermission(model: DocumentModel, userId: string): void {
   const targets = new Map<string, DocumentPermissionTarget>()
   const add = (target: DocumentPermissionTarget) => { targets.set(`${target.scope}:${target.id}`, target) }
+  for (const rule of model.watermark?.rules ?? []) for (const target of documentWatermarkRuleTargets(model, rule)) add(target)
   for (const id of documentSectionIds(model)) add({ scope: 'section', id })
   for (const id of documentTableDescendantIds(model.blocks)) for (const target of permissionTargetsForBlock(model, id)) add(target)
   const hosts = documentStoredBlockHosts(model)

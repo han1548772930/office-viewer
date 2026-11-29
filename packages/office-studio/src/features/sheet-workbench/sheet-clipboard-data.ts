@@ -9,6 +9,7 @@ import { resolveSheetCellStyle } from './sheet-style-inheritance.ts'
 import { assertSheetStyleRegion, captureSheetStyleRegion, sheetStyleRegionCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardImages, captureSheetClipboardImages } from '../sheet-images/sheet-image-clipboard.ts'
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
+import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormulaScope } from './sheet-clipboard-table-bindings.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -113,6 +114,7 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     ...(resources ? { workbookResources: resources.resources, sourceOrigin: resources.origin, sourceBounds: resources.bounds } : {}),
     ...(resources ? { images: captureSheetClipboardImages(workbook, sheet, range, rows) } : {}),
     source: { ...location, range, sheetName: sheet.name, revision: options.revision, historyGeneration: options.historyGeneration,
+      tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
       fingerprint: sheetClipboardSourceFingerprint(sheet, range, workbook) },
   }
   assertSheetClipboardSnapshot(snapshot)
@@ -169,6 +171,7 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
       || value.columns.some(column => column < value.source!.range.startCol || column > value.source!.range.endCol)) throw new RangeError('剪贴板源范围无效。')
   }
   if (value.copyType === 'cut' && (!value.source || value.formulaOnly)) throw new TypeError('剪切快照缺少有效源区域。')
+  assertSheetClipboardTableFormulaScope(value)
   for (const rules of [value.conditionalFormats, value.dataValidations]) if (rules !== undefined) {
     if (!Array.isArray(rules)) throw new TypeError('剪贴板范围资源无效。')
     for (const rule of rules) {

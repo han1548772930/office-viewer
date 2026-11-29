@@ -6,6 +6,7 @@ use quick_xml::events::{BytesStart, Event};
 mod filter_projection;
 pub use filter_projection::{OfficeFilterNode, WorksheetFilterProjection, office_filter_fingerprint, worksheet_filter_fingerprint, worksheet_filter_fingerprint_with_colors};
 pub mod filter_color;
+pub mod filter_values;
 
 pub mod conditional_format_xml;
 pub mod conditional_format_source;
@@ -24,6 +25,12 @@ pub mod excel_date;
 pub mod formula_references;
 pub mod sheet_formula_calendar_source;
 pub mod sheet_table_source;
+pub mod table_view;
+pub mod table_totals_source;
+pub mod xml_json;
+pub mod table_theme;
+pub mod table_condition;
+pub mod filter_date_groups;
 pub mod document_table_source;
 pub mod document_numbering_source;
 pub mod document_note_source;
@@ -160,3 +167,7 @@ mod tests {
 }
 pub mod document_custom_xml;
 pub mod document_content_controls;
+pub mod document_section_migration;
+pub mod sheet_watermark;
+pub mod sheet_print;
+pub mod document_watermark;

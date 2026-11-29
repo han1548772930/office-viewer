@@ -1,0 +1,10 @@
+[
+  { "id": "proportional-wide", "available": 400, "gap": 20, "responsive": "shrink", "ratios": [1, 3], "minimums": [0, 0], "widths": [95, 285], "stacked": false },
+  { "id": "minimum-redistribution", "available": 400, "gap": 20, "responsive": "shrink", "ratios": [1, 3], "minimums": [150, 0], "widths": [150, 230], "stacked": false },
+  { "id": "shrink-visible-overflow", "available": 200, "gap": 20, "responsive": "shrink", "ratios": [1, 1], "minimums": [150, 100], "widths": [150, 100], "stacked": false },
+  { "id": "stack-two", "available": 200, "gap": 20, "responsive": "stack", "ratios": [1, 1], "minimums": [150, 100], "widths": [200, 200], "stacked": true },
+  { "id": "exact-stack-threshold", "available": 270, "gap": 20, "responsive": "stack", "ratios": [1, 1], "minimums": [150, 100], "widths": [150, 100], "stacked": false },
+  { "id": "nested-narrow", "available": 95, "gap": 12, "responsive": "shrink", "ratios": [1, 1, 2], "minimums": [0, 0, 0], "widths": [17.75, 17.75, 35.5], "stacked": false },
+  { "id": "shrink-three", "available": 240, "gap": 20, "responsive": "shrink", "ratios": [1, 1, 1], "minimums": [50, 100, 150], "widths": [50, 100, 150], "stacked": false },
+  { "id": "stack-three", "available": 240, "gap": 20, "responsive": "stack", "ratios": [1, 1, 1], "minimums": [50, 100, 150], "widths": [240, 240, 240], "stacked": true }
+]

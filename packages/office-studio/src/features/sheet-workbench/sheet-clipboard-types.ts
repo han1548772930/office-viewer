@@ -12,6 +12,13 @@ export interface SheetClipboardLocation {
   range: CellRange
 }
 
+/** Source name resolution survives source workbook closure and foreign paste. */
+export interface SheetClipboardTableFormulaScope {
+  version: 1
+  sheetNames: string[]
+  tables: Array<{ name: string; globalShadowed: boolean; shadowedSheetNames: string[] }>
+}
+
 /** Relative sparse cells and source coordinates are serializable clipboard data, separate from the editor view. */
 export interface SheetClipboardSnapshot {
   version: 1
@@ -40,6 +47,7 @@ export interface SheetClipboardSnapshot {
     revision?: number
     historyGeneration?: number
     fingerprint: string
+    tableFormulaScope?: SheetClipboardTableFormulaScope
   }
   /** External text preserves destination formatting unless explicit source HTML supplies cell styles. */
   externalFormat?: 'text' | 'html'
@@ -69,7 +77,7 @@ export interface SheetClipboardPasteContext {
   region?: string
   sourceHistoryGeneration?: number
 }
-export type SheetClipboardWorkbookResources = Pick<WorkbookModel, 'tables' | 'pivotTables' | 'pivotCaches' | 'charts' | 'slicers' | 'slicerCaches'>
+export type SheetClipboardWorkbookResources = Pick<WorkbookModel, 'tables' | 'pivotTables' | 'pivotCaches' | 'charts' | 'slicers' | 'slicerCaches' | 'rangeThemes'>
 export interface SheetClipboardPastePlan {
   sheetChanges: SpreadsheetSheet[]
   /** Actual changed cell, range-resource and object locations, grouped by sheet for observers. */
@@ -88,6 +96,8 @@ export interface SheetClipboardRecentPaste {
   originalMetadata?: Record<string, unknown>
   metadataChanged: boolean
   originalResources?: SheetClipboardWorkbookResources
+  originalStyles?: WorkbookModel['styles']
+  stylesChanged?: boolean
   savepoint: HistorySavepoint
   contentRevision: number
 }

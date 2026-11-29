@@ -15,6 +15,9 @@ const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/rela
 const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 
 pub(crate) struct WorksheetPart {
+    /// Print defined-name localSheetId counts all workbook sheet entries,
+    /// including chart sheets that are not part of the grid payload.
+    pub(crate) workbook_index: usize,
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) office_sheet_id: u32,
@@ -56,11 +59,11 @@ pub(crate) fn workbook_parts<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Res
         }
     }
     let rels = workbook_relationships.into_iter().map(|rel| (rel.id.clone(), rel)).collect::<BTreeMap<_, _>>();
-    let sheets = workbook_sheets(&workbook)?.into_iter().filter_map(|(name, id, office_sheet_id)| {
+    let sheets = workbook_sheets(&workbook)?.into_iter().enumerate().filter_map(|(workbook_index, (name, id, office_sheet_id))| {
         let Some(rel) = rels.get(&id) else { return Some(Err(format!("Missing XLSX worksheet relationship for {name}"))); };
         if rel.kind != "worksheet" { return None; }
         if rel.external { return Some(Err(format!("XLSX worksheet {name} has an external relationship"))); }
-        Some(resolve_target(&workbook_path, &rel.target).map(|path| WorksheetPart { name, path, office_sheet_id })
+        Some(resolve_target(&workbook_path, &rel.target).map(|path| WorksheetPart { name, path, office_sheet_id, workbook_index })
             .ok_or_else(|| "Invalid XLSX worksheet relationship target".to_owned()))
     }).collect::<Result<Vec<_>, _>>()?;
     Ok(WorkbookParts { workbook_path, sheets, custom_xml: custom_xml.into_iter().collect() })

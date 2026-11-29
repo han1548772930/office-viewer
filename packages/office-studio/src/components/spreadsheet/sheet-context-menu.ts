@@ -10,6 +10,10 @@ import { createSheetOutlineContextMenuItem } from '../../features/sheet-outline/
 import type { SheetOutlineCommandContext, SheetOutlineCommandInput } from '../../features/sheet-outline/sheet-outline-command.ts'
 import type { OfficeTranslator } from '../../i18n/office-i18n.ts'
 import type { RibbonGroup, RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import { SHEET_TABLE_ROW_COMMANDS } from '../../features/sheet-tables/sheet-table-rows.ts'
+import { SHEET_TABLE_COLUMN_COMMANDS } from '../../features/sheet-tables/sheet-table-columns.ts'
+import type { SheetTableFilterTarget } from '../../features/sheet-tables/sheet-table-filter.ts'
+import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../../features/sheet-tables/sheet-table-config.ts'
 
 export interface SheetContextMenuItem {
   id: string
@@ -53,6 +57,8 @@ export interface SheetContextMenuContext {
   canVisibilityColumns?: boolean
   sparkline?: { ranges: ApiRange[]; primary: string; canEdit: boolean; canDelete: boolean; expectedRevision?: number }
   outline?: { context: SheetOutlineCommandContext; owner: Pick<SheetOutlineCommandInput, 'expectedRevision' | 'expectedHistoryGeneration' | 'expectedUserId'> }
+  table?: { target: SheetTableFilterTarget; startRow: number; endRow: number; startCol: number; endCol: number;
+    firstDataRow: number; lastDataRow: number; canEditRows: boolean; canEditColumns: boolean; canEdit: boolean }
 }
 
 export function sheetContextMenuSelectionHit(primary: Extract<GridHit, { kind: 'cell' }>, selection: GridRange | undefined,
@@ -200,6 +206,30 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
       { id: 'remove-sparkline', label: '删除迷你图', commandId: 'sheet.command.remove-sparkline', disabled: !options.sparkline.canDelete,
         params: { sheetId: options.sheetId, ranges: options.sparkline.ranges, expectedRevision: options.sparkline.expectedRevision, isSingle: true } },
     ] }] : []
+  const table = options.table, selectedTableRange = options.selectedRanges?.[0]
+  const tableActions: SheetContextMenuItem[] = hit.kind === 'cell' && table && selectedTableRange ? [
+    { id: 'sheet.table.context-insert_menu-id', label: '插入表格', commandId: '', icon: 'InsertDoubleIcon', children: [
+      { id: 'table-row-before', label: '在上方插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insertSelection, params: table.target,
+        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow },
+      { id: 'table-row-after', label: '在下方插入表格行', commandId: SHEET_TABLE_ROW_COMMANDS.insert,
+        params: { ...table.target, index: selectedTableRange.endRow + 1, count: selectedTableRange.endRow - selectedTableRange.startRow + 1 },
+        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow },
+      { id: 'table-column-left', label: '在左侧插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
+        params: { ...table.target, index: selectedTableRange.startColumn, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 }, disabled: !table.canEditColumns },
+      { id: 'table-column-right', label: '在右侧插入表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.insert,
+        params: { ...table.target, index: selectedTableRange.endColumn + 1, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 }, disabled: !table.canEditColumns },
+    ] },
+    { id: 'sheet.table.context-remove_menu-id', label: '删除表格', commandId: '', icon: 'ReduceDoubleIcon', children: [
+      { id: 'table-remove-rows', label: '删除表格数据行', commandId: SHEET_TABLE_ROW_COMMANDS.removeSelection, params: table.target,
+        disabled: !table.canEditRows || selectedTableRange.startRow < table.firstDataRow || selectedTableRange.endRow > table.lastDataRow
+          || table.endRow - table.startRow + 1 <= selectedTableRange.endRow - selectedTableRange.startRow + 1 },
+      { id: 'table-remove-columns', label: '删除表格列', commandId: SHEET_TABLE_COLUMN_COMMANDS.remove,
+        params: { ...table.target, index: selectedTableRange.startColumn, count: selectedTableRange.endColumn - selectedTableRange.startColumn + 1 },
+        disabled: !table.canEditColumns || table.endCol - table.startCol <= selectedTableRange.endColumn - selectedTableRange.startColumn },
+    ] },
+    { id: 'table-append-rows', label: '在表末追加数据行', commandId: SHEET_TABLE_ROW_COMMANDS.append, params: table.target, disabled: !table.canEditRows },
+    { id: 'table-calculated-column', label: '表格设置', commandId: OPEN_SHEET_TABLE_SETTINGS_OPERATION, params: table.target, disabled: !table.canEdit },
+  ] : []
 
   if (hit.kind === 'row') return [
     ...clipboard,
@@ -257,9 +287,12 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
         { id: 'delete-range-up', label: '上移单元格', commandId: SHEET_CELL_SHIFT_CONFIRM_COMMANDS.up, icon: 'DeleteCellShiftUpDoubleIcon', disabled: options.canShiftVertically === false },
       ],
     },
+    ...tableActions,
     ...freeze,
     protect,
     ...imageActions,
+    { id: 'screenshot', label: '复制为截图', commandId: 'sheet.operation.screenshot', icon: 'CopyDoubleIcon', separatorBefore: true,
+      disabled: options.clipboardCapabilities?.copy.disabled, disabledReason: options.clipboardCapabilities?.copy.reason },
   ]
 }
 

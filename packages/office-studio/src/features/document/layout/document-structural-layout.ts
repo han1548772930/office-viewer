@@ -44,6 +44,7 @@ export function documentColumnMetrics(group: DocumentColumnGroup) {
 }
 
 export function documentColumnWidths(group: DocumentColumnGroup, available: number): { widths: number[]; gap: number; stacked: boolean } {
+  if (!Number.isFinite(available) || available < 0) throw new RangeError('独立栏可用宽度必须是非负有限尺寸。')
   const count = group.columns.length, total = group.columns.reduce((sum, column) => sum + column.widthRatio, 0)
   const availableWidth = Math.max(0, available), gap = group.gap, width = Math.max(0, availableWidth - gap * Math.max(0, count - 1))
   const minimums = group.columns.map(column => column.minWidth ?? 0), minimumTotal = minimums.reduce((sum, minimum) => sum + minimum, 0)

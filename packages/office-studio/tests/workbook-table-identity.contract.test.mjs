@@ -25,11 +25,12 @@ function sample() {
 }
 
 test('native column reordering restores identities and updates slicer and cache fields together', () => {
-  const h = sample(); h.restore()
+  const h = sample(); h.workbook.tables[0].sortInfo = { criteria: [{ columnId: 'native-a', direction: 'descending' }], locale: 'zh-CN' }; h.restore()
   assert.equal(h.workbook.tables[0].id, 'stable-table')
   assert.deepEqual(h.workbook.tables[0].columns.map(column => column.id), ['stable-b', 'stable-a'])
   assert.equal(h.workbook.slicers[0].tableId, 'stable-table'); assert.equal(h.workbook.slicers[0].sourceFieldId, 'stable-b')
   assert.equal(h.workbook.slicerCaches[0].source.tableId, 'stable-table'); assert.equal(h.workbook.slicerCaches[0].source.columnId, 'stable-a')
+  assert.deepEqual(h.workbook.tables[0].sortInfo, { criteria: [{ columnId: 'stable-a', direction: 'descending' }], locale: 'zh-CN' })
 })
 
 test('table manifests match native identity after Office reorders physical parts', () => {

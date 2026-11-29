@@ -71,14 +71,14 @@ impl SheetDimensionSidecar {
         }
     }
 
-    pub(crate) fn restore(&mut self, sheet: &mut SheetPayload) {
+    pub(crate) fn restore(&mut self, sheet: &mut SheetPayload, date1904: bool) {
         let Some(mut supplement) = self.by_sheet.remove(&sheet.name) else { return; };
         let standard_hidden_rows = sheet.hidden_rows.clone();
         let filter_matched = supplement.state.as_ref().and_then(|state| state.filter_fingerprint.as_deref()) == Some(supplement.filter_fingerprint.as_str());
         let filter = if filter_matched {
             supplement.state.as_mut().and_then(|state| state.auto_filter.take())
         } else if let Some(source) = &supplement.filter_projection {
-            match sheet_filter_import::standard_filter_with_colors(source, &sheet.cells, &standard_hidden_rows, &self.colors) {
+            match sheet_filter_import::standard_filter_with_colors(source, &sheet.cells, &standard_hidden_rows, &self.colors, date1904) {
                 Ok(filter) => Some(filter),
                 Err(warning) => { self.warnings.push(format!("{}: {warning}; complete source XML and current visibility are retained", sheet.name)); None }
             }

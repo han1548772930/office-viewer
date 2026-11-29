@@ -521,8 +521,11 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
                     if date { source.map_or_else(|| calendar_serial(value, workbook.date1904, *frame), |(value, before)| calendar_serial(value, before, *frame)) } else { value }
                 });
                 let value = cached.map_or_else(|| parsed.value.unwrap_or(Value::Null), |value| json!(value));
+                let native_array = parsed.metadata.as_ref().and_then(|metadata| metadata.get("nativeFormula"))
+                    .filter(|marker| marker.get("type").and_then(Value::as_str) == Some("array") && marker.get("formula").and_then(Value::as_str) == parsed.formula.as_deref())
+                    .cloned().map(|mut marker| { marker["formula"] = json!(format!("={expression}")); json!({ "nativeFormula": marker }) });
                 cells.insert(format!("{row}:{col}"), json!({ "row": row, "col": col, "formula": format!("={expression}"), "value": value,
-                    "dataType": "formula", "cachedDataType": parsed.cached_data_type.or(parsed.data_type) }));
+                    "dataType": "formula", "cachedDataType": parsed.cached_data_type.or(parsed.data_type), "metadata": native_array }));
             }
             let mut definitions = Vec::new();
             // A global definition has a private native name at its real binding
@@ -579,8 +582,8 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
     let resource = source.to_xml().map_err(ExportError::invalid)?; projection.charge(resource.len())?;
     let bytes = projection.bytes; let cell_count = projection.cells; drop(projection);
     for (owner, key, formula) in replacements {
-        workbook.sheets[owner].cells.get_mut(&key).and_then(Value::as_object_mut).ok_or_else(|| ExportError::invalid("FORMULA_CALENDAR_PROJECTION_INVALID: author cell is not an object"))?
-            .insert("formula".into(), Value::String(formula));
+        let cell = workbook.sheets[owner].cells.get_mut(&key).ok_or_else(|| ExportError::invalid("FORMULA_CALENDAR_PROJECTION_INVALID: author cell is missing"))?;
+        super::calculated_columns::set_formula(cell, formula)?;
     }
     workbook.sheets.extend(helpers); workbook.tables.extend(imported_tables);
     if cell_count > 0 { warnings.push(ExportWarning::new("XLSX_FORMULA_CALENDAR_VIEWS", format!("Imported formulas use {cell_count} sparse calendar-view cells ({bytes} admitted Rust projection bytes); source formulas and exact serials are preserved in a custom XML part. LET support, external Office edits and calendar edge cases require interoperability verification."))); }

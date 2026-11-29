@@ -3,7 +3,7 @@ import { paragraphListMarkers, type ParagraphListMarker } from '../model/documen
 import { imageForBlock } from '../model/document-model'
 import { documentHorizontalLineBorder } from '../model/document-horizontal-line'
 import { balanceDocumentSection } from './document-column-balance'
-import { layoutDocumentParagraph, paragraphGeometry } from './document-paragraph-layout'
+import { layoutDocumentParagraph, paragraphGeometry, type DocumentParagraphContinuation } from './document-paragraph-layout'
 import { layoutDocumentTable } from './document-table-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
@@ -12,6 +12,7 @@ import type { DocumentSectionFlow } from './document-section-flow'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
+import type { DocumentTableContinuation } from './document-table-reflow'
 
 export interface DocumentBlockLayoutOptions {
   markers?: Map<string, ParagraphListMarker>
@@ -20,6 +21,10 @@ export interface DocumentBlockLayoutOptions {
   code?: DocumentCodeConfig
   /** Bottom padding of a decorated host, consumed after its last child. */
   endInset?: number
+  /** Internal single-page source replay; never part of a document snapshot. */
+  continuation?: DocumentParagraphContinuation
+  tableContinuation?: DocumentTableContinuation
+  balanceColumns?: boolean
 }
 
 /** Body, notes and separator drafts share paragraph/table/object pagination. */
@@ -34,18 +39,29 @@ export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSect
     if (block.type === 'columnBreak') { flow.nextColumn(true); continue }
     if (block.type === 'sectionBreak') {
       const type = block.sectionBreak?.type ?? 'nextPage'
-      if (type === 'continuous' && flow.columnsChange(block.id)) balanceDocumentSection(result, flow.section)
+      if (options.balanceColumns !== false && type === 'continuous' && flow.columnsChange(block.id)) {
+        balanceDocumentSection(result, flow, blocks.slice(0, index), (request, trial) => {
+          const candidate: DocumentLayout = { width: 0, height: 0, pages: trial.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [],
+            columnSeparators: [], pageHeaderFooters: [], headings: [] }
+          appendDocumentBlocks(request.blocks, trial, candidate, measurer, { ...options, markers, beforeSectionBreak: undefined,
+            balanceColumns: false, continuation: request.continuation, tableContinuation: request.tableContinuation })
+          return candidate
+        })
+      }
       options.beforeSectionBreak?.(block.id, type)
       flow.startSection(block.id, type)
       continue
     }
-    prepareDocumentBlockPagination(blocks, index, flow, paginationContext)
+    const continuation = index === 0 ? options.continuation : undefined
+    const tableContinuation = index === 0 ? options.tableContinuation : undefined
+    if (!continuation?.lineIndex && !tableContinuation) prepareDocumentBlockPagination(blocks, index, flow, paginationContext)
     flow.ensureRoom(1)
     const inputAnchor = pictureAnchors.get(block.id), style = inputAnchor?.style ?? block.style
-    flow.addSpace(style.spaceBefore)
+    if (!continuation?.lineIndex && !tableContinuation) flow.addSpace(style.spaceBefore)
     if (isDocumentStructuredBlock(block)) layoutDocumentStructuredBlock(block, flow, result,
-      (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, markers, endInset, code: block.code ?? options.code }))
-    else if (block.type === 'table') layoutDocumentTable(block, markers, flow, result, measurer, options.textDisplay)
+      (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, markers, endInset,
+        continuation: undefined, tableContinuation: undefined, code: block.code ?? options.code }))
+    else if (block.type === 'table') layoutDocumentTable(block, markers, flow, result, measurer, options.textDisplay, options.code, tableContinuation)
     else if (block.type === 'image') {
       const image = imageForBlock(block)
       if (!image) continue
@@ -70,7 +86,7 @@ export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSect
         objectImage: true, angle: image.angle, flipX: image.flipX, flipY: image.flipY, crop: image.crop, wrappingStyle: image.wrappingStyle ?? 'inline', layer: image.layer ?? 0 }
       result.images.push(positioned)
       const obstacle = documentImageObstacle(positioned, image)
-      if (obstacle) flow.addImageObstacle(obstacle)
+      if (obstacle) flow.addImageObstacle(obstacle, positioned.blockId)
       if (inputAnchor) result.lines.push(layoutDocumentPictureInputAnchor(inputAnchor, positioned, { blockId: inputAnchor.id },
         flow.column.width, flow.column.x, measurer, result.images, markers.get(inputAnchor.id), options.textDisplay))
       if (!floated) flow.consume(prepared.height)
@@ -79,14 +95,14 @@ export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSect
       flow.ensureRoom(height)
       const fraction = typeof block.metadata.noteSeparatorWidthFraction === 'number' ? Math.max(0, Math.min(1, block.metadata.noteSeparatorWidthFraction)) : 1
       const separator = block.metadata.noteSeparatorWidthFraction !== undefined
-      result.dividers.push({ x: flow.column.x, y: flow.cursor + (separator ? 9 : border.padding + border.width / 2), width: flow.column.width * fraction,
+      result.dividers.push({ blockId: block.id, x: flow.column.x, y: flow.cursor + (separator ? 9 : border.padding + border.width / 2), width: flow.column.width * fraction,
         height: border.width, page: flow.page.index, ...flow.location, style: border.style,
         color: typeof block.metadata.noteSeparatorColor === 'string' ? block.metadata.noteSeparatorColor : separator ? '#b3bdca' : border.color })
       flow.consume(height)
     } else {
       const endInset = index === blocks.length - 1 && options.endInset ? options.endInset + style.spaceAfter : 0
       const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
-      layoutDocumentParagraph(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor))
+      layoutDocumentParagraph(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor), continuation)
     }
     flow.addSpace(style.spaceAfter)
   }

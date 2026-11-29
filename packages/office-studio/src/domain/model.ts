@@ -7,6 +7,11 @@ import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from './slice
 import type { ITimelineRange, ITimelineDateCondition } from './timeline-filters.ts'
 import type { OfficeSparklineSource } from './sparkline-office-source.ts'
 import type { SparklineSourceReference } from './sparkline-source.ts'
+import type { SheetWatermarkModel } from './sheet-watermark.ts'
+import type { SheetPrintSettings } from './sheet-print.ts'
+import type { DocumentWatermarkModel } from './document-watermark.ts'
+export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig } from './sheet-print.ts'
+export type { DocumentWatermarkModel, DocumentWatermarkRule } from './document-watermark.ts'
 export type { SheetImageResource, SheetCellImage, SheetFloatingImage, SheetBackgroundImage } from './sheet-images.ts'
 export type { RecordValue, RecordSelection, PivotRecordValue } from './record-value.ts'
 export type { ISlicerStylesDefinition, ITimelineStylesDefinition } from './slicer-styles.ts'
@@ -130,6 +135,14 @@ export interface CellRange {
   endCol: number
 }
 
+/** Fixed public TableColumn JSON that has no native OOXML column equivalent.
+ * Objects are admitted as finite, acyclic JSON at the command/IO boundary. */
+export interface SheetTableColumnPublicSource {
+  dataType: 'none' | 'string' | 'number' | 'date' | 'bool' | 'checkbox' | 'list'
+  meta: Record<string, unknown>
+  style: Record<string, unknown>
+}
+
 export interface SheetTableColumn {
   id: string
   name: string
@@ -141,7 +154,10 @@ export interface SheetTableColumn {
   totalsRowLabel?: string | null
   totalsRowFunction?: string | null
   totalsRowFormula?: string | null
+  /** Local Office extension, independent of data-column CSE intent. */
+  totalsRowFormulaIsArray?: boolean
   showFilterButton?: boolean
+  publicSource?: SheetTableColumnPublicSource
 }
 
 export interface SheetTableModel {
@@ -150,9 +166,20 @@ export interface SheetTableModel {
   sheetId: string
   range: CellRange
   columns: SheetTableColumn[]
+  /** Fixed TableMetaType; independent from columns' publicSource.meta. */
+  meta?: Record<string, unknown>
+  /** Current authored footer content while its physical row is hidden. */
+  totalsRowSource?: SheetTableTotalsRowSource
   showHeaderRow: boolean
   showTotalsRow: boolean
+  /** Global table filter-button visibility; omitted snapshots default to true. */
+  showAutoFilter?: boolean
+  sortInfo?: SheetTableSortInfo
   styleName: string
+  /** Native custom theme admitted against its current style and DXF sources. */
+  styleDefinition?: SheetRangeThemeStyle
+  /** Current native custom style and compact, referenced differential formats. */
+  nativeStyleSource?: SheetTableNativeStyleSource
   showFirstColumn?: boolean
   showLastColumn?: boolean
   showRowStripes?: boolean
@@ -165,6 +192,21 @@ export interface SheetTableModel {
   officeSource?: { partName: string; xml: string }
 }
 
+export interface SheetTableTotalsCellSource {
+  cell: SpreadsheetCell
+  styles?: Record<string, SheetCellStylePatch>
+  /** Provenance baseline; the current column formula remains authoritative. */
+  columnFormula?: string | null
+  formulaIsArray?: boolean
+}
+export interface SheetTableTotalsRowSource { version: 1; columns: Record<string, SheetTableTotalsCellSource> }
+
+export interface SheetTableSortInfo {
+  /** Stable authored column identities survive column reordering. */
+  criteria: Array<{ columnId: string; direction: SheetSortDirection }>
+  locale?: string
+}
+
 export type SheetSortDirection = 'ascending' | 'descending'
 export interface SheetSortCriterion { column: number; direction: SheetSortDirection }
 export type SheetFilterConditionOperator = 'equals' | 'doesNotEqual' | 'greaterThan' | 'greaterThanOrEqual' |
@@ -173,6 +215,8 @@ export type SheetFilterConditionOperator = 'equals' | 'doesNotEqual' | 'greaterT
 export interface SheetValueFilter {
   kind: 'values'
   selectedItems: CellScalar[]
+  /** Fixed table manual filters compare public text keys, including their blank sentinel. */
+  comparison?: 'tableText'
   selectionMode?: 'include' | 'exclude'
   /** Native typed member rule; selectedItems is its legacy/raw mirror. */
   recordSelection?: PivotRecordSelection
@@ -199,7 +243,28 @@ export interface SheetColorFilter {
   /** The default text color is black. As upstream, fill takes precedence when both arrays exist. */
   cellTextColors?: string[]
 }
-export type SheetFilterCriteria = SheetValueFilter | SheetConditionFilter | SheetColorFilter | SheetCompoundFilter
+export type SheetTableStringCompareType = 'equal' | 'notEqual' | 'contains' | 'notContains' | 'startsWith' | 'endsWith'
+export type SheetTableNumberCompareType = 'equal' | 'notEqual' | 'greaterThan' | 'greaterThanOrEqual' | 'lessThan' | 'lessThanOrEqual' | 'between' | 'notBetween'
+export type SheetTableDateCompareType = 'equal' | 'notEqual' | 'after' | 'afterOrEqual' | 'before' | 'beforeOrEqual' | 'between' | 'notBetween'
+  | 'today' | 'yesterday' | 'tomorrow' | 'thisWeek' | 'lastWeek' | 'nextWeek' | 'thisMonth' | 'lastMonth' | 'nextMonth'
+  | 'thisQuarter' | 'lastQuarter' | 'nextQuarter' | 'thisYear' | 'lastYear' | 'nextYear' | 'yearToDate'
+  | 'q1' | 'q2' | 'q3' | 'q4' | 'm1' | 'm2' | 'm3' | 'm4' | 'm5' | 'm6' | 'm7' | 'm8' | 'm9' | 'm10' | 'm11' | 'm12'
+export interface SheetTableStringConditionInfo { conditionType: 'string'; compareType: SheetTableStringCompareType; expectedValue: string }
+export type SheetTableNumberConditionInfo = { conditionType: 'number'; compareType: SheetTableNumberCompareType; expectedValue: number | [number, number] }
+  | { conditionType: 'number'; compareType: 'above' | 'below' }
+  | { conditionType: 'number'; compareType: 'topN'; expectedValue: number }
+export interface SheetTableDateConditionInfo {
+  conditionType: 'date'
+  compareType: SheetTableDateCompareType
+  /** ISO calendar text retains the workbook date system and the 1900 pseudo leap day. */
+  expectedValue?: string | [string, string]
+  /** Omitted captures one current clock for each apply/reapply; explicit zero is valid. */
+  anchorTime?: number
+}
+export interface SheetTableLogicConditionInfo { conditionType: 'logic'; compareType: 'and' | 'or'; expectedValue: SheetTableConditionInfo[] }
+export type SheetTableConditionInfo = SheetTableStringConditionInfo | SheetTableNumberConditionInfo | SheetTableDateConditionInfo | SheetTableLogicConditionInfo
+export interface SheetTableConditionFilter { kind: 'tableCondition'; filterInfo: SheetTableConditionInfo }
+export type SheetFilterCriteria = SheetValueFilter | SheetConditionFilter | SheetColorFilter | SheetCompoundFilter | SheetTableConditionFilter
 export interface SheetAutoFilter {
   range: CellRange
   columns: Record<number, SheetFilterCriteria>
@@ -1112,12 +1177,23 @@ export interface SpreadsheetSheet {
   metadata?: Record<string, unknown>
 }
 
+export interface SheetTableNativeStyleSource {
+  styleXml: string
+  differentialFormatsXml: string[]
+  themeXml?: string
+  indexedColors?: string[]
+}
+
 export interface WorkbookModel {
   kind: 'workbook'
   name: string
+  watermark?: SheetWatermarkModel
+  printSettings?: SheetPrintSettings
   defaultStyle?: SheetStyleSource
   styles?: Record<string, SheetCellStylePatch>
   rangeThemes?: Record<string, SheetRangeThemeStyle>
+  /** Current native custom styles that have no verified editable catalog definition. */
+  nativeTableThemes?: Record<string, SheetTableNativeStyleSource>
   calculationMode?: 'automatic' | 'manual'
   sheets: SpreadsheetSheet[]
   activeSheetId: string
@@ -1227,6 +1303,10 @@ export interface DocumentDefaultStyle {
 }
 
 export interface DocumentSectionSetup {
+  /** Fixed Univer section contract; CSS px, independent from modern column groups. */
+  columnProperties?: Array<{ width: number; paddingEnd: number }>
+  /** Attribute-only native cols provenance; current domain values remain authoritative. */
+  columnSource?: { version: 1; xml: string }
   marginHeader?: number
   marginFooter?: number
   width?: number
@@ -1502,6 +1582,7 @@ export interface DocumentPermissionRule {
 export interface DocumentModel {
   kind: 'document'
   name: string
+  watermark?: DocumentWatermarkModel
   blocks: DocumentBlock[]
   page: DocumentPageSetup
   sectionSetup?: DocumentSectionSetup

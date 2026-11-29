@@ -1,0 +1,28 @@
+import type { CellRange } from '../../domain/model.ts'
+import type { SheetPrintAxisRange } from '../../domain/sheet-print.ts'
+import { cellAddress, columnLabel, parseAddress } from '../../rendering/spreadsheet/layout.ts'
+import { normalizeSheetPrintRange, SheetPrintError } from './sheet-print-model.ts'
+export function formatSheetPrintRanges(ranges: readonly CellRange[] = []): string { return ranges.map(range => `${cellAddress(range.startRow, range.startCol)}:${cellAddress(range.endRow, range.endCol)}`).join('; ') }
+export function parseSheetPrintRanges(value: string): CellRange[] {
+  if (!value.trim()) return []
+  return value.split(/[;,\n]+/).map(text => {
+    const [first, last, extra] = text.trim().replaceAll('$', '').toUpperCase().split(':'), start = parseAddress(first ?? ''), end = parseAddress(last ?? first ?? '')
+    if (!start || !end || extra !== undefined) throw new SheetPrintError('SHEET_PRINT_RANGE', '打印区域请使用 A1:D20; F1:H30 格式。')
+    return normalizeSheetPrintRange({ startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row), startCol: Math.min(start.column, end.column), endCol: Math.max(start.column, end.column) })
+  })
+}
+export function formatSheetPrintRepeat(value: SheetPrintAxisRange | undefined, axis: 'row' | 'column'): string { return value ? axis === 'row' ? `${value.start + 1}:${value.end + 1}` : `${columnLabel(value.start)}:${columnLabel(value.end)}` : '' }
+export function parseSheetPrintRepeat(value: string, axis: 'row' | 'column'): SheetPrintAxisRange | undefined {
+  if (!value.trim()) return undefined
+  const match = axis === 'row' ? /^\$?(\d+):\$?(\d+)$/.exec(value.trim()) : /^\$?([A-Z]+):\$?([A-Z]+)$/i.exec(value.trim())
+  if (!match) throw new SheetPrintError('SHEET_PRINT_REPEAT', axis === 'row' ? '重复行请使用 1:3 格式。' : '重复列请使用 A:C 格式。')
+  const first = axis === 'row' ? Number(match[1]) - 1 : parseAddress(`${match[1]}1`)!.column, last = axis === 'row' ? Number(match[2]) - 1 : parseAddress(`${match[2]}1`)!.column
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 0 || last < first || last > (axis === 'row' ? 1048575 : 16383)) throw new SheetPrintError('SHEET_PRINT_REPEAT', '重复标题超出有效范围。')
+  return { start: first, end: last }
+}
+export function parseSheetPrintBreaks(value: string, axis: 'row' | 'column'): number[] {
+  if (!value.trim()) return []
+  const values = value.split(/[;,\s]+/).map(text => Number(text) - 1), limit = axis === 'row' ? 1048575 : 16383
+  if (values.some(value => !Number.isSafeInteger(value) || value < 1 || value > limit)) throw new SheetPrintError('SHEET_PRINT_BREAK', '分页位置必须是下一页首行/列的序号，且大于1。')
+  return [...new Set(values)].sort((a, b) => a - b)
+}

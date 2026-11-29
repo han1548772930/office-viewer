@@ -14,8 +14,10 @@ import { sparklinePanelOwnerCurrent, type SparklinePanelOwner } from '../feature
 import { MOVE_SHEET_SELECTION_ENTER_TAB_COMMAND } from '../api/sheet-selection-commands.ts'
 import { COPY_WORKSHEET_COMMAND, planWorksheetCopy, type CopyWorksheetCommandInput } from '../features/sheet-workbench/sheet-worksheet-copy.ts'
 import { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, type WorksheetLifecycleCommandId, type WorksheetLifecycleCommandInput } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
-import { COMMIT_SHEET_CELL_INPUT_COMMAND, planSheetCellInput, sheetCellInputConflictMessage, type SheetCellInputCommandInput,
+import { COMMIT_SHEET_CELL_INPUT_COMMAND, sheetCellInputConflictMessage, type SheetCellInputCommandInput,
   type SheetCellInputCommandResult } from '../features/sheet-workbench/sheet-cell-input-command.ts'
+import { planSheetCellInputTransaction, resolveSheetCellInputNavigationSelection } from '../features/sheet-workbench/sheet-cell-input-transaction.ts'
+import { workbookCommandGuard } from '../api/workbook-command-guards.ts'
 import type { ExcelCellView, ExcelWorkbookView as DomainExcelWorkbookView } from '../services/excelViewAdapter'
 import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView } from '../services/excelViewAdapter'
 import { createBlankWorkbook } from '../domain/model'
@@ -83,6 +85,11 @@ import SheetRangeThemeDialog from './spreadsheet/SheetRangeThemeDialog.vue'
 import { useSheetRangeTheme } from './spreadsheet/use-sheet-range-theme.ts'
 import { useSheetTableWorkbench } from './spreadsheet/use-sheet-table-workbench.ts'
 import SheetTableSelectorDialog from './spreadsheet/SheetTableSelectorDialog.vue'
+import SheetTableRowDialog from './spreadsheet/SheetTableRowDialog.vue'
+import { useSheetTableRowActions, SHEET_TABLE_STRUCTURE_UI_COMMANDS } from './spreadsheet/use-sheet-table-row-actions.ts'
+import { useSheetTableInputConfirmation } from './spreadsheet/use-sheet-table-input-confirmation.ts'
+import { planSheetTableTabNavigation } from '../features/sheet-tables/sheet-table-auto-expand.ts'
+import { OPEN_SHEET_TABLE_SETTINGS_OPERATION } from '../features/sheet-tables/sheet-table-config.ts'
 import { SHEET_TABLE_COMMANDS } from '../features/sheet-tables/sheet-table-create.ts'
 import { OPEN_SHEET_RANGE_THEME_OPERATION, SHEET_RANGE_THEME_COMMANDS } from '../features/sheet-workbench/sheet-range-theme-command.ts'
 import { useSheetImages } from './spreadsheet/use-sheet-images.ts'
@@ -99,6 +106,16 @@ import { canViewProtectedRanges } from '../features/sheet-protection/range-prote
 import SheetImagePickerDialog from './spreadsheet/SheetImagePickerDialog.vue'
 import SheetImageEditorDialog from './spreadsheet/SheetImageEditorDialog.vue'
 import SheetImageSaveDialog from './spreadsheet/SheetImageSaveDialog.vue'
+import SheetWatermarkDialog from './spreadsheet/SheetWatermarkDialog.vue'
+import { useSheetWatermark } from './spreadsheet/use-sheet-watermark.ts'
+import { useSheetPrint } from './spreadsheet/use-sheet-print.ts'
+import SheetPrintDialog from './spreadsheet/SheetPrintDialog.vue'
+import SheetPrintGridPanel from './spreadsheet/SheetPrintGridPanel.vue'
+import { SHEET_PRINT_COMMANDS, SHEET_PRINT_COMMAND_IDS } from '../features/sheet-print/sheet-print-commands.ts'
+import { sheetClipboardCapabilities as evaluateSheetClipboardCapabilities } from '../features/sheet-workbench/sheet-clipboard-capabilities.ts'
+import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
+import { SHEET_WATERMARK_COMMAND_IDS } from '../features/sheet-watermark/sheet-watermark-commands.ts'
+import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-instance.ts'
 import { SHEET_IMAGE_COMMAND_IDS } from '../features/sheet-images/sheet-image-commands.ts'
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import type { SheetNumberFormatPreview } from '../rendering/spreadsheet/scene.ts'
@@ -171,7 +188,7 @@ export type ExcelSheet = SpreadsheetRenderSheet
 export type ExcelWorkbook = Omit<DomainExcelWorkbookView, 'sheets'> & { sheets: ExcelSheet[]; charts?: ChartModel[] }
 
 const props = withDefaults(defineProps<{ modelValue?: ExcelWorkbook; model?: ExcelWorkbook; canUndo?: boolean; canRedo?: boolean; showHeader?: boolean; studio?: OfficeStudio; ribbonVariant?: RibbonVariant;
-  hidePasteOptions?: boolean; clipboardPermission?: SheetClipboardPermissionEvaluator; validationDropdownUi?: SheetValidationDropdownUiOptions;
+  hidePasteOptions?: boolean; clipboardPermission?: SheetClipboardPermissionEvaluator; validationDropdownUi?: SheetValidationDropdownUiOptions; watermarkUser?: SheetWatermarkUser;
   clipboardContext?: Pick<SheetClipboardCapabilitiesInput, 'exclusiveRange' | 'shapeTextEditing'> }>(), {
   modelValue: undefined,
   model: undefined,
@@ -254,6 +271,7 @@ function createDefaultWorkbook(): ExcelWorkbook {
 const workbook = ref<ExcelWorkbook>(cloneWorkbook(props.modelValue ?? props.model ?? createDefaultWorkbook()))
 let autoHeightBaseline = cloneWorkbook(workbook.value)
 const userId = computed(() => props.studio?.currentUserId ?? 'local-user')
+const watermarkUser = computed(() => ({ name: userId.value, uid: userId.value, ...props.watermarkUser }))
 const availableSheets = computed(() => workbook.value.sheets.filter(sheet => canViewWorksheetProtection(sheet, userId.value)))
 const activeSheetId = ref(availableSheets.value.find(sheet => sheet.id === workbook.value.activeSheetId && sheet.visible !== false)?.id ?? availableSheets.value.find(sheet => sheet.visible !== false)?.id ?? '')
 const selectedKey = ref('A1')
@@ -265,6 +283,7 @@ let applyingApiSelection = false
 let syncingUiSelection = false
 let applyingShortcutSelection = false
 let standaloneSelectionTabStart: SheetSelectionState | undefined
+let standaloneInputGeneration = 0
 const selectedRanges = ref<GridRange[]>([{ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }])
 const activeSelectionIndex = ref(-1)
 const emptyCellSelection: string[] = []
@@ -285,6 +304,7 @@ watch(() => props.studio, () => { cancelEdit() }, { flush: 'sync' })
 const selecting = ref(false)
 const formulaInput = ref<InstanceType<typeof SheetFormulaBar> | null>(null)
 const spreadsheetCanvas = ref<InstanceType<typeof SpreadsheetCanvas> | null>(null)
+const printPending = ref(false)
 const chartOverlay = ref<InstanceType<typeof ChartOverlay> | null>(null)
 const displayPreference = useWorkbenchDisplay()
 const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
@@ -338,6 +358,7 @@ const dataPanelMode = ref<'filter' | 'sort'>('filter')
 const dataPanelRange = ref('A1')
 const dataPanelPrimary = ref<{ row: number; column: number }>()
 const dataPanelColumn = ref<number>()
+const dataPanelTableId = ref<string>()
 const functionPanelOpen = ref(false)
 const functionCategory = ref<string | null>(null)
 const functionName = ref('SUM')
@@ -535,7 +556,7 @@ const { canMerge, canUnmerge, mergeActive, mergeRequest, mergeError, runClear, r
   },
   active: () => workbenchActive.value, applyView: value => { workbook.value = value },
   changed: recalculate => { if (recalculate) recalculateFormulas(); commitHistory() },
-  focus: () => { if (!editingKey.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const { pending: axisSizePending, axisSizeError, openAxisSizeDialog, runAxisDimensionCommand,
   confirmAxisSize, cancelAxisSize, afterAxisSizeClose } = useSheetAxisDimensions({
@@ -544,7 +565,7 @@ const { pending: axisSizePending, axisSizeError, openAxisSizeDialog, runAxisDime
   active: () => workbenchActive.value, finishEdit,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const axisSizeRequest = computed(() => axisSizePending.value?.request ?? null)
 const { pending: rangeThemePending, request: rangeThemeRequest, rangeThemeError, openRangeThemeDialog, runRangeThemeCommand,
@@ -561,7 +582,7 @@ const { pending: rangeThemePending, request: rangeThemeRequest, rangeThemeError,
     clearPainterSession()
     if (!options?.current || options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const { runAxisStructureCommand } = useSheetAxisStructure({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
@@ -598,7 +619,7 @@ const { pending: cellShiftPending, request: cellShiftRequest, cellShiftError, ru
   },
   focus: () => {
     if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value
-      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
   },
 })
 const { pending: imagePickerPending, editor: imageEditorPending, saving: imageSavePending, pickerRequest: imagePickerRequest,
@@ -607,14 +628,34 @@ const { pending: imagePickerPending, editor: imageEditorPending, saving: imageSa
   cancelEditor: cancelImageEditor, confirmSave: confirmImageSave, cancelSave: cancelImageSave, afterClose: afterImageClose, saveImage } = useSheetImages({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, selectedKey: () => selectedKey.value,
   ranges: selectedModelRanges, userId: () => userId.value, region: () => officeRegion.value, active: () => workbenchActive.value,
-  finishEdit: () => !editComposing.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && finishEdit(),
+  finishEdit: () => !editComposing.value && !watermarkUi.pending.value && !printPending.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && finishEdit(),
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); if (!options?.current || options.current()) commitHistory({ ...options, prepared: true }) },
   notify: message => emit('notify', { type: 'error', message }),
-  focus: () => { if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   crop: (id, input) => spreadsheetCanvas.value?.operateImageCrop(id, input) ?? { handled: false },
 })
 const imageUiOpen = computed(() => Boolean(imagePickerPending.value || imageEditorPending.value || imageSavePending.value))
+const watermarkUi = useSheetWatermark({
+  studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, userId: () => userId.value,
+  user: () => watermarkUser.value,
+  active: () => workbenchActive.value,
+  finishEdit: () => !watermarkHostBlocked.value && finishEdit(),
+  applyView: applyExternalWorkbook,
+  changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); commitHistory({ ...options, prepared: true }) },
+  notify: message => emit('notify', { type: 'error', message }),
+  focus: () => { if (!editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value) spreadsheetCanvas.value?.focus() },
+})
+const watermarkInstanceOverride = computed(() => props.studio?.getInstanceSheetWatermark())
+const effectiveWatermark = computed(() => watermarkInstanceOverride.value === undefined ? workbook.value.watermark ?? null : watermarkInstanceOverride.value)
+const watermarkHostBlocked = computed(() => editComposing.value || imageUiOpen.value || printPending.value || !!mergeRequest.value || !!painterRequest.value
+  || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value || chartModalOpen.value || chartEditorOpen.value
+  || tableSelectorOpen.value || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value
+  || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value
+  || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value
+  || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
+const watermarkEditable = computed(() => workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value
+  && workbook.value.sheets.every(sheet => canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)))
 const drawingWorkbook = computed(() => applyExcelWorkbookView(createBlankWorkbook(workbook.value.name), workbook.value))
 function drawingPermissionRange(frame: DrawingAffineGeometry) {
   const bounds = drawingAffineBounds(frame)
@@ -654,7 +695,7 @@ const { runDrawingCommand, error: drawingError } = useSheetDrawings({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   selection: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs), userId: () => userId.value,
   active: () => workbenchActive.value, finishEdit,
-  blocked: () => Boolean(editComposing.value || imageUiOpen.value || outlineUiOpen.value || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value),
+  blocked: () => Boolean(editComposing.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || outlineUiOpen.value || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value),
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); if (!options?.current || options.current()) commitHistory({ ...options, prepared: true }) },
   notify: message => emit('notify', { type: 'error', message }), focus: () => spreadsheetCanvas.value?.focus(),
@@ -705,7 +746,7 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
   exclusiveRange: () => props.clipboardContext?.exclusiveRange ?? false,
   shapeTextEditing: () => props.clipboardContext?.shapeTextEditing ?? false,
   get permission() { return props.clipboardPermission },
-  active: () => workbenchActive.value, editing: () => Boolean(editingKey.value), finishEdit,
+  active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   selection: ranges => {
     const range = ranges.at(-1)
@@ -720,14 +761,14 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
     clearPainterSession()
     if (options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: value => emit('notify', value),
 })
 const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, runFillCommand, handleFillKeydown } = useSheetAutoFill({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   range: () => selectedModelRanges()[activeSelectionIndex.value] ?? selectedModelRanges().at(-1),
   userId: () => userId.value, region: () => officeRegion.value,
-  active: () => workbenchActive.value, editing: () => Boolean(editingKey.value), finishEdit,
+  active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   selection: range => {
     selectedRanges.value = [{ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }]
@@ -741,7 +782,7 @@ const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, r
     clearPainterSession()
     if (options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: value => emit('notify', value),
 })
 const canEditValidationSelection = computed(() => Boolean(props.studio && workbook.value.id && activeSheet.value && selectedRanges.value.length
@@ -829,12 +870,12 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
     syncApiSelection()
   },
   changed: recalculate => { if (recalculate) recalculateFormulas(); commitHistory() },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: message => emit('notify', { type: 'error', message }),
 })
 const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value
-  || !!cellShiftPending.value || imageUiOpen.value || chartModalOpen.value || chartEditorOpen.value
+  || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value
   || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value
   || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
@@ -860,7 +901,7 @@ const quickConditionalSelection = computed(() => {
 })
 const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value || validationCellOpen.value)
@@ -895,7 +936,7 @@ const { context: conditionalFormattingContext, disabled: conditionalFormattingDi
 })
 const validationFeedbackHostBlocked = computed(() => !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
@@ -966,7 +1007,7 @@ const { entryAt: validationCheckboxAt, error: validationCheckboxError, clearErro
 })
 const dataValidationPanelHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
@@ -996,12 +1037,12 @@ const { apply: submitQuickDataValidation, busy: quickDataValidationBusy, progres
 const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSheet.value || editComposing.value
   || selectedDrawingRefs.value.length > 0 || !!mergeRequest.value || !!painterRequest.value
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
   || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
 const dataPanelHostBlocked = computed(() => sortFilterHostBlocked.value || !!editingKey.value)
-const { canUseDataRange, canSort: canSortDataRange, panelEditable: dataPanelEditable, openDataPanel,
+const { canUseDataRange, canSort: canSortDataRange, activeTable: activeDataTable, panelEditable: dataPanelEditable, openDataPanel,
   selectDataPanelSortRange, assertDataPanelCurrent, receiveDataPanelChange, sortSelection, runAutoFilterCommand, cancelSort } = useSheetSortFilterWorkbench({
   state: () => {
     const primary = parseCellKey(selectedKey.value)
@@ -1009,7 +1050,7 @@ const { canUseDataRange, canSort: canSortDataRange, panelEditable: dataPanelEdit
       active: workbenchActive.value, blocked: dataPanelHostBlocked.value, ranges: selectedModelRanges(),
       primary: primary ? { row: primary.row, column: primary.col } : undefined }
   },
-  open: dataPanelOpen, mode: dataPanelMode, sourceRange: dataPanelRange, sourcePrimary: dataPanelPrimary,
+  open: dataPanelOpen, mode: dataPanelMode, sourceRange: dataPanelRange, sourcePrimary: dataPanelPrimary, tableId: dataPanelTableId,
   busy: sortBusy, progress: sortProgress,
   refresh: (studio, unitId, current) => {
     const model = studio.getWorkbookModel(unitId)
@@ -1028,10 +1069,10 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
       if (props.studio !== studio || target.unitId !== workbook.value.id || target.sheetId !== activeSheetId.value || dataPanelHostBlocked.value
         || studio.currentUserId !== target.userId || studio.editor.history.captureSavepoint(unitId).generation !== target.historyGeneration) return false
       dataPanelColumn.value = target.column
-      return openDataPanel('filter', target.column)
+      return openDataPanel('filter', target.column, target.tableId)
     },
     close: () => { if (!dataPanelOpen.value || dataPanelMode.value !== 'filter') return false; dataPanelOpen.value = false; return true },
-    release: () => { dataPanelOpen.value = false; dataPanelColumn.value = undefined },
+    release: () => { dataPanelOpen.value = false; dataPanelColumn.value = undefined; dataPanelTableId.value = undefined },
   })
   filterPanelEditor = editor
   onCleanup(() => { editor.dispose(); if (filterPanelEditor === editor) filterPanelEditor = undefined })
@@ -1041,6 +1082,12 @@ function openColumnFilter(column: number): void {
     if (!finishEdit() || !filterPanelEditor) return
     filterPanelEditor.execute(SHEET_FILTER_PANEL_COMMANDS.open, { sheetId: activeSheetId.value, col: column })
   } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开筛选面板。' }) }
+}
+function openTableColumnFilter(tableId: string, column: number, row: number): void {
+  try {
+    if (!finishEdit() || !filterPanelEditor) return
+    filterPanelEditor.execute(SHEET_FILTER_PANEL_COMMANDS.openTable, { sheetId: activeSheetId.value, tableId, row, col: column })
+  } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开表格筛选面板。' }) }
 }
 let functionEditor: ReturnType<typeof registerSheetFunctionEditor> | undefined
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
@@ -1097,6 +1144,22 @@ const slicerRibbonControl = computed<SlicerRibbonControlState | undefined>(() =>
     revision: studio.getWorkbookRevision(unitId), canConfigure: canConfigurePanelSlicer(studio, { workbookId: unitId, sheetId }, control.id) }
 })
 let previousSlicerRibbonTab = 'home'
+const printUi = useSheetPrint({
+  studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, userId: () => userId.value,
+  user: () => watermarkUser.value, locale: () => officeRegion.value, active: () => workbenchActive.value,
+  ranges: selectedModelRanges,
+  finishEdit: () => !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && finishEdit(),
+  canCopy: (sheetId, range) => !evaluateSheetClipboardCapabilities({ workbook: workbook.value, sheetId, selection: { ranges: [range] },
+    userId: userId.value, systemClipboardAvailable: !!navigator.clipboard?.write, active: workbenchActive.value, permission: props.clipboardPermission }).copy.disabled,
+  captureScreenshot: (range, includeHeaders) => spreadsheetCanvas.value?.getScreenshot(range, includeHeaders) ?? false,
+  applyView: applyExternalWorkbook, changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
+  focus: () => { if (workbenchActive.value && !editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value) spreadsheetCanvas.value?.focus() },
+  notify: message => emit('notify', { type: 'error', message }),
+})
+watch(printUi.pending, value => { printPending.value = value }, { immediate: true, flush: 'sync' })
+const printAvailable = computed(() => !!activeSheet.value && workbenchActive.value && !editComposing.value && !watermarkHostBlocked.value
+  && !watermarkUi.pending.value && !printPending.value && (!props.studio || !workbook.value.id || props.studio.getWorkbookOutputPermissions(workbook.value.id).print))
+const printSettingsEditable = computed(() => workbook.value.sheets.every(sheet => canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)))
 watch(() => slicerRibbonControl.value?.id, (id, previous) => {
   if (id && !previous) { if (activeTab.value !== 'slicer-format') previousSlicerRibbonTab = activeTab.value; activeTab.value = 'slicer-format' }
   if (!id && activeTab.value === 'slicer-format') activeTab.value = previousSlicerRibbonTab
@@ -1144,9 +1207,12 @@ const ribbonTabs = computed(() => createSheetRibbon({
   formulaEditable: canInsertFormula.value,
   rangeProtectionEditable: canQuickFormatSelection.value,
   rangeThemeEditable: canStartRangeTheme.value,
-  imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value,
-  backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value),
+  imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value,
+  backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value),
   hasBackgroundImage: Boolean(activeSheet.value?.backgroundImage),
+  watermarkEditable: watermarkEditable.value, hasWatermark: Boolean(workbook.value.watermark), instanceWatermarkOverride: watermarkInstanceOverride.value !== undefined,
+  printAvailable: printAvailable.value, printGridVisible: printUi.gridOpen.value && printUi.gridVisible.value,
+  instanceWatermarkResettable: Boolean(props.studio && watermarkInstanceOverride.value !== undefined && workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value),
   painterActive: painterActive.value, painterUnavailable: painterUnavailable.value,
   borderOptions: borderOptions.value, borderPreset: borderPreset.value, onBorderOptions: changeBorderOptions,
   lastTextColor: activeColorMemory.value.color, lastBackgroundColor: activeColorMemory.value.background,
@@ -1168,8 +1234,8 @@ const ribbonTabs = computed(() => createSheetRibbon({
   hyperlinkAvailable: canOpenHyperlinkDialog(),
   canSort: canSortDataRange.value,
   dataRangeEditable: canUseDataRange.value,
-  filterEnabled: Boolean(activeSheet.value?.autoFilter),
-  filterHasCriteria: Object.keys(activeSheet.value?.autoFilter?.columns ?? {}).length > 0,
+  filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
+  filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
   filterCanToggle: canUseDataRange.value,
   frozen: isFrozen.value, zoom: zoom.value, fullscreen: isFullscreen.value,
   crosshairEnabled: crosshairEnabled.value, crosshairColor: crosshairColor.value,
@@ -1209,6 +1275,7 @@ function cloneWorkbook(value: ExcelWorkbook): ExcelWorkbook {
 
 function applyExternalWorkbook(value: ExcelWorkbook) {
   if (JSON.stringify(workbook.value) === JSON.stringify(value)) return
+  standaloneInputGeneration++
   const previousSheetId = activeSheetId.value
   const sameDocument = value.id !== undefined || workbook.value.id !== undefined ? value.id === workbook.value.id : value.sheets.some(sheet => sheet.id === previousSheetId)
   const viewableSheets = value.sheets.filter(sheet => canViewWorksheetProtection(sheet, userId.value))
@@ -1236,6 +1303,7 @@ function applyExternalWorkbook(value: ExcelWorkbook) {
 
 function commitHistory(options: { prepared?: boolean; syncSelection?: boolean; current?: () => boolean; onSnapshot?: (snapshot: ExcelWorkbook) => void } = {}) {
   if (options.current && !options.current()) return
+  standaloneInputGeneration++
   workbook.value.activeSheetId = activeSheetId.value
   if (!options.prepared) refreshWorkbookViewAutoRowHeights(workbook.value, autoHeightBaseline, {
     measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region: officeRegion.value,
@@ -1429,12 +1497,46 @@ function openCellHyperlink(key: string): void {
 }
 
 function executeSheetContextCommand(commandId: string, params?: unknown): void {
+  if (SHEET_TABLE_STRUCTURE_UI_COMMANDS.includes(commandId)) { tableRowActions.run(commandId, params); return }
+  if (commandId === 'sheet.operation.open-table-calculated-column' || commandId === OPEN_SHEET_TABLE_SETTINGS_OPERATION) {
+    if (typeof params === 'object' && params !== null && 'tableId' in params && typeof params.tableId === 'string'
+      && 'unitId' in params && params.unitId === workbook.value.id && 'sheetId' in params && params.sheetId === activeSheetId.value
+      && props.studio && 'expectedRevision' in params && params.expectedRevision === props.studio.getWorkbookRevision(params.unitId)
+      && 'expectedUserId' in params && params.expectedUserId === props.studio.currentUserId
+      && 'expectedHistoryGeneration' in params && params.expectedHistoryGeneration === props.studio.editor.history.captureSavepoint(params.unitId).generation) openDataPanel('filter', undefined, params.tableId)
+    return
+  }
   if (commandId === 'sheet.operation.open-cell-hyperlink' && typeof params === 'object' && params !== null && 'key' in params && typeof params.key === 'string') {
     openCellHyperlink(params.key)
     return
   }
   void executeRibbon(commandId, params)
 }
+const tableRowActions = useSheetTableRowActions({
+  state: () => ({ studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+    active: workbenchActive.value, blocked: tableHostBlocked.value || !!tableSelectorOpen.value || dataPanelOpen.value }),
+  finishEdit: () => !editComposing.value && finishEdit(),
+  refresh: (studio, unitId, current) => {
+    const model = studio.getWorkbookModel(unitId)
+    if (!model || !current()) return
+    applyExternalWorkbook(toExcelWorkbookView(model))
+    if (current()) commitHistory({ prepared: true, syncSelection: false, current })
+  },
+  focus: () => { if (!editingKey.value && !editComposing.value) spreadsheetCanvas.value?.focus() },
+  notify: message => emit('notify', { type: 'error', message }),
+})
+const tableInputConfirmation = useSheetTableInputConfirmation({
+  state: () => {
+    const trace = editRecorder?.trace
+    return { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
+      active: workbenchActive.value, blocked: tableHostBlocked.value || !!tableSelectorOpen.value,
+      contentOwner: toRaw(workbook.value), contentVersion: standaloneInputGeneration, selectionSignature: inputNavigationState(),
+      draftSignature: JSON.stringify({ key: editingKey.value, sessionId: editSession.value?.sessionId, value: editValue.value,
+        trace, inlineFormats: trace ? editInlineDraft?.formats(trace) : undefined }) }
+  },
+  restoreFocus: () => { if (editSession.value) restoreCellInputFocus(editSession.value); else spreadsheetCanvas.value?.focus() },
+  notify: message => emit('notify', { type: 'error', message }),
+})
 
 function navigateSheetHyperlink(target: string): void {
   const resolved = parseSheetHyperlinkTarget(target, workbook.value)
@@ -1580,7 +1682,7 @@ function handleSlicerPanelClosed(owner?: SlicerPanelOwner): void {
   void nextTick(() => {
     if (props.studio !== owner.studio || workbook.value.id !== owner.target.workbookId || activeSheetId.value !== owner.target.sheetId
       || !slicerPanelOwnerCurrent(owner, true) || !workbenchActive.value || slicerPanelOpen.value || editingKey.value || editComposing.value
-      || imageUiOpen.value || rangeThemePending.value || cellShiftPending.value || mergeRequest.value || painterRequest.value) return
+      || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || rangeThemePending.value || cellShiftPending.value || mergeRequest.value || painterRequest.value) return
     spreadsheetCanvas.value?.focus()
   })
 }
@@ -1664,13 +1766,15 @@ async function removeChart(chartId: string) {
 }
 
 function setCellValue(key: string, value: string, region = officeRegion.value, date1904 = activeDate1904.value,
-  currentYear = new Date().getFullYear(), session?: SheetCellEditSession, editTrace?: SheetCellInputEditTrace, inlineFormats?: SheetCellInlineFormatEdit[]): boolean {
+  currentYear = new Date().getFullYear(), session?: SheetCellEditSession, editTrace?: SheetCellInputEditTrace, inlineFormats?: SheetCellInlineFormatEdit[],
+  navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellInputCommandInput,
+  retry?: (input: SheetCellInputCommandInput) => void): SheetCellInputCommandResult | undefined {
   const sheet = activeSheet.value
-  if (!sheet) return false
+  if (!sheet) return undefined
   const unitId = workbook.value.id, [column, row] = splitKey(key)
-  const input: SheetCellInputCommandInput = { unitId: unitId ?? 'standalone-input', sheetId: sheet.id,
+  const input: SheetCellInputCommandInput = commandInput ?? { unitId: unitId ?? 'standalone-input', sheetId: sheet.id,
     row: row - 1, column, input: value, region, date1904, currentYear, ...(session ? { session } : {}), ...(editTrace ? { editTrace } : {}),
-    ...(inlineFormats?.length ? { inlineFormats } : {}) }
+    ...(inlineFormats?.length ? { inlineFormats } : {}), ...(navigation ? { navigation } : {}) }
   const studio = props.studio
   const sameTarget = () => props.studio === studio && workbook.value.id === unitId && activeSheetId.value === sheet.id
     && workbenchActive.value && (!studio || !unitId || studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
@@ -1681,28 +1785,52 @@ function setCellValue(key: string, value: string, region = officeRegion.value, d
       result = studio.executeCommandSync(COMMIT_SHEET_CELL_INPUT_COMMAND, input)
       if (!result.accepted) {
         emit('notify', { type: result.reason === 'conflict' ? 'warning' : 'error', message: result.message ?? '单元格编辑未能提交。' })
-        return false
+        return undefined
       }
       // Observers may have switched units or started another edit after the committed transaction.
-      if (!sameTarget()) return true
+      if (!sameTarget()) return result
       const model = studio.getWorkbookModel(unitId)
-      if (!model) return false
+      if (!model) return undefined
       applyExternalWorkbook(toExcelWorkbookView(model))
     } else {
       const before = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, region)
-      const plan = planSheetCellInput({ ...before, date1904 }, input, { region, currentYear, userId: userId.value })
+      before.id = input.unitId
+      const standaloneView = workbook.value, draftState = inputNavigationState(), guard = workbookCommandGuard(input)
+      const currentStandalone = () => {
+        guard?.()
+        if (!sameTarget() || workbook.value !== standaloneView || inputNavigationState() !== draftState) throw new Error('输入宿主、选区或内容已更改。')
+      }
+      currentStandalone()
+      const [primaryColumn, primaryRow] = splitKey(selectedKey.value)
+      const transactionInput = !unitId && input.session ? { ...input, session: { ...input.session, documentId: input.unitId } } : input
+      const plan = planSheetCellInputTransaction({ ...before, date1904 }, transactionInput, { region, currentYear, userId: userId.value },
+        { ranges: selectedModelRanges(), primary: { row: primaryRow - 1, column: primaryColumn } })
       result = plan.result
       if (!result.accepted) {
         emit('notify', { type: result.reason === 'conflict' ? 'warning' : 'error', message: result.message ?? '单元格编辑未能提交。' })
-        return false
+        return undefined
       }
-      if (result.changed && plan.cell) {
-        let next = cloneWorkbook(workbook.value)
-        const target = next.sheets.find(item => item.id === sheet.id)!
-        target.cells[`${columnName(plan.position.column)}${plan.position.row + 1}`] = toExcelCellView(plan.cell)
+      currentStandalone()
+      if (result.changed) {
+        let next = toExcelWorkbookView(plan.workbook)
+        next.id = unitId
         if (before.calculationMode !== 'manual') next = recalculateSheetViewFormulas(next, undefined, { numberFormatLocale: region }).workbook
         refreshWorkbookViewAutoRowHeights(next, autoHeightBaseline, { measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region })
         applyExternalWorkbook(next)
+      }
+      if (plan.navigation) {
+        const finalModel = result.changed ? applyExcelWorkbookView(plan.workbook, workbook.value, region) : plan.workbook
+        const selection = resolveSheetCellInputNavigationSelection(finalModel, sheet.id, plan.navigation)
+        if (selection.primary) {
+          applyingShortcutSelection = true
+          try {
+            selectedRanges.value = selection.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
+              startColumn: range.startCol, endColumn: range.endCol, rangeType: range.rangeType }))
+            selectedKey.value = `${columnName(selection.primary.column)}${selection.primary.row + 1}`; selectionAnchor.value = selectedKey.value
+            activeSelectionIndex.value = selection.activeRangeIndex; standaloneSelectionTabStart = undefined
+          } finally { applyingShortcutSelection = false }
+          result = { ...result, selection: { ...selection.primary } }
+        }
       }
     }
     const publishedView = workbook.value, revision = studio && unitId ? studio.getWorkbookRevision(unitId) : undefined
@@ -1717,11 +1845,29 @@ function setCellValue(key: string, value: string, region = officeRegion.value, d
       if (cell) emit('edit-cell', { sheetId: sheet.id, key: contentKey, cell: structuredClone(toRaw(cell)) })
       commitHistory({ prepared: true, syncSelection: !studio || !unitId, current })
     }
-    return true
+    if (result.selection && current() && inputNavigationApplied(result)) spreadsheetCanvas.value?.ensureVisible(`${columnName(result.selection.column)}${result.selection.row + 1}`)
+    return result
   } catch (error) {
+    if (retry && tableInputConfirmation.request(error, input, retry)) return undefined
     emit('notify', { type: 'error', message: error instanceof Error ? error.message : '单元格编辑未能提交' })
-    return false
+    return undefined
   }
+}
+
+function inputNavigationApplied(result: SheetCellInputCommandResult): boolean {
+  const studio = props.studio, unitId = workbook.value.id, selection = result.selection
+  if (!selection) return false
+  if (!studio || !unitId) {
+    const range = selectedRanges.value[0]
+    return selectedRanges.value.length === 1 && range?.startRow === selection.row && range.endRow === selection.row
+      && range.startColumn === selection.column && range.endColumn === selection.column
+      && selectedKey.value === `${columnName(selection.column)}${selection.row + 1}`
+  }
+  const actual = studio.getSelectionState(unitId, activeSheetId.value)
+  const range = actual?.ranges[0]
+  return actual?.primary?.row === selection.row && actual.primary.column === selection.column
+    && actual.ranges.length === 1 && range?.startRow === selection.row && range.endRow === selection.row
+    && range.startColumn === selection.column && range.endColumn === selection.column
 }
 
 function recalculateFormulas() {
@@ -1780,7 +1926,7 @@ function selectCell(key: string, extend = false, keepHidden = false) {
 }
 
 function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell' | 'formula' = 'cell', focusEditor = true) {
-  if (imageUiOpen.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
   drawingSelection.set([])
   const sheet = activeSheet.value
   const unitId = workbook.value.id
@@ -1850,8 +1996,9 @@ function handleCellNativeInput(event: SheetCellNativeInputEvent): void {
 }
 
 function finishFormulaEdit(navigation?: { key: 'Enter' | 'Tab'; shift: boolean }) {
-  if (!finishEdit()) return
-  if (navigation) moveSelectionForShortcut(navigation.key, navigation.shift)
+  let handled = false
+  if (!finishEdit(navigation?.key === 'Tab' ? navigation.shift ? 'shift-tab' : 'tab' : undefined, undefined, (_result, applied) => { handled = applied })) return
+  if (navigation && !handled) moveSelectionForShortcut(navigation.key, navigation.shift, navigation.key === 'Tab')
   if (workbenchActive.value && (!props.studio || props.studio.activeWorkbookId === workbook.value.id
     && props.studio.editor.state.activeKind === 'workbook')) spreadsheetCanvas.value?.focus()
 }
@@ -1882,8 +2029,10 @@ function inputNavigationState(): string {
       : { key: selectedKey.value, ranges: selectedRanges.value, activeRangeIndex: activeSelectionIndex.value } })
 }
 
-function finishEdit(): boolean {
+function finishEdit(navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellInputCommandInput,
+  applied?: (result: SheetCellInputCommandResult, handled: boolean) => void): boolean {
   if (!editingKey.value) return true
+  if (tableInputConfirmation.pending.value && !commandInput) return false
   if (editComposing.value) return false
   const session = editSession.value
   const sheet = activeSheet.value
@@ -1893,12 +2042,21 @@ function finishEdit(): boolean {
     emit('notify', { type: 'warning', message: sheetCellInputConflictMessage(conflict) })
     return false
   }
-  const navigation = inputNavigationState()
+  const navigationState = inputNavigationState()
+  const tableNavigation = navigation ? hasTableTabNavigation(navigation === 'shift-tab') : false
   const trace = editRecorder?.trace
-  if (!session || !setCellValue(editingKey.value, editValue.value, session.region, session.date1904, session.currentYear, session, trace,
-    trace ? editInlineDraft?.formats(trace) : undefined)) return false
+  if (!session) return false
+  const result = setCellValue(editingKey.value, editValue.value, session.region, session.date1904, session.currentYear, session, trace,
+    trace ? editInlineDraft?.formats(trace) : undefined, navigation, commandInput, confirmed => {
+      let handled = false
+      if (!finishEdit(navigation, confirmed, (_result, applied) => { handled = applied })) return
+      if (navigation && !handled) moveSelectionForShortcut('Tab', navigation === 'shift-tab', true)
+      spreadsheetCanvas.value?.focus()
+    })
+  if (!result) return false
   if (editSession.value !== session || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId) return false
-  const continueAction = navigation === inputNavigationState()
+  applied?.(result, inputNavigationApplied(result) || tableNavigation)
+  const continueAction = inputNavigationApplied(result) || navigationState === inputNavigationState()
   cancelEdit()
   if (!continueAction) void nextTick(() => {
     if (editSession.value || rangeThemePending.value || cellShiftPending.value || !workbenchActive.value || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId
@@ -1935,13 +2093,14 @@ function moveSelection(rowOffset: number, columnOffset: number, extend = false) 
   selectCell(`${columnName(nextColumn)}${nextRow + 1}`, extend)
 }
 
-function moveSelectionForShortcut(key: SheetSelectionShortcutKey, shift = false): void {
+function moveSelectionForShortcut(key: SheetSelectionShortcutKey, shift = false, skipTableInput = false): void {
   const sheet = activeSheet.value
   if (!sheet || !selectedRanges.value.length) return
   const direction = key === 'Tab' ? shift ? SheetSelectionDirections.LEFT : SheetSelectionDirections.RIGHT
     : shift ? SheetSelectionDirections.UP : SheetSelectionDirections.DOWN
   try {
     const studio = props.studio, unitId = workbook.value.id
+    if (key === 'Tab' && !skipTableInput && commitTableTabNavigation(shift)) return
     if (studio && unitId) {
       studio.executeCommandSync(MOVE_SHEET_SELECTION_ENTER_TAB_COMMAND, { unitId, sheetId: sheet.id, direction, key })
       return
@@ -1970,8 +2129,28 @@ function moveSelectionForShortcut(key: SheetSelectionShortcutKey, shift = false)
   }
 }
 
+function hasTableTabNavigation(shift: boolean): boolean {
+  const studio = props.studio, unitId = workbook.value.id, sheetId = activeSheetId.value
+  const model = studio && unitId ? studio.getWorkbookModel(unitId) : applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
+  const [column, row] = splitKey(selectedKey.value)
+  const selection = studio && unitId ? studio.getSelectionState(unitId, sheetId) : { ranges: selectedModelRanges(), primary: { row: row - 1, column } }
+  if (!model || !selection?.primary) return false
+  try { return !!planSheetTableTabNavigation(model, sheetId, selection, { shift }) } catch { return true }
+}
+
+function commitTableTabNavigation(shift: boolean, commandInput?: SheetCellInputCommandInput): boolean {
+  const unitId = workbook.value.id ?? 'standalone-input', sheetId = activeSheetId.value
+  if (tableHostBlocked.value || tableSelectorOpen.value || editingKey.value || !hasTableTabNavigation(shift)) return false
+  const key = selectedKey.value, cell = getCell(key), input = sheetCellInputText(cell, activeDate1904.value, officeRegion.value)
+  const session = commandInput?.session ?? createSheetCellEditSession({ documentId: unitId, sheetId, key, cell, date1904: activeDate1904.value },
+    { region: officeRegion.value, currentYear: new Date().getFullYear(), mode: 'edit' })
+  setCellValue(key, input, session.region, session.date1904, session.currentYear, session, undefined, undefined,
+    shift ? 'shift-tab' : 'tab', commandInput, confirmed => { commitTableTabNavigation(shift, confirmed) })
+  return true
+}
+
 function handleGridKeydown(event: KeyboardEvent) {
-  if (imageUiOpen.value || outlineUiOpen.value) return
+  if (imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || outlineUiOpen.value) return
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const target = event.target as HTMLElement | null
   if (!target?.closest('.spreadsheet-canvas')) return
@@ -1996,9 +2175,11 @@ function handleGridKeydown(event: KeyboardEvent) {
       event.preventDefault(); cancelEdit(); spreadsheetCanvas.value?.focus()
     } else if (action !== 'native') {
       event.preventDefault()
-      if (!finishEdit()) return
-      if (action !== 'commit') moveSelectionForShortcut(action === 'next-column' || action === 'previous-column' ? 'Tab' : 'Enter',
-        action === 'previous-column' || action === 'previous-row')
+      let handled = false
+      if (!finishEdit(action === 'next-column' ? 'tab' : action === 'previous-column' ? 'shift-tab' : undefined,
+        undefined, (_result, applied) => { handled = applied })) return
+      if (action !== 'commit' && !handled) moveSelectionForShortcut(action === 'next-column' || action === 'previous-column' ? 'Tab' : 'Enter',
+        action === 'previous-column' || action === 'previous-row', action === 'next-column' || action === 'previous-column')
       spreadsheetCanvas.value?.focus()
     }
     return
@@ -2392,7 +2573,7 @@ function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: Work
     }
     const active = activeSheetId.value
     nextTick(() => {
-      if (props.studio === studio && workbook.value.id === unitId && activeSheetId.value === active && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      if (props.studio === studio && workbook.value.id === unitId && activeSheetId.value === active && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
     })
     return true
   } catch (reason) {
@@ -2428,7 +2609,7 @@ function copySheet(id: string) {
       commitHistory()
     }
     nextTick(() => {
-      if (workbook.value.id === unitId && activeSheetId.value === targetSheetId && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      if (workbook.value.id === unitId && activeSheetId.value === targetSheetId && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
     })
   } catch (reason) {
     emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '无法复制工作表。' })
@@ -2542,7 +2723,7 @@ function scrollToSelected() {
 }
 
 function startCellSelection(key: string, event: MouseEvent) {
-  if (imageUiOpen.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
   drawingSelection.set([])
   if (!finishEdit()) return
   resetHeaderSelection()
@@ -2562,7 +2743,7 @@ function startCellSelection(key: string, event: MouseEvent) {
 }
 
 function selectHeader(hit: GridHit, event: PointerEvent) {
-  if (imageUiOpen.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
   drawingSelection.set([])
   if (!finishEdit()) return
   const sheet = activeSheet.value
@@ -2721,7 +2902,7 @@ function applyFindReplace(replaceAll: boolean) {
     : t('find.replaced-one', 'Replaced 1 match') })
   if (replaceAll) moveFindMatch(1)
 }
-function closeSearch() { searchOpen.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
+function closeSearch() { searchOpen.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
 function syncFullscreen() { isFullscreen.value = document.fullscreenElement === workbenchRef.value }
 async function toggleFullscreen() {
   const workbench = workbenchRef.value
@@ -2857,7 +3038,7 @@ function openSparklinePanel(params?: unknown): void {
       sparklineContext.value = undefined
       if (!owner || !sparklinePanelOwnerCurrent(owner, true)) return
       void nextTick(() => { if (!sparklineContext.value && workbenchActive.value && props.studio === studio && !editingKey.value
-        && !imageUiOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value
+        && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !conditionalFormattingOpen.value && !validationCellOpen.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value
         && sparklinePanelOwnerCurrent(owner, true)) spreadsheetCanvas.value?.focus() })
     },
   }
@@ -2927,6 +3108,9 @@ function insertFunction(): void {
 }
 
 async function executeRibbon(commandId: string, params?: unknown) {
+  if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
+  if (printPending.value) return
+  if ((watermarkUi.pending.value || printPending.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
   const crosshairOperation = commandId === 'sheet.operation.toggle-crosshair-highlight' || commandId === 'sheet.operation.set-crosshair-highlight-color'
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
@@ -2937,6 +3121,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (['sheet.operation.open-function', 'sheet.operation.insert-function', SHEET_INSERT_FUNCTION_OPERATION, 'sheet.operation.start-formula'].includes(commandId)
     && !canInsertFormula.value) return
   if (SHEET_IMAGE_COMMAND_IDS.includes(commandId)) { await runImageCommand(commandId, params); return }
+  if (SHEET_WATERMARK_COMMAND_IDS.includes(commandId) || commandId === SHEET_INSTANCE_WATERMARK_COMMANDS.reset) { await watermarkUi.run(commandId, params); return }
   if (resolveSheetClipboardCommand(commandId)) { await runClipboardCommand(commandId, params); return }
   if (SHEET_FILL_COMMAND_IDS.some(id => id === commandId)) { runFillCommand(commandId, params); return }
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
@@ -3122,14 +3307,14 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (!command) return
   try { await command() } catch (error) {
     emit('notify', { type: error instanceof SheetAxisVisibilityError ? 'warning' : 'error', message: error instanceof Error ? error.message : '操作失败' })
-    void nextTick(() => { if (workbenchActive.value && !editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
+    void nextTick(() => { if (workbenchActive.value && !editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
     return
   }
   if (crosshairOperation && editSession.value) restoreCellInputFocus(editSession.value)
   if ((!commandId.startsWith('sheet.operation.') || commandId.startsWith('sheet.operation.zoom') || commandId === 'sheet.operation.set-zoom' || crosshairOperation
     || SHEET_FORMAT_PAINTER_COMMAND_IDS.includes(commandId)) && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value) {
     void nextTick(() => { if (workbenchActive.value && !editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value
-      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
+      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
   }
 }
 
@@ -3142,12 +3327,16 @@ function handlePainterEscape(event: KeyboardEvent): void {
   event.preventDefault()
   cancelFormatPainter()
   if (!painterActive.value) void nextTick().then(() => nextTick(() => {
-    if (workbenchActive.value && !painterRequest.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+    if (workbenchActive.value && !painterRequest.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
   }))
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229 || editComposing.value || validationPanelComposing.value) return
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && workbenchActive.value
+    && document.activeElement?.closest('.excel-workbench') === workbenchRef.value) {
+    event.preventDefault(); if (!printPending.value) void executeRibbon(SHEET_PRINT_COMMANDS.open); return
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     // The application shell owns global shortcuts when it supplies the header.
     if (!props.showHeader) return
@@ -3180,9 +3369,9 @@ watch(customNumberFormatOpen, async numberFormatOpen => {
   if (!numberFormatOpen) numberFormatPreview.value = undefined
   if (numberFormatOpen) return
   await nextTick()
-  if (workbenchActive.value && !customNumberFormatOpen.value && !validationPanelOpen.value && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+  if (workbenchActive.value && !customNumberFormatOpen.value && !validationPanelOpen.value && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
 })
-watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
+watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
 watch(() => workbook.value.id, id => { if (hyperlinkCell.value?.unitId !== id) hyperlinkDialogOpen.value = false })
 defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus() })
 
@@ -3279,10 +3468,13 @@ onActivated(() => { workbenchActive.value = true })
     <Splitter class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
-      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" @open-filter-column="openColumnFilter"
+      :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
       :crosshair-highlight="{ enabled: crosshairEnabled, color: crosshairColor }"
+      :watermark="effectiveWatermark"
+      :print-pages="printUi.gridOpen.value && printUi.gridVisible.value ? printUi.pages.value : undefined"
+      :watermark-user="watermarkUser"
       :workbook-revision="studio && workbook.id ? studio.getWorkbookRevision(workbook.id) : undefined"
       :workbook-history-generation="studio && workbook.id ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined"
       :can-format="canFormatSelection" :format-painter="formatPainterCanvas" :search-text="searchText" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
@@ -3294,7 +3486,7 @@ onActivated(() => { workbenchActive.value = true })
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent"
-      :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
+      :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(watermarkUi.pending.value) || printPending || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
@@ -3304,7 +3496,7 @@ onActivated(() => { workbenchActive.value = true })
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer" />
-        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
+        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !watermarkUi.pending.value && !printPending.value && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
@@ -3340,6 +3532,10 @@ onActivated(() => { workbenchActive.value = true })
       </div>
     </Modal>
 
+    <SheetTableRowDialog :open="!!tableRowActions.pending.value" :count="tableRowActions.pending.value?.count ?? 0" :blocked="editComposing || tableHostBlocked"
+      @confirm="tableRowActions.confirm" @cancel="tableRowActions.cancel" />
+    <SheetTableRowDialog :open="!!tableInputConfirmation.pending.value" :count="tableInputConfirmation.pending.value?.count ?? 0" :blocked="editComposing || tableHostBlocked"
+      title="拆分合并并继续输入" @confirm="tableInputConfirmation.confirm" @cancel="tableInputConfirmation.cancel" @closed="tableInputConfirmation.closed" />
     <Modal :open="Boolean(renameSheetId)" title="重命名工作表" ok-text="确定" cancel-text="取消" :width="360" @ok="confirmRenameSheet" @cancel="renameSheetId = null">
       <Form layout="vertical" @submit.prevent>
         <FormItem label="工作表名称" :validate-status="renameError ? 'error' : undefined">
@@ -3364,6 +3560,16 @@ onActivated(() => { workbenchActive.value = true })
     <SheetImagePickerDialog :request="imagePickerRequest" :busy="imageBusy" :error="imageError" :progress="imageProgress" @confirm="confirmImagePicker" @cancel="cancelImagePicker" @closed="afterImageClose" />
     <SheetImageEditorDialog :request="imageEditorRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageEditor" @cancel="cancelImageEditor" @closed="afterImageClose" />
     <SheetImageSaveDialog :request="imageSaveRequest" :busy="imageBusy" :error="imageError" @confirm="confirmImageSave" @cancel="cancelImageSave" @closed="afterImageClose" />
+    <SheetWatermarkDialog :request="watermarkUi.request.value" :busy="watermarkUi.busy.value" :error="watermarkUi.error.value" :prepared-image="watermarkUi.preparedImage.value"
+      :global-override="watermarkInstanceOverride !== undefined" @confirm="watermarkUi.confirm" @cancel="watermarkUi.cancel" @closed="watermarkUi.afterClose"
+      @prepare-image="watermarkUi.prepareImage" @use-workbook="watermarkUi.run(SHEET_INSTANCE_WATERMARK_COMMANDS.reset)" />
+    <SheetPrintDialog :open="printUi.open.value" :settings="printUi.settings.value" :prepared="printUi.prepared.value" :page-index="printUi.pageIndex.value"
+      :busy="printUi.busy.value" :printing="printUi.printing.value" :error="printUi.error.value" :progress="printUi.progress.value"
+      :sheets="workbook.sheets" :active-sheet-id="activeSheetId" :can-save="printSettingsEditable" @change="printUi.update"
+      @update:page-index="printUi.pageIndex.value = $event" @cancel="printUi.cancel()" @closed="printUi.afterClose" @confirm="printUi.run(SHEET_PRINT_COMMANDS.confirm)" @save="printUi.saveSettings" @retry="printUi.refresh" />
+    <SheetPrintGridPanel :open="printUi.gridOpen.value" :visible="printUi.gridVisible.value" :settings="printUi.settings.value" :page-count="printUi.pages.value.length"
+      :busy="printUi.busy.value" :error="printUi.error.value" :sheets="workbook.sheets" :active-sheet-id="activeSheetId" :can-save="printSettingsEditable"
+      @change="printUi.update" @update:visible="printUi.gridVisible.value = $event" @close="printUi.run(SHEET_PRINT_COMMANDS.closeGrid)" @closed="printUi.afterClose" @print="printUi.run(SHEET_PRINT_COMMANDS.open)" @save="printUi.saveSettings" />
     <SheetCellShiftConfirmationDialog :request="cellShiftRequest" :error="cellShiftError" @confirm="confirmCellShift" @cancel="cancelCellShift" @closed="afterCellShiftClose" />
     <SheetMergeConfirmationDialog :request="mergeRequest" :error="mergeError" @confirm="confirmMerge" @cancel="cancelMerge" @closed="afterMergeClose" />
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
@@ -3373,7 +3579,7 @@ onActivated(() => { workbenchActive.value = true })
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId"
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
     <SlicerPanel v-if="slicerPanelOpen && activeSheet && studio && workbook.id" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
-    <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
+    <SheetDataPanel v-if="dataPanelOpen && activeSheet && studio && workbook.id" v-model:open="dataPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="dataPanelRange" :source-primary="dataPanelPrimary" :initial-column="dataPanelColumn" :table-id="dataPanelTableId" :initial-mode="dataPanelMode" :editable="dataPanelEditable" :request-sort-range="selectDataPanelSortRange" :assert-current="assertDataPanelCurrent" @changed="receiveDataPanelChange" />
     <ConditionalFormattingPanel v-if="conditionalFormattingContext && activeSheet" :key="conditionalFormattingContext.key" :open="conditionalFormattingOpen"
       :rules="conditionalFormattingContext.rules" :default-range="conditionalFormattingContext.defaultRange" :selection-range="selectedModelRanges().at(-1)"
       :initial-type="conditionalFormattingContext.initialType" :submit="conditionalFormattingContext.submit" :disabled="conditionalFormattingDisabled"

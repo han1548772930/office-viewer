@@ -204,7 +204,7 @@ test('section setup updates are validated, section scoped and preserved by snaps
   })
   assert.deepEqual(saveDocumentSnapshot(cloneDocument(model)).blocks[1].sectionBreak.setup, section.sectionBreak.setup)
   assert.equal(section.sectionBreak.type, 'continuous')
-  assert.throws(() => validateDocumentSectionSetupPatch({ columnCount: 0 }), /between 1 and 12/)
+  assert.throws(() => validateDocumentSectionSetupPatch({ columnCount: 0 }), /between 1 and 45/)
   assert.throws(() => validateDocumentSectionSetupPatch({ pageNumberStart: 0 }), /positive integer/)
   assert.throws(() => applyDocumentSectionSetupPatch(model, 'missing', { columnCount: 2 }), /Unknown document section/)
 })
@@ -221,10 +221,11 @@ test('default section page setup remains compatible with legacy document page fi
   assert.equal(saveDocumentSnapshot(cloneDocument(model)).sectionSetup.columnSeparator, 'line')
 })
 
-test('section settings preserve unused single-column gaps and enforce upstream numeric limits', () => {
+test('section settings preserve unused single-column gaps and enforce column and geometry budgets', () => {
   assert.doesNotThrow(() => validateDocumentSectionSetupPatch({ columnCount: 1, columnGap: 18, width: 1, height: 1 }))
-  assert.doesNotThrow(() => validateDocumentSectionSetupPatch({ columnCount: 12, columnGap: 1000, sectionStart: 'unspecified' }))
-  assert.throws(() => validateDocumentSectionSetupPatch({ columnGap: 1000.1 }), /1000/)
+  assert.doesNotThrow(() => validateDocumentSectionSetupPatch({ columnCount: 45, columnGap: 1000, sectionStart: 'unspecified' }))
+  assert.throws(() => validateDocumentSectionSetupPatch({ columnCount: 46 }), /between 1 and 45/)
+  assert.throws(() => validateDocumentSectionSetupPatch({ columnGap: 1000000.1 }), /geometry budget/)
   assert.throws(() => validateDocumentSectionSetupPatch({ width: 0 }), /at least 1/)
   assert.throws(() => validateDocumentSectionSetupPatch({ height: 0 }), /at least 1/)
   const model = createBlankDocument()

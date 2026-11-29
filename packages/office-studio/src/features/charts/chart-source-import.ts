@@ -5,6 +5,11 @@ import { mapFormulaReferenceAreas, mapFormulaSheetQualifiers, type FormulaSheetQ
 import { mapFormulaIdentifiers, visitFormulaIdentifiers, type FormulaIdentifier } from '../formula/formula-identifiers'
 import { readFormulaDefinedNames, type FormulaDefinedName as SourceName, type FormulaDefinedNameKey as NameKey } from '../formula/formula-defined-names'
 import { composeFormulaImportAliases, formulaCellUsesCalendar, readFormulaCalendarValue, readFormulaImportAliases, readFormulaImportSource } from '../formula/formula-import-context'
+import { rewriteFormulaImportCell } from '../formula/formula-import-context'
+import { parseSheetHyperlinkTarget } from '../sheet-workbench/sheet-hyperlink'
+import { moveSheetClipboardHyperlink } from '../sheet-workbench/sheet-clipboard-references'
+import { copySheetCellImage } from '../sheet-images/sheet-image-model'
+import { captureSheetTableTotalsStyleDependencies, reconcileSheetTableTotalsRowSources, sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesIntersect } from '../sheet-workbench/sheet-range-command'
 import { composeSheetCellStyles, resolveSheetCellStyle, resolveSheetStyleSource } from '../sheet-workbench/sheet-style-inheritance'
@@ -161,6 +166,27 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     addScopeSheet(name.defaultOwner)
     charge(name.record, 128); addFormula(name.expression, name.defaultOwner)
   }
+  const selectTable = (table: SheetTableModel): void => {
+    if (selectedTables.has(table.id)) return
+    selectedTables.set(table.id, table); charge(table, 256); addRange(table.sheetId, table.range)
+    for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+      if (typeof column[key] === 'string') addFormula(column[key], table.sheetId)
+    }
+    for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
+      if (++copiedCells > CHART_SOURCE_IMPORT_MAX_CELLS) throw new RangeError('图表源依赖单元格数量超出 250000 格预算。')
+      const cell = saved.cell
+      if (cell.formula) {
+        const context = readFormulaImportSource(cell)
+        if (context?.aliasSheetId) addScopeSheet(context.aliasSheetId)
+        addFormula(cell.formula, table.sheetId)
+      }
+      if (cell.sparkline?.sourceRange) addFormula(cell.sparkline.sourceRange, table.sheetId)
+      for (const link of [cell.hyperlink, ...(cell.richText ?? []).map(run => run.hyperlink)]) if (typeof link === 'string') {
+        const target = parseSheetHyperlinkTarget(link, source)
+        if (target?.type === 'internal') addRange(target.sheetId, target.range)
+      }
+    }
+  }
   const inspectFormula = (formula: string, owner: string): void => {
     mapFormulaReferenceAreas(formula, area => {
       if (area.external) { diagnostics.add('external-formula-reference'); return { ...area } }
@@ -187,7 +213,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       }
       if (identifier.kind === 'table') {
         const table = source.tables?.find(table => table.name.toLowerCase() === identifier.name.toLowerCase())
-        if (table) { selectedTables.set(table.id, table); addRange(table.sheetId, table.range) }
+        if (table) selectTable(table)
         else diagnostics.add('unresolved-structured-table')
         return
       }
@@ -200,7 +226,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       const name = resolveName(identifier, owner)
       if (!name) {
         const table = source.tables?.find(table => table.name.toLowerCase() === identifier.name.toLowerCase())
-        if (table) { selectedTables.set(table.id, table); addRange(table.sheetId, table.range) }
+        if (table) selectTable(table)
         else diagnostics.add('unresolved-formula-name')
         return
       }
@@ -238,7 +264,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     }
     const { sheetId, range } = queue[rangeIndex++]!, sheet = sheetById.get(sheetId)!, selected = cells.get(sheetId)!
     for (const table of source.tables ?? []) if (table.sheetId === sheetId && sheetRangesIntersect(range, table.range)) {
-      selectedTables.set(table.id, table); addRange(sheetId, table.range)
+      selectTable(table)
     }
     for (const merged of sheet.mergedRanges) if (sheetRangesIntersect(range, merged)) addRange(sheetId, merged)
     if (sheet.autoFilter && sheetRangesIntersect(range, sheet.autoFilter.range)) addRange(sheetId, sheet.autoFilter.range)
@@ -279,17 +305,28 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   })
   // Existing unresolved target names must remain unresolved after import.
   // Stored ref_text values also reserve their namespace for INDIRECT users.
-  for (const sheet of target.sheets) for (const cell of Object.values(sheet.cells)) {
+  for (const sheet of target.sheets) for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(target, sheet.id)]) {
     if (cell.formula) reserveFormulaNames(cell.formula)
     if (typeof cell.value === 'string' && /^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*$/u.test(cell.value)) namespace.add(cell.value.toLowerCase())
     if (++work % IMPORT_CHUNK === 0) yield
   }
+  for (const table of target.tables ?? []) for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+    if (typeof column[key] === 'string') reserveFormulaNames(column[key])
+  }
   for (const name of targetNames) if (name.expression) reserveFormulaNames(name.expression)
   const tableNames = new Map<string, string>(), globalNames = new Map<string, string>(), unresolvedNames = new Map<string, string>()
+  const copiedTableIds = new Map<string, string>()
   const tables = [...selectedTables.values()].map(table => {
     const name = uniqueName(table.name, namespace), id = randomId('chart-data-table')
     tableNames.set(table.name.toLowerCase(), name)
-    return { ...cloneModel(table), id, name, sheetId: sheetIds.get(table.sheetId)!, columns: table.columns.map(column => ({ ...column, id: randomId('table-column') })) }
+    const next = { ...cloneModel(table), id, name, sheetId: sheetIds.get(table.sheetId)!, columns: table.columns.map(column => ({ ...cloneModel(column), id: randomId('table-column') })) }
+    copiedTableIds.set(id, table.id)
+    if (next.totalsRowSource) next.totalsRowSource.columns = Object.fromEntries(table.columns.flatMap((column, index) => {
+      const saved = next.totalsRowSource!.columns[column.id]; return saved ? [[next.columns[index]!.id, saved]] : []
+    }))
+    if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.map(criterion => ({ ...criterion,
+      columnId: next.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
+    return next
   })
   for (const name of selectedNames.values()) if (!name.owner) globalNames.set(name.name.toLowerCase(), uniqueName(name.name, namespace))
   const remapFormula = (formula: string, owner: string, qualify = false): string => {
@@ -322,6 +359,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   const neededStyles = new Set<string>(), neededThemes = new Set<string>()
   const needStyle = (value: SheetStyleSource | undefined): void => { if (typeof value === 'string') neededStyles.add(value) }
   needStyle(source.defaultStyle)
+  for (const table of selectedTables.values()) {
+    if (!table.styleDefinition && !table.nativeStyleSource) neededThemes.add(table.styleName)
+    for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) { needStyle(saved.cell.authoredStyleReference); needStyle(saved.cell.themeStyle) }
+  }
   for (const sheet of source.sheets) if (cells.has(sheet.id)) {
     needStyle(sheet.defaultStyle)
     for (const styles of [sheet.rowStyles, sheet.columnStyles]) for (const value of Object.values(styles ?? {})) needStyle(value)
@@ -332,12 +373,12 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     }
     for (const rule of sheet.rangeThemeRules ?? []) if (ranges.get(sheet.id)!.some(range => sheetRangesIntersect(range, rule.range))) neededThemes.add(rule.themeName)
   }
-  const styles: NonNullable<WorkbookModel['styles']> = {}, styleIds = new Map<string, string>()
+  const styles: NonNullable<WorkbookModel['styles']> = Object.create(null), styleIds = new Map<string, string>()
   for (const id of neededStyles) {
-    const style = source.styles?.[id]
+    const style = Object.hasOwn(source.styles ?? {}, id) ? source.styles![id] : undefined
     if (!style) throw new Error(`图表数据依赖的样式已经丢失：${id}`)
     charge(style, 128)
-    const mapped = target.styles?.[id] && JSON.stringify(target.styles[id]) !== JSON.stringify(style) ? randomId('chart-data-style') : id
+    const mapped = Object.hasOwn(target.styles ?? {}, id) && JSON.stringify(target.styles![id]) !== JSON.stringify(style) ? randomId('chart-data-style') : id
     styles[mapped] = cloneModel(style); styleIds.set(id, mapped)
     if (++work % IMPORT_CHUNK === 0) yield
   }
@@ -349,7 +390,16 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     const mapped = uniqueName(name, usedThemes); themeNames.set(name, mapped); rangeThemes[mapped] = { ...cloneModel(theme), name: mapped }
     if (++work % IMPORT_CHUNK === 0) yield
   }
+  for (const table of tables) if (!table.styleDefinition && !table.nativeStyleSource) table.styleName = themeNames.get(table.styleName) ?? table.styleName
   const styleSource = (value: SheetStyleSource): SheetStyleSource => typeof value === 'string' ? styleIds.get(value) ?? value : value
+  const remapHyperlink = (value: string): string => {
+    const target = parseSheetHyperlinkTarget(value, source)
+    if (target?.type !== 'internal') return value
+    const sheetId = sheetIds.get(target.sheetId), sheetName = sheetNames.get(target.sheetName.toLowerCase())
+    if (!sheetId || !sheetName) throw new TypeError('图表隐藏汇总格的内部链接未完整进入来源闭环。')
+    return moveSheetClipboardHyperlink(value, source, { sourceSheetId: target.sheetId, sourceSheetName: target.sheetName,
+      targetSheetId: sheetId, targetSheetName: sheetName, sourceRange: fullRange, targetRange: fullRange })
+  }
   const importedNames: ChartSourceImportPlan['names'] = {}, localNames = new Map<string, Partial<Record<NameKey, Record<string, unknown>[]>>>()
   for (const name of selectedNames.values()) {
     const owner = sheetIds.get(name.owner ?? name.defaultOwner)
@@ -409,19 +459,21 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     provenance.formulaAliases = formulaAliases
     charge(sheet.metadata)
     const dateColumns = new Set<number>()
-    for (const cell of Object.values(sheet.cells)) {
+    const hidden = tables.filter(table => table.sheetId === sheetId).flatMap(table => Object.values(table.totalsRowSource?.columns ?? {}).map(saved => saved.cell))
+    const hiddenCells = new Set(hidden)
+    for (const cell of [...Object.values(sheet.cells), ...hidden]) {
       if (++work % IMPORT_CHUNK === 0) yield
-      cell.style = resolveSheetCellStyle(sourceSheet, cell.row, cell.col, cell, source)
+      if (!hiddenCells.has(cell)) cell.style = resolveSheetCellStyle(sourceSheet, cell.row, cell.col, cell, source)
       const sourceFormulaContext = readFormulaImportSource(cell)
       const forced = dateRanges.get(sourceSheet.id)?.some(range => sheetRangeContainsCell(range, cell.row, cell.col)) === true
       const sourceNumeric = typeof cell.value === 'number' ? cell.value
         : forced && typeof cell.value === 'string' && cell.value.trim() ? Number(cell.value) : undefined
       const sourceDateContext = sourceNumeric === undefined ? undefined : readFormulaCalendarValue(cell, sourceNumeric, source.date1904)
-      const sourceFormula = sourceSheet.cells[`${cell.row}:${cell.col}`]?.formula
+      const sourceFormula = cell.formula
       const previous = cell.value
       // Validate the old date marker before changing its expected expression.
       remapChartSourceDateCell(cell, delta, target.date1904, forced)
-      if (cell.formula) cell.formula = remapFormula(cell.formula, sourceSheet.id)
+      if (cell.formula) rewriteFormulaImportCell(cell, remapFormula(cell.formula, sourceSheet.id))
       if (cell.authoredStyleReference) cell.authoredStyleReference = styleIds.get(cell.authoredStyleReference) ?? cell.authoredStyleReference
       if (cell.themeStyle !== undefined) cell.themeStyle = styleSource(cell.themeStyle)
       if (cell.formula) {
@@ -432,7 +484,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
         charge(cell.metadata.chartDependencyFormulaSource, 64)
       }
       if (cell.value !== previous || sourceDateContext) {
-        if (cell.value !== previous) dateColumns.add(cell.col)
+        if (cell.value !== previous && !hiddenCells.has(cell)) dateColumns.add(cell.col)
         cell.metadata = { ...cell.metadata, chartDependencyDateSource: { version: 1,
           date1904: sourceDateContext?.date1904 ?? source.date1904, value: sourceDateContext?.value ?? previous,
           targetDate1904: target.date1904, targetValue: cell.value, ...(cell.formula ? { targetFormula: cell.formula } : {}),
@@ -445,9 +497,26 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       }
       // Floating drawings and cell-image/annotation authoring belong to their
       // own clipboard. These hidden sheets retain only chart data dependencies.
-      delete cell.image; delete cell.sparkline; delete cell.hyperlink
-      if (cell.richText) cell.richText = cell.richText.map(run => { const next = { ...run }; delete next.hyperlink; return next })
+      if (!hiddenCells.has(cell)) {
+        delete cell.image; delete cell.sparkline; delete cell.hyperlink
+        if (cell.richText) cell.richText = cell.richText.map(run => { const next = { ...run }; delete next.hyperlink; return next })
+      } else {
+        if (cell.sparkline) cell.sparkline.sourceRange = remapFormula(cell.sparkline.sourceRange, sourceSheet.id)
+        if (cell.image) cell.image = copySheetCellImage(cell.image)
+        if (cell.hyperlink) cell.hyperlink = remapHyperlink(cell.hyperlink)
+        if (cell.richText) cell.richText = cell.richText.map(run => typeof run.hyperlink === 'string' ? { ...run, hyperlink: remapHyperlink(run.hyperlink) } : run)
+      }
       if (typeof cell.metadata?.pivotTableId === 'string') cell.metadata = { ...cell.metadata, pivotTableId: pivotIds.get(cell.metadata.pivotTableId)! }
+    }
+    for (const table of tables.filter(table => table.sheetId === sheetId)) {
+      for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+        if (typeof column[key] === 'string') column[key] = remapFormula(column[key], sourceSheet.id)
+      }
+      for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
+        const dependencies = captureSheetTableTotalsStyleDependencies({ ...target, styles: { ...target.styles, ...styles } }, saved.cell)
+        if (Object.keys(dependencies).length) saved.styles = dependencies
+        else delete saved.styles
+      }
     }
     if (sheet.autoFilter && !sourceRanges.some(range => contains(range, sheet.autoFilter!.range))) delete sheet.autoFilter
     if (sheet.autoFilter) sheet.autoFilter.columns = Object.fromEntries(Object.entries(sheet.autoFilter.columns)
@@ -457,6 +526,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     convertedDateColumns.set(sourceSheet.id, dateColumns)
     sheets.push(sheet)
   }
+  reconcileSheetTableTotalsRowSources({ ...target, sheets, tables }, source, copiedTableIds)
   const resourceWorkbook: WorkbookModel = { ...target, sheets: [...target.sheets, ...sheets], pivotCaches: [] }, cacheIds = new Map<string, string>()
   const copyReport = (original: PivotTableModel, owned = false): PivotTableModel => {
     const next = cloneModel(original), sourceSheetId = sheetIds.get(original.source.subUnitId)

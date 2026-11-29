@@ -129,10 +129,15 @@ pub(super) fn merge_theme(workbook: &super::WorkbookInput, conditional_theme: Op
 
 /// Append the authored indexed palette to generated styles, without building a tree of the full styles part.
 pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_xml: String) -> Result<String, ExportError> {
-    let mut selected = None::<Vec<String>>;
+    let mut selected = super::table_theme::selected_palette(workbook)?;
     all_specs(workbook, |spec| {
         if spec.sparkline_type == "pie" { return Ok(()); }
         if let Some(palette) = spec.office_source.and_then(|source| source.indexed_colors) {
+            let palette = palette.into_iter().map(|value| {
+                if io::argb(&value).is_none() { return Err(invalid("SPARKLINE_PALETTE_INVALID: invalid indexed source color")); }
+                let value = value.strip_prefix('#').unwrap_or(&value);
+                Ok(if value.len() == 6 { format!("FF{}", value.to_ascii_uppercase()) } else { value.to_ascii_uppercase() })
+            }).collect::<Result<Vec<_>, ExportError>>()?;
             if selected.as_ref().is_some_and(|existing| existing != &palette) {
                 return Err(invalid("SPARKLINE_PALETTE_CONFLICT: a single workbook palette cannot preserve conflicting indexed source colors"));
             }
@@ -140,6 +145,7 @@ pub(super) fn apply_indexed_colors(workbook: &super::WorkbookInput, mut styles_x
         }
         Ok(())
     })?;
+    super::table_theme::assert_palette(workbook, selected.as_deref())?;
     let Some(palette) = selected else { return Ok(styles_xml); };
     // Mixing a copied default-palette source with a different custom palette must never change its colors silently.
     all_specs(workbook, |spec| {

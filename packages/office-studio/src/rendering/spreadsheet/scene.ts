@@ -67,6 +67,9 @@ export interface SpreadsheetSceneOptions {
   imageVisible?: (row: number, column: number) => boolean
   backgroundImageSource?: CanvasImageSource
   backgroundImageVersion?: number
+  /** Screen-fixed transparent watermark, shared by Canvas2D and WebGPU. */
+  watermarkImageSource?: CanvasImageSource
+  watermarkImageVersion?: number
   imageCommands?: readonly DrawCommand[]
   drawingOrder?: readonly SheetDrawingLeafRef[]
   crosshairHighlight?: { enabled: boolean; color: string }
@@ -75,6 +78,8 @@ export interface SpreadsheetSceneOptions {
   validationTagOptions?: SheetValidationTagOptionsAt
   /** Replaceable checkbox controls are owned by the Ant overlay, while cell backgrounds/borders stay on Canvas. */
   checkboxRenderable?: (row: number, column: number) => boolean
+  /** Static output only; editor widgets continue to be supplied by Ant Checkbox. */
+  checkboxStaticState?: (row: number, column: number) => { checked: boolean } | undefined
   validationInvalid?: (row: number, column: number) => boolean
   validationInvalidColor?: string
   canViewCell?: (row: number, column: number) => boolean
@@ -91,6 +96,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   const commands: DrawCommand[] = options.backgroundImageSource ? [{ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.backgroundImageSource, sourceVersion: options.backgroundImageVersion }] : []
   const selected = new Set(options.selectedCells), search = options.searchText?.toLocaleLowerCase()
+  const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
   const panes = geometry.panes(viewport), z = viewport.zoom
   const conditionalScopeValues = Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
     const position = parseAddress(address)
@@ -196,8 +202,8 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
     const hideValue = Boolean(conditionalStyle.dataBar && !conditionalStyle.dataBar.showValue || conditionalStyle.icon && !conditionalStyle.icon.showValue)
     const text = hideValue ? '' : presentation.text
     const filter = geometry.sheet.autoFilter
-    const filterSpace = filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol
-      ? SHEET_FILTER_ICON_SIZE * z : 0
+    const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
+      : filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol ? SHEET_FILTER_ICON_SIZE * z : 0
     const contentRect = filterSpace ? { ...rect, width: Math.max(0, rect.width - filterSpace) } : rect
     if (search && text.toLocaleLowerCase().includes(search) && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'rgba(250,204,21,0.28)', clip })
     const validationTags = !hideValue && (!options.canViewCell || options.canViewCell(row, column))
@@ -205,7 +211,16 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
         bold: conditionalStyle.bold ?? cell?.bold, italic: conditionalStyle.italic ?? cell?.italic,
         underline: conditionalStyle.underline ?? cell?.underline, strike: conditionalStyle.strike ?? cell?.strike }, contentRect, intersectRect(clip, contentRect), z,
         options.validationTagTheme ?? { fill: '#f0f2f5', text: '#1f2937' }, undefined, validationOptions) : undefined
-    if (validationTags) foreground.push(...validationTags)
+    const checkbox = options.checkboxStaticState?.(row, column)
+    if (checkbox) {
+      const size = (cell?.fontSize ?? 10) * 1.6 * z,
+        x = rect.x + (cell?.align === 'left' ? 6 * z : cell?.align === 'right' ? rect.width - size - 6 * z : (rect.width - size) / 2),
+        y = rect.y + (cell?.vertical === 'top' ? 0 : cell?.vertical === 'bottom' ? rect.height - size : (rect.height - size) / 2),
+        checkboxClip = intersectRect(rect, clip)
+      foreground.push({ kind: 'rect', x, y, width: size, height: size, fill: checkbox.checked ? '#246bfd' : '#ffffff', stroke: checkbox.checked ? '#246bfd' : '#767e8a', strokeWidth: z, clip: checkboxClip })
+      if (checkbox.checked) foreground.push({ kind: 'line', x1: x + size * .2, y1: y + size * .5, x2: x + size * .43, y2: y + size * .73, color: '#ffffff', width: 2 * z, clip: checkboxClip },
+        { kind: 'line', x1: x + size * .43, y1: y + size * .73, x2: x + size * .82, y2: y + size * .25, color: '#ffffff', width: 2 * z, clip: checkboxClip })
+    } else if (validationTags) foreground.push(...validationTags)
     else if (!options.checkboxRenderable?.(row, column) && (text || !hideValue && presentation.runs?.some(run => run.kind === 'fill' && run.character.trim()))) {
       const align = sheetCellTextAlignment(cell)
       const iconPadding = conditionalIcon ? 18 * z : 0
@@ -347,6 +362,8 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: '#8593a5', width: 1 })
   if (geometry.frozenRows) { const y = headerHeight + geometry.rows.offset(geometry.frozenRows) * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: '#9eacbf', width: 2 }) }
   if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: '#9eacbf', width: 2 }) }
+  if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
+    source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
   return { width: viewport.width, height: viewport.height, background: '#ffffff', commands }
 }
 

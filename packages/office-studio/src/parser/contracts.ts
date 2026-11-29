@@ -1,5 +1,8 @@
-import type { DocumentCustomXmlPart, DocumentModel, ParserDiagnostic, WorkbookModel } from '../domain/model.ts'
+import type { DocumentCustomXmlPart, DocumentModel, FontStyle, ParserDiagnostic, SheetCellStylePatch, WorkbookModel } from '../domain/model.ts'
 import type { WasmTaskControl, WasmTaskMetrics } from '../platform/wasm/task-protocol.ts'
+import type { DocumentWatermarkImportPayload } from './documentWatermarks.ts'
+import type { SheetPrintSettings } from '../domain/sheet-print.ts'
+import type { WorkbookPrintImportPayload } from './workbookPrintSettings.ts'
 
 export interface RawParserError {
   code: string
@@ -48,10 +51,64 @@ export interface DocumentOfficeSourceDto {
 }
 
 export interface RawParserPayloadData extends Record<string, unknown> {
+  documentWatermark?: DocumentWatermarkImportPayload
+  printSettings?: SheetPrintSettings | WorkbookPrintImportPayload
+  defaultTabStopTwips?: number
   officeSource?: DocumentOfficeSourceDto | null
   customXmlParts?: DocumentCustomXmlPart[]
   nativeContentControls?: NativeDocumentContentControlDto[]
   formulaCalendarSource?: FormulaCalendarSourceDto | null
+  sectionLayout?: DocumentSectionLayoutDto[]
+  defaultFont?: Partial<FontStyle>
+  rangeThemes?: Record<string, unknown>
+  rangeThemeOrder?: string[]
+  nativeTableThemes?: Record<string, unknown>
+}
+
+/** Native cell source, admitted against the real worksheet f element. */
+export interface NativeCellFormulaDto {
+  type: 'array'
+  reference: string
+  formula: string
+  attributes: Record<string, string>
+}
+
+export const NATIVE_CELL_STYLE_PROPERTIES = ['font', 'fill', 'border', 'numberFormat', 'horizontal', 'vertical', 'wrap',
+  'rotation', 'rotationVertical', 'indent', 'shrinkToFit'] as const
+export interface NativeCellStyleDto {
+  directStyleProperties?: Array<typeof NATIVE_CELL_STYLE_PROPERTIES[number]>
+  authoredStyle?: SheetCellStylePatch
+}
+
+export interface DocumentSectionLayoutDto {
+  marginHeader?: number | null
+  marginFooter?: number | null
+  startNodeIndex: number
+  sectionPropertiesXml?: string | null
+  geometry?: DocumentSectionGeometryDto | null
+  headerSections?: unknown[]
+  footerSections?: unknown[]
+  noteProperties?: unknown
+  suppressEndnotes?: boolean
+}
+
+export interface DocumentSectionGeometryDto {
+  version: 1
+  width?: number
+  height?: number
+  marginTop?: number
+  marginRight?: number
+  marginBottom?: number
+  marginLeft?: number
+  orientation?: 'portrait' | 'landscape'
+  columnCount?: number
+  columnGap?: number
+  columnSeparator?: 'none' | 'line'
+  columnProperties?: Array<{ width: number; paddingEnd: number }>
+  columnSource?: { version: 1; xml: string }
+  pageNumberStart?: number
+  sectionStart?: 'nextPage' | 'continuous' | 'nextColumn' | 'evenPage' | 'oddPage'
+  unsupportedFeatures?: string[]
 }
 
 /** This DTO contains only sources admitted against the native XLSX package. */

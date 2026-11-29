@@ -14,7 +14,7 @@ import 'antdv-next/dist/reset.css'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { createParagraph, createTable, findDocumentBlock, textTargets } from '/packages/office-studio/src/features/document/model/document-model'
+import { createParagraph, createRun, createTable, findDocumentBlock, textTargets } from '/packages/office-studio/src/features/document/model/document-model'
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { documentLayoutForBlockHost } from '/packages/office-studio/src/features/document/layout/document-auxiliary-layout'
 import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
@@ -22,9 +22,17 @@ import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features
 import { initializeDocumentQuotePagination } from '/packages/office-studio/src/features/document/model/document-paragraph-pagination'
 import { registerDocumentCodeFontFamilies } from '/packages/office-studio/src/features/document/code-blocks/document-code-fonts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
-import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { sceneFromDocument, sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 import { documentEmojiFamilies, documentEmojiVariants, loadDocumentEmojiLocale } from '/packages/office-studio/src/features/document/services/document-special-characters'
 import { DOCUMENT_CHARACTER_PREFERENCES_KEY } from '/packages/office-studio/src/features/document/stores/document-character-preferences-store'
+import { normalizeDocumentStructures } from '/packages/office-studio/src/parser/documentStructures'
+import { nativeStructureFixture, nativeStackedColumnsFixture } from '/packages/office-studio/tests/fixtures/document-native-structures.mjs'
+import { captureDocumentCodeTabSource, documentCodeTabFont, documentCodeTabRun } from '/packages/office-studio/src/features/document/code-blocks/document-code-tabs'
+import { runFont } from '/packages/office-studio/src/features/document/layout/document-text-layout'
+import { setDocumentTextFields } from '/packages/office-studio/src/features/document/model/document-text-fields'
+import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
+import { exportOfficeModel } from '/packages/office-studio/src/services/exportService'
+import { parseOfficeFile } from '/packages/office-studio/src/services/wasmAdapter'
 import { createOfficeI18n, createOfficeTranslator, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 const query = new URLSearchParams(location.search), copy = value => JSON.parse(JSON.stringify(value)), standalone = query.has('standalone')
@@ -72,6 +80,75 @@ if (query.has('pagination')) {
   quote.style.spaceBefore = 8; quote.style.spaceAfter = 8; initializeDocumentQuotePagination(quote)
   initial.blocks = [exact('pagination-before', 'Before quote', 145), quote, exact('tail', 'Outside')]
 }
+if (query.has('native-structures')) {
+  // Current synthetic native domain trees exercise the real hydration/Canvas
+  // chain. Real DOCX bytes remain covered by separate deferred Rust drafts.
+  const native = ['code', 'quote', 'callout', 'columns'].map(kind => kind === 'columns' && query.has('native-stack')
+    ? nativeStackedColumnsFixture(200, 'columns-two') : nativeStructureFixture(kind, kind === 'columns' ? 'columns-two' : kind))
+  initial.blocks = initial.blocks.map(block => native.find(value => value.proxy.id === block.id)?.proxy ?? block)
+  initial.blocks.splice(-1, 0, native.find(value => value.proxy.id === 'callout').proxy)
+  initial.contentControls = native.map(value => value.control)
+  initial.metadata = { ...initial.metadata, documentFlavor: 2 }
+  if (query.has('native-stack')) initial.page = { ...initial.page, width: 200 + 400 / 3 }
+  initial.metadata.nativeStructureSource = normalizeDocumentStructures(initial)
+}
+if (query.has('tab-metrics')) {
+  const family = query.get('code-font') ?? 'Consolas'
+  const p = { ...paragraph('code-p'), runs: [createRun('i', { fontFamily: family, fontSize: 12 }), createRun('\\tWW\\t😀', { fontFamily: family, fontSize: 24 })] }
+  initial.blocks = [{ ...paragraph('code'), type: 'code', runs: [], children: [p], code: { language: 'rust', showLineNumbers: true, tabSize: 4, wrap: false } }, paragraph('tail', 'Outside')]
+}
+if (query.has('native-code-tabs')) {
+  const p = { ...paragraph('code-p', 'i\\tWord\\tCenter\\tTail'), runs: [createRun('i\\tWord\\tCenter\\tTail', { fontFamily: 'Courier New', fontSize: 12 })] }
+  const code = { language: 'rust', showLineNumbers: true, tabSize: 4, wrap: false }
+  const stops = [{ alignment: query.has('logical-code-tabs') ? 'end' : 'right', leader: 'dot', positionTwips: 1800 }, { alignment: 'center', leader: 'hyphen', positionTwips: 3000 }, { alignment: query.has('logical-code-tabs') ? 'start' : 'left', positionTwips: 4200 }]
+  p.metadata.source = { details: { style: { tabStops: stops }, officeParagraphTabs: { version: 1, direction: 'ltr', stops }, sourceFormat: { version: 1,
+    propertiesXml: '<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tabs>' + stops.map(stop => '<w:tab w:val="' + stop.alignment + '" w:leader="' + (stop.leader ?? 'none') + '" w:pos="' + stop.positionTwips + '"/>').join('') + '</w:tabs></w:pPr>',
+    namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } } } }
+  captureDocumentCodeTabSource(p, code, 900)
+  initial.metadata = { ...initial.metadata, source: { defaultTabStopTwips: 900 } }
+  initial.blocks = [{ ...paragraph('code'), type: 'code', runs: [], children: [p], code }, paragraph('tail', 'Outside')]
+}
+if (query.has('decimal-code-tabs') || query.has('implicit-code-tabs')) {
+  const separator = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal').value
+  const code = { language: 'plain', showLineNumbers: true, tabSize: 4, wrap: query.has('implicit-wrap') }
+  const paragraphSource = (id, text, stops) => {
+    const p = { ...paragraph(id), runs: [createRun(text, { fontFamily: 'Courier New', fontSize: 12 })] }
+    p.metadata.source = { details: { style: { tabStops: stops }, sourceFormat: { version: 1,
+      propertiesXml: '<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tabs>' + stops.map(stop => '<w:tab w:val="' + stop.alignment + '" w:pos="' + stop.positionTwips + '"/>').join('') + '</w:tabs></w:pPr>',
+      namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } } } }
+    captureDocumentCodeTabSource(p, code, 900); return p
+  }
+  initial.metadata = { ...initial.metadata, source: { defaultTabStopTwips: 900 } }
+  initial.blocks = [{ ...paragraph('code'), type: 'code', runs: [], code, children: [
+    paragraphSource('code-p', query.has('implicit-wrap') ? '123' + separator + '4567'.repeat(80)
+      : (query.has('implicit-code-tabs') ? '' : 'i\\t') + '123' + separator + '45 kg' + (query.has('implicit-lines') ? (query.has('unicode-break') ? '\\u2028' : '\\n') + '67' + separator + '89 kg' : ''),
+      [{ alignment: 'decimal', positionTwips: 1800 }, { alignment: 'bar', positionTwips: 3000 }]),
+    paragraphSource('code-bar-only', 'No tabs', [{ alignment: 'bar', positionTwips: 3000 }]),
+  ] }, paragraph('tail', 'Outside')]
+}
+if (query.has('code-field-tabs')) {
+  const separator = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal').value
+  const cache = query.has('unknown-field') ? 'actual' : '8888', code = { language: 'plain', showLineNumbers: false, tabSize: 4, wrap: false }
+  const p = { ...paragraph('header-field-p'), runs: [createRun(cache + separator + '50 kg', { fontFamily: 'Courier New', fontSize: 12 })] }
+  p.metadata.source = { details: { style: { tabStops: [{ alignment: 'decimal', positionTwips: 1800 }] }, sourceFormat: { version: 1,
+    propertiesXml: '<w:pPr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tabs><w:tab w:val="decimal" w:pos="1800"/></w:tabs></w:pPr>' } } }
+  setDocumentTextFields(p, [{ id: 'header-page-field', field: 'PAGE', instruction: query.has('unknown-field') ? 'PAGE \\\\# "0.00"' : 'PAGE \\\\*ROMAN',
+    cachedResult: query.has('unknown-field') ? 'stale' : cache, startOffset: 0, endOffset: cache.length }])
+  captureDocumentCodeTabSource(p, code, 720)
+  const header = projectDocumentStoryBlocks({ runs: [], paragraphs: [], blocks: [{ ...paragraph('header-field-code'), type: 'code', runs: [], children: [p], code }] }).content
+  initial.sectionSetup = { ...initial.sectionSetup, pageNumberStart: 16 }
+  initial.page = { ...initial.page, height: 780, marginTop: 170, marginBottom: 170 }
+  initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: header.runs.map(run => run.text).join(''), storyContent: { header } } }
+}
+if (query.has('native-field-lock')) {
+  initial.blocks = [paragraph('native-body', 'First'), { ...paragraph('native-break'), type: 'pageBreak', runs: [] }, paragraph('native-second', 'Second')]
+  initial.sectionSetup = { ...initial.sectionSetup, pageNumberStart: 19 }
+  initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: ' / ', pageFields: [
+    { story: 'header', field: 'PAGE', offset: 0, instruction: 'PAGE', cachedResult: '19', locked: true, metadata: { officeStoryFieldCache: { version: 1,
+      runs: [createRun('1', { fontFamily: 'Courier New', fontSize: 12, bold: true, color: '#aa0000' }), createRun('9', { fontFamily: 'Arial', fontSize: 12, italic: true, color: '#0000aa' })] } } },
+    { story: 'header', field: 'NUMPAGES', offset: 3, instruction: 'NUMPAGES', cachedResult: '88', locked: true, textStyle: { ...initial.defaultStyle.text, fontSize: 12 } },
+  ] } }
+}
 if (standalone) delete initial.id
 let studio = standalone ? undefined : new OfficeStudio({ document: initial, currentUserId: 'editor' })
 studio?.activateDocument(initial.id)
@@ -99,6 +176,11 @@ function select(blockId, offset = 0, endId = blockId, endOffset = offset, host) 
   if (!anchor || !focus) throw new Error('Selection must use real current text targets')
   return api.value.setInputSelection({ anchor: { ...anchor, offset }, focus: { ...focus, offset: endOffset } }, undefined, host)
 }
+const codeFieldHost = () => {
+  const root = api.value.getModel(), sectionId = Object.keys(root.sectionHeaderFooters ?? {}).find(id => root.sectionHeaderFooters[id].storyContent?.header?.blocks?.some(block => block.id === 'header-field-code'))
+  if (!sectionId) throw new Error('The current document must contain the actual field Code header')
+  return { kind: 'story', sectionId, story: 'header' }
+}
 window.documentStructuredFixture = {
   codeControlValues,
   snapshot: () => copy(api.value?.getModel() ?? model.value), notices,
@@ -123,6 +205,80 @@ window.documentStructuredFixture = {
   inputState: () => copy(api.value.getInputState()),
   operation: (id, params) => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', id, params),
   publicSnapshot: () => copy(api.value.getSnapshot()),
+  nativeFieldGeometry: async () => {
+    await document.fonts.ready
+    const root = api.value.getModel(), section = Object.values(root.sectionHeaderFooters ?? {}).find(section => section.pageFields?.some(field => field.story === 'header'))
+    const layout = layoutDocument(root, createTextMeasurer(document, true))
+    return copy({ fields: section.pageFields, headers: layout.pageHeaderFooters.map(page => page.header),
+      glyphText: layout.pageHeaderFooters.map(page => page.headerLayoutLines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('')) })
+  },
+  nativeFieldLock: locked => {
+    const root = api.value.getModel(), sectionId = Object.keys(root.sectionHeaderFooters).find(id => root.sectionHeaderFooters[id].pageFields?.some(field => field.story === 'header'))
+    const pageFields = root.sectionHeaderFooters[sectionId].pageFields.map(field => field.story === 'header' ? { ...field, locked } : field)
+    const result = api.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId, patch: { pageFields } }); sync(); return result.changed
+  },
+  codeFieldHost,
+  codeFieldGeometry: async () => {
+    await document.fonts.ready
+    const root = api.value.getModel(), host = codeFieldHost(), scoped = documentModelForBlockHost(root, host), paragraph = findDocumentBlock(scoped, 'header-field-p')
+    const full = layoutDocument(root, createTextMeasurer(document, true)), current = documentLayoutForBlockHost(full, host), separator = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal').value
+    const lines = current.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === paragraph.id)
+    return copy({ sourceText: paragraph.runs.map(run => run.text).join(''), fields: paragraph.metadata.documentTextFields.fields,
+      lines: lines.map(line => ({ text: line.glyphs.map(glyph => glyph.text).join(''), start: line.start, end: line.end,
+        decimalAnchor: line.glyphs.find(glyph => glyph.text === separator)?.x - line.x,
+        glyphs: line.glyphs.map(glyph => ({ text: glyph.text, offset: glyph.offset, end: glyph.end, fontSize: glyph.run.fontSize })) })) })
+  },
+  codeFieldFontSize: size => {
+    const root = api.value.getModel(), segment = documentSegmentIdForHost(root, codeFieldHost())
+    const result = api.value.getParagraphs(segment).find(paragraph => paragraph.getId() === 'header-field-p').setTextStyle({ fontSize: size }); sync(); return result
+  },
+  codeTabGeometry: async () => {
+    await document.fonts.ready
+    const root = api.value.getModel(), block = root.blocks.find(block => block.type === 'code'), paragraph = block.children[0], measurer = createTextMeasurer(document, true)
+    const layout = layoutDocument(root, measurer), lines = layout.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === paragraph.id)
+    const step = Math.max(1, Math.round(measurer.measure(' '.repeat(block.code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(paragraph)))) * 15)) / 15
+    const separator = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal').value
+    return copy({ step, paragraphId: paragraph.id, text: paragraph.runs.map(run => run.text).join(''),
+      implicitDecimalAnchor: lines.flatMap(line => line.glyphs.filter(glyph => glyph.text === separator).map(glyph => glyph.x - line.x))[0],
+      firstGlyphOffset: lines[0]?.glyphs[0]?.offset,
+      physicalLines: lines.map(line => ({ start: line.start, end: line.end, width: line.width,
+        firstGlyphOffset: line.glyphs[0]?.offset, text: line.glyphs.map(glyph => glyph.text).join(''),
+        decimalAnchor: line.glyphs.find(glyph => glyph.text === separator)?.x - line.x })),
+      tabs: lines.flatMap(line => line.glyphs.flatMap((glyph, index) => {
+        if (glyph.text !== '\\t') return []
+        const following = []
+        for (const next of line.glyphs.slice(index + 1)) { if (next.text === '\\t') break; following.push(next) }
+        const left = (following[0]?.x ?? glyph.x + glyph.width) - line.x, right = following.at(-1) ? following.at(-1).x + following.at(-1).width - line.x : left
+        const decimal = following.find(glyph => glyph.text === separator)
+        return [{ offset: glyph.offset, end: glyph.end, right: glyph.x + glyph.width - line.x, fieldLeft: left, fieldRight: right,
+          fieldCenter: (left + right) / 2, ...(decimal ? { decimalAnchor: decimal.x - line.x } : {}), leader: glyph.tab?.leader, leaderText: glyph.tab?.leaderText }]
+      })),
+      bars: lines.flatMap(line => (line.tabBars ?? []).map(position => position - line.x)),
+      barLines: layout.lines.filter(line => block.children.some(child => child.id === (line.target.cellBlockId ?? line.target.blockId)) && line.tabBars?.length)
+        .map(line => ({ positions: line.tabBars.map(position => position - line.x), text: line.glyphs.map(glyph => glyph.text).join('') })),
+      font: documentCodeTabFont(paragraph), source: paragraph.metadata.officeCodeTabSource,
+      transient: root.metadata?.officeCodeTabMetrics })
+  },
+  codeTabSceneBars: () => {
+    const root = api.value.getModel(), paragraph = root.blocks.find(block => block.type === 'code').children[0], layout = layoutDocument(root, createTextMeasurer())
+    return sceneFromDocument(root, layout, { width: 1440, height: 900, scrollLeft: 0, scrollTop: 0, zoom: 100 }, {
+      selection: { anchor: { blockId: paragraph.id, offset: 0 }, focus: { blockId: paragraph.id, offset: 0 } }, focused: false, caretVisible: false, composing: false, images: new Map(),
+    }).commands.filter(command => command.kind === 'line' && command.x1 === command.x2 && command.y2 > command.y1)
+  },
+  codeTabFontSize: size => {
+    const block = api.value.getModel().blocks.find(block => block.type === 'code'), id = block.children[0].id
+    const result = api.value.getParagraphs().find(paragraph => paragraph.getId() === id).setTextStyle({ fontSize: size }); sync(); return result
+  },
+  codeTabOfficeReopen: async () => {
+    const current = api.value.getModel(), revision = api.value.getModelRevision(), before = copy(current)
+    const outcome = await exportOfficeModel('document', current, { modelRevision: revision, isCurrent: () => api.value.getModelRevision() === revision })
+    if (JSON.stringify(current) !== JSON.stringify(before)) throw new Error('Font preparation mutated the live document')
+    const reopened = await parseOfficeFile(new File([outcome.bytes], 'font-tabs.docx'))
+    if (reopened.kind !== 'document') throw new Error('The actual DOCX parser must return a document')
+    studio.dispose(); studio = new OfficeStudio({ document: reopened.model, currentUserId: 'editor' }); studio.activateDocument(reopened.model.id)
+    api.value = new FDocument(studio, reopened.model.id); sync()
+    return copy({ warnings: outcome.warnings, bytes: outcome.bytes.byteLength, transient: current.metadata?.officeCodeTabMetrics })
+  },
   unwrapQuote: id => { const result = api.value.getQuote(id).unwrap(); sync(); return result },
   paginationLayout: () => {
     const layout = layoutDocument(api.value?.getModel() ?? model.value, createTextMeasurer())
@@ -134,6 +290,7 @@ window.documentStructuredFixture = {
   block: (id, host) => { const root = api.value?.getModel() ?? model.value; return copy(findDocumentBlock(host ? documentModelForBlockHost(root, host) : root, id)) },
   group: (id, host) => { const root = api.value?.getModel() ?? model.value; return copy(findDocumentBlock(host ? documentModelForBlockHost(root, host) : root, id).columns) },
   remoteRatios: ratios => { api.value.getColumnGroup('columns-three').setWidthRatios(ratios); sync() },
+  columnResponsive: responsive => { const result = api.value.getColumnGroup('columns-two').setLayout('fixed', responsive); sync(); return result },
   undo: () => { const result = api.value.undo(); sync(); return result }, redo: () => { const result = api.value.redo(); sync(); return result },
   longSource: () => findDocumentBlock(api.value?.getModel() ?? model.value, 'long-code').children.map(block => block.runs.map(run => run.text).join('')).join('\\n'),
   changeSource: value => { api.value.getCode('code').setText(value); sync() },
@@ -1065,3 +1222,301 @@ test('real Canvas Enter updates the old and new last Quote rules with shared und
   await page.evaluate(id => window.documentStructuredFixture.saveAndReopen(id), current.children[2].id)
   assert.deepEqual((await block('pagination-quote')).children.map(child => child.style.keepNext), [true, true, false])
 })
+
+test('hydrated native Code uses real Canvas input and preserves native properties through shared history and public reopen', async () => {
+  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await block('code'), point = await page.evaluate(() => window.documentStructuredFixture.point('code-p', 1)), previous = await history()
+  assert.equal(before.type, 'code'); assert.match(before.metadata.officeStructureBoundary.rawSdtPr, /f:value="keep"/)
+  await page.mouse.click(point.x, point.y); await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('Z')
+  await expect.poll(source).toBe('aZ😀b\n  c'); assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); assert.equal(await source(), 'a😀b\n  c')
+  await page.evaluate(() => window.documentStructuredFixture.redo()); assert.equal(await source(), 'aZ😀b\n  c')
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen())
+  const after = await block('code'); assert.equal(await source(), 'aZ😀b\n  c')
+  assert.deepEqual(after.metadata.officeStructureBoundary, before.metadata.officeStructureBoundary)
+  assert.deepEqual(after.metadata.officeStructureNative, before.metadata.officeStructureNative)
+})
+
+test('all four hydrated native container kinds participate in Canvas layout and themed Quote editing', async () => {
+  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.evaluate(() => { window.documentStructuredFixture.dark(true); window.documentStructuredFixture.variant('grid') })
+  const layout = await paginationLayout(), ids = new Set(layout.containers.map(container => container.blockId))
+  for (const id of ['code', 'quote', 'callout', 'columns-two']) assert.ok(ids.has(id), id)
+  const before = await block('quote'), point = await page.evaluate(() => window.documentStructuredFixture.point('quote-p', 0))
+  await page.mouse.click(point.x, point.y); await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('Office ')
+  await expect.poll(async () => (await block('quote-p')).runs.map(run => run.text).join('')).toBe('Office Quoted text')
+  await page.evaluate(() => window.documentStructuredFixture.undo()); assert.deepEqual(await block('quote'), before)
+  await page.evaluate(() => window.documentStructuredFixture.redo()); await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('quote-p'))
+  assert.equal((await block('quote')).type, 'quote'); assert.equal((await block('callout')).type, 'callout'); assert.equal((await block('columns-two')).type, 'columns')
+})
+
+test('hydrated native stack columns use actual narrow Canvas geometry and shared responsive history before editing and reopen', async () => {
+  await page.goto(baseURL + '?native-structures&native-stack'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const frame = async () => (await paginationLayout()).containers.find(container => container.blockId === 'columns-two')
+  assert.equal((await frame()).columnGroup.stacked, true); assert.ok(Math.abs((await frame()).width - 200) < 0.1)
+  const before = await block('columns-two'), previous = await history()
+  await page.evaluate(() => window.documentStructuredFixture.columnResponsive('shrink'))
+  assert.equal((await frame()).columnGroup.stacked, false); assert.deepEqual((await frame()).columnGroup.widths, [150, 150])
+  assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); assert.equal((await frame()).columnGroup.stacked, true)
+  const point = await page.evaluate(() => window.documentStructuredFixture.point('columns-two-p-1', 0))
+  await page.mouse.click(point.x, point.y); await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('Word ')
+  await expect.poll(async () => (await block('columns-two-p-1')).runs.map(run => run.text).join('')).toBe('Word Right')
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('columns-two-p-1'))
+  assert.equal((await frame()).columnGroup.stacked, true)
+  assert.equal((await block('columns-two-p-1')).runs.map(run => run.text).join(''), 'Word Right')
+  assert.deepEqual((await block('columns-two')).metadata.officeStructureNative, before.metadata.officeStructureNative)
+})
+
+test.each(['Consolas', 'Courier New'])('code tabs use browser-selected %s metrics through native DOCX export and reopening', async family => {
+  await page.goto(baseURL + '?tab-metrics&code-font=' + encodeURIComponent(family))
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  const initialHistory = await history()
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('x')
+  await expect.poll(() => source()).toBe('ix\tWW\t😀')
+  assert.equal((await history()).undo, initialHistory.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await expect.poll(() => source()).toBe('i\tWW\t😀')
+  await page.evaluate(() => window.documentStructuredFixture.redo()); await expect.poll(() => source()).toBe('ix\tWW\t😀')
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(before.font.family, family); assert.equal(before.tabs.length, 2); assert.equal(before.transient, undefined)
+  for (const tab of before.tabs) {
+    assert.equal(tab.end - tab.offset, 1)
+    assert.ok(Math.abs(tab.right / before.step - Math.round(tab.right / before.step)) < 1e-6)
+  }
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.ok(outcome.bytes > 0); assert.equal(outcome.transient, undefined)
+  assert.equal(outcome.warnings.some(warning => warning.code === 'DOCX_CODE_TAB_METRICS_MISSING'), false)
+  const after = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(after.text, before.text); assert.deepEqual(after.font, before.font); assert.equal(after.source.version, 1)
+  assert.equal(after.tabs.length, before.tabs.length)
+  after.tabs.forEach((tab, index) => assert.ok(Math.abs(tab.right - before.tabs[index].right) <= 1 / 15 + 1e-6))
+  assert.equal(after.transient, undefined)
+}, { timeout: 120_000 })
+
+test('a code font size edit invalidates native tabs, records one history step and remeasures on the next Office export', async () => {
+  await page.goto(baseURL + '?tab-metrics')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.codeTabFontSize(18)), true)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(changed.font.sizePt, 18); assert.notEqual(changed.step, before.step)
+  assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual((await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())).font, before.font)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => warning.code === 'DOCX_CODE_TAB_METRICS_MISSING'), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(reopened.font.sizePt, 18); assert.equal(reopened.source.font.sizePt, 18)
+  assert.equal(reopened.transient, undefined); assert.equal(reopened.text, before.text)
+}, { timeout: 120_000 })
+
+test('native code right/center tabs and leaders retain their Canvas anchors through input, history and real Office reopening', async () => {
+  await page.goto(baseURL + '?native-code-tabs')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  const assertAnchors = state => {
+    assert.equal(state.tabs.length, 3)
+    assert.ok(Math.abs(state.tabs[0].fieldRight - 120) < 1e-6)
+    assert.ok(Math.abs(state.tabs[1].fieldCenter - 200) < 1e-6)
+    assert.ok(Math.abs(state.tabs[2].fieldLeft - 280) < 1e-6)
+    assert.equal(state.tabs[0].leader, 'dots'); assert.equal(state.tabs[1].leader, 'dashes')
+    assert.ok(state.tabs[0].leaderText.length > 0); assert.ok(state.tabs[1].leaderText.length > 0)
+  }
+  assertAnchors(await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()))
+  const before = await history()
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 2))
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('X')
+  await expect.poll(() => source()).toBe('i\tXWord\tCenter\tTail')
+  assert.equal((await history()).undo, before.undo + 1)
+  assertAnchors(await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()))
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await expect.poll(() => source()).toBe('i\tWord\tCenter\tTail')
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assertAnchors(reopened); assert.equal(reopened.text, 'i\tXWord\tCenter\tTail'); assert.equal(reopened.transient, undefined)
+}, { timeout: 120_000 })
+
+test('native decimal anchors and bar-only paragraphs survive real Canvas input, history and Office export/reopening', async () => {
+  await page.goto(baseURL + '?decimal-code-tabs')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  const assertGeometry = state => {
+    assert.equal(state.tabs.length, 1); assert.ok(Math.abs(state.tabs[0].decimalAnchor - 120) < 1e-6)
+    assert.deepEqual(state.bars, [200]); assert.equal(state.barLines.length, 2)
+    assert.ok(state.barLines.some(line => line.text === 'No tabs' && line.positions[0] === 200))
+  }
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assertGeometry(before); assert.ok((await page.evaluate(() => window.documentStructuredFixture.codeTabSceneBars())).length >= 2)
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 2))
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('9')
+  await expect.poll(() => source()).toBe(before.text.slice(0, 2) + '9' + before.text.slice(2) + '\nNo tabs')
+  assert.equal((await history()).undo, previous.undo + 1); assertGeometry(await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()))
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE', 'DOCX_CODE_DECIMAL_IMPLICIT_TAB_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assertGeometry(reopened); assert.equal(reopened.transient, undefined)
+  assert.ok((await page.evaluate(() => window.documentStructuredFixture.codeTabSceneBars())).length >= 2)
+}, { timeout: 120_000 })
+
+test('native LTR start/end retain actual logical stop types after Canvas input and real DOCX export/parse', async () => {
+  await page.goto(baseURL + '?native-code-tabs&logical-code-tabs')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assert.equal(before.source.stops[0].alignment, 'end'); assert.equal(before.source.stops[2].alignment, 'start')
+  assert.ok(Math.abs(before.tabs[0].fieldRight - 120) < 1e-6); assert.ok(Math.abs(before.tabs[2].fieldLeft - 280) < 1e-6)
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 2))
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('X')
+  await expect.poll(() => source()).toBe('i\tXWord\tCenter\tTail'); assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE', 'DOCX_CODE_RTL_TABS_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(reopened.source.direction, 'ltr'); assert.equal(reopened.source.stops[0].alignment, 'end'); assert.equal(reopened.source.stops[2].alignment, 'start')
+  assert.ok(Math.abs(reopened.tabs[0].fieldRight - 120) < 1e-6); assert.ok(Math.abs(reopened.tabs[2].fieldLeft - 280) < 1e-6)
+  assert.equal(reopened.text, 'i\tXWord\tCenter\tTail'); assert.equal(reopened.transient, undefined)
+}, { timeout: 120_000 })
+
+test('a native implicit decimal cell aligns real text and caret without inserting a tab through input history and Office reopening', async () => {
+  await page.goto(baseURL + '?implicit-code-tabs')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assert.equal(before.tabs.length, 0); assert.equal(before.firstGlyphOffset, 0); assert.ok(Math.abs(before.implicitDecimalAnchor - 120) < 1e-6)
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 0))
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('9')
+  await expect.poll(() => source()).toBe('9' + before.text + '\nNo tabs'); assert.equal((await history()).undo, previous.undo + 1)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(changed.tabs.length, 0); assert.ok(Math.abs(changed.implicitDecimalAnchor - 120) < 1e-6)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_DECIMAL_IMPLICIT_TAB_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(reopened.text, '9' + before.text); assert.equal(reopened.tabs.length, 0); assert.equal(reopened.firstGlyphOffset, 0)
+  assert.ok(Math.abs(reopened.implicitDecimalAnchor - 120) < 1e-6); assert.equal(reopened.transient, undefined)
+}, { timeout: 120_000 })
+
+test.each([false, true])('manual implicit decimal lines preserve actual input, history, native stops and Office reopening (Unicode break %s)', async unicode => {
+  await page.goto(baseURL + '?implicit-code-tabs&implicit-lines' + (unicode ? '&unicode-break' : ''))
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assert.equal(before.physicalLines.length, 2); assert.equal(before.tabs.length, 0)
+  assert.ok(before.physicalLines.every(line => Math.abs(line.decimalAnchor - 120) < 1e-6 && line.firstGlyphOffset === line.start))
+  await page.evaluate(offset => window.documentStructuredFixture.select('code-p', offset), before.physicalLines[1].start)
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('9')
+  const changed = before.text.slice(0, before.physicalLines[1].start) + '9' + before.text.slice(before.physicalLines[1].start)
+  await expect.poll(() => source()).toBe(changed + '\nNo tabs'); assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo()); await expect.poll(() => source()).toBe(before.text + '\nNo tabs')
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen())
+  const saved = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(saved.text, changed); assert.equal(saved.tabs.length, 0)
+  assert.ok(saved.physicalLines.every(line => Math.abs(line.decimalAnchor - 120) < 1e-6 && line.firstGlyphOffset === line.start))
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_DECIMAL_IMPLICIT_TAB_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(reopened.text, changed.replaceAll('\u2028', '\n')); assert.equal(reopened.tabs.length, 0)
+  assert.equal(reopened.physicalLines.length, 2); assert.ok(reopened.physicalLines.every(line => Math.abs(line.decimalAnchor - 120) < 1e-6))
+  assert.equal(reopened.transient, undefined)
+}, { timeout: 120_000 })
+
+test('wrapped implicit decimal lines keep each source character once through a real font command, history and Office reopening', async () => {
+  await page.goto(baseURL + '?implicit-code-tabs&implicit-wrap')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
+  assert.ok(before.physicalLines.length > 2); assert.equal(before.tabs.length, 0)
+  assert.equal(before.physicalLines.map(line => line.text).join(''), before.text)
+  assert.ok(before.physicalLines.every(line => line.firstGlyphOffset === line.start && line.end > line.start))
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.codeTabFontSize(18)), true)
+  assert.equal((await history()).undo, previous.undo + 1)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(changed.text, before.text); assert.ok(changed.physicalLines.length >= before.physicalLines.length)
+  assert.equal(changed.physicalLines.map(line => line.text).join(''), changed.text)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual((await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())).physicalLines, before.physicalLines)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  const outcome = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_DECIMAL_IMPLICIT_TAB_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
+  assert.equal(reopened.text, before.text); assert.equal(reopened.tabs.length, 0)
+  assert.equal(reopened.physicalLines.map(line => line.text).join(''), before.text)
+  assert.ok(reopened.physicalLines.every(line => line.firstGlyphOffset === line.start && line.end > line.start))
+  assert.equal(reopened.transient, undefined)
+}, { timeout: 120_000 })
+
+test('header Code uses the real formatted PAGE width through a public font command, history, internal save and native Office reopening', async () => {
+  await page.goto(baseURL + '?code-field-tabs')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry()), previous = await history(), host = await page.evaluate(() => window.documentStructuredFixture.codeFieldHost())
+  assert.equal(before.lines.length, 1); assert.match(before.lines[0].text, /^XVI/)
+  assert.equal(before.fields[0].cachedResult, '8888'); assert.ok(Math.abs(before.lines[0].decimalAnchor - 120) < 1e-6)
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.codeFieldFontSize(18)), true)
+  assert.equal((await history()).undo, previous.undo + 1)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
+  assert.equal(changed.sourceText, before.sourceText); assert.match(changed.lines[0].text, /^XVI/)
+  assert.ok(changed.lines[0].glyphs.every(glyph => glyph.fontSize === 18)); assert.ok(Math.abs(changed.lines[0].decimalAnchor - 120) < 1e-6)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry()), before)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(host => window.documentStructuredFixture.saveAndReopen('header-field-p', host), host)
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry()), changed)
+  const exported = await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  assert.equal(exported.warnings.some(warning => ['DOCX_CODE_DECIMAL_IMPLICIT_TAB_UNMAPPED', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
+  assert.equal(reopened.sourceText, before.sourceText); assert.match(reopened.lines[0].text, /^XVI/)
+  assert.equal(reopened.fields[0].instruction.trim(), 'PAGE \\*ROMAN'); assert.equal(reopened.fields[0].cachedResult, '8888')
+  assert.ok(Math.abs(reopened.lines[0].decimalAnchor - 120) < 1e-6)
+}, { timeout: 120_000 })
+
+test('an unsupported numeric field in header Code keeps current text and each source boundary through formatting and Office reopening', async () => {
+  await page.goto(baseURL + '?code-field-tabs&unknown-field')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
+  assert.match(before.lines[0].text, /^actual/); assert.equal(before.fields[0].cachedResult, 'stale')
+  assert.deepEqual(before.lines[0].glyphs.slice(0, 6).map(glyph => glyph.offset), [0, 1, 2, 3, 4, 5])
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.codeFieldFontSize(18)), true)
+  const changed = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
+  assert.equal(changed.sourceText, before.sourceText); assert.match(changed.lines[0].text, /^actual/)
+  await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
+  assert.equal(reopened.sourceText, before.sourceText); assert.match(reopened.lines[0].text, /^actual/)
+  assert.equal(reopened.fields[0].cachedResult, 'actual'); assert.equal(reopened.fields[0].instruction.trim(), 'PAGE \\# "0.00"')
+  assert.deepEqual(reopened.lines[0].glyphs.slice(0, 6).map(glyph => glyph.offset), [0, 1, 2, 3, 4, 5])
+}, { timeout: 120_000 })
+
+test('native numeric field locks preserve source values, then a registered unlock command restores live pages with one undoable history entry', async () => {
+  await page.goto(baseURL + '?native-field-lock')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry()), previous = await history()
+  assert.deepEqual(before.headers, ['19 / 88', '19 / 88']); assert.deepEqual(before.glyphText, before.headers)
+  assert.equal(await page.evaluate(() => window.documentStructuredFixture.nativeFieldLock(false)), true)
+  assert.equal((await history()).undo, previous.undo + 1)
+  const unlocked = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
+  assert.deepEqual(unlocked.headers, ['19 / 2', '20 / 2']); assert.deepEqual(unlocked.glyphText, unlocked.headers)
+  assert.deepEqual(unlocked.fields.map(field => field.cachedResult), ['19', '88'])
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry()), before)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(() => window.documentStructuredFixture.saveAndReopen('native-body'))
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry()), unlocked)
+  await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
+  assert.deepEqual(reopened.headers, unlocked.headers); assert.deepEqual(reopened.glyphText, reopened.headers)
+  assert.deepEqual(reopened.fields.map(field => field.cachedResult), ['19', '88']); assert.ok(reopened.fields.every(field => field.locked !== true))
+}, { timeout: 120_000 })
+
+test('native locked numeric caches and their actual field locks survive real Office export and reopening on every physical page', async () => {
+  await page.goto(baseURL + '?native-field-lock')
+  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  const before = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
+  await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
+  const reopened = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
+  assert.deepEqual(reopened.headers, before.headers); assert.deepEqual(reopened.glyphText, reopened.headers)
+  assert.deepEqual(reopened.fields.map(field => field.cachedResult), ['19', '88']); assert.ok(reopened.fields.every(field => field.locked === true))
+}, { timeout: 120_000 })

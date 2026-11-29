@@ -97,10 +97,25 @@ import type {
   SheetRangeProtectionRule,
   SheetFilterCriteria,
   SheetSortCriterion,
+  SheetTableModel,
   WorkbookModel,
 } from '../domain/model'
 import { createCell } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { SHEET_TABLE_FILTER_COMMANDS, requireSheetTable, refreshSheetTableFilter, sheetTableColumnIndex,
+  type SheetTableFilterTarget, type SheetTableFilterButtonsInput } from '../features/sheet-tables/sheet-table-filter.ts'
+import type { SheetTableCommandContext } from '../features/sheet-tables/sheet-table-create.ts'
+import { SHEET_TABLE_COLUMN_COMMANDS, type SheetTableColumnCommandInput } from '../features/sheet-tables/sheet-table-columns.ts'
+import { SHEET_TABLE_ROW_COMMANDS, type SheetTableRowCommandInput } from '../features/sheet-tables/sheet-table-rows.ts'
+import { SHEET_TABLE_CALCULATED_COLUMN_COMMAND } from '../features/sheet-tables/sheet-table-calculated-columns.ts'
+import { SHEET_TABLE_CONFIG_COMMAND, DELETE_SHEET_TABLE_COMMAND, type SheetTableConfigInput, type SheetTableConfigRange } from '../features/sheet-tables/sheet-table-config.ts'
+import { SHEET_TABLE_THEME_COMMANDS } from '../features/sheet-tables/sheet-table-theme.ts'
+import { SHEET_TABLE_CONVERT_COMMAND, bindSheetTableConvertOptions, type SheetTableConvertInput, type SheetTableConvertOptions } from '../features/sheet-tables/sheet-table-convert.ts'
+import { SHEET_TABLE_COMMANDS } from '../features/sheet-tables/sheet-table-create.ts'
+import { SHEET_TABLE_DESIGN_COMMAND, type SheetTableDesignInput, type SheetTableDesignColumnInput } from '../features/sheet-tables/sheet-table-design.ts'
+import { TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
+  isSheetTablePublicName, sheetTableInfo, type SheetTableInfoWithUnitId, type SheetTablePublicOptions, type SheetTablePublicFilter } from '../features/sheet-tables/sheet-table-public-api.ts'
+import { parseSheetAddress } from '../features/sheet-workbench/sheet-workbench.ts'
 import { worksheetHiddenState, type WorksheetHiddenState } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { SHEET_AUTO_FILL_COMMAND } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { resolveSheetFillTarget } from '../features/sheet-workbench/sheet-fill-target.ts'
@@ -170,6 +185,7 @@ import {
   type ContentControlPatch,
 } from '../features/document/services/content-controls'
 import type { OfficeStudio } from './office-studio'
+import type { DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import { COMMIT_SHEET_CELL_INPUT_COMMAND, type SheetCellInputCommandResult,
   type SheetCellInputOptions } from '../features/sheet-workbench/sheet-cell-input-command.ts'
 import { SHEET_AXIS_DIMENSION_COMMANDS } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
@@ -358,6 +374,25 @@ import { sheetValidationSourceReader } from '../features/sheet-validation/valida
 import { createSheetRangeProtectionRule } from '../features/sheet-protection/range-protection.ts'
 
 export interface CreateUnitOptions { makeCurrent?: boolean }
+import { SHEET_WATERMARK_TYPES, type SheetWatermarkModel, type SheetWatermarkTextConfig, type SheetWatermarkImageConfig } from '../domain/sheet-watermark.ts'
+import { createSheetWatermark, normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
+import { SHEET_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-commands.ts'
+import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '../features/sheet-watermark/sheet-watermark-instance.ts'
+import type { WorkbookOutputPermissions } from '../features/sheet-protection/workbook-output-permissions.ts'
+import type { DocumentWatermarkModel } from '../domain/document-watermark.ts'
+import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model.ts'
+import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions.ts'
+import { DOCUMENT_WATERMARK_EDITOR_OPERATION } from '../features/document/watermark/document-watermark.ts'
+import { bindDocumentPrintEditor, type DocumentPrintEditor, type DocumentPrintEditorHandle } from './document-print-editors'
+import { DOCUMENT_PRINT_COMMAND, type DocumentPrintSettings } from '../features/document/printing/document-print-task'
+import { assertDocumentPrintCommandParams } from './document-print-commands'
+import type { DocumentOutputPermissions } from './office-studio'
+import { bindDocumentWatermarkEditor, type DocumentWatermarkEditor, type DocumentWatermarkEditorHandle } from './document-watermark-editors.ts'
+import { SHEET_PRINT_AREAS, SHEET_PRINT_DIRECTIONS, SHEET_PRINT_SCALES, SHEET_PRINT_ALIGNS, SHEET_PRINT_MARGINS,
+  SHEET_PRINT_FREEZE, SHEET_PRINT_HEADER_FOOTER, SHEET_PRINT_HEADER_FOOTER_SYMBOLS, type SheetPrintRenderConfig } from '../domain/sheet-print.ts'
+import { SHEET_PRINT_COMMANDS } from '../features/sheet-print/sheet-print-commands.ts'
+import type { PublicSheetPrintLayoutInput } from './sheet-print-public.ts'
+import { requestSheetPrintScreenshot, requestSheetPrintClipboardScreenshot } from './sheet-print-editors.ts'
 /** Local asynchronous read options. Identity, revision and permission checks
  * come from the Facade host and cannot be replaced by caller options. */
 export type ChartComputationReadOptions = Omit<ChartStatisticsRequestContext, 'documentId' | 'modelRevision' | 'userId' | 'assertCurrent'>
@@ -389,11 +424,19 @@ export type DocumentContentControlPatch = ContentControlPatch
 export class FOffice {
   readonly Event = new FEventName()
   readonly Enum = Object.freeze({ BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
+    TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
     SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, DimensionOutlineAxis,
     RecordValueType: Object.freeze(RecordValueType), FilterSelectionMode: Object.freeze(FilterSelectionMode), PivotValuePosition: PivotValuePositions,
     SlicerCacheSortOrder: Object.freeze({ Ascending: 'ascending', Descending: 'descending' } as const),
     SlicerCacheCrossFilter: Object.freeze({ None: 'none', ShowItemsWithDataAtTop: 'showItemsWithDataAtTop', ShowItemsWithNoData: 'showItemsWithNoData' } as const),
     ImageSourceType: SheetImageSourceTypes, SheetDrawingAnchorType: Object.freeze(SheetDrawingAnchorTypes), CropType: Object.freeze(SHEET_IMAGE_CROP_TYPES),
+    IWatermarkTypeEnum: Object.freeze({ ...SHEET_WATERMARK_TYPES }),
+    PrintArea: Object.freeze({ ...SHEET_PRINT_AREAS }), PrintDirection: Object.freeze({ ...SHEET_PRINT_DIRECTIONS }),
+    PrintScale: Object.freeze({ ...SHEET_PRINT_SCALES }), PrintAlign: Object.freeze({ ...SHEET_PRINT_ALIGNS }),
+    PrintPaperMargin: Object.freeze({ ...SHEET_PRINT_MARGINS }), PrintFreeze: Object.freeze({ ...SHEET_PRINT_FREEZE }),
+    PrintHeaderFooter: Object.freeze({ ...SHEET_PRINT_HEADER_FOOTER }), PrintHeaderFooterSymbol: Object.freeze({ ...SHEET_PRINT_HEADER_FOOTER_SYMBOLS }),
+    PrintPaperSize: Object.freeze({ Letter: 'Letter', Tabloid: 'Tabloid', Legal: 'Legal', Statement: 'Statement', Executive: 'Executive',
+      Folio: 'Folio', A3: 'A3', A4: 'A4', A5: 'A5', B4: 'B4', B5: 'B5' } as const),
     ArrangeType: Object.freeze({ forward: 0, backward: 1, front: 2, back: 3 } as const), AlignType: SHEET_IMAGE_ALIGN_TYPES,
     DocumentImageAlignType: DOCUMENT_IMAGE_ALIGN_TYPES, DrawingAlignType: SHEET_DRAWING_ALIGN_TYPES, DrawingType: Object.freeze({ UNRECOGNIZED: -1, DRAWING_IMAGE: 0, DRAWING_SHAPE: 1,
       DRAWING_CHART: 2, DRAWING_TABLE: 3, DRAWING_SMART_ART: 4, DRAWING_VIDEO: 5, DRAWING_GROUP: 6, DRAWING_UNIT: 7,
@@ -431,6 +474,15 @@ export class FOffice {
   }
 
   setLocale(locale: string): void { this.studio.regionalSettings.setLocale(locale) }
+  addWatermark(type: 'text', config: Partial<SheetWatermarkTextConfig>): this
+  addWatermark(type: 'image', config: Partial<SheetWatermarkImageConfig>): this
+  addWatermark(type: 'text' | 'image', config: Partial<SheetWatermarkTextConfig> | Partial<SheetWatermarkImageConfig>): this {
+    if (type !== 'text' && type !== 'image') throw new TypeError('Unknown watermark type')
+    this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.set, { watermark: createSheetWatermark(type, config) })
+    return this
+  }
+  deleteWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.remove); return this }
+  useWorkbookWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.reset); return this }
   setRegion(region: string): void { this.studio.regionalSettings.setRegion(region) }
   setDirection(direction: OfficeDirection): void { this.studio.regionalSettings.setDirection(direction) }
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
@@ -455,6 +507,11 @@ export class FOffice {
 
   createDocument(data: Partial<DocumentModel> & Record<string, unknown> = {}, options: CreateUnitOptions = {}): FDocument {
     const model = this.studio.createDocument(data, options.makeCurrent ?? true)
+    return new FDocument(this.studio, model.id!)
+  }
+
+  async createDocumentAsync(data: Partial<DocumentModel> & Record<string, unknown> = {}, options: CreateUnitOptions & DocumentSnapshotPreparationOptions = {}): Promise<FDocument> {
+    const model = await this.studio.createDocumentAsync(data, options.makeCurrent ?? true, options)
     return new FDocument(this.studio, model.id!)
   }
 
@@ -514,7 +571,58 @@ export class FWorkbook {
 
   getId(): string { return this.id }
   getName(): string { return this.model().name }
+  getOutputPermissions(): WorkbookOutputPermissions { return this.api.getWorkbookOutputPermissions(this.id) }
+  setOutputPermissions(permissions: Partial<WorkbookOutputPermissions>): this { this.api.setWorkbookOutputPermissions(this.id, permissions); return this }
+  updatePrintConfig(config: PublicSheetPrintLayoutInput): this {
+    this.api.executeCommandSync(SHEET_PRINT_COMMANDS.updateLayout, { unitId: this.id, layoutConfig: config }); return this
+  }
+  updatePrintRenderConfig(config: Partial<SheetPrintRenderConfig>): this {
+    this.api.executeCommandSync(SHEET_PRINT_COMMANDS.updateRender, { unitId: this.id, renderConfig: config }); return this
+  }
+  print(): void { void this.api.executeCommandSync(SHEET_PRINT_COMMANDS.print, { unitId: this.id }) }
+  async openPrintDialog(): Promise<boolean> { return await this.api.executeCommand<{ unitId: string }, boolean>(SHEET_PRINT_COMMANDS.open, { unitId: this.id }) }
+  closePrintDialog(): void { void this.api.executeCommandSync(SHEET_PRINT_COMMANDS.cancel, { unitId: this.id }) }
+  saveScreenshotToClipboard(): Promise<boolean> { return requestSheetPrintClipboardScreenshot(this.api, this.id) }
+  getTableInfo(tableId: string): SheetTableInfoWithUnitId | undefined {
+    const table = this.model().tables?.find(table => table.id === tableId)
+    if (!table) return undefined
+    this.api.assertCanViewWorksheet(this.id, table.sheetId); this.api.assertCanViewRange(this.id, table.sheetId, table.range)
+    return sheetTableInfo(table, this.id)
+  }
+  getTableInfoByName(tableName: string): SheetTableInfoWithUnitId | undefined {
+    const table = this.model().tables?.find(table => table.name === tableName)
+    return table ? this.getTableInfo(table.id) : undefined
+  }
+  getTableList(): SheetTableInfoWithUnitId[] { return (this.model().tables ?? []).map(table => this.getTableInfo(table.id)!) }
+  async addTable(subUnitId: string, tableName: string, rangeInfo: SheetTableConfigRange, tableId?: string, options?: SheetTablePublicOptions): Promise<string | undefined> {
+    const workbook = this.model(), sheet = this.getSheetBySheetId(subUnitId)
+    if (!sheet || !isSheetTablePublicName(workbook, tableName)) return undefined
+    const id = tableId ?? randomId('table')
+    return await sheet.addTable(tableName, rangeInfo, id, options) ? id : undefined
+  }
+  async setTableFilter(tableId: string, column: number, filter: SheetTablePublicFilter | undefined): Promise<boolean> {
+    const table = this.getTableInfo(tableId)
+    return table ? this.getSheetBySheetId(table.subUnitId)!.setTableFilter(tableId, column, filter) : false
+  }
+  async removeTable(tableId: string): Promise<boolean> {
+    const table = this.getTableInfo(tableId)
+    return table ? this.getSheetBySheetId(table.subUnitId)!.removeTable(tableId) : false
+  }
   getDefaultStyle(): SheetStyleSource { return cloneModel(this.model().defaultStyle ?? null) }
+  getWatermark(): SheetWatermarkModel | undefined {
+    const model = this.model(); for (const sheet of model.sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
+    return model.watermark ? cloneModel(model.watermark) : undefined
+  }
+  setWatermark(watermark: SheetWatermarkModel): this {
+    this.api.executeCommandSync(SHEET_WATERMARK_COMMANDS.set, { unitId: this.id, watermark: normalizeSheetWatermark(watermark) }); return this
+  }
+  addWatermark(type: 'text', config: Partial<SheetWatermarkTextConfig>): this
+  addWatermark(type: 'image', config: Partial<SheetWatermarkImageConfig>): this
+  addWatermark(type: 'text' | 'image', config: Partial<SheetWatermarkTextConfig> | Partial<SheetWatermarkImageConfig>): this {
+    if (type !== 'text' && type !== 'image') throw new TypeError('Unknown watermark type')
+    return this.setWatermark(createSheetWatermark(type, config))
+  }
+  deleteWatermark(): this { this.api.executeCommandSync(SHEET_WATERMARK_COMMANDS.remove, { unitId: this.id }); return this }
   getRegisteredRangeThemes(): string[] { return [...SHEET_BUILTIN_RANGE_THEME_NAMES] }
   getCustomRangeThemes(): string[] { return Object.keys(this.model().rangeThemes ?? {}) }
   createRangeThemeStyle(name: string, options?: Omit<SheetRangeThemeStyleJson, 'name'>): RangeThemeStyle { return new RangeThemeStyle(name, options) }
@@ -546,14 +654,14 @@ export class FWorkbook {
   }
   save(): WorkbookModel {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const snapshot = cloneModel(this.model())
+    const snapshot = this.api.applyInstanceSheetWatermark(cloneModel(this.model()))
     snapshot.modified = false
     this.api.markSaved('workbook', this.id)
     return snapshot
   }
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const workbook = this.model(), snapshot = workbookWithPublicSheetImages(workbook)
+    const workbook = this.model(), snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook))
     for (const sheet of workbook.sheets) assertSparklineReadPermission(sheet, readSparklineGroups(sheet).flatMap(group => group.targetRanges), this.api.currentUserId)
     for (const sheet of workbook.sheets) new FWorksheet(this.api, this.id, sheet.id).getDimensionOutlines()
     snapshot.resources = [...(snapshot.resources ?? []).filter(resource => resource.name !== SHEET_SPARKLINE_PLUGIN && resource.name !== SHEET_OUTLINE_PLUGIN),
@@ -1021,6 +1129,87 @@ export class FWorksheet {
     return this
   }
   getFilteredRows(): number[] { return getFilteredRows(this.sheet(), this.workbook()) }
+  getTables(): FSheetTable[] {
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    return (this.workbook().tables ?? []).filter(table => table.sheetId === this.id).map(table => new FSheetTable(this.api, this.unitId, table.id))
+  }
+  getSubTableInfos(): SheetTableInfoWithUnitId[] {
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    return (this.workbook().tables ?? []).filter(table => table.sheetId === this.id).map(table => {
+      this.api.assertCanViewRange(this.unitId, this.id, table.range); return sheetTableInfo(table, this.unitId)
+    })
+  }
+  addTable(tableName: string, rangeInfo: SheetTableConfigRange, tableId?: string, options?: SheetTablePublicOptions): Promise<boolean> | boolean {
+    if (!isSheetTablePublicName(this.workbook(), tableName)) return false
+    return this.api.executeCommand(SHEET_TABLE_COMMANDS.add, { unitId: this.unitId, subUnitId: this.id, name: tableName, id: tableId, range: rangeInfo, options,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  async setTableFilter(tableId: string, column: number, filter: SheetTablePublicFilter | undefined): Promise<boolean> {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommand(SHEET_TABLE_FILTER_COMMANDS.setColumn, { unitId: this.unitId, subUnitId: this.id, tableId, column, tableFilter: filter,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  resetFilter(tableId: string, column: number): Promise<boolean> { return this.setTableFilter(tableId, column, undefined) }
+  getTableById(tableId: string): FSheetTable | null {
+    const table = this.workbook().tables?.find(table => table.id === tableId && table.sheetId === this.id)
+    if (!table) return null
+    this.api.assertCanViewRange(this.unitId, this.id, table.range)
+    return new FSheetTable(this.api, this.unitId, table.id)
+  }
+  /** Fixed public table API; columnId is stable and formula is anchored at the first data row. */
+  setTableColumnFormula(tableId: string, columnId: string, formula: string): boolean {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommandSync(SHEET_TABLE_CALCULATED_COLUMN_COMMAND, { unitId: this.unitId, subUnitId: this.id, tableId,
+      calculatedColumn: { columnId, formula }, expectedRevision: this.api.getWorkbookRevision(this.unitId),
+      expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  setTableName(tableId: string, name: string): Promise<boolean> | boolean {
+    if (!this.getTableById(tableId) || !isSheetTablePublicName(this.workbook(), name)) return false
+    return this.api.executeCommand(SHEET_TABLE_CONFIG_COMMAND, { unitId: this.unitId, subUnitId: this.id, tableId, name,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  async setTableRange(tableId: string, range: SheetTableConfigRange): Promise<boolean> {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommand(SHEET_TABLE_CONFIG_COMMAND, { unitId: this.unitId, subUnitId: this.id, tableId, updateRange: { newRange: range },
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  /** Fixed public API: catalog registration and table selection have one undo record. */
+  async addTableTheme(tableId: string, themeStyleJSON: SheetRangeThemeStyleJson): Promise<boolean> {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommand(SHEET_TABLE_THEME_COMMANDS.add, { unitId: this.unitId, subUnitId: this.id, tableId, themeStyleJson: themeStyleJSON,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  async removeTableTheme(tableId: string, themeName: string): Promise<boolean> {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommand(SHEET_TABLE_THEME_COMMANDS.remove, { unitId: this.unitId, subUnitId: this.id, tableId, themeName,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  setTableFilterButtons(tableId: string, filterButtons: Pick<SheetTableFilterButtonsInput, 'showAutoFilter' | 'columns'>): boolean {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommandSync(SHEET_TABLE_CONFIG_COMMAND, { unitId: this.unitId, subUnitId: this.id, tableId, filterButtons,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  async removeTable(tableId: string): Promise<boolean> {
+    if (!this.getTableById(tableId)) return false
+    return this.api.executeCommand(DELETE_SHEET_TABLE_COMMAND, { unitId: this.unitId, subUnitId: this.id, tableId,
+      expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation, expectedUserId: this.api.currentUserId })
+  }
+  async convertTableToRange(tableId: string, options: SheetTableConvertOptions & Pick<SheetTableConvertInput, 'maxMaterializationBytes' | 'timeoutMs'> = {}): Promise<boolean> {
+    const table = this.getTableById(tableId)
+    return table ? table.convertToRange(options) : false
+  }
+  getTableByCell(row: number, column: number): SheetTableInfoWithUnitId | undefined {
+    const table = this.getTableHandleByCell(row, column)
+    return table?.getInfo()
+  }
+  /** Local handle extension retained separately from the fixed detached-info API. */
+  getTableHandleByCell(row: number, column: number): FSheetTable | null {
+    if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || column < 0) throw new RangeError('表格单元格坐标无效。')
+    this.api.assertCanViewWorksheet(this.unitId, this.id)
+    const table = this.workbook().tables?.find(table => table.sheetId === this.id && row >= table.range.startRow && row <= table.range.endRow
+      && column >= table.range.startCol && column <= table.range.endCol)
+    return table ? this.getTableById(table.id) : null
+  }
   async sortRange(range: FRange | FRangeCoordinates | string, criteria: readonly SheetSortCriterion[], options: SortRangeApiOptions = {}): Promise<this> {
     options.signal?.throwIfAborted()
     options.assertCurrent?.()
@@ -2383,6 +2572,153 @@ function chartAxisPatch(current: Partial<ChartAxisOptions> | undefined, patch: C
   return chartCartesianAxisPatch(current, patch)
 }
 
+/** Structured-table filter and sort facade. Numeric filter indices are relative; sort criteria use absolute columns. */
+export class FSheetTable {
+  constructor(private readonly api: OfficeStudio, readonly unitId: string, readonly id: string) {}
+  private model(): { workbook: WorkbookModel; sheet: SpreadsheetSheet; table: SheetTableModel } {
+    const workbook = this.api.getWorkbookModel(this.unitId)
+    if (!workbook) throw new Error('表格工作簿已关闭。')
+    const table = requireSheetTable(workbook, this.id), sheet = workbook.sheets.find(sheet => sheet.id === table.sheetId)
+    if (!sheet) throw new Error('表格工作表已关闭。')
+    this.api.assertCanViewRange(this.unitId, sheet.id, table.range)
+    return { workbook, sheet, table }
+  }
+  private target(context: SheetTableCommandContext = {}): SheetTableFilterTarget {
+    const { table } = this.model()
+    return { unitId: this.unitId, sheetId: table.sheetId, tableId: table.id,
+      expectedRevision: context.expectedRevision ?? this.api.getWorkbookRevision(this.unitId),
+      expectedHistoryGeneration: context.expectedHistoryGeneration ?? this.api.editor.history.captureSavepoint(this.unitId).generation,
+      expectedUserId: context.expectedUserId ?? this.api.currentUserId, host: context.host }
+  }
+  getId(): string { return this.model().table.id }
+  getInfo(): SheetTableInfoWithUnitId { return sheetTableInfo(this.model().table, this.unitId) }
+  getName(): string { return this.model().table.name }
+  getStyleName(): string { return this.model().table.styleName }
+  isShowHeader(): boolean { return this.model().table.showHeaderRow }
+  setConfig(config: Omit<SheetTableConfigInput, keyof SheetTableFilterTarget>, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_CONFIG_COMMAND, { ...config, ...this.target(context) })
+    return this
+  }
+  setName(name: string, context: SheetTableCommandContext = {}): this { return this.setConfig({ name }, context) }
+  setTheme(theme: string, context: SheetTableCommandContext = {}): this { return this.setConfig({ theme }, context) }
+  addTheme(themeStyle: RangeThemeStyle | SheetRangeThemeStyleJson, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_THEME_COMMANDS.add, { ...this.target(context),
+      ...(themeStyle instanceof RangeThemeStyle ? { themeStyle } : { themeStyleJson: themeStyle }) })
+    return this
+  }
+  removeTheme(themeName: string, context: SheetTableCommandContext = {}): boolean {
+    return this.api.executeCommandSync(SHEET_TABLE_THEME_COMMANDS.remove, { ...this.target(context), themeName })
+  }
+  setHeaderVisible(showHeader: boolean, context: SheetTableCommandContext = {}): this { return this.setConfig({ options: { showHeader } }, context) }
+  setDesign(config: Omit<SheetTableDesignInput, keyof SheetTableFilterTarget>, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_DESIGN_COMMAND, { ...config, ...this.target(context) }); return this
+  }
+  setTotalsRowVisible(visible: boolean, context: SheetTableCommandContext = {}): this { return this.setDesign({ showTotalsRow: visible }, context) }
+  setTotalsRowColumn(config: SheetTableDesignColumnInput, context: SheetTableCommandContext = {}): this { return this.setDesign({ totalsColumns: [config] }, context) }
+  setRowStripes(visible: boolean, context: SheetTableCommandContext = {}): this { return this.setDesign({ showRowStripes: visible }, context) }
+  setColumnStripes(visible: boolean, context: SheetTableCommandContext = {}): this { return this.setDesign({ showColumnStripes: visible }, context) }
+  setFirstColumnEmphasis(visible: boolean, context: SheetTableCommandContext = {}): this { return this.setDesign({ showFirstColumn: visible }, context) }
+  setLastColumnEmphasis(visible: boolean, context: SheetTableCommandContext = {}): this { return this.setDesign({ showLastColumn: visible }, context) }
+  setRange(range: SheetTableConfigRange | string, context: SheetTableCommandContext = {}): this {
+    const parsed = typeof range === 'string' ? parseSheetAddress(range, { rowCount: 1_048_576, columnCount: 16_384 }) : undefined
+    if (typeof range === 'string' && !parsed) throw new RangeError('表格新范围无效。')
+    const bounds = parsed ? { startRow: parsed.range.startRow, endRow: parsed.range.endRow, startCol: parsed.range.startColumn, endCol: parsed.range.endColumn }
+      : range as SheetTableConfigRange
+    return this.setConfig({ updateRange: { newRange: bounds } }, context)
+  }
+  remove(context: SheetTableCommandContext = {}): boolean { return this.api.executeCommandSync(DELETE_SHEET_TABLE_COMMAND, this.target(context)) }
+  /** Office-compatible extension; conversion preserves formatting and makes table references ordinary A1. */
+  async convertToRange(options: SheetTableConvertOptions & Pick<SheetTableConvertInput, 'maxMaterializationBytes' | 'timeoutMs'> = {}, context: SheetTableCommandContext = {}): Promise<boolean> {
+    const params = bindSheetTableConvertOptions({ ...this.target(context), maxMaterializationBytes: options.maxMaterializationBytes, timeoutMs: options.timeoutMs }, options)
+    return this.api.executeCommand(SHEET_TABLE_CONVERT_COMMAND, params)
+  }
+  getSheetId(): string { return this.model().table.sheetId }
+  getRange(): FRange {
+    const { table } = this.model()
+    return new FRange(this.api, this.unitId, table.sheetId, { startRow: table.range.startRow, endRow: table.range.endRow,
+      startColumn: table.range.startCol, endColumn: table.range.endCol })
+  }
+  getColumns(): SheetTableModel['columns'] { return cloneModel(this.model().table.columns) }
+  getAutoFilter(): SheetTableModel['autoFilter'] {
+    const { workbook, sheet, table } = this.model(), copy = cloneModel(table)
+    refreshSheetTableFilter(sheet, copy, workbook)
+    return copy.autoFilter === undefined ? undefined : cloneModel(copy.autoFilter)
+  }
+  getSortInfo(): SheetTableModel['sortInfo'] { const info = this.model().table.sortInfo; return info === undefined ? undefined : cloneModel(info) }
+  clearSortState(context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.setSortState, { ...this.target(context) })
+    return this
+  }
+  isShowAutoFilter(): boolean { return this.model().table.showAutoFilter !== false }
+  setFilterCriteria(column: string | number, criteria: SheetFilterCriteria | null, context: SheetTableCommandContext = {}): this {
+    const target = this.target(context), field = typeof column === 'string' ? { columnId: column } : { column }
+    sheetTableColumnIndex(this.model().table, field)
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.setColumn, { ...target, ...field, criteria })
+    return this
+  }
+  /** Public condition DTO accepts Date inputs at this boundary and stores canonical ISO text. */
+  setCondition(column: string | number, filterInfo: unknown, context: SheetTableCommandContext = {}): this {
+    const field = typeof column === 'string' ? { columnId: column } : { column }
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.setColumn, { ...this.target(context), ...field,
+      tableFilter: { filterType: 'condition', filterInfo } })
+    return this
+  }
+  /** Absolute worksheet index; inserts only through the table's row band and its trailing content. */
+  insertColumnsAt(index: number, count = 1, context: SheetTableCommandContext & Pick<SheetTableColumnCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_COLUMN_COMMANDS.insert, { ...this.target(context), index, count, dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  removeColumnsAt(index: number, count = 1, context: SheetTableCommandContext & Pick<SheetTableColumnCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_COLUMN_COMMANDS.remove, { ...this.target(context), index, count, dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  /** Local explicit-row API. Indices are absolute; header and totals are excluded. */
+  insertRowsAt(index: number, count = 1, context: SheetTableCommandContext & Pick<SheetTableRowCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_ROW_COMMANDS.insert, { ...this.target(context), index, count, dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  removeRowsAt(index: number, count = 1, context: SheetTableCommandContext & Pick<SheetTableRowCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_ROW_COMMANDS.remove, { ...this.target(context), index, count, dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  /** Append data immediately before a visible totals row. */
+  appendRows(count = 1, context: SheetTableCommandContext & Pick<SheetTableRowCommandInput, 'dismantlePartialMerges'> = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_ROW_COMMANDS.append, { ...this.target(context), count, dismantlePartialMerges: context.dismantlePartialMerges })
+    return this
+  }
+  setColumnFormula(columnId: string, formula: string, formulaIsArray?: boolean, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_CALCULATED_COLUMN_COMMAND, { ...this.target(context), calculatedColumn: { columnId, formula, formulaIsArray } })
+    return this
+  }
+  clearFilter(column?: string | number, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.clear, { ...this.target(context),
+      ...(typeof column === 'string' ? { columnId: column } : column === undefined ? {} : { column }) })
+    return this
+  }
+  removeFilter(context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.configure, { ...this.target(context), columns: {}, remove: true })
+    return this
+  }
+  reapplyFilter(context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_FILTER_COMMANDS.reapply, this.target(context))
+    return this
+  }
+  setShowAutoFilter(visible: boolean, context: SheetTableCommandContext = {}): this {
+    return this.setFilterButtons({ showAutoFilter: visible }, context)
+  }
+  setFilterButtons(config: Pick<SheetTableFilterButtonsInput, 'showAutoFilter' | 'columns'>, context: SheetTableCommandContext = {}): this {
+    this.api.executeCommandSync(SHEET_TABLE_CONFIG_COMMAND, { ...this.target(context), filterButtons: config })
+    return this
+  }
+  async sort(criteria: readonly SheetSortCriterion[], options: SortRangeApiOptions = {}, context: SheetTableCommandContext = {}): Promise<this> {
+    options.signal?.throwIfAborted(); options.assertCurrent?.()
+    const accepted = await this.api.executeCommand(SHEET_TABLE_FILTER_COMMANDS.sort, { ...this.target(context), criteria,
+      locale: options.locale, signal: options.signal, timeoutMs: options.timeoutMs, onProgress: options.onProgress, assertCurrent: options.assertCurrent })
+    if (!accepted) throw new Error('表格排序未提交。')
+    return this
+  }
+}
+
 export class FRange {
   private readonly api: OfficeStudio
   readonly unitId: string
@@ -2404,6 +2740,14 @@ export class FRange {
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.sheetId }
   getRange(): FRangeCoordinates { return { ...this.range } }
+  getScreenshot(options: { includeHeaders?: boolean } = {}): string | false {
+    if (!options || typeof options !== 'object' || Array.isArray(options) || ![Object.prototype, null].includes(Object.getPrototypeOf(options))
+      || Object.getOwnPropertySymbols(options).length || Object.values(Object.getOwnPropertyDescriptors(options)).some(property => !property.enumerable || !('value' in property))
+      || Object.keys(options).some(key => key !== 'includeHeaders') || options.includeHeaders !== undefined && typeof options.includeHeaders !== 'boolean') throw new TypeError('截图选项无效。')
+    const range = toCellRange(this.range)
+    this.api.assertCanViewRange(this.unitId, this.sheetId, range)
+    return requestSheetPrintScreenshot(this.api, this.unitId, { sheetId: this.sheetId, range, includeHeaders: options.includeHeaders })
+  }
   insertCells(shiftDimension: SheetCellShiftDimension): void {
     if (shiftDimension !== SheetCellShiftDimensions.ROWS && shiftDimension !== SheetCellShiftDimensions.COLUMNS) throw new TypeError('单元格插入方向无效。')
     this.api.executeCommandSync(shiftDimension === SheetCellShiftDimensions.ROWS ? SHEET_CELL_SHIFT_COMMANDS.down : SHEET_CELL_SHIFT_COMMANDS.right,
@@ -3263,6 +3607,31 @@ export class FDocument {
 
   getId(): string { return this.id }
   getCurrentUserId(): string { return this.api.currentUserId }
+  getOutputPermissions(): DocumentOutputPermissions { return this.api.getDocumentOutputPermissions(this.id) }
+  get outputPermissionGeneration(): number { return this.api.getDocumentOutputPermissionGeneration(this.id) }
+  assertCanPrint(): void { this.api.assertCanPrintDocument(this.id) }
+  assertCanExport(): void { this.api.assertCanExportDocument(this.id) }
+  bindPrintEditor(editor: DocumentPrintEditor): DocumentPrintEditorHandle { this.model(); return bindDocumentPrintEditor(this.api, this.id, editor) }
+  print(settings?: Partial<DocumentPrintSettings>): boolean {
+    const input = { unitId: this.id, ...(settings === undefined ? {} : { settings }) }
+    assertDocumentPrintCommandParams(input)
+    return this.api.executeCommandSync(DOCUMENT_PRINT_COMMAND, input)
+  }
+  /** The shared instance layer is presentation state, outside document history. */
+  getInstanceWatermark(): SheetWatermarkModel | null | undefined { this.model(); return this.api.getInstanceSheetWatermark() }
+  get instanceWatermarkGeneration(): number { this.model(); return this.api.instanceSheetWatermarkGeneration }
+  bindWatermarkEditor(editor: DocumentWatermarkEditor): DocumentWatermarkEditorHandle { this.model(); return bindDocumentWatermarkEditor(this.api, this.id, editor) }
+  openWatermarkEditor(): boolean { return this.api.executeCommandSync(DOCUMENT_WATERMARK_EDITOR_OPERATION, { unitId: this.id }) }
+  getWatermark(): DocumentWatermarkModel | undefined {
+    const model = this.model(), value = model.watermark
+    assertDocumentPermission(model.permissionRules ?? [], { documentId: this.id, userId: this.getCurrentUserId() }, 'view',
+      value?.rules.flatMap(rule => documentWatermarkRuleTargets(model, rule)) ?? [])
+    return value === undefined ? undefined : normalizeDocumentWatermark(value)
+  }
+  setWatermark(watermark: DocumentWatermarkModel | null): this {
+    this.api.executeCommandSync('doc.command.set-document-watermarks', { unitId: this.id,
+      watermark: watermark === null ? null : normalizeDocumentWatermark(watermark) }); return this
+  }
   getPermissionAdminUserId(): string { return this.api.permissionAdminUserId }
   getName(): string { return this.model().name }
   setName(name: string): this { this.api.executeCommandSync('doc.command.set-name', { unitId: this.id, name }); return this }

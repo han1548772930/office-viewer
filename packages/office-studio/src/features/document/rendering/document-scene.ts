@@ -13,10 +13,12 @@ import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { appendDocumentContainerDecoration } from './document-container-scene'
 import type { LayoutImage } from '../layout/document-layout-types'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
+import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
+import { appendDocumentPageWatermarks } from './document-author-watermark-scene'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
-export interface DocumentSceneOptions { selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
+export interface DocumentSceneOptions { printing?: boolean; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
@@ -26,6 +28,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const y = (value: number) => pageOffsetY + value * scale
   const rect = (source: RenderRect): RenderRect => ({ x: x(source.x), y: y(source.y), width: source.width * scale, height: source.height * scale })
   const visible = (source: RenderRect) => y(source.y + source.height) >= -20 && y(source.y) <= viewport.height + 20 && x(source.x + source.width) >= -20 && x(source.x) <= viewport.width + 20
+  const visibleTextLine = (line: LayoutStoryLine) => visible(line) || line.tabBars?.some(position => visible({ x: position, y: line.y, width: 1, height: line.height }))
+  const appendTabBars = (line: LayoutStoryLine, clip: RenderRect) => {
+    const color = documentTextColor(line.glyphs[0]?.run.color ?? model.defaultStyle?.text.color ?? '#1f2937')
+    for (const position of line.tabBars ?? []) commands.push({ kind: 'line', x1: x(position), y1: y(line.y), x2: x(position), y2: y(line.y + line.height),
+      color, width: Math.max(0.7, scale), clip })
+  }
   const imagePreviews = new Map([...(options.imagePreview ? [options.imagePreview] : []), ...(options.imagePreviews ?? [])].map(preview => [preview.imageId, preview]))
   const projectedImage = (image: LayoutImage): LayoutImage => {
     const preview = imagePreviews.get(image.blockId)
@@ -54,8 +62,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const page of layout.pages) {
     if (!visible(page)) continue
     visiblePages.add(page.index)
-    commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: '#dce1e8' })
-    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', stroke: '#d9dfe7', strokeWidth: 1 })
+    if (!options.printing) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: '#dce1e8' })
+    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(options.printing ? {} : { stroke: '#d9dfe7', strokeWidth: 1 }) })
+    appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'behindText')
     const headerFooter = layout.pageHeaderFooters?.[page.index]
     if (headerFooter && !headerFooter.isParityBlank) {
       const append = (lines: readonly LayoutStoryLine[], area: 'header' | 'footer') => {
@@ -63,7 +72,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         const selectedStart = active ? Math.min(options.story!.selection.start, options.story!.selection.end) : 0
         const selectedEnd = active ? Math.max(options.story!.selection.start, options.story!.selection.end) : 0
         for (const line of lines) {
-          if (!visible(line)) continue
+          if (!visibleTextLine(line)) continue
+          appendTabBars(line, rect(page))
           let group: { text: string; x: number; y: number; font: string; color: string; runId: string } | undefined
           const flush = () => { if (group) { const { runId: _runId, ...text } = group; commands.push({ kind: 'text', ...text, clip: rect(page) }); group = undefined } }
           for (const glyph of line.glyphs) {
@@ -144,7 +154,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     }
     }
   }
-  const tocHighlight = options.story || options.host || tableView ? undefined : documentTocHighlightLayout(model, layout, options.selection)
+  const tocHighlight = options.printing || options.story || options.host || tableView ? undefined : documentTocHighlightLayout(model, layout, options.selection)
   for (const range of tocHighlight?.ranges ?? []) {
     if (!visiblePages.has(range.page) || !visible(range)) continue
     commands.push({ kind: 'rect', ...rect(range), fill: `rgba(${primary}, 0.08)`, clip: rect(layout.pages[range.page]!) })
@@ -167,7 +177,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   const codeBlocks = new Map(documentCodeBlocks(selectionModel).flatMap(block => { const data = codeBlockData(block); return data ? [[block.id, data] as const] : [] }))
   const codeTokens = new Map([...codeBlocks].map(([blockId, data]) => [blockId, tokenizeCode(data.source, data.language)]))
   for (const line of visibleLines) {
-    if (!visible(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
+    if (!visibleTextLine(line) && !(line.codeBlock?.gutterClip && visible(line.codeBlock.gutterClip))) continue
     const clip = line.clip ? intersectRect(rect(layout.pages[line.page]!), rect(line.clip)) : rect(layout.pages[line.page]!)
     if (clip.width <= 0 || clip.height <= 0) continue
     const hasSelection = !options.story && !tableView && !selectionCollapsed(options.selection) && selected.has(targetKey(line.target))
@@ -189,6 +199,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'text', x: x(line.markerStyle?.x ?? line.x - 6), y: y(line.baseline), text: line.marker, font,
         color: line.markerStyle ? documentTextColor(line.markerStyle.color) : '#445166', align: line.markerStyle ? 'left' : 'right', baseline: 'alphabetic', clip })
     }
+    appendTabBars(line, clip)
     for (const glyph of line.glyphs) {
       const textColor = documentTextColor(glyph.run.color)
       const hyperlink = glyph.run.metadata?.link as { textStyleMode?: string; textColorMode?: string } | undefined
@@ -242,6 +253,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visiblePages.has(outline.page) || !visible(outline)) continue
     commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), clip: rect(layout.pages[outline.page]!) })
   }
+  for (const page of layout.pages) if (visiblePages.has(page.index)) appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
   if (!options.story && !options.imageSelection && options.focused && options.caretVisible && selectionCollapsed(options.selection)) {
     const caret = caretRect(selectionLayout, options.selection.focus)
     if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: '#24569c' })

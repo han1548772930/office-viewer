@@ -49,6 +49,7 @@ import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '..
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
 import { executeDocumentHyperlinkCommand, isDocumentHyperlinkCommand, type DocumentHyperlinkCommand } from '../services/document-hyperlinks'
 import { DOCUMENT_HORIZONTAL_LINE_BORDER } from '../model/document-horizontal-line'
+import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocumentWatermarks, type DocumentWatermarkCommand } from '../watermark/document-watermark'
 export { blockAtPoint } from '../model/document-model'
 import {
   DOCUMENT_NAMED_PARAGRAPH_STYLES, applyNamedParagraphStyle, applyRunPatch, blockAtPoint, clampPoint, collapsedSelection, compactRuns, createParagraph, createRun, documentId, documentRunFormatPatch,
@@ -63,6 +64,7 @@ export type DocumentBodyCommand =
   | DocumentLatexCommand
   | DocumentImageCommand
   | DocumentHyperlinkCommand
+  | DocumentWatermarkCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
@@ -108,7 +110,7 @@ export type DocumentCommand = DocumentBodyCommand & {
 }
 
 export function documentCommandSupportsBlockHost(command: Pick<DocumentCommand, 'id'>): boolean {
-  return !['doc.command.set-document-permission-rules', 'doc.command.set-section-header-footer', 'doc.command.set-section-setup', 'docs.command.page-setup',
+  return !['doc.command.set-document-permission-rules', 'doc.command.set-section-header-footer', 'doc.command.set-section-setup', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND,
     'doc.command.insert-section-break', 'doc.command.insert-column-break', 'doc.command.insert-page-break',
     'doc.command.refresh-header-footer-fields', 'doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents', 'doc.command.delete-table-of-contents',
     'doc.command.set-heading-collapsed'].includes(command.id)
@@ -376,6 +378,11 @@ export function executeDocumentCommand(
   permissionContext?: DocumentPermissionContext,
   sourceModel: DocumentModel = model,
 ): DocumentSelection {
+  if (command.id === DOCUMENT_WATERMARK_COMMAND) {
+    if (command.host) throw new RangeError('作者水印作用于完整文档。')
+    setDocumentWatermarks(model, command.watermark, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
+    return selection
+  }
   const expandsHeading = documentHeadingExpansionForEdit(model, selection, command)
   if (expandsHeading) {
     const context = permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' }
@@ -406,9 +413,11 @@ export function executeDocumentCommand(
   }
   const blockControls = (model.contentControls ?? []).some(control => control.blockRange)
   const pictureControls = (model.contentControls ?? []).some(control => control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string')
-  if (!blockControls && !pictureControls && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
+  const sectionWatermarks = !command.host && model.watermark?.rules.some(rule => rule.scope.kind === 'section')
+  if (!blockControls && !pictureControls && !sectionWatermarks && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
   const candidate = cloneModel(model)
   const result = executeDocumentCommandMutation(candidate, selection, command, permissionContext, sourceModel)
+  if (sectionWatermarks) reconcileDocumentWatermarkSections(model, candidate)
   if (pictureControls) synchronizeDocumentPictureControlImages(model, candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)

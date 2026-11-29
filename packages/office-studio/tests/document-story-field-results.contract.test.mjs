@@ -4,7 +4,7 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
 import { createDocumentNumericPageField, resolveDocumentPageFieldResult } from '../src/features/document/model/document-page-field-result.ts'
 import { documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryParagraphs, isDocumentTextBoundary } from '../src/features/document/model/document-story.ts'
-import { EMPTY_SECTION_HEADER_FOOTER, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
+import { EMPTY_SECTION_HEADER_FOOTER, renderSectionStory, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
 import { refreshDocumentStoryFieldResult } from '../src/features/document/services/document-story-fields.ts'
 import { documentStoryDisplay } from '../src/features/document/services/story-rendering.ts'
 import { storyBuffer } from '../src/features/document/services/story-editor.ts'
@@ -173,4 +173,52 @@ test('formatted numeric field strings and Canvas glyphs use the same value with 
     assert.ok(entry.headerLayoutLines.flatMap(line => line.glyphs).filter(glyph => glyph.offset === 0).every(glyph => glyph.end === 1))
   }
   assert.deepEqual(model, before)
+})
+
+test.each([
+  { locked: true },
+  { metadata: { source: { locked: 1 } } },
+  { metadata: { source: { properties: { locked: 'true' } } } },
+  { containsNestedFields: true },
+  { metadata: { source: { containsNestedFields: '1' } } },
+  { containsNestedFields: false, metadata: { source: { nestedFields: [{ field: 'REF', startOffset: 0, endOffset: 1 }] } } },
+])('native result-refresh blocking %j is honored by flat story strings, real display runs and Canvas', flags => {
+  const { model, page, total } = fieldModel()
+  for (const field of [page, total]) { const metadata = { ...field.metadata, ...flags.metadata }; Object.assign(field, flags, { metadata }) }
+  const before = copy(model), section = model.sectionHeaderFooters.first
+  assert.equal(renderSectionStory(section, 'header', 20, 2), '19 / 88')
+  assert.equal(documentStoryDisplay(section, 'header', 20, 2, model).text, '19 / 88')
+  const layout = layoutDocument(model, measurer)
+  assert.deepEqual(layout.pageHeaderFooters.map(page => page.header), ['19 / 88', '19 / 88'])
+  assert.deepEqual(layout.pageHeaderFooters[1].headerLayoutLines.flatMap(line => line.glyphs).filter(glyph => glyph.offset === 0 && glyph.end === 1).map(glyph => [glyph.text, glyph.run.color]), [['1', '#aa0000'], ['9', '#0000aa']])
+  assert.deepEqual(model, before)
+})
+
+test('native cached numeric results retain one input object and their actual mixed fonts while locked', () => {
+  const { model, page, total } = fieldModel(); page.locked = true; total.locked = true
+  const section = model.sectionHeaderFooters.first, before = copy(model), display = documentStoryDisplay(section, 'header', 20, 123, model)
+  assert.equal(display.text, '19 / 88'); assert.equal(storyBuffer(section, 'header').value, '\uFFFC / \uFFFC')
+  assert.deepEqual(display.inputRange(0, 2), { start: 0, end: 1 }); assert.deepEqual(display.inputRange(5, 7), { start: 4, end: 5 })
+  assert.deepEqual(visible(display.runs).map(([text, color]) => [text, color]), [['1', '#aa0000'], ['9', '#0000aa'], [' / ', documentStoryDefaultStyle(model).text.color], ['8', '#00aa00'], ['8', '#aa00aa']])
+  assert.deepEqual(model, before)
+})
+
+test('an explicit native unlock supersedes immutable source flags without changing stored cached results', () => {
+  const { model, page, total } = fieldModel()
+  page.locked = false; page.metadata.source = { locked: true }
+  total.containsNestedFields = false; total.metadata.source = { properties: { containsNestedFields: true } }
+  const before = copy(model), display = documentStoryDisplay(model.sectionHeaderFooters.first, 'header', 20, 2, model)
+  assert.equal(display.text, '20 / 2'); assert.equal(page.cachedResult, '19'); assert.equal(total.cachedResult, '88')
+  assert.deepEqual(model, before)
+})
+
+test('SDT content locks preserve a live unlocked field while a native field lock preserves its original value', () => {
+  const { model, page } = fieldModel(), section = model.sectionHeaderFooters.first
+  section.storyContent.header.locks = [{ id: 'content-lock', lock: 'contentLocked', startOffset: 0, endOffset: 1 }]
+  assert.equal(documentStoryDisplay(section, 'header', 20, 2, model).text, '20 / 2')
+  page.locked = true
+  assert.equal(documentStoryDisplay(section, 'header', 20, 2, model).text, '19 / 2')
+  page.locked = false
+  assert.equal(documentStoryDisplay(section, 'header', 20, 2, model).text, '20 / 2')
+  assert.equal(page.cachedResult, '19'); assert.equal(section.storyContent.header.locks[0].lock, 'contentLocked')
 })

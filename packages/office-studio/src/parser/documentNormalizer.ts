@@ -1,5 +1,6 @@
 import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentModel, type DocumentPageField, type DocumentParagraphStyle, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
 import type { ParseEnvelope } from './contracts.ts'
+import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
@@ -16,6 +17,8 @@ import { claimParsedDocumentStoryBlocks, normalizeParsedDocumentBlockGroup, pars
 import { projectDocumentStoryBlocks } from '../features/document/model/document-story-blocks'
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { normalizeNativeDocumentContentControls } from './documentContentControls'
+import { normalizeDocumentStructures } from './documentStructures'
+import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
 import { parsedDocumentTextProjection, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
@@ -147,6 +150,10 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     id, type, level, runs: ['sectionBreak', 'columnBreak', 'pageBreak'].includes(type) ? [] : runs,
     style: normalizeParagraphStyle(style),
     metadata: { source: raw, sourceRefs: raw.sourceRefs, style, listLabel: details.listLabel, numbering, ...(titleStyle ? { namedStyleType: titleStyle } : {}) },
+  }
+  if (details.headingCollapsed !== undefined) {
+    if (typeof details.headingCollapsed !== 'boolean') throw new TypeError('DOCX 标题折叠属性必须为布尔值。')
+    block.metadata.headingCollapsed = details.headingCollapsed
   }
   const taggedFields = array(raw.children).map(child => ({ id: text(record(child).id), field: record(record(record(child).details).field) }))
   const codeBookmark = array(details.bookmarks).map((bookmark) => text(record(bookmark).name)).find((name) => name.startsWith('office_code_v1_'))
@@ -526,12 +533,19 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
     const section = record(raw)
     const distance = (val: unknown) => typeof val === 'number' && Number.isFinite(val) && val >= 0
     const setup = {
+      ...normalizeParsedDocumentSectionGeometry(section.geometry),
       ...(distance(section.marginHeader) ? { marginHeader: Number(section.marginHeader) } : {}),
       ...(distance(section.marginFooter) ? { marginFooter: Number(section.marginFooter) } : {}),
       ...parsedDocumentSectionNoteSetup(section, index === 0 ? 'first' : breaks[index - 1]?.id ?? 'unresolved-section'),
     }
     if (!Object.keys(setup).length) return
-    if (index === 0) result.sectionSetup = { ...result.sectionSetup, ...setup }
+    if (index === 0) {
+      result.sectionSetup = { ...result.sectionSetup, ...setup }
+      for (const key of ['width', 'height', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft'] as const) {
+        const measurement = setup[key]
+        if (measurement !== undefined) result.page[key] = measurement
+      }
+    }
     else {
       const marker = breaks[index - 1]?.sectionBreak
       if (marker) marker.setup = { ...marker.setup, ...setup }
@@ -548,15 +562,22 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, ...source } = data
+  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, documentWatermark: _documentWatermark, ...source } = data
+  const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
+  const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
   result.metadata = {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
-    geometryStatus: data.geometryStatus,
-    geometryNote: 'StructuredDocument 目前未携带完整节/纸张几何；使用默认页面并保留原数据，待补齐解析契约。',
+    geometryStatus: nativeGeometry.length ? partialGeometry ? 'native-section-geometry-partial' : 'native-section-geometry' : data.geometryStatus,
+    geometryNote: nativeGeometry.length
+      ? '使用当前原生节、纸张和逐栏几何；未映射属性保留来源，尚待完整验收。'
+      : 'StructuredDocument 尚未提供可核实的原生节几何；使用默认页面并保留原数据。',
     nativeTocHydration: hydrateDocumentTocsFromNativeFields(result),
   }
   const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls)
   if (nativeControls) result.metadata.nativeContentControlSource = nativeControls
+  const structures = normalizeDocumentStructures(result)
+  if (structures) result.metadata.nativeStructureSource = structures
+  if (data.documentWatermark !== undefined) applyImportedDocumentWatermark(result, data.documentWatermark)
   return result
 }

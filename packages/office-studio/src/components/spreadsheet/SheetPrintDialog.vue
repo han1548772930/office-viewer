@@ -1,0 +1,38 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Alert, Button, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin } from 'antdv-next'
+import type { SheetPrintSettings as Settings } from '../../domain/sheet-print.ts'
+import type { PreparedSheetPrint } from '../../features/sheet-print/sheet-print-preparation.ts'
+import SheetPrintSettings from './SheetPrintSettings.vue'
+import SheetPrintPagePreview from './SheetPrintPagePreview.vue'
+const props = defineProps<{ open: boolean; settings: Settings; prepared?: PreparedSheetPrint; pageIndex: number; busy: boolean; printing: boolean; error: string;
+  progress?: { stage: string; completed: number; total: number }; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; canSave: boolean }>()
+const emit = defineEmits<{ change: [settings: Settings]; cancel: []; confirm: []; save: []; closed: []; 'update:pageIndex': [value: number]; retry: [] }>()
+const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props.pageIndex]), pages = computed(() => props.prepared?.plan.pages.length ?? 0),
+  percent = computed(() => props.progress?.total ? Math.round(props.progress.completed * 100 / props.progress.total) : 0),
+  stage = computed(() => props.progress?.stage === 'layout' ? '计算分页' : props.progress?.stage === 'media' ? '准备字体与媒体' : '绘制打印页面')
+</script>
+<template>
+  <Modal :open="open" title="打印设置" :width="1400" :mask="{ closable: false }" :keyboard="!printing" :focus-trigger-after-close="false" :after-close="() => emit('closed')" :styles="{ body: { padding: 0 } }" @cancel="emit('cancel')">
+    <div class="sheet-print-dialog">
+      <div class="print-preview-column">
+        <div class="print-preview-toolbar"><span>{{ pages }} 页</span><Pagination :current="pageIndex + 1" :total="pages" :page-size="1" :show-size-changer="false" size="small" :disabled="busy || printing || !pages" @change="emit('update:pageIndex', $event - 1)" />
+          <Form layout="inline"><FormItem label="预览缩放"><InputNumber :value="Math.round(zoom * 100)" :min="25" :max="200" :step="10" @change="$event !== null && (zoom = Number($event) / 100)" addon-after="%" /></FormItem></Form></div>
+        <Alert v-if="error" type="error" :title="error" show-icon><template #action><Button size="small" :disabled="printing" @click="emit('retry')">重新准备</Button></template></Alert>
+        <Progress v-if="busy || printing" :percent="percent" :status="'active'" :format="() => stage" />
+        <div class="print-preview-scroll" :aria-busy="busy || printing"><Spin v-if="busy" tip="正在准备真实打印页面" /><SheetPrintPagePreview v-else-if="prepared && current" :prepared="prepared" :page="current" :zoom="zoom" /></div>
+      </div>
+      <aside class="print-options-column"><SheetPrintSettings :value="settings" :sheets="sheets" :active-sheet-id="activeSheetId" :disabled="printing" @change="emit('change', $event)" /></aside>
+    </div>
+    <template #footer><Button @click="emit('cancel')">取消</Button><Button :disabled="!canSave || busy || printing" @click="emit('save')">保存页面设置</Button><Button type="primary" :loading="printing" :disabled="busy || !pages || !!error" @click="emit('confirm')">打印 / 保存为 PDF</Button></template>
+  </Modal>
+</template>
+<style scoped>
+.sheet-print-dialog { display: grid; grid-template-columns: minmax(0, 1fr) 370px; height: min(78vh, 1000px); min-height: 380px; }
+.print-preview-column { display: flex; flex-direction: column; min-width: 0; background: var(--ant-color-fill-tertiary); }
+.print-preview-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px; background: var(--ant-color-bg-container); border-bottom: 1px solid var(--ant-color-border-secondary); }
+.print-preview-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 16px; }
+.print-preview-scroll :deep(.ant-spin) { display: block; margin: 80px auto; }
+.print-options-column { overflow: auto; padding: 0 16px 16px; border-left: 1px solid var(--ant-color-border-secondary); }
+@media (max-width: 800px) { .sheet-print-dialog { grid-template-columns: minmax(0, 1fr) 300px; } }
+</style>

@@ -1,3 +1,5 @@
+import type { FormulaTableCopyContext } from '../formula/formula-table-copy.ts'
+import { indexFormulaDefinedNames, resolveFormulaDefinedName } from '../formula/formula-defined-names.ts'
 import type { PivotTableModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
@@ -15,6 +17,8 @@ import { normalizeSlicerCaches } from '../slicer/slicer-connections.ts'
 import { copyPivotReportCache, copySlicerViewCache } from '../slicer/slicer-connections-lifecycle.ts'
 import { prepareCopiedPivotSourceReport, refreshPivotSourceWorksheetOutputs } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
+import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
+import { copyWorksheetPrintSettings, rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
 
 export const COPY_WORKSHEET_COMMAND = 'sheet.command.copy-sheet'
 const fullSheet = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
@@ -57,14 +61,14 @@ export function createWorksheetCopyName(sheets: readonly Pick<SpreadsheetSheet, 
 }
 
 /** Rewrite explicit self-sheet references; coordinates, literals, external and 3D references retain their meaning. */
-export function remapWorksheetCopyFormula(formula: string, sourceName: string, targetName: string, tables: ReadonlyMap<string, string> = new Map()): string {
+export function remapWorksheetCopyFormula(formula: string, sourceName: string, targetName: string, tables: ReadonlyMap<string, string> = new Map(), context: FormulaTableCopyContext = {}): string {
   return remapSheetClipboardTableFormula(mapFormulaReferenceAreas(formula, area => {
     if (area.external || area.threeDimensional) return { ...area }
     return { ...area,
       ...(sameName(area.sheetName, sourceName) ? { qualifier: quoteSheet(targetName), sheetName: targetName } : {}),
       ...(sameName(area.endSheetName, sourceName) ? { endQualifier: quoteSheet(targetName), endSheetName: targetName } : {}),
     }
-  }), tables)
+  }), tables, { ...context, sheetNames: new Map([...(context.sheetNames ?? []), [sourceName, targetName]]) })
 }
 
 function uniqueResourceName(name: string, used: Set<string>): string {
@@ -148,6 +152,11 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
     const next = cloneModel(table)
     next.id = newId('table'); next.sheetId = target.id; next.name = uniqueResourceName(table.name, names)
     next.columns = next.columns.map(column => ({ ...column, id: newId('table-column') }))
+    if (next.totalsRowSource) next.totalsRowSource.columns = Object.fromEntries(table.columns.flatMap((column, index) => {
+      const saved = next.totalsRowSource!.columns[column.id]; return saved ? [[next.columns[index]!.id, saved]] : []
+    }))
+    if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.map(criterion => ({ ...criterion,
+      columnId: next.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
     tableNames.set(table.name.toLowerCase(), next.name)
     tableIds.set(table.id, { id: next.id, columns: new Map(table.columns.map((column, index) => [column.id, next.columns[index]!.id])) })
     return next
@@ -211,10 +220,17 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   })
   if (copiedSlicers.length) workbook.slicers = [...(workbook.slicers ?? []), ...copiedSlicers]
 
-  const remap = (formula: string) => remapWorksheetCopyFormula(formula, source.name, target.name, tableNames)
+  const definedNames = indexFormulaDefinedNames(original)
+  const remap = (formula: string) => remapWorksheetCopyFormula(formula, source.name, target.name, tableNames, {
+    bareNameIsTable: (tableName, qualifier) => {
+      const owner = !qualifier || sameName(qualifier, source.name) || sameName(qualifier, target.name) ? source.id
+        : original.sheets.find(sheet => sameName(qualifier, sheet.name))?.id
+      return owner !== undefined && resolveFormulaDefinedName(definedNames, tableName, owner) === undefined
+    },
+  })
   const move = { sourceSheetId: source.id, targetSheetId: target.id, sourceSheetName: source.name, targetSheetName: target.name,
     sourceRange: fullSheet, targetRange: fullSheet }
-  for (const cell of Object.values(target.cells)) {
+  for (const cell of [...Object.values(target.cells), ...sheetTableTotalsSourceCells(workbook, target.id)]) {
     // Cell IDs are sheet-local coordinates; only workbook-level resource identities are regenerated.
     cell.id = `${cell.row}:${cell.col}`
     if (cell.image) cell.image = copySheetCellImage(cell.image)
@@ -248,6 +264,8 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   if (aliases && provenance && typeof provenance === 'object' && !Array.isArray(provenance)) target.metadata = { ...target.metadata,
     chartDependencyImport: { ...provenance, formulaAliases: composeFormulaImportAliases({ sheets: {}, names: {}, tables: Object.fromEntries(tableNames) }, aliases) } }
   workbook.metadata = copyLocalNames(workbook.metadata, source, target, sourceIndex, remap, true)
+  copyWorksheetPrintSettings(original, workbook, source.id, target.id)
+  rewriteWorksheetNativePrintReferences(target, remap)
   if (drawingIds.size || source.drawingState) {
     const state = cloneModel(source.drawingState ?? createSheetDrawingScene(original, source.id).state)
     for (const group of state.groups) drawingIds.set(drawingRefKey({ kind: 'group', id: group.id }), { kind: 'group', id: newId('drawing-group') })
@@ -264,6 +282,10 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   normalizeSlicerCaches(workbook)
   refreshPivotSourceWorksheetOutputs(original, workbook, copiedPivots.map(report => report.id))
   synchronizeLinkedPivotChartReports(original, workbook)
+  for (const table of copiedTables) for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
+    const formula = column[key]; if (typeof formula === 'string') column[key] = remap(formula)
+  }
+  reconcileSheetTableTotalsRowSources(workbook, original, new Map([...tableIds].map(([before, after]) => [after.id, before])))
   return { workbook, sourceSheetId: source.id, targetSheetId: target.id, targetSheetName: target.name, index: sourceIndex + 1,
     resources: { tables: copiedTables.length, pivotTables: copiedPivots.length, charts: copiedCharts.length, slicers: copiedSlicers.length } }
 }

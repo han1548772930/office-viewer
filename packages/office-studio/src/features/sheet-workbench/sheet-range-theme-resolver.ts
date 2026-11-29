@@ -60,6 +60,8 @@ export function composeSheetRangeThemeSections(sections: readonly (SheetCellStyl
   for (const section of sections) {
     if (!section) continue
     const { font, border, metadata, ...rest } = cloneModel(section)
+    if (rest.wrapStrategy !== undefined) rest.wrap = rest.wrapStrategy === 'wrap'
+    else if (rest.wrap !== undefined) rest.wrapStrategy = rest.wrap ? 'wrap' : 'overflow'
     Object.assign(result, rest)
     if (font) result.font = { ...result.font, ...font }
     if (border) result.border = { ...result.border, ...border }

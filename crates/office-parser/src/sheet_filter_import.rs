@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_io_common::OfficeFilterNode;
+use office_io_common::filter_values::ValueFilter;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -12,6 +13,8 @@ use crate::model::CellPayload;
 
 const MAX_ROW_INDEX: u32 = 1_048_575;
 const MAX_COLUMN_INDEX: u32 = 16_383;
+#[path = "sheet_table_condition_import.rs"]
+mod table_condition;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,7 +36,7 @@ pub struct AutoFilterState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FilterCriterion {
-    Values { #[serde(rename = "selectedItems")] selected_items: Vec<Value> },
+    Values(ValueFilter),
     Color {
         #[serde(default, rename = "cellFillColors", skip_serializing_if = "Option::is_none")]
         cell_fill_colors: Option<Vec<Option<String>>>,
@@ -50,6 +53,7 @@ pub enum FilterCriterion {
         case_sensitive: Option<bool>,
     },
     Compound { join: String, conditions: Vec<FilterCriterion> },
+    TableCondition { #[serde(rename = "filterInfo")] filter_info: office_io_common::table_condition::ConditionInfo },
 }
 
 fn present_value<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
@@ -58,12 +62,20 @@ fn present_value<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Va
 fn scalar(value: &Value) -> bool { value.is_null() || value.is_string() || value.is_number() || value.is_boolean() }
 
 pub(crate) fn validate(state: &AutoFilterState) -> Result<(), String> {
+    validate_scope(state, true, false)
+}
+
+pub(crate) fn validate_table(state: &AutoFilterState, has_header: bool) -> Result<(), String> {
+    validate_scope(state, has_header, true)
+}
+
+fn validate_scope(state: &AutoFilterState, has_header: bool, allow_empty: bool) -> Result<(), String> {
     let range = &state.range;
-    if range.start_row >= range.end_row || range.start_col > range.end_col || range.end_row > MAX_ROW_INDEX || range.end_col > MAX_COLUMN_INDEX {
+    if range.start_row > range.end_row || has_header && !allow_empty && range.start_row == range.end_row || range.start_col > range.end_col || range.end_row > MAX_ROW_INDEX || range.end_col > MAX_COLUMN_INDEX {
         return Err("invalid typed AutoFilter range".into());
     }
     let mut rows = BTreeSet::new();
-    if state.filtered_rows.iter().any(|row| *row <= range.start_row || *row > MAX_ROW_INDEX || !rows.insert(*row)) {
+    if state.filtered_rows.iter().any(|row| *row < range.start_row || has_header && *row == range.start_row || *row > MAX_ROW_INDEX || !rows.insert(*row)) {
         return Err("invalid or duplicate typed AutoFilter hidden row".into());
     }
     for (column, criterion) in &state.columns {
@@ -77,13 +89,13 @@ pub(crate) fn validate(state: &AutoFilterState) -> Result<(), String> {
                     return Err("invalid typed AutoFilter color predicate".into());
                 }
             }
-            FilterCriterion::Values { selected_items } if selected_items.iter().all(scalar) => {}
+            FilterCriterion::Values(selection) => selection.validate()?,
             FilterCriterion::Condition { .. } => validate_condition(criterion)?,
             FilterCriterion::Compound { join, conditions } => {
                 if !matches!(join.as_str(), "and" | "or") || !(1..=2).contains(&conditions.len()) { return Err("invalid typed AutoFilter compound join or condition count".into()); }
                 for condition in conditions { validate_condition(condition)?; }
             }
-            _ => return Err("typed AutoFilter members must be scalar values".into()),
+            FilterCriterion::TableCondition { filter_info } => filter_info.validate()?,
         }
     }
     Ok(())
@@ -147,7 +159,10 @@ fn operand(value: &str, cells: &[CellPayload], range: &AutoFilterRange, column: 
     Value::String(value.into())
 }
 
-fn members(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRange, column: u32) -> Result<FilterCriterion, String> {
+fn members(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRange, column: u32, date1904: bool) -> Result<FilterCriterion, String> {
+    if node.children.iter().any(|child| child.is_standard("dateGroupItem")) {
+        return office_io_common::filter_date_groups::read_filter(node, date1904).map(|filter_info| FilterCriterion::TableCondition { filter_info });
+    }
     let mut selected_items = Vec::new();
     if flag(node, "blank", false)? { selected_items.extend([Value::Null, Value::String(String::new())]); }
     for member in &node.children {
@@ -162,7 +177,7 @@ fn members(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRan
     }
     let mut seen = BTreeSet::new();
     selected_items.retain(|value| seen.insert(value.to_string()));
-    Ok(FilterCriterion::Values { selected_items })
+    Ok(FilterCriterion::Values(ValueFilter::include(selected_items)))
 }
 
 fn unescape_pattern(value: &str) -> Result<(String, Vec<usize>, bool), String> {
@@ -221,7 +236,7 @@ fn custom(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRang
         return Err("compound AutoFilter predicate requires a separate predicate adapter".into());
     };
     if and && ((first_op == "isBlank" && second_op == "isNotBlank") || (first_op == "isNotBlank" && second_op == "isBlank")) {
-        return Ok(FilterCriterion::Values { selected_items: Vec::new() });
+        return Ok(FilterCriterion::Values(ValueFilter::include(Vec::new())));
     }
     let (operator, lower, upper) = if and && first_op == "greaterThanOrEqual" && second_op == "lessThanOrEqual" { ("between", first_value, second_value) }
         else if and && second_op == "greaterThanOrEqual" && first_op == "lessThanOrEqual" { ("between", second_value, first_value) }
@@ -231,7 +246,7 @@ fn custom(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRang
     Ok(FilterCriterion::Condition { operator: operator.into(), value: lower.clone(), second_value: upper.clone(), case_sensitive: None })
 }
 
-pub(crate) fn standard_filter_with_colors(node: &OfficeFilterNode, cells: &[CellPayload], hidden_rows: &[u32], colors: &crate::sheet_filter_color::FilterColors) -> Result<AutoFilterState, String> {
+pub(crate) fn standard_filter_with_colors(node: &OfficeFilterNode, cells: &[CellPayload], hidden_rows: &[u32], colors: &crate::sheet_filter_color::FilterColors, date1904: bool) -> Result<AutoFilterState, String> {
     if !node.is_standard("autoFilter") { return Err("invalid standard AutoFilter namespace".into()); }
     let range = range(node.attributes.get("ref").ok_or_else(|| "AutoFilter is missing ref".to_owned())?).ok_or_else(|| "invalid standard AutoFilter range".to_owned())?;
     let mut columns = BTreeMap::new();
@@ -243,8 +258,9 @@ pub(crate) fn standard_filter_with_colors(node: &OfficeFilterNode, cells: &[Cell
         if column.children.is_empty() { continue; }
         if column.children.len() != 1 { return Err("extended AutoFilter column requires a separate Office adapter".into()); }
         let criterion = &column.children[0];
-        let criterion = if criterion.is_standard("filters") { members(criterion, cells, &range, index)? }
+        let criterion = if criterion.is_standard("filters") { members(criterion, cells, &range, index, date1904)? }
             else if criterion.is_standard("customFilters") { custom(criterion, cells, &range, index)? }
+            else if criterion.is_standard("dynamicFilter") || criterion.is_standard("top10") { table_condition::read(criterion)? }
             else if criterion.is_standard("colorFilter") {
                 match colors.decode(criterion)? {
                     office_io_common::filter_color::FilterColor::Fill(color) => FilterCriterion::Color { cell_fill_colors: Some(vec![color]), cell_text_colors: None },
@@ -276,7 +292,7 @@ mod tests {
         assert_eq!(value.as_ref(), Some(&Value::Null));
         let mut invalid = state.clone(); invalid.filtered_rows.push(0);
         assert!(validate(&invalid).is_err());
-        let mut invalid = state; invalid.columns.insert(3, FilterCriterion::Values { selected_items: Vec::new() });
+        let mut invalid = state; invalid.columns.insert(3, FilterCriterion::Values(ValueFilter::include(Vec::new())));
         assert!(validate(&invalid).is_err());
     }
 }

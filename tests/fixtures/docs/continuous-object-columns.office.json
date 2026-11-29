@@ -1,0 +1,352 @@
+{
+  "kind": "document",
+  "id": "object-balanced-browser",
+  "name": "连续节对象与多栏组",
+  "modified": false,
+  "wordCount": 0,
+  "defaultStyle": {
+    "version": 1,
+    "text": {
+      "fontFamily": "Courier New",
+      "eastAsiaFontFamily": "Courier New",
+      "fontSize": 12,
+      "color": "#1f2937",
+      "bold": false,
+      "italic": false,
+      "underline": false,
+      "strike": false
+    },
+    "paragraph": {
+      "align": "left",
+      "indent": 0,
+      "lineHeight": 20,
+      "spacingRule": "exact",
+      "spaceBefore": 0,
+      "spaceAfter": 0,
+      "wordWrap": true,
+      "widowControl": false
+    }
+  },
+  "page": {
+    "width": 440,
+    "height": 620,
+    "marginLeft": 40,
+    "marginRight": 40,
+    "marginTop": 40,
+    "marginBottom": 40
+  },
+  "sectionSetup": {
+    "columnProperties": [
+      {
+        "width": 100,
+        "paddingEnd": 20
+      },
+      {
+        "width": 240,
+        "paddingEnd": 0
+      }
+    ]
+  },
+  "blocks": [
+    {
+      "id": "body",
+      "type": "paragraph",
+      "level": 0,
+      "runs": [
+        {
+          "id": "body-run",
+          "text": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "fontFamily": "Courier New",
+          "eastAsiaFontFamily": "Courier New",
+          "fontSize": 12,
+          "color": "#1f2937",
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "strike": false
+        }
+      ],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {}
+    },
+    {
+      "id": "flow-image",
+      "type": "image",
+      "level": 0,
+      "runs": [],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {
+        "image": {
+          "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/J5sAAAAASUVORK5CYII=",
+          "alt": "Flow image",
+          "width": 70,
+          "height": 60,
+          "wrappingStyle": "inline"
+        }
+      }
+    },
+    {
+      "id": "object-table",
+      "type": "table",
+      "level": 0,
+      "runs": [],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {
+        "table": {
+          "rows": [
+            {
+              "id": "object-row",
+              "cells": [
+                {
+                  "id": "object-cell",
+                  "blocks": [
+                    {
+                      "id": "cell-p",
+                      "type": "paragraph",
+                      "level": 0,
+                      "runs": [
+                        {
+                          "id": "cell-p-run",
+                          "text": "Table content",
+                          "fontFamily": "Courier New",
+                          "eastAsiaFontFamily": "Courier New",
+                          "fontSize": 12,
+                          "color": "#1f2937",
+                          "bold": false,
+                          "italic": false,
+                          "underline": false,
+                          "strike": false
+                        }
+                      ],
+                      "style": {
+                        "align": "left",
+                        "indent": 0,
+                        "lineHeight": 20,
+                        "spacingRule": "exact",
+                        "spaceBefore": 0,
+                        "spaceAfter": 0,
+                        "wordWrap": true,
+                        "widowControl": false
+                      },
+                      "metadata": {}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "object-group",
+      "type": "columns",
+      "level": 0,
+      "runs": [],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {},
+      "columns": {
+        "version": 1,
+        "gap": 8,
+        "horizontalPadding": 0,
+        "minHeight": 40,
+        "layout": "fixed",
+        "responsive": "shrink",
+        "columns": [
+          {
+            "id": "left",
+            "widthRatio": 1,
+            "blocks": [
+              {
+                "id": "group-text",
+                "type": "paragraph",
+                "level": 0,
+                "runs": [
+                  {
+                    "id": "group-text-run",
+                    "text": "Group text",
+                    "fontFamily": "Courier New",
+                    "eastAsiaFontFamily": "Courier New",
+                    "fontSize": 12,
+                    "color": "#1f2937",
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "strike": false
+                  }
+                ],
+                "style": {
+                  "align": "left",
+                  "indent": 0,
+                  "lineHeight": 20,
+                  "spacingRule": "exact",
+                  "spaceBefore": 0,
+                  "spaceAfter": 0,
+                  "wordWrap": true,
+                  "widowControl": false
+                },
+                "metadata": {}
+              }
+            ]
+          },
+          {
+            "id": "right",
+            "widthRatio": 1,
+            "blocks": [
+              {
+                "id": "nested-image",
+                "type": "image",
+                "level": 0,
+                "runs": [],
+                "style": {
+                  "align": "left",
+                  "indent": 0,
+                  "lineHeight": 20,
+                  "spacingRule": "exact",
+                  "spaceBefore": 0,
+                  "spaceAfter": 0,
+                  "wordWrap": true,
+                  "widowControl": false
+                },
+                "metadata": {
+                  "image": {
+                    "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/J5sAAAAASUVORK5CYII=",
+                    "alt": "Nested image",
+                    "width": 18,
+                    "height": 24,
+                    "wrappingStyle": "inline"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tail",
+      "type": "paragraph",
+      "level": 0,
+      "runs": [
+        {
+          "id": "tail-run",
+          "text": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "fontFamily": "Courier New",
+          "eastAsiaFontFamily": "Courier New",
+          "fontSize": 12,
+          "color": "#1f2937",
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "strike": false
+        }
+      ],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {}
+    },
+    {
+      "id": "section-two",
+      "type": "sectionBreak",
+      "level": 0,
+      "runs": [],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {},
+      "sectionBreak": {
+        "type": "continuous",
+        "setup": {
+          "columnCount": 1,
+          "columnGap": 0
+        }
+      }
+    },
+    {
+      "id": "after",
+      "type": "paragraph",
+      "level": 0,
+      "runs": [
+        {
+          "id": "after-run",
+          "text": "Following section",
+          "fontFamily": "Courier New",
+          "eastAsiaFontFamily": "Courier New",
+          "fontSize": 12,
+          "color": "#1f2937",
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "strike": false
+        }
+      ],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true,
+        "widowControl": false
+      },
+      "metadata": {}
+    }
+  ],
+  "comments": {},
+  "metadata": {
+    "documentFlavor": 1,
+    "documentFlavorContract": "univer"
+  }
+}

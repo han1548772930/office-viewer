@@ -6,7 +6,7 @@ import {
   ChartColumnIncreasing, ChartLine, ChartNoAxesColumnIncreasing, ChartNoAxesCombined,
   ClipboardCheck, ClipboardPaste, Clock, Crosshair, DecimalsArrowLeft, DecimalsArrowRight, Expand,
   Database, Filter, FilterX, FunctionSquare, Grid2X2, Group, Image, ImagePlus, Info, Italic, Link, ListFilter, Minimize, PaintBucket, Palette,
-  Pin, PinOff, Redo2, RemoveFormatting, RotateCcw,
+  Pin, PinOff, Printer, Redo2, RemoveFormatting, RotateCcw,
   RotateCw, Search, SearchCode, Settings2, ShieldCheck, Shrink, Sigma, SquareCheck, Strikethrough,
   TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
   WrapText, Percent, ArrowUpRight, CircleDot, Star,
@@ -30,6 +30,9 @@ import { localizeRibbon, type OfficeTranslator } from '../../i18n/office-i18n.ts
 import { sheetClipboardCommandCapability, type SheetClipboardCapabilities } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 import { OPEN_SHEET_RANGE_THEME_OPERATION } from '../../features/sheet-workbench/sheet-range-theme-command.ts'
 import { SHEET_IMAGE_COMMANDS } from '../../features/sheet-images/sheet-image-commands.ts'
+import { SHEET_WATERMARK_COMMANDS } from '../../features/sheet-watermark/sheet-watermark-commands.ts'
+import { SHEET_INSTANCE_WATERMARK_COMMANDS } from '../../features/sheet-watermark/sheet-watermark-instance.ts'
+import { SHEET_PRINT_COMMANDS } from '../../features/sheet-print/sheet-print-commands.ts'
 import SlicerQuickStylePicker from './SlicerQuickStylePicker.vue'
 import { createSheetOutlineContextMenuItem, createSheetOutlineRibbonItem } from '../../features/sheet-outline/sheet-outline-menu.ts'
 import type { SheetOutlineCommandContext } from '../../features/sheet-outline/sheet-outline-command.ts'
@@ -65,6 +68,12 @@ export interface SheetRibbonState {
   imageEditable?: boolean
   backgroundImageEditable?: boolean
   hasBackgroundImage?: boolean
+  watermarkEditable?: boolean
+  printAvailable?: boolean
+  printGridVisible?: boolean
+  instanceWatermarkResettable?: boolean
+  hasWatermark?: boolean
+  instanceWatermarkOverride?: boolean
   painterActive?: boolean
   painterUnavailable?: boolean
   canUndo: boolean
@@ -353,9 +362,14 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-range-protection', '保护范围', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
           shortcutPanelRibbonItem(tr('shortcut-panel.title', '快捷键面板'), state.shortcutPanelOpen),
           featureSearchRibbonItem(tr('feature-search.title', '搜索功能')),
-          button('sheet.command.clear-content', '清除内容', { icon: RemoveFormatting, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
+          { id: 'sheet.menu.print', type: 'menu', title: '打印', icon: Printer, order: .01, showLabel: true, disabled: state.printAvailable === false || !state.hasSheet,
+            gridLayout: { row: 1, column: 3, rowSpan: 2, columnSpan: 2, showLabel: true }, children: [
+              button(SHEET_PRINT_COMMANDS.open, '打印', { icon: Printer, order: 0 }),
+              button(SHEET_PRINT_COMMANDS.openGrid, '分页', { icon: Grid2X2, order: 1, activated: state.printGridVisible }),
+            ] },
+          button('sheet.command.clear-content', '清除内容', { icon: RemoveFormatting, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false, gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }),
           button(OPEN_SHEET_RANGE_THEME_OPERATION, '范围主题', { icon: Palette, order: 4, showLabel: true, disabled: state.rangeThemeEditable === false || !state.hasSheet,
-            gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
+            gridLayout: { row: 1, column: 6, rowSpan: 2, showLabel: true } }),
         ] },
       ],
     },
@@ -499,6 +513,12 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_IMAGE_COMMANDS.deleteBackground, '删除背景图', { icon: RemoveFormatting, disabled: !state.hasBackgroundImage || state.backgroundImageEditable === false }),
             ] },
           { id: 'sheet.operation.set-zoom', commandId: 'sheet.operation.set-zoom', type: 'select', title: '缩放', width: 88, value: state.zoom, valueParams: value => Number(value), gridLayout: { row: 1, column: 3, width: 88, showLabel: true }, options: [50, 75, 100, 125, 150, 175, 200, 400].map(value => ({ label: `${value}%`, value })) },
+          { id: 'sheet.menu.watermark', title: '水印', type: 'menu', icon: Image, order: .75,
+            disabled: !state.hasSheet || state.watermarkEditable === false && state.instanceWatermarkResettable !== true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true }, children: [
+              button(SHEET_WATERMARK_COMMANDS.open, '设置水印', { icon: Settings2, disabled: state.watermarkEditable === false }),
+              button(SHEET_WATERMARK_COMMANDS.remove, '删除工作簿水印', { icon: RemoveFormatting, disabled: !state.hasWatermark || state.watermarkEditable === false }),
+              button(SHEET_INSTANCE_WATERMARK_COMMANDS.reset, '使用工作簿水印', { icon: RotateCcw, hidden: !state.instanceWatermarkOverride, disabled: state.instanceWatermarkResettable === false }),
+            ] },
           { ...button('sheet.operation.toggle-crosshair-highlight', '十字高亮', { icon: Crosshair, activated: state.crosshairEnabled, gridLayout: { row: 2, column: 3 } }), type: 'split', children: [
             ...[
               ['blue', '蓝色', 'rgba(91, 141, 239, 0.18)'], ['teal', '青色', 'rgba(36, 166, 153, 0.18)'],

@@ -41,12 +41,12 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
         const gap = count === settings.columnCount ? settings.columnGap : Math.min(48, page.content.width / (Math.max(1, count) * 2))
         const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(index) ?? 0)
         const prepared: DocumentFlowPageFrame = { ...page, content: { ...page.content, height: Math.max(0, page.content.height - body) },
-          columnCount: Math.max(1, count), columnGap: gap, maximumContentHeight: page.content.height }
+          columnCount: Math.max(1, count), columnGap: gap, ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}), maximumContentHeight: page.content.height }
         frames.set(index, { physical: page, frame: prepared, minimumBody: body })
         return prepared
       }
       const rawNotes: DocumentLayout[] = []
-      const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap },
+      const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap, columnProperties: section.columns },
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
       let pagination: DocumentNoteStoryPagination | undefined
       const flow = new DocumentSectionFlow(scoped, { pageFrame: frame,

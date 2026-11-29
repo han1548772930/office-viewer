@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import type { ImportedOfficeModel } from '../parser/contracts'
 import type { ParserDiagnostic } from '../domain/model'
 import { ParserError, parseOfficeFile } from '../services/wasmAdapter'
+import { openDocumentSnapshotFile } from '../features/document/services/document-snapshot-preparation'
+import { normalizeDocument } from '../features/document/model/document-model'
 
 export const useParserStore = defineStore('parse-task', () => {
   const status = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
@@ -19,9 +21,16 @@ export const useParserStore = defineStore('parse-task', () => {
     message.value = '正在读取 '+file.name
     diagnostics.value = []
     try {
-      const result = await parseOfficeFile(file, { signal: task.signal, onProgress: (progress) => {
+      const options = { signal: task.signal, current: () => token === generation, onProgress: (progress: { message: string }) => {
         if (token === generation) message.value = progress.message
-      } })
+      } }
+      let result: ImportedOfficeModel
+      if (file.name.toLowerCase().endsWith('.office.json')) {
+        const prepared = await openDocumentSnapshotFile(file, options)
+        result = { kind: 'document', model: normalizeDocument(prepared.model), format: 'office-document-snapshot', fileName: file.name,
+          size: file.size, parserVersion: 'internal-snapshot-v1', diagnostics: [], stats: { migratedSections: prepared.migratedSections },
+          capabilities: ['internal-document-snapshot', 'native-section-geometry'], task: prepared.task }
+      } else result = await parseOfficeFile(file, options)
       if (token !== generation) return
       status.value = 'ready'
       message.value = '解析完成'
@@ -29,7 +38,7 @@ export const useParserStore = defineStore('parse-task', () => {
       return result
     } catch (error: unknown) {
       if (token !== generation) return
-      if (error instanceof ParserError && (error.code === 'CANCELLED' || error.code === 'SUPERSEDED')) {
+      if (error instanceof DOMException && error.name === 'AbortError' || error instanceof ParserError && (error.code === 'CANCELLED' || error.code === 'SUPERSEDED')) {
         status.value = 'idle'
         message.value = '已取消'
         return

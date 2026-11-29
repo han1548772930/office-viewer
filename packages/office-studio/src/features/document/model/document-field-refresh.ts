@@ -1,0 +1,32 @@
+/** Native field locks govern cached-result refresh; SDT content locks are separate. */
+export interface DocumentRefreshField {
+  locked?: boolean
+  containsNestedFields?: boolean
+  metadata?: Record<string, unknown>
+}
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+export function documentFieldNativeFlag(field: DocumentRefreshField, key: 'locked' | 'containsNestedFields'): boolean {
+  // Explicit author changes supersede immutable import provenance.
+  if (field[key] !== undefined) return field[key] === true
+  const source = field.metadata?.source
+  const properties = record(source) && record(source.properties) ? source.properties : undefined
+  const value = record(source) ? source[key] ?? properties?.[key] : undefined
+  return value === true || value === 1 || value === '1' || value === 'true'
+}
+
+export function documentFieldRetainsNestedFields(field: DocumentRefreshField): boolean {
+  const source = field.metadata?.source
+  // These ranges are relative to the native cache. Clearing an optional flag
+  // cannot make them safe after replacing that cache.
+  return record(source) && Array.isArray(source.nestedFields) && source.nestedFields.length > 0
+}
+
+export function documentFieldLocked(field: DocumentRefreshField): boolean {
+  return documentFieldNativeFlag(field, 'locked')
+}
+
+export function documentFieldAutomaticRefreshBlocked(field: DocumentRefreshField): boolean {
+  return documentFieldLocked(field) || documentFieldNativeFlag(field, 'containsNestedFields') || documentFieldRetainsNestedFields(field)
+}

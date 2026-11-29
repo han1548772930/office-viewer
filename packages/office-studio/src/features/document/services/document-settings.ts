@@ -8,6 +8,7 @@ import { documentBlockChildContainers } from '../model/document-structural-block
 import { documentStoredBlockHosts } from '../model/document-block-host'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableColumnWidths } from '../model/document-table-style'
+import { documentSectionColumns, validateDocumentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 
 export type DocumentParagraphStylePatch = Partial<DocumentParagraphStyle>
 export type DocumentSectionSetupPatch = Partial<DocumentSectionSetup>
@@ -137,7 +138,7 @@ export function applyDocumentParagraphStylePatch(block: DocumentBlock, patch: Do
 
 export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPatch): void {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Section settings patch must be an object')
-  const fields = new Set(['marginHeader', 'marginFooter', 'width', 'height', 'orientation', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'columnCount', 'columnGap', 'columnSeparator', 'sectionStart', 'pageNumberStart', 'noteProperties', 'suppressEndnotes'])
+  const fields = new Set(['marginHeader', 'marginFooter', 'width', 'height', 'orientation', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'columnCount', 'columnGap', 'columnProperties', 'columnSource', 'columnSeparator', 'sectionStart', 'pageNumberStart', 'noteProperties', 'suppressEndnotes'])
   for (const key of Object.keys(patch)) if (!fields.has(key)) throw new TypeError(`Unsupported section setting: ${key}`)
   for (const value of [patch.marginHeader, patch.marginFooter]) {
     if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 200)) throw new RangeError('Header/footer distance must be between 0 and 200')
@@ -152,8 +153,14 @@ export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPat
   if (patch.width !== undefined && patch.width < 1) throw new RangeError('Section page width must be at least 1 pixel')
   if (patch.height !== undefined && patch.height < 1) throw new RangeError('Section page height must be at least 1 pixel')
   if (patch.pageNumberStart !== undefined && (!Number.isInteger(patch.pageNumberStart) || patch.pageNumberStart < 1)) throw new RangeError('Section page number start must be a positive integer')
-  if (patch.columnCount !== undefined && (!Number.isInteger(patch.columnCount) || patch.columnCount < 1 || patch.columnCount > 12)) throw new RangeError('Section column count must be between 1 and 12')
-  if (patch.columnGap !== undefined && patch.columnGap > 1000) throw new RangeError('Section column gap cannot exceed 1000 pixels')
+  if (patch.columnCount !== undefined && (!Number.isInteger(patch.columnCount) || patch.columnCount < 1 || patch.columnCount > 45)) throw new RangeError('Section column count must be between 1 and 45')
+  if (patch.columnProperties !== undefined) {
+    validateDocumentSectionColumns(patch.columnProperties)
+    if (patch.columnCount !== undefined && patch.columnCount !== patch.columnProperties.length) throw new RangeError('分节栏数与显式栏定义不一致。')
+  }
+  if (patch.columnSource !== undefined && (!patch.columnSource || typeof patch.columnSource !== 'object' || Array.isArray(patch.columnSource)
+    || patch.columnSource.version !== 1 || typeof patch.columnSource.xml !== 'string' || patch.columnSource.xml.length > 1024 * 1024)) throw new TypeError('分节栏来源协议无效。')
+  if (patch.columnGap !== undefined && patch.columnGap > 1e6) throw new RangeError('Section column gap cannot exceed the geometry budget')
   if (patch.suppressEndnotes !== undefined && typeof patch.suppressEndnotes !== 'boolean') throw new TypeError('Section endnote suppression must be boolean')
   if (patch.noteProperties !== undefined) {
     if (!patch.noteProperties || typeof patch.noteProperties !== 'object' || Array.isArray(patch.noteProperties)) throw new TypeError('Section note properties must be an object')
@@ -174,6 +181,10 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
   // section's legacy page fields are also the defaults used by later sections.
   const prospectivePage = { ...model.page }
   const prospectiveSetup = { ...model.sectionSetup }
+  const ownedPatch = cloneModel(patch)
+  const equalIntent = ownedPatch.columnProperties === undefined && (ownedPatch.columnCount !== undefined || ownedPatch.columnGap !== undefined)
+  if (ownedPatch.columnProperties) ownedPatch.columnCount = ownedPatch.columnProperties.length
+  if (equalIntent) { delete prospectiveSetup.columnProperties }
   if (sectionId === DEFAULT_DOCUMENT_SECTION_ID) {
     for (const key of ['width', 'height', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft'] as const) {
       if (patch[key] !== undefined) {
@@ -182,7 +193,7 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
       }
     }
   }
-  const firstSectionPatch = { ...patch }
+  const firstSectionPatch = { ...ownedPatch }
   for (const key of ['width', 'height', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft'] as const) delete firstSectionPatch[key]
   const prospective = {
     ...model,
@@ -190,7 +201,7 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
     sectionSetup: sectionId === DEFAULT_DOCUMENT_SECTION_ID ? { ...prospectiveSetup, ...firstSectionPatch } : model.sectionSetup,
     blocks: sectionId === DEFAULT_DOCUMENT_SECTION_ID ? model.blocks : model.blocks.map(block => block !== section ? block : {
       ...block,
-      sectionBreak: { ...block.sectionBreak!, setup: { ...block.sectionBreak?.setup, ...patch } },
+      sectionBreak: { ...block.sectionBreak!, setup: { ...block.sectionBreak?.setup, ...(equalIntent ? { columnProperties: undefined } : {}), ...ownedPatch } },
     }),
   }
   for (const id of sectionId === DEFAULT_DOCUMENT_SECTION_ID ? documentSectionIds(model) : [sectionId]) documentEffectiveSectionSetup(prospective, id)
@@ -204,11 +215,11 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
     return
   }
   const block = section as DocumentBlock
-  const { sectionStart, ...setupPatch } = patch
+  const { sectionStart, ...setupPatch } = ownedPatch
   block.sectionBreak = {
     ...block.sectionBreak!,
     ...(sectionStart === undefined ? {} : { type: sectionStart }),
-    setup: { ...block.sectionBreak?.setup, ...setupPatch },
+    setup: { ...block.sectionBreak?.setup, ...(equalIntent ? { columnProperties: undefined } : {}), ...setupPatch },
   }
 }
 
@@ -216,11 +227,13 @@ export function documentSectionSetup(model: DocumentModel, sectionId: string): D
   if (!documentSectionIds(model).includes(sectionId)) throw new RangeError(`Unknown document section: ${sectionId}`)
   if (sectionId === DEFAULT_DOCUMENT_SECTION_ID) {
     const setup: DocumentSectionSetup = { ...model.page, columnCount: 1, columnGap: 18, columnSeparator: 'none', pageNumberStart: 1, ...model.sectionSetup }
+    if (setup.columnProperties) setup.columnCount = setup.columnProperties.length
     setup.orientation ??= (setup.width ?? model.page.width) > (setup.height ?? model.page.height) ? 'landscape' : 'portrait'
     return setup
   }
   const block = model.blocks.find(candidate => candidate.id === sectionId)
   const setup: DocumentSectionSetup = { ...model.page, columnCount: 1, columnGap: 18, columnSeparator: 'none', sectionStart: block?.sectionBreak?.type, pageNumberStart: 1, ...block?.sectionBreak?.setup }
+  if (setup.columnProperties) setup.columnCount = setup.columnProperties.length
   setup.orientation ??= (setup.width ?? model.page.width) > (setup.height ?? model.page.height) ? 'landscape' : 'portrait'
   return setup
 }
@@ -232,6 +245,7 @@ export interface EffectiveDocumentSectionSetup {
   columnCount: number
   columnGap: number
   columnSeparator: 'none' | 'line'
+  columns: DocumentSectionColumn[]
   /** Only an explicitly persisted value restarts a later section's numbering. */
   pageNumberStart?: number
   marginHeader: number
@@ -256,13 +270,12 @@ export function documentEffectiveSectionSetup(model: DocumentModel, sectionId: s
   if (![page.width, page.height, contentWidth, contentHeight].every(value => Number.isFinite(value) && value > 0)) {
     throw new RangeError('Section page size and margins must leave a positive finite content area')
   }
-  const columnCount = source.columnCount ?? 1, columnGap = source.columnGap ?? 18
-  if (contentWidth - columnGap * (columnCount - 1) <= 0) throw new RangeError('Section columns and gaps must leave a positive content width')
+  const columns = documentSectionColumns(source, contentWidth), columnCount = columns.length, columnGap = source.columnGap ?? 18
   const explicit = sectionId === DEFAULT_DOCUMENT_SECTION_ID ? model.sectionSetup
     : model.blocks.find(block => block.id === sectionId)?.sectionBreak?.setup
   return {
     sectionId, page, orientation: modern ? (metadata.documentPageOrientation === 'landscape' ? 'landscape' : 'portrait') : source.orientation ?? (page.width > page.height ? 'landscape' : 'portrait'),
-    columnCount, columnGap, columnSeparator: source.columnSeparator ?? 'none',
+    columnCount, columnGap, columns, columnSeparator: source.columnSeparator ?? 'none',
     ...(explicit?.pageNumberStart === undefined ? {} : { pageNumberStart: explicit.pageNumberStart }),
     marginHeader: source.marginHeader ?? 48, marginFooter: source.marginFooter ?? 48,
   }

@@ -27,6 +27,10 @@ mod defined_names;
 mod sheet_names_projection;
 #[path = "xlsx_formula_calendar.rs"]
 mod formula_calendar;
+#[path = "xlsx_calculated_columns.rs"]
+mod calculated_columns;
+#[path = "xlsx_table_theme.rs"]
+mod table_theme;
 #[path = "xlsx_dimensions.rs"]
 mod dimensions;
 #[path = "xlsx_outline.rs"]
@@ -37,6 +41,10 @@ mod conditional_formula;
 mod conditional_source;
 #[path = "xlsx_chart.rs"]
 mod chart;
+#[path = "xlsx_watermark.rs"]
+mod watermark;
+#[path = "xlsx_print.rs"]
+mod print;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -65,6 +73,9 @@ const MAX_COLUMN_INDEX: u32 = 16_383;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkbookInput {
+    #[serde(default)] print_settings: Option<Value>,
+    #[serde(default)] watermark: Option<office_io_common::sheet_watermark::Watermark>,
+    #[serde(default)] office_sheet_watermark_tile: Option<office_io_common::sheet_watermark::WatermarkTile>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -83,11 +94,24 @@ struct WorkbookInput {
     tables: Vec<table::TableInput>,
     #[serde(default)]
     charts: Option<Vec<ChartInput>>,
+    #[serde(default)]
+    range_themes: Map<String, Value>,
+    #[serde(default)]
+    range_theme_order: Option<Vec<String>>,
+    #[serde(default)]
+    native_table_themes: BTreeMap<String, office_io_common::table_theme::NativeStyleSource>,
+    #[serde(skip)]
+    table_theme_catalog: Vec<office_io_common::table_theme::ThemeCatalogEntry>,
+    #[serde(default)]
+    default_style: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
+    #[serde(skip)] print_projection: Option<office_io_common::sheet_print::NativePrint>,
+    #[serde(skip)]
+    filter_date1904: bool,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -471,6 +495,8 @@ struct StyleRegistry {
     num_fmt_ids: HashMap<String, u32>,
     conditional_styles: Vec<String>,
     conditional_style_ids: HashMap<String, usize>,
+    table_styles: BTreeMap<String, String>,
+    default_style: Option<StyleInput>,
 }
 
 impl StyleRegistry {
@@ -497,7 +523,7 @@ impl StyleRegistry {
     }
 
     fn register(&mut self, style: Option<&StyleInput>) -> usize {
-        let key = style_key(style);
+        let key = style_key(style.or(self.default_style.as_ref()));
         if let Some(index) = self.by_key.get(&key) {
             return *index;
         }
@@ -654,10 +680,12 @@ fn normalize_color(value: &str) -> String {
         for ch in upper.chars() { rgb.push(ch); rgb.push(ch); }
         return rgb;
     }
-    if upper.len() == 6 {
+    if upper.len() == 6 && upper.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         format!("FF{upper}")
-    } else if upper.len() == 8 {
+    } else if upper.len() == 8 && upper.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         upper
+    } else if let Ok(([red, green, blue], alpha)) = office_io_common::chart_color::rgba(value) {
+        format!("{:02X}{red:02X}{green:02X}{blue:02X}", (alpha * 255.0).round() as u8)
     } else {
         "FF000000".to_owned()
     }
@@ -894,7 +922,9 @@ fn style_xml(registry: &StyleRegistry) -> String {
     xml_out.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>");
     xml_out.push_str(&format!("<dxfs count=\"{}\">", registry.conditional_styles.len()));
     for style in &registry.conditional_styles { xml_out.push_str(style); }
-    xml_out.push_str("</dxfs><tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleMedium9\"/></styleSheet>");
+    xml_out.push_str(&format!("</dxfs><tableStyles count=\"{}\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleMedium9\">", registry.table_styles.len()));
+    for style in registry.table_styles.values() { xml_out.push_str(style); }
+    xml_out.push_str("</tableStyles></styleSheet>");
     xml_out
 }
 
@@ -1007,7 +1037,7 @@ fn worksheet_xml(
         .auto_filter
         .as_ref()
         .is_some_and(|filter| !filter.columns.is_empty());
-    out.push_str(&outline.sheet_properties_xml(filter_mode)?);
+    out.push_str(&print::sheet_properties(sheet, outline.sheet_properties_xml(filter_mode)?)?);
     out.push_str(&format!(
         "<dimension ref=\"{}:{}\"/>",
         cell_ref(0, 0),
@@ -1115,9 +1145,11 @@ fn worksheet_xml(
         }
         out.push_str("</hyperlinks>");
     }
+    out.push_str(&print::worksheet_xml(sheet));
     if let Some(rel_id) = drawing_rel_id {
         out.push_str(&format!("<drawing r:id=\"{}\"/>", esc(rel_id)));
     }
+    out.push_str(print::worksheet_legacy_xml(sheet));
     let axis_extension = axis.extension_xml(sheet, &out, registry)?;
     let outline_extension = outline.extension_xml(sheet, &out)?;
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
@@ -1420,7 +1452,7 @@ fn cell_xml(
         }
         out.push('>');
         let expression = formula.unwrap_or_default().trim_start_matches('=');
-        out.push_str(&format!("<f>{}</f>", esc(expression)));
+        out.push_str(&format!("<f{}>{}</f>", calculated_columns::xml_attributes(cell, &reference), esc(expression)));
         let cached = if cached_kind == "e" {
             error_text(cell.value.as_ref(), &cell.display)
         } else {
@@ -1762,6 +1794,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let renamed_sheets = sheet_names_projection::prepare(&mut snapshot)?;
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
+    for sheet in &mut workbook.sheets { sheet.filter_date1904 = workbook.date1904; }
     if workbook
         .kind
         .as_deref()
@@ -1837,15 +1870,29 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         auto_filter::validate(sheet)?;
         data_validation::validate_with_budget(sheet, &mut validation_budget)?;
     }
-    let conditional_theme = sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?;
+    let conditional_theme = table_theme::merge_theme(&workbook, sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?)?;
     let mut warnings = Vec::new();
     if renamed_sheets { warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names")); }
     chart::prepare_native_bindings(&mut workbook, &mut warnings)?;
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
+    calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
+    print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
     let mut registry = StyleRegistry::new();
+    if let Some(source) = workbook.default_style.as_ref().filter(|value| value.is_object()) {
+        let style: StyleInput = serde_json::from_value(source.clone()).map_err(|error| ExportError::invalid(format!("invalid workbook default style: {error}")))?;
+        if let Some(font) = &style.font {
+            let font = font_key(font); registry.fonts[0] = font.clone(); registry.font_ids.clear(); registry.font_ids.insert(font, 0);
+        }
+        registry.default_style = Some(style);
+    }
     registry.register(None);
+    table_theme::prepare(&mut workbook, &mut registry)?;
+    let mut prepared_watermark = watermark::prepare(&mut workbook)?;
+    let mut watermark_projections = Vec::new();
+    if let Some(watermark) = &mut prepared_watermark { watermark.write_media(package)?; }
     let sheet_ids = workbook.sheets.iter().map(|sheet| sheet.id.clone()).collect::<Vec<_>>();
     let charts = workbook.charts.as_deref().unwrap_or(&[]);
     let mut chart_index_by_sheet = HashMap::<String, Vec<(usize, usize)>>::new();
@@ -1922,7 +1969,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let drawing_rel_id = (!sheet_charts.is_empty()).then_some("rIdDrawing");
+        let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| watermark.applies_to(sheet));
+        let drawing_rel_id = (!sheet_charts.is_empty() || sheet_watermark.is_some()).then_some("rIdDrawing");
         let (mut content, hyperlinks) =
             worksheet_xml(sheet, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
         let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
@@ -1969,12 +2017,20 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             package.add_relationship(Some(&path), &format!("rIdTable{}", table_index + 1), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table", &format!("../tables/table{}.xml", table_index + 1), false)?;
             let _ = table_path;
         }
-        if !sheet_charts.is_empty() {
+        if !sheet_charts.is_empty() || sheet_watermark.is_some() {
             let drawing_path = format!("xl/drawings/drawing{}.xml", index + 1);
+            let mut drawing_content = drawing_xml(&sheet_charts)?;
+            if let Some(watermark) = sheet_watermark {
+                let shape_id = u32::try_from(sheet_charts.len() + 1).map_err(|_| ExportError::invalid("SHEET_WATERMARK_LIMIT: too many drawing objects"))?;
+                let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
+                let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_WATERMARK_INVALID: drawing owner is incomplete"))?;
+                drawing_content.insert_str(insertion, &anchor); watermark_projections.push(projection);
+                package.add_relationship(Some(&drawing_path), "rIdWatermarkTile", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "../media/officeWatermark.png", false)?;
+            }
             package.add_xml(
                 &drawing_path,
                 "application/vnd.openxmlformats-officedocument.drawing+xml",
-                drawing_xml(&sheet_charts)?,
+                drawing_content,
             )?;
             package.add_relationship(
                 Some(&path),
@@ -2022,7 +2078,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     package.add_xml(
         "xl/styles.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
-        sparkline::apply_indexed_colors(&workbook, style_xml(&registry))?,
+        table_theme::append_catalog(&workbook, sparkline::apply_indexed_colors(&workbook, style_xml(&registry))?)?,
     )?;
     package.add_xml(
         "xl/workbook.xml",
@@ -2040,6 +2096,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         app_properties_xml(&workbook),
     )?;
     package.add_relationship(None, "rIdWorkbook", REL_WORKBOOK, "xl/workbook.xml", false)?;
+    if let Some(watermark) = prepared_watermark { watermark.finish(package, watermark_projections)?; }
+    if let Some(print) = prepared_print { print.finish(package)?; }
     package.add_relationship(None, "rIdCore", REL_CORE, "docProps/core.xml", false)?;
     package.add_relationship(None, "rIdApp", REL_APP, "docProps/app.xml", false)?;
     package.add_relationship(

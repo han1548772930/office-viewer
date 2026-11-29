@@ -55,6 +55,21 @@ impl Package {
         self.add_part(path, content_type, bytes)
     }
 
+    /// Rewrite an already-owned XML part without changing its OPC identity or
+    /// relationships. Used by native page decorations after story generation.
+    pub(crate) fn rewrite_xml(&mut self, path: &str, rewrite: impl FnOnce(&str) -> Result<String, ExportError>) -> Result<(), ExportError> {
+        let key = office_io_common::document_custom_xml::part_name_key(path).map_err(ExportError::invalid)?;
+        let name = self.part_names.get(&key).ok_or_else(|| ExportError::invalid("XML rewrite owner does not exist"))?;
+        let (kind, bytes) = self.parts.get_mut(name).ok_or_else(|| ExportError::invalid("XML rewrite source does not exist"))?;
+        if !kind.eq_ignore_ascii_case("application/xml") && !kind.eq_ignore_ascii_case("text/xml") && !kind.to_ascii_lowercase().ends_with("+xml") {
+            return Err(ExportError::invalid("XML rewrite requires an XML part"));
+        }
+        let source = std::str::from_utf8(bytes).map_err(|error| ExportError::invalid(error.to_string()))?;
+        let next = rewrite(source)?;
+        if next.len() > office_io_common::chart_xml::MAX_XML_BYTES { return Err(ExportError::invalid("XML rewrite exceeds 16 MiB")); }
+        *bytes = next.into_bytes(); Ok(())
+    }
+
     fn add_part(
         &mut self,
         path: &str,

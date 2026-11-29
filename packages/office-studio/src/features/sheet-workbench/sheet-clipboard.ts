@@ -10,7 +10,9 @@ import { sheetClipboardPasteMode } from './sheet-clipboard-command.ts'
 import { moveSheetClipboardCellReferences, moveSheetClipboardDefinedNames, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 import { moveSheetClipboardLinkedRuleReferences, pasteSheetClipboardRangeResources, trimSheetClipboardRangeResources } from './sheet-clipboard-resources.ts'
 import { createSheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
-import { pasteSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
+import { cloneSheetClipboardWorkbookResources, pasteSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
+import { applySheetTableWriteExpansion } from '../sheet-tables/sheet-table-auto-expand.ts'
+import { applyWorkbookTableConfigResources } from './sheet-table-config-resources.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from './sheet-range-command.ts'
 import type { SheetClipboardLocation, SheetClipboardPasteContext, SheetClipboardPastePlan, SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
@@ -170,16 +172,27 @@ export function createSheetClipboardPastePlan(
   if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
   const metadataChanged = JSON.stringify(metadata) !== JSON.stringify(workbook.metadata)
-  const candidate: WorkbookModel = { ...workbook, sheets: workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet), metadata }
-  const workbookResources = pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
+  const candidate: WorkbookModel = cloneModel({ ...workbook, sheets: workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet), metadata })
+  pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
+  if (snapshot.copyType !== 'cut' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
+    // Geometry describes actual writes, including explicit empty cells and
+    // filtered gaps. Diff-only discovery would allow formula fill to replace
+    // a deliberately empty paste value.
+    const expansion = applySheetTableWriteExpansion(candidate, workbook, { sheetId: target.sheetId, source: 'paste', ranges: geometry.ranges,
+      writtenCells: geometry.rows.flatMap(row => geometry.columns.map(column => ({ row, column }))) })
+    for (const tableId of expansion.tableIds) applyWorkbookTableConfigResources(candidate, workbook, tableId)
+  }
+  const finalResources = cloneSheetClipboardWorkbookResources(candidate)
+  const workbookResources = JSON.stringify(finalResources) === JSON.stringify(cloneSheetClipboardWorkbookResources(workbook)) ? undefined : finalResources
   const changes = candidate.sheets.filter(sheet => JSON.stringify(sheet) !== JSON.stringify(workbook.sheets.find(original => original.id === sheet.id)))
   for (const after of changes) {
     const before = workbook.sheets.find(sheet => sheet.id === after.id)!
     const positions = new Set([...Object.keys(before.cells), ...Object.keys(after.cells)])
     for (const key of positions) if (JSON.stringify(before.cells[key]) !== JSON.stringify(after.cells[key])) {
       const cell = after.cells[key] ?? before.cells[key]!
-      if (after.cells[key]?.formula !== before.cells[key]?.formula) includePosition(after.id, cell.row, cell.col)
+      const content = (cell: typeof before.cells[string] | undefined) => [cell?.value ?? null, cell?.formula ?? null, cell?.richText ?? null]
+      if (actualMode !== 'formats' && JSON.stringify(content(after.cells[key])) !== JSON.stringify(content(before.cells[key]))) includePosition(after.id, cell.row, cell.col)
     }
   }
   const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId)
@@ -202,9 +215,11 @@ export function applySheetClipboardPastePlan(draft: WorkbookModel, plan: SheetCl
     if (plan.workbookMetadata === undefined) delete draft.metadata
     else draft.metadata = cloneModel(plan.workbookMetadata)
   }
-  if (plan.workbookResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches'] as const) {
+  if (plan.workbookResources) for (const key of ['tables', 'pivotTables', 'pivotCaches', 'charts', 'slicers', 'slicerCaches', 'rangeThemes'] as const) {
     const resources = plan.workbookResources[key]
     if (resources === undefined) delete draft[key]
     else Object.assign(draft, { [key]: cloneModel(resources) })
   }
+  hydrateSheetTableTotalsStyleDependencies(draft)
 }
+import { hydrateSheetTableTotalsStyleDependencies } from '../sheet-tables/sheet-table-totals-source.ts'

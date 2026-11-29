@@ -8,6 +8,7 @@ import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import { selectionFontPatch } from '../features/document/model/document-font'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
+import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
 import type { FDocument } from '../api/facade'
 import type { DocumentTocLayoutHandle, DocumentTocLayoutSnapshot } from '../api/document-toc-layout'
 import type { DocumentTocDialogEditorHandle } from '../api/document-toc-dialog-editors'
@@ -70,7 +71,8 @@ import { createDocumentNumericPageField } from '../features/document/model/docum
 import type { DocumentScrollOffset, DocumentViewportLocation } from '../features/document/layout/document-viewport'
 import { blocksFromHtml, clampPoint, cloneDocument, collapsedSelection, documentHtml, documentRunFormatPatch, marksAtPoint, normalizeDocument, orderedSelection, runText, runsForTarget, safeUrl, sameTarget, selectedPlainText, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch } from '../features/document/model/document-model'
 import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColorMemory } from '../features/document/services/document-colors'
-import { printDocumentModel } from '../features/document/services/document-print'
+import { useDocumentPrintEditor } from './document/use-document-print-editor'
+import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
 import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../features/document/services/section-header-footer'
 import { editStoryBuffer, replaceStoryRange, storyBuffer, storyDateField, type StoryLocation } from '../features/document/services/story-editor'
@@ -130,6 +132,9 @@ import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange,
 import { documentLayoutForBlockHost } from '../features/document/layout/document-auxiliary-layout'
 import { assertDocumentStoryLocksPreserved } from '../features/document/services/document-story-locks'
 import { permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
+import DocumentWatermarkDialog from './document/DocumentWatermarkDialog.vue'
+import { useDocumentWatermarkEditor } from './document/use-document-watermark-editor'
+import { DOCUMENT_WATERMARK_COMMAND, DOCUMENT_WATERMARK_EDITOR_OPERATION, documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark'
 
 defineOptions({ inheritAttrs: false })
 
@@ -139,7 +144,16 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
+watch([() => props.documentApi, () => props.documentApi?.instanceWatermarkGeneration], () => {
+  instanceWatermark.value = props.documentApi?.getInstanceWatermark()
+}, { immediate: true })
+const effectiveWatermark = computed(() => instanceWatermark.value === undefined ? props.watermark : instanceWatermark.value)
+const watermarkUser = computed(() => {
+  const userId = props.documentApi?.getCurrentUserId() ?? props.permissionUserId
+  return { name: userId, uid: userId, ...props.watermarkUser }
+})
 const { locale: officeLocale, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => props.documentApi?.regionalSettings)
 const documentTranslator = computed(() => createRibbonTranslator(officeLocale.value, 'doc'))
 function t(key: string, fallback = key): string { return documentTranslator.value(key, fallback) }
@@ -411,6 +425,18 @@ const permissionTargets = computed(() => documentPermissionTargetOptions(model.v
 const canManagePermissionRules = computed(() => canManageDocumentPermissions(permissionContext.value))
 const canComment = computed(() => resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
+const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => props.documentApi, permission: () => permissionContext.value,
+  composing: () => !inputStateActive || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
+  apply: watermark => {
+    const feedback = { selectionCurrent: true, error: undefined as string | undefined }
+    if (!execute({ id: DOCUMENT_WATERMARK_COMMAND, watermark }, false, feedback)) throw new Error(feedback.error ?? '当前文档无法应用作者水印。')
+  }, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()) })
+const watermarkEditorDisabled = computed(() => !inputStateActive || documentInputComposing.value
+  || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+    (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
+const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => props.documentApi, permission: () => permissionContext.value,
+  composing: () => !inputStateActive || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
+  pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()) })
 const pageSettingsDisabled = computed(() => !inputStateActive || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const zoomDisabled = computed(() => !inputStateActive || documentInputComposing.value
@@ -749,6 +775,7 @@ const ribbonTabs = computed(() => {
       adjacent: noteAdjacent.value, disabled: !inputStateActive || documentInputComposing.value },
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
     fontList: officeFonts?.value,
+    watermarkDisabled: watermarkEditorDisabled.value,
     characterPreferences: characterPreferences.value,
     lastTextColor: colorMemory.value.color, lastHighlightColor: colorMemory.value.highlight,
     defaultTextColor: DOCUMENT_DEFAULT_TEXT_COLOR, defaultHighlightColor: themeToken.value.colorPrimary,
@@ -1211,7 +1238,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     || ['doc.command.format-text', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
-      'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup'].includes(command.id))
+      'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id))
     && (!inputStateActive || documentInputComposing.value)) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting') activateStoryBlockEditing()
@@ -1229,11 +1256,11 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   const derivedFieldRefresh = (command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields') && command.onOpen === true
   if (documentApi && documentApi.id !== model.value.id) { notify('文档切换尚未完成，请稍后重试。'); return false }
   if ((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && !command.story && currentStoryRange.value) command = { ...command, story: currentStoryRange.value }
-  const targets = command.id === 'docs.command.page-setup' ? []
+  const targets = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND ? []
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
-  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
+  if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
   try {
     if (derivedFieldRefresh && !documentApi) {
       if (command.id !== 'doc.command.refresh-header-footer-fields') return false
@@ -1261,12 +1288,13 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     }
     const nextCommand = !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
     if (documentApi) {
-      const pageInput = command.id === 'docs.command.page-setup' ? documentApi.getInputState() : undefined
-      const pageHistoryGeneration = command.id === 'docs.command.page-setup' ? documentApi.getHistoryGeneration() : undefined
+      const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND
+      const pageInput = globalCommand ? documentApi.getInputState() : undefined
+      const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
       const result = documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
       if (feedback) feedback.modelRevision = result.modelRevision
-      const latestPageInput = command.id === 'docs.command.page-setup' ? documentApi.getInputState() : undefined
-      const pageCurrent = command.id !== 'docs.command.page-setup' || documentApi.getHistoryGeneration() === pageHistoryGeneration
+      const latestPageInput = globalCommand ? documentApi.getInputState() : undefined
+      const pageCurrent = !globalCommand || documentApi.getHistoryGeneration() === pageHistoryGeneration
         && documentApi.getModelRevision() === result.modelRevision && (!pageInput?.valid || latestPageInput?.valid === true
           && latestPageInput.generation === pageInput.generation + (result.changed ? 1 : 0)
           && sameDocumentInputLocation(latestPageInput.location, pageInput.location))
@@ -1287,7 +1315,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     } else {
       const next = cloneDocument(model.value)
       selection.value = applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: selection.value, command: nextCommand }, permissionContext.value)
-      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup')
+      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND)
     }
     if (textInput) {
       const control = editingModel.value.contentControls?.find(control => control.id === command.activeContentControlId)
@@ -1302,7 +1330,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
         storySelection.value = { start: clearedStory.start, end: clearedStory.end }
       }
     }
-    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && !collapsedFormat && !fieldRefresh) standalonePendingMarks.value = {}
+    if (!documentApi && command.id !== 'doc.command.insert-text' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !collapsedFormat && !fieldRefresh) standalonePendingMarks.value = {}
     if (outlineNavigationTarget.value !== (selection.value.focus.cellBlockId ?? selection.value.focus.blockId)) outlineNavigationTarget.value = undefined
     colorMemory.value = rememberDocumentColors(colorMemory.value, command)
     if (command.id === 'doc.command.table-set-background' && typeof command.color === 'string') tableColors.value = { ...tableColors.value, background: command.color }
@@ -2765,7 +2793,8 @@ function setZoom(value: number): boolean {
 }
 function printDocument() {
   if (!canDocumentPermission('print')) return
-  void printDocumentModel(model.value).catch((error: unknown) => notify(error instanceof Error ? error.message : String(error)))
+  if (props.documentApi) props.documentApi.print()
+  else printEditor.open()
 }
 function canDocumentPermission(action: 'edit' | 'copy' | 'comment' | 'print' | 'export', targets: Array<{ scope: 'section' | 'paragraph' | 'entity'; id: string }> = []): boolean {
   const decision = resolveDocumentPermission(model.value.permissionRules ?? [], {
@@ -3267,6 +3296,10 @@ function onRibbonExecute(id: string, params?: unknown) {
     return
   }
   switch (id) {
+    case DOCUMENT_WATERMARK_EDITOR_OPERATION:
+      if (props.documentApi) props.documentApi.openWatermarkEditor()
+      else watermarkEditor.open()
+      break
     case 'doc.operation.insert-table-of-contents':
       if (params && typeof params === 'object' && 'mode' in params && (params.mode === 'automatic' || params.mode === 'custom')) openTocInsertDialog(params.mode)
       break
@@ -3503,7 +3536,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       <Input v-model:value="documentTitle" class="document-name" aria-label="文档名称" variant="borderless" @change="updateTitle" @press-enter="($event.target as HTMLInputElement).blur()" />
       <Tooltip title="打印文档"><Button type="text" aria-label="打印文档" @click="printDocument"><Printer :size="16" /></Button></Tooltip>
       <Button @click="saveDocument"><Save :size="15" />保存</Button>
-      <Upload accept=".doc,.docx,.odt,.txt" :show-upload-list="false" :before-upload="importFile">
+      <Upload accept=".doc,.docx,.odt,.txt,.office.json" :show-upload-list="false" :before-upload="importFile">
         <Button type="primary"><FileUp :size="15" />打开文档</Button>
       </Upload>
     </header>
@@ -3545,6 +3578,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :model="model" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+            :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
             @note-navigation="onNoteCanvasNavigation"
@@ -3608,6 +3642,10 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
     </Modal>
     <DocumentImagePanel :open="imagePanelOpen" :mode="imagePanelMode" :image="imagePanelImage" :editor-key="imagePanelKey" :busy="imagePanelBusy" :error="imagePanelError" :read-only="imagePanelReadOnly"
       @update:open="value => { if (!value) imageEditor.close() }" @apply="imageEditor.apply" @source="imageEditor.choose" @closed="imageEditor.closed" @composing="value => imagePanelComposing = value" />
+    <DocumentWatermarkDialog :request="watermarkEditor.request.value" :busy="watermarkEditor.busy.value" :error="watermarkEditor.error.value"
+      :readonly-reason="watermarkEditor.readonlyReason.value" @apply="watermarkEditor.apply" @cancel="watermarkEditor.cancel" @closed="watermarkEditor.closed" />
+    <DocumentPrintDialog :request="printEditor.request.value" :busy="printEditor.busy.value" :error="printEditor.error.value" :progress="printEditor.progress.value"
+      :readonly-reason="printEditor.readonlyReason.value" @print="printEditor.print" @cancel="printEditor.cancel" @closed="printEditor.closed" />
     <DocumentContentControlPanel v-model:open="contentControlPanelOpen" :selected-control-id="selectedContentControlId" :document-api="documentApi" :read-only="!canEditContextSelection || legacyStoryActive" @error="notify" />
     <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="!inputStateActive || documentInputComposing || legacyStoryActive || !canEditContextSelection" @insert="insertTableFromDialog" />
     <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel" :selection="selection" :permission="permissionContext"

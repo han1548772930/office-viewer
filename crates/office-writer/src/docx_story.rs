@@ -29,7 +29,9 @@ fn snapshot(text: &str, content: &Value, fields: &[&Value]) -> Value {
         Value::Object(properties)
     }).collect::<Vec<_>>();
     let paragraphs = get(content, "paragraphs").as_array().into_iter().flatten().map(|paragraph| {
-        let mut properties = paragraph.as_object().cloned().unwrap_or_default(); properties.remove("metadata"); Value::Object(properties)
+        let mut properties = paragraph.as_object().cloned().unwrap_or_default(); properties.remove("metadata");
+        if let Some(collapsed) = get(paragraph, "metadata").get("headingCollapsed") { properties.insert("headingCollapsed".into(), collapsed.clone()); }
+        Value::Object(properties)
     }).collect::<Vec<_>>();
     let fields = fields.iter().map(|field| {
         let mut properties = field.as_object().cloned().unwrap_or_default(); properties.remove("story"); properties.remove("metadata");
@@ -241,7 +243,7 @@ fn render_paragraph(context: &mut WriteContext<'_>, path: &str, tokens: &[Token<
 pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_type: &str, story: &str, text: &str, fields: &[&Value], supplied: &Value) -> Result<(), ExportError> {
     let root = if story == "header" { "hdr" } else { "ftr" };
     if let Some(blocks) = super::block_hosts::content_blocks(supplied)? {
-        source_guard::validate(supplied, root)?;
+        source_guard::validate_with_controls(supplied, root, &context.controls_by_block)?;
         return context.with_relationship_owner(path, |context| {
             let mut body = context.blocks(blocks, None)?;
             if blocks.is_empty() { body.push_str("<w:p><w:r><w:t></w:t></w:r></w:p>"); }
@@ -333,6 +335,7 @@ pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_ty
         let runs = render_paragraph(context, path, &paragraph.tokens, &locks, paragraph.start, paragraph.end, paragraph.empty_style, &mut next_relation)?;
         let generated = default_styles::paragraph_properties(paragraph.style);
         let properties = context.source_styles.story_paragraph_properties(&generated, paragraph.style, paragraph.provenance).map_err(ExportError::invalid)?;
+        let properties = super::heading_writer::properties(properties, paragraph.provenance)?;
         body.push_str(&format!("<w:p>{properties}{runs}</w:p>"));
     }
     context.package.add_xml(path, content_type, format!("{}<w:{root} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{body}</w:{root}>", xml::DECL))

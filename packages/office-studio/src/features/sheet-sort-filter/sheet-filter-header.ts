@@ -1,4 +1,5 @@
-import type { SheetAutoFilter } from '../../domain/model.ts'
+import type { SheetAutoFilter, SheetTableModel } from '../../domain/model.ts'
+import { sheetTableHeaderFilterVisible } from '../sheet-tables/sheet-table-filter.ts'
 import type { RenderRect } from '../../rendering/contracts.ts'
 import { intersectRect } from '../../rendering/geometry.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
@@ -14,6 +15,17 @@ export interface SheetFilterHeaderControl {
   disabled: boolean
   rect: RenderRect
   clipPath: string
+  tableId?: string
+}
+
+export function sheetTableFilterHeaderControls(geometry: SpreadsheetGeometry, viewport: GridViewport, tables: readonly SheetTableModel[],
+  canOpen: (table: SheetTableModel, column: number) => boolean): SheetFilterHeaderControl[] {
+  return tables.flatMap(table => {
+    if (!table.showHeaderRow || table.showAutoFilter === false) return []
+    return sheetFilterHeaderControls(geometry, viewport, { range: table.range, columns: table.autoFilter?.columns ?? {}, filteredRows: [] },
+      column => canOpen(table, column)).filter(control => sheetTableHeaderFilterVisible(table, control.column))
+      .map(control => ({ ...control, key: `table:${table.id}:${control.key}`, tableId: table.id }))
+  })
 }
 
 /** Only visible filter-heading cells receive controls; frozen panes share the same cell transform. */

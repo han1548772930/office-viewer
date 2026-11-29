@@ -44,6 +44,7 @@ import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/control
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
 
 export interface DocumentRibbonContext {
+  watermarkDisabled?: boolean
   latex?: DocumentLatexRibbonContext
   structuredBlock?: DocumentStructureRibbonContext
   notes?: DocumentNoteRibbonContext
@@ -312,6 +313,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { id: 'doc-insert-extensions', title: '更多', order: 3, items: [
       action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
       action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
+      action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 2, disabled: context.watermarkDisabled,
+        showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
     { id: 'view', title: '视图', order: 2, groups: [

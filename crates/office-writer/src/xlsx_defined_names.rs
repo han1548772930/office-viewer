@@ -58,6 +58,10 @@ pub(super) fn write(workbook: &WorkbookInput, safe_names: &[String]) -> Result<S
                     .and_then(Value::as_str).filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| ExportError::invalid("defined name is missing its reference or expression"))?;
                 let scope = read_scope(workbook, safe_names, map, sheet_scope, local)?;
+                // Native print definitions have one owner. An explicit empty
+                // author area/title removes an imported reserved definition.
+                if scope.is_some_and(|index| workbook.sheets[index].print_projection.is_some())
+                    && [office_io_common::sheet_print::PRINT_AREA, office_io_common::sheet_print::PRINT_TITLES].iter().any(|reserved| reserved.eq_ignore_ascii_case(name)) { continue; }
                 let next = DefinedName { name: name.to_owned(), reference: reference.trim_start_matches('=').to_owned(), scope,
                     hidden: map.get("hidden").and_then(Value::as_bool).unwrap_or(false),
                     comment: map.get("comment").and_then(Value::as_str).map(str::to_owned) };
@@ -80,6 +84,11 @@ pub(super) fn write(workbook: &WorkbookInput, safe_names: &[String]) -> Result<S
     };
     read(workbook.metadata.as_ref(), None)?;
     for (index, sheet) in workbook.sheets.iter().enumerate() { read(sheet.metadata.as_ref(), Some(index))?; }
+    for (index, sheet) in workbook.sheets.iter().enumerate() {
+        if let Some(print) = &sheet.print_projection { for (name, reference) in &print.defined_names {
+            names.push(DefinedName { name:name.clone(), reference:reference.clone(), scope:Some(index), hidden:false, comment:None });
+        } }
+    }
     if names.is_empty() { return Ok(String::new()); }
     let mut output = String::from("<definedNames>");
     for item in names {

@@ -2,6 +2,7 @@ import type { SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../domain
 import { cloneModel } from '../domain/serialization.ts'
 import { conditionalFormatSerializedSize, conditionalFormatUtf8Size } from '../features/conditional-formatting/conditional-format-source-budget.ts'
 import { formulaCalendarSerial } from '../features/formula/formula-import-context.ts'
+import { sheetTableTotalsSourceCells } from '../features/sheet-tables/sheet-table-totals-source.ts'
 import type { FormulaCalendarSourceDto } from './contracts.ts'
 import { restoreWorkbookTableIdentities } from './workbookTableIdentity.ts'
 
@@ -264,6 +265,10 @@ export function applyWorkbookFormulaCalendarSource(workbook: WorkbookModel, rawS
       } else if (rawFormula !== formula(saved.formula)) { unmatched++; continue }
       const restoredFormula = formula(saved.formula)
       const metadata = { ...cell.metadata }
+      for (const key of ['nativeFormula', 'tableCalculatedColumn', 'unresolvedNativeFormula']) {
+        const marker = metadata[key]
+        if (object(marker) && marker.formula === cell.formula) metadata[key] = { ...marker, formula: restoredFormula }
+      }
       if (saved.formulaSource) metadata.chartDependencyFormulaSource = { ...saved.formulaSource, formula: restoredFormula,
         ...(saved.formulaSource.aliasSheetId ? { aliasSheetId: idMap.get(saved.formulaSource.aliasSheetId) } : {}) }
       if (saved.dateSource) {
@@ -276,9 +281,19 @@ export function applyWorkbookFormulaCalendarSource(workbook: WorkbookModel, rawS
       staged.push({ sheet: native.sheet, cell, next: { ...cell, formula: restoredFormula, metadata } })
     }
   }
+  // Hidden footer cells already carry their current authored expression in the
+  // admitted table source. Only rebind the import identity; replacing that
+  // expression from a calendar snapshot would revive stale provenance.
+  const hidden = workbook.sheets.flatMap(sheet => sheetTableTotalsSourceCells(workbook, sheet.id)).flatMap(cell => {
+    const marker = cell.metadata?.chartDependencyFormulaSource
+    if (!object(marker) || marker.version !== 1 || marker.formula !== cell.formula || typeof marker.aliasSheetId !== 'string') return []
+    const aliasSheetId = idMap.get(marker.aliasSheetId)
+    if (aliasSheetId === undefined) invalid('hidden footer calculation alias owner is missing')
+    return [{ cell, next: { ...cell, metadata: { ...cell.metadata, chartDependencyFormulaSource: { ...marker, aliasSheetId } } } }]
+  })
   const removable = new Set<string>()
   const helperIds = new Set(source.helpers.map(helper => idMap.get(helper.sheetId)).filter((id): id is string => id !== undefined))
-  const retainedAliasOwner = staged.some(({ next }) => {
+  const retainedAliasOwner = [...staged, ...hidden].some(({ next }) => {
     const marker = next.metadata?.chartDependencyFormulaSource
     return object(marker) && typeof marker.aliasSheetId === 'string' && helperIds.has(marker.aliasSheetId)
   })
@@ -291,6 +306,7 @@ export function applyWorkbookFormulaCalendarSource(workbook: WorkbookModel, rawS
   const remaining = workbook.sheets.filter(sheet => !removable.has(sheet.id))
   if (!remaining.length || !remaining.some(sheet => sheet.visible)) removable.clear()
   for (const { sheet, cell, next } of staged) sheet.cells[cell.id] = next
+  for (const { cell, next } of hidden) cell.metadata = next.metadata
   for (const entry of source.sheets) {
     const sheet = byName.get(entry.name.toLowerCase())?.sheet
     if (sheet && entry.import) sheet.metadata = { ...sheet.metadata, chartDependencyImport: entry.import }

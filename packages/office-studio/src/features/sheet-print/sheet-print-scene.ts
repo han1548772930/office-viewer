@@ -1,0 +1,77 @@
+import type { WorkbookModel } from '../../domain/model.ts'
+import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import type { DrawCommand, RenderRect, RenderScene } from '../../rendering/contracts.ts'
+import { intersectRect } from '../../rendering/geometry.ts'
+import { createSpreadsheetScene } from '../../rendering/spreadsheet/scene.ts'
+import { columnLabel } from '../../rendering/spreadsheet/layout.ts'
+import { sheetImageDrawCommands, sheetImagePaneLayouts } from '../sheet-images/sheet-image-layout.ts'
+import { drawingPaintOrder } from '../drawing-groups/index.ts'
+import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
+import { paintSheetWatermarkViewport, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
+import { sheetPrintHeaderFooterCommands } from './sheet-print-header-footer.ts'
+import { SheetPrintError } from './sheet-print-model.ts'
+import type { SheetPrintPage, SheetPrintPlan, SheetPrintTaskOptions } from './sheet-print-layout.ts'
+import { assertSheetPrintTask } from './sheet-print-layout.ts'
+
+export interface SheetPrintSceneResources {
+  workbook: WorkbookModel; plan: SheetPrintPlan; now: Date; locale?: string
+  imageSource(resource: SheetImageResource): CanvasImageSource | undefined
+  canViewCell?(sheetId: string, row: number, column: number): boolean
+  canReadSource?(sheetId: string, range: import('../../domain/model.ts').CellRange): boolean
+  checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
+  overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
+  watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
+}
+export interface SheetPrintPageScene { scene: RenderScene; dispose(): void }
+function project(command: DrawCommand, from: RenderRect, to: RenderRect): DrawCommand | undefined {
+  const clip = intersectRect(command.clip ?? from, from)
+  if (clip.width <= 0 || clip.height <= 0) return undefined
+  const dx = to.x - from.x, dy = to.y - from.y, matrix = command.matrix ?? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+  return { ...command, matrix: { ...matrix, e: matrix.e + dx, f: matrix.f + dy }, clip: { ...clip, x: clip.x + dx, y: clip.y + dy } }
+}
+export function createSheetPrintPageScene(resources: SheetPrintSceneResources, page: SheetPrintPage, options: SheetPrintTaskOptions & { watermarkPixelRatio?: number; watermarkCanvas?: HTMLCanvasElement; watermarkVersion?: number } = {}): SheetPrintPageScene {
+  assertSheetPrintTask(options)
+  const sheet = resources.plan.sheets.get(page.sheetId)
+  if (!sheet) throw new SheetPrintError('SHEET_PRINT_SOURCE', '分页对应的工作表不存在。')
+  const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
+    drawingOrder = drawingPaintOrder(createSheetDrawingScene(resources.workbook, page.sheetId))
+  let cells = 0
+  for (const fragment of page.fragments) {
+    const rows = geometry.rows.visible(fragment.sourceY, fragment.sourceY + fragment.rect.height / page.scale, fragment.range.startRow, fragment.range.endRow + 1),
+      columns = geometry.columns.visible(fragment.sourceX, fragment.sourceX + fragment.rect.width / page.scale, fragment.range.startCol, fragment.range.endCol + 1)
+    cells += rows.length * columns.length
+    if (cells > 250000) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单页可见单元格超过绘制预算，请调整适页或打印区域。')
+    const from = { x: geometry.headerWidth, y: geometry.headerHeight, width: fragment.rect.width, height: fragment.rect.height },
+      viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
+      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport), resources.imageSource),
+      scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true,
+        region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
+        canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,
+        checkboxStaticState: resources.checkboxState ? (row, col) => resources.checkboxState!(page.sheetId, row, col) : undefined,
+        sparklineContext: { sheets: resources.plan.sourceSheets, metadata: resources.workbook.metadata,
+          canReadSource: resources.canReadSource ? (source, range) => resources.canReadSource!(source.id, range) : undefined },
+      })
+    for (const command of scene.commands) { const projected = project(command, from, fragment.rect); if (projected) commands.push(projected) }
+    if (page.render.rowColumnHeadings) {
+      const firstX = Math.min(...page.fragments.map(item => item.rect.x)), firstY = Math.min(...page.fragments.map(item => item.rect.y))
+      if (fragment.rect.x === firstX) for (const row of rows) commands.push({ kind: 'text', text: String(row + 1), x: firstX - 7,
+        y: fragment.rect.y + (geometry.rows.offset(row) - fragment.sourceY + geometry.rows.size(row) / 2) * page.scale,
+        font: '11px Arial', color: '#1f2937', align: 'right', baseline: 'middle', clip: { x: firstX - 40, y: fragment.rect.y, width: 40, height: fragment.rect.height } })
+      if (fragment.rect.y === firstY) for (const column of columns) commands.push({ kind: 'text', text: columnLabel(column),
+        x: fragment.rect.x + (geometry.columns.offset(column) - fragment.sourceX + geometry.columns.size(column) / 2) * page.scale, y: firstY - 11,
+        font: '11px Arial', color: '#1f2937', align: 'center', baseline: 'middle', clip: { x: fragment.rect.x, y: firstY - 22, width: fragment.rect.width, height: 22 } })
+    }
+    assertSheetPrintTask(options)
+  }
+  commands.push(...sheetPrintHeaderFooterCommands({ page, workbookName: resources.workbook.name, now: resources.now, locale: resources.locale }))
+  let watermarkCanvas: HTMLCanvasElement | undefined
+  try {
+    const tile = resources.watermark(page)
+    if (tile) {
+      watermarkCanvas = options.watermarkCanvas ?? document.createElement('canvas'); paintSheetWatermarkViewport(watermarkCanvas, tile, page.size.w, page.size.h, options.watermarkPixelRatio)
+      commands.push({ kind: 'image', x: 0, y: 0, width: page.size.w, height: page.size.h, source: watermarkCanvas, sourceVersion: options.watermarkVersion })
+    }
+    assertSheetPrintTask(options)
+    return { scene: { width: page.size.w, height: page.size.h, background: '#ffffff', commands }, dispose() { if (watermarkCanvas && !options.watermarkCanvas) { watermarkCanvas.width = watermarkCanvas.height = 1; watermarkCanvas = undefined } } }
+  } catch (reason: unknown) { if (watermarkCanvas && !options.watermarkCanvas) watermarkCanvas.width = watermarkCanvas.height = 1; throw reason }
+}

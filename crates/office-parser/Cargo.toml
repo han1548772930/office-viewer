@@ -25,6 +25,9 @@ wasm-bindgen-futures = "0.4.80"
 [dev-dependencies]
 office-writer = { path = "../office-writer" }
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+
 [profile.release]
 opt-level = "s"
 lto = true

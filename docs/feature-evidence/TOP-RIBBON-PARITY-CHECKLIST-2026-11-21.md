@@ -14,6 +14,10 @@ Microsoft 资料审阅日期：2026-11-21，主要以 Microsoft 365 桌面版公
 - 本地数值统计 `createSheetRibbon` / `createDocumentRibbon` 的常规根声明，包含条件隐藏项；Sheets 函数根按当前目录的 8 个真实类别加常用七项投影展开，共 9 根。嵌入组件缺省 classic，示例缺省 grid，两种变体共享 schema。额外入口仍计入本地数量，但不因此认为与上游功能等价；整组进入 More 不增加入口数。
 - Univer 商业 Pro 插件实现源码不在固定检出中。Pro 清单依据项目的公开功能规格和已有 feature ID，不把推测的闭源按钮登记为上游源码事实。
 
+### 2026-11-29 水印冻结点续接
+
+此前日期的表格为历史静态快照。当前水印批在 Sheets View / Display 增加本地扩展根1、子项3：`sheet.menu.watermark`，grid r1c4 跨两行，classic 在背景后；固定 watermark plugin 无已装配 Ribbon 根。该冻结点本地常规根为 Sheets73/Docs54，函数仍215/8类；固定OSS仍Sheets63/Docs38。Docs实例水印、连续节对象与来源行重排不增加根。新增打印/作者水印入口正在下一批开发，冻结后单列，不能将本段当运行态可见总数或完整功能完成证明。详见[Sheets水印清点](SHEET-19-watermark-2026-11-29.md)、[共享实例与Office边界](SHEET-19-29-COMMON-05-instance-watermark-office-2026-11-29.md)及[Docs实例层](DOC-20-instance-watermark-canvas-2026-11-29.md)。全部新增草稿仍未运行，65组保持未验收。
+
 ## Univer 固定入口统计
 
 ### 全量功能 ID 统计（含 Pro）

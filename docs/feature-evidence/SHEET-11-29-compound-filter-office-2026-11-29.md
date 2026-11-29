@@ -27,6 +27,6 @@ Office公开语义另按2026-11-29查阅的微软[筛选说明](https://support.
 
 日期分组树、compound 与 wildcard 的运行、历史、浏览器和 Office 独立重开均未验收；标准 native dateGroupItem、任意字面 wildcard、Top10/动态筛选等适配与大型 Worker 筛选仍需继续推进。
 
-本轮共享复核另确认既有值筛选的 `selectionMode`、`recordSelection`、`recordDate1904` 在TS仍保留，但Rust的Values变体目前只包含selectedItems，尚不能宣称这些扩展字段已完成原生Office往返；后续需同步扩展读写快照及相应原生表示/诊断。该既有缺口与本轮新增compound快照分别记录。
+本轮共享复核时既有值筛选的 `selectionMode`、`recordSelection`、`recordDate1904` 在TS保留，而Rust的Values变体仅包含selectedItems；随后同日已在[表格与成员保存续批](SHEET-11-18-29-table-filter-persistence-2026-11-29.md)补共用DTO、完整项目快照及原生表示/诊断。此处是发现时间的边界记录，不能继续把它当成当前完全未实施；新的Office独立往返仍未验收。
 
 主线新增 [4 个共享边界契约草稿](../../packages/office-studio/tests/sheet-filter-boundaries.contract.test.mjs)，以及 [6 个 Rust 读写草稿](../../crates/office-parser/src/sheet_filter_roundtrip_tests.rs)，覆盖双条件完整重开、外部 join 失效指纹、原生表达限制、非法结构、wildcard/tilde 与无法投影的字面模式。另保留本轮两个 normalizer/cache 草稿，均未运行。WASM 构建例外与 Vite 修复验证独立记录在 [COMMON-11](COMMON-11-wasm-build-and-vite-import-2026-11-29.md)，不提升上述功能验收状态。

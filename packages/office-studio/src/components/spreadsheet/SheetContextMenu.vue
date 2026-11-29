@@ -38,6 +38,7 @@ const props = defineProps<{
   clipboardCapabilities?: SheetClipboardCapabilities
   sparkline?: SheetContextMenuContext['sparkline']
   outline?: SheetContextMenuContext['outline']
+  table?: SheetContextMenuContext['table']
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]

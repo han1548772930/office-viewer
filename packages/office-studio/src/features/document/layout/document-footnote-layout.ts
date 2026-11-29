@@ -62,11 +62,12 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
         if (maximum <= 0) throw new RangeError('脚注分隔内容和续页提示需要留下正的注释高度。')
         const body = Math.min(Math.max(0, page.content.height - 1), minimumBody.get(physical) ?? 0)
         const content = { x: page.content.x, y: page.content.y + prefix, width: page.content.width, height: Math.max(0, maximum - body) }
-        const prepared: DocumentFlowPageFrame = { ...page, content, columnCount: Math.max(1, count), columnGap: gap, maximumContentHeight: maximum }
+        const prepared: DocumentFlowPageFrame = { ...page, content, columnCount: Math.max(1, count), columnGap: gap,
+          ...(label.settings.columnCount === 0 ? { columnProperties: settings.columns } : {}), maximumContentHeight: maximum }
         frames.set(physical, { physical: page, frame: prepared, separator, notice, minimumBody: body })
         return prepared
       }
-      const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap },
+      const scoped: DocumentModel = { ...model, blocks: [], sectionSetup: { columnCount: section.columnCount, columnGap: section.columnGap, columnProperties: section.columns },
         sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined }
       current = { flow: new DocumentSectionFlow(scoped, { pageFrame: frame }), frames, content: [], first: label }
       streams.push(current)

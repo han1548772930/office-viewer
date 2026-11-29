@@ -1,0 +1,96 @@
+{
+  "kind": "document",
+  "id": "legacy-section-snapshot",
+  "name": "?????",
+  "modified": false,
+  "wordCount": 240,
+  "defaultStyle": {
+    "version": 1,
+    "text": {
+      "fontFamily": "Aptos",
+      "eastAsiaFontFamily": "Aptos",
+      "fontSize": 11,
+      "color": "#1f2937",
+      "bold": false,
+      "italic": false,
+      "underline": false,
+      "strike": false
+    },
+    "paragraph": {
+      "align": "left",
+      "indent": 0,
+      "lineHeight": 20,
+      "spacingRule": "exact",
+      "spaceBefore": 0,
+      "spaceAfter": 0,
+      "wordWrap": true
+    }
+  },
+  "page": {
+    "width": 440,
+    "height": 500,
+    "marginTop": 40,
+    "marginBottom": 40,
+    "marginLeft": 40,
+    "marginRight": 40
+  },
+  "blocks": [
+    {
+      "id": "body",
+      "type": "paragraph",
+      "level": 0,
+      "runs": [
+        {
+          "id": "body-run",
+          "text": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "fontFamily": "Aptos",
+          "eastAsiaFontFamily": "Aptos",
+          "fontSize": 11,
+          "color": "#1f2937",
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "strike": false
+        }
+      ],
+      "style": {
+        "align": "left",
+        "indent": 0,
+        "lineHeight": 20,
+        "spacingRule": "exact",
+        "spaceBefore": 0,
+        "spaceAfter": 0,
+        "wordWrap": true
+      },
+      "metadata": {
+        "retained": "current-body"
+      }
+    }
+  ],
+  "sectionSetup": {
+    "columnCount": 2,
+    "columnGap": 20
+  },
+  "comments": {},
+  "metadata": {
+    "geometryStatus": "native-section-geometry-partial",
+    "source": {
+      "sectionLayout": [
+        {
+          "startNodeIndex": 0,
+          "headerSections": [],
+          "footerSections": [],
+          "sectionPropertiesXml": "<w:sectPr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:f=\"urn:future\"><w:cols w:equalWidth=\"0\" w:num=\"2\" w:space=\"300\" f:flag=\"keep\"><w:col w:w=\"1500\" w:space=\"300\"/><w:col w:w=\"3600\"/></w:cols></w:sectPr>",
+          "geometry": {
+            "version": 1,
+            "columnCount": 2,
+            "columnGap": 20,
+            "unsupportedFeatures": [
+              "explicitSectionColumnWidths"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

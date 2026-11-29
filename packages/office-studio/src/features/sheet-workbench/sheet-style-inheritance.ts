@@ -7,8 +7,9 @@ import { mapSheetAxisIndex, sheetAxisMaximum, type SheetAxisEdit } from '../../d
 import { transformSheetAxisSpans } from '../../domain/sheet-axis-transform.ts'
 import { normalizeSheetBorderColor, normalizeSheetBorderStyle } from './sheet-cell-border.ts'
 import { resolveSheetRangeThemeStyle, type SheetRangeThemeSheet } from './sheet-range-theme-resolver.ts'
+import { resolveSheetTableStyle } from '../sheet-tables/sheet-table-style.ts'
 
-export type SheetStyleContext = Pick<WorkbookModel, 'defaultStyle' | 'styles' | 'rangeThemes' | 'tables'>
+export type SheetStyleContext = Pick<WorkbookModel, 'defaultStyle' | 'styles' | 'rangeThemes' | 'tables'> & { includeTableStyles?: boolean }
 export type SheetStyleSheet = Pick<SpreadsheetSheet, 'defaultStyle' | 'rowStyles' | 'columnStyles' | 'rowStyleSpans' | 'columnStyleSpans' | 'rowStylePriority'> & SheetRangeThemeSheet
 export type SheetStyleProperty = SheetCellStyleProperty
 export type SheetStyleInput = SheetStyleSource | Record<string, unknown>
@@ -71,7 +72,8 @@ export function sheetInheritedCellStyle(sheet: SheetStyleSheet, row: number, col
   const columnStyle = resolveSheetStyleSource(sheetAxisStyleSource(sheet, 'column', col), context)
   return composeSheetCellStyles(resolveSheetStyleSource(context.defaultStyle, context), resolveSheetStyleSource(sheet.defaultStyle, context),
     ...(sheet.rowStylePriority === false ? [rowStyle, columnStyle] : [columnStyle, rowStyle]),
-    resolveSheetRangeThemeStyle(sheet, row, col, context), resolveSheetStyleSource(themeStyle, context))
+    resolveSheetRangeThemeStyle(sheet, row, col, context), context.includeTableStyles === false ? undefined : resolveSheetTableStyle(sheet, row, col, context),
+    resolveSheetStyleSource(themeStyle, context))
 }
 
 export function sheetAxisStyleSource(sheet: SheetStyleSheet, axis: 'row' | 'column', index: number): SheetStyleSource | undefined {
@@ -82,6 +84,7 @@ export function sheetAxisStyleSource(sheet: SheetStyleSheet, axis: 'row' | 'colu
 export function hasInheritedSheetStyle(sheet: SheetStyleSheet, row: number, col: number, context: SheetStyleContext = {}, themeStyle?: SheetStyleSource): boolean {
   return context.defaultStyle != null || sheet.defaultStyle != null || sheetAxisStyleSource(sheet, 'row', row) != null
     || sheetAxisStyleSource(sheet, 'column', col) != null || themeStyle != null || resolveSheetRangeThemeStyle(sheet, row, col, context) != null
+    || context.includeTableStyles !== false && resolveSheetTableStyle(sheet, row, col, context) != null
 }
 
 type SheetCellStyleData = Pick<SpreadsheetCell, 'style' | 'authoredStyle' | 'authoredStyleReference' | 'clearedStyleProperties' | 'themeStyle'>

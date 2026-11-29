@@ -33,8 +33,12 @@ pub enum DocumentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_watermark: Option<Value>,
     #[serde(flatten)]
     pub document: StructuredDocument,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_tab_stop_twips: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub numbering_definitions: Option<serde_json::Value>,
     pub section_layout: Vec<DocumentSectionLayoutPayload>,
@@ -187,7 +191,49 @@ pub struct DocumentSectionLayoutPayload {
     pub note_properties: Option<office_io_common::document_note_source::DocumentSectionNoteProperties>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suppress_endnotes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<DocumentSectionGeometryPayload>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentSectionGeometryPayload {
+    pub version:u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_top:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_right:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_bottom:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_left:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_count:Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_gap:Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_separator:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_properties:Option<Vec<DocumentSectionColumnPayload>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_source:Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_number_start:Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_start:Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_features:Vec<String>,
+}
+
+#[derive(Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct DocumentSectionColumnPayload{pub width:f64,pub padding_end:f64}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -362,6 +408,18 @@ impl ParseFailure {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print_settings: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<office_io_common::sheet_watermark::Watermark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_font: Option<Value>,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub range_themes: serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub range_theme_order: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub native_table_themes: std::collections::BTreeMap<String, office_io_common::table_theme::NativeStyleSource>,
     pub sheets: Vec<SheetPayload>,
     pub pivot_tables: Vec<Value>,
     pub tables: Vec<Value>,
@@ -637,11 +695,27 @@ pub struct CellPayload {
     pub cached_data_type: Option<String>,
     pub display: String,
     pub formula: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_formula: Option<NativeCellFormulaPayload>,
     pub style: Option<StylePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_style_properties: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authored_style: Option<Value>,
     pub rich_text: Vec<RichTextRunPayload>,
     pub hyperlink: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sparkline: Option<SparklinePayload>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCellFormulaPayload {
+    #[serde(rename = "type")]
+    pub formula_type: String,
+    pub reference: String,
+    pub formula: String,
+    pub attributes: std::collections::BTreeMap<String, String>,
 }
 
 pub use office_io_common::sparkline_io::SparklineSpec as SparklinePayload;
@@ -769,6 +843,12 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            print_settings: None,
+            watermark: None,
+            default_font: None,
+            range_themes: serde_json::Map::new(),
+            range_theme_order: Vec::new(),
+            native_table_themes: std::collections::BTreeMap::new(),
             formula_calendar_source: None,
             sheets: Vec::new(),
             pivot_tables: Vec::new(),
