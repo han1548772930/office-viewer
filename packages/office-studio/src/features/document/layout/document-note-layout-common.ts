@@ -16,6 +16,7 @@ import { intersectTableRect, measureDocumentTable, translateTableLine, translate
 import { paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect } from './document-layout-types'
+import { documentShapeLayoutContext } from './document-shape-layout'
 
 export function createDocumentFlowResult(flow: DocumentSectionFlow): DocumentLayout {
   return { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [],
@@ -53,7 +54,7 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
   if (block.type === 'divider') return block.style.spaceBefore + 18
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
-    { references: display.references, leading: display.leadingLabels?.get(block.id) })[0]!
+    { ...display, leading: display.leadingLabels?.get(block.id) })[0]!
   return block.style.spaceBefore + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
 }
 
@@ -81,7 +82,7 @@ export class DocumentNoteDecorationLayout {
     const host: DocumentAuxiliaryBlockHost = { kind: 'noteDecoration', noteKind: kind, decoration }
     const content = migrateDocumentStoryBlocks(cloneModel(source), [], host, documentDefaultStyle(this.model))
     const laidOut = createDocumentFlowResult(flow)
-    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer)
+    appendDocumentBlocks(content.blocks!, flow, laidOut, this.measurer, { textDisplay: documentShapeLayoutContext(this.model) })
     const fragments = documentFlowContentFragments(laidOut, flow, host, sectionId).map(fragment => ({
       x: fragment.x, y: fragment.y, width: fragment.width, height: fragment.height, page: fragment.page,
       noteKind: kind, kind: decoration, continuedBefore: fragment.continuedBefore, continuedAfter: fragment.continuedAfter,
@@ -107,7 +108,7 @@ export class DocumentNoteDecorationLayout {
       content: { x: 0, y: 0, width, height: Number.POSITIVE_INFINITY }, sectionId, orientation: setup.orientation,
       pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Number.POSITIVE_INFINITY }) })
     const result = createDocumentFlowResult(flow)
-    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer)
+    appendDocumentBlocks(scoped.blocks, flow, result, this.measurer, { textDisplay: documentShapeLayoutContext(this.model) })
     const measured: LayoutNoteDecoration = { x: 0, y: 0, width, height: Math.max(0, flow.cursor), page: 0, noteKind: kind, kind: decoration,
       lines: result.lines, cells: result.cells, images: result.images, dividers: result.dividers, tableFragments: result.tableFragments ?? [] }
     if (!Number.isFinite(measured.height)) throw new RangeError('注释分隔内容产生了无效的排版高度。')

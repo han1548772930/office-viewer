@@ -1,6 +1,7 @@
 import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentModel, type DocumentPageField, type DocumentParagraphStyle, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
 import type { ParseEnvelope } from './contracts.ts'
 import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
+import { applyImportedDocumentShapes } from './documentShapes.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeDocumentHighlight } from '../features/document/model/document-highlight.ts'
 import { renumberDocumentNotes } from '../features/document/notes/document-notes.ts'
@@ -71,6 +72,13 @@ function normalizeRun(value: unknown, id: string): InlineRun {
     ...(eastAsiaFontFamily ? { eastAsiaFontFamily } : {}),
     color: text(style.color, '#1f2937'), fontFamily: text(style.fontFamilyAscii) || text(style.resolvedFontFamilyAscii) || text(style.fontFamily, 'Aptos'), fontSize: positive(style.fontSizePt, 11),
     metadata: { source: raw, link: raw.link, ...(highlight ? { highlight } : {}), noteReference: raw.noteReference, noteBodyMarker: raw.noteBodyMarker },
+  }
+  if (raw.documentShapeRef !== undefined) {
+    const reference = record(raw.documentShapeRef)
+    if (reference.version !== 1 || typeof reference.shapeId !== 'string' || !reference.shapeId.trim()
+      || typeof reference.runId !== 'string' || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档形状引用无效。')
+    run.id = reference.runId
+    run.metadata = { ...run.metadata, shapeAtom: { version: 1, shapeId: reference.shapeId, runId: run.id } }
   }
   if (raw.sourceFormat !== undefined) {
     validateStorySourceFormat(raw.sourceFormat)
@@ -579,5 +587,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   const structures = normalizeDocumentStructures(result)
   if (structures) result.metadata.nativeStructureSource = structures
   if (data.documentWatermark !== undefined) applyImportedDocumentWatermark(result, data.documentWatermark)
+  if (data.documentShapes !== undefined) applyImportedDocumentShapes(result, data.documentShapes, data.documentDrawingState)
+  if (data.nativeDocumentDrawings !== undefined) result.metadata.nativeDocumentDrawings = JSON.parse(JSON.stringify(data.nativeDocumentDrawings))
   return result
 }

@@ -1,11 +1,11 @@
-import type { DocumentBlock } from '../domain/model'
+import type { DocumentBlock, DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import type { FDocument } from './facade'
 import type { DocumentTableCommand, DocumentTableInsertOptions, DocumentTableBorderOptions, DocumentTableStylePatch } from '../features/document/commands/table-command-types'
 import { documentTableCommandState, documentTableSelection } from '../features/document/commands/table-commands'
 import { documentTableReferenceWidth } from '../features/document/commands/table-mutations'
 import {
-  documentId, findDocumentBlock, tableForBlock, textTargets, type DocumentSelection, type DocumentTable,
+  documentId, findDocumentBlock, tableForBlock, type DocumentTable,
   type DocumentTableCellMargin, type DocumentTableColumnTypeConfig, type DocumentTableViewSelection,
 } from '../features/document/model/document-model'
 import {
@@ -18,7 +18,13 @@ import {
 } from '../features/document/model/document-table-style'
 import { createDocumentTableViewSelection, documentTableDescendantIds } from '../features/document/model/document-table-selection'
 import { flattenDocumentBody } from '../features/document/services/document-facade'
-import { documentTableCellBlocks, documentTableCellContentContainers } from '../features/document/model/document-table-continuations'
+import { documentTableCellBlocks } from '../features/document/model/document-table-continuations'
+import { visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
+import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
+import { documentSegmentIdForHost } from './document-segments'
+import { documentTableApiScope, documentTableApiSelection, type DocumentTableApiScope } from './document-table-scope'
+import { assertDocumentTableRequestData } from './document-table-command-host'
 
 export const DocsTableSelectionKinds = { Table: 'table', Row: 'row', Column: 'column', Cell: 'cell', Range: 'range' } as const
 export const DocsTableRowInsertPositions = { Above: 'before', Below: 'after' } as const
@@ -52,24 +58,17 @@ export interface DocumentTableOffsetRange {
 
 function tableBlocks(blocks: readonly DocumentBlock[]): DocumentBlock[] {
   const result: DocumentBlock[] = []
-  const visit = (items: readonly DocumentBlock[]) => {
-    for (const block of items) {
-      const table = tableForBlock(block)
-      if (!table) continue
-      result.push(block)
-      for (const row of table.rows) for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) visit(content)
-    }
-  }
-  visit(blocks)
+  visitDocumentBlocks(blocks, block => { if (tableForBlock(block)) result.push(block) })
   return result
 }
 
-function currentSelection(document: FDocument): DocumentSelection {
-  const session = document.getInputState()
-  if (session?.valid && session.location.kind === 'body') return session.location.selection
-  const target = textTargets(document.getModel())[0]
-  if (!target) throw new RangeError('文档没有可用的输入定位点')
-  return { anchor: { ...target, offset: 0 }, focus: { ...target, offset: 0 } }
+function assertTableView(document: FDocument, model: DocumentModel, block: DocumentBlock): void {
+  const targets = new Map<string, DocumentPermissionTarget>()
+  const add = (target: DocumentPermissionTarget) => targets.set(`${target.scope}:${target.id}`, target)
+  visitDocumentBlocks([block], child => {
+    for (const target of permissionTargetsForBlock(model, child.id)) add(target)
+  })
+  assertDocumentPermission(model.permissionRules ?? [], { documentId: document.id, userId: document.getCurrentUserId() }, 'view', [...targets.values()])
 }
 
 function interval(start: number, count: number | undefined, size: number, defaultToEnd: boolean): { start: number; end: number } {
@@ -79,11 +78,12 @@ function interval(start: number, count: number | undefined, size: number, defaul
 }
 
 export function getDocumentTables(document: FDocument, segmentId = ''): FDocumentTable[] {
-  if (segmentId) return [] // Header/footer blocks remain an explicit, unimplemented model target.
-  return tableBlocks(document.getModel().blocks).map(block => new FDocumentTable(document, block.id))
+  const scope = documentTableApiScope(document, segmentId)
+  return tableBlocks(scope.model.blocks).map(block => { assertTableView(document, scope.model, block); return new FDocumentTable(document, block.id, segmentId) })
 }
 
 export function findDocumentTables(document: FDocument, query: string | DocumentTableFindQuery, segmentId = ''): FDocumentTable[] {
+  assertDocumentTableRequestData(query)
   const filter = typeof query === 'string' ? { text: query } : query
   if (!filter || typeof filter !== 'object' || [filter.tableId, filter.text, filter.headerText, filter.titleText].some(value => value !== undefined && typeof value !== 'string')) throw new TypeError('表格查询参数无效')
   return getDocumentTables(document, segmentId).filter(table => {
@@ -102,39 +102,63 @@ export function findDocumentTables(document: FDocument, query: string | Document
 /** Initial values, geometry and metadata publish in one document history item. */
 export function insertDocumentTable(document: FDocument, rows: number | undefined, columns: number | undefined,
   options: DocumentTableInsertOptions = {}): FDocumentTable | null {
+  assertDocumentTableRequestData(options)
   const tableId = options.tableId ?? documentId('table')
-  const result = document.executeCommand({ ...options, id: 'doc.command.insert-table', tableId,
-    ...(rows === undefined ? {} : { rows }), ...(columns === undefined ? {} : { cols: columns }) }, currentSelection(document))
-  const block = findDocumentBlock(document.getModel(), tableId)
-  return result.changed && block && tableForBlock(block) ? new FDocumentTable(document, tableId) : null
+  const segmentId = options.segmentId ?? '', scope = documentTableApiScope(document, segmentId)
+  const result = document.executeCommand({ ...options, id: 'doc.command.insert-table', tableId, segmentId, host: scope.host && { ...scope.host },
+    ...(rows === undefined ? {} : { rows }), ...(columns === undefined ? {} : { cols: columns }) }, documentTableApiSelection(document, scope))
+  const block = findDocumentBlock(document.getSegmentModel(segmentId), tableId)
+  return result.changed && block && tableForBlock(block) ? new FDocumentTable(document, tableId, segmentId) : null
 }
 
 /** Stable table ID; every getter and command resolves the current snapshot. */
 export class FDocumentTable {
-  constructor(private readonly document: FDocument, private readonly tableId: string) {}
+  private readonly host?: DocumentAuxiliaryBlockHost
+  private cache?: { source: DocumentModel; revision: number; history: number; user: string; scope: DocumentTableApiScope; viewed: boolean }
+  constructor(private readonly document: FDocument, private readonly tableId: string, private readonly segmentId = '') {
+    const host = document.getSegmentHost(segmentId)
+    this.host = host && { ...host }
+  }
   getId(): string { return this.tableId }
-  getSegmentId(): string { return '' }
-  private source(): DocumentTable | undefined { const block = findDocumentBlock(this.document.getModel(), this.tableId); return block && tableForBlock(block) }
+  getSegmentId(): string { return this.segmentId }
+  private scope(): DocumentTableApiScope {
+    const source = this.document.getModel(), revision = this.document.getModelRevision(), history = this.document.getHistoryGeneration(), user = this.document.getCurrentUserId()
+    if (this.cache?.source === source && this.cache.revision === revision && this.cache.history === history && this.cache.user === user) return this.cache.scope
+    const scope = documentTableApiScope(this.document, this.segmentId)
+    if (!sameDocumentBlockHost(scope.host, this.host)) throw new RangeError('表格原属内容区的来源关联已改变。')
+    this.cache = { source, revision, history, user, scope, viewed: false }
+    return scope
+  }
+  private model(): DocumentModel { return this.scope().model }
+  private source(): DocumentTable | undefined {
+    const model = this.model(), block = findDocumentBlock(model, this.tableId), table = block && tableForBlock(block)
+    if (table && !this.cache?.viewed) { assertTableView(this.document, model, block!); if (this.cache) this.cache.viewed = true }
+    return table
+  }
   private grid() { const source = this.source(); if (!source) throw new RangeError('表格已不存在'); return documentTableGrid(source) }
   private owner(row: number, column: number): DocumentTableGridCell | undefined {
     const source = this.source()
     return source && documentTableGrid(source).cellAt(row, column)
   }
   private execute(command: DocumentTableCommand): boolean {
-    const selection = currentSelection(this.document), requested = { ...command, tableId: this.tableId }
-    const state = documentTableCommandState(this.document.getModel(), selection, requested, { documentId: this.document.id, userId: this.document.getCurrentUserId() })
+    assertDocumentTableRequestData(command)
+    if (!this.source()) return false
+    const scope = this.scope(), selection = documentTableApiSelection(this.document, scope), requested = { ...command, tableId: this.tableId }
+    const state = documentTableCommandState(scope.model, selection, requested, { documentId: this.document.id, userId: this.document.getCurrentUserId() })
     if (!state.available) return false
     // The production command service repeats preflight after before-command observers.
     // It owns history and input advancement; stale returned selections are never restored here.
-    return this.document.executeCommand(requested, selection).changed
+    return this.document.executeCommand({ ...requested, host: scope.host && { ...scope.host } }, selection).changed
   }
   getCommandState(command: DocumentTableCommand) {
-    return documentTableCommandState(this.document.getModel(), currentSelection(this.document), { ...command, tableId: this.tableId },
+    assertDocumentTableRequestData(command)
+    this.source()
+    return documentTableCommandState(this.model(), documentTableApiSelection(this.document, this.scope()), { ...command, tableId: this.tableId },
       { documentId: this.document.id, userId: this.document.getCurrentUserId() })
   }
   getSource(): DocumentTable | undefined { const source = this.source(); return source && cloneModel(source) }
   getMetadata(): DocumentTableMetadata | undefined {
-    const block = findDocumentBlock(this.document.getModel(), this.tableId), source = block && tableForBlock(block)
+    const source = this.source(), block = source && findDocumentBlock(this.model(), this.tableId)
     if (!source) return undefined
     const { table: _table, html: _html, ...metadata } = block!.metadata
     return cloneModel({ ...metadata, headerRowCount: source.headerRowCount ?? 0, titleRow: source.titleRow ?? false,
@@ -164,7 +188,7 @@ export class FDocumentTable {
     const owner = this.owner(row, column)
     if (!owner) return ''
     const ids = documentTableDescendantIds(documentTableCellBlocks(owner.cell))
-    return flattenDocumentBody(this.document.getModel()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId)).map(segment => segment.text).join('\n')
+    return flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId)).map(segment => segment.text).join('\n')
   }
   getCellMargin(row: number, column: number): DocumentTableCellMargin | null { const owner = this.owner(row, column), source = this.source(); return owner && source ? documentTableCellMargin(source, owner.cell) : null }
   getCellMarginOverride(row: number, column: number): DocumentTableCellMargin | null { const margin = this.owner(row, column)?.cell.style.margin; return margin ? { ...margin } : null }
@@ -173,16 +197,16 @@ export class FDocumentTable {
   getCellContentRange(row: number, column: number): DocumentTableCellContentRange | null {
     const owner = this.owner(row, column)
     if (!owner) return null
-    const ids = documentTableDescendantIds(documentTableCellBlocks(owner.cell)), segments = flattenDocumentBody(this.document.getModel()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
+    const ids = documentTableDescendantIds(documentTableCellBlocks(owner.cell)), segments = flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
     const first = segments[0], last = segments.at(-1)
-    return first && last ? { startOffset: first.startOffset, endOffset: last.endOffset, segmentId: '' } : null
+    return first && last ? { startOffset: first.startOffset, endOffset: last.endOffset, segmentId: this.segmentId } : null
   }
   getCellInsertOffset(row: number, column: number): number | null { return this.getCellContentRange(row, column)?.startOffset ?? null }
   getRange(): DocumentTableOffsetRange | null {
     const source = this.source()
     if (!source) return null
-    const grid = documentTableGrid(source), ids = documentTableDescendantIds([findDocumentBlock(this.document.getModel(), this.tableId)!])
-    const paragraphs = flattenDocumentBody(this.document.getModel()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
+    const grid = documentTableGrid(source), ids = documentTableDescendantIds([findDocumentBlock(this.model(), this.tableId)!])
+    const paragraphs = flattenDocumentBody(this.model()).segments.filter(segment => ids.has(segment.cellBlockId ?? segment.blockId))
     const first = paragraphs[0], last = paragraphs.at(-1)
     if (!first || !last) return null
     return { tableId: this.tableId, startOffset: first.startOffset, endOffset: last.endOffset, rowCount: grid.rowCount, columnCount: grid.columnCount,
@@ -209,9 +233,11 @@ export class FDocumentTable {
     return { startRow: 0, endRow: grid.rowCount - 1, startColumn: columns.start, endColumn: columns.end }
   }
   selectRange(range: DocumentTableCellRange, kind: DocumentTableViewSelection['kind'] = 'range'): boolean {
+    assertDocumentTableRequestData(range)
     const grid = this.grid(); assertDocumentTableRange(grid, range)
-    return this.document.setInputSelection(createDocumentTableViewSelection(this.document.getModel(), this.tableId, expandDocumentTableRange(grid, range), kind,
-      currentSelection(this.document).tableSelection?.pageAffinity, currentSelection(this.document)))
+    const scope = this.scope(), current = documentTableApiSelection(this.document, scope)
+    return this.document.setInputSelection(createDocumentTableViewSelection(scope.model, this.tableId, expandDocumentTableRange(grid, range), kind,
+      current.tableSelection?.pageAffinity, current), undefined, scope.host && { ...scope.host })
   }
   selectTable(): boolean { const range = this.getTableRange(); return range ? this.selectRange(range, 'table') : false }
   selectRow(row: number): boolean { return this.selectRange(this.getRowRange(row), 'row') }
@@ -248,6 +274,7 @@ export class FDocumentTable {
   setCellMarginPatch(range: DocumentTableCellRange, marginPatch: Partial<DocumentTableCellMargin>): boolean { return this.execute({ id: 'doc.command.table-set-cell-margin', range, marginPatch }) }
   setDefaultCellMargin(margin: DocumentTableCellMargin | null): boolean { return this.execute({ id: 'doc.command.table-set-cell-margin', scope: 'table', margin }) }
   setBorder(range: DocumentTableCellRange, options: DocumentTableBorderOptions): boolean {
+    assertDocumentTableRequestData(options)
     if (options.patch !== undefined) {
       if ([options.border, options.color, options.width, options.style].some(value => value !== undefined)) throw new TypeError('表格边框完整值与局部更改不能同时提供')
       return this.execute({ id: 'doc.command.table-set-border', range, preset: options.preset ?? 'all', borderPatch: options.patch })
@@ -260,12 +287,15 @@ export class FDocumentTable {
   setTableBorder(options: DocumentTableBorderOptions): boolean { const range = this.getTableRange(); return range ? this.setBorder(range, options) : false }
   setTableStyle(patch: DocumentTableStylePatch): boolean { return this.execute({ id: 'doc.command.table-set-style', patch }) }
   setRowHeight(row: number, height: number, heightRule?: 'auto' | 'atLeast' | 'exact', allowSplit?: boolean): boolean { return this.execute({ id: 'doc.command.table-resize-row', row, height, heightRule, allowSplit }) }
-  setRowProperties(row: number, patch: DocumentTableRowPropertiesPatch): boolean { return this.execute({ ...patch, id: 'doc.command.table-resize-row', row, preserveHeightRule: patch.preserveHeightRule ?? true }) }
+  setRowProperties(row: number, patch: DocumentTableRowPropertiesPatch): boolean {
+    assertDocumentTableRequestData(patch)
+    return this.execute({ ...patch, id: 'doc.command.table-resize-row', row, preserveHeightRule: patch.preserveHeightRule ?? true })
+  }
   getRowHeight(row: number): { height?: number; heightRule: 'auto' | 'atLeast' | 'exact'; allowSplit: boolean } | null {
     const source = this.source(); return source && Number.isSafeInteger(row) && row >= 0 && row < source.rows.length ? documentTableRowProperties(source, row) : null
   }
   getColumnWidth(column: number): number | null { const source = this.source(); return source && Number.isSafeInteger(column) && column >= 0 && column < this.getColumnCount()
-    ? documentTableColumnWidths(source, this.getColumnCount(), documentTableReferenceWidth(this.document.getModel(), this.tableId))[column] ?? null : null }
+    ? documentTableColumnWidths(source, this.getColumnCount(), documentTableReferenceWidth(this.model(), this.tableId))[column] ?? null : null }
   setColumnWidth(column: number, width: number): boolean { return this.execute({ id: 'doc.command.table-resize-column', column, width }) }
   distributeRows(startRow = 0, count?: number): boolean {
     const grid = this.grid(), rows = interval(startRow, count, grid.rowCount, true)
@@ -317,6 +347,8 @@ export class FDocumentTableCell {
 export function getDocumentTableAtSelection(document: FDocument): FDocumentTable | null {
   const session = document.getInputState()
   if (!session?.valid || session.location.kind !== 'body') return null
-  const selected = documentTableSelection(document.getModel(), session.location.selection)
-  return selected ? new FDocumentTable(document, selected.blockId) : null
+  const host = session.location.host, segmentId = host ? documentSegmentIdForHost(document.getModel(), host) : '', scope = documentTableApiScope(document, segmentId)
+  const selected = documentTableSelection(scope.model, session.location.selection)
+  if (selected) { const block = findDocumentBlock(scope.model, selected.blockId); if (block) assertTableView(document, scope.model, block) }
+  return selected ? new FDocumentTable(document, selected.blockId, segmentId) : null
 }

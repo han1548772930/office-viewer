@@ -51,6 +51,8 @@ export interface DocumentOfficeSourceDto {
 }
 
 export interface RawParserPayloadData extends Record<string, unknown> {
+  documentShapes?: import('../domain/document-shapes.ts').DocumentDrawingShapeDTO[]
+  documentDrawingState?: import('../domain/document-shapes.ts').DocumentDrawingState
   documentWatermark?: DocumentWatermarkImportPayload
   printSettings?: SheetPrintSettings | WorkbookPrintImportPayload
   defaultTabStopTwips?: number

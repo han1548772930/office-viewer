@@ -1,4 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
+import { documentShapeLayoutContext } from './document-shape-layout'
 import { cloneModel } from '../../../domain/serialization'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { paragraphListMarkers } from '../model/document-lists'
@@ -72,7 +73,7 @@ export function layoutDocumentAuxiliaryBlocks(model: DocumentModel, host: Docume
   const display = host.kind === 'story' ? storyPageDisplay(scoped, pageNumber, total) : { model: scoped, offsets: new Map<string, FieldDisplayMap[]>() }
   const markers = paragraphListMarkers(display.model.blocks)
   const measured = measureDocumentBlockCollections([display.model.blocks], { width: bounds.width, markers, measurer,
-    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, display: noteDisplay })
+    measureTable: measureDocumentTable, maximumObjectHeight: bounds.height, display: { ...noteDisplay, ...documentShapeLayoutContext(model) } })
   const output: LayoutAuxiliaryContent = { ...bounds, host: { ...host }, sourceHost: view.sourceHost, page,
     lines: measured.lines, cells: measured.cells, images: measured.images, dividers: measured.dividers, containers: measured.containers,
     tableFragments: measured.tables.map(table => ({ ...table, page, sourceStart: 0, sourceEnd: table.height,

@@ -10,6 +10,7 @@ import type { SparklineSourceReference } from './sparkline-source.ts'
 import type { SheetWatermarkModel } from './sheet-watermark.ts'
 import type { SheetPrintSettings } from './sheet-print.ts'
 import type { DocumentWatermarkModel } from './document-watermark.ts'
+import type { DocumentDrawingShapeDTO, DocumentDrawingState } from './document-shapes.ts'
 export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig } from './sheet-print.ts'
 export type { DocumentWatermarkModel, DocumentWatermarkRule } from './document-watermark.ts'
 export type { SheetImageResource, SheetCellImage, SheetFloatingImage, SheetBackgroundImage } from './sheet-images.ts'
@@ -1580,6 +1581,9 @@ export interface DocumentPermissionRule {
 }
 
 export interface DocumentModel {
+  /** Single author owner; body/story/note atoms contain stable references only. */
+  shapes?: DocumentDrawingShapeDTO[]
+  drawingState?: DocumentDrawingState
   kind: 'document'
   name: string
   watermark?: DocumentWatermarkModel

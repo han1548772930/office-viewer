@@ -14,6 +14,12 @@ import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
 import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-screenshot.ts'
 import { normalizeSheetPrintRange } from '../../features/sheet-print/sheet-print-model.ts'
 import { prepareSheetPrintShape } from '../../features/sheet-print/sheet-print-shapes.ts'
+import { useSheetShapeCanvas } from './use-sheet-shape-canvas.ts'
+import { useSheetShapeHandles } from './use-sheet-shape-handles.ts'
+import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
+import { shapeEditWorldBounds } from '../../features/sheet-shapes/shape-edit-handles.ts'
+import { sheetShapeDependentIds, sheetShapeReferencedIds } from '../../features/sheet-shapes/sheet-shape-dependencies.ts'
+import { SHEET_SHAPE_COMMANDS } from '../../api/sheet-shape-commands.ts'
 import type { SheetPrintPage } from '../../features/sheet-print/sheet-print-layout.ts'
 import { sheetPrintGridCommands } from '../../features/sheet-print/sheet-print-grid.ts'
 import type { SheetNumberFormatPreview } from '../../rendering/spreadsheet/scene'
@@ -88,7 +94,7 @@ import type { SheetValidationTagOptionsReader } from '../../features/sheet-valid
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<{ shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const emit = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -226,7 +232,7 @@ const scene = computed(() => {
     searchText: props.searchText, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
     sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
       canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user') },
-    overlayCommands: [...overlays, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
+    overlayCommands: [...overlays, ...shapeCanvas.commands.value, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
       drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)), { controlUI: 'antd', theme: slicerTheme.value,
       styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
       focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
@@ -237,7 +243,7 @@ const scene = computed(() => {
     const watermark = watermarkCanvas.sceneOptions.value.watermarkImageSource
     result.commands.splice(watermark ? result.commands.length - 1 : result.commands.length, 0, ...grid)
   }
-  result.commands.push(...drawingCanvas.commands.value)
+  result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
     axis: drag.axis, source: drag.interval, destination: drag.destination, allowed: drag.allowed,
@@ -528,7 +534,8 @@ const fillHandleStyle = computed(() => editLayout.value ? {
 } : { clipPath: 'inset(50%)' })
 const composing = ref(false)
 const drawingOrder = computed(() => props.drawingScene ? drawingPaintOrder(props.drawingScene) : undefined)
-function drawingVisible(_ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry): boolean {
+function drawingVisible(ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry): boolean {
+  if (ref.kind === 'shape' && props.sheet.shapes?.find(shape => shape.id === ref.id)?.visible === false) return false
   return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
     && canViewProtectedRanges(props.sheet, [sheetDrawingGeometryRange(geometry.value, frame)], props.currentUserId ?? 'local-user')
 }
@@ -547,10 +554,35 @@ const drawingCanvas = useSheetDrawingCanvas({
   keepRatio: () => props.selectedDrawingRefs?.length === 1 && !!props.slicers?.find(control => control.model.id === props.selectedDrawingRefs[0]?.id
     && control.model.type === props.selectedDrawingRefs[0]?.kind)?.model.drawing?.keepRatio,
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer, visible: drawingVisible,
+  hit: (ref, point) => shapeCanvas.hit(ref, point),
   select: (ref, additive, preserve) => emit('select-drawing', ref, additive, preserve), command: (id, input) => emit('drawing-command', id, input),
   focus: () => root.value?.focus({ preventScroll: true }), capture: id => root.value?.setPointerCapture(id),
   release: id => { if (root.value?.hasPointerCapture(id)) root.value.releasePointerCapture(id) }, render: queueRender,
 })
+const shapeHandles = useSheetShapeHandles({ unitId: () => props.workbookId, sheetId: () => props.sheet.id, shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
+  geometry: () => geometry.value, viewport: () => viewport.value, selection: () => props.selectedDrawingRefs ?? [], revision: () => props.workbookRevision, generation: () => props.workbookHistoryGeneration,
+  userId: () => props.currentUserId ?? 'local-user', blocked: () => Boolean(props.editingKey || composing.value || props.formatPainter || props.imageInteractionBlocked),
+  canEdit: shapeHandlesCanEdit, canBind: shape => drawingVisible({ kind: 'shape', id: shape.id }, shape.geometry),
+  color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer, adjustmentColor: () => token.value.colorWarning, connectedColor: () => token.value.colorSuccess,
+  command: (id, input) => emit('context-command', id, input), focus: () => root.value?.focus({ preventScroll: true }),
+  capture: id => root.value?.setPointerCapture(id), release: id => { if (root.value?.hasPointerCapture(id)) root.value.releasePointerCapture(id) }, render: queueRender,
+})
+function shapeHandlesCanEdit(shape: ShapeRenderInput, candidate: ShapeRenderInput, owners: readonly ShapeRenderInput[]): boolean {
+  if (!drawingCanvas.editable.value || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')) return false
+  const after = owners.map(owner => owner.id === shape.id ? candidate : owner), ids = sheetShapeDependentIds(owners, [shape.id]), userId = props.currentUserId ?? 'local-user', ranges: CellRange[] = [], viewRanges: CellRange[] = []
+  for (const id of sheetShapeDependentIds(after, [shape.id])) ids.add(id)
+  for (const source of [owners, after]) {
+    const referenced = sheetShapeReferencedIds(source, ids)
+    for (const owner of source) if (ids.has(owner.id) || referenced.has(owner.id)) {
+      const bounds = shapeEditWorldBounds(owner, { shapes: source }), range = sheetDrawingGeometryRange(geometry.value,
+        { width: 1, height: 1, matrix: { a: bounds.width, b: 0, c: 0, d: bounds.height, e: bounds.left, f: bounds.top } })
+      viewRanges.push(range); if (ids.has(owner.id)) ranges.push(range)
+    }
+  }
+  return canViewProtectedRanges(props.sheet, viewRanges, userId) && canEditProtectedRanges(props.sheet, ranges, userId)
+}
+const shapeCanvas = useSheetShapeCanvas({ shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
+  preview: () => drawingCanvas.previewGeometry.value, contentPreview: shapeHandles.preview, visible: drawingVisible, render: queueRender })
 const imageCanvas = useSheetImageCanvas({
   geometry: () => geometry.value, viewport: () => viewport.value, sheet: () => props.sheet,
   selectedId: () => props.selectedImageId, revision: () => props.workbookRevision, userId: () => props.currentUserId ?? 'local-user',
@@ -618,7 +650,19 @@ const drawingMenuSlicer = computed(() => {
   if (!ref || (ref.kind !== 'slicer' && ref.kind !== 'timeline')) return undefined
   return props.slicers?.find(control => control.model.id === ref.id && control.model.type === ref.kind)?.model
 })
+const drawingMenuShape = computed(() => {
+  const refs = props.selectedDrawingRefs ?? [], ref = refs.length === 1 ? refs[0] : undefined
+  return ref?.kind === 'shape' ? props.sheet.shapes?.find(shape => shape.id === ref.id) : undefined
+})
+function shapeAction(id: string, extra: Record<string, unknown> = {}): void {
+  const shapeId = typeof extra.shapeId === 'string' ? extra.shapeId : drawingMenuShape.value?.id
+  if (!shapeId || props.imageInteractionBlocked || composing.value || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')) return
+  emit('context-command', id, { sheetId: props.sheet.id, shapeId, expectedRevision: props.workbookRevision, ...extra })
+}
 const drawingContextMenu = computed(() => ({ selectable: false, items: [
+  ...(drawingMenuShape.value ? [{ key: 'shape:format', label: '设置形状格式', disabled: !drawingCanvas.editable.value },
+    ...(!drawingMenuShape.value.shapeData?.connector && !drawingMenuShape.value.shapeData?.formulaBinding ? [{ key: 'shape:text', label: '编辑文字', disabled: !drawingCanvas.editable.value }] : []),
+    { key: 'shape:flipH', label: '水平翻转', disabled: !drawingCanvas.editable.value }, { key: 'shape:flipV', label: '垂直翻转', disabled: !drawingCanvas.editable.value }] : []),
   ...(drawingMenuSlicer.value ? [{ key: 'slicer:settings', label: drawingMenuSlicer.value.type === 'timeline' ? '时间线设置' : '切片器设置', disabled: !drawingCanvas.editable.value },
     ...(!drawingMenuSlicer.value.tableId ? [{ key: 'slicer:connections', label: '报表连接', disabled: !drawingCanvas.editable.value }] : [])] : []),
   { key: 'group', label: '组合', children: drawingGroupMenu.value.items },
@@ -628,7 +672,11 @@ const drawingContextMenu = computed(() => ({ selectable: false, items: [
 ], onClick: ({ key }: { key: string | number }) => chooseDrawingMenu(String(key)) }))
 function chooseDrawingMenu(key: string): void {
   closeDrawingContextMenu()
-  if (key === 'slicer:settings' && drawingMenuSlicer.value && drawingCanvas.editable.value) emit('slicer-settings', drawingMenuSlicer.value.id)
+  if (key === 'shape:format') shapeAction(SHEET_SHAPE_COMMANDS.format)
+  else if (key === 'shape:text') shapeAction(SHEET_SHAPE_COMMANDS.editText)
+  else if (key === 'shape:flipH') shapeAction(SHEET_SHAPE_COMMANDS.flip, { flipH: true })
+  else if (key === 'shape:flipV') shapeAction(SHEET_SHAPE_COMMANDS.flip, { flipV: true })
+  else if (key === 'slicer:settings' && drawingMenuSlicer.value && drawingCanvas.editable.value) emit('slicer-settings', drawingMenuSlicer.value.id)
   else if (key === 'slicer:connections' && drawingMenuSlicer.value && !drawingMenuSlicer.value.tableId && drawingCanvas.editable.value) emit('slicer-connections', drawingMenuSlicer.value.id)
   else if (key === 'remove') drawingCanvas.run('sheet.command.remove-sheet-drawings')
   else if (key === SHEET_DRAWING_GROUP_COMMAND_IDS.group && drawingCanvas.canGroup.value) drawingCanvas.run(key)
@@ -1259,12 +1307,13 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   })
 }
 function onPointerDown(event: PointerEvent) {
-  if (gesturePointerId !== undefined || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
+  if (gesturePointerId !== undefined || shapeHandles.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
   if ((event.target as HTMLElement).closest('input, textarea')) return
   closeSlicerLevel()
   const position = point(event)
   const selectedControl = props.selectedDrawingRefs?.length === 1 ? props.selectedDrawingRefs[0] : undefined
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
+  if (shapeHandles.begin(position, event)) return
   if (drawingCanvas.begin(position, event)) return
   if (imageCanvas.begin(position, event)) {
     event.preventDefault(); event.stopPropagation(); root.value?.focus({ preventScroll: true })
@@ -1354,6 +1403,8 @@ function onPointerDown(event: PointerEvent) {
 function onPointerMove(event: PointerEvent) {
   if (gesturePointerId !== undefined) clearValidationHover()
   if (onSlicerAntScrollMove(event)) { clearValidationHover(); return }
+  if (shapeHandles.move(point(event), event)) { clearValidationHover(); return }
+  if (!shapeHandles.hasGesture() && shapeHandles.hit(point(event))) { clearValidationHover(); if (root.value) root.value.style.cursor = 'crosshair'; return }
   if (drawingCanvas.move(point(event), event)) { clearValidationHover(); return }
   if (imageCanvas.move(point(event), event)) { clearValidationHover(); return }
   if (!active || disposed || gesturePointerId !== undefined && gesturePointerId !== event.pointerId) return
@@ -1392,6 +1443,7 @@ function onPointerUp(event: PointerEvent) {
   // still owns the active fill. A bubbled child loss cannot end that gesture.
   if (event.type === 'lostpointercapture' && event.target !== root.value) return
   if (onSlicerAntScrollUp(event)) return
+  if (shapeHandles.end(point(event), event)) { clearPointerGesture(); return }
   if (drawingCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (imageCanvas.end(point(event), event)) { clearPointerGesture(); return }
   if (gesturePointerId !== event.pointerId) return
@@ -1530,6 +1582,7 @@ function clearPointerGesture() {
   slicerPress = undefined
   slicerLevelPress = undefined
   cancelSlicerAntScroll()
+  shapeHandles.cancel()
   drawingCanvas.cancel()
   imageCanvas.cancel()
   const pointerId = gesturePointerId
@@ -1560,6 +1613,7 @@ function onDoubleClick(event: MouseEvent) {
   const p = point(event)
   if (drawingCanvas.enterGroup(p)) { event.preventDefault(); event.stopPropagation(); return }
   const drawingHit = drawingCanvas.pick(p)
+  if (drawingHit?.leaf.kind === 'shape') { emit('select-drawing', drawingHit.leaf); shapeAction(SHEET_SHAPE_COMMANDS.editText, { shapeId: drawingHit.leaf.id }); event.preventDefault(); event.stopPropagation(); return }
   if (drawingHit?.leaf.kind === 'chart') { emitChartEvent(event, drawingHit); return }
   if (imageCanvas.editAt(p)) { event.preventDefault(); event.stopPropagation(); return }
   const content = drawingContentPoint(p, drawingHit)
@@ -1779,6 +1833,7 @@ function onKeydown(event: KeyboardEvent) {
     const menu = drawingCanvas.menuPosition.value
     if (menu) { event.preventDefault(); event.stopPropagation(); drawingContextPosition.value = { x: menu.left, y: menu.top + 34 }; drawingContextOpen.value = true; return }
   }
+  if (shapeHandles.keydown(event)) return
   if (drawingCanvas.keydown(event)) return
   if (imageCanvas.keydown(event)) return
   const selectedChart = props.selectedDrawingRefs?.length === 1 && props.selectedDrawingRefs[0]?.kind === 'chart' ? props.selectedDrawingRefs[0] : undefined
@@ -1902,8 +1957,10 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
       if (object.ref.kind === 'chart' && !overlays.some(command => command.drawingRef?.kind === 'chart' && command.drawingRef.id === object.ref.id)) throw new Error('截图图表尚未加载，请先查看目标区域。')
     }
     for (const shape of props.sheet.shapes ?? []) {
-      if (!intersects(sheetDrawingGeometryRange(geometry.value, shape.geometry))) continue
-      const prepared = prepareSheetPrintShape(shape, 64 * 1024 * 1024 - shapeBytes); shapeBytes += prepared.bytes
+      const frame = props.drawingScene?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry
+      if (shape.visible === false || !intersects(sheetDrawingGeometryRange(geometry.value, frame))) continue
+      const shapes = (props.sheet.shapes ?? []).map(shape => ({ ...shape, geometry: props.drawingScene?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry }))
+      const prepared = prepareSheetPrintShape({ ...shape, geometry: frame }, 64 * 1024 * 1024 - shapeBytes, { imageSource: shapeCanvas.imageSource, connectors: { shapes } }); shapeBytes += prepared.bytes
       shapeCanvases.push(prepared.canvas); overlays.push(prepared.command)
     }
     const slicers = slicerObjectLayouts(geometry.value, props.slicers ?? [], props.sheet.date1904 ?? false, region.value).filter(layout => intersects(sheetDrawingGeometryRange(geometry.value, layout.geometry)))
@@ -2039,7 +2096,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
     :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" tabindex="0"
-    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture"
+    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="shapeHandles.keyup"
     @beforeinput.capture="nativeInput.capture($event, 'beforeinput')" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
     @focusin.capture="onEditorSelectionCapture" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
@@ -2050,6 +2107,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
     <div ref="canvasHost" class="canvas-surface" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
+    <span v-if="shapeHandles.focusedLabel.value" class="shape-handle-announcement" role="status" aria-live="polite">{{ shapeHandles.focusedLabel.value }}；方向键调整，Shift 加快，Escape 取消；Tab 切换调整点。</span>
     <SlicerControlOverlay v-for="pane in slicerControlPanes" :key="pane.key" :pane="pane" :panes="slicerControlPanes"
       :profile="slicerProfile(pane.layout)" :colors="slicerProfile(pane.layout).palette" :disabled="!slicerControlEditable(pane.layout)"
       :menu-open="timelineMenuId === pane.layout.id && slicerMenuPaneKey === pane.key" :multi-selected="multiSelect.has(pane.layout.id)"
@@ -2059,9 +2117,11 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       @level-close="id => { if (timelineMenuId === id && slicerMenuPaneKey === pane.key) closeSlicerLevel(true) }"
       @scroll-pointer="beginSlicerAntScroll" @scroll-change="previewSlicerAntScroll" @scroll-complete="finishSlicerAntScroll"
       @scroll-leave="leaveSlicerAntScroll" @cancel="cancelSlicerControl" @retry="id => emit('slicer-retry', id)" />
-    <div v-if="drawingCanvas.menuPosition.value" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
+    <div v-if="drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
+      <Button v-if="drawingMenuShape" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.format)">形状格式</Button>
+      <Button v-if="drawingMenuShape && !drawingMenuShape.shapeData?.connector && !drawingMenuShape.shapeData?.formulaBinding" size="small" :disabled="!drawingCanvas.editable.value" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">编辑文字</Button>
       <Tooltip v-if="drawingMenuSlicer" :title="drawingMenuSlicer.type === 'timeline' ? '时间线设置' : '切片器设置'"><Button size="small" :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('slicer:settings')">设置</Button></Tooltip>
       <Tooltip v-if="drawingMenuSlicer && !drawingMenuSlicer.tableId" title="报表连接"><Button size="small" :disabled="!drawingCanvas.editable.value" @click="chooseDrawingMenu('slicer:connections')">报表连接</Button></Tooltip>
       <Dropdown :trigger="['click']" :menu="drawingGroupMenu" :auto-focus="false" destroy-on-hidden>
@@ -2082,6 +2142,8 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       </Dropdown>
     </div>
     <Alert v-if="drawingCanvas.error.value" class="sheet-drawing-error" type="error" :title="drawingCanvas.error.value" show-icon closable @close="drawingCanvas.error.value = ''" @pointerdown.stop />
+    <Alert v-if="shapeCanvas.errors.value.length" class="sheet-drawing-error" type="error" :title="shapeCanvas.errors.value.join('；')" show-icon @pointerdown.stop />
+    <Alert v-if="shapeHandles.error.value" class="sheet-drawing-error" type="error" :title="shapeHandles.error.value" show-icon closable @close="shapeHandles.error.value = ''" @pointerdown.stop />
     <div v-if="imageCanvas.menuPosition.value && selectedImageId" class="sheet-image-float-menu" role="toolbar" aria-label="图片工具"
       :style="{ left: `${imageCanvas.menuPosition.value.left}px`, top: `${imageCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"
       @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
@@ -2192,6 +2254,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
 .sheet-validation-checkbox-error { position: absolute; z-index: 6; left: 12px; right: 12px; bottom: 12px; }
 .fill-handle-hovered :deep(.canvas-cell-input input), .fill-handle-hovered :deep(.canvas-cell-input textarea) { cursor: crosshair; }
 .a11y-cell { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
+.shape-handle-announcement { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
 .canvas-surface-error { position: absolute; z-index: 4; top: 12px; inset-inline-start: 12px; max-width: calc(100% - 24px); }
 .sheet-image-float-menu { position: absolute; z-index: 5; display: flex; gap: 4px; padding: 3px; border: 1px solid; border-radius: 4px; }
 .sheet-drawing-float-menu { position: absolute; z-index: 6; display: flex; gap: 4px; padding: 3px; border: 1px solid; border-radius: 4px; }

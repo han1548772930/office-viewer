@@ -1,14 +1,14 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import {
-  createParagraph, createTable, documentBlockAncestry, findDocumentBlock, runText, tableForBlock, type DocumentPoint, type DocumentTable,
+  createParagraph, createTable, findDocumentBlock, runText, tableForBlock, type DocumentPoint, type DocumentTable,
 } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { assertDocumentTableColumnType, assertDocumentTableMargin } from '../model/document-table-style'
-import { documentEffectiveSectionSetup } from '../services/document-settings'
-import { sectionIdForBlock } from '../services/section-header-footer'
+import { documentBlockReferenceWidth } from '../services/document-content-geometry'
 import { applyDocumentTableStylePatch, assertDocumentTableStylePatch } from './table-mutations'
 import type { DocumentTableCreateCommand, DocumentTableInsertCommand } from './table-command-types'
+import { documentEditingBlockHost } from '../model/document-block-host'
 
 export const DOCUMENT_TABLE_INSERT_CELL_BUDGET = 250000
 
@@ -40,7 +40,7 @@ export function assertDocumentTableInsertion(model: DocumentModel, options: Docu
   if (options.position !== undefined && !['selection', 'documentEnd', 'offset'].includes(options.position)) throw new TypeError('表格插入位置无效')
   if (options.offset !== undefined && !Number.isSafeInteger(options.offset)) throw new RangeError('表格插入偏移必须为安全整数')
   if (options.segmentId !== undefined && typeof options.segmentId !== 'string') throw new TypeError('表格故事标识无效')
-  if (options.segmentId) throw new RangeError('页眉页脚表格需要故事块模型；当前候选实现尚未接入')
+  if (options.segmentId && !documentEditingBlockHost(model)) throw new RangeError('指定内容区的表格插入需要先解析真实块宿主。')
   if (options.width !== undefined) size(options.width, '宽度')
   for (const [values, maximum, label] of [[options.columnWidths, columns, '列宽'], [options.rowHeights, rows, '行高']] as const) if (values !== undefined) {
     if (!Array.isArray(values) || values.length > maximum) throw new RangeError(`表格${label}数量超出实际网格`)
@@ -69,16 +69,14 @@ export function createDocumentTableBlock(
   model: DocumentModel,
   request: DocumentTableInsertCommand | DocumentTableCreateCommand,
   point?: DocumentPoint,
-  sourceModel: DocumentModel = model,
+  _sourceModel: DocumentModel = model,
 ): DocumentBlock {
   const { rows, columns } = assertDocumentTableInsertion(model, request)
   const options = { ...request }
   if (options.id === 'doc.command.create-table' && options.width === undefined) {
-    const ancestry = point ? documentBlockAncestry(model, point.cellBlockId ?? point.blockId) : undefined
-    const hostSectionId = model.metadata?.documentEditingSectionId
-    const sectionId = typeof hostSectionId === 'string' ? hostSectionId : sectionIdForBlock(model, ancestry?.[0]?.id ?? point?.blockId ?? '')
-    const page = documentEffectiveSectionSetup(sourceModel, sectionId).page
-    options.width = page.width - page.marginLeft - page.marginRight
+    const target = point?.cellBlockId ?? point?.blockId ?? model.blocks[0]?.id
+    if (!target) throw new RangeError('表格插入需要真实内容区定位点。')
+    options.width = documentBlockReferenceWidth(model, target)
   }
   const table: DocumentTable = createTable(rows, columns)
   table.columnWidths = Array.from({ length: columns }, (_, column) => options.columnWidths?.[column] ?? (options.width === undefined ? 100 : options.width / columns))

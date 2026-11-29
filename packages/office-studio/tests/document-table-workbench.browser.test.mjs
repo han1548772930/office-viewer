@@ -17,6 +17,9 @@ import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWo
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { blocksFromHtml, createParagraph, createRun, createTable, documentHtml, normalizeDocument, tableForBlock, runText } from '/packages/office-studio/src/features/document/model/document-model'
 import { documentTableGrid } from '/packages/office-studio/src/features/document/model/document-table-grid'
+import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
+import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -36,15 +39,18 @@ table.rows[0].cells[2].blocks[0].runs = [createRun('同名')]; table.rows[0].cel
 block.metadata = { table }; initial.blocks = [createParagraph('Before'), block, createParagraph('After')]; initial.blocks[0].id = 'before'; initial.blocks[2].id = 'after'
 let studio = new OfficeStudio({ document: normalizeDocument(initial), currentUserId: 'editor' }); studio.activateDocument(initial.id)
 const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), visible = ref(true), dark = ref(false), variant = ref('classic'), notices = [], commands = []
-let unsubscribe
+let unsubscribe, currentSegmentId = ''
 function observe() { unsubscribe?.(); unsubscribe = api.value.onModelChanged(event => { model.value = api.value.getModel(); commands.push(event.commandId) }) }
 observe()
-const tableApi = () => new FDocumentTable(api.value, 'table')
+const tableApi = () => new FDocumentTable(api.value, 'table', currentSegmentId)
 function geometry(row, column, page) {
   const layout = layoutDocument(model.value, createTextMeasurer()), scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
-  const owner = documentTableGrid(tableForBlock(model.value.blocks.find(block => block.id === 'table'))).cellAt(row, column)
-  const cell = layout.cells.find(cell => cell.cellId === owner.cell.id && (page === undefined ? !cell.repeatedHeader : cell.page === page))
+  const owner = documentTableGrid(tableApi().getSource()).cellAt(row, column)
+  const host = currentSegmentId ? api.value.getSegmentHost(currentSegmentId) : undefined
+  const cells = host ? (layout.auxiliaryContent ?? []).filter(content => content.host.kind === host.kind && content.host.story === host.story && content.host.sectionId === host.sectionId).flatMap(content => content.cells) : layout.cells
+  const cell = cells.find(cell => cell.cellId === owner.cell.id && (page === undefined ? !cell.repeatedHeader : cell.page === page))
   if (!cell) throw new Error('Missing fixture cell')
+  if (currentSegmentId) { scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll')) }
   const visible = cell.clip ? { x: Math.max(cell.x, cell.clip.x), y: Math.max(cell.y, cell.clip.y), width: Math.min(cell.x + cell.width, cell.clip.x + cell.clip.width) - Math.max(cell.x, cell.clip.x), height: Math.min(cell.y + cell.height, cell.clip.y + cell.clip.height) - Math.max(cell.y, cell.clip.y) } : cell
   const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft, zoom: 100 })
   return { x: bounds.left + offset.x + visible.x + visible.width / 2, y: bounds.top + offset.y + visible.y + visible.height / 2 }
@@ -53,14 +59,49 @@ window.documentTableFixture = {
   snapshot: () => copy(model.value), commands: () => [...commands], notices: () => [...notices], point: geometry,
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
   select: range => tableApi().selectRange(range),
+  hostSource: () => copy(tableApi().getSource()),
+  hostTables: () => api.value.getTables(currentSegmentId).map(table => ({ id: table.getId(), source: copy(table.getSource()) })),
+  hostFragments: () => {
+    const layout = layoutDocument(model.value, createTextMeasurer())
+    return copy((layout.auxiliaryContent ?? []).flatMap(content => content.tableFragments))
+  },
+  hostSetup: (story, isDark, ribbonLayout) => {
+    const next = copy(initial), source = copy(next.blocks.find(block => block.id === 'table'))
+    source.metadata.table.rows = source.metadata.table.rows.slice(0, 3)
+    source.metadata.table.rows.forEach(row => { row.height = 36; row.heightRule = 'exact'; row.cells = row.cells.slice(0, 2) })
+    source.metadata.table.columnWidths = [140, 140]; source.metadata.table.style.width = 280; delete source.metadata.table.columnTypes
+    next.page = { width: 620, height: 800, marginTop: 220, marginBottom: 220, marginLeft: 40, marginRight: 40 }
+    const first = createParagraph('Body untouched'), tail = createParagraph('Second page untouched'); first.id = 'host-body'; tail.id = 'host-tail'
+    next.blocks = [first, { ...createParagraph(), id: 'host-break', type: 'pageBreak', runs: [] }, tail]
+    const projected = projectDocumentStoryBlocks({ blocks: [source], runs: [], paragraphs: [] })
+    next.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, differentFirstPage: story.startsWith('firstPage'), differentOddEven: story.startsWith('evenPage'),
+      [story]: projected.text, storyContent: { [story]: projected.content } } }
+    const noteKind = ['footnote', 'endnote'].includes(story) ? story : undefined
+    if (noteKind) {
+      next.page.marginTop = 40; next.page.marginBottom = 40
+      const reference = createRun('1'); reference.metadata = { note: { type: noteKind, noteId: 'geometry-note' } }; first.runs.push(reference)
+      next.sectionHeaderFooters = undefined
+      source.metadata.table.columnWidths = []; delete source.metadata.table.style.width
+      source.metadata.table.rows.forEach(row => row.cells.forEach(cell => { cell.style.margin = { top: 8, right: 8, bottom: 8, left: 8 } }))
+      if (noteKind === 'endnote') next.blocks[1] = { ...next.blocks[1], type: 'sectionBreak', sectionBreak: { type: 'nextPage', setup: { width: 520, columnCount: 2, columnGap: 20 } } }
+      const noteContent = projectDocumentStoryBlocks({ blocks: [source], runs: [], paragraphs: [] }, 'display').content
+      next[noteKind === 'footnote' ? 'footnotes' : 'endnotes'] = { 'geometry-note': { id: 'geometry-note', text: '', referenceBlockId: first.id, referenceRunId: reference.id, content: noteContent } }
+      next.noteSettings = { [noteKind]: noteKind === 'footnote' ? { columnCount: 3 } : { position: 'docEnd' } }
+    }
+    unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: next, currentUserId: 'editor' }); studio.activateDocument(next.id)
+    api.value = new FDocument(studio, next.id); model.value = api.value.getModel(); observe()
+    const host = noteKind ? { kind: 'note', noteKind, noteId: 'geometry-note' } : { kind: 'story', sectionId: 'first', story }
+    currentSegmentId = documentSegmentIdForHost(model.value, host); dark.value = isDark; variant.value = ribbonLayout
+    return { segmentId: currentSegmentId, body: copy(model.value.blocks), expectedNestedWidth: noteKind === 'footnote' ? 58 : noteKind === 'endnote' ? 89 : undefined }
+  },
   permission: rules => { api.value.setPermissionRules(rules) },
-  selectText: (row, column, offset = 0) => { const source = tableForBlock(model.value.blocks.find(block => block.id === 'table')), owner = documentTableGrid(source).cellAt(row, column), paragraph = owner.cell.blocks[0]; api.value.setInputSelection({ anchor: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset }, focus: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset } }) },
+  selectText: (row, column, offset = 0) => { const source = tableApi().getSource(), owner = documentTableGrid(source).cellAt(row, column), paragraph = owner.cell.blocks[0]; api.value.setInputSelection({ anchor: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset }, focus: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset } }, undefined, currentSegmentId ? api.value.getSegmentHost(currentSegmentId) : undefined) },
   appearance: (isDark, layout) => { dark.value = isDark; variant.value = layout },
   show: value => { visible.value = value },
   scrollTo: (row, column) => { const layout = layoutDocument(model.value, createTextMeasurer()), source = tableForBlock(model.value.blocks.find(block => block.id === 'table')), owner = documentTableGrid(source).cellAt(row, column), cell = layout.cells.find(cell => cell.cellId === owner.cell.id && !cell.repeatedHeader), scroll = document.querySelector('.document-scroll'); scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll')) },
   clipboard: (type, text = '', html = '') => { const input = document.querySelector('.document-input-bridge textarea') ?? document.querySelector('textarea.document-input-bridge'), data = new DataTransfer(); if (text) data.setData('text/plain', text); if (html) data.setData('text/html', html); const event = new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }); input.dispatchEvent(event); return { prevented: event.defaultPrevented, text: data.getData('text/plain'), html: data.getData('text/html') } },
   htmlRoundtrip: html => { const blocks = blocksFromHtml(html), first = tableForBlock(blocks[0]); const serialized = documentHtml({ ...model.value, blocks }); const reopened = blocksFromHtml(serialized); return { source: copy(first), html: serialized, reopened: copy(tableForBlock(reopened[0])) } },
-  saveReopen: () => { const saved = copy(api.value.save()); unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return saved },
+  saveReopen: () => { const saved = copy(api.value.save()); unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return copy(model.value) },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, { key: 'workbench', modelValue: model.value, documentApi: api.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
   'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }) }) })
@@ -437,4 +478,49 @@ test('synthetic composition in a cell produces one committed edit and restores t
   await expect.poll(async () => rowSource(await snapshot()).rows[0].cells[0].blocks[0].runs.map(run => run.text).join('')).toBe('R0中文C0')
   assert.equal((await history()).undo, 1)
   await expect(input).toBeFocused()
+})
+
+// Batch 13: use the real shared workbench and Ant context menu in every story.
+// Existing declarations above are not recounted as newly added drafts.
+test.each(['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHeader', 'evenPageFooter']
+  .flatMap(story => [[story, false, 'classic'], [story, true, 'grid']]))('%s scoped bulk deletion, undo, redo and public reopen in dark %s / %s', async (story, dark, variant) => {
+  const setup = await page.evaluate(({ story, dark, variant }) => window.documentTableFixture.hostSetup(story, dark, variant), { story, dark, variant })
+  await selected(rect(1, 0, 2, 1))
+  const original = await page.evaluate(() => window.documentTableFixture.hostSource()), point = await hoverCell(1, 0)
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '删除所选行', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource().rows.length)).toBe(1)
+  assert.deepEqual((await snapshot()).blocks, setup.body)
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true }); await expect(input).toBeFocused()
+  await input.press('Control+z')
+  await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource())).toEqual(original)
+  await input.press('Control+y')
+  await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource().rows.length)).toBe(1)
+  const edited = await page.evaluate(() => window.documentTableFixture.hostSource())
+  await page.evaluate(() => window.documentTableFixture.saveReopen())
+  await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource())).toEqual(edited)
+  assert.deepEqual((await snapshot()).blocks, setup.body); assert.deepEqual(await history(), { undo: 0, redo: 0 })
+})
+
+// Batch 14: the real Ant insert dialog must not replace a note/cell width with
+// the complete physical page width before submitting its ordinary command.
+test.each([['footnote', false, 'classic'], ['footnote', true, 'grid'], ['endnote', false, 'classic'], ['endnote', true, 'grid']])('%s table insertion uses its actual note column and cell in dark %s / %s', async (story, dark, variant) => {
+  const setup = await page.evaluate(({ story, dark, variant }) => window.documentTableFixture.hostSetup(story, dark, variant), { story, dark, variant })
+  await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 0))
+  const before = await page.evaluate(() => window.documentTableFixture.hostTables())
+  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-table"] button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
+  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
+  await dialog.getByLabel('行数', { exact: true }).fill('1'); await dialog.getByLabel('列数', { exact: true }).fill('2')
+  await dialog.getByRole('button', { name: '插入', exact: true }).click(); await expect(dialog).toBeHidden()
+  const tables = await page.evaluate(() => window.documentTableFixture.hostTables()), inserted = tables.find(table => !before.some(previous => previous.id === table.id))
+  assert.ok(inserted); assert.ok(Math.abs(inserted.source.columnWidths.reduce((sum, width) => sum + width, 0) - setup.expectedNestedWidth) < 1e-6)
+  const fragments = await page.evaluate(() => window.documentTableFixture.hostFragments()), fragment = fragments.find(fragment => fragment.tableId === inserted.id)
+  assert.ok(fragment); assert.ok(Math.abs(fragment.width - setup.expectedNestedWidth) < 1e-6)
+  assert.deepEqual((await snapshot()).blocks, setup.body); assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true }); await expect(input).toBeFocused()
+  await input.press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostTables().map(table => table.id))).toEqual(before.map(table => table.id))
+  await input.press('Control+y'); await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostTables().some(table => table.id === inserted.id))).toBe(true)
 })

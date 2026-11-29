@@ -1,0 +1,128 @@
+import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
+import type { FDocument } from '../../api/facade'
+import type { DocumentModel } from '../../domain/model'
+import type { DocumentDrawingShapeDTO, DocumentShapePlacement } from '../../domain/document-shapes'
+import type { ShapeRenderInput, SheetShapeText } from '../../domain/sheet-shapes'
+import type { DocumentCommand } from '../../features/document/commands/document-commands'
+import type { DocumentShapePatch } from '../../features/document/commands/document-shape-commands'
+import { assertDocumentShapeEditable, isDocumentShapeCommand } from '../../features/document/commands/document-shape-commands'
+import type { DocumentSelection } from '../../features/document/model/document-model'
+import { documentId } from '../../features/document/model/document-model'
+import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
+import { sameDocumentBlockHost } from '../../features/document/model/document-block-host'
+import type { DocumentInputSession } from '../../features/document/model/document-input-session'
+import { documentShapePermissionTargets } from '../../features/document/shapes/document-shape-permissions'
+import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
+import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
+import { captureDocumentShapeCanvasTarget, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, type DocumentShapeCanvasTarget } from '../../features/document/controllers/document-shape-canvas'
+import { documentLayoutShapes } from '../../features/document/layout/document-shape-layout'
+import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
+import { DOCUMENT_SHAPE_UI_COMMANDS as UI, type DocumentShapeUiRequest } from '../../api/document-shape-editors'
+import { planDocumentShapeUiMutation } from '../../api/document-shape-ui-commands'
+import { assertDocumentShapeRequestData } from '../../api/document-shape-command-host'
+import { editSheetShapeText, patchSheetShapeText } from '../../features/sheet-shapes/sheet-shape-text-edit'
+import { shapeWithAffineTransform } from '../../features/sheet-shapes/shape-affine-transform'
+import { prepareDocumentImageSource } from '../../api/document-images'
+import { trackDocumentImageTask } from '../../api/document-image-editors'
+import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-authoring'
+import type { SheetSmartArtOperation } from '../../features/sheet-shapes/sheet-smart-art'
+
+export function useDocumentShapes(environment:{source():DocumentModel;model():DocumentModel;host():DocumentAuxiliaryBlockHost|undefined;selection():DocumentSelection;
+  session():DocumentInputSession|undefined;api():FDocument|undefined;permission():DocumentPermissionContext;inactive():boolean;layout():DocumentLayout|undefined;
+  execute(command:DocumentCommand,restoreFocus?:boolean,feedback?:{selectionCurrent:boolean;error?:string}):boolean;focus():void;
+  navigate(shape:DocumentDrawingShapeDTO):boolean}) {
+  const selectedId=ref<string>(),formatOpen=ref(false),objectsOpen=ref(false),pickerOpen=ref(false),textOpen=ref(false),smartArtOpen=ref(false),toolbarVisible=ref(true),
+    error=ref(''),textValue=ref(''),busy=ref(false),target=shallowRef<DocumentShapeCanvasTarget>()
+  let disposed=false,applying=false,controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
+  const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
+    viewable=computed(()=> (environment.source().shapes??[]).filter(shape=>resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'view',documentShapePermissionTargets(environment.source(),shape.id)).allowed)),
+    projection=computed(()=>selected.value&&environment.layout()?documentLayoutShapes(environment.layout()!).find(item=>item.shape.id===selectedId.value):undefined),
+    graphics=computed<ShapeRenderInput|undefined>(()=>{if(!selected.value)return undefined;const {placement:_placement,...core}=selected.value;return {...core,geometry:projection.value?.geometry??core.geometry}})
+  function capture(shapeId=selectedId.value):DocumentShapeCanvasTarget|undefined{return shapeId?captureDocumentShapeCanvasTarget(environment.source(),shapeId,environment.selection(),environment.host(),environment.session()):undefined}
+  function current(value=target.value):boolean{return !!value&&!disposed&&documentShapeCanvasTargetCurrent(value,{source:environment.source(),model:environment.model(),selection:environment.selection(),host:environment.host(),
+    session:environment.session(),requireSession:!!environment.api(),disabled:environment.inactive()})}
+  function editable(id=selectedId.value):boolean{if(environment.inactive()||!id)return false;try{assertDocumentShapeEditable(environment.model(),id,environment.permission());return true}catch{return false}}
+  const canInsert=computed(()=>{if(environment.inactive())return false;try{assertDocumentTextSelectionEditable(environment.model(),environment.selection());return resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'edit',permissionTargetsForSelection(environment.model(),environment.selection())).allowed}catch{return false}})
+  function select(shapeId?:string):boolean{
+    if(!shapeId){selectedId.value=undefined;return true}
+    const shape=viewable.value.find(shape=>shape.id===shapeId);if(!shape)return false
+    if(!sameDocumentBlockHost(shape.placement.host,environment.host())&&!environment.navigate(shape))return false
+    selectedId.value=shapeId;target.value=capture(shapeId);error.value='';return true
+  }
+  function close(){controller?.abort();busy.value=false;closing=target.value;formatOpen.value=objectsOpen.value=pickerOpen.value=textOpen.value=smartArtOpen.value=false}
+  function closed(){const value=closing;closing=undefined;if(value&&current(value))void nextTick(()=>{if(current(value)&&!formatOpen.value&&!textOpen.value&&!objectsOpen.value&&!smartArtOpen.value)environment.focus()})}
+  function commit(command:DocumentCommand,checkTarget=true):boolean{
+    if(disposed||environment.inactive()||checkTarget&&(!current()||!editable())){error.value='形状、内容区或输入位置已变化，请重新打开。';return false}
+    const feedback={selectionCurrent:true,error:undefined as string|undefined};applying=true
+    try{const changed=environment.execute({...command,...(environment.host()?{host:environment.host()}:{})},false,feedback)
+      if(!changed){error.value=feedback.error??'形状操作未应用。';return false}
+      if(feedback.selectionCurrent)target.value=capture();else close()
+      error.value='';return true
+    }catch(reason){error.value=reason instanceof Error?reason.message:String(reason);return false}finally{applying=false}
+  }
+  function show(mode:'format'|'text'|'objects'|'picker'|'smart-art',shapeId=selectedId.value):boolean{
+    if(disposed||environment.inactive())return false
+    if(shapeId&&!select(shapeId))return false
+    if(mode!=='objects'&&mode!=='picker'&&!editable())return false
+    if(mode==='picker'&&!canInsert.value)return false
+    target.value=capture();error.value=''
+    if(mode==='format')formatOpen.value=true
+    else if(mode==='text'){if(selected.value?.shapeData?.connector)return false;textValue.value=selected.value?.shapeData?.text?.text??'';textOpen.value=true}
+    else if(mode==='objects')objectsOpen.value=true
+    else if(mode==='picker')pickerOpen.value=true
+    else {if(!selected.value?.shapeData?.smartArt)return false;smartArtOpen.value=true}
+    return true
+  }
+  function patch(value:SheetShapePatch):boolean{
+    if(!selected.value)return false
+    assertDocumentShapeRequestData(value)
+    const {placement:_placement,geometry,clear,...fields}=value,patch:DocumentShapePatch={...fields,...(clear?{clear:clear.filter((key):key is 'name'|'description'|'metadata'|'shapeData'=>['name','description','metadata','shapeData'].includes(key))}:{})}
+    const projected=projection.value
+    if(geometry&&projected){const command=documentShapeGestureCommand({target:capture()!,shape:projected,start:{x:0,y:0},pointerId:-1},geometry)
+      if(command.id==='doc.command.update-shape-data')return commit({...command,patch:{...command.patch,...patch}})}
+    return commit({id:'doc.command.update-shape-data',shapeId:selected.value.id,patch:{...patch,...(geometry?{geometry}:{})}})
+  }
+  function placement(value:DocumentShapePlacement){return !!selected.value&&commit({id:'doc.command.update-shape-placement',shapeId:selected.value.id,placement:value})}
+  function textPatch(value:Partial<SheetShapeText>){if(!selected.value)return false;return patch({shapeData:{...selected.value.shapeData,version:1,text:patchSheetShapeText(selected.value.shapeData?.text??{text:''},value,environment.permission().userId)}})}
+  function textConfirm(){if(!selected.value)return;const text=editSheetShapeText(selected.value.shapeData?.text??{text:''},textValue.value,environment.permission().userId);if(patch({shapeData:{...selected.value.shapeData,version:1,text}})){closing=target.value;textOpen.value=false}}
+  function rotate(angle:number){if(graphics.value)return patch({geometry:shapeWithAffineTransform(graphics.value,{rotation:angle}).geometry})}
+  async function picture(files:readonly File[]){const file=files[0],value=target.value;if(!file||!value||!current(value)||busy.value)return
+    const active=new AbortController();controller?.abort();controller=active;busy.value=true;const release=trackDocumentImageTask(value.source,active)
+    try{const resource=await prepareDocumentImageSource(file,active.signal,()=>current(value));if(active.signal.aborted||!current(value)||!selected.value)return
+      patch({shapeData:{...selected.value.shapeData,version:1,fill:{kind:'picture',picture:{resource,mode:'stretch'}}}})
+    }catch(reason){if(!active.signal.aborted)error.value=reason instanceof Error?reason.message:String(reason)}finally{release();if(controller===active){controller=undefined;busy.value=false}}}
+  function smartArt(operation:SheetSmartArtOperation){return !!selected.value&&commit({id:'doc.command.smart-art',shapeId:selected.value.id,operation})}
+  function convert(){const smart=selected.value?.shapeData?.smartArt;if(!smart||!selected.value)return false;const ids=smart.presentationOrder.map(()=>documentId('shape'));return commit({id:'doc.command.convert-smart-art',shapeId:selected.value.id,shapeIds:ids})}
+  function dispatch(id:string,params?:unknown):boolean{
+    try{assertDocumentShapeRequestData(params??{});const input=params&&typeof params==='object'&&!Array.isArray(params)?{...params}:{}
+      const shapeId='shapeId'in input&&typeof input.shapeId==='string'?input.shapeId:selectedId.value
+      if(shapeId&&!select(shapeId))return false
+      if(isDocumentShapeCommand({id})){const command={...input,id} as DocumentCommand;return commit(command,id!=='doc.command.insert-shape')}
+      const mutation=planDocumentShapeUiMutation(environment.model(),environment.selection(),id,{...input,...(shapeId?{shapeId}:{})},environment.permission().userId)
+      if(mutation){const changed=commit(mutation,mutation.id!=='doc.command.insert-shape');if(changed&&mutation.id==='doc.command.insert-shape'){selectedId.value=mutation.shapeId;target.value=capture();pickerOpen.value=false}return changed}
+      if(id===UI.format)return show('format',shapeId)
+      if(id===UI.text)return show('text',shapeId)
+      if(id===UI.objects)return show('objects')
+      if(id===UI.insert)return show('picker')
+      if(id===UI.smartArt)return show('smart-art',shapeId)
+      if(id===UI.closeFormat){close();return true}
+      if(id===UI.floating){toolbarVisible.value=!toolbarVisible.value;return true}
+      return false
+    }catch(reason){error.value=reason instanceof Error?reason.message:String(reason);return false}
+  }
+  function accept(request:DocumentShapeUiRequest):boolean{
+    const api=environment.api();if(!api||request.source!==environment.source()||request.unitId!==api.id||request.revision!==api.getModelRevision()||request.historyGeneration!==api.getHistoryGeneration()
+      ||!sameDocumentBlockHost(request.host,environment.host())||JSON.stringify(request.selection)!==JSON.stringify(environment.selection()))return false
+    if(request.close){close();return true}
+    if(request.kind==='toggle-toolbar'){toolbarVisible.value=!toolbarVisible.value;return true}
+    return show(request.kind==='smart-art'?'smart-art':request.kind,request.shapeId)
+  }
+  watch(environment.api,(api,_previous,cleanup)=>{if(_previous&&api!==_previous)close();if(api){const owner=api.bindShapeEditor(accept);cleanup(()=>owner.dispose())}},{immediate:true})
+  watch(()=>[environment.source(),environment.host(),environment.selection(),environment.session()?.generation,environment.inactive()],()=>{if(applying)return
+    if(selectedId.value&&!environment.source().shapes?.some(shape=>shape.id===selectedId.value))selectedId.value=undefined
+    if((formatOpen.value||textOpen.value||smartArtOpen.value)&&!current()){controller?.abort();busy.value=false;error.value='形状或输入位置已变化，请重新打开。'}
+  })
+  watch(()=>[environment.source().id,environment.host()],(value,previous)=>{if(value[0]!==previous[0]||!sameDocumentBlockHost(value[1] as DocumentAuxiliaryBlockHost|undefined,previous[1] as DocumentAuxiliaryBlockHost|undefined)){close();selectedId.value=undefined}})
+  onDeactivated(()=>{close();selectedId.value=undefined});onUnmounted(()=>{disposed=true;close()})
+  return {selectedId,selected,viewable,graphics,formatOpen,objectsOpen,pickerOpen,textOpen,smartArtOpen,toolbarVisible,error,textValue,busy,current,editable,canInsert,select,show,close,closed,commit,patch,placement,textPatch,textConfirm,rotate,picture,smartArt,convert,dispatch,accept}
+}

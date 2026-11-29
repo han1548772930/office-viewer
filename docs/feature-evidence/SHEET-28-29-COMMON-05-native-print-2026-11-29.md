@@ -61,11 +61,11 @@ Docs 原生作者水印 reader 已在唯一 Duke parse 前恢复：先核验原 
 | 草稿 | 声明 | 运行 |
 | --- | ---: | ---: |
 | [common print](../../crates/office-io-common/src/sheet_print_tests.rs) | 10 | 0 |
-| [真实 ZIP writer/parser](../../crates/office-parser/src/sheet_print_roundtrip_tests.rs) | 18 | 0 |
+| [真实 ZIP writer/parser](../../crates/office-parser/src/sheet_print_roundtrip_tests.rs) | 19 | 0 |
 | [import ID/source](../../packages/office-studio/tests/sheet-print-import.contract.test.mjs) | 7 | 0 |
 | [结构与 reset](../../packages/office-studio/tests/sheet-print-resources.contract.test.mjs) | 7 | 0 |
 | [Docs shared print](../../packages/office-studio/tests/document-print-shared.contract.test.mjs) | 9 | 0 |
-| 本篇新增合计 | 51 | 0 |
+| 本篇新增合计 | 52 | 0 |
 
 此前 root 的 Sheets shared print 7 条和 output-permission 9 条另计；Sheets/Docs 子任务的生产、浏览器与 native 草稿也独立计数。测试数量不等于产品功能数量。
 
@@ -75,7 +75,7 @@ Docs 原生作者水印 reader 已在唯一 Duke parse 前恢复：先核验原 
 
 1. Native Excel 的 print-only watermark、page-end 对齐、精确 locale 日期时间样式及跨 sheet 的 global/sheet 页号差异，不能用普通常显 drawing 替代打印投影；作者 sidecar 保留不等于 native 外观支持。
 2. 原生 rich/page-variant header、dynamic Print_Area/Titles、多页 fit、partial break、comments/errors/blackAndWhite/draft/printer-defaults 的完整浏览器语义仍有缺口；现保 source 并阻止误打印，后续继续实现。
-3. 原生页眉图片 `&G` / legacyDrawingHF VML 与标准 image 关系已接真实来源读写；Canvas 对 VML 的解释与完整 header variant 外观仍未齐，保 source 并明确阻止误打印。`&G` 缺失实际 VML owner、非 image 私有依赖和无关系的相对 src 尚需完整适配，不能只存标记声称支持。
+3. 原生页眉图片 `&G` / legacyDrawingHF VML 和 drawingHF DrawingML 与标准 image 关系已接真实来源读写。共享 XML 字段为 `drawingXml`，两种 owner 分别在 `headerFooterDrawing` / `headerFooterDrawingml`，保留 drawingHF 的 lho/lhf 等 slot 属性；DrawingML 输出独立 header owner，避免与普通网格 drawing 混淆。Canvas 对这些来源的解释与完整 header variant 外观仍未齐，保 source 并明确阻止误打印。`&G` 缺失实际 owner、非 image 私有依赖和无关系的相对 src 尚需完整适配，不能只存标记声称支持。
 4. Office printer binary 原样保留不代表浏览器可以执行设备私有 DEVMODE。Strict 转换、OPC relocation、外部重编码/重分页、worksheet 删除/复制/轴结构、作者撤销/重做/重开、真实打印/PDF/IME/主题及两渲染后端都待统一验收。
 5. 原生流式选片段/预算不等于实测性能。尚无设备/浏览器/数据规模、耗时/帧/长任务、Worker/WASM transfer 或真实峰值内存的前后基准。
 

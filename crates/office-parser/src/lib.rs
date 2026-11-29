@@ -12,6 +12,9 @@ mod xlsx_parts;
 mod formula_calendar_sidecar;
 mod sheet_watermark_sidecar;
 mod sheet_print_sidecar;
+mod sheet_shapes;
+#[cfg(test)]
+mod sheet_shapes_roundtrip_tests;
 #[cfg(test)]
 mod sheet_print_roundtrip_tests;
 #[cfg(test)]
@@ -35,6 +38,9 @@ mod document_notes;
 mod document_comment_notes;
 mod document_custom_xml;
 mod document_watermark;
+mod document_shapes;
+#[cfg(test)]
+mod document_shapes_roundtrip_tests;
 mod document_native_xml;
 mod document_snapshot;
 mod document_content_controls;

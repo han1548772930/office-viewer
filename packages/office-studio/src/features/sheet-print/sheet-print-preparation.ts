@@ -28,6 +28,9 @@ import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
 import { prepareSheetPrintShape } from './sheet-print-shapes.ts'
 import { unresolvedSheetPrintSource } from './sheet-print-office-source.ts'
+import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
+import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
+import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
@@ -94,15 +97,18 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         }
       }
       for (const shape of workbook.sheets.find(item => item.id === sheetId)?.shapes ?? []) {
-        const bounds = drawingAffineBounds(shape.geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
+        if (shape.visible === false) continue
+        const model = workbook.sheets.find(item => item.id === sheetId)!, geometry = sheetShapeDrawingGeometry(shape, sheetClipboardObjectAxes(workbook, model)), bounds = drawingAffineBounds(geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
           startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
         if (!selected(sheetId, range)) continue
         assertRead(sheetId, range)
-        shapes.push({ sheetId, shape })
-        if (shape.text?.content) {
-          const style = shape.text.style ?? {}
-          fonts.add(`${style.italic ? 'italic ' : ''}${style.bold ? 'bold ' : ''}${typeof style.fontSize === 'number' ? style.fontSize : 13}px ${typeof style.fontFamily === 'string' ? style.fontFamily : 'Arial'}`)
+        shapes.push({ sheetId, shape: { ...shape, geometry } })
+        const collectFonts = (data: typeof shape.shapeData) => {
+          if (data?.text) for (const run of data.text.runs?.length ? data.text.runs : [data.text]) fonts.add(`${(run.italic ?? data.text.italic) ? 'italic ' : ''}${(run.bold ?? data.text.bold) ? 'bold ' : ''}${run.fontSize ?? data.text.fontSize ?? 14}px ${run.fontFamily ?? data.text.fontFamily ?? 'Arial'}`)
+          for (const child of Object.values(data?.smartArt?.presentationShapes ?? {})) collectFonts(child.data)
         }
+        collectFonts(shape.shapeData)
+        for (const resource of sheetShapePictureResources([shape])) media.set(resourceKey(resource), resource)
       }
       for (const image of sheet.sheet.images ?? []) {
         const range = sheetImageGeometryRange(sheet.geometry, image)
@@ -113,10 +119,6 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     if (fonts.size > 512) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单次打印字体组合超过512种。')
     await wait(document.fonts.ready, task)
     for (const font of fonts) { await wait(document.fonts.load(font), task); assertCurrent() }
-    for (const { sheetId, shape } of shapes) {
-      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
-      overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
-    }
     let completed = 0
     for (const [key, resource] of media) {
       const actual = (await prepareSheetImageResources([resource], { signal: options.signal, current }))[0]!
@@ -124,6 +126,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       const image = await decodeSheetImageSource(actual.source, options.signal); ownedImages.add(image)
       const bytes = image.naturalWidth * image.naturalHeight * 4; budget(bytes); residentBytes += bytes; sources.set(key, image)
       options.onProgress?.('media', ++completed, media.size); await yieldSheetPrint(task)
+    }
+    for (const { sheetId, shape } of shapes) {
+      const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = sheetClipboardObjectAxes(workbook, model), projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
+      const rendered = prepareSheetPrintShape(shape, maximum - residentBytes, { imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
     for (const chart of workbook.charts ?? []) {
       const sheet = plan.sheets.get(chart.sheetId); if (!sheet) continue

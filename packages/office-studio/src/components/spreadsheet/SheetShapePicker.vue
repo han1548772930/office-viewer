@@ -1,0 +1,35 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Button, Input, Tooltip, theme } from 'antdv-next'
+import { SHEET_SHAPE_CATALOG, type SheetShapeCatalogEntry } from '../../features/sheet-shapes/sheet-shape-catalog.ts'
+import SheetShapePreview from './SheetShapePreview.vue'
+const props = defineProps<{ disabled?: boolean; excludeLines?: boolean }>()
+const emit = defineEmits<{ (event: 'insert', input: { create: { catalogId: string } }): void }>()
+const search = ref(''), { token } = theme.useToken()
+const groups = computed(() => SHEET_SHAPE_CATALOG.filter(group => !props.excludeLines || group.id !== 'line').map(group => ({ ...group,
+  entries: group.entries.filter(entry => !search.value || `${entry.label} ${entry.preset}`.toLowerCase().includes(search.value.toLowerCase())) })).filter(group => group.entries.length))
+function select(entry: SheetShapeCatalogEntry) { if (!props.disabled) emit('insert', { create: { catalogId: entry.id } }) }
+</script>
+<template>
+  <div class="shape-picker" :style="{ color: token.colorText, background: token.colorBgElevated, borderColor: token.colorBorderSecondary }" @pointerdown.stop>
+    <Input v-model:value="search" allow-clear placeholder="搜索形状" aria-label="搜索形状" />
+    <div class="shape-picker-groups">
+      <section v-for="group in groups" :key="group.id" :aria-label="group.label">
+        <div class="shape-picker-label" :style="{ color: token.colorTextSecondary }">{{ group.label }}</div>
+        <div class="shape-picker-grid">
+          <Tooltip v-for="entry in group.entries" :key="entry.id" :title="entry.label">
+            <Button type="text" :disabled="disabled" :aria-label="entry.label" class="shape-picker-button" @click="select(entry)"><SheetShapePreview :entry="entry" /></Button>
+          </Tooltip>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
+<style scoped>
+.shape-picker { width: 392px; max-width: calc(100vw - 32px); padding: 8px; border: 1px solid; border-radius: 6px; }
+.shape-picker-groups { overflow: auto; max-height: min(480px, 65vh); margin-top: 8px; }
+.shape-picker-label { padding: 6px 2px; font-size: 12px; }
+.shape-picker-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
+.shape-picker-button { height: 42px; padding: 0; }
+.shape-picker-button canvas { display: block; width: 42px; height: 36px; }
+</style>

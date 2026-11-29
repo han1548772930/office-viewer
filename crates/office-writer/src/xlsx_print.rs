@@ -40,6 +40,12 @@ pub(super) fn prepare(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWar
                 && node.attribute_namespaces.get(*key).is_some_and(|ns| [contract::REL_NAMESPACE,contract::STRICT_REL_NAMESPACE].contains(&ns.as_str()))).cloned().collect::<Vec<_>>();
             for key in keys { node.remove_attr(&key); } node.set_attr_ns(contract::REL_NAMESPACE,"r:id","rIdOfficeHeaderFooter"); store(&mut native,node)?;
         }
+        if let Some(drawing) = native.header_footer_drawingml.as_mut() { drawing.relationship_id = "rIdOfficeHeaderFooterDrawingML".into();
+            let mut node = native.node("drawingHF").map_err(ExportError::invalid)?.ok_or_else(|| ExportError::invalid("SHEET_PRINT_INVALID: orphan DrawingML header drawing"))?;
+            let keys = node.attrs.keys().filter(|key| key.rsplit(':').next() == Some("id")
+                && node.attribute_namespaces.get(*key).is_some_and(|ns| [contract::REL_NAMESPACE,contract::STRICT_REL_NAMESPACE].contains(&ns.as_str()))).cloned().collect::<Vec<_>>();
+            for key in keys { node.remove_attr(&key); } node.set_attr_ns(contract::REL_NAMESPACE,"r:id","rIdOfficeHeaderFooterDrawingML"); store(&mut native,node)?;
+        }
         if let Some(before) = retained.and_then(|v| v.get("sheetName")).and_then(Value::as_str).filter(|before| *before != safe_names[index]) {
             let renamed = std::collections::BTreeMap::from([(before.to_lowercase(),safe_names[index].clone())]);
             for reference in native.defined_names.values_mut() { *reference = office_io_common::formula_references::rewrite_sheet_qualifiers(reference,&renamed); }
@@ -121,7 +127,7 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
         }
         header.order_children(&["oddHeader","oddFooter","evenHeader","evenFooter","firstHeader","firstFooter"]); store(source,header)?;
     }
-    if source.header_footer_drawing.is_none() && source.node("headerFooter").map_err(ExportError::invalid)?.is_some_and(|node| node.children.iter().any(|n| contains_header_picture(&n.text))) {
+    if source.header_footer_drawing.is_none() && source.header_footer_drawingml.is_none() && source.node("headerFooter").map_err(ExportError::invalid)?.is_some_and(|node| node.children.iter().any(|n| contains_header_picture(&n.text))) {
         return Err(ExportError::unsupported("SHEET_PRINT_HEADER_PICTURE_SOURCE_REQUIRED: native header/footer picture VML resources need a complete print-source adapter; export cannot emit a broken &G reference"));
     }
     for (key,native,max) in [("rowBreaks","rowBreaks",16_383),("columnBreaks","colBreaks",1_048_575)] {
@@ -137,7 +143,10 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
     }
     let qualified = format!("'{}'!", name.replace('\'',"''"));
     if let Some(areas) = settings.and_then(|v| v.get("printAreas")).and_then(Value::as_array) {
-        if areas.is_empty() { source.defined_names.remove(contract::PRINT_AREA); }
+        if areas.is_empty() {
+            source.defined_names.remove(contract::PRINT_AREA);
+            warnings.push(ExportWarning::new("SHEET_PRINT_EMPTY_AREA_NATIVE_LIMIT",format!("{name}: Excel has no empty print-area definition; the project retains an explicit empty area and refuses its browser print job")));
+        }
         else { source.defined_names.insert(contract::PRINT_AREA.into(),areas.iter().map(|r| format!("{qualified}{}:{}",absolute_cell(r["startRow"].as_f64().unwrap() as u32,r["startCol"].as_f64().unwrap() as u32),absolute_cell(r["endRow"].as_f64().unwrap() as u32,r["endCol"].as_f64().unwrap() as u32))).collect::<Vec<_>>().join(",")); }
     }
     let repeats_changed = ["repeatRows","repeatColumns"].iter().any(|key| settings.and_then(|v| v.get(key)) != baseline.and_then(|v| v.get(key))) || changed(layout,baseline,"layout","freeze");
@@ -186,7 +195,9 @@ pub(super) fn worksheet_xml(sheet: &SheetInput) -> String {
     let Some(source) = &sheet.print_projection else { return String::new(); };
     ["printOptions","pageMargins","pageSetup","headerFooter","rowBreaks","colBreaks"].iter().filter_map(|name| source.nodes.get(*name)).cloned().collect()
 }
-pub(super) fn worksheet_legacy_xml(sheet: &SheetInput) -> &str { sheet.print_projection.as_ref().and_then(|source| source.nodes.get("legacyDrawingHF")).map(String::as_str).unwrap_or("") }
+pub(super) fn worksheet_legacy_xml(sheet: &SheetInput) -> String {
+    ["legacyDrawingHF","drawingHF"].iter().filter_map(|name| sheet.print_projection.as_ref().and_then(|source| source.nodes.get(*name))).cloned().collect()
+}
 pub(super) fn write_resources(workbook: &mut WorkbookInput,package: &mut Package) -> Result<(),ExportError> {
     for (index,sheet) in workbook.sheets.iter_mut().enumerate() {
         if let Some(printer) = sheet.print_projection.as_mut().and_then(|native| native.printer_settings.take()) {
@@ -195,15 +206,19 @@ pub(super) fn write_resources(workbook: &mut WorkbookInput,package: &mut Package
             package.add_relationship(Some(&format!("xl/worksheets/sheet{}.xml",index + 1)),&printer.relationship_id,
                 &format!("{}/printerSettings",contract::REL_NAMESPACE),&format!("../printerSettings/printerSettings{}.bin",index + 1),false)?;
         }
-        if let Some(source) = sheet.print_projection.as_mut().and_then(|native| native.header_footer_drawing.take()) {
+        let drawings = sheet.print_projection.as_mut().map(|native| [native.header_footer_drawing.take(),native.header_footer_drawingml.take()]).unwrap_or([None,None]);
+        for source in drawings.into_iter().flatten() {
             source.validate().map_err(ExportError::invalid)?;
-            let path = format!("xl/drawings/officeHeaderFooter{}.vml",index + 1);
-            package.add_xml(&path,contract::VML_CONTENT_TYPE,source.vml_xml)?;
+            let drawingml = source.is_drawingml().map_err(ExportError::invalid)?;
+            let suffix = if drawingml {"DrawingML"} else {""}; let extension = if drawingml {"xml"} else {"vml"};
+            let filename = format!("officeHeaderFooter{}{suffix}.{extension}",index + 1);
+            let path = format!("xl/drawings/{filename}");
+            package.add_xml(&path,if drawingml {contract::DRAWING_CONTENT_TYPE} else {contract::VML_CONTENT_TYPE},source.drawing_xml)?;
             package.add_relationship(Some(&format!("xl/worksheets/sheet{}.xml",index + 1)),&source.relationship_id,
-                &format!("{}/vmlDrawing",contract::REL_NAMESPACE),&format!("../drawings/officeHeaderFooter{}.vml",index + 1),false)?;
+                &format!("{}/{}",contract::REL_NAMESPACE,if drawingml {"drawing"} else {"vmlDrawing"}),&format!("../drawings/{filename}"),false)?;
             for (image_index,image) in source.images.into_iter().enumerate() {
                 let target = if let Some(target) = &image.external_target { target.clone() } else {
-                    let filename = format!("officeHeaderFooter{}_{}.{}",index + 1,image_index + 1,image.extension);
+                    let filename = format!("officeHeaderFooter{}{suffix}_{}.{}",index + 1,image_index + 1,image.extension);
                     package.add_binary(&format!("xl/media/{filename}"),&image.content_type,image.bytes().map_err(ExportError::invalid)?)?;
                     format!("../media/{filename}")
                 };

@@ -10,6 +10,7 @@ import { documentTocPageTab } from '../toc/document-toc-layout'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { documentImageAtom } from '../images/document-image-atom'
 import { appendDocumentInlineImages, documentImageBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 
 export interface ParagraphGeometry {
   indent: number
@@ -115,7 +116,7 @@ export function measureDocumentParagraphLines(block: DocumentBlock, list: Paragr
   const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
   const lines = wrapRuns(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
-    { references: display?.references, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined }, wrapping)
+    { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined }, wrapping)
   const heights = lines.map((line, index) => paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
 }
@@ -128,6 +129,8 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
   const flowKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
   let floatingFrame = '', floatingCommitted = false
   const floating: Array<{ image: LayoutImage; obstacle?: DocumentImageObstacle }> = []
+  const floatingShapes: DocumentFloatingShape[] = []
+  let floatingShapesPage = flow.page.index
   const synchronizeFloatingFrame = () => {
     if (floatingCommitted || floatingFrame === flowKey()) return
     for (const placed of floating) {
@@ -135,9 +138,18 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       const index = result.images.indexOf(placed.image)
       if (index >= 0) result.images.splice(index, 1)
     }
+    for (const placed of floatingShapes) if (placed.obstacle) flow.removeImageObstacle(placed.obstacle, floatingShapesPage)
+    floatingShapes.length = 0
+    floatingShapesPage = flow.page.index
     floating.length = 0; floatingFrame = flowKey()
     let sourceOffset = 0
     for (const run of block.runs) {
+      const shapeAtom = documentShapeGlyph(run, display, flow.column.width, flow.fullPageContentHeight)
+      if (shapeAtom && shapeAtom.shape.placement.wrappingStyle !== 'inline') {
+        const placed = positionDocumentFloatingShape(shapeAtom, flow.page, flow.column, flow.cursor)
+        floatingShapes.push(placed)
+        if (placed.obstacle) flow.addImageObstacle(placed.obstacle, placed.shapeId)
+      }
       const atom = documentImageAtom(run)
       if (atom && (atom.image.wrappingStyle ?? 'inline') !== 'inline') {
         const image = atom.image, box = documentImageBox(image, flow.column.width, flow.fullPageContentHeight)
@@ -155,7 +167,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
   }
   synchronizeFloatingFrame()
   const retainBlockedFloatingAnchor = (frame: string, cursor: number, height: number) => {
-    if (!floatingCommitted && floating.some(placed => placed.obstacle) && (frame !== flowKey()
+    if (!floatingCommitted && [...floating, ...floatingShapes].some(placed => placed.obstacle) && (frame !== flowKey()
       || flow.cursor > cursor + 1e-6 && flow.cursor + height > flow.column.y + flow.column.height + 1e-6)) floatingCommitted = true
   }
   let lineIndex = continuation?.lineIndex ?? 0, baseOffset = continuation?.offset ?? 0
@@ -215,6 +227,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
           if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
         }
         if (first && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+        bindDocumentFloatingShapeOrigins(line, floatingShapes)
         appendDocumentInlineImages(line, result.images)
         result.lines.push(line)
         if (first) appendNoteSeparator(block, wholeGeometry, flow, result, line)
@@ -285,6 +298,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
     }
     if (lineIndex === 0 && block.type === 'checklist') line.checklist = { blockId: block.id, checked: block.checklist?.checked === true }
+    bindDocumentFloatingShapeOrigins(line, floatingShapes)
     appendDocumentInlineImages(line, result.images)
     result.lines.push(line)
     if (lineIndex === 0) appendNoteSeparator(block, geometry, flow, result, line)

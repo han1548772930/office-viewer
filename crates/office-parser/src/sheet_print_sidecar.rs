@@ -22,10 +22,11 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
         let mut native = contract::read_worksheet(BufReader::new(file))?;
         native.defined_names = names.remove(&part.workbook_index).unwrap_or_default();
         native.printer_settings = read_printer_settings(&mut archive,&part.path,&native)?;
-        native.header_footer_drawing = resources::read_header_footer(&mut archive,&part.path,&native)?;
+        native.header_footer_drawing = resources::read_header_footer(&mut archive,&part.path,&native,"legacyDrawingHF")?;
+        native.header_footer_drawingml = resources::read_header_footer(&mut archive,&part.path,&native,"drawingHF")?;
         total = total.saturating_add(native.nodes.values().map(String::len).sum::<usize>()).saturating_add(native.defined_names.values().map(String::len).sum::<usize>())
             .saturating_add(native.printer_settings.as_ref().map_or(0,|printer| printer.data_base64.len()));
-        if let Some(drawing) = &native.header_footer_drawing { total = total.saturating_add(drawing.vml_xml.len()).saturating_add(drawing.images.iter().map(|image| image.data_base64.len()).sum::<usize>()); }
+        for drawing in [&native.header_footer_drawing,&native.header_footer_drawingml].into_iter().flatten() { total = total.saturating_add(drawing.drawing_xml.len()).saturating_add(drawing.images.iter().map(|image| image.data_base64.len()).sum::<usize>()); }
         if total > contract::MAX_SETTINGS_BYTES { return Err("SHEET_PRINT_LIMIT: aggregate native print metadata exceeds 32 MiB".into()); }
         if !native.nodes.is_empty() || !native.defined_names.is_empty() || saved.is_some() {
             observed.push((part,native));
@@ -122,6 +123,7 @@ fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value,Vec<String
     settings["layout"].as_object_mut().unwrap().remove("area"); settings["layout"].as_object_mut().unwrap().remove("subUnitIds");
     settings["layout"]["freeze"] = json!([]); settings["render"]["gridlines"] = json!(false); settings["render"]["hAlign"] = json!("Start");
     let mut unresolved = Vec::new();
+    if source.header_footer_drawingml.is_some() { unresolved.push("SHEET_PRINT_NATIVE_HEADER_DRAWINGML".into()); }
     let setup = source.node("pageSetup")?; let properties = source.node("pageSetUpPr")?;
     if let Some(setup) = &setup {
         if let Some(code) = number(setup,"paperSize")? { if let Some(name) = contract::paper_name(code as u32) { settings["layout"]["paperSize"] = json!(name); } else if code != 0.0 { unresolved.push("SHEET_PRINT_PAPER_SIZE_UNMAPPED".into()); } }

@@ -9,6 +9,8 @@ import { sheetClipboardBoundsDrawing, sheetClipboardObjectAxes } from '../sheet-
 import { normalizeSheetBackgroundImage, normalizeSheetCellImage, normalizeSheetFloatingImage, SHEET_IMAGE_MAX_COUNT, sheetImageIndex, sheetImageNumber, sheetImageRecord } from './sheet-image-model.ts'
 import { sheetImageResourceFromDataUrl } from './sheet-image-source.ts'
 import { ensureSheetImageBodyDrawing, removeSheetImageBodyDrawing } from './sheet-image-public-body.ts'
+import { workbookShapesFromInput } from '../sheet-drawings/sheet-drawing-shape-input.ts'
+import { exportSheetShapeResource, sheetShapeToPublicDrawing, SHEET_SHAPE_PLUGIN, type SheetShapePublicOptions } from '../sheet-shapes/sheet-shape-public.ts'
 
 export const SHEET_DRAWING_PLUGIN = 'SHEET_DRAWING_PLUGIN'
 export const SheetImageSourceTypes = { URL: 'URL', UUID: 'UUID', BASE64: 'BASE64' } as const
@@ -44,6 +46,8 @@ export interface UniverSheetCellData extends Record<string, unknown> {
   p?: UniverSheetImageBody | null
 }
 export interface UniverWorksheetData extends Record<string, unknown> {
+  /** Canonical author extension; fixed drawing resources are projected separately. */
+  shapes?: import('../../domain/sheet-drawings.ts').SheetDrawingShapeDTO[]
   id: string
   name: string
   cellData: Record<string, Record<string, UniverSheetCellData>>
@@ -287,25 +291,30 @@ export function sheetCellDataWithPublicImage(cell: SpreadsheetCell): Spreadsheet
   return result
 }
 /** A public snapshot is detached. The current media model replaces previously imported image slots. */
-export function workbookWithPublicSheetImages(workbook: WorkbookModel): UniverWorkbookData {
+export function workbookWithPublicSheetImages(workbook: WorkbookModel, shapeOptions: SheetShapePublicOptions = {}): UniverWorkbookData {
+  const shapes = workbookShapesFromInput(workbook.sheets)
   const snapshot = cloneModel(workbook) as unknown as UniverWorkbookData, sheets: UniverWorkbookData['sheets'] = {}
   const resources = Array.isArray(workbook.metadata?.sheetImagePublicResources) ? cloneModel(workbook.metadata.sheetImagePublicResources) as Array<{ name: string; data: string }> : []
   const prior = resources.find(resource => resource.name === SHEET_DRAWING_PLUGIN)
   const drawingMap = prior?.data ? sheetImageRecord(JSON.parse(prior.data), '公开绘图资源') : {}
-  for (const sheet of workbook.sheets) {
+  for (const [sheetIndex, sheet] of workbook.sheets.entries()) {
     const data: UniverWorksheetData = { ...cloneModel(sheet), id: sheet.id, name: sheet.name, cellData: {} }
+    if (shapes[sheetIndex] !== undefined) data.shapes = shapes[sheetIndex]
     delete data.cells; delete data.images; delete data.backgroundImage; delete data.rangeThemeRules
     for (const cell of Object.values(sheet.cells)) (data.cellData[cell.row] ??= {})[cell.col] = sheetCellDataWithPublicImage(cell)
     if (sheet.backgroundImage) data.backgroundImage = sheetBackgroundImageToPublic(sheet.backgroundImage)
     sheets[sheet.id] = data
     const table = object(drawingMap[sheet.id]), previous = object(table.data), drawings = { ...previous }, importedIds = sheet.metadata?.sheetImagePublicDrawingIds
-    for (const [id, drawing] of Object.entries(previous)) if (object(drawing).drawingType === 0) delete drawings[id]
+    const managedShapes = new Set([...(sheet.shapes ?? []).map(shape => shape.id),
+      ...(Array.isArray(sheet.metadata?.sheetShapePublicDrawingIds) ? sheet.metadata.sheetShapePublicDrawingIds.filter((id): id is string => typeof id === 'string') : [])])
+    for (const [id, drawing] of Object.entries(previous)) if (object(drawing).drawingType === 0 || object(drawing).drawingType === 1 && managedShapes.has(id)) delete drawings[id]
     for (const id of Array.isArray(importedIds) ? importedIds : []) if (typeof id === 'string') delete drawings[id]
-    const imageIds = (sheet.images ?? []).map(image => image.id), order: string[] = []
-    let imageIndex = 0
+    const imageIds = (sheet.images ?? []).map(image => image.id), shapeIds = (sheet.shapes ?? []).map(shape => shape.id), order: string[] = []
+    let imageIndex = 0, shapeIndex = 0
     for (const id of Array.isArray(table.order) ? table.order : Object.keys(previous)) {
       if (typeof id !== 'string') continue
-      const next = object(previous[id]).drawingType === 0 ? imageIds[imageIndex++] : Object.hasOwn(drawings, id) ? id : undefined
+      const next = object(previous[id]).drawingType === 0 ? imageIds[imageIndex++]
+        : object(previous[id]).drawingType === 1 && managedShapes.has(id) ? shapeIds[shapeIndex++] : Object.hasOwn(drawings, id) ? id : undefined
       if (next && !order.includes(next)) order.push(next)
     }
     for (const image of sheet.images ?? []) {
@@ -313,10 +322,17 @@ export function workbookWithPublicSheetImages(workbook: WorkbookModel): UniverWo
       drawings[image.id] = sheetFloatingImageToPublicDrawing(workbook, sheet, image)
       if (!order.includes(image.id)) order.push(image.id)
     }
+    for (const shape of sheet.shapes ?? []) {
+      if (Object.hasOwn(drawings, shape.id) || (sheet.images ?? []).some(image => image.id === shape.id)) throw new TypeError('形状 ID 与已有绘图冲突。')
+      drawings[shape.id] = sheetShapeToPublicDrawing(workbook, sheet, shape, shapeOptions) as UniverSheetImageDrawing
+      if (!order.includes(shape.id)) order.push(shape.id)
+    }
     if (Object.keys(drawings).length || Object.keys(table).length) drawingMap[sheet.id] = { ...table, data: drawings, order }
   }
   for (const sheetId of Object.keys(drawingMap)) if (!workbook.sheets.some(sheet => sheet.id === sheetId)) delete drawingMap[sheetId]
-  const outputResources = resources.filter(resource => resource.name !== SHEET_DRAWING_PLUGIN && resource.name !== SHEET_RANGE_THEME_MODEL_PLUGIN)
+  const outputResources = resources.filter(resource => resource.name !== SHEET_DRAWING_PLUGIN && resource.name !== SHEET_RANGE_THEME_MODEL_PLUGIN && resource.name !== SHEET_SHAPE_PLUGIN)
+  const shapeResource = exportSheetShapeResource(workbook, shapeOptions)
+  if (shapeResource) outputResources.push(shapeResource)
   const rangeThemes = exportSheetRangeThemeResource(workbook, resources.find(resource => resource.name === SHEET_RANGE_THEME_MODEL_PLUGIN))
   if (rangeThemes) outputResources.push(rangeThemes)
   if (Object.keys(drawingMap).length) outputResources.push({ name: SHEET_DRAWING_PLUGIN, data: JSON.stringify(drawingMap) })

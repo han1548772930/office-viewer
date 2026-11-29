@@ -105,3 +105,31 @@ fn parity_blank_pages_are_explicitly_unprojected_and_preserved_in_author_source(
     let source = Source::from_xml(&part(&bytes, contract::PART_NAME)).unwrap(); assert_eq!(source.unprojected_rules, vec!["author"]);
     assert_eq!(restore(&bytes).watermark.unwrap()["author"]["rules"][0]["scope"]["kind"], "pages");
 }
+#[test]
+fn external_native_text_or_section_geometry_changes_invalidate_physical_page_scopes_without_deleting_native_art() {
+    let mut input = model(json!({ "kind": "pages", "startPage": 2, "endPage": 2 }));
+    input["officeDocumentWatermarkPageAnchors"] = json!({ "anchors": [{ "ruleId": "author", "pageIndex": 1, "sectionId": "second", "width": 400, "height": 300, "blockId": "tail", "offset": 0, "owner": "document" }], "unprojectedPages": [] });
+    let bytes = export(&input);
+    assert_eq!(restore(&bytes).watermark.unwrap()["author"]["rules"].as_array().unwrap().len(), 1);
+    let original = part(&bytes, "word/document.xml");
+    for changed in [original.replace("A😀 current text", "Current native text changed"), original.replace("w:w=\"6000\"", "w:w=\"9000\"")] {
+        assert_ne!(changed, original);
+        let edited = rewrite(&bytes, BTreeMap::from([("word/document.xml".into(), changed.into_bytes())]), None);
+        let restored = restore(&edited); assert_eq!(restored.watermark.unwrap()["author"]["rules"], json!([]));
+        assert!(restored.sanitized_package.is_none()); assert!(part(&edited, "word/document.xml").contains("<w:drawing"));
+    }
+}
+#[test]
+fn inherited_rich_headers_copy_complete_native_field_events_before_adding_distinct_section_watermarks() {
+    let mut input = model(json!({ "kind": "document" }));
+    let mut header = paragraph("header-block", "2026");
+    header["metadata"] = json!({ "documentTextFields": { "version": 1, "fields": [{ "id": "header-date", "field": "DATE", "instruction": " DATE ",
+        "cachedResult": "2026", "startOffset": 0, "endOffset": 4, "locked": true, "containsNestedFields": false }] } });
+    input["sectionHeaderFooters"]["first"]["header"] = json!("2026");
+    input["sectionHeaderFooters"]["first"]["storyContent"] = json!({ "header": { "blocks": [header] } });
+    let bytes = export(&input);
+    let first = part(&bytes, "word/header1.xml"); let inherited = part(&bytes, "word/header7.xml");
+    for native in [&first, &inherited] { assert!(native.contains("DATE") && native.contains("fldLock=\"true\"")); assert!(native.contains("2026")); assert_eq!(native.matches("<w:drawing").count(), 1); }
+    assert_ne!(first, inherited); // The author drawing/relationship identities belong to each part.
+    let restored = restore(&bytes); assert_eq!(restored.watermark.unwrap()["author"]["rules"].as_array().unwrap().len(), 1);
+}

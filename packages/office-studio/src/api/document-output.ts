@@ -14,10 +14,13 @@ import type { UniverDocumentData } from './document-snapshot-types'
 import { readDocumentPluginResources, refreshDocumentLatexPluginWrapper, writeDocumentPluginResources } from './document-plugin-resources'
 import { documentEffectiveZoomRatio } from '../features/document/services/document-zoom'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
+import { documentShapeFieldsFromInput } from './document-shape-input'
+import { writeDocumentShapePublicSnapshot } from './document-shape-public'
 
 /** Detached v1.6.0 snapshot. It is built from the current command model, not
  * the unchanged input stream retained for Office/source preservation. */
 export function documentToPublicSnapshot(model: DocumentModel, revision = 0): UniverDocumentData {
+  const shapeFields = documentShapeFieldsFromInput(model)
   if (!model.id?.trim()) throw new TypeError('文档快照需要稳定单元身份。')
   if (!Number.isSafeInteger(revision) || revision < 0) throw new RangeError('文档快照版本必须为非负安全整数。')
   assertOfficeDocumentSnapshotCommentAnchors(model)
@@ -44,7 +47,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
   }
   const metadata = cloneModel(model.metadata ?? {})
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
-    'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds']) delete metadata[key]
+    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds']) delete metadata[key]
   const snapshot: UniverDocumentData = { ...source, ...data, id: model.id, title: model.name, rev: sourceRevision + revision, documentStyle: style,
     settings: { ...bodyRecord(source.settings), zoomRatio: documentEffectiveZoomRatio(model) },
     styles: model.metadata?.documentStyles ? cloneModel(bodyRecord(model.metadata.documentStyles)) as UniverDocumentData['styles'] : undefined,
@@ -57,7 +60,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     footnotes: Object.keys(notes.footnotes).length ? notes.footnotes : undefined, endnotes: Object.keys(notes.endnotes).length ? notes.endnotes : undefined,
     noteSettings: Object.keys(notes.noteSettings).length ? notes.noteSettings : undefined,
     customXmlParts: model.customXmlParts === undefined ? undefined : cloneModel(model.customXmlParts),
-    officeStudio: { version: 1, metadata, ...(model.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(model.watermark) }),
+    officeStudio: { version: 1, metadata, ...shapeFields, ...(model.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(model.watermark) }),
       ...(model.permissionRules === undefined ? {} : { permissionRules: cloneModel(model.permissionRules) }),
       ...(model.comments === undefined ? {} : { comments: cloneModel(model.comments) }) } }
   delete snapshot.text
@@ -71,6 +74,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     delete value.latexFormulas
     if (value !== snapshot) refreshDocumentLatexPluginWrapper(value, liveLatex)
   }
+  writeDocumentShapePublicSnapshot(model, snapshot)
   assertDocumentBodySerializable(snapshot)
   return snapshot
 }

@@ -32,6 +32,8 @@ Docs同日续批将[多栏/引用/Callout/Code映射为真实DOCX表格/段落�
 
 2026-11-29 水印冻结点：固定 plugin 无 Ribbon 根，本地补[水印菜单](feature-evidence/SHEET-19-watermark-2026-11-29.md)扩展根1/子项3，View/Display classic 排在背景后，grid r1c4 跨两行；Sheets常规根从72到73，Docs仍54。实例API/作者命令/Office链分别见[共享证据](feature-evidence/SHEET-19-29-COMMON-05-instance-watermark-office-2026-11-29.md)，不把它们相加为功能数。Docs[对象均衡](feature-evidence/DOC-03-07-12-14-22-continuous-object-balance-2026-11-29.md)、[来源行重排](feature-evidence/DOC-03-06-12-14-22-table-source-row-reflow-2026-11-29.md)与[实例水印](feature-evidence/DOC-20-instance-watermark-canvas-2026-11-29.md)均不增常规根；全部运行0。后续Sheets打印与Docs作者入口仍在途，冻结后再计，不外推本段数量。
 
+2026-11-29 打印/作者冻结点：Sheets [打印菜单](feature-evidence/SHEET-28-print-2026-11-29.md) 常驻根+1、子项+2、主区域右键扩展+1；START/OTHERS classic order .01，grid r1c3 跨两行两列，原 clear/rangeTheme 顺延5/6。Docs [作者水印](feature-evidence/DOC-20-21-22-author-watermark-print-2026-11-29.md) 本地扩展根+1（插入/更多 grid r1c2 跨两行），打印沿用旧根。当前常规根为 Sheets74/Docs55；固定 OSS 仍63/38，唯一函数215/8类。context/overflow/枚举/API/测试草稿各自计数，不能相加当功能完成。前段73/54只描述旧水印冻结点；形状/SmartArt入口在后续在途批另列，未验收状态保持。
+
 ## 1. 当前装配与证据边界
 
 ### 按屏幕顺序核对（顶行，待统一测试）

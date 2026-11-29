@@ -45,6 +45,8 @@ mod chart;
 mod watermark;
 #[path = "xlsx_print.rs"]
 mod print;
+#[path = "xlsx_shapes.rs"]
+mod shapes;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -109,6 +111,8 @@ struct WorkbookInput {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SheetInput {
+    #[serde(default)] shapes: Vec<office_io_common::sheet_shape::Shape>,
+    #[serde(default)] drawing_state: Option<Value>,
     #[serde(skip)] print_projection: Option<office_io_common::sheet_print::NativePrint>,
     #[serde(skip)]
     filter_date1904: bool,
@@ -1149,7 +1153,7 @@ fn worksheet_xml(
     if let Some(rel_id) = drawing_rel_id {
         out.push_str(&format!("<drawing r:id=\"{}\"/>", esc(rel_id)));
     }
-    out.push_str(print::worksheet_legacy_xml(sheet));
+    out.push_str(&print::worksheet_legacy_xml(sheet));
     let axis_extension = axis.extension_xml(sheet, &out, registry)?;
     let outline_extension = outline.extension_xml(sheet, &out)?;
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
@@ -1870,13 +1874,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         auto_filter::validate(sheet)?;
         data_validation::validate_with_budget(sheet, &mut validation_budget)?;
     }
-    let conditional_theme = table_theme::merge_theme(&workbook, sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?)?;
+    let conditional_theme = shapes::merge_theme(&workbook, table_theme::merge_theme(&workbook, sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?)?)?;
     let mut warnings = Vec::new();
     if renamed_sheets { warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names")); }
     chart::prepare_native_bindings(&mut workbook, &mut warnings)?;
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    shapes::validate(&workbook)?;
+    let mut shape_source = office_io_common::sheet_shape::Source {version:1,..Default::default()};
     let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
     print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
@@ -1970,7 +1976,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             })
             .unwrap_or_default();
         let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| watermark.applies_to(sheet));
-        let drawing_rel_id = (!sheet_charts.is_empty() || sheet_watermark.is_some()).then_some("rIdDrawing");
+        let drawing_rel_id = (!sheet_charts.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
         let (mut content, hyperlinks) =
             worksheet_xml(sheet, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
         let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
@@ -2017,11 +2023,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             package.add_relationship(Some(&path), &format!("rIdTable{}", table_index + 1), "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table", &format!("../tables/table{}.xml", table_index + 1), false)?;
             let _ = table_path;
         }
-        if !sheet_charts.is_empty() || sheet_watermark.is_some() {
+        if !sheet_charts.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet) {
             let drawing_path = format!("xl/drawings/drawing{}.xml", index + 1);
             let mut drawing_content = drawing_xml(&sheet_charts)?;
+            let shape_xml = shapes::write_sheet(sheet,index,sheet_charts.len(),package,&drawing_path,&mut shape_source,&mut warnings)?;
+            let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_SHAPE_NATIVE_INVALID: drawing owner is incomplete"))?;
+            drawing_content.insert_str(insertion,&shape_xml);
             if let Some(watermark) = sheet_watermark {
-                let shape_id = u32::try_from(sheet_charts.len() + 1).map_err(|_| ExportError::invalid("SHEET_WATERMARK_LIMIT: too many drawing objects"))?;
+                let shape_id = u32::try_from(sheet_charts.len() + shapes::native_object_count(sheet)? + 1).map_err(|_| ExportError::invalid("SHEET_WATERMARK_LIMIT: too many drawing objects"))?;
                 let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
                 let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_WATERMARK_INVALID: drawing owner is incomplete"))?;
                 drawing_content.insert_str(insertion, &anchor); watermark_projections.push(projection);
@@ -2098,6 +2107,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     package.add_relationship(None, "rIdWorkbook", REL_WORKBOOK, "xl/workbook.xml", false)?;
     if let Some(watermark) = prepared_watermark { watermark.finish(package, watermark_projections)?; }
     if let Some(print) = prepared_print { print.finish(package)?; }
+    shapes::finish(shape_source,package)?;
     package.add_relationship(None, "rIdCore", REL_CORE, "docProps/core.xml", false)?;
     package.add_relationship(None, "rIdApp", REL_APP, "docProps/app.xml", false)?;
     package.add_relationship(

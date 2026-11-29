@@ -98,7 +98,7 @@ import { useSheetDrawingSelection } from './spreadsheet/use-sheet-drawing-select
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import type { SheetDrawingAffineGeometry, SheetDrawingRef } from '../domain/sheet-drawings.ts'
 import { createSheetDrawingScene } from '../features/sheet-drawings/sheet-drawing-host.ts'
-import { drawingPaintOrder } from '../features/drawing-groups/index.ts'
+import { drawingPaintOrder, SHEET_DRAWING_GROUP_COMMAND_IDS } from '../features/drawing-groups/index.ts'
 import { drawingAffineBounds, type DrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import { sheetClipboardObjectRange } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, sheetOutlineHeaderExtents } from '../rendering/spreadsheet/layout.ts'
@@ -109,6 +109,12 @@ import SheetImageSaveDialog from './spreadsheet/SheetImageSaveDialog.vue'
 import SheetWatermarkDialog from './spreadsheet/SheetWatermarkDialog.vue'
 import { useSheetWatermark } from './spreadsheet/use-sheet-watermark.ts'
 import { useSheetPrint } from './spreadsheet/use-sheet-print.ts'
+import { useSheetShapes } from './spreadsheet/use-sheet-shapes.ts'
+import SheetShapeFormatPanel from './spreadsheet/SheetShapeFormatPanel.vue'
+import SheetShapeObjectList from './spreadsheet/SheetShapeObjectList.vue'
+import SheetShapeTextDialog from './spreadsheet/SheetShapeTextDialog.vue'
+import { SHEET_SHAPE_COMMANDS } from '../api/sheet-shape-commands.ts'
+import { sheetShapeCatalogEntry } from '../features/sheet-shapes/sheet-shape-catalog.ts'
 import SheetPrintDialog from './spreadsheet/SheetPrintDialog.vue'
 import SheetPrintGridPanel from './spreadsheet/SheetPrintGridPanel.vue'
 import { SHEET_PRINT_COMMANDS, SHEET_PRINT_COMMAND_IDS } from '../features/sheet-print/sheet-print-commands.ts'
@@ -305,6 +311,7 @@ const selecting = ref(false)
 const formulaInput = ref<InstanceType<typeof SheetFormulaBar> | null>(null)
 const spreadsheetCanvas = ref<InstanceType<typeof SpreadsheetCanvas> | null>(null)
 const printPending = ref(false)
+const shapeUiOpen = ref(false)
 const chartOverlay = ref<InstanceType<typeof ChartOverlay> | null>(null)
 const displayPreference = useWorkbenchDisplay()
 const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
@@ -556,7 +563,7 @@ const { canMerge, canUnmerge, mergeActive, mergeRequest, mergeError, runClear, r
   },
   active: () => workbenchActive.value, applyView: value => { workbook.value = value },
   changed: recalculate => { if (recalculate) recalculateFormulas(); commitHistory() },
-  focus: () => { if (!editingKey.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const { pending: axisSizePending, axisSizeError, openAxisSizeDialog, runAxisDimensionCommand,
   confirmAxisSize, cancelAxisSize, afterAxisSizeClose } = useSheetAxisDimensions({
@@ -565,7 +572,7 @@ const { pending: axisSizePending, axisSizeError, openAxisSizeDialog, runAxisDime
   active: () => workbenchActive.value, finishEdit,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const axisSizeRequest = computed(() => axisSizePending.value?.request ?? null)
 const { pending: rangeThemePending, request: rangeThemeRequest, rangeThemeError, openRangeThemeDialog, runRangeThemeCommand,
@@ -582,7 +589,7 @@ const { pending: rangeThemePending, request: rangeThemeRequest, rangeThemeError,
     clearPainterSession()
     if (!options?.current || options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const { runAxisStructureCommand } = useSheetAxisStructure({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
@@ -619,7 +626,7 @@ const { pending: cellShiftPending, request: cellShiftRequest, cellShiftError, ru
   },
   focus: () => {
     if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value
-      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
   },
 })
 const { pending: imagePickerPending, editor: imageEditorPending, saving: imageSavePending, pickerRequest: imagePickerRequest,
@@ -628,11 +635,11 @@ const { pending: imagePickerPending, editor: imageEditorPending, saving: imageSa
   cancelEditor: cancelImageEditor, confirmSave: confirmImageSave, cancelSave: cancelImageSave, afterClose: afterImageClose, saveImage } = useSheetImages({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, selectedKey: () => selectedKey.value,
   ranges: selectedModelRanges, userId: () => userId.value, region: () => officeRegion.value, active: () => workbenchActive.value,
-  finishEdit: () => !editComposing.value && !watermarkUi.pending.value && !printPending.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && finishEdit(),
+  finishEdit: () => !editComposing.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && finishEdit(),
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); if (!options?.current || options.current()) commitHistory({ ...options, prepared: true }) },
   notify: message => emit('notify', { type: 'error', message }),
-  focus: () => { if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   crop: (id, input) => spreadsheetCanvas.value?.operateImageCrop(id, input) ?? { handled: false },
 })
 const imageUiOpen = computed(() => Boolean(imagePickerPending.value || imageEditorPending.value || imageSavePending.value))
@@ -644,7 +651,7 @@ const watermarkUi = useSheetWatermark({
   applyView: applyExternalWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); commitHistory({ ...options, prepared: true }) },
   notify: message => emit('notify', { type: 'error', message }),
-  focus: () => { if (!editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value) spreadsheetCanvas.value?.focus() },
 })
 const watermarkInstanceOverride = computed(() => props.studio?.getInstanceSheetWatermark())
 const effectiveWatermark = computed(() => watermarkInstanceOverride.value === undefined ? workbook.value.watermark ?? null : watermarkInstanceOverride.value)
@@ -654,7 +661,7 @@ const watermarkHostBlocked = computed(() => editComposing.value || imageUiOpen.v
   || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value
   || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value
   || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
-const watermarkEditable = computed(() => workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value
+const watermarkEditable = computed(() => workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value
   && workbook.value.sheets.every(sheet => canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)))
 const drawingWorkbook = computed(() => applyExcelWorkbookView(createBlankWorkbook(workbook.value.name), workbook.value))
 function drawingPermissionRange(frame: DrawingAffineGeometry) {
@@ -684,6 +691,13 @@ const drawingSelection = useSheetDrawingSelection({
   },
 })
 const selectedDrawingRefs = drawingSelection.refs, drawingScene = drawingSelection.scene
+const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
+  userId: () => userId.value, active: () => workbenchActive.value, selected: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs),
+  finishEdit: () => !editComposing.value && !imageUiOpen.value && !printPending.value && !watermarkUi.pending.value && finishEdit(),
+  applyView: applyExternalWorkbook, changed: () => { clearPainterSession(); commitHistory({ prepared: true, syncSelection: false }) },
+  focus: () => { if (!editingKey.value && !editComposing.value && !shapeUiOpen.value && !printPending.value && !watermarkUi.pending.value) spreadsheetCanvas.value?.focus() },
+})
+watch(shapeUi.modalOpen, value => { shapeUiOpen.value = value }, { immediate: true, flush: 'sync' })
 const drawingOrder = computed(() => drawingScene.value ? drawingPaintOrder(drawingScene.value) : undefined)
 function selectDrawing(ref?: SheetDrawingRef, additive = false, preserve = false): void { drawingSelection.select(ref, additive, preserve) }
 function routeChartDrawingEvent(event: MouseEvent, chartId: string): boolean { return spreadsheetCanvas.value?.routeDrawingEvent(event, chartId) ?? false }
@@ -695,7 +709,7 @@ const { runDrawingCommand, error: drawingError } = useSheetDrawings({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   selection: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs), userId: () => userId.value,
   active: () => workbenchActive.value, finishEdit,
-  blocked: () => Boolean(editComposing.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || outlineUiOpen.value || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value),
+  blocked: () => Boolean(editComposing.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || outlineUiOpen.value || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value),
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); if (!options?.current || options.current()) commitHistory({ ...options, prepared: true }) },
   notify: message => emit('notify', { type: 'error', message }), focus: () => spreadsheetCanvas.value?.focus(),
@@ -761,7 +775,7 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
     clearPainterSession()
     if (options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: value => emit('notify', value),
 })
 const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, runFillCommand, handleFillKeydown } = useSheetAutoFill({
@@ -782,7 +796,7 @@ const { fillOptions: sheetFillOptions, fillSelection, refill: refillSelection, r
     clearPainterSession()
     if (options.current()) commitHistory({ ...options, prepared: true })
   },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: value => emit('notify', value),
 })
 const canEditValidationSelection = computed(() => Boolean(props.studio && workbook.value.id && activeSheet.value && selectedRanges.value.length
@@ -870,12 +884,12 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
     syncApiSelection()
   },
   changed: recalculate => { if (recalculate) recalculateFormulas(); commitHistory() },
-  focus: () => { if (!editingKey.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (!editingKey.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() },
   notify: message => emit('notify', { type: 'error', message }),
 })
 const tableHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value
-  || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value
+  || !!cellShiftPending.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value
   || functionPanelOpen.value || hyperlinkDialogOpen.value || !!renameSheetId.value
   || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value
@@ -901,7 +915,7 @@ const quickConditionalSelection = computed(() => {
 })
 const conditionalFormattingHostBlocked = computed(() => !!editingKey.value || editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value || validationCellOpen.value)
@@ -936,7 +950,7 @@ const { context: conditionalFormattingContext, disabled: conditionalFormattingDi
 })
 const validationFeedbackHostBlocked = computed(() => !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value || conditionalFormattingOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
@@ -1007,7 +1021,7 @@ const { entryAt: validationCheckboxAt, error: validationCheckboxError, clearErro
 })
 const dataValidationPanelHostBlocked = computed(() => editComposing.value || !!selectedDrawingRefs.value.length
   || !!mergeRequest.value || !!painterRequest.value || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || conditionalFormattingOpen.value || validationCellOpen.value
   || protectionPanelOpen.value || !!worksheetProtectionSheetId.value || sparklinePanelOpen.value || pivotPanelOpen.value
   || pivotChartPanelOpen.value || slicerPanelOpen.value || dataPanelOpen.value || outlineUiOpen.value)
@@ -1037,7 +1051,7 @@ const { apply: submitQuickDataValidation, busy: quickDataValidationBusy, progres
 const sortFilterHostBlocked = computed(() => !workbenchActive.value || !activeSheet.value || editComposing.value
   || selectedDrawingRefs.value.length > 0 || !!mergeRequest.value || !!painterRequest.value
   || !!axisSizePending.value || !!rangeThemePending.value || !!cellShiftPending.value
-  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
+  || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || chartModalOpen.value || chartEditorOpen.value || tableSelectorOpen.value || functionPanelOpen.value
   || hyperlinkDialogOpen.value || !!renameSheetId.value || customNumberFormatOpen.value || validationPanelOpen.value
   || conditionalFormattingOpen.value || validationCellOpen.value || protectionPanelOpen.value || !!worksheetProtectionSheetId.value
   || sparklinePanelOpen.value || pivotPanelOpen.value || pivotChartPanelOpen.value || slicerPanelOpen.value || outlineUiOpen.value)
@@ -1148,17 +1162,17 @@ const printUi = useSheetPrint({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, userId: () => userId.value,
   user: () => watermarkUser.value, locale: () => officeRegion.value, active: () => workbenchActive.value,
   ranges: selectedModelRanges,
-  finishEdit: () => !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && finishEdit(),
+  finishEdit: () => !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && finishEdit(),
   canCopy: (sheetId, range) => !evaluateSheetClipboardCapabilities({ workbook: workbook.value, sheetId, selection: { ranges: [range] },
     userId: userId.value, systemClipboardAvailable: !!navigator.clipboard?.write, active: workbenchActive.value, permission: props.clipboardPermission }).copy.disabled,
   captureScreenshot: (range, includeHeaders) => spreadsheetCanvas.value?.getScreenshot(range, includeHeaders) ?? false,
   applyView: applyExternalWorkbook, changed: options => { clearPainterSession(); commitHistory({ ...options, prepared: true }) },
-  focus: () => { if (workbenchActive.value && !editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value) spreadsheetCanvas.value?.focus() },
+  focus: () => { if (workbenchActive.value && !editingKey.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value) spreadsheetCanvas.value?.focus() },
   notify: message => emit('notify', { type: 'error', message }),
 })
 watch(printUi.pending, value => { printPending.value = value }, { immediate: true, flush: 'sync' })
 const printAvailable = computed(() => !!activeSheet.value && workbenchActive.value && !editComposing.value && !watermarkHostBlocked.value
-  && !watermarkUi.pending.value && !printPending.value && (!props.studio || !workbook.value.id || props.studio.getWorkbookOutputPermissions(workbook.value.id).print))
+  && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && (!props.studio || !workbook.value.id || props.studio.getWorkbookOutputPermissions(workbook.value.id).print))
 const printSettingsEditable = computed(() => workbook.value.sheets.every(sheet => canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)))
 watch(() => slicerRibbonControl.value?.id, (id, previous) => {
   if (id && !previous) { if (activeTab.value !== 'slicer-format') previousSlicerRibbonTab = activeTab.value; activeTab.value = 'slicer-format' }
@@ -1195,6 +1209,7 @@ const ribbonShortcuts = computed(() => [
   { title: translate.value('workspace.save', '保存'), shortcut: 'Ctrl+S' },
 ])
 const ribbonTabs = computed(() => createSheetRibbon({
+  shapeControl: { editable: shapeUi.editable.value && !shapeUiOpen.value, shape: shapeUi.selectedShape.value, toolbarVisible: shapeUi.toolbarVisible.value },
   clipboardCapabilities: clipboardCapabilities.value,
   region: officeRegion.value,
   fontList: officeFonts?.value, fontEditable: canFormatSelection.value && !editComposing.value,
@@ -1207,12 +1222,12 @@ const ribbonTabs = computed(() => createSheetRibbon({
   formulaEditable: canInsertFormula.value,
   rangeProtectionEditable: canQuickFormatSelection.value,
   rangeThemeEditable: canStartRangeTheme.value,
-  imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value,
-  backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value),
+  imageEditable: canFormatSelection.value && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value,
+  backgroundImageEditable: Boolean(activeSheet.value && canEditWorksheetProtection(activeSheet.value, userId.value) && !editComposing.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value),
   hasBackgroundImage: Boolean(activeSheet.value?.backgroundImage),
   watermarkEditable: watermarkEditable.value, hasWatermark: Boolean(workbook.value.watermark), instanceWatermarkOverride: watermarkInstanceOverride.value !== undefined,
   printAvailable: printAvailable.value, printGridVisible: printUi.gridOpen.value && printUi.gridVisible.value,
-  instanceWatermarkResettable: Boolean(props.studio && watermarkInstanceOverride.value !== undefined && workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value),
+  instanceWatermarkResettable: Boolean(props.studio && watermarkInstanceOverride.value !== undefined && workbenchActive.value && !watermarkHostBlocked.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value),
   painterActive: painterActive.value, painterUnavailable: painterUnavailable.value,
   borderOptions: borderOptions.value, borderPreset: borderPreset.value, onBorderOptions: changeBorderOptions,
   lastTextColor: activeColorMemory.value.color, lastBackgroundColor: activeColorMemory.value.background,
@@ -1682,7 +1697,7 @@ function handleSlicerPanelClosed(owner?: SlicerPanelOwner): void {
   void nextTick(() => {
     if (props.studio !== owner.studio || workbook.value.id !== owner.target.workbookId || activeSheetId.value !== owner.target.sheetId
       || !slicerPanelOwnerCurrent(owner, true) || !workbenchActive.value || slicerPanelOpen.value || editingKey.value || editComposing.value
-      || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || rangeThemePending.value || cellShiftPending.value || mergeRequest.value || painterRequest.value) return
+      || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || rangeThemePending.value || cellShiftPending.value || mergeRequest.value || painterRequest.value) return
     spreadsheetCanvas.value?.focus()
   })
 }
@@ -1926,7 +1941,7 @@ function selectCell(key: string, extend = false, keepHidden = false) {
 }
 
 function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell' | 'formula' = 'cell', focusEditor = true) {
-  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
   drawingSelection.set([])
   const sheet = activeSheet.value
   const unitId = workbook.value.id
@@ -2150,7 +2165,7 @@ function commitTableTabNavigation(shift: boolean, commandInput?: SheetCellInputC
 }
 
 function handleGridKeydown(event: KeyboardEvent) {
-  if (imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value) || outlineUiOpen.value) return
+  if (imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || outlineUiOpen.value) return
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const target = event.target as HTMLElement | null
   if (!target?.closest('.spreadsheet-canvas')) return
@@ -2573,7 +2588,7 @@ function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: Work
     }
     const active = activeSheetId.value
     nextTick(() => {
-      if (props.studio === studio && workbook.value.id === unitId && activeSheetId.value === active && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      if (props.studio === studio && workbook.value.id === unitId && activeSheetId.value === active && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
     })
     return true
   } catch (reason) {
@@ -2609,7 +2624,7 @@ function copySheet(id: string) {
       commitHistory()
     }
     nextTick(() => {
-      if (workbook.value.id === unitId && activeSheetId.value === targetSheetId && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+      if (workbook.value.id === unitId && activeSheetId.value === targetSheetId && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
     })
   } catch (reason) {
     emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '无法复制工作表。' })
@@ -2723,7 +2738,7 @@ function scrollToSelected() {
 }
 
 function startCellSelection(key: string, event: MouseEvent) {
-  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
   drawingSelection.set([])
   if (!finishEdit()) return
   resetHeaderSelection()
@@ -2743,7 +2758,7 @@ function startCellSelection(key: string, event: MouseEvent) {
 }
 
 function selectHeader(hit: GridHit, event: PointerEvent) {
-  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value) return
+  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
   drawingSelection.set([])
   if (!finishEdit()) return
   const sheet = activeSheet.value
@@ -2902,7 +2917,7 @@ function applyFindReplace(replaceAll: boolean) {
     : t('find.replaced-one', 'Replaced 1 match') })
   if (replaceAll) moveFindMatch(1)
 }
-function closeSearch() { searchOpen.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
+function closeSearch() { searchOpen.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
 function syncFullscreen() { isFullscreen.value = document.fullscreenElement === workbenchRef.value }
 async function toggleFullscreen() {
   const workbench = workbenchRef.value
@@ -3038,7 +3053,7 @@ function openSparklinePanel(params?: unknown): void {
       sparklineContext.value = undefined
       if (!owner || !sparklinePanelOwnerCurrent(owner, true)) return
       void nextTick(() => { if (!sparklineContext.value && workbenchActive.value && props.studio === studio && !editingKey.value
-        && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !conditionalFormattingOpen.value && !validationCellOpen.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value
+        && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value
         && sparklinePanelOwnerCurrent(owner, true)) spreadsheetCanvas.value?.focus() })
     },
   }
@@ -3108,9 +3123,17 @@ function insertFunction(): void {
 }
 
 async function executeRibbon(commandId: string, params?: unknown) {
+  if ((Object.values(SHEET_SHAPE_COMMANDS) as readonly string[]).includes(commandId)) {
+    if (shapeUiOpen.value) return
+    if (commandId === SHEET_SHAPE_COMMANDS.changeType && params && typeof params === 'object' && 'create' in params) {
+      const create = params.create
+      if (create && typeof create === 'object' && 'catalogId' in create && typeof create.catalogId === 'string') { const entry = sheetShapeCatalogEntry(create.catalogId); if (entry) shapeUi.run(commandId, { shapeType: entry.preset }); return }
+    }
+    shapeUi.run(commandId, params); return
+  }
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
-  if ((watermarkUi.pending.value || printPending.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
+  if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
   const crosshairOperation = commandId === 'sheet.operation.toggle-crosshair-highlight' || commandId === 'sheet.operation.set-crosshair-highlight-color'
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
@@ -3307,14 +3330,14 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (!command) return
   try { await command() } catch (error) {
     emit('notify', { type: error instanceof SheetAxisVisibilityError ? 'warning' : 'error', message: error instanceof Error ? error.message : '操作失败' })
-    void nextTick(() => { if (workbenchActive.value && !editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
+    void nextTick(() => { if (workbenchActive.value && !editingKey.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
     return
   }
   if (crosshairOperation && editSession.value) restoreCellInputFocus(editSession.value)
   if ((!commandId.startsWith('sheet.operation.') || commandId.startsWith('sheet.operation.zoom') || commandId === 'sheet.operation.set-zoom' || crosshairOperation
     || SHEET_FORMAT_PAINTER_COMMAND_IDS.includes(commandId)) && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value) {
     void nextTick(() => { if (workbenchActive.value && !editingKey.value && !editComposing.value && !mergeRequest.value && !painterRequest.value
-      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
+      && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() })
   }
 }
 
@@ -3327,7 +3350,7 @@ function handlePainterEscape(event: KeyboardEvent): void {
   event.preventDefault()
   cancelFormatPainter()
   if (!painterActive.value) void nextTick().then(() => nextTick(() => {
-    if (workbenchActive.value && !painterRequest.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+    if (workbenchActive.value && !painterRequest.value && !mergeRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
   }))
 }
 
@@ -3369,9 +3392,9 @@ watch(customNumberFormatOpen, async numberFormatOpen => {
   if (!numberFormatOpen) numberFormatPreview.value = undefined
   if (numberFormatOpen) return
   await nextTick()
-  if (workbenchActive.value && !customNumberFormatOpen.value && !validationPanelOpen.value && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
+  if (workbenchActive.value && !customNumberFormatOpen.value && !validationPanelOpen.value && !editingKey.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus()
 })
-watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
+watch(hyperlinkDialogOpen, open => { if (!open) void nextTick(() => { if (workbenchActive.value && !rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }) })
 watch(() => workbook.value.id, id => { if (hyperlinkCell.value?.unitId !== id) hyperlinkDialogOpen.value = false })
 defineExpose({ save: saveWorkbook, focus: () => spreadsheetCanvas.value?.focus() })
 
@@ -3484,9 +3507,9 @@ onActivated(() => { workbenchActive.value = true })
       :validation-checkbox-at="validationCheckboxAt" :validation-checkbox-error="validationCheckboxError" @clear-checkbox-error="clearValidationCheckboxError"
       :validation-feedback="validationFeedback" :validation-tag-options="validationTagOptions" :validation-input-owner="ribbonEditorOwner"
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
-      :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs"
+      :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="shapeUi.toolbarVisible.value"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent"
-      :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(watermarkUi.pending.value) || printPending || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
+      :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(watermarkUi.pending.value) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
@@ -3496,7 +3519,7 @@ onActivated(() => { workbenchActive.value = true })
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer" />
-        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !watermarkUi.pending.value && !printPending.value && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
+        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
@@ -3563,6 +3586,12 @@ onActivated(() => { workbenchActive.value = true })
     <SheetWatermarkDialog :request="watermarkUi.request.value" :busy="watermarkUi.busy.value" :error="watermarkUi.error.value" :prepared-image="watermarkUi.preparedImage.value"
       :global-override="watermarkInstanceOverride !== undefined" @confirm="watermarkUi.confirm" @cancel="watermarkUi.cancel" @closed="watermarkUi.afterClose"
       @prepare-image="watermarkUi.prepareImage" @use-workbook="watermarkUi.run(SHEET_INSTANCE_WATERMARK_COMMANDS.reset)" />
+    <SheetShapeFormatPanel :open="shapeUi.panelOpen.value" :shape="shapeUi.shape.value" :disabled="!shapeUi.editable.value" :busy="shapeUi.busy.value" :error="shapeUi.error.value"
+      @patch="shapeUi.patch" @text-patch="shapeUi.run(SHEET_SHAPE_COMMANDS.text, {textPatch:$event})" @placement-kind="shapeUi.placement" @picture="shapeUi.picture" @text="shapeUi.openText()" @rotate="shapeUi.run(SHEET_SHAPE_COMMANDS.rotate, {angle:$event})" @close="shapeUi.panelOpen.value = false" @closed="shapeUi.afterClose" />
+    <SheetShapeObjectList :open="shapeUi.objectListOpen.value" :shapes="shapeUi.shapes.value" :selected="selectedDrawingRefs" :disabled="!shapeUi.editable.value"
+      @select="(ref, additive) => selectDrawing(ref, additive)" @patch="(id, patch) => shapeUi.run(SHEET_SHAPE_COMMANDS.update, {shapeId:id,patch})"
+      @arrange="(id, arrangeType) => runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange, {selection:[{kind:'shape',id}],arrangeType})" @close="shapeUi.objectListOpen.value = false" @closed="shapeUi.afterClose" />
+    <SheetShapeTextDialog :open="shapeUi.textOpen.value" v-model:value="shapeUi.textDraft.value" :error="shapeUi.error.value" @confirm="shapeUi.confirmText" @cancel="shapeUi.closeText" @closed="shapeUi.afterClose" />
     <SheetPrintDialog :open="printUi.open.value" :settings="printUi.settings.value" :prepared="printUi.prepared.value" :page-index="printUi.pageIndex.value"
       :busy="printUi.busy.value" :printing="printUi.printing.value" :error="printUi.error.value" :progress="printUi.progress.value"
       :sheets="workbook.sheets" :active-sheet-id="activeSheetId" :can-save="printSettingsEditable" @change="printUi.update"

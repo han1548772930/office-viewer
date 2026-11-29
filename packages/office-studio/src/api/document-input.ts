@@ -15,6 +15,7 @@ import { applyPublicDocumentStories } from './document-input-stories'
 import { applyPublicDocumentNotes } from './document-input-notes'
 import { assertOfficeDocumentSnapshotCommentAnchors, readOfficeDocumentSnapshotSource } from './document-snapshot-source'
 import { validateDocumentZoomRatio } from '../features/document/services/document-zoom'
+import { readDocumentShapePublicSnapshot } from './document-shape-public'
 
 function plainTextBody(text: string): { dataStream: string } {
   const stream = text.replace(/\r\n?/g, '\n').replace(/\n/g, T.paragraph)
@@ -85,6 +86,9 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   // Snapshot service anchors already use the saved model's display offsets.
   // Install them after public U+FFFC references regain their current labels.
   if (extension?.comments !== undefined) candidate.comments = extension.comments
+  if (extension?.shapes !== undefined) candidate.shapes = extension.shapes
+  if (extension?.drawingState !== undefined) candidate.drawingState = extension.drawingState
+  readDocumentShapePublicSnapshot(candidate, input)
   validateDocumentContentControlRanges(candidate)
   candidate.modified = false
   const model = normalizeDocument(candidate)

@@ -1,7 +1,7 @@
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent, DocumentStoryLock, DocumentThreadComment } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
-import { documentBlockHostId, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentBlockHostId, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentNoteDecorationContent, setDocumentNoteDecorationContent, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
 import { documentBlockAncestry, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
@@ -9,7 +9,11 @@ import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, d
 import { documentStoryDisplayToInputOffset, documentStoryInputToDisplayOffset, migrateDocumentStoryBlocks, projectDocumentStoryBlocks, validateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious } from './section-header-footer'
 import { createRun } from '../model/document-model'
+import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { defaultDocumentNoteDecoration } from '../notes/document-note-decorations'
+import { documentEffectiveSectionSetup } from './document-settings'
+import { documentHostContentGeometry } from './document-content-geometry'
+import { documentDrawingStateForHost, mergeDocumentDrawingHostState } from '../shapes/document-drawing-state'
 
 export interface DocumentBlockHostView {
   host: DocumentAuxiliaryBlockHost
@@ -59,18 +63,8 @@ export function resolveDocumentBlockHost(model: DocumentModel, host: DocumentAux
 }
 
 function blockIds(blocks: NonNullable<DocumentStoryContent['blocks']>): Set<string> {
-  const ids = new Set(documentTextFieldParagraphs({ blocks }).map(entry => entry.block.id))
-  const visit = (content: NonNullable<DocumentStoryContent['blocks']>) => {
-    for (const block of content) {
-      ids.add(block.id)
-      const table = block.metadata.table as import('../model/document-model').DocumentTable | undefined
-      for (const row of table?.rows ?? []) for (const cell of row.cells) {
-        visit(cell.blocks)
-        for (const continuation of Object.values(cell.style?.nativeContinuationContent ?? {})) visit(continuation.blocks)
-      }
-    }
-  }
-  visit(blocks)
+  const ids = new Set<string>()
+  visitDocumentBlocks(blocks, block => { ids.add(block.id) })
   return ids
 }
 
@@ -97,6 +91,7 @@ export function documentModelForBlockHost(model: DocumentModel, host: DocumentAu
   const view = resolveDocumentBlockHost(model, host)
   if (forEdit && view.linked) throw new Error('请先取消“链接到前一节”再编辑页眉页脚块内容。')
   const blocks = view.content.blocks!, ids = blockIds(blocks), sourceId = documentBlockHostId(view.sourceHost)
+  const geometry = documentHostContentGeometry(model, view.sourceHost)
   const controls = (model.contentControls ?? []).filter(control => ids.has(control.blockId))
   for (const control of legacyStoryLockControls(view)) if (!controls.some(candidate => candidate.id === control.id)) controls.push(control)
   const comments: Record<string, DocumentThreadComment> = {}
@@ -104,10 +99,13 @@ export function documentModelForBlockHost(model: DocumentModel, host: DocumentAu
     const anchor = comment.anchor.filter(segment => ids.has(segment.blockId))
     if (anchor.length) comments[id] = { ...comment, anchor }
   }
-  return { ...model, blocks, defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
-    sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined,
-    contentControls: controls, comments,
-    metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingSectionId: view.sectionId,
+  return { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
+    defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
+    sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, watermark: undefined,
+    contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),
+    drawingState: documentDrawingStateForHost(model, view.sourceHost),
+    metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
+      documentEditingContentGeometry: geometry,
       ...(host.kind === 'noteDecoration' ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
 }
 
@@ -148,6 +146,7 @@ function projectedStoryLocks(content: DocumentStoryContent, scoped: DocumentMode
 export function applyDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost, scoped: DocumentModel): void {
   const previous = resolveDocumentBlockHost(model, host)
   if (previous.linked) throw new Error('请先取消“链接到前一节”再编辑页眉页脚块内容。')
+  const drawingState = mergeDocumentDrawingHostState(model, previous.sourceHost, scoped)
   validateDocumentStoryBlocks(scoped.blocks)
   const oldIds = blockIds(previous.content.blocks!), nextIds = blockIds(scoped.blocks), allIds = new Set([...oldIds, ...nextIds])
   // Stable IDs have one owner. Copying between hosts must use the regular paste ID-remapping planner.
@@ -179,6 +178,10 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   }
   for (const [id, comment] of Object.entries(scoped.comments ?? {})) if (!Object.hasOwn(comments, id)) comments[id] = comment
   if (model.comments !== undefined || Object.keys(comments).length) model.comments = comments
+  if (model.shapes !== undefined || scoped.shapes?.length) model.shapes = [
+    ...(model.shapes ?? []).filter(shape => !sameDocumentBlockHost(shape.placement.host, previous.sourceHost)), ...(scoped.shapes ?? []),
+  ]
+  if (drawingState) model.drawingState = drawingState
 }
 
 export function cloneDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {

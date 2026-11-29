@@ -9,6 +9,8 @@ import { documentBlockChildContainers, documentStructuredChildContainers, isDocu
 import type { DocumentImageCrop, DocumentImageDistances, DocumentImagePosition, DocumentImageWrappingStyle, DocumentImageWrapSide } from '../images/document-image-model'
 import { clearDocumentImageAtomStyleMetadata, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { assertDocumentWatermarkSections, normalizeDocumentWatermark } from '../watermark/document-watermark-model'
+import { normalizeDocumentDrawingState, normalizeDocumentShapes } from '../shapes/document-shape-model'
+import { assertDocumentShapePlaceholders, documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
 
 export interface DocumentRun extends InlineRun { highlight?: string; href?: string }
 export interface TextTarget { blockId: string; row?: number; col?: number; cellBlockId?: string }
@@ -195,7 +197,15 @@ export function cloneDocument(value: DocumentModel): DocumentModel {
   const property = Object.getOwnPropertyDescriptor(value, 'watermark')
   if (property && (!property.enumerable || !('value' in property))) throw new TypeError('文档作者水印必须是普通数据字段。')
   const watermark = property?.value === undefined ? undefined : normalizeDocumentWatermark(property.value)
-  return JSON.parse(JSON.stringify(watermark === undefined ? value : { ...value, watermark })) as DocumentModel
+  for (const key of ['shapes','drawingState'] as const) {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    if (field && (!field.enumerable || !('value' in field))) throw new TypeError('文档形状和绘图层级必须是普通数据字段。')
+  }
+  const shapes = value.shapes === undefined ? undefined : normalizeDocumentShapes(value.shapes)
+  const drawingState = normalizeDocumentDrawingState(value.drawingState)
+  documentShapePlaceholderIndex(value)
+  return JSON.parse(JSON.stringify({ ...value, ...(watermark === undefined ? {} : { watermark }),
+    ...(shapes === undefined ? {} : { shapes }), ...(drawingState === undefined ? {} : { drawingState }) })) as DocumentModel
 }
 export const defaultParagraphStyle = (): DocumentParagraphStyle => ({ align: 'left', indent: 0, lineHeight: 1.5, spaceBefore: 0, spaceAfter: 8 })
 export const createRun = (text = '', patch: RunPatch = {}): DocumentRun => applyRunPatch({ id: documentId('run'), text, ...createDocumentDefaultStyle().text }, patch)
@@ -319,14 +329,14 @@ export function reconcileDocumentLatexBlockMarker(block: DocumentBlock): void {
 export function compactRuns(runs: DocumentRun[]): DocumentRun[] {
   const result: DocumentRun[] = []
   for (const source of runs) {
-    const entity = documentRunHasNoteReference(source) || source.metadata?.latexFormula !== undefined || documentImageAtom(source) !== undefined
+    const entity = documentRunHasNoteReference(source) || source.metadata?.latexFormula !== undefined || source.metadata?.shapeAtom !== undefined || documentImageAtom(source) !== undefined
     if (!source.text && !entity) continue
     const normalized = source.verticalAlign === 'baseline' ? applyRunPatch(source, { verticalAlign: 'baseline' }) : source
     const last = result.at(-1)
     const { id: _id, text: _text, ...marks } = normalized
     if (last) {
       const { id: _lastId, text: _lastText, ...lastMarks } = last
-      if (!entity && !documentRunHasNoteReference(last) && last.metadata?.latexFormula === undefined && documentImageAtom(last) === undefined
+      if (!entity && !documentRunHasNoteReference(last) && last.metadata?.latexFormula === undefined && last.metadata?.shapeAtom === undefined && documentImageAtom(last) === undefined
         && JSON.stringify(marks) === JSON.stringify(lastMarks)) { last.text += normalized.text; continue }
     }
     result.push({ ...normalized })
@@ -446,6 +456,8 @@ export function normalizeDocument(model: DocumentModel): DocumentModel {
   normalizeProperties(result.blocks)
   if (result.watermark) assertDocumentWatermarkSections(result.watermark, ['first', ...result.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)])
   if (!textTargets(result).length) result.blocks.push(createParagraph())
+  assertDocumentShapePlaceholders(result)
+  if (result.drawingState !== undefined) result.drawingState = normalizeDocumentDrawingState(result.drawingState, result)
   result.wordCount = textTargets(result).reduce((count, target) => count + runText(runsForTarget(result, target)).replace(/\s/g, '').length, 0)
   return result
 }

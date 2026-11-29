@@ -1,7 +1,8 @@
-import type { DocumentBlock, DocumentColumnGroup } from '../../../domain/model'
+import type { DocumentBlock } from '../../../domain/model'
 import { runText } from '../model/document-model'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
-import { isDocumentStructuredBlock, DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from '../model/document-structural-blocks'
+import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
+import { documentDecoratedBlockInsets, documentColumnMetrics, documentColumnWidths } from '../model/document-structural-geometry'
 import type { DocumentSectionFlow } from './document-section-flow'
 import type { DocumentLayout, LayoutColumn, LayoutFlowLocation, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
@@ -32,32 +33,7 @@ function reserveColumnMinimum(flow: DocumentSectionFlow, start: ReturnType<typeo
 }
 
 export { DOCUMENT_COLUMN_HORIZONTAL_PADDING, DOCUMENT_COLUMN_MIN_HEIGHT } from '../model/document-structural-blocks'
-export function documentDecoratedBlockInsets(block: DocumentBlock) {
-  const config = block.callout
-  return { left: config ? config.paddingLeft + (config.showIcon ? config.iconSize + config.iconGap : 0)
-    : block.type === 'code' ? block.code?.showLineNumbers ? 44 : 12 : 18,
-  right: config?.paddingRight ?? 12, top: config?.paddingTop ?? 8,
-  bottom: config?.paddingBottom ?? (block.type === 'code' && !block.code?.wrap ? 24 : 8) }
-}
-export function documentColumnMetrics(group: DocumentColumnGroup) {
-  return { horizontalPadding: group.horizontalPadding ?? DOCUMENT_COLUMN_HORIZONTAL_PADDING, minHeight: group.minHeight ?? DOCUMENT_COLUMN_MIN_HEIGHT }
-}
-
-export function documentColumnWidths(group: DocumentColumnGroup, available: number): { widths: number[]; gap: number; stacked: boolean } {
-  if (!Number.isFinite(available) || available < 0) throw new RangeError('独立栏可用宽度必须是非负有限尺寸。')
-  const count = group.columns.length, total = group.columns.reduce((sum, column) => sum + column.widthRatio, 0)
-  const availableWidth = Math.max(0, available), gap = group.gap, width = Math.max(0, availableWidth - gap * Math.max(0, count - 1))
-  const minimums = group.columns.map(column => column.minWidth ?? 0), minimumTotal = minimums.reduce((sum, minimum) => sum + minimum, 0)
-  if (group.responsive === 'stack' && minimumTotal + gap * Math.max(0, count - 1) > availableWidth) {
-    return { widths: group.columns.map(() => availableWidth), gap, stacked: true }
-  }
-  const widths = group.columns.map((column, index) => Math.max(minimums[index]!, width * column.widthRatio / total))
-  const overflow = widths.reduce((sum, value) => sum + value, 0) - width
-  const shrink = widths.map((value, index) => Math.max(0, value - minimums[index]!)), totalShrink = shrink.reduce((sum, value) => sum + value, 0)
-  const applied = Math.min(Math.max(0, overflow), totalShrink)
-  if (applied > 0 && totalShrink > 0) for (let index = 0; index < count; index++) widths[index] = widths[index]! - applied * shrink[index]! / totalShrink
-  return { widths, gap, stacked: false }
-}
+export { documentDecoratedBlockInsets, documentColumnMetrics, documentColumnWidths } from '../model/document-structural-geometry'
 
 function appendContainerDecorations(block: DocumentBlock, flow: DocumentSectionFlow, result: DocumentLayout,
   start: ReturnType<typeof cursorLocation>, from: ReturnType<typeof offsets>): void {

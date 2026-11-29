@@ -22,6 +22,7 @@ interface DrawingCanvasContext {
   color(): string
   background(): string
   visible(ref: SheetDrawingLeafRef, geometry: SheetDrawingAffineGeometry): boolean
+  hit?(ref: SheetDrawingLeafRef, world: { x: number; y: number }): boolean
   select(ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
   command(id: string, input: { sheetId: string; selection: SheetDrawingRef[]; expectedSelection?: SheetDrawingRef[]; expectedRevision?: number;
     frame?: SheetDrawingAffineGeometry; delta?: SheetDrawingAffineGeometry['matrix']; groupId?: string; arrangeType?: 'front' | 'forward' | 'back' | 'backward'; alignType?: SheetDrawingAlignType;
@@ -106,7 +107,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   })
   const pick = (position: { x: number; y: number }) => {
     const scene = context.scene()
-    return scene ? pickSheetDrawing(scene, context.geometry(), context.viewport(), position, { editingGroupId: editingGroupId.value, visible: context.visible }) : undefined
+    return scene ? pickSheetDrawing(scene, context.geometry(), context.viewport(), position, { editingGroupId: editingGroupId.value, visible: context.visible, hit: context.hit }) : undefined
   }
   function current(state: DrawingGesture): boolean {
     return active && !disposed && !context.blocked() && context.revision() === state.revision && context.userId() === state.userId

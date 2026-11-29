@@ -33,6 +33,12 @@ pub enum DocumentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub document_shapes: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_drawing_state: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_document_drawings: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document_watermark: Option<Value>,
     #[serde(flatten)]
@@ -466,6 +472,12 @@ pub struct WorkbookPropertiesPayload {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPayload {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_drawing_anchors: Vec<office_io_common::sheet_shape::native::NativeAnchor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing_state: Option<Value>,
     pub name: String,
     pub is_worksheet: bool,
     pub visible: String,

@@ -19,6 +19,8 @@ import { cloneModel } from '../domain/serialization'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { sheetShapesFromInput, workbookShapesFromInput } from '../features/sheet-drawings/sheet-drawing-shape-input.ts'
+import { importWorkbookSheetShapeResources } from '../features/sheet-shapes/sheet-shape-public-input.ts'
 import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
 import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCellValueType, parseSheetCellText, type SheetCellTypeInput } from '../domain/sheet-cell-value.ts'
 import { normalizeDocument } from '../features/document/model/document-model.ts'
@@ -28,6 +30,7 @@ import { formatSheetValue } from '../features/sheet-workbench/sheet-number-forma
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { documentFromPublicInput } from './document-input'
+import { documentShapeFieldsFromInput } from './document-shape-input.ts'
 import { initializeWorkbookCellStyles, normalizeSheetStyleInput, resolveSheetCellStyle, resolveSheetStyleSource, setSheetCellStyleProperties,
   type SheetStyleContext, type SheetStyleInput, type SheetStyleSheet } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { applySheetPublicAxisInput } from '../features/sheet-workbench/sheet-public-axis.ts'
@@ -64,6 +67,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   const totalsSources = model.tables?.map(table => table.totalsRowSource === undefined ? undefined : normalizeSheetTableTotalsRowSource(table.totalsRowSource, table))
   const watermark = model.watermark === undefined ? undefined : normalizeSheetWatermark(model.watermark)
   const printSettings = model.printSettings === undefined ? undefined : normalizeSheetPrintSettings(model.printSettings)
+  const shapes = workbookShapesFromInput(model.sheets)
   const next = clone(model)
   if (watermark !== undefined) next.watermark = watermark
   if (printSettings !== undefined) next.printSettings = printSettings
@@ -72,6 +76,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   next.id ??= randomId('workbook')
   next.sheets = next.sheets.length ? next.sheets : [createBlankSheet()]
   next.sheets.forEach((sheet, index) => {
+    if (shapes[index] !== undefined) sheet.shapes = shapes[index]
     sheet.id ||= randomId(`sheet-${index + 1}`)
     sheet.name ||= `Sheet${index + 1}`
     sheet.cells ||= {}
@@ -105,8 +110,10 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
 }
 
 export function ensureDocumentId(model: DocumentModel): DocumentModel {
+  const shapeFields = documentShapeFieldsFromInput(model)
   const customXmlParts = model.customXmlParts === undefined ? undefined : normalizeDocumentCustomXmlParts(model.customXmlParts)
   const next = clone(model)
+  Object.assign(next, shapeFields)
   if (customXmlParts !== undefined) next.customXmlParts = customXmlParts
   next.id ??= randomId('document')
   return next
@@ -158,14 +165,16 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
     const order = Array.isArray(input.sheetOrder) ? input.sheetOrder.filter((id): id is string => typeof id === 'string') : Object.keys(sheetMap)
     base.sheets = order.map((id, index) => {
       const source = sheetMap[id] ?? {}
+      const shapes = sheetShapesFromInput(source, id)
       const name = typeof source.name === 'string' ? source.name : `Sheet${index + 1}`
-      return normalizeSheet({ ...source, id, name }, base)
+      return normalizeSheet({ ...source, id, name, ...(shapes === undefined ? {} : { shapes }) }, base)
     })
   }
   if (!base.sheets.length) base.sheets = [createBlankSheet()]
   base.activeSheetId = typeof input.activeSheetId === 'string' ? input.activeSheetId : base.sheets[0]!.id
   importSheetRangeThemeResources(base, input.resources)
   importWorkbookSheetImageResources(base, input.resources)
+  importWorkbookSheetShapeResources(base, input.resources, { decodeDocument: snapshot => documentFromInput(snapshot) })
   importWorkbookSparklineResources(base, input.resources)
   importWorkbookOutlineResources(base, input.resources)
   return ensureWorkbookId(base)
@@ -198,7 +207,8 @@ function normalizeSheet(input: Partial<SpreadsheetSheet> & Record<string, unknow
   if (input.metadata) sheet.metadata = clone(input.metadata)
   if (Array.isArray(input.images)) sheet.images = clone(input.images)
   if (input.drawingState !== undefined) sheet.drawingState = clone(input.drawingState)
-  if (Array.isArray(input.shapes)) sheet.shapes = clone(input.shapes)
+  const shapes = sheetShapesFromInput(input, sheet.id)
+  if (shapes !== undefined) sheet.shapes = shapes
   if (input.backgroundImage !== undefined) sheet.backgroundImage = sheetBackgroundImageFromPublic(input.backgroundImage)
   applySheetPublicAxisInput(sheet, input)
   if (input.rowStyleSpans) sheet.rowStyleSpans = clone(input.rowStyleSpans)

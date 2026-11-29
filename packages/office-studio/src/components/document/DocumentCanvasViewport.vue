@@ -65,8 +65,13 @@ import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet
 import { appendDocumentWatermarkScene } from '../../features/document/rendering/document-watermark-scene'
 import { useDocumentWatermarkCanvas } from './use-document-watermark-canvas'
 import { useDocumentAuthorWatermark } from './use-document-author-watermark'
+import { useDocumentShapeRaster } from './use-document-shape-raster'
+import { assertDocumentShapeEditable } from '../../features/document/commands/document-shape-commands'
+import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
+  type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
+import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 
-const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ target: TextTarget; start: number; end: number }> }>()
+const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ target: TextTarget; start: number; end: number }> }>()
 const emit = defineEmits<{
   command: [command: DocumentCommand]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
@@ -77,6 +82,9 @@ const emit = defineEmits<{
   'image-selection': [target: DocumentImageCanvasTarget | undefined]
   'image-command': [request: DocumentImageCanvasCommandRequest]
   'image-operation': [request: DocumentImageCanvasOperationRequest]
+  'shape-selection': [target: DocumentShapeCanvasTarget | undefined]
+  'shape-command': [request: DocumentShapeCanvasCommandRequest]
+  'shape-operation': [request: DocumentShapeCanvasOperationRequest]
   operation: [id: string, params?: unknown]
   'open-story': [location: StoryLocation, point?: DocumentPoint]
   'close-story': []
@@ -212,6 +220,47 @@ const watermarkCanvas = useDocumentWatermarkCanvas({ owner: () => props.watermar
 const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value,
   user: () => props.watermarkUser ?? {}, permission: () => props.permissionContext })
+const shapeRaster = useDocumentShapeRaster({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
+const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
+const canvasShape = computed(() => [...shapeRaster.sources.value.values()].map(value => value.shape).find(shape => shape.shape.id === props.selectedShapeId
+  && sameDocumentBlockHost(shape.host, props.host)))
+function shapeTarget(shapeId = props.selectedShapeId) { return shapeId ? captureDocumentShapeCanvasTarget(props.model,shapeId,props.selection,props.host,props.captureInputSession?.(props.model)) : undefined }
+function shapeTargetCurrent(target: DocumentShapeCanvasTarget) { return documentShapeCanvasTargetCurrent(target,{source:props.model,model:editingModel.value,host:props.host,
+  selection:props.selection,session:props.captureInputSession?.(props.model),requireSession:!!props.captureInputSession,disabled:!active||disposed||composing.value||storyComposing.value}) }
+function shapeEditable(shapeId = props.selectedShapeId) {
+  if (!shapeId || !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value) return false
+  try { assertDocumentShapeEditable(editingModel.value,shapeId,props.permissionContext??{documentId:props.model.id??'',userId:'local-user'}); return true } catch { return false }
+}
+function cancelShapeGesture() { const gesture=shapeGesture.value; shapeGesture.value=undefined; shapePreview.value=undefined
+  if (gesture && scrollRef.value?.hasPointerCapture(gesture.pointerId)) scrollRef.value.releasePointerCapture(gesture.pointerId); requestDraw() }
+function shapePointerDown(event: PointerEvent,coordinates?: {x:number;y:number}): boolean {
+  if (!coordinates) return false
+  const selected=canvasShape.value,handle=selected&&shapeEditable()?documentShapeCanvasHandleAt(selected,coordinates.x,coordinates.y,props.zoom):undefined,
+    hit=handle?selected:documentShapeAtPoint(shapeRaster.sources.value,coordinates.x,coordinates.y,props.host,event.altKey)
+  if (!hit) return false
+  const target=shapeTarget(hit.shape.id)!
+  event.preventDefault(); cancelShapeGesture();cancelSelectionDrag();cancelImageGesture();emit('image-selection',undefined);emit('shape-selection',target)
+  if (shapeEditable(hit.shape.id) && (handle || hit.shape.placement.wrappingStyle!=='inline' || hit.glyph.shapeAtom?.group)) {
+    shapeGesture.value={target,shape:hit,start:coordinates,pointerId:event.pointerId,...(handle?{handle}:{})};scrollRef.value?.setPointerCapture(event.pointerId)
+  }
+  focus();requestDraw();return true
+}
+function shapePointerMove(event: PointerEvent): boolean {
+  const gesture=shapeGesture.value
+  if (!gesture || gesture.pointerId!==event.pointerId) return false
+  if (!shapeTargetCurrent(gesture.target)) {cancelShapeGesture();return true}
+  const point=coordinatesFromEvent(event);if(point) shapePreview.value=documentShapeGestureGeometry(gesture,point,event.shiftKey)
+  event.preventDefault();requestDraw();return true
+}
+function shapePointerUp(event: PointerEvent): boolean {
+  const gesture=shapeGesture.value
+  if (!gesture || gesture.pointerId!==event.pointerId) return false
+  if(event.type==='pointerup') shapePointerMove(event)
+  const preview=shapePreview.value,current=shapeTargetCurrent(gesture.target);cancelShapeGesture()
+  if(event.type==='pointerup'&&preview&&current&&JSON.stringify(preview)!==JSON.stringify(gesture.shape.geometry)) emit('shape-command',{target:gesture.target,command:documentShapeGestureCommand(gesture,preview)})
+  return true
+}
 const backend = ref('初始化画布')
 const error = ref('')
 const images = new Map<string, HTMLImageElement>()
@@ -574,6 +623,9 @@ watch(() => props.activeContentControlId, () => {
 watch(tablePreview, requestDraw)
 watch(watermarkCanvas.sceneOptions, requestDraw)
 watch(authorWatermarkCanvas.sources, requestDraw)
+watch(shapeRaster.sources, requestDraw)
+watch(() => props.selectedShapeId, requestDraw)
+watch(() => [props.model, props.host, props.zoom], cancelShapeGesture)
 watch(() => props.zoom, (zoom) => {
   clearNoteHover()
   cancelSelectionDrag()
@@ -736,6 +788,8 @@ function requestDraw() {
     frame = 0
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
       authorWatermarks: authorWatermarkCanvas.sources.value,
+      shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
+      ...(shapeGesture.value && shapePreview.value ? {shapePreview:{key:shapeGesture.value.shape.key,geometry:shapePreview.value}} : {}),
       imageSelection: imageGesturePreview.value?.rectangle ?? selectedImageFrame.value, imageHandleColor: token.value.colorBgElevated,
       imageHandles: !imageReadOnly.value && imageGeometryState.value.available,
       ...(selectedImageMembers.value.length > 1 ? { imageSelections: selectedImageMembers.value.map(member => {
@@ -899,6 +953,8 @@ function pointerDown(event: PointerEvent) {
   if (props.story && !props.host) emit('close-story')
   if (!inspectionActive.value && props.host?.kind === 'story' && !story) { emit('close-story'); return }
   const frame = imageGeometryState.value.available && !imageReadOnly.value ? selectedImageFrame.value : undefined
+  if (shapePointerDown(event,coordinates)) return
+  emit('shape-selection',undefined)
   const corner = coordinates && frame && documentImageResizeCorner(frame, coordinates.x, coordinates.y, props.zoom)
   const rotate = !!(coordinates && frame && documentImageAtRotationHandle(frame, coordinates.x, coordinates.y, props.zoom))
   const imageHit = corner || rotate ? selectedImageRectangle.value : coordinates && documentImageAtPoint(editingModel.value, editingLayout.value, coordinates.x, coordinates.y, event.altKey)
@@ -976,6 +1032,8 @@ function pointerDown(event: PointerEvent) {
 
 function contextMenu(event: MouseEvent) {
   if (!active || disposed) return
+  const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
+  if(shapeHit&&!composing.value&&!storyComposing.value){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'context'});return}
   const source = props.model, coordinates = coordinatesFromEvent(event), location = legacyStoryActive.value ? props.story : undefined
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
@@ -1055,6 +1113,7 @@ function contextMenu(event: MouseEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
+  if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
   const coordinates = coordinatesFromEvent(event)
   updateNoteHover(coordinates)
@@ -1136,6 +1195,7 @@ function overlayDragPointer(pointer?: DocumentTableDragPointer) {
 }
 
 function pointerUp(event: PointerEvent) {
+  if (shapePointerUp(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) {
     const gesture = imageGesture.value
     if (event.type === 'pointerup') moveImageGesture(event)
@@ -1158,6 +1218,8 @@ function pointerUp(event: PointerEvent) {
 }
 
 function doubleClick(event: MouseEvent) {
+  const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
+  if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
   if (!active || disposed || composing.value || storyComposing.value) return
   const coordinates = coordinatesFromEvent(event), location = storyAt(coordinates)
   if (coordinates && (hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
@@ -1426,6 +1488,17 @@ function keydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if (canvasShape.value) {
+    if(event.key==='Escape'){event.preventDefault();if(shapeGesture.value)cancelShapeGesture();else emit('shape-selection',undefined);return}
+    const target=shapeTarget()!
+    if(event.key==='Enter'){event.preventDefault();emit('shape-operation',{target,mode:'text'});return}
+    if((event.key==='Delete'||event.key==='Backspace')&&shapeEditable()){event.preventDefault();emit('shape-command',{target,command:{id:'doc.command.remove-shapes',shapeIds:[target.shapeId]}});return}
+    const delta=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]} as Record<string,number[]>)[event.key]
+    if(delta&&!command&&shapeEditable()&&canvasShape.value.shape.placement.wrappingStyle!=='inline'){
+      event.preventDefault();const gesture:DocumentShapeGesture={target,shape:canvasShape.value,start:{x:0,y:0},pointerId:-1},step=event.shiftKey?10:1
+      emit('shape-command',{target,command:documentShapeGestureCommand(gesture,documentShapeGestureGeometry(gesture,{x:delta[0]!*step,y:delta[1]!*step}))});return
+    }
+  }
   if (!['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) nextPasteMode = command && event.shiftKey && key === 'v' ? 'text' : 'source'
   if (selectedImageIds.value.length && selectedImage.value) {
     if (event.key === 'Escape') {
@@ -1573,7 +1646,7 @@ function revealStory(target: StoryLocation) {
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
-function cancelInput(refocus = true) { imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
+function cancelInput(refocus = true) { cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
 defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, isBodyComposing: () => composing.value })
 </script>
 
@@ -1616,6 +1689,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
       :title="watermarkCanvas.error.value" aria-label="水印显示错误" @close="closeWatermarkError" @pointerdown.stop />
+    <Alert v-if="shapeRaster.error.value" class="document-shape-error" type="error" show-icon closable :title="shapeRaster.error.value" aria-label="??????" @close="shapeRaster.error.value = String()" @pointerdown.stop />
     <Alert v-if="authorWatermarkCanvas.error.value" class="document-author-watermark-error" type="error" show-icon closable
       :title="authorWatermarkCanvas.error.value" aria-label="作者水印显示错误" @close="closeAuthorWatermarkError" @pointerdown.stop />
     <span class="backend-announcement" aria-live="polite">{{ backend }}</span>
@@ -1637,5 +1711,6 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 .backend-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .canvas-error { position: absolute; top: 20px; left: 20px; right: 20px; }
 .document-watermark-error { position: absolute; z-index: 6; bottom: 20px; inset-inline-start: 20px; max-width: calc(100% - 40px); }
+.document-shape-error { position: absolute; z-index: 6; bottom: 110px; inset-inline-start: 20px; max-width: calc(100% - 40px); }
 .document-author-watermark-error { position: absolute; z-index: 6; bottom: 70px; inset-inline-start: 20px; max-width: calc(100% - 40px); }
 </style>

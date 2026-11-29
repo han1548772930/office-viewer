@@ -1,0 +1,83 @@
+import type { DocumentModel } from '../../../domain/model'
+import type { DocumentDrawingHost, DocumentDrawingRef, DocumentDrawingState } from '../../../domain/document-shapes'
+import type { SheetDrawingRef } from '../../../domain/sheet-drawings'
+import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
+import { readDrawingState, indexDrawingState, drawingDescendants, drawingRefKey } from '../../drawing-groups/drawing-group-model'
+import { documentImageEntries } from '../images/document-image-model'
+import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from '../model/document-block-host'
+import { normalizeDocumentDrawingHost, normalizeDocumentShapes } from './document-shape-model'
+
+function documentRef(ref: SheetDrawingRef): DocumentDrawingRef {
+  if (ref.kind !== 'image' && ref.kind !== 'shape' && ref.kind !== 'chart' && ref.kind !== 'group') throw new TypeError('文档绘图不能包含工作表专有对象。')
+  return { kind: ref.kind, id: ref.id }
+}
+export function documentDrawingLeafOwners(model: DocumentModel): Map<string, { ref: DocumentDrawingRef; host?: DocumentDrawingHost }> {
+  const owners = new Map<string, { ref: DocumentDrawingRef; host?: DocumentDrawingHost }>()
+  const add = (ref: DocumentDrawingRef, host?: DocumentDrawingHost) => {
+    const key = drawingRefKey(ref)
+    if (owners.has(key)) throw new TypeError('文档绘图标识被多个内容区共享。')
+    owners.set(key, { ref, ...(host ? { host: { ...host } } : {}) })
+  }
+  for (const shape of normalizeDocumentShapes(model.shapes)) add({ kind: 'shape', id: shape.id }, shape.placement.host)
+  const marker = model.metadata?.documentEditingBlockSourceHost
+  const host = marker === undefined ? documentEditingBlockHost(model) : normalizeDocumentDrawingHost(marker)
+  for (const image of documentImageEntries(model)) add({ kind: 'image', id: image.imageId }, host)
+  for (const entry of documentStoredBlockHosts(model)) for (const image of documentImageEntries({ blocks: entry.blocks })) add({ kind: 'image', id: image.imageId }, entry.host)
+  return owners
+}
+/** Reuse the existing pure graph reader/index/walk. Docs adds its allowed leaf
+ * kinds and real content-owner constraints; it never invents a worksheet. */
+export function normalizeDocumentDrawingState(value: unknown, document?: DocumentModel): DocumentDrawingState | undefined {
+  if (value === undefined) return undefined
+  assertSheetShapeJson(value)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['version','revision','rootOrder','groups'].includes(key))) throw new TypeError('文档绘图层级字段无效。')
+  const rawGroups = Reflect.get(value, 'groups')
+  if (!Array.isArray(rawGroups) || rawGroups.length > 10000) throw new RangeError('文档绘图组合超过数量预算。')
+  const rawHosts = new Map<string, DocumentDrawingHost>()
+  for (const group of rawGroups) {
+    if (!group || typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some(key => !['id','members','frame','host','metadata'].includes(key))) throw new TypeError('文档组合字段无效。')
+    const host = Reflect.get(group, 'host')
+    if (host !== undefined) rawHosts.set(String(Reflect.get(group, 'id')), normalizeDocumentDrawingHost(host))
+  }
+  const shared = readDrawingState(value), graph = indexDrawingState(shared)
+  const groups = shared.groups.map(group => ({ ...group, members: group.members.map(documentRef), ...(rawHosts.has(group.id) ? { host: rawHosts.get(group.id)! } : {}) }))
+  const state: DocumentDrawingState = { version: 1, revision: shared.revision, rootOrder: shared.rootOrder.map(documentRef), groups }
+  if (!document) return state
+  const owners = documentDrawingLeafOwners(document)
+  for (const ref of graph.refs.values()) if (ref.kind !== 'group' && !owners.has(drawingRefKey(ref))) {
+    // DOC-19 chart is a valid graph kind; its canonical owner adapter must be
+    // supplied before a typed chart reference can be accepted as live content.
+    throw new RangeError('文档绘图层级引用缺少对应的真实对象：' + drawingRefKey(ref))
+  }
+  for (const owner of owners.values()) if (!graph.refs.has(drawingRefKey(owner.ref))) state.rootOrder.push(owner.ref)
+  for (const group of state.groups) {
+    const children = drawingDescendants(graph, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== 'group').map(ref => owners.get(drawingRefKey(ref))!)
+    const expected = group.host ?? children[0]?.host
+    if (children.some(child => !sameDocumentBlockHost(child.host, expected))) throw new RangeError('文档组合的成员必须属于同一真实内容区。')
+    if (expected) group.host = { ...expected }
+  }
+  return state
+}
+
+export function documentDrawingStateForHost(model: DocumentModel, host: DocumentDrawingHost): DocumentDrawingState | undefined {
+  const state = normalizeDocumentDrawingState(model.drawingState, model)
+  if (!state) return undefined
+  const owners = documentDrawingLeafOwners(model), groups = state.groups.filter(group => sameDocumentBlockHost(group.host, host))
+  const groupIds = new Set(groups.map(group => group.id))
+  return { version: 1, revision: state.revision, groups,
+    rootOrder: state.rootOrder.filter(ref => ref.kind === 'group' ? groupIds.has(ref.id) : sameDocumentBlockHost(owners.get(drawingRefKey(ref))?.host, host)) }
+}
+
+export function mergeDocumentDrawingHostState(before: DocumentModel, host: DocumentDrawingHost, scoped: DocumentModel): DocumentDrawingState | undefined {
+  const source = normalizeDocumentDrawingState(before.drawingState, before), local = normalizeDocumentDrawingState(scoped.drawingState, scoped)
+  if (!source && !local) return undefined
+  const oldPart = documentDrawingStateForHost(before, host), oldRefs = new Set(oldPart?.rootOrder.map(drawingRefKey)
+    ?? [...documentDrawingLeafOwners(before).values()].filter(owner => sameDocumentBlockHost(owner.host, host)).map(owner => drawingRefKey(owner.ref))), oldGroups = new Set(oldPart?.groups.map(group => group.id))
+  const localRoots = local?.rootOrder ?? [...documentDrawingLeafOwners(scoped).values()].map(owner => owner.ref)
+  const rootOrder = source?.rootOrder ?? [...documentDrawingLeafOwners(before).values()].map(owner => owner.ref)
+  const at = rootOrder.findIndex(ref => oldRefs.has(drawingRefKey(ref))), remaining = rootOrder.filter(ref => !oldRefs.has(drawingRefKey(ref)))
+  remaining.splice(at < 0 ? remaining.length : at, 0, ...localRoots)
+  const foreignGroups = source?.groups.filter(group => !oldGroups.has(group.id)) ?? [], foreignIds = new Set(foreignGroups.map(group => group.id))
+  if (local?.groups.some(group => foreignIds.has(group.id))) throw new RangeError('文档组合标识不能跨内容区复用。')
+  return { version: 1, revision: Math.max(source?.revision ?? 0, local?.revision ?? 0), rootOrder: remaining, groups: [...foreignGroups, ...(local?.groups ?? [])] }
+}

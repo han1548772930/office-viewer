@@ -239,6 +239,24 @@ pub(crate) fn restore<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Doc
         if indices.len() == 1 { source.section_indices.insert(rule.id.clone(), *indices.first().ok_or("DOCX_WATERMARK_INVALID: section index vanished")?); }
         else { stale.insert(rule.id.clone()); }
     }
+    if source.author.rules.iter().any(|rule| matches!(rule.scope, contract::Scope::Pages { .. })) {
+        let verified = matches.iter().map(|(proof, index)| {
+            let mut proof = (*proof).clone(); proof.part_name.clone_from(&drawings[*index].part); proof
+        }).collect::<Vec<_>>();
+        let mut current_layout = Vec::new();
+        for (part, xml) in &documents {
+            let root = chart_xml::parse(xml)?;
+            if ["document", "footnotes", "endnotes"].contains(&root.name.as_str()) {
+                let proofs = verified.iter().filter(|proof| opc::part_name_key(&proof.part_name).is_ok_and(|key| &key == part)).cloned().collect::<Vec<_>>();
+                current_layout.push(contract::layout_source_signature(&root, &proofs));
+            }
+        }
+        let mut previous_layout = source.physical_layout_sources.values().cloned().collect::<Vec<_>>();
+        current_layout.sort(); previous_layout.sort();
+        if previous_layout.is_empty() || previous_layout != current_layout {
+            for rule in &source.author.rules { if matches!(rule.scope, contract::Scope::Pages { .. }) { stale.insert(rule.id.clone()); } }
+        }
+    }
     let mut restoration = DocumentWatermarkRestoration::default();
     for id in &stale { restoration.warnings.push(format!("DOCX_WATERMARK_NATIVE_CHANGED: {id}; current native drawing/media or deletion is authoritative; stale author configuration was not applied.")); }
     for id in &source.unprojected_rules { restoration.warnings.push(format!("DOCX_WATERMARK_UNPROJECTED_SCOPE: {id}; authored scope is retained, but this source declared no equivalent native page projection.")); }

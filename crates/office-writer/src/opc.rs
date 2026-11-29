@@ -11,6 +11,9 @@ struct Relationship {
     target: String,
     external: bool,
 }
+pub(crate) struct XmlPartSnapshot {
+    directory: String, content_type: String, bytes: Vec<u8>, relationships: Vec<Relationship>, preserved_relationships: Option<Vec<u8>>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Package {
@@ -68,6 +71,28 @@ impl Package {
         let next = rewrite(source)?;
         if next.len() > office_io_common::chart_xml::MAX_XML_BYTES { return Err(ExportError::invalid("XML rewrite exceeds 16 MiB")); }
         *bytes = next.into_bytes(); Ok(())
+    }
+
+    /// A materialized inherited header reuses its complete native text/fields,
+    /// control wrappers and relationships before page decorations are appended.
+    /// Re-running destructive field/event planners would consume them twice.
+    pub(crate) fn snapshot_xml_part(&self, path: &str) -> Result<XmlPartSnapshot, ExportError> {
+        let key = office_io_common::document_custom_xml::part_name_key(path).map_err(ExportError::invalid)?;
+        let name = self.part_names.get(&key).ok_or_else(|| ExportError::invalid("XML snapshot owner does not exist"))?;
+        let (content_type, bytes) = self.parts.get(name).ok_or_else(|| ExportError::invalid("XML snapshot source does not exist"))?;
+        if bytes.len() > office_io_common::chart_xml::MAX_XML_BYTES { return Err(ExportError::invalid("XML snapshot exceeds 16 MiB")); }
+        let relation_path = office_io_common::document_custom_xml::relationship_part(name);
+        Ok(XmlPartSnapshot { directory: name.rsplit_once('/').map_or("", |(directory, _)| directory).into(), content_type: content_type.clone(), bytes: bytes.clone(),
+            relationships: self.relationships.get(&Some(key.clone())).cloned().unwrap_or_default(),
+            preserved_relationships: self.preserved_relationships.contains_key(&Some(key)).then(|| self.parts.get(&relation_path).map(|(_, bytes)| bytes.clone())).flatten() })
+    }
+    pub(crate) fn copy_xml_snapshot(&mut self, snapshot: &XmlPartSnapshot, path: &str) -> Result<(), ExportError> {
+        let name = office_io_common::document_custom_xml::canonical_part_name(path).map_err(ExportError::invalid)?;
+        if name.rsplit_once('/').map_or("", |(directory, _)| directory) != snapshot.directory { return Err(ExportError::invalid("XML part copies must retain their native relationship base")); }
+        self.add_part(&name, &snapshot.content_type, snapshot.bytes.clone())?;
+        if let Some(bytes) = &snapshot.preserved_relationships { self.add_preserved_relationships(&name, bytes.clone())?; }
+        else { for relationship in &snapshot.relationships { self.add_relationship(Some(&name), &relationship.id, &relationship.kind, &relationship.target, relationship.external)?; } }
+        Ok(())
     }
 
     fn add_part(

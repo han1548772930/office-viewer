@@ -12,6 +12,7 @@ import { paragraphLineHeight, positionLine } from './document-text-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { appendDocumentInlineImages, documentImageBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { documentImageAtom } from '../images/document-image-atom'
+import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets } from './document-structural-layout'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { measureDocumentTable, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
@@ -158,8 +159,16 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
         cursor += Math.max(18, border.padding * 2 + border.width)
       } else if (!['pageBreak', 'columnBreak', 'sectionBreak'].includes(paragraph.type)) {
         const list = markers.get(paragraph.id), code = codeBlockData(paragraph)
+        const floatingShapes: DocumentFloatingShape[] = []
         let sourceOffset = 0
         for (const run of paragraph.runs) {
+          const shapeAtom = documentShapeGlyph(run, display, contentWidth, maximumImageHeight)
+          if (shapeAtom && shapeAtom.shape.placement.wrappingStyle !== 'inline') {
+            const area = { x: left, y: 0, width: contentWidth, height: Math.max(shapeAtom.box.height, Number.isFinite(maximumObjectHeight) ? maximumObjectHeight : cursor + shapeAtom.box.height) }
+            const placed = positionDocumentFloatingShape(shapeAtom, { ...area, content: area, pageNumber: 1 }, area, cursor)
+            floatingShapes.push(placed)
+            if (placed.obstacle) obstacles.push(placed.obstacle)
+          }
           const atom = documentImageAtom(run)
           if (atom && (atom.image.wrappingStyle ?? 'inline') !== 'inline') {
             const image = atom.image, box = documentImageBox(image, contentWidth, maximumImageHeight)
@@ -204,6 +213,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
                 if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8)
               }
               if (first && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+              bindDocumentFloatingShapeOrigins(line, floatingShapes)
               appendDocumentInlineImages(line, output.images); output.lines.push(line)
             }
             cursor += row.height; baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; heightFloor = 0
@@ -236,6 +246,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           if (code) { line.codeBlock = { language: code.language, lineNumber: lineIndex + 1 }; line.x += 8; line.width = Math.max(1, line.width - 16); for (const glyph of line.glyphs) glyph.x += 8
             if (line.tabBars) line.tabBars = line.tabBars.map(position => position + 8) }
           if (lineIndex === 0 && paragraph.type === 'checklist') line.checklist = { blockId: paragraph.id, checked: paragraph.checklist?.checked === true }
+          bindDocumentFloatingShapeOrigins(line, floatingShapes)
           appendDocumentInlineImages(line, output.images)
           output.lines.push(line); cursor += height
           rawIndex++; lineIndex++; heightFloor = 0

@@ -1,0 +1,164 @@
+//! Native worksheet shape import through actual OPC drawing relationships.
+use std::collections::{BTreeMap,BTreeSet};
+use std::io::{BufReader,Cursor,Read};
+use zip::ZipArchive;
+use serde_json::json;
+use office_io_common::{sheet_shape as contract,conditional_format_xml::{self as xml,Element,XmlSelectionLimits}};
+use crate::{model::WorkbookPayload,xlsx_parts::{self,WorkbookParts}};
+const STRICT_REL:&str="http://purl.oclc.org/ooxml/officeDocument/relationships";
+fn relationship_id(node:&Element)->Result<&str,String>{node.attribute_ns(contract::REL_NS,"id").or_else(||node.attribute_ns(STRICT_REL,"id")).ok_or_else(||contract::invalid("missing drawing relationship ID"))}
+fn relations(archive:&mut ZipArchive<Cursor<&[u8]>>,owner:&str)->Result<Vec<xlsx_parts::Relationship>,String>{
+    let path=xlsx_parts::relationship_part_path(owner);
+    let exists=match archive.by_name(&path){Ok(_)=>true,Err(zip::result::ZipError::FileNotFound)=>false,Err(e)=>return Err(contract::invalid(&e.to_string()))};
+    if exists{xlsx_parts::relationships(&xlsx_parts::required_xml_part(archive,&path)?)}else{Ok(Vec::new())}
+}
+fn sources(archive:&mut ZipArchive<Cursor<&[u8]>>,parts:&WorkbookParts)->Result<(Option<contract::Source>,BTreeSet<(u32,u32)>),String>{
+    let mut source=None;let mut watermark=BTreeSet::new();let mut total=0usize;
+    for path in &parts.custom_xml{
+        let mut file=archive.by_name(path).map_err(|e|contract::invalid(&e.to_string()))?;
+        let mut prefix=[0u8;4096];let length=file.read(&mut prefix).map_err(|e|contract::invalid(&e.to_string()))?;
+        let head=String::from_utf8_lossy(&prefix[..length]);
+        let shape=path==contract::SOURCE_PART||head.contains(contract::SOURCE_NS);
+        let mark=head.contains(office_io_common::sheet_watermark::NAMESPACE);
+        if !shape&&!mark{continue;}
+        if file.size()>contract::MAX_BYTES as u64{return Err(contract::limit("shape author source XML exceeds 32 MiB"));}
+        let mut bytes=prefix[..length].to_vec();file.take(contract::MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|e|contract::invalid(&e.to_string()))?;
+        total=total.saturating_add(bytes.len());if total>contract::MAX_BYTES{return Err(contract::limit("combined shape sources exceed 32 MiB"));}
+        let text=office_io_common::document_custom_xml::decode_xml_text(&bytes,contract::MAX_BYTES)?.0;
+        if shape{if source.replace(contract::Source::from_xml(&text)?).is_some(){return Err(contract::invalid("duplicate related shape author sources"));}}
+        if mark{let source=office_io_common::sheet_watermark::WatermarkSource::from_xml(&text)?;for p in source.projections{watermark.insert((p.office_sheet_id,p.shape_id));}}
+    }Ok((source,watermark))
+}
+fn content_types(archive:&mut ZipArchive<Cursor<&[u8]>>)->Result<(BTreeMap<String,String>,BTreeMap<String,String>),String>{
+    let root=xml::parse(&xlsx_parts::required_xml_part(archive,"[Content_Types].xml")?)?;let mut defaults=BTreeMap::new();let mut overrides=BTreeMap::new();
+    if !root.is("http://schemas.openxmlformats.org/package/2006/content-types","Types"){return Err(contract::invalid("invalid package content types"));}
+    for node in &root.children{let mime=node.attribute_ns("","ContentType").ok_or_else(||contract::invalid("missing resource MIME type"))?;if node.name=="Default"{let extension=node.attribute_ns("","Extension").ok_or_else(||contract::invalid("missing resource extension"))?;if defaults.insert(extension.to_ascii_lowercase(),mime.into()).is_some(){return Err(contract::invalid("duplicate content type"));}}else if node.name=="Override"{let path=node.attribute_ns("","PartName").and_then(|p|xlsx_parts::resolve_target("",p)).ok_or_else(||contract::invalid("invalid content type part"))?;if overrides.insert(path.to_ascii_lowercase(),mime.into()).is_some(){return Err(contract::invalid("duplicate content type override"));}}}Ok((defaults,overrides))
+}
+fn resources(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str,anchor:&Element,relations:&[xlsx_parts::Relationship],types:&(BTreeMap<String,String>,BTreeMap<String,String>))->Result<Vec<contract::Resource>,String>{
+    fn collect(node:&Element,result:&mut BTreeSet<String>){for(key,value)in &node.attrs{if node.attribute_namespaces.get(key).is_some_and(|ns|ns==contract::REL_NS||ns==STRICT_REL){result.insert(value.clone());}}for child in &node.children{collect(child,result);}}
+    let mut used=BTreeSet::new();collect(anchor,&mut used);let mut result=Vec::new();let mut total=0usize;
+    for id in used{let relation=relations.iter().find(|r|r.id==id).ok_or_else(||contract::invalid("missing shape resource relationship"))?;
+        if relation.kind!="image"&&relation.kind!="hyperlink"{return Err(contract::invalid("shape resource requires an additional typed adapter"));}
+        if relation.external{result.push(contract::Resource{id,kind:relation.kind.clone(),target:Some(relation.target.clone()),mime_type:None,data_base64:None});continue;}
+        if relation.kind!="image"{return Err(contract::invalid("internal shape hyperlinks require a location adapter"));}
+        let target=xlsx_parts::resolve_target(path,&relation.target).ok_or_else(||contract::invalid("shape resource escapes the OPC package"))?;
+        let extension=target.rsplit('.').next().unwrap_or("").to_ascii_lowercase();let mime=types.1.get(&target.to_ascii_lowercase()).or_else(||types.0.get(&extension)).ok_or_else(||contract::invalid("missing shape resource content type"))?;
+        let file=archive.by_name(&target).map_err(|e|contract::invalid(&e.to_string()))?;if file.size()>8*1024*1024{return Err(contract::limit("shape media exceeds 8 MiB"));}
+        let mut bytes=Vec::new();file.take(8*1024*1024+1).read_to_end(&mut bytes).map_err(|e|contract::invalid(&e.to_string()))?;total=total.saturating_add(bytes.len());if total>contract::MAX_BYTES{return Err(contract::limit("shape resources exceed 32 MiB"));}
+        result.push(contract::Resource{id,kind:"image".into(),target:None,mime_type:Some(mime.clone()),data_base64:Some(office_io_common::document_custom_xml::encode_resource(&bytes))});
+    }Ok(result)
+}
+pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<String>,String>{
+    let mut archive=ZipArchive::new(Cursor::new(bytes)).map_err(|e|contract::invalid(&e.to_string()))?;let parts=xlsx_parts::workbook_parts(&mut archive)?;
+    let(saved,watermark)=sources(&mut archive,&parts)?;let types=content_types(&mut archive)?;let theme=crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
+    let theme_fingerprint=theme.as_deref().map(xml::parse).transpose()?.map(|node|node.fingerprint());
+    let mut warnings=Vec::new();let mut total=0usize;let mut count=0usize;
+    for part in parts.sheets{
+        let Some(sheet_index)=workbook.sheets.iter().position(|s|s.name==part.name)else{continue;};
+        if workbook.formula_calendar_source.as_ref().is_some_and(|s|s.helpers.iter().any(|h|h.office_sheet_id==part.office_sheet_id)){continue;}
+        let file=archive.by_name(&part.path).map_err(|e|contract::invalid(&e.to_string()))?;if file.size()>512*1024*1024{return Err(contract::limit("worksheet drawing scan exceeds 512 MiB"));}
+        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&path[0].is_main("worksheet")&&node.is_main("drawing")))?;
+        if selected.fragments.len()>1{return Err(contract::invalid("worksheet has multiple drawing owners"));}
+        let Some(owner)=selected.fragments.first()else{continue;};let relations=relations(&mut archive,&part.path)?;let relation=relations.iter().find(|r|r.id==relationship_id(owner).unwrap_or("")).ok_or_else(||contract::invalid("missing worksheet drawing relationship"))?;
+        if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}
+        let path=xlsx_parts::resolve_target(&part.path,&relation.target).ok_or_else(||contract::invalid("drawing escapes the OPC package"))?;
+        let drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
+        let drawing_relations=self::relations(&mut archive,&path)?;
+        let group_author=saved.as_ref().and_then(|s|s.groups.iter().find(|g|g.office_sheet_id==part.office_sheet_id));
+        let group_fresh=if let Some(group)=group_author{
+            let mut observed=drawing.clone();
+            observed.replace_children(|anchor|{
+                let shape=anchor.children.iter().any(|n|contract::native::drawing(n,"sp")||contract::native::drawing(n,"cxnSp")||contract::native::drawing(n,"grpSp"));
+                !shape||contract::native::native_id(anchor).is_ok_and(|id|watermark.contains(&(part.office_sheet_id,id))&&workbook.watermark.is_some())
+            },Vec::new());
+            let mut proof=Vec::new();
+            for anchor in &observed.children {for resource in resources(&mut archive,&path,anchor,&drawing_relations,&types)?{proof.push((resource.id.clone(),resource.fingerprint()?));}}
+            proof.sort();let mut expected=group.resource_fingerprints.clone();expected.sort();
+            observed.fingerprint()==group.fingerprint&&proof==expected
+                &&saved.as_ref().unwrap().projections.iter().filter(|p|p.office_sheet_id==part.office_sheet_id).all(|p|p.theme_fingerprint.as_ref().is_none_or(|fingerprint|Some(fingerprint)==theme_fingerprint.as_ref()))
+        }else{false};
+        let mut ids=BTreeMap::new();
+        for anchor in &drawing.children{if !anchor.children.iter().any(|n|contract::native::drawing(n,"sp")||contract::native::drawing(n,"cxnSp")||contract::native::drawing(n,"grpSp")){continue;}let id=contract::native::native_id(anchor)?;
+            if watermark.contains(&(part.office_sheet_id,id))&&workbook.watermark.is_some(){continue;}
+            let author=saved.as_ref().and_then(|s|s.projections.iter().find(|p|p.office_sheet_id==part.office_sheet_id&&p.native_id==id));
+            if anchor.children.iter().any(|n|contract::native::drawing(n,"grpSp"))&&author.is_none(){continue;}
+            if ids.insert(id.to_string(),author.map(|p|p.author.id.clone()).unwrap_or_else(||format!("office-shape-{}-{id}",part.office_sheet_id))).is_some(){return Err(contract::invalid("duplicate native shape ID"));}
+        }
+        for anchor in &drawing.children {
+            if !anchor.children.iter().any(|node|contract::native::drawing(node,"grpSp")){continue;}
+            for native_id in contract::native::anchor_ids(anchor)? {
+                let key=native_id.to_string();if ids.contains_key(&key){continue;}
+                let author=saved.as_ref().and_then(|source|source.projections.iter().find(|projection|projection.office_sheet_id==part.office_sheet_id&&projection.native_id==native_id));
+                ids.insert(key,author.map(|projection|projection.author.id.clone()).unwrap_or_else(||format!("office-shape-{}-{native_id}",part.office_sheet_id)));
+            }
+        }
+        let sheet_id=format!("office-sheet-{}",part.office_sheet_id);
+        if group_fresh{
+            for projection in saved.as_ref().unwrap().projections.iter().filter(|p|p.office_sheet_id==part.office_sheet_id){
+                let mut shape=projection.author.clone();shape.sheet_id=Some(sheet_id.clone());
+                let value=serde_json::to_value(&shape).map_err(|e|contract::invalid(&e.to_string()))?;total=total.saturating_add(serde_json::to_vec(&value).map_err(|e|contract::invalid(&e.to_string()))?.len());count+=1;
+                if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("restored grouped shape authors exceed budget"));}
+                workbook.sheets[sheet_index].shapes.push(value);
+            }
+            workbook.sheets[sheet_index].drawing_state=Some(group_author.unwrap().state.clone());
+        }
+        let mut restored_caches=BTreeSet::new();let mut normalized_groups=BTreeSet::new();let mut current_groups=Vec::new();let mut current_roots=Vec::new();
+        if !group_fresh{
+        for anchor in &drawing.children{
+            if !anchor.children.iter().any(|n|contract::native::drawing(n,"sp")||contract::native::drawing(n,"cxnSp")||contract::native::drawing(n,"grpSp")){continue;}
+            let id=contract::native::native_id(anchor)?;if !ids.contains_key(&id.to_string()){continue;}
+            let resources=resources(&mut archive,&path,anchor,&drawing_relations,&types)?;
+            let author=saved.as_ref().and_then(|s|s.projections.iter().find(|p|p.office_sheet_id==part.office_sheet_id&&p.native_id==id));
+            let fresh=author.is_some_and(|p|contract::fingerprint(anchor,&resources).is_ok_and(|fingerprint|fingerprint==p.fingerprint)
+                && p.theme_fingerprint.as_ref().is_none_or(|fingerprint|Some(fingerprint)==theme_fingerprint.as_ref()));
+            if let Some(group)=anchor.children.iter().find(|node|contract::native::drawing(node,"grpSp")){
+                if fresh{restored_caches.insert(id);}
+                else if contract::native_groups::supported(group){
+                    let mut decoded=contract::native_groups::read(anchor,&sheet_id,resources,&ids,&format!("office-sheet-{}",part.office_sheet_id))?;
+                    let native_ids=contract::native::anchor_ids(anchor)?;
+                    let retained=saved.as_ref().map(|source|source.projections.iter().filter(|projection|projection.office_sheet_id==part.office_sheet_id&&native_ids.contains(&projection.native_id)).map(|projection|projection.author.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                    if !retained.is_empty(){let root_id=decoded.root["id"].as_str().unwrap();if let Some(group)=decoded.groups.iter_mut().find(|group|group["id"].as_str()==Some(root_id)){group["metadata"]["retainedShapeAuthors"]=json!(retained);if let Some(source)=group_author{group["metadata"]["retainedDrawingState"]=source.state.clone();}}}
+                    for mut shape in decoded.shapes{
+                        if let Some(source)=shape.metadata.as_mut().and_then(|metadata|metadata.get_mut("officeShapeSource")){if let Some(theme)=&theme{source["themeXml"]=json!(theme);}}
+                        if let Some(author)=saved.as_ref().and_then(|source|source.projections.iter().find(|projection|projection.office_sheet_id==part.office_sheet_id&&projection.author.id==shape.id)){shape.metadata.get_or_insert_with(||json!({}))["retainedShapeAuthors"]=json!([author.author]);}
+                        let value=serde_json::to_value(shape).map_err(|error|contract::invalid(&error.to_string()))?;total=total.saturating_add(serde_json::to_vec(&value).map_err(|error|contract::invalid(&error.to_string()))?.len());count+=1;
+                        if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("native group members exceed import budget"));}
+                        workbook.sheets[sheet_index].shapes.push(value);
+                    }
+                    total=total.saturating_add(serde_json::to_vec(&decoded.groups).map_err(|error|contract::invalid(&error.to_string()))?.len());if total>contract::MAX_BYTES{return Err(contract::limit("native group source metadata exceeds 32 MiB"));}
+                    normalized_groups.insert(id);current_groups.extend(decoded.groups);current_roots.push(decoded.root);continue;
+                }else{continue;}
+            }
+            let mut shape=if fresh{author.unwrap().author.clone()}else{contract::native::read(anchor,&sheet_id,resources,&ids)?};shape.sheet_id=Some(sheet_id.clone());
+            if !fresh { if let Some(source)=shape.metadata.as_mut().and_then(|m|m.get_mut("officeShapeSource")) { if let Some(theme)=&theme {source["themeXml"]=json!(theme);} } }
+            if !fresh{if let Some(author)=author{let metadata=shape.metadata.get_or_insert_with(||json!({}));metadata["retainedShapeAuthors"]=json!([author.author]);warnings.push(format!("SHEET_SHAPE_NATIVE_EDITS: {} / {}; current native geometry/paint/resources take precedence",part.name,shape.id));}}
+            let value=serde_json::to_value(&shape).map_err(|e|contract::invalid(&e.to_string()))?;
+            total=total.saturating_add(serde_json::to_vec(&value).map_err(|e|contract::invalid(&e.to_string()))?.len());count+=1;
+            if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("imported workbook shapes exceed budget"));}
+            workbook.sheets[sheet_index].shapes.push(value);
+            current_roots.push(json!({"kind":"shape","id":shape.id}));
+        }
+        }
+        if !current_groups.is_empty(){workbook.sheets[sheet_index].drawing_state=Some(json!({"version":1,"revision":0,"groups":current_groups,"rootOrder":current_roots}));}
+        for anchor in &drawing.children {
+            if !anchor.children.iter().any(|n|contract::native::drawing(n,"grpSp")){continue;}
+            if contract::native::native_id(anchor).is_ok_and(|id|restored_caches.contains(&id)){continue;}
+            if contract::native::native_id(anchor).is_ok_and(|id|normalized_groups.contains(&id)){continue;}
+            if group_fresh&&contract::native::anchor_ids(anchor)?.first().is_some_and(|id|group_author.unwrap().native_group_ids.contains(id)){continue;}
+            let resources=resources(&mut archive,&path,anchor,&drawing_relations,&types)?;
+            let current_ids=contract::native::anchor_ids(anchor)?;
+            let previous=saved.as_ref().and_then(|s|s.retained_anchors.iter().find(|p|p.office_sheet_id==part.office_sheet_id&&current_ids.first()==Some(&p.native_id)));
+            let mut retained_authors=previous.map(|p|p.source.retained_authors.clone()).unwrap_or_default();
+            if let Some(saved)=&saved{for projection in saved.projections.iter().filter(|p|p.office_sheet_id==part.office_sheet_id&&current_ids.contains(&p.native_id)){
+                if !retained_authors.iter().any(|shape|shape.id==projection.author.id){retained_authors.push(projection.author.clone());}
+            }}
+            let retained_drawing_state=group_author.map(|p|p.state.clone()).or_else(||previous.and_then(|p|p.source.retained_drawing_state.clone()));
+            let source=contract::native::NativeAnchor {version:1,anchor_xml:anchor.render(),resources,native_id_to_shape_id:ids.clone(),theme_xml:theme.clone(),retained_authors,retained_drawing_state};
+            contract::native::anchor_ids(anchor)?;
+            total=total.saturating_add(serde_json::to_vec(&source).map_err(|e|contract::invalid(&e.to_string()))?.len());
+            if total>contract::MAX_BYTES{return Err(contract::limit("retained drawing containers exceed 32 MiB"));}
+            workbook.sheets[sheet_index].native_drawing_anchors.push(source);
+            warnings.push(format!("SHEET_SHAPE_NATIVE_GROUP_PENDING: {} grouped drawing XML/resources retained; full editor normalization remains pending",part.name));
+        }
+    }Ok(warnings)
+}

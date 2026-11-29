@@ -70,7 +70,10 @@ fn parse_document_impl(
     } else { crate::document_watermark::DocumentWatermarkRestoration::default() };
     // Proven project drawings are removed once from a detached package before
     // the one Duke parse. Every later story reader sees exactly the same input.
-    let document_input = watermark_restoration.sanitized_package.as_deref().unwrap_or(bytes);
+    let watermark_input = watermark_restoration.sanitized_package.as_deref().unwrap_or(bytes);
+    let mut shape_restoration = if is_docx { crate::document_shapes::prepare(watermark_input).map_err(ParseFailure::office_file)? }
+        else { crate::document_shapes::Restoration::default() };
+    let document_input = shape_restoration.sanitized_package.as_deref().unwrap_or(watermark_input);
     // DOC defaults and content share one complete conversion. Reading defaults
     // must not call parse_doc/parse_document_model a second time.
     let doc_package = if format == "doc" {
@@ -87,6 +90,7 @@ fn parse_document_impl(
         Some(zip::ZipArchive::new(std::io::Cursor::new(document_input)).map_err(|error| ParseFailure::office_file(error.to_string()))?)
     } else { None };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
+    format_warnings.append(&mut shape_restoration.warnings);
     let custom_xml_parts = archive.as_mut().filter(|_| is_docx).map(crate::document_custom_xml::read).transpose()
         .map_err(ParseFailure::office_file)?.flatten();
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
@@ -176,6 +180,7 @@ fn parse_document_impl(
     }
     native_notes.restore_references(&mut document, &source_model, &story_style_sheet)
         .map_err(|error| ParseFailure::office_file(format!("Native note references could not be retained: {error}")))?;
+    crate::document_shapes::restore_markers(&mut document,&source_model,&shape_restoration).map_err(ParseFailure::office_file)?;
     let native_content_controls = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         let restoration = crate::document_content_controls::restore(&document, &source_model, zip)
             .map_err(|error| ParseFailure::office_file(format!("Native content controls could not be retained: {error}")))?;
@@ -283,6 +288,9 @@ fn parse_document_impl(
         size: bytes.len(),
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
+            document_shapes: std::mem::take(&mut shape_restoration.shapes),
+            document_drawing_state: shape_restoration.drawing_state.take(),
+            native_document_drawings: std::mem::take(&mut shape_restoration.retained_native),
             document_watermark: watermark_restoration.watermark.take(),
             document,
             default_tab_stop_twips: source_model.metadata.default_tab_stop_twips,
@@ -820,6 +828,9 @@ fn parse_workbook(
         warnings.extend(crate::sheet_print_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
             crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX print settings", Some(details),
         ))?);
+        warnings.extend(crate::sheet_shapes::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX shapes", Some(details),
+        ))?);
     }
     if workbook.text_truncated {
         warnings.push("Some text cells were omitted after the parser allocation limit".into());
@@ -919,6 +930,9 @@ fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut Val
     let axis = crate::sheet_dimensions::sheet_dimensions(sheet);
     let view = metadata.sheet_view;
     SheetPayload {
+        shapes: Vec::new(),
+        native_drawing_anchors: Vec::new(),
+        drawing_state: None,
         name: sheet.name.clone(),
         is_worksheet: sheet.is_worksheet,
         visible: format!("{:?}", metadata.visible).to_ascii_lowercase(),

@@ -73,6 +73,10 @@ pub struct Source {
     pub projections: Vec<Projection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub story_associations: Vec<StoryAssociation>,
+    /// Physical-page scopes may be restored only while current native body,
+    /// section geometry and notes still have these layout inputs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub physical_layout_sources: BTreeMap<String, String>,
     /// These objects remain authored source until a faithful native placement
     /// is available. A writer must report each such scope, never claim output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,6 +102,11 @@ impl Source {
             document_custom_xml::canonical_part_name(&story.part_name)?;
             if story.section_index >= 40_000 || story.section_index == 0 && story.linked_to_previous || !["header", "firstPageHeader", "evenPageHeader"].contains(&story.story.as_str())
                 || !signature(&story.content_signature) || !stories.insert((story.section_index, &story.story)) { return Err(fail("native story association")); }
+        }
+        if self.physical_layout_sources.len() > 4 { return Err(fail("physical layout source budget")); }
+        for (part, signature_value) in &self.physical_layout_sources {
+            document_custom_xml::canonical_part_name(part)?;
+            if !signature(signature_value) { return Err(fail("physical layout source identity")); }
         }
         serialized_budget(self, MAX_MODEL_BYTES + 1024 * 1024)
     }
@@ -169,8 +178,27 @@ pub fn native_signature(root: &chart_xml::Node) -> String {
         for (namespace, attributes) in &node.expanded_attrs { for (key, value) in attributes {
             feed(&mut hash, namespace.as_bytes()); feed(&mut hash, key.as_bytes()); feed(&mut hash, value.as_bytes());
         } }
-        if !node.text.trim().is_empty() { feed(&mut hash, node.text.as_bytes()); }
+        if !node.text.trim().is_empty() || node.namespace.as_deref() == Some(WORD_NS) && matches!(node.name.as_str(), "t" | "instrText" | "delText")
+            || node.namespace.as_deref() == Some(chart_xml::DRAWING_NS) && node.name == "t" { feed(&mut hash, node.text.as_bytes()); }
         stack.push((node, true)); stack.extend(node.children.iter().rev().map(|node| (node, false)));
     }
     format!("{hash:016x}")
+}
+/// Remove only already-verified authored drawings before comparing layout
+/// input. Native body text, sections, fields, note IDs and source geometry all
+/// remain in this signature; stale physical scopes cannot override Office edits.
+pub fn layout_source_signature(root: &chart_xml::Node, projections: &[Projection]) -> String {
+    fn clear(node: &mut chart_xml::Node, proofs: &BTreeSet<(&str, &str, &str)>) {
+        node.children.retain(|child| {
+            if let Some((id, relationship)) = drawing_identity(child) { return !proofs.contains(&(id, relationship, native_signature(child).as_str())); }
+            if child.name == "r" && child.namespace.as_deref() == Some(WORD_NS) && child.children.len() == 1 && child.attrs.is_empty() && child.text.is_empty() {
+                let drawing = &child.children[0];
+                if let Some((id, relationship)) = drawing_identity(drawing) { return !proofs.contains(&(id, relationship, native_signature(drawing).as_str())); }
+            }
+            true
+        });
+        for child in &mut node.children { clear(child, proofs); }
+    }
+    let proofs = projections.iter().map(|proof| (proof.drawing_id.as_str(), proof.relationship_id.as_str(), proof.native_signature.as_str())).collect();
+    let mut normalized = root.clone(); clear(&mut normalized, &proofs); native_signature(&normalized)
 }

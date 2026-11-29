@@ -7,6 +7,8 @@ import { documentImageBox } from './document-image-layout'
 import { documentCodeTabAdvance, type DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
 import { documentCodeDecimalAnchor, type DocumentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
 import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
+import type { DocumentTextLayoutDisplay } from './document-layout-types'
+import { documentShapeGlyph, documentShapeInlinePrimary } from './document-shape-layout'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
   if (style.spacingRule === 'exact') return Math.max(1, style.lineHeight)
@@ -75,7 +77,7 @@ function decimalAnchorWidth(glyphs: readonly RawGlyph[], format: DocumentCodeDec
 
 export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
-  display?: { references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>; leading?: LayoutNoteGlyphDisplay },
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'> & { leading?: LayoutNoteGlyphDisplay },
   options: TextWrappingOptions = {}): RawLine[] {
   const tokens: RawGlyph[] = []
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -94,6 +96,13 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       note: { noteKind: label.noteKind, noteId: label.noteId, role: 'bodyLabel' } })
   }
   for (const run of runs) {
+    const shapeAtom = documentShapeGlyph(run, display, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER)
+    if (shapeAtom) {
+      tokens.push({ text: run.text, offset, end: offset + run.text.length, width: documentShapeInlinePrimary(shapeAtom) ? shapeAtom.box.width : 0,
+        run, font: runFont(run), shapeAtom })
+      offset += run.text.length
+      continue
+    }
     const atom = documentImageAtom(run)
     if (atom) {
       const box = documentImageBox(atom.image, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER)
@@ -153,12 +162,13 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     const textHeight = Math.max(minimumFontHeight, ...(glyphs.length ? glyphs.map(glyph => glyph.run.fontSize * 4 / 3)
       : [runs[0]?.fontSize ? runs[0].fontSize * 4 / 3 : minimumFontHeight]))
     let ascent = textHeight * 0.82, descent = textHeight * 0.18
-    const hasObject = glyphs.some(glyph => glyph.latex || glyph.imageAtom && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
+    const hasObject = glyphs.some(glyph => glyph.latex || glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) || glyph.imageAtom && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
     if (hasObject) for (const glyph of glyphs) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       const inlineImage = glyph.imageAtom && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline' ? glyph.imageAtom : undefined
-      ascent = Math.max(ascent, inlineImage ? inlineImage.box.height : (glyph.latex?.baseline ?? glyph.run.fontSize * 4 / 3 * 0.82) - offset)
-      descent = Math.max(descent, inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
+      const inlineShape = glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) ? glyph.shapeAtom : undefined
+      ascent = Math.max(ascent, inlineShape ? inlineShape.box.height : inlineImage ? inlineImage.box.height : (glyph.latex?.baseline ?? glyph.run.fontSize * 4 / 3 * 0.82) - offset)
+      descent = Math.max(descent, inlineShape || inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
     }
     lines.push({ glyphs, start: lineStart, end, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
       ...(hasObject ? { ascent } : {}), ...(options.codeTabGrid?.barsPx?.length ? {
@@ -249,6 +259,9 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
     }
     if (glyph.imageAtom && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline') {
       value.y = baseline - glyph.imageAtom.box.height; value.height = glyph.imageAtom.box.height
+    }
+    if (glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom)) {
+      value.y = baseline - glyph.shapeAtom.box.height; value.height = glyph.shapeAtom.box.height
     }
     cursor += value.width
     return value

@@ -28,12 +28,13 @@ fn types(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<(BTreeMap<String,Str
         }
     } Ok((defaults,overrides))
 }
-pub(super) fn read_header_footer(archive: &mut ZipArchive<Cursor<&[u8]>>,owner: &str,native: &contract::NativePrint) -> Result<Option<contract::HeaderFooterDrawing>,String> {
-    let Some(node) = native.node("legacyDrawingHF")? else { return Ok(None); };
+pub(super) fn read_header_footer(archive: &mut ZipArchive<Cursor<&[u8]>>,owner: &str,native: &contract::NativePrint,node_name: &str) -> Result<Option<contract::HeaderFooterDrawing>,String> {
+    let Some(node) = native.node(node_name)? else { return Ok(None); };
     let id = node.attribute_ns(contract::REL_NAMESPACE,"id").or_else(|| node.attribute_ns(contract::STRICT_REL_NAMESPACE,"id")).ok_or_else(|| invalid("native header drawing has no relationship"))?;
     let relations = xlsx_parts::relationships(&xlsx_parts::required_xml_part(archive,&xlsx_parts::relationship_part_path(owner))?)?;
     let relation = relations.iter().find(|relation| relation.id == id).ok_or_else(|| invalid("missing native header drawing relationship"))?;
-    if relation.external || relation.kind != "vmlDrawing" { return Err(invalid("native header drawing must be an internal VML relationship")); }
+    let kind = if node_name == "legacyDrawingHF" {"vmlDrawing"} else {"drawing"};
+    if relation.external || relation.kind != kind { return Err(invalid("native header drawing must be an internal typed drawing relationship")); }
     let path = xlsx_parts::resolve_target(owner,&relation.target).ok_or_else(|| invalid("native header drawing escapes its package"))?;
     let (text,_,_) = opc::decode_xml_text(&bytes(archive,&path)?,opc::MAX_PART_BYTES)?;
     let text = opc::normalize_xml_encoding(text);
@@ -58,5 +59,7 @@ pub(super) fn read_header_footer(archive: &mut ZipArchive<Cursor<&[u8]>>,owner: 
             images.push(contract::HeaderFooterImage {relationship_id:relation.id,extension,content_type:kind,data_base64:encoded,fingerprint:office_io_common::sheet_watermark::media_fingerprint(&data),external_target:None});
         }
     }
-    let source = contract::HeaderFooterDrawing {relationship_id:id.into(),vml_xml:text,images}; source.validate()?; Ok(Some(source))
+    let source = contract::HeaderFooterDrawing {relationship_id:id.into(),drawing_xml:text,images}; source.validate()?;
+    if source.is_drawingml()? != (node_name == "drawingHF") { return Err(invalid("native header drawing format disagrees with the worksheet relationship owner")); }
+    Ok(Some(source))
 }

@@ -43,6 +43,15 @@ export { SHEET_IMAGE_OBJECT_COMMANDS, sheetImageObjectClipboardFromHtml, type Sh
 export { SHEET_DRAWING_ALIGN_TYPES } from './domain/sheet-drawings.ts'
 export type { SheetDrawingAlignType, SheetDrawingMoveDirection, SheetDrawingLeafKind, SheetDrawingKind, SheetDrawingLeafRef, SheetDrawingGroupRef, SheetDrawingRef,
   SheetDrawingMatrix, SheetDrawingAffineGeometry, SheetDrawingGroup, SheetDrawingState, SheetDrawingShapeDTO } from './domain/sheet-drawings.ts'
+export type { SheetShapeData, SheetShapePlacement, SheetShapePresetGeometry, SheetShapeGeometryPath, SheetShapeGuide, SheetShapeAdjustHandle,
+  SheetShapeMarker, SheetShapeFill, SheetShapeGradientStop, SheetShapeStroke, SheetShapeArrow, SheetShapeEffects, SheetShapeShadow,
+  SheetShapeText, SheetShapeTextRun, SheetShapeEndpoint, SheetShapeConnector, SheetShapeFormulaBinding,
+  SheetSmartArtData, SheetSmartArtNode, SheetSmartArtInstruction, SheetSmartArtPresentationShape } from './domain/sheet-shapes.ts'
+export { FShape, FSheetShape, FConnectorShape, FShapeText, FShapeRichTextValue } from './api/sheet-shapes.ts'
+export type { SheetShapePublicCreateInput, SheetShapePublicUpdateInput, SheetShapeTransform, SheetShapeSvgOptions } from './api/sheet-shapes.ts'
+export type { DocumentDrawingShapeDTO, DocumentDrawingState, DocumentDrawingGroup, DocumentDrawingRef, DocumentDrawingLeafRef,
+  DocumentDrawingHost, DocumentDrawingPosition, DocumentDrawingDistances, DocumentDrawingWrappingStyle, DocumentDrawingWrapSide,
+  DocumentShapeAnchor, DocumentShapePlacement, DocumentShapeAtom, DocumentShapeParagraphAnchorInput, DocumentShapeCreateInput } from './domain/document-shapes.ts'
 export { DRAWING_AFFINE_IDENTITY, normalizeDrawingAffineMatrix, normalizeDrawingAffineGeometry, multiplyDrawingAffine,
   invertDrawingAffine, drawingAffinePoint, drawingAffineBounds, drawingAffineFrame, drawingAffineWithFrame, drawingAffineFromFrame } from './domain/drawing-affine.ts'
 export type { DrawingAffineMatrix, DrawingAffineGeometry, DrawingAffineBounds } from './domain/drawing-affine.ts'
@@ -95,6 +104,10 @@ export type { DocumentNoteMutationRequest, DocumentNoteInsertOptions, DocumentNo
 export { decodeDocumentBody, encodeDocumentBody } from './api/document-body-codec'
 export { FDocumentLatex } from './api/document-latex'
 export { FDocumentImage } from './api/document-images'
+export { FDocumentShape, FDocumentConnectorShape } from './api/document-shapes'
+export type { DocumentShapePublicCreateInput } from './api/document-shapes'
+export { DOCUMENT_SHAPE_UI_COMMANDS } from './api/document-shape-editors'
+export type { DocumentShapeUiRequest } from './api/document-shape-editors'
 export type { DocumentImageInsertOptions, DocumentImageData, DocumentImageTextRange } from './api/document-images'
 export { DOCUMENT_IMAGE_PUBLIC_COMMANDS } from './api/document-image-commands'
 export type { DocumentImageCommandBase, DocumentImageOperationRequest, DocumentImagePublicInsertRequest, DocumentImageTransformItem,

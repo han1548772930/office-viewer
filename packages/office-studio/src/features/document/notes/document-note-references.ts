@@ -2,11 +2,11 @@ import type { DocumentBlock, DocumentModel, DocumentNote } from '../../../domain
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentBlockAncestry, runText, tableForBlock, textTargets, type DocumentPoint, type DocumentRun } from '../model/document-model'
+import { documentBlockAncestry, runText, textTargets, type DocumentPoint, type DocumentRun } from '../model/document-model'
 import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
 import { DOCUMENT_STORY_KEYS, documentStoryDefaultStyle, isDocumentTextBoundary } from '../model/document-story'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
-import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { DEFAULT_DOCUMENT_SECTION_ID, sectionIdForBlock, sectionStoryLinkedToPrevious } from '../services/section-header-footer'
 import type { DocumentNoteKind } from './document-note-types'
 
@@ -64,7 +64,7 @@ function paragraphs(hosts: readonly DocumentNoteReferenceHost[]): Array<{ owner:
       }
       result.push({ owner, block })
       if (result.length > 250_000) throw new RangeError('注释引用超过单次块预算。')
-      for (const row of tableForBlock(block)?.rows ?? []) for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) visit(owner, content, depth + 1)
+      for (const content of documentBlockChildContainers(block)) visit(owner, content, depth + 1)
     }
   }
   for (const owner of hosts) visit(owner, owner.blocks, 0)

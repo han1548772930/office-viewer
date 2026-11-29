@@ -88,6 +88,19 @@ fn footnote_section_columns_endnote_destination_and_shared_special_story_widths_
 }
 
 #[test]
+fn endnote_structures_use_the_narrowest_actual_column_at_the_destination_section(){
+    let mut first=paragraph("reference");first["runs"]=json!([{"text":"i","metadata":{"note":{"type":"endnote","noteId":"note"}}}]);
+    let mut input=model(vec![first,json!({"id":"next","type":"sectionBreak","sectionBreak":{"type":"nextPage","setup":{
+        "width":600,"columnProperties":[{"width":120,"paddingEnd":20},{"width":350,"paddingEnd":0}]}},"runs":[]}),paragraph("tail")]);
+    input["endnotes"]=json!({"note":{"id":"note","content":{"blocks":[quote("endnote-quote")]}}});
+    let original=input.clone();
+    let projected=prepare(input).unwrap();close(width(&projected["endnotes"]["note"]["content"]["blocks"][0]),120.0);
+    let (bytes,warnings)=crate::export_docx_bytes(&original.to_string()).unwrap();assert!(warnings.is_empty(),"{warnings:?}");
+    assert!(part(&bytes,"word/endnotes.xml").contains("<w:gridCol w:w=\"1800\"/>"));
+    assert!(part(&bytes,"word/document.xml").contains("<w:col w:w=\"1800\""));
+}
+
+#[test]
 fn native_stack_rows_retain_independent_current_contents_real_gap_and_minimum_height(){
     let case=json!({"ratios":[1,1,1],"minimums":[50,100,150],"gap":20,"responsive":"stack"});let mut input=model(vec![group(&case,"columns")]);
     input["page"]["width"]=json!(340);let projected=prepare(input).unwrap();let layout=table(&projected["blocks"][0]);

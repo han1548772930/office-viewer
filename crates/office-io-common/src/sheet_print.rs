@@ -6,7 +6,7 @@ use serde_json::{Value, Map, json};
 use crate::conditional_format_xml::{self as xml, Element, XmlSelectionLimits, MAIN_NAMESPACE};
 #[path = "sheet_print_resources.rs"]
 mod resources;
-pub use resources::{HeaderFooterDrawing,HeaderFooterImage,VML_CONTENT_TYPE};
+pub use resources::{HeaderFooterDrawing,HeaderFooterImage,VML_CONTENT_TYPE,DRAWING_CONTENT_TYPE};
 
 pub const NAMESPACE: &str = "urn:office-studio:sheet-print:1";
 pub const PART_NAME: &str = "customXml/officeSheetPrint.xml";
@@ -17,7 +17,7 @@ pub const MAX_PRINTER_BYTES: usize = 8 * 1024 * 1024;
 pub const REL_NAMESPACE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub const STRICT_REL_NAMESPACE: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 pub const PRINTER_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings";
-pub const NODE_NAMES: &[&str] = &["pageSetUpPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "legacyDrawingHF"];
+pub const NODE_NAMES: &[&str] = &["pageSetUpPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "legacyDrawingHF", "drawingHF"];
 pub const PRINT_AREA: &str = "_xlnm.Print_Area";
 pub const PRINT_TITLES: &str = "_xlnm.Print_Titles";
 fn invalid(detail: &str) -> String { format!("SHEET_PRINT_INVALID: {detail}") }
@@ -163,6 +163,7 @@ pub struct NativePrint {
     pub version: u32, pub nodes: BTreeMap<String, String>, pub defined_names: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub printer_settings: Option<PrinterSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub header_footer_drawing: Option<HeaderFooterDrawing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub header_footer_drawingml: Option<HeaderFooterDrawing>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -182,13 +183,15 @@ impl NativePrint {
         if self.version != 1 || self.nodes.keys().any(|key| !NODE_NAMES.contains(&key.as_str())) || self.defined_names.keys().any(|key| ![PRINT_AREA,PRINT_TITLES].contains(&key.as_str())) { return Err(invalid("invalid native print source")); }
         for (key, source) in &self.nodes { let node = xml::parse(source)?; if !node.is_main(key) || node.namespace.is_empty() { return Err(invalid("foreign native print namespace")); } }
         if let Some(settings) = &self.printer_settings { settings.bytes()?; }
-        if let Some(drawing) = &self.header_footer_drawing { drawing.validate()?; }
+        if let Some(drawing) = &self.header_footer_drawing { drawing.validate()?; if drawing.is_drawingml()? { return Err(invalid("legacy header/footer owner requires VML")); } }
+        if let Some(drawing) = &self.header_footer_drawingml { drawing.validate()?; if !drawing.is_drawingml()? { return Err(invalid("DrawingML header/footer owner requires a DrawingML part")); } }
         Ok(())
     }
     pub fn fingerprint(&self) -> Result<String, String> {
         self.validate()?;
         for (name,expected) in [("pageSetup",self.printer_settings.as_ref().map(|source| source.relationship_id.as_str())),
-            ("legacyDrawingHF",self.header_footer_drawing.as_ref().map(|source| source.relationship_id.as_str()))] {
+            ("legacyDrawingHF",self.header_footer_drawing.as_ref().map(|source| source.relationship_id.as_str())),
+            ("drawingHF",self.header_footer_drawingml.as_ref().map(|source| source.relationship_id.as_str()))] {
             let node = self.node(name)?;
             let id = node.as_ref().and_then(|node| node.attribute_ns(REL_NAMESPACE,"id").or_else(|| node.attribute_ns(STRICT_REL_NAMESPACE,"id")));
             if id != expected { return Err(invalid("native print resource relationship and owned bytes disagree")); }
@@ -198,6 +201,7 @@ impl NativePrint {
         for (name, text) in &self.defined_names { let mut node = Element::new(NAMESPACE,"definedName"); node.set_attr("name",name); node.set_text(text); root.push(node); }
         if let Some(settings) = &self.printer_settings { let mut node = Element::new(NAMESPACE,"printerSettings"); node.set_attr("relationshipId",&settings.relationship_id); node.set_text(&settings.fingerprint); root.push(node); }
         if let Some(drawing) = &self.header_footer_drawing { root.push(drawing.fingerprint_node()?); }
+        if let Some(drawing) = &self.header_footer_drawingml { let mut node = drawing.fingerprint_node()?; node.set_attr("format","drawingml"); root.push(node); }
         Ok(root.fingerprint())
     }
 }

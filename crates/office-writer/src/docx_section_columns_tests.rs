@@ -75,3 +75,67 @@ fn invalid_explicit_column_values_and_unmapped_word_source_fail_before_export(){
         input["sectionSetup"]=json!({"columnSource":{"version":1,"xml":format!("<w:cols xmlns:w=\"{}\">{content}</w:cols>",source_xml::WORD_NAMESPACE)}});assert!(Plan::new(&input).is_err());
     }
 }
+
+// Batch 14 shares the actual width datasets with the TypeScript host/Facade
+// contracts. These native planner drafts have not been run.
+fn shared_host_case(case:&Value)->Value{
+    let widths=case["pageWidths"].as_array().unwrap();let reference=case["referenceSection"].as_u64().unwrap()as usize;
+    let mut input=json!({"kind":"document","page":{"width":widths[0],"height":1000,"marginTop":50,"marginBottom":50,"marginLeft":50,"marginRight":50},
+        "blocks":[],"sectionHeaderFooters":{},"noteSettings":{}});
+    let mut blocks=Vec::new();
+    for (index,width) in widths.iter().enumerate(){
+        let mut setup=json!({"columnGap":20});
+        if let Some(columns)=case["columns"][index].as_array(){setup["columnProperties"]=json!(columns.iter().enumerate().map(|(column,value)|json!({"width":value,"paddingEnd":if column+1==columns.len(){0}else{20}})).collect::<Vec<_>>());}
+        if case["suppressedSections"].as_array().is_some_and(|sections|sections.iter().any(|value|value.as_u64()==Some(index as u64))){setup["suppressEndnotes"]=json!(true);}
+        if index==reference&&case.get("sectionFootnoteColumns").is_some(){setup["noteProperties"]=json!({"footnote":{"columnCount":case["sectionFootnoteColumns"]}});}
+        if index==0{input["sectionSetup"]=setup;}else{setup["width"]=width.clone();blocks.push(json!({"id":format!("section-{index}"),"type":"sectionBreak","runs":[],"sectionBreak":{"type":"nextPage","setup":setup}}));}
+        blocks.push(json!({"id":format!("body-{index}"),"type":"paragraph","runs":[{"text":"Body"}],"style":{}}));
+    }
+    let kind=case["kind"].as_str().unwrap();
+    if matches!(kind,"footnote"|"endnote"){
+        let run=json!({"text":"1","metadata":{"note":{"type":kind,"noteId":"note"}}});
+        if case["referenceInStory"]==true{
+            input["sectionHeaderFooters"]=json!({"first":{"storyContent":{"header":{"blocks":[{"id":"header-quote","type":"quote","runs":[],"children":[{"id":"header-ref","type":"paragraph","runs":[run],"style":{}}]}]}}}});
+        }else{
+            blocks.iter_mut().find(|block|block["id"]==format!("body-{reference}")).unwrap()["runs"].as_array_mut().unwrap().push(run);
+        }
+        let mut settings=json!({});
+        if case.get("footnoteColumns").is_some(){settings["columnCount"]=case["footnoteColumns"].clone();}
+        if case.get("position").is_some(){settings["position"]=case["position"].clone();}
+        input["noteSettings"][kind]=settings;
+        input[if kind=="footnote"{"footnotes"}else{"endnotes"}]=json!({"note":{"id":"note","content":{"blocks":[]}}});
+    }else if kind=="story"{
+        input["sectionHeaderFooters"]=json!({"first":{"storyContent":{"header":{"blocks":[]}}}});
+    }
+    input["blocks"]=json!(blocks);input
+}
+
+#[test]
+fn shared_host_width_cases_match_narrowest_fitted_sections_footnote_columns_and_endnote_destinations(){
+    let cases:Vec<Value>=serde_json::from_str(include_str!("../../../tests/fixtures/docs/table-host-width-cases.json")).unwrap();
+    assert_eq!(cases.len(),11);
+    for case in cases{
+        let input=shared_host_case(&case);let before=input.clone();let plan=Plan::new(&input).unwrap();
+        let width=match case["kind"].as_str().unwrap(){
+            "body"=>plan.sections[case["referenceSection"].as_u64().unwrap()as usize].body_width(),
+            "story"=>plan.story_width("first","header").unwrap(),
+            "noteDecoration"=>plan.decoration_width(),
+            "footnote"=>plan.note_width(&input,NoteKind::Footnote,"note").unwrap(),
+            "endnote"=>plan.note_width(&input,NoteKind::Endnote,"note").unwrap(),
+            _=>unreachable!(),
+        };
+        assert!((width-case["expectedWidth"].as_f64().unwrap()).abs()<1e-6,"{}: {width}",case["name"]);
+        assert_eq!(input,before);
+    }
+}
+
+#[test]
+fn a_nested_note_inherits_its_real_parent_reference_sections_without_unbounded_expansion(){
+    let mut input=model();input["sectionSetup"]=json!({"columnProperties":[{"width":120,"paddingEnd":20},{"width":350,"paddingEnd":0}]});
+    input["blocks"][0]["runs"]=json!([{"text":"1","metadata":{"note":{"type":"footnote","noteId":"outer"}}}]);
+    input["footnotes"]=json!({"outer":{"id":"outer","content":{"blocks":[{"id":"outer-p","type":"paragraph","runs":[{"text":"i","metadata":{"note":{"type":"endnote","noteId":"inner"}}}]}]}}});
+    input["endnotes"]=json!({"inner":{"id":"inner","content":{"blocks":[]}}});
+    let plan=Plan::new(&input).unwrap();close(plan.note_width(&input,NoteKind::Footnote,"outer").unwrap(),120.0);
+    close(plan.note_width(&input,NoteKind::Endnote,"inner").unwrap(),120.0);
+    assert_eq!(plan.note_sections.get(&(NoteKind::Endnote,"inner".into())).unwrap(),&HashSet::from([0]));
+}

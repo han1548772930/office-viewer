@@ -2263,10 +2263,7 @@ function applyTableProperties(command: DocumentTableCommand) {
 }
 function closeTableProperties() { scheduleInputFocus(() => canvasRef.value?.focus()) }
 function insertTableFromDialog(size: { rows: number; columns: number; options?: DocumentTableInsertOptions }) {
-  const line = editingLayoutSource.value === model.value && !blockHostInspection.value
-    ? lineForPoint(editingLayout.value, orderedSelection(editingModel.value, selection.value).start) : undefined
-  execute({ ...size.options, width: size.options?.width ?? (line ? editingLayout.value.pages[line.page]!.content.width : undefined),
-    id: 'doc.command.create-table', rowCount: size.rows, colCount: size.columns })
+  execute({ ...size.options, id: 'doc.command.create-table', rowCount: size.rows, colCount: size.columns })
 }
 function openTocInsertDialog(mode: 'automatic' | 'custom') {
   if (!canInsertToc.value) return

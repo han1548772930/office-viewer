@@ -5,13 +5,15 @@ import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print
 
 export interface WorkbookNativePrintSource {
   version: 1
-  nodes: Partial<Record<'pageSetUpPr' | 'printOptions' | 'pageMargins' | 'pageSetup' | 'headerFooter' | 'rowBreaks' | 'colBreaks' | 'legacyDrawingHF', string>>
+  nodes: Partial<Record<'pageSetUpPr' | 'printOptions' | 'pageMargins' | 'pageSetup' | 'headerFooter' | 'rowBreaks' | 'colBreaks' | 'legacyDrawingHF' | 'drawingHF', string>>
   definedNames: Partial<Record<'_xlnm.Print_Area' | '_xlnm.Print_Titles', string>>
   printerSettings?: { relationshipId: string; dataBase64: string; fingerprint: string }
-  headerFooterDrawing?: { relationshipId: string; vmlXml: string; images: Array<{
+  headerFooterDrawing?: WorkbookPrintDrawingSource
+  headerFooterDrawingml?: WorkbookPrintDrawingSource
+}
+export interface WorkbookPrintDrawingSource { relationshipId: string; drawingXml: string; images: Array<{
     relationshipId: string; extension: string; contentType: string; dataBase64: string; fingerprint: string; externalTarget?: string
   }> }
-}
 export interface WorkbookPrintImportPayload {
   version: 1; settings: SheetPrintSettings
   sheets: Array<{ id: string; officeSheetId: number; sheetName: string; native: WorkbookNativePrintSource; baseline: Record<string, unknown>; unresolved: string[] }>
@@ -36,8 +38,8 @@ function list(value: unknown, maximum: number): asserts value is unknown[] {
     || Object.entries(Object.getOwnPropertyDescriptors(value)).some(([key, field]) => key !== 'length' && (!field.enumerable || !('value' in field)))) invalid()
 }
 function nativeSource(raw: unknown): WorkbookNativePrintSource {
-  plain(raw, ['version', 'nodes', 'definedNames', 'printerSettings', 'headerFooterDrawing']); if (raw.version !== 1) invalid()
-  plain(raw.nodes, ['pageSetUpPr', 'printOptions', 'pageMargins', 'pageSetup', 'headerFooter', 'rowBreaks', 'colBreaks', 'legacyDrawingHF'])
+  plain(raw, ['version', 'nodes', 'definedNames', 'printerSettings', 'headerFooterDrawing', 'headerFooterDrawingml']); if (raw.version !== 1) invalid()
+  plain(raw.nodes, ['pageSetUpPr', 'printOptions', 'pageMargins', 'pageSetup', 'headerFooter', 'rowBreaks', 'colBreaks', 'legacyDrawingHF', 'drawingHF'])
   plain(raw.definedNames, ['_xlnm.Print_Area', '_xlnm.Print_Titles'])
   let bytes = 0
   if (raw.printerSettings !== undefined) {
@@ -48,11 +50,11 @@ function nativeSource(raw: unknown): WorkbookNativePrintSource {
       || typeof printer.fingerprint !== 'string' || !/^[0-9a-f]{16}$/i.test(printer.fingerprint)) invalid()
     bytes += printer.dataBase64.length
   }
-  if (raw.headerFooterDrawing !== undefined) {
-    plain(raw.headerFooterDrawing, ['relationshipId', 'vmlXml', 'images'])
-    const drawing = raw.headerFooterDrawing
-    if (typeof drawing.relationshipId !== 'string' || !drawing.relationshipId || drawing.relationshipId.length > 1024 || typeof drawing.vmlXml !== 'string') invalid()
-    list(drawing.images, 1024); bytes += new TextEncoder().encode(drawing.vmlXml).byteLength
+  for (const field of ['headerFooterDrawing', 'headerFooterDrawingml']) if (raw[field] !== undefined) {
+    const drawing = raw[field]
+    plain(drawing, ['relationshipId', 'drawingXml', 'images'])
+    if (typeof drawing.relationshipId !== 'string' || !drawing.relationshipId || drawing.relationshipId.length > 1024 || typeof drawing.drawingXml !== 'string') invalid()
+    list(drawing.images, 1024); bytes += new TextEncoder().encode(drawing.drawingXml).byteLength
     const ids = new Set<string>()
     for (const image of drawing.images) {
       plain(image, ['relationshipId', 'extension', 'contentType', 'dataBase64', 'fingerprint', 'externalTarget'])

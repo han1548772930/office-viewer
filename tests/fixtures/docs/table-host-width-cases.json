@@ -1,0 +1,13 @@
+[
+  { "name": "unequal-body-columns", "kind": "body", "pageWidths": [800], "columns": [[120, 550]], "referenceSection": 0, "expectedWidth": 120, "expectedSection": 0 },
+  { "name": "footnote-inherits-unequal-columns", "kind": "footnote", "pageWidths": [800], "columns": [[120, 550]], "referenceSection": 0, "footnoteColumns": 0, "expectedWidth": 120, "expectedSection": 0 },
+  { "name": "footnote-explicit-three-columns", "kind": "footnote", "pageWidths": [800], "columns": [[120, 550]], "referenceSection": 0, "footnoteColumns": 3, "expectedWidth": 201.33333333333334, "expectedSection": 0 },
+  { "name": "footnote-explicit-count-does-not-inherit-unequal-widths", "kind": "footnote", "pageWidths": [800], "columns": [[120, 550]], "referenceSection": 0, "footnoteColumns": 2, "expectedWidth": 340, "expectedSection": 0 },
+  { "name": "footnote-section-setting-overrides-document", "kind": "footnote", "pageWidths": [800, 600], "columns": [null, null], "referenceSection": 1, "footnoteColumns": 4, "sectionFootnoteColumns": 2, "expectedWidth": 226, "expectedSection": 1 },
+  { "name": "endnote-document-end-uses-destination-columns", "kind": "endnote", "pageWidths": [800, 900], "columns": [null, [200, 500]], "referenceSection": 0, "position": "docEnd", "expectedWidth": 200, "expectedSection": 1 },
+  { "name": "endnote-suppressed-section-defers-to-next-consumer", "kind": "endnote", "pageWidths": [800, 900, 600], "columns": [null, null, [100, 350]], "referenceSection": 0, "position": "sectEnd", "suppressedSections": [0, 1], "expectedWidth": 100, "expectedSection": 2 },
+  { "name": "endnote-final-suppression-still-flushes-at-document-end", "kind": "endnote", "pageWidths": [800, 600], "columns": [null, null], "referenceSection": 0, "position": "sectEnd", "suppressedSections": [0, 1], "expectedWidth": 500, "expectedSection": 1 },
+  { "name": "linked-header-uses-narrowest-physical-consumer", "kind": "story", "pageWidths": [800, 600, 900], "columns": [null, null, null], "referenceSection": 0, "expectedWidth": 500, "expectedSection": 1 },
+  { "name": "shared-decoration-uses-narrowest-paper-content", "kind": "noteDecoration", "pageWidths": [800, 600, 900], "columns": [null, [100, 350], null], "referenceSection": 0, "expectedWidth": 500, "expectedSection": 1 },
+  { "name": "footnote-in-linked-header-has-all-real-reference-consumers", "kind": "footnote", "pageWidths": [800, 600, 900], "columns": [null, [100, 150, 200], [300, 450]], "referenceSection": 0, "footnoteColumns": 0, "referenceInStory": true, "expectedWidth": 100, "expectedSection": 1 }
+]

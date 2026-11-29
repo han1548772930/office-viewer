@@ -1,17 +1,18 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
+import type { DocumentDrawingWrappingStyle, DocumentDrawingWrapSide, DocumentDrawingDistances, DocumentDrawingPosition } from '../../../domain/document-shapes'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { imageForBlock, textTargets, type DocumentImage, type DocumentRun, type TextTarget } from '../model/document-model'
 import { documentImageAtom, setDocumentImageAtom } from './document-image-atom'
 
 export const DOCUMENT_IMAGE_WRAPPING_STYLES = ['inline', 'behindText', 'inFrontOfText', 'wrapSquare', 'wrapTopAndBottom'] as const
-export type DocumentImageWrappingStyle = typeof DOCUMENT_IMAGE_WRAPPING_STYLES[number]
-export type DocumentImageWrapSide = 'both' | 'left' | 'right' | 'largest'
+export type DocumentImageWrappingStyle = DocumentDrawingWrappingStyle
+export type DocumentImageWrapSide = DocumentDrawingWrapSide
 export interface DocumentImageCrop { top: number; right: number; bottom: number; left: number }
 /** Univer offsets are CSS pixels outside the visible frame, including signed outcropping. */
 export interface DocumentImageSourceRect { top?: number; right?: number; bottom?: number; left?: number }
-export interface DocumentImageDistances { top: number; right: number; bottom: number; left: number }
-export interface DocumentImagePosition { relativeFrom: number; posOffset?: number; align?: number; percent?: number }
+export type DocumentImageDistances = DocumentDrawingDistances
+export type DocumentImagePosition = DocumentDrawingPosition
 export type DocumentImagePatch = Partial<Omit<DocumentImage, 'src' | 'resourceId' | 'mimeType' | 'byteLength' | 'intrinsicWidth' | 'intrinsicHeight' | 'originalSource'>>
 export type DocumentImageArrange = 'front' | 'forward' | 'back' | 'backward'
 export interface DocumentImageEntry {

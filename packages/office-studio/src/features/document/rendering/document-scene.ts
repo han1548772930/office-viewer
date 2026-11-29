@@ -15,10 +15,15 @@ import type { LayoutImage } from '../layout/document-layout-types'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
 import { appendDocumentPageWatermarks } from './document-author-watermark-scene'
+import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
+import { drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import type { DocumentLayoutShape } from '../layout/document-shape-layout'
+import { documentShapeCanvasHandles } from '../controllers/document-shape-canvas'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
+export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
-export interface DocumentSceneOptions { printing?: boolean; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
+export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
@@ -45,6 +50,16 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     commands.push({ kind: 'image', x: x(image.x + (image.width - width) / 2), y: y(image.y + (image.height - height) / 2),
       width: width * scale, height: height * scale, source, clip, rotation: image.angle, flipX: image.flipX, flipY: image.flipY,
       ...(crop ? { sourceRect: { x: crop.left, y: crop.top, width: 1 - crop.left - crop.right, height: 1 - crop.top - crop.bottom } } : {}) })
+  }
+  const appendShapes = (page: number, front: boolean) => {
+    for (const { shape, raster } of [...options.shapes?.values() ?? []].filter(entry => entry.shape.page === page
+      && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
+      if (!visible(shape) || raster.command.kind !== 'image') continue
+      const clip = shape.clip ? intersectRect(rect(layout.pages[page]!), rect(shape.clip)) : rect(layout.pages[page]!)
+      const command = raster.command, preview = options.shapePreview?.key === shape.key ? options.shapePreview : undefined
+      const matrix = preview ? multiplyDrawingAffine(multiplyDrawingAffine(preview.geometry.matrix,invertDrawingAffine(shape.geometry.matrix)),command.matrix!) : command.matrix!
+      commands.push({ ...command, matrix: multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: pageOffsetX, f: pageOffsetY }, matrix), clip })
+    }
   }
   const primary = parseColor(options.tocPrimaryColor ?? '#1677ff').slice(0, 3).map(value => Math.round(value * 255)).join(', ')
   const selectionModel = options.selectionModel ?? model, selectionLayout = options.selectionLayout ?? layout
@@ -152,6 +167,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
       commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px Arial`, color: '#738096', clip })
     }
+    appendShapes(pageIndex, false)
     }
   }
   const tocHighlight = options.printing || options.story || options.host || tableView ? undefined : documentTocHighlightLayout(model, layout, options.selection)
@@ -228,7 +244,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const font = glyph.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`)
       const codeOffset = glyph.offset + (line.codeBlock?.sourceOffset ?? 0)
       const token = codeData && codeTokens.get(codeKey)?.find((candidate) => codeOffset >= candidate.start && codeOffset < candidate.end)
-      if (glyph.imageAtom) continue
+      if (glyph.imageAtom || glyph.shapeAtom) continue
       const text = glyph.tab ? glyph.tab.leaderText : glyph.text === '\t' ? '    ' : glyph.text
       if (text) commands.push({ kind: 'text', x: x(glyph.x), y: y(baseline), text, font, color: token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor,
         ...(glyph.tab ? { maxWidth: glyph.width * scale } : {}), clip })
@@ -249,12 +265,19 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
   }
+  for (const page of visiblePages) appendShapes(page, true)
   for (const outline of tocHighlight?.outlines ?? []) {
     if (!visiblePages.has(outline.page) || !visible(outline)) continue
     commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), clip: rect(layout.pages[outline.page]!) })
   }
   for (const page of layout.pages) if (visiblePages.has(page.index)) appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
-  if (!options.story && !options.imageSelection && options.focused && options.caretVisible && selectionCollapsed(options.selection)) {
+  if (options.shapeSelection && !options.printing) {
+    const selected = options.shapeSelection, geometry = options.shapePreview?.key === selected.key ? options.shapePreview.geometry : selected.geometry
+    const corners = [[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy]) => drawingAffinePoint(geometry.matrix,cx!,cy!))
+    for (const [index,point] of corners.entries()) { const next = corners[(index+1)%4]!; commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:options.tocPrimaryColor??'#1677ff',width:1}) }
+    if (options.shapeHandles) for (const handle of documentShapeCanvasHandles({geometry},viewport.zoom)) commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:options.imageHandleColor??'#ffffff',stroke:options.tocPrimaryColor??'#1677ff',strokeWidth:1})
+  }
+  if (!options.story && !options.imageSelection && !options.shapeSelection && options.focused && options.caretVisible && selectionCollapsed(options.selection)) {
     const caret = caretRect(selectionLayout, options.selection.focus)
     if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: '#24569c' })
   }

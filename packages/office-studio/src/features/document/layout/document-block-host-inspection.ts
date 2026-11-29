@@ -7,6 +7,7 @@ import { createDocumentFlowResult, documentFlowContentFragments } from './docume
 import { arrangeDocumentPages } from './document-page-arrangement'
 import { DocumentSectionFlow } from './document-section-flow'
 import type { DocumentLayout, LayoutMeasurer } from './document-layout-types'
+import { documentShapeLayoutContext } from './document-shape-layout'
 
 /**
  * Explicit pages for orphan notes and stored separator stories. The same block
@@ -20,7 +21,7 @@ export function layoutDocumentBlockHostInspection(model: DocumentModel, host: Do
   const flow = new DocumentSectionFlow({ ...scoped, page: { ...setup.page },
     sectionSetup: { columnCount: 1, columnGap: 0, columnSeparator: 'none' } })
   const result = createDocumentFlowResult(flow)
-  appendDocumentBlocks(scoped.blocks, flow, result, measurer)
+  appendDocumentBlocks(scoped.blocks, flow, result, measurer, { textDisplay: documentShapeLayoutContext(model) })
   result.auxiliaryContent = documentFlowContentFragments(result, flow, host, view.sectionId, view.sourceHost)
   result.lines = []; result.cells = []; result.images = []; result.dividers = []; result.tableFragments = []
   result.headings = []; result.pageHeaderFooters = []; result.noteDecorations = []

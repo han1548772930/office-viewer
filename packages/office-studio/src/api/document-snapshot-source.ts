@@ -10,6 +10,7 @@ import { documentBodyIdentity, documentBodyOffset } from './document-body-types'
 import type { OfficeDocumentSnapshotSource } from './document-snapshot-types'
 import type { UniverBodyRecord } from './document-body-style'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
+import { documentShapeFieldsFromInput } from './document-shape-input'
 
 const SCOPES = ['document', 'section', 'paragraph', 'entity'] as const
 const ACTIONS = ['view', 'edit', 'copy', 'comment', 'print', 'export'] as const
@@ -74,8 +75,9 @@ export function readOfficeDocumentSnapshotSource(value: unknown): OfficeDocument
   if (raw.version !== 1) throw new RangeError('Office 文档快照扩展版本不匹配。')
   const metadata: UniverBodyRecord | undefined = raw.metadata === undefined ? undefined : cloneModel(publicDocumentRecord(raw.metadata, 'officeStudio.metadata'))
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
-    'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds']) if (metadata) delete metadata[key]
+    'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds']) if (metadata) delete metadata[key]
   return { version: 1, ...(metadata === undefined ? {} : { metadata }),
+    ...documentShapeFieldsFromInput(raw),
     ...(raw.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(raw.watermark) }),
     ...(raw.permissionRules === undefined ? {} : { permissionRules: permissionRules(raw.permissionRules) }),
     ...(raw.comments === undefined ? {} : { comments: comments(raw.comments) }) }

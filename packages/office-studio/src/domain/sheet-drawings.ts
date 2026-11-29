@@ -1,4 +1,5 @@
 import type { DrawingAffineGeometry, DrawingAffineMatrix } from './drawing-affine.ts'
+import type { SheetShapeData, SheetShapePlacement, SheetShapePresetGeometry } from './sheet-shapes.ts'
 
 export const SHEET_DRAWING_LEAF_KINDS = ['image', 'chart', 'shape', 'slicer', 'timeline'] as const
 export type SheetDrawingLeafKind = typeof SHEET_DRAWING_LEAF_KINDS[number]
@@ -36,10 +37,17 @@ export interface SheetDrawingState {
 export interface SheetDrawingShapeDTO {
   id: string
   sheetId: string
+  name?: string
+  description?: string
+  visible?: boolean
+  selectable?: boolean
+  placement?: SheetShapePlacement
+  shapeData?: SheetShapeData
   geometry: SheetDrawingAffineGeometry
   source:
     | { kind: 'preset'; preset: string; adjustments?: Record<string, number> }
     | { kind: 'path'; path: string; viewBox: { left: number; top: number; width: number; height: number } }
+    | { kind: 'custom'; geometry: SheetShapePresetGeometry; adjustments?: Record<string, number> }
   style?: Record<string, unknown>
   text?: { content: string; style?: Record<string, unknown> }
   metadata?: Record<string, unknown>

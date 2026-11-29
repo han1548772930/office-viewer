@@ -44,6 +44,7 @@ import { documentBlockChildContainers, isDocumentStructuredBlock } from '../mode
 import { codeBlockData, exitCodeBlock, updateCodeBlockWithSelection } from '../code-blocks/code-blocks'
 import { executeDocumentLatexCommand, isDocumentLatexCommand, type DocumentLatexCommand } from './document-latex-commands'
 import { executeDocumentImageCommand, isDocumentImageCommand, type DocumentImageCommand } from './document-image-commands'
+import { executeDocumentShapeCommand, isDocumentShapeCommand, type DocumentShapeCommand } from './document-shape-commands'
 import { documentImageEntries, normalizeDocumentImage } from '../images/document-image-model'
 import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
 import { synchronizeDocumentPictureControlImages } from '../services/document-image-controls'
@@ -63,6 +64,7 @@ export type DocumentBodyCommand =
   | DocumentStructureCommand
   | DocumentLatexCommand
   | DocumentImageCommand
+  | DocumentShapeCommand
   | DocumentHyperlinkCommand
   | DocumentWatermarkCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
@@ -485,12 +487,13 @@ function executeDocumentCommandMutation(
   if (command.id === 'doc.command.set-document-permission-rules') {
     if (!canManageDocumentPermissions(context)) throw new Error('Only the document permission administrator can update permission rules')
   } else if (command.id !== 'doc.command.set-paragraph-named-style' && command.id !== 'doc.command.change-paragraph-indent' && command.id !== 'doc.command.refresh-header-footer-fields' && command.id !== 'doc.command.update-selected-fields'
-    && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentHyperlinkCommand(command)
+    && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'doc.command.table-tab' && !isDocumentTableCommand(command) && !isDocumentStructureCommand(command) && !isDocumentLatexCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentHyperlinkCommand(command)
     && !(selection.tableSelection && command.id === 'doc.command.paste-blocks') && !((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story)) {
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', 'sectionId' in command ? [{ scope: 'section', id: command.sectionId }] : permissionTargetsForSelection(model, selection))
   }
   if (isDocumentTableCommand(command)) return executeDocumentTableCommand(model, selection, command, context)
   if (isDocumentImageCommand(command)) return executeDocumentImageCommand(model, selection, command, context, replaceSelectionText)
+  if (isDocumentShapeCommand(command)) return executeDocumentShapeCommand(model, selection, command, context, replaceSelectionText)
   if (isDocumentHyperlinkCommand(command)) return executeDocumentHyperlinkCommand(model, selection, command, context,
     (candidate, target, text) => replaceSelectionText(candidate, target, text, undefined, { activeControlId: command.activeContentControlId }), sourceModel)
   if (command.id === 'doc.command.exit-structured-block') {

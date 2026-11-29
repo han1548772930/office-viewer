@@ -64,7 +64,7 @@ impl Plan {
         }
         if plan.page_anchors.anchors.iter().any(|anchor| !indices.contains_key(anchor.section_id.as_str())) { return Err(invalid("physical page anchor refers to an unknown section")); }
         let unprojected_rules = plan.page_anchors.unprojected_pages.iter().map(|page| page.rule_id.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-        plan.source = Some(Source { version: 1, author, section_indices, projections: Vec::new(), story_associations: Vec::new(), unprojected_rules });
+        plan.source = Some(Source { version: 1, author, section_indices, projections: Vec::new(), story_associations: Vec::new(), physical_layout_sources: BTreeMap::new(), unprojected_rules });
         Ok(plan)
     }
     pub fn prepare_physical(&mut self, context: &mut WriteContext<'_>, groups: &[&[Value]]) -> Result<std::collections::HashMap<String, Vec<PhysicalEvent>>, ExportError> {
@@ -158,7 +158,18 @@ impl Plan {
         source.story_associations.push(StoryAssociation { part_name: path.into(), section_index, story: story.into(), linked_to_previous: linked, content_signature });
         Ok(())
     }
-    pub fn write_source(&self, context: &mut WriteContext<'_>) -> Result<(), ExportError> {
+    pub fn write_source(&mut self, context: &mut WriteContext<'_>) -> Result<(), ExportError> {
+        if let Some(source) = &mut self.source {
+            if source.author.rules.iter().any(|rule| matches!(rule.scope, Scope::Pages { .. })) {
+                for path in ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml"] {
+                    if !context.package.contains_part(path) { continue; }
+                    context.package.rewrite_xml(path, |xml| {
+                        source.physical_layout_sources.insert(path.into(), contract::layout_source_signature(&chart_xml::parse(xml).map_err(ExportError::invalid)?, &source.projections));
+                        Ok(xml.into())
+                    })?;
+                }
+            }
+        }
         let Some(source) = &self.source else { return Ok(()); };
         for id in &source.unprojected_rules {
             context.warn("DOCX_WATERMARK_PHYSICAL_SCOPE_UNPROJECTED", format!("Watermark {id} retains its authored physical-page scope; some requested pages have no compatible native text anchor and no PAGE-field approximation was emitted."));

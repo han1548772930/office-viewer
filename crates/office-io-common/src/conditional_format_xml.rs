@@ -231,7 +231,7 @@ fn render_element(node: &Element, inherited: &BTreeMap<String, String>, out: &mu
             out.raw("</"); out.raw(&node.qualified_name); out.raw(">");
 }
 
-fn escape(value: &str) -> String { value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;") }
+pub fn escape(value: &str) -> String { value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;") }
 fn valid_text(value: &str) -> bool { !value.chars().any(|value| value < '\u{20}' && !matches!(value, '\t' | '\n' | '\r') || matches!(value, '\u{fffe}' | '\u{ffff}')) }
 fn namespace(result: ResolveResult<'_>) -> Result<String, String> {
     match result {

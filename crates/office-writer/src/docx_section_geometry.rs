@@ -146,13 +146,30 @@ impl Plan{
         }
         for story in ["header","footer","firstPageHeader","firstPageFooter","evenPageHeader","evenPageFooter"]{
             let mut owner=0;
-            for (index,section) in result.sections.iter().enumerate(){
-                let value=get(get(model,"sectionHeaderFooters"),&section.id);
+            for index in 0..result.sections.len(){
+                let section_id=result.sections[index].id.clone();
+                let value=get(get(model,"sectionHeaderFooters"),&section_id);
                 let legacy=index>0&&(value.is_null()||get(value,"linkToPrevious").as_bool()==Some(true));
                 let linked=index>0&&get(get(value,"storyLinkToPrevious"),story).as_bool().unwrap_or(legacy);
                 if !linked{owner=index;}
                 let width=result.story_widths.entry((result.sections[owner].id.clone(),story.to_owned())).or_insert(f64::INFINITY);
-                *width=width.min(section.content_width());
+                *width=width.min(result.sections[index].content_width());
+                // One linked story source can contain a real note reference on
+                // several sections; each consumer supplies its own geometry.
+                let source=get(get(get(model,"sectionHeaderFooters"),&result.sections[owner].id),"storyContent");
+                if let Some(blocks)=get(get(source,story),"blocks").as_array(){result.collect_notes(blocks,index,0)?;}
+            }
+        }
+        let mut expanded=HashSet::new();
+        loop{
+            let pending=result.note_sections.iter().flat_map(|((kind,id),sections)|sections.iter().map(move|section|(*kind,id.clone(),*section)))
+                .filter(|entry|!expanded.contains(entry)).collect::<Vec<_>>();
+            if pending.is_empty(){break;}
+            for (kind,id,section) in pending{
+                if expanded.len()>=250_000{return Err(invalid("note host geometry exceeds the reference budget"));}
+                expanded.insert((kind,id.clone(),section));
+                let content=get(get(get(model,kind.collection()),&id),"content");
+                if let Some(blocks)=get(content,"blocks").as_array(){result.collect_notes(blocks,section,0)?;}
             }
         }
         Ok(result)
@@ -190,7 +207,7 @@ impl Plan{
                 let own=get(get(&reference.setup,"noteProperties"),"endnote");let document=get(get(model,"noteSettings"),"endnote");
                 let position=get(own,"position").as_str().or_else(||get(document,"position").as_str()).unwrap_or("docEnd");
                 let owner=if position=="sectEnd"{&self.sections[self.endnote_destinations[index]]}else{self.sections.last().expect("first section exists")};
-                widths.push(owner.content_width());
+                widths.push(owner.body_width());
             }
         }
         Ok(widths.into_iter().fold(f64::INFINITY,f64::min))

@@ -16,6 +16,7 @@ import type { SheetPrintSettings } from '../domain/sheet-print.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
 import { resetWorkbookPrintSettings } from '../features/sheet-print/sheet-print-resources.ts'
+import { sheetShapesFromInput, workbookShapesFromInput } from '../features/sheet-drawings/sheet-drawing-shape-input.ts'
 import type { ISlicerStylesDefinition, ITimelineStylesDefinition } from '../domain/slicer-styles.ts'
 import { composeSheetCellStyles, mergeSheetCellStylePatch, refreshWorkbookCellStyles, resolveSheetCellStyle, sheetStyleResetsAfterPatch,
   type SheetStyleContext } from '../features/sheet-workbench/sheet-style-inheritance.ts'
@@ -161,6 +162,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   metadata: cell.metadata ? structuredClone(cell.metadata) : undefined,
 })
 export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
+  const shapes = workbookShapesFromInput(workbook.sheets)
   return {
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
     watermark: workbook.watermark ? cloneModel(workbook.watermark) : null,
@@ -177,7 +179,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
     slicerStyles: workbook.slicerStyles === undefined ? undefined : cloneModel(workbook.slicerStyles),
     timelineStyles: workbook.timelineStyles === undefined ? undefined : cloneModel(workbook.timelineStyles),
     tables: workbook.tables?.map(cloneSheetTable),
-    sheets: workbook.sheets.map((sheet) => {
+    sheets: workbook.sheets.map((sheet, index) => {
       const cells: Record<string, ExcelCellView> = {}
       let rowCount = Math.max(1, sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT)
       let columnCount = Math.max(1, sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT)
@@ -191,7 +193,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
         watermark: workbook.watermark ? cloneModel(workbook.watermark) : undefined,
         images: sheet.images ? cloneModel(sheet.images) : undefined,
         drawingState: sheet.drawingState ? cloneModel(sheet.drawingState) : undefined,
-        shapes: sheet.shapes ? cloneModel(sheet.shapes) : undefined,
+        shapes: shapes[index],
         backgroundImage: sheet.backgroundImage ? cloneModel(sheet.backgroundImage) : undefined,
         defaultStyle: sheet.defaultStyle === undefined ? undefined : cloneModel(sheet.defaultStyle),
         rowStyles: sheet.rowStyles ? cloneModel(sheet.rowStyles) : undefined,
@@ -334,6 +336,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
     calculationMode: view.calculationMode === 'manual' ? 'manual' : 'automatic',
     sheets: view.sheets.map((source) => {
       const original = workbook.sheets.find((sheet) => sheet.id === source.id)
+      const shapes = sheetShapesFromInput(source, source.id)
       const cells: Record<string, SpreadsheetCell> = {}
       for (const [key, cell] of Object.entries(source.cells)) {
         const position = parseCellKey(key)
@@ -346,7 +349,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         ...original, id: source.id, name: source.name, tabColor: source.tabColor ?? original?.tabColor, cells, visible: source.visible ?? original?.visible ?? true,
         images: source.images === undefined ? original?.images : cloneModel(source.images),
         drawingState: source.drawingState === undefined ? original?.drawingState : cloneModel(source.drawingState),
-        shapes: source.shapes === undefined ? original?.shapes : cloneModel(source.shapes),
+        shapes: shapes === undefined ? original ? sheetShapesFromInput(original, original.id) : undefined : shapes,
         backgroundImage: source.backgroundImage === null ? undefined : source.backgroundImage === undefined ? original?.backgroundImage : cloneModel(source.backgroundImage),
         defaultStyle: source.defaultStyle === undefined ? original?.defaultStyle : cloneModel(source.defaultStyle),
         rowStyles: source.rowStyles === undefined ? original?.rowStyles : cloneModel(source.rowStyles),

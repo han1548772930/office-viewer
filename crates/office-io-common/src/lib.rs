@@ -19,6 +19,8 @@ pub mod document_legacy_source;
 pub mod chart_kind;
 pub mod chart_options;
 pub mod chart_color;
+pub mod sheet_shape;
+pub mod document_shape;
 pub mod chart_xml;
 mod xml_namespaces;
 pub mod excel_date;

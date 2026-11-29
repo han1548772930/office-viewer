@@ -1,4 +1,5 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
+import type { DocumentDrawingHost } from '../../../domain/document-shapes'
 import { documentBlockAncestry } from './document-model'
 import type { DocumentStoryKey } from './document-story'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from './document-note-decoration-host'
@@ -10,10 +11,7 @@ export interface DocumentNoteDecorationHost {
 }
 
 /** A transient editing address, never an alternate persisted document body. */
-export type DocumentAuxiliaryBlockHost =
-  | { kind: 'story'; sectionId: string; story: DocumentStoryKey }
-  | { kind: 'note'; noteKind: 'footnote' | 'endnote'; noteId: string }
-  | DocumentNoteDecorationHost
+export type DocumentAuxiliaryBlockHost = DocumentDrawingHost
 
 export function documentBlockHostId(host: DocumentAuxiliaryBlockHost): string {
   return host.kind === 'story' ? `${host.sectionId}:${host.story}` : host.kind === 'note' ? `${host.noteKind}:${host.noteId}`

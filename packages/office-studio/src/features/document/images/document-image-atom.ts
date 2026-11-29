@@ -26,6 +26,7 @@ export function setDocumentImageAtom(run: InlineRun, imageId: string, image: Doc
 /** Text-style inheritance must never turn a typed character into another embedded object. */
 export function clearDocumentImageAtomStyleMetadata(metadata: Record<string, unknown>): void {
   delete metadata.imageAtom
+  delete metadata.shapeAtom
   delete metadata.univerBodyCustomBlock
   delete metadata.univerBodyDrawingSource
   delete metadata.univerBodyRawCustomBlock

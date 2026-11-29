@@ -11,6 +11,9 @@ import { pruneChartImageResources } from '../charts/chart-image-resources.ts'
 import { applyDrawingTransaction, drawingGraph, drawingRefKey, normalizeDrawingState, reconcileDrawingState, SheetDrawingError } from '../drawing-groups/index.ts'
 import type { SheetDrawingApplyResult, SheetDrawingObject, SheetDrawingReconcileChanges, SheetDrawingScene, SheetDrawingTransaction } from '../drawing-groups/index.ts'
 import { assertDrawingEditable, drawingDescendants, drawingSelection } from '../drawing-groups/drawing-group-model.ts'
+import { sheetShapeDrawingGeometry, sheetShapeFrame, sheetShapeWithDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
+import { detachSheetShapeConnections } from '../sheet-shapes/sheet-shape-connectors.ts'
+import { sheetShapeDependencyRanges, sheetShapeDependentIds } from '../sheet-shapes/sheet-shape-dependencies.ts'
 
 type ShapeSheet = SpreadsheetSheet & { shapes?: SheetDrawingShapeDTO[] }
 export interface SheetDrawingHostOptions {
@@ -50,7 +53,9 @@ export function createSheetDrawingScene(workbook: WorkbookModel, sheetId: string
   })
   for (const shape of sheet.shapes ?? []) {
     if (shape.sheetId !== sheetId) throw new SheetDrawingError('invalid-input', '形状与宿主工作表不一致。', { kind: 'shape', id: shape.id })
-    add({ ref: { kind: 'shape', id: shape.id }, sheetId, geometry: normalizeDrawingAffineGeometry(shape.geometry), groupable: true, transformable: true })
+    const frame = sheetShapeFrame(shape, axes), collapsed = frame.width === 0 || frame.height === 0
+    add({ ref: { kind: 'shape', id: shape.id }, sheetId, geometry: sheetShapeDrawingGeometry(shape, axes), groupable: true, transformable: true,
+      constrainMovement: shape.placement?.kind !== 'none', ...(collapsed ? { available: false } : {}) })
   }
   for (const slicer of workbook.slicers ?? []) if (slicer.hostSheetId === sheetId) {
     const bounds = resolveSlicerBounds(slicer, axes), collapsed = Number.isFinite(bounds.width) && bounds.width >= 0
@@ -92,7 +97,7 @@ export function applySheetDrawingTransaction(workbook: WorkbookModel, sheetId: s
   })
   const shapes = (sheet.shapes ?? []).map(shape => {
     const geometry = patches.get(drawingRefKey({ kind: 'shape', id: shape.id }))
-    return geometry ? { ...cloneModel(shape), geometry: normalizeDrawingAffineGeometry(geometry) } : shape
+    return geometry ? sheetShapeWithDrawingGeometry(shape, geometry, axes) : shape
   })
   const slicers = (workbook.slicers ?? []).map(slicer => {
     if (slicer.hostSheetId !== sheetId) return slicer
@@ -136,6 +141,15 @@ export function sheetDrawingTransactionAffectedRanges(workbook: WorkbookModel, s
       ranges.set([range.startRow, range.startCol, range.endRow, range.endCol].join(':'), range)
     }
   }
+  const sheet = drawingSheet(workbook, sheetId), changed = new Set(transaction.geometryChanges.filter(change => change.ref.kind === 'shape').map(change => change.ref.id))
+  if (changed.size) {
+    const ids = sheetShapeDependentIds(sheet.shapes ?? [], changed)
+    const candidate = { ...workbook, sheets: workbook.sheets.map(item => item.id === sheetId ? { ...item } : item) }
+    applySheetDrawingTransaction(candidate, sheetId, transaction)
+    for (const owner of [workbook, candidate]) for (const range of sheetShapeDependencyRanges(owner, sheetId, ids)) {
+      ranges.set([range.startRow, range.startCol, range.endRow, range.endCol].join(':'), range)
+    }
+  }
   return [...ranges.values()]
 }
 
@@ -158,6 +172,10 @@ export function sheetDrawingRefAffectedRanges(workbook: WorkbookModel, sheetId: 
     if (!geometry) continue // Explicitly deleted refs exist only in the before side of a removal.
     const bounds = drawingAffineBounds(geometry), range = sheetClipboardObjectRange(workbook, sheetId,
       { ...bounds, left: GRID_HEADER_WIDTH + bounds.left, top: GRID_HEADER_HEIGHT + bounds.top })
+    ranges.set([range.startRow, range.startCol, range.endRow, range.endCol].join(':'), range)
+  }
+  const ids = new Set(drawingDescendants(graph, refs.filter(ref => graph.refs.has(drawingRefKey(ref)))).filter(ref => ref.kind === 'shape').map(ref => ref.id))
+  if (ids.size) for (const range of sheetShapeDependencyRanges(workbook, sheetId, sheetShapeDependentIds(drawingSheet(workbook, sheetId).shapes ?? [], ids))) {
     ranges.set([range.startRow, range.startCol, range.endRow, range.endCol].join(':'), range)
   }
   return [...ranges.values()]
@@ -183,9 +201,16 @@ export function removeSheetDrawings(workbook: WorkbookModel, sheetId: string, se
       parent = graph.parents.get(drawingRefKey(ancestor)) ?? null
     }
   }
+  const axes = sheetClipboardObjectAxes(workbook, sheet), removedShapes = new Set(removedRefs.filter(ref => ref.kind === 'shape').map(ref => ref.id)),
+    owners = sheet.shapes ?? [], byId = new Map(owners.map(shape => [shape.id, shape])),
+    survivingShapes = detachSheetShapeConnections(owners, removedShapes, { shapes: owners,
+      geometry: shape => sheetShapeDrawingGeometry(byId.get(shape.id)!, axes) })
+  for (const shape of survivingShapes) if (shape !== byId.get(shape.id)) {
+    const ref = { kind: 'shape' as const, id: shape.id }; affected.set(drawingRefKey(ref), ref)
+  }
   const nextSheet: ShapeSheet = { ...sheet, drawingState: graph.scene.state,
     ...(sheet.images === undefined ? {} : { images: sheet.images.filter(image => !removed.has(drawingRefKey({ kind: 'image', id: image.id }))) }),
-    ...(sheet.shapes === undefined ? {} : { shapes: sheet.shapes.filter(shape => !removed.has(drawingRefKey({ kind: 'shape', id: shape.id }))) }),
+    ...(sheet.shapes === undefined ? {} : { shapes: survivingShapes }),
   }
   const candidate: WorkbookModel = { ...workbook, sheets: workbook.sheets.map(candidate => candidate.id === sheetId ? nextSheet : candidate),
     ...(workbook.charts === undefined ? {} : { charts: workbook.charts.filter(chart => chart.sheetId !== sheetId || !removed.has(drawingRefKey({ kind: 'chart', id: chart.id }))) }),

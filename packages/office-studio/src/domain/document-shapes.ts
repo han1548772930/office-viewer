@@ -1,0 +1,85 @@
+import type { DrawingAffineGeometry } from './drawing-affine'
+import type { SheetShapeData, ShapeRenderInput } from './sheet-shapes'
+
+/** Persisted Docs addresses. A public segment ID is resolved at the API
+ * boundary; native/local sources retain their actual content owner here. */
+export type DocumentDrawingHost =
+  | { kind: 'story'; sectionId: string; story: 'header' | 'footer' | 'firstPageHeader' | 'firstPageFooter' | 'evenPageHeader' | 'evenPageFooter' }
+  | { kind: 'note'; noteKind: 'footnote' | 'endnote'; noteId: string }
+  | { kind: 'noteDecoration'; noteKind: 'footnote' | 'endnote'; decoration: 'separator' | 'continuationSeparator' | 'continuationNotice'; dormantIndex?: number }
+
+export type DocumentDrawingWrappingStyle = 'inline' | 'behindText' | 'inFrontOfText' | 'wrapSquare' | 'wrapTopAndBottom'
+export type DocumentDrawingWrapSide = 'both' | 'left' | 'right' | 'largest'
+export interface DocumentDrawingDistances { top: number; right: number; bottom: number; left: number }
+export interface DocumentDrawingPosition { relativeFrom: number; posOffset?: number; align?: number; percent?: number }
+export interface DocumentShapeAnchor {
+  paragraphId: string
+  /** The real U+FFFC run. UTF-16 positions are derived from its current tree,
+   * so edits before a paragraph do not replace a stable anchor with an offset. */
+  runId: string
+}
+export interface DocumentShapePlacement {
+  host?: DocumentDrawingHost
+  anchor: DocumentShapeAnchor
+  wrappingStyle: DocumentDrawingWrappingStyle
+  /** These fields alone own positioning in the document. The shape's affine
+   * geometry is local to its drawing canvas before this origin is applied. */
+  positionH?: DocumentDrawingPosition
+  positionV?: DocumentDrawingPosition
+  distances?: DocumentDrawingDistances
+  wrapSide?: DocumentDrawingWrapSide
+  layer?: number
+  allowOverlap?: boolean
+  layoutInCell?: boolean
+  lockAnchor?: boolean
+}
+
+/** Pure geometry/paint/text/connector/SmartArt data share the existing engine.
+ * The Docs DTO has no worksheet ID, marker, row or column placement. */
+export interface DocumentDrawingShapeDTO extends ShapeRenderInput {
+  placement: DocumentShapePlacement
+}
+
+export type DocumentDrawingLeafRef = { kind: 'image' | 'shape' | 'chart'; id: string }
+export type DocumentDrawingRef = DocumentDrawingLeafRef | { kind: 'group'; id: string }
+export interface DocumentDrawingGroup {
+  id: string
+  members: DocumentDrawingRef[]
+  /** Frame in the same host drawing coordinate space as the members. */
+  frame: DrawingAffineGeometry
+  host?: DocumentDrawingHost
+  metadata?: Record<string, unknown>
+}
+export interface DocumentDrawingState {
+  version: 1
+  revision: number
+  /** Back to front; each known owner has exactly one root/group membership. */
+  rootOrder: DocumentDrawingRef[]
+  groups: DocumentDrawingGroup[]
+}
+
+/** Reference only. DocumentModel.shapes is the sole shape author-data owner. */
+export interface DocumentShapeAtom { version: 1; shapeId: string; runId: string }
+export interface DocumentShapeParagraphAnchorInput {
+  paragraphId: string
+  segmentId?: string
+  position?: 'paragraph-start' | 'paragraph-end' | 'offset'
+  offset?: number
+}
+export interface DocumentShapeCreateInput {
+  id?: string
+  name?: string
+  description?: string
+  visible?: boolean
+  selectable?: boolean
+  source?: DocumentDrawingShapeDTO['source']
+  shapeType?: string
+  shapeData?: SheetShapeData
+  placement: {
+    wrappingStyle: DocumentDrawingWrappingStyle
+    anchor: DocumentShapeParagraphAnchorInput
+    position?: { horizontalOffset?: number; verticalOffset?: number }
+  }
+  transform?: { width?: number; height?: number; rotation?: number }
+  metadata?: Record<string, unknown>
+}

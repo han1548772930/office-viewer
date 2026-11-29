@@ -16,7 +16,7 @@ export interface SheetDrawingPaneLayout {
   frozenY: boolean
   handles: Record<SheetDrawingHandle, { x: number; y: number }>
 }
-export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport: GridViewport, frame: SheetDrawingAffineGeometry): SheetDrawingPaneLayout[] {
+export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport: GridViewport, frame: SheetDrawingAffineGeometry, includeOutsideFrame = false): SheetDrawingPaneLayout[] {
   return geometry.panes(viewport).flatMap(pane => {
     if (!pane.clip.width || !pane.clip.height) return []
     const frozenX = geometry.frozenColumns > 0 && pane.clip.x === geometry.headerWidth,
@@ -26,7 +26,7 @@ export function sheetDrawingPaneLayouts(geometry: SpreadsheetGeometry, viewport:
       projected = { ...frame, matrix }, bounds = drawingAffineBounds(projected),
       rect = { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height }, visible = intersectRect(rect, pane.clip)
     // Rotation handles can lie just outside the content's visible bounds.
-    if (visible.width <= 0 || visible.height <= 0) return []
+    if (!includeOutsideFrame && (visible.width <= 0 || visible.height <= 0)) return []
     const positions = { nw: [0, 0], n: [frame.width / 2, 0], ne: [frame.width, 0], e: [frame.width, frame.height / 2],
       se: [frame.width, frame.height], s: [frame.width / 2, frame.height], sw: [0, frame.height], w: [0, frame.height / 2] }
     const handles = Object.fromEntries(Object.entries(positions).map(([key, point]) => [key, drawingAffinePoint(matrix, point[0]!, point[1]!)])) as Record<SheetDrawingHandle, { x: number; y: number }>
@@ -61,13 +61,19 @@ export function hitSheetDrawingFrame(layouts: readonly SheetDrawingPaneLayout[],
   return undefined
 }
 export function pickSheetDrawing(input: SheetDrawingSceneInput, geometry: SpreadsheetGeometry, viewport: GridViewport, position: { x: number; y: number },
-  options: { editingGroupId?: string; visible?: (ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry) => boolean } = {}): { leaf: SheetDrawingLeafRef; target: SheetDrawingRef; layout: SheetDrawingPaneLayout } | undefined {
+  options: { editingGroupId?: string; visible?: (ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry) => boolean; hit?: (ref: SheetDrawingLeafRef, world: { x: number; y: number }) => boolean } = {}): { leaf: SheetDrawingLeafRef; target: SheetDrawingRef; layout: SheetDrawingPaneLayout } | undefined {
   const graph = drawingGraph(input)
   for (const leaf of drawingHitOrder(input)) {
     const object = graph.objects.get(drawingRefKey(leaf))
     if (!object || object.available === false || options.visible && !options.visible(leaf, object.geometry)) continue
-    const hit = hitSheetDrawingFrame(sheetDrawingPaneLayouts(geometry, viewport, object.geometry), position, false)
+    // Connector paths can extend far outside the retained author frame. Let
+    // the shared numeric-path callback own shape content hits in every pane.
+    const customShapeHit = leaf.kind === 'shape' && options.hit,
+      hit = customShapeHit ? sheetDrawingPaneLayouts(geometry, viewport, object.geometry, true).reverse().map(layout => ({ layout })).find(({ layout }) =>
+        position.x >= layout.clip.x && position.y >= layout.clip.y && position.x <= layout.clip.x + layout.clip.width && position.y <= layout.clip.y + layout.clip.height
+          && customShapeHit(leaf, sheetDrawingWorldPoint(viewport, position, layout))) : hitSheetDrawingFrame(sheetDrawingPaneLayouts(geometry, viewport, object.geometry), position, false)
     if (!hit) continue
+    if (!customShapeHit && options.hit && !options.hit(leaf, sheetDrawingWorldPoint(viewport, position, hit.layout))) continue
     try { return { leaf, target: drawingPickTarget(input, leaf, options.editingGroupId), layout: hit.layout } }
     catch (error) {
       // A click outside the active group is handled by the caller when it leaves that editing context.

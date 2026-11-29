@@ -41,6 +41,7 @@ import { sheetOutlineErrorMessage } from '../../features/sheet-outline/sheet-out
 import { OPEN_SHEET_OUTLINE_SETTINGS_OPERATION } from './use-sheet-outline-workbench.ts'
 import { QUICK_CONDITIONAL_FORMAT_COMMANDS, QUICK_CONDITIONAL_ICON_SETS, type QuickConditionalFormatSelection } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 import { featureSearchRibbonItem, shortcutPanelRibbonItem } from '../../platform/ribbon/feature-search'
+import { createSheetShapeRibbon, sheetShapeInsertRibbonItem, sheetShapeObjectRibbonItem, type SheetShapeRibbonState } from './sheet-shape-ribbon.ts'
 
 export interface SlicerRibbonControlState {
   id: string
@@ -140,6 +141,7 @@ export interface SheetRibbonState {
   crosshairEnabled?: boolean
   crosshairColor?: string
   slicerControl?: SlicerRibbonControlState
+  shapeControl?: SheetShapeRibbonState
 }
 
 const functionCategoryOrder = [
@@ -382,6 +384,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
               button(SHEET_IMAGE_COMMANDS.insertCell, '单元格图片', { icon: Image, disabled: !state.hasSheet || state.imageEditable === false }),
             ] },
           button('sheet.operation.insert-hyperlink', '超链接', { icon: Link, showLabel: true, disabled: !state.hyperlinkAvailable, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
+          sheetShapeInsertRibbonItem(state.shapeControl?.editable ?? state.imageEditable !== false),
           button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, disabled: !state.chartAvailable, disabledReason: '图表需要绑定到已打开的工作簿' }),
           button('sheet.operation.open-sparkline-selector', '迷你图', { icon: ChartLine, order: 5 }),
         ] },
@@ -419,6 +422,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             button(`${iconSet}.clear`, clearConditionalLabel, { commandId: clearConditional, params: { types: ['iconSet'] }, disabled: quickConditionalDisabled || !state.quickConditional?.canClearIconSet }),
           ] },
         ] },
+        { id: 'shape-objects', title: '其他', order: 30, items: [sheetShapeObjectRibbonItem(state.shapeControl?.editable ?? state.hasSheet)] },
       ],
     },
     {
@@ -558,5 +562,6 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
       ] },
     ],
   })
+  if (state.shapeControl) tabs.push(createSheetShapeRibbon(state.shapeControl))
   return translate ? localizeRibbon(tabs, 'sheet', translate) : tabs
 }

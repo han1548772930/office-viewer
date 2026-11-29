@@ -111,6 +111,7 @@ fn editor_sidecar(xml: &str) -> Result<bool, String> {
         | ("fields", Some("urn:office-studio:document-fields:1"))
         | ("tables", Some("urn:office-studio:document-tables:1"))
         | ("documentWatermarks", Some("urn:office-studio:document-watermark:1"))
+        | ("documentShapes", Some("urn:office-studio:document-shapes:1"))
         | ("controls", Some("urn:office-studio:content-controls:1"))))
 }
 

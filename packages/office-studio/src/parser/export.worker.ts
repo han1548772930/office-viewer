@@ -6,6 +6,10 @@ import {
   requireWasmTaskControl, serializeWasmError, WasmProtocolError,
 } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import { workbookWithOfficeShapeGeometry } from '../features/sheet-drawings/sheet-shape-office-export.ts'
+import type { WorkbookModel } from '../domain/model.ts'
+import type { DocumentModel } from '../domain/model.ts'
+import { documentWithOfficeShapeGeometry } from '../features/document/shapes/document-shape-office-export.ts'
 
 const scope = self as unknown as {
   postMessage(message: ExportResponse, transfer?: Transferable[]): void
@@ -35,7 +39,21 @@ async function write(request: ExportRequest): Promise<void> {
     loading ??= loadWriterWasm(request.moduleUrl).catch((error: unknown) => { loading = undefined; throw error })
     const writer = await loading
     progress('writing', request.kind === 'workbook' ? '正在生成 XLSX 工作簿' : '正在生成 DOCX 文档')
-    const result: unknown = await writer.module.write_office(request.kind, request.data, context)
+    // Geometry evaluation runs in this cancellable writer Worker. It shares the
+    // editor's one preset/SVG evaluator; Rust only maps the numeric native DTO.
+    let data = request.data, geometryConversions = 0
+    if (request.kind === 'workbook') {
+      const model = JSON.parse(request.data) as WorkbookModel
+      geometryConversions++
+      if (model.sheets.some(sheet => sheet.shapes?.length)) {
+        data = JSON.stringify(workbookWithOfficeShapeGeometry(model)); geometryConversions++
+      }
+    } else {
+      const model = JSON.parse(request.data) as DocumentModel
+      geometryConversions++
+      if (model.shapes?.length) { data = JSON.stringify(documentWithOfficeShapeGeometry(model)); geometryConversions++ }
+    }
+    const result: unknown = await writer.module.write_office(request.kind, data, context)
     if (!isWriterWasmResult(result)) throw new WasmProtocolError('WASM_API_MISSING', '写出器返回的结果缺少协议 2 所有权接口')
     try {
       const bytes = result.copy_bytes()
@@ -51,7 +69,7 @@ async function write(request: ExportRequest): Promise<void> {
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '写出结果的长度、警告或复制统计不匹配')
       }
       scope.postMessage({ context, type: 'success', bytes, warnings: metadata.warnings, metrics: {
-        elapsedMs: performance.now() - started, boundary,
+        elapsedMs: performance.now() - started, boundary: { ...boundary, jsonConversions: boundary.jsonConversions + geometryConversions },
         transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 1,
           outputBytes: bytes.byteLength, structuredResultMessages: 0 },
       } }, [buffer])

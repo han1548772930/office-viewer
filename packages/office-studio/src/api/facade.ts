@@ -204,6 +204,10 @@ import { FDocumentTable, getDocumentTables, findDocumentTables, getDocumentTable
   DocsTableColumnTypes, DocsTableRowHeightRules, DocsTableBorderPresets,
   type DocumentTableFindQuery } from './document-tables.ts'
 import type { DocumentTableInsertOptions } from '../features/document/commands/table-command-types.ts'
+import { assertDocumentTableRequestData } from './document-table-command-host.ts'
+import { documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
+import { insertWorksheetShape, getWorksheetShape, getWorksheetShapes, type SheetShapePublicCreateInput,
+  type FSheetShape, type FConnectorShape } from './sheet-shapes.ts'
 import { FDocumentQuote, FDocumentCallout, FDocumentCode, documentStructuredBlocks, findDocumentStructuredBlocks, documentStructuredBlockAt,
   insertDocumentQuote, insertDocumentCallout, insertDocumentCode, type DocumentStructuredFindQuery,
   type DocumentQuoteInsertOptions, type DocumentCalloutInsertOptions, type DocumentCodeInsertOptions } from './document-structured-blocks'
@@ -257,6 +261,9 @@ import { SHEET_IMAGE_CROP_TYPES } from '../features/sheet-images/sheet-image-cro
 import { SHEET_IMAGE_ALIGN_TYPES, SHEET_IMAGE_ALIGN_OPERATIONS, type SheetImageAlignType } from '../features/sheet-images/sheet-image-selection.ts'
 import { FDocumentImage, insertDocumentImage, getDocumentImage, getDocumentImages, alignDocumentImages, transformDocumentImages,
   arrangeDocumentImages, removeDocumentImages, type DocumentImageInsertOptions } from './document-images'
+import { insertDocumentShape, getDocumentShape, getDocumentShapes,
+  type DocumentShapePublicCreateInput, type FDocumentShape, type FDocumentConnectorShape } from './document-shapes'
+import { bindDocumentShapeEditor, type DocumentShapeUiRequest } from './document-shape-editors'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, type DocumentImageAlign, type DocumentImageBatchTransform } from '../features/document/images/document-image-batch'
 import type { DocumentImageGeometryReadOptions } from './document-image-layout'
 import type { DocumentImageArrange } from '../features/document/images/document-image-model'
@@ -661,7 +668,8 @@ export class FWorkbook {
   }
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const workbook = this.model(), snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook))
+    const workbook = this.model(), snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook,
+      { encodeDocument: document => documentToPublicSnapshot(document, 0) }))
     for (const sheet of workbook.sheets) assertSparklineReadPermission(sheet, readSparklineGroups(sheet).flatMap(group => group.targetRanges), this.api.currentUserId)
     for (const sheet of workbook.sheets) new FWorksheet(this.api, this.id, sheet.id).getDimensionOutlines()
     snapshot.resources = [...(snapshot.resources ?? []).filter(resource => resource.name !== SHEET_SPARKLINE_PLUGIN && resource.name !== SHEET_OUTLINE_PLUGIN),
@@ -827,6 +835,11 @@ export class FWorksheet {
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.id }
   getSheetName(): string { return this.sheet().name }
+  insertShape(input: SheetShapePublicCreateInput): FSheetShape | FConnectorShape | null {
+    return insertWorksheetShape(this.api, this.unitId, this.id, input)
+  }
+  getShape(shapeId: string): FSheetShape | FConnectorShape | null { return getWorksheetShape(this.api, this.unitId, this.id, shapeId) }
+  getShapes(): Array<FSheetShape | FConnectorShape> { return getWorksheetShapes(this.api, this.unitId, this.id) }
   getBackgroundImage(): UniverWorksheetBackgroundImage | null {
     this.api.assertCanViewWorksheet(this.unitId, this.id)
     const image = this.sheet().backgroundImage
@@ -3648,6 +3661,7 @@ export class FDocument {
   getSnapshot(): UniverDocumentData {
     const model = this.model()
     assertDocumentSnapshotViewPermission(model, this.getCurrentUserId())
+    for (const shape of model.shapes ?? []) assertDocumentPermission(model.permissionRules ?? [], { documentId: this.id, userId: this.getCurrentUserId() }, 'view', documentShapePermissionTargets(model, shape.id))
     return documentToPublicSnapshot(model, this.getModelRevision())
   }
   save(): UniverDocumentData {
@@ -3734,6 +3748,7 @@ export class FDocument {
     return registerDocumentLatexPopupEditor(this.api, this.id, editor)
   }
   bindImageEditor(editor: DocumentImageEditor): DocumentImageEditorHandle { return registerDocumentImageEditor(this.api, this.id, editor) }
+  bindShapeEditor(open: (request: DocumentShapeUiRequest) => boolean): Disposable { return bindDocumentShapeEditor(this.api, this.id, open) }
   /** Local UI owner for story navigation and the fixed desktop context ribbon. */
   bindHeaderFooterEditor(editor: DocumentHeaderFooterEditor): DocumentHeaderFooterEditorHandle {
     return registerDocumentHeaderFooterEditor(this.api, this.id, editor)
@@ -3741,6 +3756,9 @@ export class FDocument {
   insertImage(options: DocumentImageInsertOptions): Promise<FDocumentImage | null> { return insertDocumentImage(this, options) }
   getImage(imageId: string, segmentId = ''): FDocumentImage | null { return getDocumentImage(this, imageId, segmentId) }
   getImages(segmentId = ''): FDocumentImage[] { return getDocumentImages(this, segmentId) }
+  insertShape(input: DocumentShapePublicCreateInput): FDocumentShape | FDocumentConnectorShape | null { return insertDocumentShape(this, input) }
+  getShape(shapeId: string): FDocumentShape | FDocumentConnectorShape | null { return getDocumentShape(this, shapeId) }
+  getShapes(): Array<FDocumentShape | FDocumentConnectorShape> { return getDocumentShapes(this) }
   alignImages(images: readonly (FDocumentImage | string)[], align: DocumentImageAlign, segmentId = '', options: DocumentImageGeometryReadOptions = {}): boolean {
     return alignDocumentImages(this, images, align, segmentId, options)
   }
@@ -3818,6 +3836,7 @@ export class FDocument {
     return insertDocumentTable(this, rows, columns, options)
   }
   insertTableFromData(data: string[][], options: Omit<DocumentTableInsertOptions, 'values'> = {}): FDocumentTable | null {
+    assertDocumentTableRequestData(options)
     return insertDocumentTable(this, undefined, undefined, { ...options, values: data })
   }
   executeCommand(command: DocumentCommand, selection: DocumentSelection, sourceCommandId?: 'doc.command.insert-special-character'): DocumentEditorCommandResult {

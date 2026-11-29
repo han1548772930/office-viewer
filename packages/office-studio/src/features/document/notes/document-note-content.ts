@@ -1,11 +1,11 @@
 import type { DocumentContentControl, DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentDefaultStyle } from '../model/document-default-style'
-import { createParagraph, createRun, documentId, runText, tableForBlock } from '../model/document-model'
+import { createParagraph, createRun, documentId, runText } from '../model/document-model'
 import { documentRunHasNoteReference } from '../model/document-note-reference'
 import { migrateDocumentStoryBlocks, projectDocumentStoryBlocks, validateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs, validateDocumentStoryContent, validateDocumentStoryLocks } from '../model/document-story'
-import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
 import { validateContentControlPropertyPatch } from '../services/content-control-properties'
 import { validateDocumentContentControlRanges, type ContentControlPatch } from '../services/content-controls'
@@ -49,19 +49,15 @@ export function validateDocumentNoteContent(content: DocumentStoryContent, kind:
   validateDocumentStoryBlocks(prepared.blocks!)
   validateDocumentStoryLocks(prepared.locks, runText(prepared.runs))
   let count = 0, bytes = 0
-  const visit = (blocks: NonNullable<DocumentStoryContent['blocks']>) => {
-    for (const block of blocks) {
-      if (++count > 250_000) throw new RangeError('注释内容超过块预算。')
-      if (['sectionBreak', 'pageBreak', 'columnBreak'].includes(block.type)) throw new RangeError('注释内容不包含独立的分节或页面设置。')
-      for (const run of block.runs) {
-        bytes += run.text.length * 2
-        if (bytes > 32 * 1024 * 1024) throw new RangeError('注释内容超过文本预算。')
-        if (documentRunHasNoteReference(run)) throw new RangeError('脚注和尾注内容不能嵌套新的注释引用。')
-      }
-      for (const row of tableForBlock(block)?.rows ?? []) for (const cell of row.cells) for (const container of documentTableCellContentContainers(cell)) visit(container)
+  visitDocumentBlocks(prepared.blocks!, block => {
+    if (++count > 250_000) throw new RangeError('注释内容超过块预算。')
+    if (['sectionBreak', 'pageBreak', 'columnBreak'].includes(block.type)) throw new RangeError('注释内容不包含独立的分节或页面设置。')
+    for (const run of block.runs) {
+      bytes += run.text.length * 2
+      if (bytes > 32 * 1024 * 1024) throw new RangeError('注释内容超过文本预算。')
+      if (documentRunHasNoteReference(run)) throw new RangeError('脚注和尾注内容不能嵌套新的注释引用。')
     }
-  }
-  visit(prepared.blocks!)
+  })
 }
 
 export interface PreparedDocumentNoteContent {

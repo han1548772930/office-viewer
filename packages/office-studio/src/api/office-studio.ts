@@ -31,6 +31,10 @@ import { registerDocumentPrintCommand, assertDocumentPrintCommandParams } from '
 import { clearDocumentPrintEditors, getDocumentPrintEditorOwner } from './document-print-editors'
 import { DOCUMENT_PRINT_COMMAND } from '../features/document/printing/document-print-task'
 import { assertDocumentSnapshotViewPermission } from './document-snapshot-permissions'
+import { sheetShapesFromInput } from '../features/sheet-drawings/sheet-drawing-shape-input.ts'
+import { assertDocumentTableRequestData, documentTableInsertionHost, isDocumentTableInsertion, isDocumentTableMutation, resolveDocumentTableEditorRequest,
+  type DocumentTableInsertionCommand } from './document-table-command-host.ts'
+import { documentBlockHostId } from '../features/document/model/document-block-host.ts'
 import { DOCUMENT_TOC_INSERT_COMMAND, registerDocumentTocInsertCommand } from './document-toc-commands'
 import { DOCUMENT_TOC_UPDATE_COMMAND, DOCUMENT_TOC_DELETE_COMMAND, registerDocumentTocActionCommands } from './document-toc-action-commands'
 import { DOCUMENT_TOC_DIALOG_OPERATION, registerDocumentTocDialogOperation, disposeDocumentTocDialogEditors } from './document-toc-dialog-editors'
@@ -73,6 +77,15 @@ import { registerSheetDefaultStyleCommands } from './sheet-default-style-command
 import { registerSheetRangeThemeCommands } from './sheet-range-theme-commands.ts'
 import { registerSheetImageCommands } from './sheet-image-commands.ts'
 import { registerSheetDrawingCommands } from './sheet-drawing-commands.ts'
+import { registerSheetShapeCommands, sheetShapeCommandInput, SHEET_SHAPE_COMMANDS } from './sheet-shape-commands.ts'
+import { clearSheetShapeEditors, getSheetShapeEditorOwner } from './sheet-shape-editors.ts'
+import { clearDocumentShapeEditors, DOCUMENT_SHAPE_UI_COMMANDS, getDocumentShapeEditorOwner } from './document-shape-editors.ts'
+import { registerDocumentShapeUiCommands, resolveDocumentShapeUiTarget } from './document-shape-ui-commands.ts'
+import { getSheetDrawingSelection, getSheetDrawingSelectionGeneration } from './sheet-drawing-selection.ts'
+import { documentShapeFieldsFromInput } from './document-shape-input.ts'
+import { assertDocumentShapeRequestData, isDocumentShapeCommandId, resolveDocumentShapeEditorRequest } from './document-shape-command-host.ts'
+import { reconcileDocumentShapesAfterTextEdit, assertDocumentShapePlaceholders } from '../features/document/shapes/document-shape-anchors.ts'
+import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import type { SlicerCommandContext } from './slicer-command-context.ts'
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { refreshWorkbookCellStyles } from '../features/sheet-workbench/sheet-style-inheritance.ts'
@@ -659,6 +672,7 @@ export class OfficeStudio {
     if (!model) throw new Error(`Document not found: ${unitId}`)
     const context = { documentId: unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
     assertDocumentPermission(model.permissionRules ?? [], context, action)
+    for (const shape of model.shapes ?? []) assertDocumentPermission(model.permissionRules ?? [], context, 'view', documentShapePermissionTargets(model, shape.id))
     assertDocumentPermission(model.permissionRules ?? [], context, 'view')
     // Physical-page print preparation checks its selected content scopes.
     // Office export includes every stored/hidden story and author watermark.
@@ -1021,8 +1035,15 @@ export class OfficeStudio {
     const before = cloneModel(current)
     const after = cloneModel(current)
     update(after)
+    Object.assign(after, documentShapeFieldsFromInput(after))
+    reconcileDocumentShapesAfterTextEdit(before, after)
+    assertDocumentShapePlaceholders(after)
     if (after.watermark !== undefined) after.watermark = normalizeSheetWatermark(after.watermark)
     if (after.printSettings !== undefined) after.printSettings = normalizeSheetPrintSettings(after.printSettings)
+    for (const sheet of after.sheets) {
+      const shapes = sheetShapesFromInput(sheet, sheet.id)
+      if (shapes !== undefined) sheet.shapes = shapes
+    }
     for (const table of after.tables ?? []) if (table.totalsRowSource) normalizeSheetTableTotalsRowSource(table.totalsRowSource, table)
     hydrateSheetTableTotalsStyleDependencies(after)
     const removedReportResource = (['pivotTables', 'charts', 'tables'] as const).some(key => {
@@ -1172,7 +1193,8 @@ export class OfficeStudio {
     prepareDocumentCustomXmlCandidate(before, after, { documentId: id, userId })
     if (!permissionAdminCommand) {
       if (JSON.stringify(before.permissionRules ?? []) !== JSON.stringify(after.permissionRules ?? [])) throw new Error('请通过文档权限命令修改权限规则。')
-      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit', documentNoteMutationPermissionTargets(before, after))
+      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId }, 'edit',
+        [...documentNoteMutationPermissionTargets(before, after), ...documentShapeMutationPermissionTargets(before, after)])
     }
     after.id = id
     if (JSON.stringify(before) === JSON.stringify(after)) return false
@@ -1275,6 +1297,17 @@ export class OfficeStudio {
 
   executeDocumentEditorCommand(unitId: string, command: DocumentCommand, selection: DocumentSelection, sourceCommandId?: 'doc.command.insert-special-character'): DocumentEditorCommandResult {
     this.assertAlive()
+    if (isDocumentShapeCommandId(command.id)) {
+      assertDocumentShapeRequestData({ command, selection })
+      const model = this.getDocumentModel(unitId)
+      if (!model) throw new Error(`Document not found: ${unitId}`)
+      command = resolveDocumentShapeEditorRequest(model, { unitId, command, selection }).command
+    }
+    if (isDocumentTableInsertion(command.id)) {
+      const model = this.getDocumentModel(unitId)
+      if (!model) throw new Error(`Document not found: ${unitId}`)
+      command = resolveDocumentTableEditorRequest(model, { unitId, command, selection }).command
+    }
     if (command.id === 'doc.command.set-document-permission-rules') {
       const changed = this.executeCommandSync<{ unitId: string; rules: DocumentModel['permissionRules'] }, boolean>(command.id, { unitId, rules: command.rules })
       return { changed, selection: cloneDocumentSelection(selection) }
@@ -1457,6 +1490,7 @@ export class OfficeStudio {
       disposeSheetFilterPanelEditors(this, id)
       disposeSheetFunctionEditors(this, id)
       clearSheetWatermarkEditors(this, id)
+      clearSheetShapeEditors(this, id)
       this.releaseSheetPrintEditors(id)
       this.sheetClipboard.clearUnit(id)
       chartObjectClipboardStore(this.pinia).clearUnit(id)
@@ -1478,6 +1512,7 @@ export class OfficeStudio {
       return true
     }
     if (this.documents.has(id)) {
+      clearDocumentShapeEditors(this, id)
       this.releaseDocumentWatermarkEditors(id)
       this.releaseDocumentPrintEditors(id)
       disposeDocumentImageEditors(this, id)
@@ -1507,6 +1542,8 @@ export class OfficeStudio {
     disposeSheetFilterPanelEditors(this)
     disposeSheetFunctionEditors(this)
     clearSheetWatermarkEditors(this)
+    clearSheetShapeEditors(this)
+    clearDocumentShapeEditors(this)
     disposeDocumentImageEditors(this)
     disposeDocumentHeaderFooterEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this)
@@ -1654,7 +1691,8 @@ export class OfficeStudio {
       if (this.currentUserId !== this.permissionAdminUserId) throw new Error('只有文档权限管理员可以撤销或重做权限规则。')
     } else {
       if (JSON.stringify(current.permissionRules ?? []) !== JSON.stringify(next.permissionRules ?? [])) throw new Error('内容历史不能覆盖当前的文档权限规则。')
-      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId: this.currentUserId }, 'edit', documentNoteMutationPermissionTargets(current, next))
+      assertDocumentPermission(current.permissionRules ?? [], { documentId: id, userId: this.currentUserId }, 'edit',
+        [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next)])
     }
     this.replaceDocumentModel(id, next)
   }
@@ -1676,10 +1714,14 @@ export class OfficeStudio {
   }
 
   private commitDocumentEditorCommand(commandId: string, request: DocumentEditorCommandRequest, amendment?: HistorySavepoint): DocumentEditorCommandResult {
+    if (isDocumentShapeCommandId(commandId)) assertDocumentShapeRequestData(request)
+    if (isDocumentTableMutation(commandId)) assertDocumentTableRequestData(request)
     assertDocumentEditorCommandRequest(request, commandId)
     if (request.command.id === 'doc.command.set-document-permission-rules') throw new Error('Permission rules use their administrator command')
     const current = this.getDocumentModel(request.unitId)
     if (!current) throw new Error(`Document not found: ${request.unitId}`)
+    request = resolveDocumentTableEditorRequest(current, request)
+    request = resolveDocumentShapeEditorRequest(current, request)
     const revision = this.getDocumentRevision(request.unitId), session = this.documentInput.get(request.unitId)
     const generation = session?.generation
     if (request.expectedRevision !== undefined && request.expectedRevision !== revision) throw new Error('文档内容已更改，请重新执行编辑。')
@@ -1688,6 +1730,8 @@ export class OfficeStudio {
       throw new Error('文档历史或打开代数已更改，请重新执行编辑。')
     }
     const sourceCurrent = !Object.hasOwn(request, 'inputGeneration') || request.inputGeneration === generation
+    if (isDocumentTableMutation(commandId) && !sourceCurrent) throw new Error('表格命令的输入选区已改变，请重新执行。')
+    if (isDocumentShapeCommandId(commandId) && !sourceCurrent) throw new Error('形状命令的输入选区已改变，请重新执行。')
     if (documentContentControlCommandIsTextInput(request.command) && !sourceCurrent) throw new Error('输入选区已更改，请重新执行编辑。')
     const fieldRefresh = request.command.id === 'doc.command.refresh-header-footer-fields' || request.command.id === 'doc.command.update-selected-fields' ? request.command : undefined
     const tocRefresh = request.command.id === 'doc.command.update-table-of-contents' || request.command.id === 'doc.command.delete-table-of-contents'
@@ -1960,6 +2004,8 @@ export class OfficeStudio {
     this.stopModelSync.push(registerSheetRangeThemeCommands(this).dispose)
     this.stopModelSync.push(registerSheetImageCommands(this).dispose)
     this.stopModelSync.push(registerSheetDrawingCommands(this).dispose)
+    this.stopModelSync.push(registerSheetShapeCommands(this).dispose)
+    this.stopModelSync.push(registerDocumentShapeUiCommands(this).dispose)
     this.stopModelSync.push(registerSheetClipboardCommands(this).dispose)
     this.stopModelSync.push(registerSheetFillCommands(this).dispose)
     this.stopModelSync.push(registerSheetLifecycleCommands(this).dispose)
@@ -2556,19 +2602,33 @@ export class OfficeStudio {
         inputGeneration: session.generation,
       }).changed
     })
-    this.registerCommand<{ rowCount: number; colCount: number } | DocumentEditorCommandRequest, boolean | DocumentEditorCommandResult>('doc.command.create-table', input => {
+    this.registerCommand<(Omit<Extract<DocumentTableInsertionCommand, { id: 'doc.command.create-table' }>, 'id'> & { unitId?: string }) | DocumentEditorCommandRequest,
+      boolean | DocumentEditorCommandResult>('doc.command.create-table', input => {
+      assertDocumentTableRequestData(input)
       if (!input || typeof input !== 'object') throw new TypeError('表格插入参数无效。')
       if ('command' in input) return this.commitDocumentEditorCommand('doc.command.create-table', input)
-      if (this.editor.state.activeKind !== 'document') return false
-      const unitId = this._activeDocumentId, session = this.documentInput.get(unitId)
-      if (!session?.valid || session.location.kind !== 'body' || session.modelRevision !== this.getDocumentRevision(unitId)) return false
+      if (input.unitId === undefined && this.editor.state.activeKind !== 'document') return false
+      const unitId = input.unitId ?? this._activeDocumentId, session = this.documentInput.get(unitId), source = this.getDocumentModel(unitId)
+      if (!source) throw new Error(`Document not found: ${unitId}`)
+      const { unitId: _requestedId, ...options } = input
+      let command: Extract<DocumentTableInsertionCommand, { id: 'doc.command.create-table' }> = { ...options, id: 'doc.command.create-table' }
+      if (command.segmentId === undefined && !command.host && session?.valid && session.location.kind === 'body'
+        && session.modelRevision === this.getDocumentRevision(unitId) && session.location.host) command = { ...command, host: session.location.host }
+      const host = documentTableInsertionHost(source, command)
+      const scoped = host ? documentModelForBlockHost(source, host) : source
+      const inSession = session?.valid && session.location.kind === 'body' && session.modelRevision === this.getDocumentRevision(unitId)
+        && (session.location.host ? documentBlockHostId(session.location.host) : '') === (host ? documentBlockHostId(host) : '')
+      const point = textTargets(scoped)[0]
+      if (!inSession && command.segmentId === undefined && !command.host) return false
+      if (!inSession && !point) throw new RangeError('表格目标内容区没有有效插入点。')
+      const selection = inSession && session.location.kind === 'body' ? session.location.selection
+        : { anchor: { ...point!, offset: 0 }, focus: { ...point!, offset: 0 } }
+      if (host) command = { ...command, host }
       return this.commitDocumentEditorCommand('doc.command.create-table', {
-        unitId, selection: session.location.selection,
-        command: { id: 'doc.command.create-table', rowCount: input.rowCount, colCount: input.colCount,
-          ...(session.location.host ? { host: session.location.host } : {}) },
-        expectedRevision: session.modelRevision,
+        unitId, selection, command,
+        expectedRevision: this.getDocumentRevision(unitId),
         expectedHistoryGeneration: this.editor.history.captureSavepoint(unitId).generation,
-        inputGeneration: session.generation,
+        inputGeneration: session?.generation,
       }).changed
     })
     for (const commandId of Object.keys(DOCUMENT_EDITOR_COMMAND_LABELS)) {
@@ -2781,6 +2841,19 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    if (Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(id => id === commandId)) {
+      const target = resolveDocumentShapeUiTarget(this, params), signature = workbookCommandParamsSignature(params),
+        editor = getDocumentShapeEditorOwner(this, target.target.unitId)
+      return { unitId: target.target.unitId, assertCurrent: () => {
+        assertDocumentShapeRequestData(params)
+        if (!target.current() || workbookCommandParamsSignature(params) !== signature
+          || getDocumentShapeEditorOwner(this, target.target.unitId) !== editor) {
+          throw new Error('形状界面命令的文档、参数、输入位置或界面宿主已改变。')
+        }
+      } }
+    }
+    if (isDocumentShapeCommandId(commandId)) return this.captureDocumentShapeCommandTarget(commandId, params)
+    if (isDocumentTableMutation(commandId)) return this.captureDocumentTableCommandTarget(commandId, params)
     const watermark = commandId === DOCUMENT_WATERMARK_COMMAND
     const print = commandId === DOCUMENT_PRINT_COMMAND
     if (watermark) assertDocumentWatermarkCommandParams(params)
@@ -2822,7 +2895,90 @@ export class OfficeStudio {
     } }
   }
 
+  private captureDocumentTableCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } {
+    assertDocumentTableRequestData(params)
+    if (!params || typeof params !== 'object' || Array.isArray(params)) throw new TypeError('文档表格请求无效。')
+    const input = params as { unitId?: string; command?: DocumentCommand; selection?: DocumentSelection; selectionHost?: import('../features/document/model/document-block-host.ts').DocumentAuxiliaryBlockHost | null }
+    const unitId = input.unitId ?? this._activeDocumentId
+    if (typeof unitId !== 'string' || !unitId) throw new TypeError('文档表格目标无效。')
+    const source = this.getDocumentModel(unitId)
+    if (!source) throw new Error(`Document not found: ${unitId}`)
+    if (input.command && input.command.id !== commandId) throw new TypeError('文档表格命令与请求不一致。')
+    const command = input.command ?? { ...params, id: commandId } as DocumentCommand
+    const commandHost = (value: DocumentCommand) => isDocumentTableInsertion(commandId)
+      ? documentTableInsertionHost(source, value as DocumentTableInsertionCommand, input.selectionHost) : value.host
+    const host = commandHost(command)
+    const signature = workbookCommandParamsSignature(params), revision = this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId).generation,
+      generation = this.documentInput.get(unitId)?.generation, userId = this.currentUserId, activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind,
+      hostIdentity = host ? documentBlockHostId(host) : ''
+    return { unitId, assertCurrent: () => {
+      assertDocumentTableRequestData(params)
+      const currentHost = commandHost((input.command ?? { ...params, id: commandId }) as DocumentCommand)
+      if (this.getDocumentModel(unitId) !== source || this.getDocumentRevision(unitId) !== revision
+        || this.editor.history.captureSavepoint(unitId).generation !== history || this.documentInput.get(unitId)?.generation !== generation
+        || this.currentUserId !== userId || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
+        || workbookCommandParamsSignature(params) !== signature || (currentHost ? documentBlockHostId(currentHost) : '') !== hostIdentity) {
+        throw new Error('表格命令的文档、内容区、参数、权限或输入上下文已改变。')
+      }
+    } }
+  }
+
+  private captureDocumentShapeCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } {
+    assertDocumentShapeRequestData(params)
+    if (!params || typeof params !== 'object' || Array.isArray(params)) throw new TypeError('文档形状请求无效。')
+    const input = params as DocumentEditorCommandRequest
+    const unitId = input.unitId ?? this._activeDocumentId, source = this.getDocumentModel(unitId)
+    if (!source) throw new Error(`Document not found: ${unitId}`)
+    if (!input.command || input.command.id !== commandId) throw new TypeError('形状命令需要完整编辑请求。')
+    const routed = resolveDocumentShapeEditorRequest(source, input), signature = workbookCommandParamsSignature(params),
+      host = routed.command.host ? documentBlockHostId(routed.command.host) : '', revision = this.getDocumentRevision(unitId),
+      generation = this.editor.history.captureSavepoint(unitId).generation, history = this.editor.history.units[unitId],
+      inputGeneration = this.documentInput.get(unitId)?.generation, userId = this.currentUserId,
+      activeId = this._activeDocumentId, activeKind = this.editor.state.activeKind
+    return { unitId, assertCurrent: () => {
+      assertDocumentShapeRequestData(params)
+      const current = resolveDocumentShapeEditorRequest(source, input)
+      if (this.getDocumentModel(unitId) !== source || this.getDocumentRevision(unitId) !== revision
+        || this.editor.history.units[unitId] !== history || this.editor.history.captureSavepoint(unitId).generation !== generation
+        || this.documentInput.get(unitId)?.generation !== inputGeneration || this.currentUserId !== userId
+        || this._activeDocumentId !== activeId || this.editor.state.activeKind !== activeKind
+        || workbookCommandParamsSignature(params) !== signature || (current.command.host ? documentBlockHostId(current.command.host) : '') !== host) {
+        throw new Error('形状命令的文档、参数、选区、权限或输入内容区已改变。')
+      }
+    } }
+  }
+
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (Object.values(SHEET_SHAPE_COMMANDS).some(id => id === commandId)) {
+      const read = () => {
+        const { signal, ...dto } = sheetShapeCommandInput(params)
+        const unitId = dto.unitId ?? this._activeWorkbookId, owner = this.getWorkbookModel(unitId)
+        const sheetId = dto.sheetId ?? dto.subUnitId ?? owner?.activeSheetId
+        return { dto, signal, unitId, owner, sheetId }
+      }
+      const target = read(), signature = workbookCommandParamsSignature(target.dto), revision = this.getWorkbookRevision(target.unitId),
+        history = this.editor.history.units[target.unitId], generation = target.owner ? this.editor.history.captureSavepoint(target.unitId).generation : undefined,
+        userId = this.currentUserId, activeId = this._activeWorkbookId, activeKind = this.editor.state.activeKind,
+        cellSelection = target.sheetId ? workbookCommandParamsSignature(this.getSelectionState(target.unitId, target.sheetId)) : undefined
+      // Drawing selection is a separate operation from cell selection. Both can
+      // supply implicit command targets and are frozen before extension hooks.
+      const drawingSelection = target.sheetId ? workbookCommandParamsSignature(getSheetDrawingSelection(this, target.unitId, target.sheetId)) : undefined,
+        drawingGeneration = getSheetDrawingSelectionGeneration(this, target.unitId), editorOwner = getSheetShapeEditorOwner(this, target.unitId)
+      return { unitId: target.unitId, assertCurrent: () => {
+        const current = read()
+        if (current.signal?.aborted || current.signal !== target.signal || current.unitId !== target.unitId || current.sheetId !== target.sheetId
+          || current.owner !== target.owner || this.getWorkbookRevision(target.unitId) !== revision || this.editor.history.units[target.unitId] !== history
+          || target.owner && this.editor.history.captureSavepoint(target.unitId).generation !== generation
+          || this.currentUserId !== userId || this._activeWorkbookId !== activeId || this.editor.state.activeKind !== activeKind
+          || workbookCommandParamsSignature(current.dto) !== signature
+          || getSheetDrawingSelectionGeneration(this, target.unitId) !== drawingGeneration
+          || getSheetShapeEditorOwner(this, target.unitId) !== editorOwner
+          || target.sheetId && (workbookCommandParamsSignature(this.getSelectionState(target.unitId, target.sheetId)) !== cellSelection
+            || workbookCommandParamsSignature(getSheetDrawingSelection(this, target.unitId, target.sheetId)) !== drawingSelection)) {
+          throw new Error('形状命令的文档、参数、选区、权限或输入宿主已改变。')
+        }
+      } }
+    }
     if (commandId === WORKBOOK_OUTPUT_PERMISSION_COMMAND) {
       const input = workbookOutputPermissionCommandInput(params), model = this.getWorkbookModel(input.unitId)
       if (!model) throw new Error(`Workbook not found: ${input.unitId}`)

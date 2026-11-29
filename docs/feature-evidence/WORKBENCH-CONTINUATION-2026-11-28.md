@@ -171,6 +171,16 @@ Docs冻结第九至十一批：[完整对象尾片段均衡](DOC-03-07-12-14-22-
 
 本段只保存继续工作的真实状态，不是收缩打印或作者水印范围，不把在途字段/提示/prop计为完整能力。`HistorySavepoint`仍唯一import，`pnpm dev`仍依次build四WASM后启动；旧release零警告不能代表当前新增Rust。
 
+## 2026-11-29 后续冻结与当前接线
+
+前一段打印/作者水印的“None 占位、待接 register/Facade/reader”仅描述当时在途状态，已由后续真实链路替代：Sheets 打印已冻结，XLSX 原生 pageSetup/Print_Area/Titles/manual breaks/printerSettings/header VML 与 DrawingML 及资源、ID 重绑/结构依赖均已接；根 API/Before/权限和释放已接。主线打印草稿52条运行0，详见[原生打印](SHEET-28-29-COMMON-05-native-print-2026-11-29.md)。Canvas 对未知原生富页眉、variant及图片语义等仍未齐，保来源与诊断，不冒称打印外观等价。
+
+Docs 第十二批作者水印、native投影、唯一 Duke parse 前核验和 detached 导出准备，以及专门打印命令/Facade/owner/权限检查已接，42声明/63展开运行0；具体物理页投影限制见[作者水印与打印](DOC-20-21-22-author-watermark-print-2026-11-29.md)。第十三批[表格跨内容区与结构后代](DOC-06-13-22-table-host-facade-2026-11-29.md)已冻结，自有24/70，累计250/357运行0；主线另接7条shared host草稿，全部table mutation共用Before/DTO/input守卫。第十四批继续脚注/尾注/decoration和结构祖先真实几何，未提前记完成。
+
+两子任务保持原身份：Sheets 推进形状188目录行/9组、Canvas/Ant、完整固定 Facade/public资源/SmartArt；Docs 继续真实内容区几何与原生对应。root持有共享中心、公共快照和native IO，已接[真实形状原生链路](SHEET-21-29-COMMON-05-native-shapes-2026-11-29.md)。形状作者单一owner，clone前descriptor校验、root Worksheet3方法/独立对象API、固定shape+frame双资源、同worker几何投影、实际DrawingML/媒体/指纹恢复已落；完整group/SmartArt及未知原生解释等继续实现，不以JSON或sp冒充全能力。
+
+冻结常规Ribbon仍Sheets74/Docs55（形状新增入口还在途），唯一函数215/8类，所有65组未验收。此前大批在途文件已进入新基线，当前diff较小不表示丢失；本续接未重置用户/子任务文件、未自行提交。测试、类型、前端构建、Rust/WASM、OXC、dev、浏览器、Office、性能仍后置，不外推旧四WASM零警告。
+
 ## 检查记录
 
 默认运行验证继续后置。新增模型/命令/IO契约和浏览器测试均为未运行草稿；用户实际构建报错的WASM/OXC定向例外已在2026-11-29续批单列。以下旧快照仅记录只读语法、引用、源码路径、计数、文档链接与diff的实际范围，不以静态检查或构建成功提升功能验收状态。

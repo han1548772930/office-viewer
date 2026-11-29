@@ -6,6 +6,8 @@ import type { DocumentNoteLabel } from '../notes/document-note-numbering'
 import type { DocumentNoteKind } from '../notes/document-note-types'
 import type { DocumentImageCrop, DocumentImageWrappingStyle } from '../images/document-image-model'
 import type { DocumentImageBox } from './document-image-layout'
+import type { DocumentDrawingShapeDTO } from '../../../domain/document-shapes'
+import type { DocumentShapeGlyph, DocumentShapeLayoutGroup } from './document-shape-layout'
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
 export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
@@ -17,10 +19,12 @@ export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: st
 export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
+  shapes?: ReadonlyMap<string, DocumentDrawingShapeDTO>
+  shapeGroups?: ReadonlyMap<string, DocumentShapeLayoutGroup>
   references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
 }
-export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; latex?: LatexLayout; latexError?: { message: string; offset: number }; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
+export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number

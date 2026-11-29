@@ -6,6 +6,7 @@ use super::{invalid, budget, MAX_NATIVE_BYTES, REL_NAMESPACE, STRICT_REL_NAMESPA
 use crate::{conditional_format_xml::Element, document_custom_xml as opc};
 
 pub const VML_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
+pub const DRAWING_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HeaderFooterImage {
@@ -32,13 +33,19 @@ impl HeaderFooterImage {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HeaderFooterDrawing { pub relationship_id: String, pub vml_xml: String, pub images: Vec<HeaderFooterImage> }
+pub struct HeaderFooterDrawing { pub relationship_id: String, pub drawing_xml: String, pub images: Vec<HeaderFooterImage> }
 impl HeaderFooterDrawing {
+    pub fn is_drawingml(&self) -> Result<bool,String> {
+        let tree = crate::chart_xml::parse(&self.drawing_xml)?;
+        if tree.name == "xml" && tree.namespace.as_deref().is_none_or(str::is_empty) { Ok(false) }
+        else if tree.name == "wsDr" && tree.namespace.as_deref() == Some(crate::sheet_watermark::DRAWING_NS) { Ok(true) }
+        else { Err(invalid("invalid native header/footer drawing root")) }
+    }
     pub fn validate(&self) -> Result<(),String> {
         budget(self,MAX_NATIVE_BYTES)?;
         if self.relationship_id.is_empty() || self.relationship_id.len() > 1024 || self.images.len() > 1024 { return Err(invalid("invalid native header drawing")); }
-        let tree = crate::chart_xml::parse(&self.vml_xml)?;
-        if tree.name != "xml" { return Err(invalid("invalid VML header drawing root")); }
+        self.is_drawingml()?;
+        let tree = crate::chart_xml::parse(&self.drawing_xml)?;
         let mut ids = BTreeSet::new();
         for image in &self.images { image.validate()?; if !ids.insert(image.relationship_id.as_str()) { return Err(invalid("duplicate native header image relationship")); } }
         fn references(node: &crate::chart_xml::Node,ids: &BTreeSet<&str>) -> Result<(),String> {
@@ -59,7 +66,7 @@ impl HeaderFooterDrawing {
     pub fn fingerprint_node(&self) -> Result<Element,String> {
         self.validate()?;
         let mut node = Element::new(super::NAMESPACE,"headerFooterDrawing"); node.set_attr("relationshipId",&self.relationship_id);
-        node.set_attr("vml",crate::chart_xml::signature(&crate::chart_xml::parse(&self.vml_xml)?));
+        node.set_attr("drawing",crate::chart_xml::signature(&crate::chart_xml::parse(&self.drawing_xml)?));
         let mut images = self.images.iter().collect::<Vec<_>>(); images.sort_by(|a,b| a.relationship_id.cmp(&b.relationship_id));
         for image in images { let mut child = Element::new(super::NAMESPACE,"image"); child.set_attr("id",&image.relationship_id); child.set_attr("mime",&image.content_type); child.set_attr("fingerprint",&image.fingerprint); node.push(child); }
         Ok(node)

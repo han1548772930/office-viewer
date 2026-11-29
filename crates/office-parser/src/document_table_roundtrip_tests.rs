@@ -255,3 +255,115 @@ fn native_continuation_field_results_reopen_as_current_continuation_paragraphs()
     assert_eq!(table["details"]["officeTable"]["nativeMatches"], true);
     assert!(table["details"]["officeTable"]["data"]["rows"][0]["cells"][0]["style"].get("nativeContinuationContent").is_none());
 }
+
+// Batch 13 auxiliary-table interoperability drafts. They use the real DOCX
+// writer and the sole Duke-backed parser; they remain unexecuted.
+fn host_table(prefix: &str) -> Value {
+    let rows = (0..3).map(|row| {
+        let cells = (0..2).map(|column| {
+            let mut cell = cell(&format!("{prefix}-cell-{row}-{column}"), &format!("{prefix} value {row},{column}"));
+            cell["columnIndex"] = json!(column);
+            cell["style"] = json!({"margin":{"top":2,"right":4,"bottom":6,"left":8},"fill":"#ddeeff"});
+            cell
+        }).collect::<Vec<_>>();
+        json!({"id":format!("{prefix}-row-{row}"),"height":30.25 + f64::from(row),"heightRule":"atLeast","allowSplit":false,"cells":cells})
+    }).collect::<Vec<_>>();
+    json!({"id":prefix,"type":"table","runs":[],"metadata":{"table":{
+        "rows":rows,"columnWidths":[80.25,110.5],"headerRowCount":1,"columnTypes":{"0":{"type":"text"}},
+        "style":{"layout":"fixed","width":190.75,"authorHost":prefix}
+    }}})
+}
+
+fn auxiliary_table_model() -> Value {
+    let mut model = json!({"kind":"document","name":"Auxiliary native tables","blocks":[
+        {"id":"body","type":"paragraph","runs":[{"id":"body-text","text":"Body untouched"},
+            {"id":"fn-reference","text":"1","metadata":{"note":{"type":"footnote","noteId":"footnote-note"}}},
+            {"id":"en-reference","text":"i","metadata":{"note":{"type":"endnote","noteId":"endnote-note"}}}]}
+    ],"sectionHeaderFooters":{"first":{"differentFirstPage":true,"differentOddEven":true,"linkToPrevious":false}},
+        "footnotes":{},"endnotes":{},"noteSettings":{"footnote":{},"endnote":{}}});
+    let mut content = serde_json::Map::new();
+    for story in ["header","footer","firstPageHeader","firstPageFooter","evenPageHeader","evenPageFooter"] {
+        content.insert(story.into(), json!({"blocks":[host_table(story)]}));
+    }
+    model["sectionHeaderFooters"]["first"]["storyContent"] = Value::Object(content);
+    for (kind, collection, reference) in [("footnote","footnotes","fn-reference"),("endnote","endnotes","en-reference")] {
+        model[collection][format!("{kind}-note")] = json!({"id":format!("{kind}-note"),"referenceBlockId":"body","referenceRunId":reference,
+            "content":{"blocks":[host_table(kind)]}});
+        for decoration in ["separator","continuationSeparator","continuationNotice"] {
+            model["noteSettings"][kind][decoration] = json!({"blocks":[host_table(&format!("{kind}-{decoration}"))]});
+        }
+    }
+    model
+}
+
+fn auxiliary_tables(envelope: &Value) -> std::collections::BTreeMap<String, &Value> {
+    fn visit<'a>(node: &'a Value, tables: &mut std::collections::BTreeMap<String, &'a Value>) {
+        match node {
+            Value::Object(object) => {
+                if let Some(id) = node["details"]["officeTable"]["tableId"].as_str() {
+                    assert!(tables.insert(id.to_owned(), node).is_none(), "one table source cannot acquire two owners: {id}");
+                }
+                for value in object.values() { visit(value, tables); }
+            }
+            Value::Array(values) => for value in values { visit(value, tables); },
+            _ => {}
+        }
+    }
+    let mut result = std::collections::BTreeMap::new();
+    visit(&envelope["payload"]["data"]["blocks"], &mut result);
+    result
+}
+
+#[test]
+fn all_fourteen_auxiliary_table_hosts_keep_stable_native_tables_and_bulk_result_geometry() {
+    let bytes = export(&auxiliary_table_model());
+    let envelope = reopen(&bytes);
+    let tables = auxiliary_tables(&envelope);
+    assert_eq!(tables.len(), 14, "{envelope:#}");
+    for (id, table) in tables {
+        let source = &table["details"]["officeTable"];
+        assert_eq!(source["nativeMatches"], true, "{id}");
+        assert_eq!(source["topologyMatches"], true, "{id}");
+        assert_eq!(source["data"]["rows"].as_array().unwrap().len(), 3, "{id}");
+        assert_eq!(source["data"]["columnWidths"], json!([80.25,110.5]));
+        assert_eq!(source["data"]["rows"][2]["id"], format!("{id}-row-2"));
+        assert_eq!(source["data"]["rows"][2]["cells"][1]["id"], format!("{id}-cell-2-1"));
+        assert_eq!(source["data"]["headerRowCount"], 1);
+        assert!(table["content"].as_str().unwrap().contains(&format!("{id} value 2,1")));
+    }
+    for path in ["word/header1.xml","word/footer1.xml","word/footnotes.xml","word/endnotes.xml"] {
+        assert!(part(&bytes, path).contains("<w:tbl"), "tables must be real Word tables in {path}");
+    }
+    assert!(part(&bytes, "word/document.xml").contains("Body untouched"));
+}
+
+#[test]
+fn an_external_header_cell_edit_stays_current_without_changing_other_story_sources() {
+    let bytes = export(&auxiliary_table_model());
+    let xml = part(&bytes, "word/header1.xml");
+    assert!(xml.contains("header value 1,1"));
+    let changed = rewrite_part(&bytes, "word/header1.xml", &xml.replace("header value 1,1", "External header😀"));
+    let envelope = reopen(&changed);
+    let tables = auxiliary_tables(&envelope);
+    assert!(tables["header"]["content"].as_str().unwrap().contains("External header😀"));
+    assert_eq!(tables["header"]["details"]["officeTable"]["nativeMatches"], true);
+    assert!(tables["footer"]["content"].as_str().unwrap().contains("footer value 1,1"));
+    assert!(tables["footnote"]["content"].as_str().unwrap().contains("footnote value 1,1"));
+    assert!(tables["endnote-separator"]["content"].as_str().unwrap().contains("endnote-separator value 1,1"));
+}
+
+#[test]
+fn an_external_header_grid_change_invalidates_only_that_hosts_authored_native_baseline() {
+    let bytes = export(&auxiliary_table_model());
+    let xml = part(&bytes, "word/header1.xml");
+    let changed_xml = xml.replacen("w:w=\"1204\"", "w:w=\"2400\"", 1);
+    assert_ne!(changed_xml, xml, "fixture must modify the actual 80.25px native grid width");
+    let changed = rewrite_part(&bytes, "word/header1.xml", &changed_xml);
+    let envelope = reopen(&changed);
+    let tables = auxiliary_tables(&envelope);
+    assert_eq!(tables["header"]["details"]["officeTable"]["topologyMatches"], true);
+    assert_eq!(tables["header"]["details"]["officeTable"]["nativeMatches"], false);
+    for (id, table) in tables {
+        if id != "header" { assert_eq!(table["details"]["officeTable"]["nativeMatches"], true, "{id}"); }
+    }
+}

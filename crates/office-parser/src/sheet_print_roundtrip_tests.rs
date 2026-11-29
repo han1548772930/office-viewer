@@ -59,6 +59,19 @@ fn with_header_picture(bytes: &[u8]) -> Vec<u8> {
     ] { writer.start_file(path,options).unwrap(); writer.write_all(content.as_bytes()).unwrap(); }
     writer.start_file("xl/media/headerOriginal.png",options).unwrap(); writer.write_all(&office_io_common::document_custom_xml::decode_resource(PNG).unwrap()).unwrap(); writer.finish().unwrap().into_inner()
 }
+fn with_header_drawingml(bytes: &[u8]) -> Vec<u8> {
+    let bytes = with_header_picture(bytes);
+    rewrite(&bytes,|mut name,bytes| {
+        let content = if name == "xl/drawings/originalHeader.vml" {
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="381000" cy="190500"/><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="1" name="Header drawing"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:blipFill><a:blip r:embed="imageOriginal"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></xdr:spPr></xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#.as_bytes().to_vec()
+        } else if name == "xl/worksheets/sheet1.xml" {
+            String::from_utf8(bytes).unwrap().replace("<legacyDrawingHF r:id=\"originalHeader\"/>","<drawingHF r:id=\"originalHeader\" lho=\"1\" lhf=\"1\"/>").into_bytes()
+        } else if name.ends_with(".rels") { String::from_utf8(bytes).unwrap().replace("originalHeader.vml","originalHeader.xml").replace("/vmlDrawing\"","/drawing\"").into_bytes() }
+        else if name == "[Content_Types].xml" { String::from_utf8(bytes).unwrap().replace("</Types>","<Override PartName=\"/xl/drawings/originalHeader.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/></Types>").into_bytes() }
+        else {bytes};
+        name = name.replace("originalHeader.vml","originalHeader.xml"); Some((name,content))
+    })
+}
 
 #[test]
 fn writes_real_native_page_setup_margins_repeat_titles_print_area_and_manual_breaks() {
@@ -170,7 +183,7 @@ fn untouched_unknown_native_print_attributes_and_page_variant_headers_survive_re
 #[test]
 fn native_header_vml_and_actual_image_bytes_survive_reexport_with_live_opc_relationships() {
     let imported = payload(&with_header_picture(&remove_source(&encode(&model())))); let source = &imported["printSettings"]["sheets"][0]["native"]["headerFooterDrawing"];
-    assert!(source["vmlXml"].as_str().unwrap().contains("Header logo")); assert_eq!(source["images"][0]["contentType"],"image/png");
+    assert!(source["drawingXml"].as_str().unwrap().contains("Header logo")); assert_eq!(source["images"][0]["contentType"],"image/png");
     let output = encode(&model_from_print_import(&imported)); let sheet = xml::parse(&text(&output,"xl/worksheets/sheet1.xml")).unwrap();
     assert_eq!(sheet.child("legacyDrawingHF").unwrap().attribute_ns(contract::REL_NAMESPACE,"id"),Some("rIdOfficeHeaderFooter"));
     assert!(text(&output,"xl/drawings/officeHeaderFooter1.vml").contains("Header logo"));
@@ -189,4 +202,17 @@ fn native_header_drawing_requires_every_referenced_image_relationship() {
     let bytes = with_header_picture(&remove_source(&encode(&model())));
     let bytes = edit_text(&bytes,"xl/drawings/originalHeader.vml",|xml| xml.replace("imageOriginal","imageMissing"));
     assert!(crate::parser::parse_office_bytes(&bytes,"missing-header-image.xlsx").is_err());
+}
+#[test]
+fn drawingml_header_slots_and_images_survive_native_reexport_separately_from_grid_drawings() {
+    let imported = payload(&with_header_drawingml(&remove_source(&encode(&model()))));
+    let native = &imported["printSettings"]["sheets"][0]["native"];
+    assert!(native["headerFooterDrawingml"]["drawingXml"].as_str().unwrap().contains("Header drawing"));
+    assert!(native.get("headerFooterDrawing").is_none());
+    let bytes = encode(&model_from_print_import(&imported)); let worksheet = xml::parse(&text(&bytes,"xl/worksheets/sheet1.xml")).unwrap();
+    let owner = worksheet.child("drawingHF").unwrap(); assert_eq!(owner.attribute_ns("","lho"),Some("1")); assert_eq!(owner.attribute_ns("","lhf"),Some("1"));
+    assert_eq!(owner.attribute_ns(contract::REL_NAMESPACE,"id"),Some("rIdOfficeHeaderFooterDrawingML"));
+    assert!(text(&bytes,"xl/drawings/officeHeaderFooter1DrawingML.xml").contains("Header drawing"));
+    assert!(text(&bytes,"xl/drawings/_rels/officeHeaderFooter1DrawingML.xml.rels").contains("officeHeaderFooter1DrawingML_1.png"));
+    assert_eq!(payload(&bytes)["printSettings"]["sheets"][0]["native"]["headerFooterDrawingml"]["images"][0]["dataBase64"],native["headerFooterDrawingml"]["images"][0]["dataBase64"]);
 }

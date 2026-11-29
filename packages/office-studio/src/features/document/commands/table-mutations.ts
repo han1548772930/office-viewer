@@ -17,8 +17,7 @@ import {
   applyDocumentTableRowPropertiesPatch, assertDocumentTableRowPropertiesPatch,
   assertDocumentTableBorderPatch, assertDocumentTableMarginPatch, documentTableBorderWithPatch,
 } from '../model/document-table-style'
-import { documentEffectiveSectionSetup } from '../services/document-settings'
-import { sectionIdForBlock } from '../services/section-header-footer'
+import { documentBlockReferenceWidth } from '../services/document-content-geometry'
 import { planDocumentTableFieldAnchors, reconcileDocumentTableAnchors } from '../services/document-table-anchors'
 import { documentPointAtClampedBodyOffset, insertDocumentBlocksAtPoint } from '../services/document-block-insertion'
 import { assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
@@ -38,6 +37,7 @@ import type { DocumentContentControlBindingOriginTextEdit } from '../services/co
 import { deleteDocumentTableRows, rebuildDocumentTableRows } from '../model/document-table-row-structure'
 import { documentContentControlOwnedRowBlockIds, reconcileDocumentContentControlTableRows, resolveDocumentContentControlTableRows } from '../model/content-control-table-rows'
 import { reconcileDocumentContentControlBlockEdits } from '../model/content-control-block-edits'
+import { isDocumentStructuredBlock, isDocumentTextBlock, visitDocumentBlocks } from '../model/document-structural-blocks'
 
 export interface DocumentTableMutationTarget { blockId: string; range: DocumentTableCellRange }
 export interface DocumentTableMutationPlan { model: DocumentModel; selection: DocumentSelection; changed: boolean }
@@ -63,7 +63,7 @@ function rebuild(table: DocumentTable, cells: Placement[], rows = table.rows): v
 }
 function blankCell(source: DocumentCell, column: number, colSpan = 1): DocumentCell {
   const paragraph = createParagraph()
-  const template = documentTableCellBlocks(source).find(block => !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))
+  const template = allBlocks(documentTableCellBlocks(source)).find(isDocumentTextBlock)
   if (template) paragraph.style = { ...template.style }
   const style = cloneModel(source.style)
   delete style.nativeContinuations
@@ -74,18 +74,7 @@ function blankCell(source: DocumentCell, column: number, colSpan = 1): DocumentC
 }
 
 export function documentTableReferenceWidth(model: DocumentModel, tableId: string): number {
-  const ancestry = documentBlockAncestry(model, tableId)
-  const section = documentEffectiveSectionSetup(model, sectionIdForBlock(model, ancestry?.[0]?.id ?? tableId))
-  let available = (section.page.width - section.page.marginLeft - section.page.marginRight - section.columnGap * (section.columnCount - 1)) / section.columnCount
-  for (let depth = 0; depth < (ancestry?.length ?? 0) - 1; depth++) {
-    const parent = ancestry![depth]!, child = ancestry![depth + 1]!, table = tableForBlock(parent)
-    if (!table) continue
-    const grid = documentTableGrid(table), owner = grid.anchors.find(cell => documentTableCellBlocks(cell.cell).some(block => block.id === child.id))
-    if (!owner) continue
-    const widths = documentTableColumnWidths(table, grid.columnCount, available), margin = documentTableCellMargin(table, owner.cell)
-    available = Math.max(1, widths.slice(owner.column, owner.column + owner.colSpan).reduce((sum, width) => sum + width, 0) - margin.left - margin.right)
-  }
-  return available
+  return documentBlockReferenceWidth(model, tableId)
 }
 
 export function documentTableSelectionForCell(model: DocumentModel, blockId: string, row: number, column: number, offset = 0): DocumentSelection {
@@ -102,7 +91,9 @@ export function documentTableSelectionForCell(model: DocumentModel, blockId: str
 }
 
 function allBlocks(blocks: readonly DocumentBlock[]): DocumentBlock[] {
-  return blocks.flatMap(block => [block, ...((tableForBlock(block)?.rows.flatMap(row => row.cells.flatMap(cell => allBlocks(documentTableCellBlocks(cell))))) ?? [])])
+  const result: DocumentBlock[] = []
+  visitDocumentBlocks(blocks, block => result.push(block))
+  return result
 }
 
 /** Permissions cover unchanged paragraphs whose cell membership or geometry is changed too. */
@@ -403,7 +394,7 @@ function deleteTable(model: DocumentModel, block: DocumentBlock): DocumentSelect
 
 function isTableCellTextNoop(cell: DocumentCell, paragraphs: readonly { text: string }[], normalized: string): boolean {
   return paragraphs.length > 0 && paragraphs.map(paragraph => paragraph.text).join('\n') === normalized
-    && documentTableCellBlocks(cell).every(block => !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))
+    && allBlocks(documentTableCellBlocks(cell)).every(block => isDocumentTextBlock(block) || isDocumentStructuredBlock(block))
 }
 
 function assertCellTextEditable(model: DocumentModel, owner: DocumentTableGridCell, text: string): void {
@@ -517,7 +508,7 @@ function setCellText(model: DocumentModel, blockId: string, grid: DocumentTableG
 }
 
 function cellText(cell: DocumentCell): string {
-  return allBlocks(documentTableCellBlocks(cell)).filter(block => !tableForBlock(block)).map(block => runText(block.runs)).join('\n')
+  return allBlocks(documentTableCellBlocks(cell)).filter(isDocumentTextBlock).map(block => runText(block.runs)).join('\n')
 }
 function sortTable(table: DocumentTable, grid: DocumentTableGrid, column: number, direction: 'ascending' | 'descending', locale?: string): void {
   if (direction !== 'ascending' && direction !== 'descending') throw new TypeError('表格排序方向无效')
@@ -852,7 +843,7 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
     }
     case 'doc.command.table-set-text-align': {
       if (!['left', 'center', 'right', 'justify'].includes(command.value)) throw new TypeError('表格文字对齐无效')
-      for (const owner of selected()) for (const paragraph of allBlocks(documentTableCellBlocks(owner.cell)).filter(child => !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(child.type))) paragraph.style.align = command.value
+      for (const owner of selected()) for (const paragraph of allBlocks(documentTableCellBlocks(owner.cell)).filter(isDocumentTextBlock)) paragraph.style.align = command.value
       break
     }
     case 'doc.command.table-set-align': {
@@ -959,7 +950,7 @@ function pasteCellStyle(grid: DocumentTableGrid, owner: DocumentTableGridCell): 
 }
 
 function pasteDestinationStyle(cell: DocumentCell): DocumentPasteDestinationStyle {
-  const paragraph = allBlocks(documentTableCellBlocks(cell)).find(block => !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))
+  const paragraph = allBlocks(documentTableCellBlocks(cell)).find(isDocumentTextBlock)
     ?? createParagraph()
   const { id: _id, text: _text, ...textStyle } = (paragraph.runs[0] as DocumentRun | undefined) ?? createRun()
   return { paragraphStyle: { ...paragraph.style }, textStyle }

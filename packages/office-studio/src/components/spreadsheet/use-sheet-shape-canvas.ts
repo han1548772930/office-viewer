@@ -1,0 +1,97 @@
+import { computed, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
+import type { SheetDrawingAffineGeometry, SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
+import type { SheetImageResource } from '../../domain/sheet-images.ts'
+import type { DrawCommand } from '../../rendering/contracts.ts'
+import type { SheetDrawingScene } from '../../features/drawing-groups/index.ts'
+import { renderSheetShapeRaster, type SheetShapeRaster } from '../../features/sheet-shapes/sheet-shape-renderer.ts'
+import { sheetShapeCanvasPath } from '../../features/sheet-shapes/sheet-shape-geometry.ts'
+import { drawingAffinePoint, invertDrawingAffine } from '../../domain/drawing-affine.ts'
+import { decodeSheetImageSource, prepareSheetImageResources } from '../../features/sheet-images/sheet-image-io.ts'
+import { sheetShapePictureResources } from '../../features/sheet-shapes/sheet-shape-media.ts'
+import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
+
+interface ShapeCanvasContext {
+  shapes(): readonly SheetDrawingShapeDTO[]
+  scene(): SheetDrawingScene | undefined
+  preview(): ReadonlyMap<string, SheetDrawingAffineGeometry>
+  contentPreview?(id: string): ShapeRenderInput | undefined
+  visible(ref: { kind: 'shape'; id: string }, frame: SheetDrawingAffineGeometry): boolean
+  render(): void
+}
+interface Entry { key: string; raster: SheetShapeRaster }
+const resourceKey = (resource: SheetImageResource) => `${resource.id}\0${resource.source}`
+/** Cache only visible shape bitmaps; the spreadsheet renderer performs the
+ * shared frozen-pane clipping and WebGPU/Canvas2D image composition. */
+export function useSheetShapeCanvas(context: ShapeCanvasContext) {
+  const cache = new Map<string, Entry>(), media = new Map<string, HTMLImageElement>(), mediaVersion = ref(0), activation = ref(0), errors = ref<string[]>([])
+  let active = true, disposed = false, controller: AbortController | undefined, epoch = 0
+  const geometryFor = (shape: SheetDrawingShapeDTO) => context.preview().get(`shape:${shape.id}`) ?? context.scene()?.objects.find(object => object.ref.kind === 'shape' && object.ref.id === shape.id)?.geometry ?? shape.geometry
+  const projected = computed(() => context.shapes().map(shape => { const preview = context.contentPreview?.(shape.id); return { ...shape, ...preview, geometry: preview?.geometry ?? geometryFor(shape) } }))
+  const commands = computed<DrawCommand[]>(() => {
+    mediaVersion.value
+    const result: DrawCommand[] = [], keep = new Set<string>(), failures: string[] = []; let bytes = 0
+    const shapes = projected.value, relationVersion = shapes.filter(shape => !shape.shapeData?.connector).map(shape => ({ id: shape.id, source: shape.source, geometry: shape.geometry }))
+    for (const shape of shapes) {
+      if (shape.visible === false || !context.visible({ kind: 'shape', id: shape.id }, shape.geometry)) continue
+      keep.add(shape.id)
+      const key = JSON.stringify([shape, shape.shapeData?.connector ? relationVersion : undefined, mediaVersion.value]), prior = cache.get(shape.id)
+      try {
+        if (prior?.key === key) { bytes += prior.raster.bytes; result.push(prior.raster.command); continue }
+        prior?.raster.dispose(); cache.delete(shape.id)
+        const raster = renderSheetShapeRaster(shape, { maxWorkingBytes: 64 * 1024 * 1024 - bytes, imageSource: resource => media.get(resourceKey(resource)), connectors: { shapes }, sourceVersion: ++epoch })
+        bytes += raster.bytes; cache.set(shape.id, { key, raster }); result.push(raster.command)
+      } catch (error) { failures.push(error instanceof Error ? error.message : '形状绘制失败。') }
+    }
+    for (const [id, entry] of cache) if (!keep.has(id)) { entry.raster.dispose(); cache.delete(id) }
+    errors.value = failures
+    return result
+  })
+  const mediaRequest = computed(() => { activation.value; return sheetShapePictureResources(context.shapes()) })
+  watch(mediaRequest, async resources => {
+    // Immediate Vue watchers run before the caller finishes constructing its
+    // Canvas lifecycle. Resume only after the owner has initialized that state.
+    await Promise.resolve()
+    controller?.abort(); const task = new AbortController(); controller = task
+    const keys = new Set(resources.map(resourceKey))
+    for (const [key, image] of media) if (!keys.has(key)) { image.src = ''; media.delete(key) }
+    if (!active || disposed) return
+    let bytes = [...media.values()].reduce((sum, image) => sum + image.naturalWidth * image.naturalHeight * 4, 0)
+    try {
+      for (const resource of resources) {
+        const key = resourceKey(resource); if (media.has(key)) continue
+        if (bytes + resource.width * resource.height * 4 > 32 * 1024 * 1024) throw new Error('形状填充图片超过32MiB解码预算。')
+        const prepared = (await prepareSheetImageResources([resource], { signal: task.signal }))[0]!, image = await decodeSheetImageSource(prepared.source, task.signal)
+        if (task.signal.aborted || disposed || controller !== task) { image.src = ''; return }
+        bytes += image.naturalWidth * image.naturalHeight * 4
+        if (bytes > 32 * 1024 * 1024) { image.src = ''; throw new Error('形状填充图片超过32MiB解码预算。') }
+        media.set(key, image); mediaVersion.value++
+      }
+      context.render()
+    } catch (error) { if (!task.signal.aborted) errors.value = [error instanceof Error ? error.message : '形状填充图片准备失败。'] }
+  }, { immediate: true })
+  function hit(ref: SheetDrawingRef, world: { x: number; y: number }): boolean {
+    if (ref.kind !== 'shape') return true
+    const shape = projected.value.find(shape => shape.id === ref.id)
+    if (!shape || shape.visible === false || shape.selectable === false) return false
+    const raster = cache.get(ref.id)?.raster
+    const point = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), world.x, world.y)
+    if (shape.shapeData?.smartArt) return point.x >= 0 && point.y >= 0 && point.x <= shape.geometry.width && point.y <= shape.geometry.height
+    if (!raster?.geometry) return false
+    const canvas = document.createElement('canvas'), target = canvas.getContext('2d')
+    if (!target) return false
+    const data = shape.shapeData
+    for (const path of raster.geometry.paths) {
+      const outline = sheetShapeCanvasPath(path.commands)
+      if (path.fill !== 'none' && data?.fill?.kind !== 'none' && target.isPointInPath(outline, point.x, point.y, path.fill === 'evenodd' ? 'evenodd' : 'nonzero')) return true
+      target.lineWidth = Math.max(8, data?.stroke?.width ?? 1)
+      if (path.stroke && target.isPointInStroke(outline, point.x, point.y)) return true
+    }
+    const rect = raster.geometry.textRect
+    return !!data?.text?.text && point.x >= rect.left && point.x <= rect.left + rect.width && point.y >= rect.top && point.y <= rect.top + rect.height
+  }
+  function clear() { for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear() }
+  onActivated(() => { active = true; activation.value++; mediaVersion.value++; context.render() })
+  onDeactivated(() => { active = false; controller?.abort(); clear() })
+  onUnmounted(() => { disposed = true; active = false; controller?.abort(); clear() })
+  return { commands, errors, hit, imageSource: (resource: SheetImageResource) => media.get(resourceKey(resource)) }
+}

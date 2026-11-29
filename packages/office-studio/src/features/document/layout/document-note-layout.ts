@@ -9,6 +9,7 @@ import { layoutDocumentPageStories } from './document-page-stories'
 import { createDocumentFlowResult, documentLayoutReferencePages, DocumentNoteDecorationLayout, documentNoteReferenceDisplay } from './document-note-layout-common'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import type { ParagraphListMarker } from '../model/document-lists'
+import { documentShapeLayoutContext } from './document-shape-layout'
 
 const MAX_NOTE_LAYOUT_PASSES = 64
 const EPSILON = 1e-6
@@ -55,7 +56,7 @@ export function layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMe
   const referenceFloors = new Map<string, number>()
   let output: DocumentLayout | undefined, stable = false
   for (let pass = 0; pass < MAX_NOTE_LAYOUT_PASSES; pass++) {
-    const labels = resolveDocumentNoteLabels(model, referencePages), display = documentNoteReferenceDisplay(labels)
+    const labels = resolveDocumentNoteLabels(model, referencePages), display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model) }
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)

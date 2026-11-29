@@ -1,7 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { numberingOrdinal } from '../model/document-numbering-format'
-import { tableForBlock } from '../model/document-model'
-import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { documentNoteReferenceHosts, documentNoteReferenceRecords, type DocumentNoteReferenceRecord } from './document-note-references'
 import { effectiveDocumentNoteSettings, type EffectiveDocumentNoteSettings } from './document-note-settings'
 
@@ -76,13 +75,7 @@ export function resolveDocumentNoteLabels(model: DocumentModel, referencePages: 
   let position = 0
   // Collection insertion order never defines the displayed sequence.
   const ordered = (items: import('../../../domain/model').DocumentBlock[], host = 'body') => {
-    for (const block of items) {
-      blocks.set(`${host}:${block.id}`, position++)
-      const table = tableForBlock(block)
-      for (const row of table?.rows ?? []) for (const cell of row.cells) {
-        for (const content of documentTableCellContentContainers(cell)) ordered(content, host)
-      }
-    }
+    visitDocumentBlocks(items, block => { blocks.set(`${host}:${block.id}`, position++) })
   }
   for (const owner of documentNoteReferenceHosts(model)) {
     const host = owner.host ? JSON.stringify(owner.host) : 'body'

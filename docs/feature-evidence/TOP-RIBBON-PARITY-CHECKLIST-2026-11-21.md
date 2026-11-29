@@ -1,5 +1,7 @@
 # Docs 与 Sheets 顶部功能区对齐清单
 
+2026-11-29 打印/作者水印最新冻结点：常规根 Sheets74 / Docs55（固定 OSS63/38），唯一函数215 / 8类。[Sheets打印](SHEET-28-print-2026-11-29.md)新增根1、子项2、主区右键扩展1；[Docs作者水印](DOC-20-21-22-author-watermark-print-2026-11-29.md)新增本地作者根1，打印沿用既有根。枚举/API/场景/草稿各自计数；全部功能未验收。下方历史数字保留其日期口径，不外推当前在途形状/SmartArt入口数量。
+
 审阅日期：2026-11-21  
 静态入口复算快照：2026-11-22；2026-11-27 按当前 TypeScript 声明复算 Docs/Sheets 常规根，并与 HEAD 的同口径结果比较，未执行产品、factory 或商业 SDK。
 固定 Univer 版本：`eaf4cfa04fabdbcfc922c692f3450459f8a29546`

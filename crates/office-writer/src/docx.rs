@@ -17,6 +17,8 @@ use default_style::RunDefaultEffects;
 mod story_writer;
 #[path = "docx_watermark.rs"]
 mod watermark_writer;
+#[path = "docx_shapes.rs"]
+mod shape_writer;
 #[path = "docx_heading.rs"]
 mod heading_writer;
 #[path = "docx_structures.rs"]
@@ -253,6 +255,7 @@ struct WriteContext<'a> {
     custom_xml_stores: BTreeSet<String>,
     table_host_widths: HashMap<String,i64>,
     physical_watermarks: HashMap<String, Vec<watermark_writer::PhysicalEvent>>,
+    shapes: shape_writer::Plan,
 }
 
 impl<'a> WriteContext<'a> {
@@ -333,6 +336,7 @@ impl<'a> WriteContext<'a> {
     fn runs(&mut self, runs: &[Value]) -> Result<String, ExportError> {
         let mut result = String::new();
         for run in runs {
+            if let Some(shape) = shape_writer::run(self,run)? {result.push_str(&shape);continue;}
             let text = string(get(run, "text")).unwrap_or_default();
             let formula = get(get(run, "metadata"), "latexFormula");
             let formula_source = string(get(formula, "latex"));
@@ -1612,6 +1616,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         custom_xml_stores: custom_xml.stores.clone(),
         table_host_widths: prepared.table_host_widths,
         physical_watermarks: HashMap::new(),
+        shapes: shape_writer::Plan::new(&model)?,
     };
     custom_xml.write(&mut context)?;
     if let Some(bytes) = legacy_source {
@@ -1702,7 +1707,6 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .filter_map(|control| get(control, "id").as_str()).collect::<BTreeSet<_>>();
     let written_controls = context.used_controls.iter().filter(|id| declared_control_ids.contains(id.as_str())).count();
     if !context.physical_watermarks.is_empty() { return Err(ExportError::invalid("DOCX_WATERMARK_UNWRITTEN: physical page anchors were not consumed by their native paragraphs.")); }
-    watermarks.write_source(&mut context)?;
     if written_controls < declared_control_count {
         return Err(ExportError::invalid(format!("DOCX_CONTENT_CONTROL_UNWRITTEN: {} content control(s) have no complete native wrapper; export cannot discard their semantics", declared_control_count - written_controls)));
     }
@@ -1715,6 +1719,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     context
         .package
         .add_xml("word/document.xml", DOCUMENT_CONTENT_TYPE, document_xml)?;
+    watermarks.write_source(&mut context)?;
     let has_story_fields = section_header_footers.as_object().is_some_and(|sections| sections.values().any(|s| s["pageFields"].as_array().is_some_and(|fields| !fields.is_empty())));
     let tab_default=get(get(get(&model,"metadata"),"source"),"defaultTabStopTwips");
     let tab_settings=if tab_default.is_null(){String::new()}else{
@@ -1737,6 +1742,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         context.package.add_xml("word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
         context.relationship(REL_THEME, "theme/theme1.xml", false)?;
     }
+    shape_writer::finish(&mut context)?;
     Ok(context.warnings)
 }
 
@@ -1840,7 +1846,7 @@ fn prepare_section_header_footers(
     let mut has_different_odd_even = false;
     let mut next_part = 1usize;
     let materialize_headers = watermarks.materialize_headers();
-    let mut effective_headers = HashMap::<&str, (String, Vec<Value>, Value)>::new();
+    let mut effective_headers = HashMap::<&str, crate::opc::XmlPartSnapshot>::new();
     for (section_index, (section_id, setup)) in section_ids.iter().enumerate() {
         let value = get(sections, section_id);
         let legacy_linked = section_index > 0
@@ -1876,14 +1882,21 @@ fn prepare_section_header_footers(
         ] {
             let linked = section_index > 0 && get(story_links, field_name).as_bool().unwrap_or(legacy_linked);
             if story == "header" && materialize_headers {
-                if !linked {
-                    effective_headers.insert(field_name, (string(get(value, field_name)).unwrap_or_default(), page_fields_for_story(value, field_name).into_iter().cloned().collect(), get(get(value, "storyContent"), field_name).clone()));
-                }
-                let (text, fields, content) = effective_headers.get(field_name).cloned().unwrap_or_else(|| (String::new(), Vec::new(), Value::Null));
-                let fields = fields.iter().collect::<Vec<_>>();
                 let part_number = next_part;
-                add_header_footer_part(context, &mut refs, &mut next_part, story, page_type, &text, &fields, &content, relationship_type, content_type)?;
-                watermarks.append_header(context.package, &format!("word/header{part_number}.xml"), section_id, section_index as u32, field_name, linked, geometry.section(section_id)?.page)?;
+                let path = format!("word/header{part_number}.xml");
+                if linked {
+                    let snapshot = effective_headers.get(field_name).ok_or_else(|| ExportError::invalid("Inherited header has no native source snapshot."))?;
+                    context.package.copy_xml_snapshot(snapshot, &path)?;
+                    next_part += 1;
+                    let relationship = context.relationship(relationship_type, path.strip_prefix("word/").unwrap_or(&path), false)?;
+                    refs.references.push((format!("{story}:{page_type}"), relationship));
+                } else {
+                    let text = string(get(value, field_name)).unwrap_or_default();
+                    let fields = page_fields_for_story(value, field_name);
+                    add_header_footer_part(context, &mut refs, &mut next_part, story, page_type, &text, &fields, get(get(value, "storyContent"), field_name), relationship_type, content_type)?;
+                    effective_headers.insert(field_name, context.package.snapshot_xml_part(&path)?);
+                }
+                watermarks.append_header(context.package, &path, section_id, section_index as u32, field_name, linked, geometry.section(section_id)?.page)?;
                 continue;
             }
             if linked { continue; }

@@ -51,8 +51,8 @@ function aligned(position: DocumentImagePosition | undefined, start: number, spa
   if (vertical) return start + (align === 0 || align === 3 && odd || align === 2 && !odd ? span - size : align === 1 ? (span - size) / 2 : 0)
   return start + (align === 4 || align === 3 && odd || align === 1 && !odd ? span - size : align === 0 || align === 5 || align === 6 ? (span - size) / 2 : 0)
 }
-export function positionDocumentImage(image: DocumentImage, page: Pick<LayoutPage, 'x' | 'y' | 'width' | 'height' | 'content' | 'pageNumber'>,
-  column: Pick<LayoutColumn, 'x' | 'y' | 'width' | 'height'>, paragraphY: number, box: DocumentImageBox): { x: number; y: number } {
+export function positionDocumentImage(image: Pick<DocumentImage, 'positionH' | 'positionV'>, page: Pick<LayoutPage, 'x' | 'y' | 'width' | 'height' | 'content' | 'pageNumber'>,
+  column: Pick<LayoutColumn, 'x' | 'y' | 'width' | 'height'>, paragraphY: number, box: Pick<DocumentImageBox, 'width' | 'height'>): { x: number; y: number } {
   const odd = page.pageNumber % 2 !== 0, content = page.content, h = image.positionH?.relativeFrom ?? 1, v = image.positionV?.relativeFrom ?? 1
   const leftMargin = { start: page.x, span: Math.max(0, content.x - page.x) }, rightMargin = { start: content.x + content.width, span: Math.max(0, page.x + page.width - content.x - content.width) }
   const horizontal = h === 0 ? { start: page.x, span: page.width } : h === 1 || h === 2 ? { start: column.x, span: h === 2 ? 0 : column.width }
@@ -65,7 +65,7 @@ export function positionDocumentImage(image: DocumentImage, page: Pick<LayoutPag
 }
 
 export interface DocumentImageObstacle extends LayoutRect { wrappingStyle: 'wrapSquare' | 'wrapTopAndBottom'; wrapSide: 'both' | 'left' | 'right' | 'largest' }
-export function documentImageObstacle(image: LayoutImage, data: DocumentImage): DocumentImageObstacle | undefined {
+export function documentImageObstacle(image: LayoutRect, data: Pick<DocumentImage, 'wrappingStyle' | 'distances' | 'wrapSide'>): DocumentImageObstacle | undefined {
   if (data.wrappingStyle !== 'wrapSquare' && data.wrappingStyle !== 'wrapTopAndBottom') return undefined
   const distances = data.distances ?? { top: 0, right: 0, bottom: 0, left: 0 }
   return { x: image.x - distances.left, y: image.y - distances.top, width: image.width + distances.left + distances.right,
