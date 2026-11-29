@@ -1,0 +1,29 @@
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { DocumentModel } from '../../domain/model'
+import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
+import type { DocumentViewport } from '../../features/document/rendering/document-scene'
+import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
+import { documentLayoutCharts } from '../../features/document/layout/document-chart-layout'
+import { DocumentChartRenderOwner } from '../../features/document/charts/document-chart-render-owner'
+import { documentDrawingEffectiveProperties } from '../../features/document/shapes/document-drawing-state'
+
+export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined }) {
+  const version = ref(0), error = ref(''); let mounted = false, active = true
+  const owner = new DocumentChartRenderOwner(() => { version.value++ }, message => { error.value = message })
+  const sync = () => {
+    if (!mounted || !active) return
+    const viewport = context.viewport(), scale = viewport.zoom / 100, pages = new Set(context.layout().pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
+      && (page.y + page.height) * scale >= viewport.scrollTop - 64).map(page => page.index)), model = context.model(), properties = documentDrawingEffectiveProperties(model),
+      ids = new Set(documentLayoutCharts(context.layout()).filter(chart => pages.has(chart.page) && properties.get('chart:'+chart.chart.id)?.visible !== false).map(chart => chart.chart.id))
+    owner.sync(model, (model.charts ?? []).filter(chart => ids.has(chart.id)), context.permission()); version.value++
+  }
+  watch([context.model, context.layout, context.viewport, context.permission], sync, { flush: 'sync' })
+  watch(context.owner, () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
+  const sources = computed(() => { version.value; return owner.sources() })
+  const invalidate = () => { owner.clear(); error.value = ''; sync(); version.value++ }
+  onMounted(() => { mounted = true; sync() })
+  onActivated(() => { active = true; sync() })
+  onDeactivated(() => { active = false; owner.clear(); version.value++ })
+  onUnmounted(() => { mounted = false; owner.dispose() })
+  return { sources, error, invalidate }
+}

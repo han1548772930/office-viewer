@@ -60,7 +60,10 @@ export async function outputDocumentPrint(prepared: PreparedDocumentPrint): Prom
       const pageBytes = Math.ceil(page.width * dpr) * Math.ceil(page.height * dpr) * 4
       // This admits known buffers together; browser/font/GPU allocation overhead
       // still requires the deferred physical memory measurements.
-      if (prepared.residentBytes * 2 + pageBytes * 4 + cssBytes * 5 + encodedBytes + decodedPageBytes > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印页面、媒体或输出缓存超过工作内存预算。')
+      const reservedBytes = prepared.residentBytes * 2 + pageBytes * 4 + cssBytes * 5 + encodedBytes + decodedPageBytes
+      if (reservedBytes > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印页面、媒体或输出缓存超过工作内存预算。')
+      await rasters.preparePage(prepared, page, Math.floor((maximum - reservedBytes) / 2))
+      if (reservedBytes + rasters.estimatedBytes * 2 > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印图形、页面与输出缓存超过工作内存预算。')
       const scene = rasters.scene(prepared, page)
       surface.resize(page.width, page.height, dpr); surface.render(scene); await yieldDocumentPrint(options)
       let source = surface.canvas

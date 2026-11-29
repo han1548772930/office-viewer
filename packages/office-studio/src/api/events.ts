@@ -29,6 +29,7 @@ export interface ApiEventMap {
   WorkbookOutputPermissionsChanged: { workbookId: string; permissions: { print: boolean; export: boolean }; generation: number }
   SheetWatermarkChanged: { scope: 'instance' | 'workbook'; unitId?: string; watermark?: SheetWatermarkModel | null }
   LifeCycleChanged: { stage: 'ready' | 'disposed' }
+  ContentChanged: { unitId: string; kind: 'workbook' | 'document'; modelRevision: number }
   CommandExecuted: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document' }
   EventListenerError: { eventName: keyof ApiEventMap; error: unknown }
   BeforeCommandExecute: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document'; cancel?: boolean }
@@ -83,6 +84,7 @@ export class FEventName {
   readonly WorkbookOutputPermissionsChanged = 'WorkbookOutputPermissionsChanged'
   readonly SheetWatermarkChanged = 'SheetWatermarkChanged'
   readonly LifeCycleChanged = 'LifeCycleChanged'
+  readonly ContentChanged = 'ContentChanged'
   readonly BeforeCommandExecute = 'BeforeCommandExecute'
   readonly CommandExecuted = 'CommandExecuted'
   readonly EventListenerError = 'EventListenerError'

@@ -4,8 +4,32 @@ import { documentBlockChildContainers } from '../model/document-structural-block
 import { documentDefaultStyle } from '../model/document-default-style'
 import { runFont } from '../layout/document-text-layout'
 import { DocumentWatermarkPreparationError, assertDocumentWatermarkPreparation, type DocumentWatermarkPreparationOptions } from '../watermark/document-watermark-preparation'
+import type { SheetShapeData, SheetShapeText } from '../../../domain/sheet-shapes'
+import type { ChartFontOptions } from '../../../domain/model'
+import { sheetShapeTextBlocks } from '../../sheet-shapes/sheet-shape-text-model'
+import { chartFont } from '../../charts/chart-geometry'
+import { chartTitleFont } from '../../charts/chart-titles'
 
 export interface DocumentOutputFontOptions extends DocumentWatermarkPreparationOptions { hostDocument?: Document; onProgress?(done: number, total: number): void }
+class DocumentOutputFontSamples {
+  readonly fonts = new Map<string, Set<string>>()
+  private characters = 0
+  constructor(private readonly options: DocumentOutputFontOptions) {}
+  add(font: string, text: string): void {
+    const sample = this.fonts.get(font) ?? new Set<string>()
+    if (this.fonts.size >= 4096 && !this.fonts.has(font)) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出字体数量超过预算。')
+    for (const character of text) if (!sample.has(character)) { sample.add(character); this.characters += character.length * 2 }
+    if (sample.size > 65_536 || this.characters > this.options.maxWorkingBytes / 16) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出字体字符准备超过内存预算。')
+    this.fonts.set(font, sample)
+  }
+}
+/** Generated chart labels use their resolved font/text commands as evidence,
+ * including combinations not explicitly present in any single style object. */
+export async function prepareDocumentOutputFontSamples(samples: Iterable<{ font: string; text: string }>, options: DocumentOutputFontOptions): Promise<Document> {
+  const fonts = new DocumentOutputFontSamples(options)
+  for (const sample of samples) fonts.add(sample.font, sample.text)
+  return loadDocumentOutputFonts(fonts.fonts, options)
+}
 /** Load every declared body/story/note font and its actual Unicode sample
  * before the shared layout computes line/page and anchor boundaries. */
 export async function prepareDocumentOutputFonts(model: DocumentModel, options: DocumentOutputFontOptions): Promise<Document> {
@@ -13,15 +37,11 @@ export async function prepareDocumentOutputFonts(model: DocumentModel, options: 
   check()
   const host = options.hostDocument ?? (typeof document !== 'undefined' ? document : undefined)
   if (!host?.fonts) throw new DocumentWatermarkPreparationError('EXPORT_FONT_PLATFORM_UNAVAILABLE', '文档输出需要浏览器字体与 Canvas 宿主。')
-  const fonts = new Map<string, Set<string>>(), seen = new Set<DocumentBlock>(), defaults = documentDefaultStyle(model).text
-  let visited = 0, characters = 0
+  const samples = new DocumentOutputFontSamples(options), seen = new Set<DocumentBlock>(), defaults = documentDefaultStyle(model).text
+  let visited = 0
   const add = (run: DocumentBlock['runs'][number], text = run.text) => {
     for (const font of new Set([runFont(run), ...(run.eastAsiaFontFamily ? [runFont(run, 1, run.eastAsiaFontFamily)] : [])])) {
-      const sample = fonts.get(font) ?? new Set<string>()
-      if (fonts.size >= 4096 && !fonts.has(font)) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出字体数量超过预算。')
-      for (const character of text) if (!sample.has(character)) { sample.add(character); characters += character.length * 2 }
-      if (sample.size > 65_536 || characters > options.maxWorkingBytes / 16) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出字体字符准备超过内存预算。')
-      fonts.set(font, sample)
+      samples.add(font, text)
     }
   }
   const visit = (blocks: readonly DocumentBlock[], depth = 0) => {
@@ -48,6 +68,56 @@ export async function prepareDocumentOutputFonts(model: DocumentModel, options: 
     for (const note of Object.values(notes ?? {})) for (const run of note.content?.runs ?? []) add(run)
     for (const key of ['separator', 'continuationSeparator', 'continuationNotice'] as const) for (const run of model.noteSettings?.[kind]?.[key]?.runs ?? []) add(run)
   }
+  const shapeData = new Set<SheetShapeData>(), shapeText = (text: SheetShapeText) => {
+    visit(sheetShapeTextBlocks(text))
+    if (text.document) for (const owner of documentStoredBlockHosts(text.document)) visit(owner.blocks)
+  }, collectShape = (data: SheetShapeData | undefined, depth = 0) => {
+    if (!data || shapeData.has(data)) return
+    if (depth > 64 || shapeData.size >= 250_000) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出绘图字体结构超过预算。')
+    shapeData.add(data)
+    if (data.text) shapeText(data.text)
+    for (const node of Object.values(data.smartArt?.nodes ?? {})) shapeText(node.text)
+    for (const child of Object.values(data.smartArt?.presentationShapes ?? {})) collectShape(child.data, depth + 1)
+  }
+  for (const shape of model.shapes ?? []) collectShape(shape.shapeData)
+  let chartWork = 0
+  for (const chart of model.charts ?? []) {
+    check()
+    const characters = new Set<string>('汉字Aa0123456789.-+%'), addText = (text: string) => {
+      for (const character of text) characters.add(character)
+      if (characters.size > 65_536 || characters.size * 2 > options.maxWorkingBytes / 16) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档图表字体字符超过预算。')
+    }
+    addText(chart.title ?? ''); addText(chart.subtitle ?? '')
+    for (const field of chart.data.fields) addText(field)
+    for (const row of chart.data.records) for (const value of row) {
+      if (value !== null) addText(String(value))
+      if (++chartWork % 8192 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); check() }
+    }
+    const text = [...characters].join(''), base = chart.options?.appearance?.font
+    samples.add(chartFont(base), text)
+    samples.add(chartFont(chartTitleFont(chart, 'title')), chart.title ?? '')
+    samples.add(chartFont(chartTitleFont(chart, 'subtitle')), chart.subtitle ?? '')
+    const stack: Array<{ value: unknown; depth: number }> = [{ value: chart.options, depth: 0 }, { value: chart.legend, depth: 0 }, { value: chart.xAxis, depth: 0 }, { value: chart.yAxis, depth: 0 }]
+    while (stack.length) {
+      const { value, depth } = stack.pop()!
+      if (!value || typeof value !== 'object') continue
+      if (depth > 64 || ++chartWork > 4_000_000) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档图表字体样式超过预算。')
+      const font: ChartFontOptions = {}
+      if ('family' in value && typeof value.family === 'string') font.family = value.family
+      if ('fontSize' in value && typeof value.fontSize === 'number') font.fontSize = value.fontSize
+      if ('bold' in value && typeof value.bold === 'boolean') font.bold = value.bold
+      if ('italic' in value && typeof value.italic === 'boolean') font.italic = value.italic
+      if (Object.keys(font).length) samples.add(chartFont({ ...base, ...font }), text)
+      for (const child of Object.values(value)) if (child && typeof child === 'object') stack.push({ value: child, depth: depth + 1 })
+    }
+  }
+  return loadDocumentOutputFonts(samples.fonts, options)
+}
+
+async function loadDocumentOutputFonts(fonts: ReadonlyMap<string, ReadonlySet<string>>, options: DocumentOutputFontOptions): Promise<Document> {
+  const check = () => assertDocumentWatermarkPreparation(options), host = options.hostDocument ?? (typeof document !== 'undefined' ? document : undefined)
+  check()
+  if (!host?.fonts) throw new DocumentWatermarkPreparationError('EXPORT_FONT_PLATFORM_UNAVAILABLE', '文档输出需要浏览器字体与 Canvas 宿主。')
   const wait = (promise: Promise<unknown>) => new Promise<void>((resolve, reject) => {
     let settled = false
     const release = () => { clearInterval(poll); options.signal?.removeEventListener('abort', abort) }

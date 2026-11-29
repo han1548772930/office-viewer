@@ -12,9 +12,10 @@ export function useDocumentShapeRaster(context: { owner(): unknown; model(): Doc
   watch([context.model, context.layout, context.viewport, context.permission], sync)
   watch(context.owner, () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
   const sources = computed(() => { version.value; return new Map(owner.sources()) })
+  const invalidate = () => { owner.clear(); error.value = ''; sync(); version.value++ }
   onMounted(() => { mounted = true; sync() })
   onActivated(() => { active = true; sync() })
   onDeactivated(() => { active = false; owner.clear(); version.value++ })
   onUnmounted(() => { mounted = false; owner.dispose() })
-  return { sources, error }
+  return { sources, error, invalidate }
 }

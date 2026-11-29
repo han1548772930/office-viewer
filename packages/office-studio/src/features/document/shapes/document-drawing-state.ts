@@ -130,3 +130,24 @@ export function reconcileDocumentDrawingOwners(before:DocumentModel,after:Docume
     if (current) group.placement = { ...(group.placement ?? current), anchor: { ...current.anchor }, ...(current.host ? { host: current.host } : {}) }
   }
 }
+
+export interface DocumentDrawingEffectiveProperties { visible: boolean; selectable: boolean; rank: number }
+/** Shared by painting and hit testing. Ancestor locks hide/select a group as
+ * one object while preserving the leaf's own authored property for ungroup. */
+export function documentDrawingEffectiveProperties(model: DocumentModel): Map<string, DocumentDrawingEffectiveProperties> {
+  const properties = new Map<string, DocumentDrawingEffectiveProperties>(),
+    shapes = new Map((model.shapes ?? []).map(shape => [shape.id, shape])), charts = new Map((model.charts ?? []).map(chart => [chart.id, chart])),
+    state = model.drawingState && readDrawingState(model.drawingState), groups = new Map(state?.groups.map(group => [group.id, group]) ?? [])
+  const roots = state?.rootOrder ?? [...documentDrawingLeafOwners(model).values()].map(owner => owner.ref),
+    stack = [...roots].reverse().map(ref => ({ ref, visible: true, selectable: true }))
+  let rank = 0
+  while (stack.length) {
+    const current = stack.pop()!, key = drawingRefKey(current.ref)
+    if (properties.has(key)) continue
+    const author = current.ref.kind === 'group' ? groups.get(current.ref.id) : current.ref.kind === 'shape' ? shapes.get(current.ref.id) : current.ref.kind === 'chart' ? charts.get(current.ref.id) : undefined,
+      visible = current.visible && author?.visible !== false, selectable = visible && current.selectable && author?.selectable !== false
+    properties.set(key, { visible, selectable, rank: rank++ })
+    if (current.ref.kind === 'group') for (const ref of [...groups.get(current.ref.id)?.members ?? []].reverse()) stack.push({ ref: documentRef(ref), visible, selectable })
+  }
+  return properties
+}

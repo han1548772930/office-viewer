@@ -19,6 +19,9 @@ import { documentNoteReferenceRecords } from './document-note-references'
 import { renumberDocumentNotes } from './document-note-reference-sync'
 import { setDocumentNoteSettings } from './document-note-settings'
 import type { DocumentNoteInsertOptions, DocumentNoteKind, DocumentNotePatch } from './document-note-types'
+import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
+import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
+import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 
 export function documentSupportsNotes(model: DocumentModel): boolean {
   const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -62,6 +65,9 @@ export function validateDocumentNotePatch(patch: DocumentNotePatch): void {
 
 function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel) => T): T {
   const candidate = cloneModel(model), result = edit(candidate)
+  if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
+  if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
+  reconcileDocumentDrawingOwners(model, candidate)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)
   return result

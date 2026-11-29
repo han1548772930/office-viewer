@@ -3,6 +3,15 @@ export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon
 export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
 
 export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions } from './api/office-studio'
+export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
+export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
+export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
+export { SyncUnitSession, type SyncConnectionState, type SyncConnectionStatus } from './features/collaboration/sync-unit-session'
+export { OfficeServerError, OFFICE_SERVER_PROTOCOL, OFFICE_SERVER_ACTIONS } from './features/collaboration/office-server-protocol'
+export type { SyncValue, SyncRecord, SyncMutation, SyncPath, SyncRequest, SyncSnapshot, SyncChangeset, SyncVersion,
+  OfficeServerPolicy, OfficeServerGrant, OfficeServerAction, OfficeServerComment, OfficeServerCommentWrite, OfficeServerCommentAnchor,
+  OfficeServerJob, OfficeJobKind, OfficeJobStatus } from './features/collaboration/office-server-protocol'
+export { default as OfficeServerPanel } from './features/collaboration/views/OfficeServerPanel.vue'
 export type { DocumentOutputPermissions } from './api/office-studio'
 export type { DocumentPrintEditor, DocumentPrintEditorHandle } from './api/document-print-editors'
 export { DOCUMENT_PRINT_COMMAND, normalizeDocumentPrintSettings } from './features/document/printing/document-print-task'

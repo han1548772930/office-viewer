@@ -1792,7 +1792,7 @@ function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): voi
   else if (kind === 'cut') emit('cut', event)
   else emit('paste', event)
 }
-function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) {shapeHandles.cancel(true);smartArtCanvas.cancel()} }
+function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) {shapeHandles.cancel(true);smartArtCanvas.focusOut()} }
 function onWheel(event: WheelEvent) {
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
@@ -2143,7 +2143,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       <Form layout="inline" :disabled="!smartArtCanvas.editable.value"><FormItem><SheetShapeColor :color="smartArtCanvas.presentation.value?.data.fill?.color" :disabled="!smartArtCanvas.editable.value" @select="color=>smartArtCanvas.patch({fill:{kind:'solid',color:String(color)}})" /></FormItem><FormItem><Button size="small" :disabled="!smartArtCanvas.editable.value||smartArtCanvas.presentation.value?.role==='image'||smartArtCanvas.presentation.value?.role==='connector'" @click="smartArtCanvas.openText">编辑文字</Button></FormItem><FormItem><Button size="small" @click="shapeAction(SHEET_SHAPE_COMMANDS.editText)">SmartArt 设计</Button></FormItem><FormItem><Button size="small" @click="smartArtCanvas.cancel(true)">完成</Button></FormItem></Form>
     </div>
     <div v-if="smartArtCanvas.textEdit.value" class="sheet-smart-art-text-clip" :style="smartArtCanvas.textClip.value" @pointerdown.stop @dblclick.stop @keydown.stop="smartArtCanvas.keydown">
-      <Form class="sheet-smart-art-text-editor" :style="smartArtCanvas.textStyle.value" layout="vertical" :disabled="!smartArtCanvas.editable.value"><FormItem><Input.TextArea :ref="smartArtCanvas.setTextInput" v-model:value="smartArtCanvas.draft.value" :style="{width:'100%',height:'100%',resize:'none'}" @compositionstart="smartArtCanvas.composing.value=true" @compositionend="smartArtCanvas.composing.value=false" @blur="smartArtCanvas.confirmText" /></FormItem></Form>
+      <Form class="sheet-smart-art-text-editor" :style="smartArtCanvas.textStyle.value" layout="vertical" :disabled="!smartArtCanvas.editable.value"><FormItem><Input.TextArea :ref="smartArtCanvas.setTextInput" v-model:value="smartArtCanvas.draft.value" :style="{width:'100%',height:'100%',resize:'none'}" @compositionstart="smartArtCanvas.composition(true)" @compositionend="smartArtCanvas.composition(false)" @blur="smartArtCanvas.blurText" /></FormItem></Form>
     </div>
     <div v-if="!smartArtChildMode&&drawingCanvas.menuPosition.value && (!drawingMenuShape || shapeToolbarVisible !== false)" class="sheet-drawing-float-menu" role="toolbar" aria-label="绘图组合工具"
       :style="{ left: `${drawingCanvas.menuPosition.value.left}px`, top: `${drawingCanvas.menuPosition.value.top}px`, background: token.colorBgElevated, borderColor: token.colorBorder }"

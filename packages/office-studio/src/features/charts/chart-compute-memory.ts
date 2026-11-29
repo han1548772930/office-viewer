@@ -1,4 +1,4 @@
-import type { ChartModel } from '../../domain/model'
+import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartData } from './chart-engine'
 import type { ChartComputedStatistics } from './chart-derived'
 import type { ChartStatisticsOutput } from '../../compute/chart-protocol.ts'
@@ -125,7 +125,7 @@ export function estimateChartDecodedMemory(output: ChartStatisticsOutput): numbe
  * statistics. Counts use actual derived rows: a two-sample histogram can still
  * allocate one thousand bins, and trend/error extents outlive raw point arrays.
  * Object sizes remain conservative admission allowances, not heap measurements. */
-export function estimateChartFinalLayoutMemory(source: ChartData, chart: ChartModel, statistics: ChartComputedStatistics): number {
+export function estimateChartFinalLayoutMemory(source: ChartData, chart: ChartRenderInput, statistics: ChartComputedStatistics): number {
   let categories = source.categories.length, seriesCount = source.series.length
   let points = source.series.reduce((count, series) => count + series.values.length, 0)
   let summaryValues = 0, extraSeriesPoints = 0

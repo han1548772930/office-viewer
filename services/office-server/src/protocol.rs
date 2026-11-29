@@ -7,7 +7,7 @@ pub const PROTOCOL_VERSION:u32=1;
 pub enum Segment {Key(String),Id(String),Index(usize)}
 pub type Path=Vec<Segment>;
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
-#[serde(rename_all="camelCase",tag="kind",deny_unknown_fields)]
+#[serde(rename_all="camelCase",rename_all_fields="camelCase",tag="kind",deny_unknown_fields)]
 pub enum Mutation {
     Set{path:Path,value:Value},Remove{path:Path},
     Insert{path:Path,#[serde(default)]before_id:Option<String>,value:Value},
@@ -33,7 +33,7 @@ pub struct Snapshot{pub protocol_version:u32,pub unit_id:String,pub revision:u64
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 pub struct CreateUnit{pub protocol_version:u32,pub unit_id:Option<String>,pub model:Value}
 #[derive(Debug,Clone,Serialize,Deserialize)]
-#[serde(rename_all="camelCase",tag="kind",deny_unknown_fields)]
+#[serde(rename_all="camelCase",rename_all_fields="camelCase",tag="kind",deny_unknown_fields)]
 pub enum JobKind{
     Snapshot,
     RevisionDiff{from_revision:u64},
@@ -54,12 +54,13 @@ pub struct Job{
     pub result_media_id:Option<String>,pub error:Option<crate::error::ApiError>,
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]
-#[serde(rename_all="camelCase",tag="type")]
+#[serde(rename_all="camelCase",rename_all_fields="camelCase",tag="type")]
 pub enum ServerEvent{
     Revision{unit_id:String,revision:u64,transaction_id:String},
     Permissions{unit_id:String,generation:u64},Job{unit_id:String,job_id:String},
     Presence{unit_id:String,user_id:String,client_id:String,value:Value,expires_at:i64},
+    Comments{unit_id:String,thread_id:String,updated_at:i64},
     ResyncRequired{unit_id:String},
 }
-impl ServerEvent{pub fn unit_id(&self)->&str{match self{Self::Revision{unit_id,..}|Self::Permissions{unit_id,..}|Self::Job{unit_id,..}|Self::Presence{unit_id,..}|Self::ResyncRequired{unit_id}=>unit_id}}}
+impl ServerEvent{pub fn unit_id(&self)->&str{match self{Self::Revision{unit_id,..}|Self::Permissions{unit_id,..}|Self::Job{unit_id,..}|Self::Presence{unit_id,..}|Self::Comments{unit_id,..}|Self::ResyncRequired{unit_id}=>unit_id}}}
 

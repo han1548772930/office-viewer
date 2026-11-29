@@ -8,7 +8,7 @@ pub struct ApiError {
     pub message:String,
     #[serde(skip_serializing_if="Option::is_none")] pub details:Option<Value>,
     pub retryable:bool,
-    #[serde(skip)] pub status:u16,
+    #[serde(skip,default="internal_status")] pub status:u16,
 }
 impl ApiError {
     pub fn new(status:u16,code:&str,message:impl Into<String>)->Self{Self{status,code:code.into(),message:message.into(),details:None,retryable:status>=500}}
@@ -25,4 +25,5 @@ impl From<rusqlite::Error> for ApiError{fn from(error:rusqlite::Error)->Self{Sel
 impl From<serde_json::Error> for ApiError{fn from(error:serde_json::Error)->Self{Self::invalid(error.to_string())}}
 impl From<std::io::Error> for ApiError{fn from(error:std::io::Error)->Self{Self::internal(error.to_string())}}
 pub type Result<T>=std::result::Result<T,ApiError>;
+fn internal_status()->u16{500}
 

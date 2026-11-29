@@ -8,7 +8,7 @@ import { sheetShapeConnectorGeometry, type SheetShapeConnectorContext } from './
 import { drawSheetShapeText } from './sheet-shape-text-layout.ts'
 import { DRAWING_AFFINE_IDENTITY, drawingAffinePoint } from '../../domain/drawing-affine.ts'
 import { sheetSmartArtFrameGeometry, sheetSmartArtPresentationShapes } from './sheet-smart-art-presentation.ts'
-import { applySheetShapeBitmapEffects, paintSheetShapeBevel, paintSheetShapeDepth, sheetShapeSceneProjection } from './sheet-shape-effects.ts'
+import { applySheetShapeBitmapEffects, paintSheetShapeBevel, paintSheetShapeDepth, paintSheetShapeInnerShadow, sheetShapeReflectionOffset, sheetShapeSceneProjection } from './sheet-shape-effects.ts'
 
 export interface SheetShapeRasterOptions { dpr?: number; maxWorkingBytes?: number; imageSource?(resource: SheetImageResource): CanvasImageSource | undefined; sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number } }
 export interface SheetShapeRaster { canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry; dispose(): void }
@@ -115,8 +115,12 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
     points = geometry?.paths.flatMap(path => path.commands.flatMap(command => command.kind === 'close' ? [] : command.kind === 'arc' ? [{ x: command.cx - command.rx, y: command.cy - command.ry }, { x: command.cx + command.rx, y: command.cy + command.ry }] : [{ x: command.x, y: command.y }, ...(command.kind === 'cubic' || command.kind === 'quadratic' ? [{ x: command.x1, y: command.y1 }] : []), ...(command.kind === 'cubic' ? [{ x: command.x2, y: command.y2 }] : [])])) ?? [],
     contentPoints = [...points, ...extraContentPoints(shape), { x: 0, y: 0 }, { x: width, y: 0 }, { x: 0, y: height }, { x: width, y: height }],
     scenePoints = contentPoints.flatMap(point => [drawingAffinePoint(scene.matrix, point.x, point.y), drawingAffinePoint(scene.matrix, point.x - scene.depth.x, point.y - scene.depth.y)]),
-    bounds = scenePoints.reduce((rect, point) => ({ left: Math.min(rect.left, point.x), top: Math.min(rect.top, point.y), right: Math.max(rect.right, point.x), bottom: Math.max(rect.bottom, point.y) }), { left: 0, top: 0, right: width, bottom: height }), { left, top, right } = bounds,
-    reflection = data.effects?.reflection, reflectionScale = Math.abs(reflection?.scaleY ?? .5), bottom = Math.max(bounds.bottom, reflection ? height + (reflection.distance ?? 0) + height * (reflectionScale > 10 ? reflectionScale / 100000 : reflectionScale) + (reflection.blur ?? 0) * 2 : bounds.bottom),
+    bounds = scenePoints.reduce((rect, point) => ({ left: Math.min(rect.left, point.x), top: Math.min(rect.top, point.y), right: Math.max(rect.right, point.x), bottom: Math.max(rect.bottom, point.y) }), { left: 0, top: 0, right: width, bottom: height }),
+    reflection = data.effects?.reflection, reflectionScale = Math.abs(reflection?.scaleY ?? .5), reflectedOffset = sheetShapeReflectionOffset(data.effects), reflectionBlur = (reflection?.blur ?? 0) * 2,
+    left = reflection ? Math.min(bounds.left, bounds.left + reflectedOffset.x - reflectionBlur) : bounds.left,
+    right = reflection ? Math.max(bounds.right, bounds.right + reflectedOffset.x + reflectionBlur) : bounds.right,
+    top = reflection ? Math.min(bounds.top, height + reflectedOffset.y - reflectionBlur) : bounds.top,
+    bottom = Math.max(bounds.bottom, reflection ? height + reflectedOffset.y + height * (reflectionScale > 10 ? reflectionScale / 100000 : reflectionScale) + reflectionBlur : bounds.bottom),
     shadow = data.effects?.shadow, pad = Math.ceil(Math.max(stroke.width * 6, (shadow?.blur ?? 0) * 2 + Math.abs(shadow?.distance ?? 0), (data.effects?.glow?.radius ?? 0) * 2, data.effects?.softEdge ?? 0)),
     originX = left - pad, originY = top - pad, extentWidth = right - left + pad * 2, extentHeight = bottom - top + pad * 2,
     dpr = options.dpr ?? 2, pixelWidth = Math.ceil(extentWidth * dpr), pixelHeight = Math.ceil(extentHeight * dpr), bytes = pixelWidth * pixelHeight * 4
@@ -136,11 +140,11 @@ export function renderSheetShapeRaster(raw: ShapeRenderInput, options: SheetShap
         if (path.fill !== 'none' && fill.kind !== 'none') context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero'); else context.stroke(path.path)
         context.restore()
       }
-      if (shadow) { context.shadowColor = rgba(shadow.color, shadow.opacity); context.shadowBlur = shadow.blur; context.shadowOffsetX = Math.cos(shadow.angle * Math.PI / 180) * shadow.distance; context.shadowOffsetY = Math.sin(shadow.angle * Math.PI / 180) * shadow.distance }
+      if (shadow && shadow.kind !== 'inner') { context.shadowColor = rgba(shadow.color, shadow.opacity); context.shadowBlur = shadow.blur; context.shadowOffsetX = Math.cos(shadow.angle * Math.PI / 180) * shadow.distance; context.shadowOffsetY = Math.sin(shadow.angle * Math.PI / 180) * shadow.distance }
       if (path.fill !== 'none' && fill.kind !== 'none') { context.fillStyle = paint(context, fill, width, height, options, path.fill); context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
       context.shadowColor = 'transparent'; context.shadowBlur = 0
       if (path.stroke && stroke.fill.kind !== 'none' && stroke.width > 0) { configureStroke(context, stroke, width, height, options); context.stroke(path.path) }
-      if (path.fill !== 'none' && fill.kind !== 'none') paintSheetShapeBevel(context, path.path, width, height, scene)
+      if (path.fill !== 'none' && fill.kind !== 'none') { paintSheetShapeBevel(context, path.path, width, height, scene); paintSheetShapeInnerShadow(context, path.path, width, height, data.effects, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
       context.restore()
     }
     const ends = geometry && endpoints(geometry)

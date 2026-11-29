@@ -1,13 +1,15 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingShapeDTO, DocumentShapeCreateInput, DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
-import type { SheetShapeData } from '../../../domain/sheet-shapes'
+import type { SheetShapeData, SheetSmartArtData } from '../../../domain/sheet-shapes'
 import { drawingAffineFromFrame } from '../../../domain/drawing-affine'
 import { cloneModel } from '../../../domain/serialization'
-import { normalizeShapeRenderInput } from '../../sheet-shapes/sheet-shape-model'
+import { normalizeShapeRenderInput, normalizeSheetShapeData } from '../../sheet-shapes/sheet-shape-model'
 import { SHEET_SHAPE_CATALOG, sheetShapeDefaultData } from '../../sheet-shapes/sheet-shape-catalog'
 import { mergeSheetShapeData } from '../../sheet-shapes/sheet-shape-authoring'
 import { applySheetSmartArtOperation, layoutSheetSmartArt, type SheetSmartArtOperation } from '../../sheet-shapes/sheet-smart-art'
+import { sheetSmartArtThemeFromShape } from '../../sheet-shapes/sheet-smart-art-theme'
+import { sheetSmartArtStableId } from '../../sheet-shapes/sheet-smart-art-id'
 import { DOCUMENT_SHAPE_ATOM, documentShapePlaceholderIndex, reconcileDocumentShapesAfterTextEdit, setDocumentShapeAtom } from '../shapes/document-shape-anchors'
 import { normalizeDocumentShape, normalizeDocumentShapes, normalizeDocumentShapePlacement } from '../shapes/document-shape-model'
 import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../shapes/document-shape-permissions'
@@ -40,7 +42,7 @@ export type DocumentShapeCommand =
   | { id: 'doc.command.remove-shapes'; shapeIds: string[] }
   | { id: 'doc.command.arrange-shapes'; shapeIds: string[]; arrange: 'front' | 'forward' | 'backward' | 'back'; zOrder?: number }
   | { id: 'doc.command.convert-smart-art'; shapeId: string; shapeIds: string[]; groupId?: string }
-  | { id: 'doc.command.smart-art'; shapeId: string; operation: SheetSmartArtOperation }
+  | { id: 'doc.command.smart-art'; shapeId: string; operation: SheetSmartArtOperation; prepared?: { authorSignature: string; operationSignature: string; themeSignature: string; data: SheetSmartArtData } }
 
 export const DOCUMENT_SHAPE_COMMAND_IDS = ['doc.command.insert-shape','doc.command.update-shape-data','doc.command.update-shape-placement','doc.command.remove-shapes','doc.command.arrange-shapes','doc.command.convert-smart-art','doc.command.smart-art'] as const
 export function isDocumentShapeCommand(command: { id: string }): command is DocumentShapeCommand { return (DOCUMENT_SHAPE_COMMAND_IDS as readonly string[]).includes(command.id) }
@@ -154,8 +156,11 @@ export function executeDocumentShapeCommand(model: DocumentModel, selection: Doc
       updated = { ...original, placement }
     } else if (command.id === 'doc.command.smart-art') {
       if (!original.shapeData?.smartArt) throw new RangeError('当前形状不是 SmartArt。')
-      let data = applySheetSmartArtOperation(original.shapeData.smartArt, command.operation, { userId: context.userId })
-      if (data.structureDirty) data = layoutSheetSmartArt(data)
+      const theme = sheetSmartArtThemeFromShape(original)
+      if (command.prepared && (command.prepared.authorSignature !== sheetSmartArtStableId('smart-art-author', JSON.stringify(original.shapeData.smartArt))
+        || command.prepared.operationSignature !== sheetSmartArtStableId('smart-art-operations', JSON.stringify([command.operation])) || command.prepared.themeSignature !== (theme?.sourceSignature ?? ''))) throw new RangeError('SmartArt 计算作者、操作或主题已变化。')
+      let data = command.prepared ? normalizeSheetShapeData({ version: 1, smartArt: command.prepared.data }).smartArt! : applySheetSmartArtOperation(original.shapeData.smartArt, command.operation, { userId: context.userId, theme })
+      if (data.structureDirty) data = layoutSheetSmartArt(data, { ...data.viewport, userId: context.userId, theme })
       updated = { ...original, shapeData: { ...original.shapeData, smartArt: data } }
     } else {
       const patch = command.patch ?? {}, { clear, ...fields } = patch

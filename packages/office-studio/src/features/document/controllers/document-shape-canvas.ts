@@ -45,7 +45,8 @@ export function documentShapeAtPoint(sources: DocumentShapeRasterSources, x: num
   const candidates = [...sources.values()].filter(({shape}) => shape.shape.selectable !== false && sameDocumentBlockHost(shape.host, host)
     && (includeBehindText || shape.shape.placement.wrappingStyle !== 'behindText') && x >= shape.x && x <= shape.x + shape.width && y >= shape.y && y <= shape.y + shape.height
     && (!shape.clip || x >= shape.clip.x && x <= shape.clip.x + shape.clip.width && y >= shape.clip.y && y <= shape.clip.y + shape.clip.height))
-    .sort((a,b) => Number(b.shape.shape.placement.wrappingStyle === 'inFrontOfText') - Number(a.shape.shape.placement.wrappingStyle === 'inFrontOfText') || b.shape.layer - a.shape.layer)
+    .sort((a,b) => Number(b.shape.shape.placement.wrappingStyle === 'inFrontOfText') - Number(a.shape.shape.placement.wrappingStyle === 'inFrontOfText')
+      || (a.rank!==undefined&&b.rank!==undefined?b.rank-a.rank:b.shape.layer-a.shape.layer))
   for (const {shape,raster} of candidates) {
     const point = drawingAffinePoint(invertDrawingAffine(shape.geometry.matrix), x, y), context = raster.canvas.getContext('2d')
     if (!context) continue

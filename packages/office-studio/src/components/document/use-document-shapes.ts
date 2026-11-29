@@ -26,6 +26,9 @@ import { prepareDocumentImageSource } from '../../api/document-images'
 import { trackDocumentImageTask } from '../../api/document-image-editors'
 import type { SheetShapePatch } from '../../features/sheet-shapes/sheet-shape-authoring'
 import type { SheetSmartArtOperation } from '../../features/sheet-shapes/sheet-smart-art'
+import { SheetSmartArtComputeService } from '../../features/sheet-shapes/sheet-smart-art-compute'
+import { sheetSmartArtThemeFromShape } from '../../features/sheet-shapes/sheet-smart-art-theme'
+import { sheetSmartArtStableId } from '../../features/sheet-shapes/sheet-smart-art-id'
 
 export function useDocumentShapes(environment:{source():DocumentModel;model():DocumentModel;host():DocumentAuxiliaryBlockHost|undefined;selection():DocumentSelection;
   session():DocumentInputSession|undefined;api():FDocument|undefined;permission():DocumentPermissionContext;inactive():boolean;layout():DocumentLayout|undefined;
@@ -34,7 +37,9 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   const selectedId=ref<string>(),formatOpen=ref(false),objectsOpen=ref(false),pickerOpen=ref(false),textOpen=ref(false),smartArtOpen=ref(false),toolbarVisible=ref(true),
     error=ref(''),textValue=ref(''),busy=ref(false),target=shallowRef<DocumentShapeCanvasTarget>()
   let disposed=false,applying=false,actor='',controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
+  const smartArtComputer=new SheetSmartArtComputeService()
   const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
+    userId=computed(()=>environment.permission().userId),
     viewable=computed(()=> (environment.source().shapes??[]).filter(shape=>resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'view',documentShapePermissionTargets(environment.source(),shape.id)).allowed)),
     projection=computed(()=>selected.value&&environment.layout()?documentLayoutShapes(environment.layout()!).find(item=>item.shape.id===selectedId.value):undefined),
     graphics=computed<ShapeRenderInput|undefined>(()=>{if(!selected.value)return undefined;const {placement:_placement,...core}=selected.value;return {...core,geometry:projection.value?.geometry??core.geometry}})
@@ -91,7 +96,17 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     try{const resource=await prepareDocumentImageSource(file,active.signal,()=>current(value));if(active.signal.aborted||!current(value)||!selected.value)return
       patch({shapeData:{...selected.value.shapeData,version:1,fill:{kind:'picture',picture:{resource,mode:'stretch'}}}})
     }catch(reason){if(!active.signal.aborted)error.value=reason instanceof Error?reason.message:String(reason)}finally{release();if(controller===active){controller=undefined;busy.value=false}}}
-  function smartArt(operation:SheetSmartArtOperation){return !!selected.value&&commit({id:'doc.command.smart-art',shapeId:selected.value.id,operation})}
+  async function smartArt(operation:SheetSmartArtOperation):Promise<boolean>{
+    const original=selected.value,value=target.value,data=original?.shapeData?.smartArt
+    if(!original||!value||!data||!current(value)||busy.value)return false
+    if(Object.keys(data.nodes).length<=128)return commit({id:'doc.command.smart-art',shapeId:original.id,operation})
+    const active=new AbortController(),theme=sheetSmartArtThemeFromShape(original),user=environment.permission().userId;controller?.abort();controller=active;busy.value=true
+    try{const result=await smartArtComputer.run(data,[operation],{documentId:environment.source().id??'document',revision:environment.api()?.getModelRevision(),generation:environment.api()?.getHistoryGeneration(),userId:user,signal:active.signal,theme,
+        assertCurrent(){if(!current(value)||environment.permission().userId!==user)throw new RangeError('SmartArt 作者或输入位置已变化。')}})
+      if(active.signal.aborted||!current(value))return false
+      return commit({id:'doc.command.smart-art',shapeId:original.id,operation,prepared:{authorSignature:sheetSmartArtStableId('smart-art-author',JSON.stringify(data)),operationSignature:sheetSmartArtStableId('smart-art-operations',JSON.stringify([operation])),themeSignature:theme?.sourceSignature??'',data:result.data}})
+    }catch(reason){if(!active.signal.aborted)error.value=reason instanceof Error?reason.message:String(reason);return false}finally{if(controller===active){controller=undefined;busy.value=false}}
+  }
   function convert(){const smart=selected.value?.shapeData?.smartArt;if(!smart||!selected.value)return false;const ids=smart.presentationOrder.map(()=>documentId('shape'));return commit({id:'doc.command.convert-smart-art',shapeId:selected.value.id,shapeIds:ids})}
   function dispatch(id:string,params?:unknown):boolean{
     try{assertDocumentShapeRequestData(params??{});const input=params&&typeof params==='object'&&!Array.isArray(params)?{...params}:{}
@@ -123,6 +138,6 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if((formatOpen.value||textOpen.value||smartArtOpen.value)&&!current()){controller?.abort();busy.value=false;error.value='形状或输入位置已变化，请重新打开。'}
   })
   watch(()=>[environment.source().id,environment.host()],(value,previous)=>{if(value[0]!==previous[0]||!sameDocumentBlockHost(value[1] as DocumentAuxiliaryBlockHost|undefined,previous[1] as DocumentAuxiliaryBlockHost|undefined)){close();selectedId.value=undefined}})
-  onDeactivated(()=>{close();selectedId.value=undefined});onUnmounted(()=>{disposed=true;close()})
-  return {selectedId,selected,viewable,graphics,formatOpen,objectsOpen,pickerOpen,textOpen,smartArtOpen,toolbarVisible,error,textValue,busy,current,editable,canInsert,select,show,close,closed,commit,patch,placement,textPatch,textConfirm,rotate,picture,smartArt,convert,dispatch,accept}
+  onDeactivated(()=>{close();selectedId.value=undefined});onUnmounted(()=>{disposed=true;close();smartArtComputer.dispose()})
+  return {selectedId,selected,userId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,textOpen,smartArtOpen,toolbarVisible,error,textValue,busy,current,editable,canInsert,select,show,close,closed,commit,patch,placement,textPatch,textConfirm,rotate,picture,smartArt,convert,dispatch,accept}
 }

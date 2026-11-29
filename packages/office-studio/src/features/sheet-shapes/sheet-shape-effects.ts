@@ -30,6 +30,19 @@ export function paintSheetShapeBevel(context: CanvasRenderingContext2D, path: Pa
   gradient.addColorStop(0, 'rgba(255,255,255,.78)'); gradient.addColorStop(.48, 'rgba(255,255,255,.1)'); gradient.addColorStop(.52, 'rgba(0,0,0,.05)'); gradient.addColorStop(1, 'rgba(0,0,0,.5)')
   context.strokeStyle = gradient; context.lineWidth = projection.bevel * 2; context.lineJoin = 'round'; context.stroke(path); context.restore()
 }
+export function paintSheetShapeInnerShadow(context: CanvasRenderingContext2D, path: Path2D, width: number, height: number, effects?: SheetShapeEffects, fillRule: CanvasFillRule = 'nonzero'): void {
+  const shadow = effects?.shadow; if (shadow?.kind !== 'inner' || shadow.opacity <= 0) return
+  const extent = Math.max(width, height) + shadow.blur * 4 + Math.abs(shadow.distance) * 2, outside = new Path2D()
+  outside.rect(-extent, -extent, width + extent * 2, height + extent * 2); outside.addPath(path)
+  context.save(); context.clip(path, fillRule)
+  context.shadowColor = shadow.color; context.globalAlpha *= shadow.opacity; context.shadowBlur = shadow.blur
+  context.shadowOffsetX = Math.cos(shadow.angle * Math.PI / 180) * shadow.distance; context.shadowOffsetY = Math.sin(shadow.angle * Math.PI / 180) * shadow.distance
+  context.fillStyle = shadow.color; context.fill(outside, 'evenodd'); context.restore()
+}
+export function sheetShapeReflectionOffset(effects?: SheetShapeEffects): { x: number; y: number } {
+  const reflection = effects?.reflection, angle = (reflection?.direction ?? 90) * Math.PI / 180, distance = reflection?.distance ?? 0
+  return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance }
+}
 /** Reflection/soft-edge operate on one completed bitmap so compound SmartArt
  * children and text participate in the same declared effect. */
 export function applySheetShapeBitmapEffects(canvas: HTMLCanvasElement, options: { originY: number; extentHeight: number; shapeHeight: number; dpr: number; budget: number }, effects?: SheetShapeEffects): void {
@@ -45,12 +58,12 @@ export function applySheetShapeBitmapEffects(canvas: HTMLCanvasElement, options:
     if (blur > 0) { context.globalCompositeOperation = 'destination-in'; context.filter = `blur(${blur * options.dpr}px)`; context.drawImage(source, 0, 0); context.filter = 'none'; context.globalCompositeOperation = 'source-over' }
     if (reflection) {
       const scale = reflection.scaleY ?? .5, factor = Math.abs(scale) > 10 ? scale / 100000 : scale, start = reflection.startAlpha ?? .4, end = reflection.endAlpha ?? 0,
-        baseline = (options.shapeHeight - options.originY + (reflection.distance ?? 0)) * options.dpr, height = Math.max(1, options.shapeHeight * Math.abs(factor) * options.dpr), reflected = document.createElement('canvas')
+        offset = sheetShapeReflectionOffset(effects), baseline = (options.shapeHeight - options.originY + offset.y) * options.dpr, height = Math.max(1, options.shapeHeight * Math.abs(factor) * options.dpr), reflected = document.createElement('canvas')
       if (bytes * 2 > options.budget) throw new RangeError('形状反射临时位图超过内存预算。')
       reflected.width = canvas.width; reflected.height = canvas.height
       try {
         const target = reflected.getContext('2d'); if (!target) throw new Error('无法创建形状反射Canvas。')
-        target.translate(0, baseline + (options.shapeHeight - options.originY) * Math.abs(factor) * options.dpr); target.scale(1, -Math.abs(factor)); target.filter = `blur(${(reflection.blur ?? 0) * options.dpr}px)`; target.drawImage(source, 0, 0); target.setTransform(1, 0, 0, 1, 0, 0); target.filter = 'none'; target.globalCompositeOperation = 'destination-in'
+        target.translate(offset.x * options.dpr, baseline + (options.shapeHeight - options.originY) * Math.abs(factor) * options.dpr); target.scale(1, -Math.abs(factor)); target.filter = `blur(${(reflection.blur ?? 0) * options.dpr}px)`; target.drawImage(source, 0, 0); target.setTransform(1, 0, 0, 1, 0, 0); target.filter = 'none'; target.globalCompositeOperation = 'destination-in'
         const fade = target.createLinearGradient(0, baseline, 0, baseline + height); fade.addColorStop(0, `rgba(0,0,0,${start})`); fade.addColorStop(1, `rgba(0,0,0,${end})`); target.fillStyle = fade; target.fillRect(0, baseline, reflected.width, height); target.clearRect(0, 0, reflected.width, baseline)
         context.drawImage(reflected, 0, 0)
       } finally { reflected.width = reflected.height = 1 }

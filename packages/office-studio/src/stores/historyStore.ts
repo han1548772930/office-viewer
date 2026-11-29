@@ -3,11 +3,21 @@ import { computed, markRaw, reactive, ref } from 'vue'
 import type { HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
 
 export type { HistoryEntry, HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
+export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'clear' }
+export interface HistoryContentAdapter {
+  capture(): unknown
+  validate?(before: unknown, after: unknown): void
+  restore(base: unknown, target: unknown, entryRevision: number): void
+}
 export const useHistoryStore = defineStore('content-history', () => {
   const units = reactive<Record<string, UnitHistory>>(Object.create(null) as Record<string, UnitHistory>)
   const activeUnit = ref('')
   const applyingDepth = ref(0)
   const applyingUnits = new Set<string>()
+  const observers = new Set<{ changed(event: HistorySettledEvent): void; failed(error: unknown): void }>()
+  const contentAdapters = new Map<string, HistoryContentAdapter>()
+  const writeGuards = new Map<string, Set<() => void>>()
+  const adaptedEntries = new WeakMap<object, { before: unknown; after: unknown; adapter: HistoryContentAdapter }>()
   let revisionCounter = 0
   let generationCounter = 0
   const current = computed(() => units[activeUnit.value])
@@ -23,22 +33,35 @@ export const useHistoryStore = defineStore('content-history', () => {
     applyingUnits.add(id)
     applyingDepth.value++
   }
-  function end(id: string): void {
+  function settled(id: string, action: HistorySettledEvent['action']): void {
+    for (const observer of [...observers]) {
+      try { observer.changed({ unitId: id, action }) } catch (error) { observer.failed(error) }
+    }
+  }
+  function end(id: string, action: HistorySettledEvent['action']): void {
     applyingUnits.delete(id)
     applyingDepth.value--
+    settled(id, action)
   }
   function execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint {
+    for (const guard of writeGuards.get(id) ?? []) guard()
     const target = unit(id)
+    const adapter = contentAdapters.get(id), before = adapter?.capture()
     begin(id)
     try {
       redo()
       const after = ++revisionCounter
-      target.undo.push(markRaw({ label, undo, redo, before: target.revision, after }))
+      const entry = markRaw({ label, undo, redo, before: target.revision, after })
+      if (adapter) {
+        try { const content = adapter.capture(); adapter.validate?.(before, content); adaptedEntries.set(entry, { before, after: content, adapter }) }
+        catch (error) { undo(); throw error }
+      }
+      target.undo.push(entry)
       if (target.undo.length > 100) target.undo.shift()
       target.redo = []
       target.revision = after
       return { unitId: id, revision: after, generation: target.generation }
-    } finally { end(id) }
+    } finally { end(id, 'execute') }
   }
   /** Publish derived document caches under the same reentrancy guard without
    * changing the content revision, dirty state, savepoint or redo branch.
@@ -46,7 +69,7 @@ export const useHistoryStore = defineStore('content-history', () => {
   function publishDerived(id: string, publish: () => void): void {
     unit(id)
     begin(id)
-    try { publish() } finally { end(id) }
+    try { publish() } finally { end(id, 'derived') }
   }
   /** Only the exact, applied top entry can be changed by a recent-paste option. */
   function canAmend(id: string, savepoint: HistorySavepoint): boolean {
@@ -58,52 +81,67 @@ export const useHistoryStore = defineStore('content-history', () => {
   }
   /** Replace the redo and after revision atomically, retaining the original undo and before revision. */
   function amendWithReceipt(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): HistorySavepoint | undefined {
+    for (const guard of writeGuards.get(id) ?? []) guard()
     if (!canAmend(id, savepoint)) return undefined
     const target = units[id]!, index = target.undo.length - 1, entry = target.undo[index]!
+    const adapted = adaptedEntries.get(entry)
+    const previous = adapted?.adapter.capture()
     begin(id)
     try {
       redo()
       const after = ++revisionCounter
-      target.undo[index] = markRaw({ ...entry, label, redo, after })
+      const replacement = markRaw({ ...entry, label, redo, after })
+      if (adapted) {
+        try { const content = adapted.adapter.capture(); adapted.adapter.validate?.(previous, content); adaptedEntries.set(replacement, { ...adapted, after: content }) }
+        catch (error) { adapted.adapter.restore(adapted.adapter.capture(), previous, entry.after); throw error }
+      }
+      target.undo[index] = replacement
       target.revision = after
       return { unitId: id, revision: after, generation: target.generation }
-    } finally { end(id) }
+    } finally { end(id, 'amend') }
   }
   function amend(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): boolean {
     return amendWithReceipt(id, savepoint, label, redo) !== undefined
   }
   function undo(): string | undefined {
     const id = activeUnit.value
+    for (const guard of writeGuards.get(id) ?? []) guard()
     const target = current.value
     const entry = target?.undo.at(-1)
     if (!target || !entry) return
     begin(id)
     try {
-      entry.undo()
+      const adapted = adaptedEntries.get(entry), adapter = contentAdapters.get(id)
+      if (adapted && adapter === adapted.adapter) adapter.restore(adapted.after, adapted.before, entry.after)
+      else entry.undo()
       target.undo.pop()
       target.redo.push(entry)
       target.revision = entry.before
-    } finally { end(id) }
+    } finally { end(id, 'undo') }
     return entry.label
   }
   function redo(): string | undefined {
     const id = activeUnit.value
+    for (const guard of writeGuards.get(id) ?? []) guard()
     const target = current.value
     const entry = target?.redo.at(-1)
     if (!target || !entry) return
     begin(id)
     try {
-      entry.redo()
+      const adapted = adaptedEntries.get(entry), adapter = contentAdapters.get(id)
+      if (adapted && adapter === adapted.adapter) adapter.restore(adapted.before, adapted.after, entry.after)
+      else entry.redo()
       target.redo.pop()
       target.undo.push(entry)
       target.revision = entry.after
-    } finally { end(id) }
+    } finally { end(id, 'redo') }
     return entry.label
   }
   function clear(id: string): void {
     if (applyingUnits.has(id)) throw new Error('当前文档的历史事务正在提交，请在提交完成后编辑。')
     delete units[id]
     unit(id)
+    settled(id, 'clear')
   }
   function captureSavepoint(id: string): HistorySavepoint {
     const target = unit(id)
@@ -118,5 +156,28 @@ export const useHistoryStore = defineStore('content-history', () => {
     return true
   }
   function isDirty(id: string): boolean { const target = units[id]; return Boolean(target && target.revision !== target.savedRevision) }
-  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty }
+  function onSettled(changed: (event: HistorySettledEvent) => void, failed: (error: unknown) => void): () => void {
+    const observer = { changed, failed }; observers.add(observer); return () => { observers.delete(observer) }
+  }
+  function bindContentAdapter(id: string, adapter: HistoryContentAdapter): () => void {
+    if (contentAdapters.has(id)) throw new Error('文档已经绑定同步历史适配器。')
+    if (applyingUnits.has(id)) throw new Error('内容历史正在发布。')
+    const target = unit(id)
+    if (target.undo.length || target.redo.length) throw new Error('接入协作前请保留或清理既有本地历史，不能覆盖未适配的历史。')
+    contentAdapters.set(id, adapter)
+    return () => {
+      if (contentAdapters.get(id) !== adapter) return
+      contentAdapters.delete(id)
+      // Once remote authors have been merged, old whole-model callbacks must
+      // never become the fallback for these collaboration entries.
+      for (const list of [units[id]?.undo, units[id]?.redo]) if (list) {
+        for (let index = list.length - 1; index >= 0; index--) if (adaptedEntries.get(list[index]!)?.adapter === adapter) list.splice(index, 1)
+      }
+    }
+  }
+  function registerWriteGuard(id: string, guard: () => void): () => void {
+    const guards = writeGuards.get(id) ?? new Set<() => void>(); guards.add(guard); writeGuards.set(id, guards)
+    return () => { guards.delete(guard); if (!guards.size && writeGuards.get(id) === guards) writeGuards.delete(id) }
+  }
+  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
 })

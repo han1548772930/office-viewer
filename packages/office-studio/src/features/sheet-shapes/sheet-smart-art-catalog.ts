@@ -4,12 +4,14 @@ import caches from './data/smart-art-templates.json'
 import semantics from './data/smart-art-semantics.json'
 import { sheetShapeDataFromPublic, sheetShapeTextFromPublic } from './sheet-shape-public-input.ts'
 import { normalizeSheetShapeData, SheetShapeError } from './sheet-shape-model.ts'
-import { sheetSmartArtLayoutDefinition } from './sheet-smart-art-program.ts'
+import { evaluateSheetSmartArtProgram, sheetSmartArtLayoutDefinition, type SmartArtProgramBox } from './sheet-smart-art-program.ts'
 import { editSheetShapeText } from './sheet-shape-text-edit.ts'
 import { sheetSmartArtStableId } from './sheet-smart-art-id.ts'
 import { reframeSheetSmartArtTextGeometry } from './sheet-smart-art-presentation.ts'
 import { sheetSmartArtFrameGeometry } from './sheet-smart-art-presentation.ts'
 import { multiplyDrawingAffine } from '../../domain/drawing-affine.ts'
+import { resolveSheetSmartArtStyleProgram } from './sheet-smart-art-style-program.ts'
+import type { SheetSmartArtTheme } from './sheet-smart-art-theme.ts'
 
 export const SHEET_SMART_ART_CATEGORIES = [
   { id: 'list', name: '列表' }, { id: 'process', name: '流程' }, { id: 'cycle', name: '循环' }, { id: 'hierarchy', name: '层次结构' },
@@ -60,11 +62,16 @@ export function sheetSmartArtMatchingCache(data: SheetSmartArtData): { template:
 }
 /** Each cache is an observable reference diagram. It is used only for its exact
  * logical tree; every other tree is evaluated by the independent program engine. */
-export function applySheetSmartArtMatchingCache(data: SheetSmartArtData, preserveStyles = true): SheetSmartArtData | undefined {
+export function applySheetSmartArtMatchingCache(data: SheetSmartArtData, preserveStyles = true, theme?: SheetSmartArtTheme): SheetSmartArtData | undefined {
   const match = sheetSmartArtMatchingCache(data); if (!match) return
   if (data.direction !== (match.template.direction === 'rightToLeft' ? 'rtl' : 'ltr')) return
   const { variant, overlay } = match, order = sheetSmartArtLogicalOrder(data), viewport = cacheFrame(variant), sx = data.viewport.width / viewport.width, sy = data.viewport.height / viewport.height,
-    shapes: Record<string, SheetSmartArtPresentationShape> = {}, presentationOrder: string[] = [], oldByKey = new Map<string, SheetSmartArtPresentationShape[]>(), occurrences = new Map<string, number>()
+    shapes: Record<string, SheetSmartArtPresentationShape> = {}, presentationOrder: string[] = [], oldByKey = new Map<string, SheetSmartArtPresentationShape[]>(), occurrences = new Map<string, number>(), styleLabels = new Map<string, string[]>()
+  if (data.definitions?.quickStyle || data.definitions?.colorStyle) {
+    const graph = evaluateSheetSmartArtProgram(data)
+    const visit = (box: SmartArtProgramBox) => { if (box.styleLabel) { const key = `${box.name}|${box.nodeIds.join('|')}`; styleLabels.set(key, [...styleLabels.get(key) ?? [], box.styleLabel]) }; box.children.forEach(visit) }
+    if (graph) visit(graph.root)
+  }
   for (const shape of Object.values(data.presentationShapes)) { const key = `${shape.name ?? ''}|${shape.role}|${shape.dataNodeIds.join('|')}`; oldByKey.set(key, [...oldByKey.get(key) ?? [], shape]) }
   for (const [index, source] of variant.presentationShapes.entries()) {
     const author = { ...source, ...overlay?.presentationShapes?.[index] }, dataNodeIds = author.nodeIndexes.map(index => order[index]!).filter(Boolean), textNodeIds = (author.textNodeIndexes ?? (author.textSource === 'dataNode' || author.role === 'text' ? author.nodeIndexes : [])).map(index => order[index]!).filter(Boolean),
@@ -72,6 +79,13 @@ export function applySheetSmartArtMatchingCache(data: SheetSmartArtData, preserv
     occurrences.set(key, occurrence + 1)
     const canonical = sheetShapeDataFromPublic(author.shapeData ?? {}), suppliedText = author.shapeText ? sheetShapeTextFromPublic(author.shapeText) : canonical.text
     if (suppliedText) canonical.text = suppliedText
+    const styleLabel = styleLabels.get(`${author.name ?? ''}|${dataNodeIds.join('|')}`)?.[occurrence] ?? previous?.styleReference?.attributes.styleLbl
+    if ((!preserveStyles || !previous) && (data.definitions?.quickStyle || data.definitions?.colorStyle)) {
+      const resolved = resolveSheetSmartArtStyleProgram(data, styleLabel ?? (author.role === 'connector' ? 'sibTrans' : 'node0'), Math.max(0, order.indexOf(dataNodeIds[0] ?? '')), order.length,theme,textNodeIds.map(id=>data.nodes[id]!.text.text).join('\n')), text = canonical.text
+      if (author.role === 'text') delete resolved.fill
+      Object.assign(canonical, resolved)
+      if (text || resolved.text) canonical.text = { ...text, ...resolved.text, text: text?.text ?? '' }
+    }
     if (textNodeIds.length) {
       const first = data.nodes[textNodeIds[0]!]!.text, text = textNodeIds.map(id => data.nodes[id]!.text.text).join('\n')
       const { text: _text, document, runs, ...format } = first
@@ -87,6 +101,7 @@ export function applySheetSmartArtMatchingCache(data: SheetSmartArtData, preserv
     const textGeometry = preserveStyles && previous ? reframeSheetSmartArtTextGeometry(previous, geometry) : undefined
     shapes[id] = { id, ...(author.name ? { name: author.name } : {}), role: author.role, dataNodeIds, source: preserveStyles && previous ? copy(previous.source) : { preset: author.shapeType === 'conn' ? 'straightConnector1' : author.shapeType, ...(author.shapeData?.adjustValues ? { adjustments: copy(author.shapeData.adjustValues) as Record<string, number> } : {}) }, geometry, data: shapeData,
       ...(textGeometry ? { textGeometry } : {}), ...(preserveStyles && previous?.textBodyPadding ? { textBodyPadding: copy(previous.textBodyPadding) } : {}),
+      ...(previous?.styleReference ? { styleReference: copy(previous.styleReference) } : styleLabel ? { styleReference: { operation: 'style', scope: 'diagram', attributes: { styleLbl: styleLabel }, children: [] } } : {}),
       ...(author.textSource ? { textSource: author.textSource } : {}), ...(textNodeIds.length ? { textBindings: textNodeIds.flatMap(nodeId => data.nodes[nodeId]!.text.text.split('\n').map(() => ({ nodeId, paragraphIndex: paragraphIndex++ }))) } : {}) }
     presentationOrder.push(id)
   }

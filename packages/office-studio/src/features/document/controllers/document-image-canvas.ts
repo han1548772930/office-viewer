@@ -1,5 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
+import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import type { DocumentSelection, DocumentImage } from '../model/document-model'
 import { documentImageEntries, type DocumentImagePatch } from '../images/document-image-model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
@@ -49,9 +50,9 @@ export function documentImageCanvasTargetCurrent(target: DocumentImageCanvasTarg
     && input.generation === latest.generation && sameDocumentInputLocation(input.location, latest.location)
 }
 export function documentImageAtPoint(model: DocumentModel, layout: DocumentLayout, x: number, y: number, includeBehindText = false): LayoutImage | undefined {
-  const ids = new Set(documentImageEntries(model).map(entry => entry.imageId))
+  const ids = new Set(documentImageEntries(model).map(entry => entry.imageId)), properties=documentDrawingEffectiveProperties(model)
   const overText = !includeBehindText && layout.lines.some(line => x >= line.x && x <= line.x + line.width && y >= line.y && y <= line.y + line.height)
-  const candidates = layout.images.filter(image => image.objectImage && ids.has(image.blockId) && x >= image.x && x <= image.x + image.width
+  const candidates = layout.images.filter(image => image.objectImage && !image.drawingGroupId && properties.get('image:'+image.blockId)?.selectable!==false && ids.has(image.blockId) && x >= image.x && x <= image.x + image.width
     && y >= image.y && y <= image.y + image.height && (!overText || image.wrappingStyle !== 'behindText')
     && (!image.clip || x >= image.clip.x && x <= image.clip.x + image.clip.width && y >= image.clip.y && y <= image.clip.y + image.clip.height))
     .sort((a, b) => Number(b.wrappingStyle === 'inFrontOfText') - Number(a.wrappingStyle === 'inFrontOfText') || (b.layer ?? 0) - (a.layer ?? 0))

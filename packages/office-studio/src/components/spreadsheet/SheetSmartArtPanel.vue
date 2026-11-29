@@ -12,6 +12,7 @@ import { sheetSmartArtFrameGeometry } from '../../features/sheet-shapes/sheet-sm
 import { shapeWithAffineTransform } from '../../features/sheet-shapes/shape-affine-transform.ts'
 import SheetShapeColor from './SheetShapeColor.vue'
 import SheetSmartArtTextPane from './SheetSmartArtTextPane.vue'
+import { sheetSmartArtNodeCapabilities } from '../../features/sheet-shapes/sheet-smart-art-capabilities.ts'
 const props = defineProps<{ open: boolean; data?: SheetSmartArtData; disabled?: boolean; error?: string; userId?:string }>()
 const emit = defineEmits<{ (event: 'operation', operation: SheetSmartArtOperation): void; (event: 'convert'): void; (event: 'close'): void; (event: 'closed'): void }>()
 let imageTask: AbortController | undefined
@@ -20,6 +21,7 @@ const imageBusy = ref(false), localError = ref(''), selected = ref(''), presenta
   presentationRotation=computed(()=>{const m=presentation.value&&sheetSmartArtFrameGeometry(presentation.value.geometry).matrix;return m?Math.atan2(m.b,m.a)*180/Math.PI:0}),
   nodes = computed(() => { const result: Array<{ value: string; label: string }> = []; const visit = (id: string, depth: number) => { const value = props.data?.nodes[id]; if (value) { result.push({ value: id, label: `${'　'.repeat(depth)}${value.role === 'assistant' ? '助理：' : ''}${value.text.text || '空白节点'}` }); value.childIds.forEach(child => visit(child, depth + 1)) } }; props.data?.rootNodeIds.forEach(id => visit(id, 0)); return result }),
   siblings = computed(() => node.value?.parentId ? props.data?.nodes[node.value.parentId]?.childIds ?? [] : props.data?.rootNodeIds ?? []), index = computed(() => siblings.value.indexOf(selected.value)),
+  capabilities = computed(() => sheetSmartArtNodeCapabilities(props.data, selected.value)),
   layouts = computed(() => SHEET_SMART_ART_CATEGORIES.filter(row => category.value === 'all' || row.id === category.value).map(row => ({ label: row.name, options: SHEET_SMART_ART_GALLERY.filter(item => item.category === row.id).map(item => ({ value: item.galleryId, label: SHEET_SMART_ART_CATALOG.find(row => row.id === item.id)!.name, id: item.id, category: row.id })) }))),
   layoutValue = computed(() => SHEET_SMART_ART_GALLERY.find(item => item.id === props.data?.layout.id && (category.value === 'all' || item.category === category.value))?.galleryId),
   quickNames: Record<string, string> = { flat:'简单填充',outline:'轮廓',subtle:'细微效果',moderate:'适度效果',intense:'强烈效果',bevel:'棱台',inset:'凹陷',cartoon:'卡通',powder:'粉末',brick:'砖块',flatScene:'平面场景',metal:'金属',sunset:'日落',birdEye:'鸟瞰' }
@@ -55,11 +57,11 @@ onScopeDispose(() => imageTask?.abort())
     <Alert v-if="error||localError" type="error" :message="error||localError" show-icon />
     <Form layout="vertical" :disabled="disabled||imageBusy">
       <Tabs :items="[{key:'graphic',label:'创建图形'},{key:'layout',label:'布局'},{key:'style',label:'样式'},{key:'shape',label:'呈现对象'}]">
-        <template #item="{tab}">
+        <template #contentRender="{item:tab}">
           <template v-if="tab.key==='graphic'">
             <FormItem label="节点"><Select v-model:value="selected" :disabled="composing" :options="nodes" /></FormItem>
             <FormItem label="文字窗格"><SheetSmartArtTextPane v-if="data" :data="data" :user-id="userId" :disabled="disabled||imageBusy" :selected="selected" @operation="operation" @select="selected=$event" @composing="composing=$event" /></FormItem>
-            <Space wrap><Button :disabled="data?.layout.supportsAddAfter===false" @click="insert('before')">在前面添加</Button><Button :disabled="data?.layout.supportsAddAfter===false" @click="insert('after')">在后面添加</Button><Button @click="insert('above')">添加上级</Button><Button @click="insert('below')">添加下级</Button><Button :disabled="!node||!data?.layout.supportsAssistant" @click="insert('assistant')">添加助理</Button><Button :disabled="!node" @click="()=>{if(node)operation({kind:'delete',nodeId:node.id})}">删除</Button><Button :disabled="!node?.parentId" @click="()=>{if(node)operation({kind:'promote',nodeId:node.id})}">提升</Button><Button :disabled="index<=0" @click="()=>{if(node)operation({kind:'demote',nodeId:node.id})}">降低</Button><Button :disabled="index<=0" @click="move(-1)">上移</Button><Button :disabled="index<0||index>=siblings.length-1" @click="move(1)">下移</Button></Space>
+            <Space wrap><Button :disabled="!capabilities.canAddAfter" @click="insert('before')">在前面添加</Button><Button :disabled="!capabilities.canAddAfter" @click="insert('after')">在后面添加</Button><Button :disabled="!capabilities.canAddAbove" @click="insert('above')">添加上级</Button><Button :disabled="!capabilities.canAddBelow" @click="insert('below')">添加下级</Button><Button :disabled="!capabilities.canAddAssistant" @click="insert('assistant')">添加助理</Button><Button :disabled="!capabilities.canDelete" @click="()=>{if(node)operation({kind:'delete',nodeId:node.id})}">删除</Button><Button :disabled="!capabilities.canPromote" @click="()=>{if(node)operation({kind:'promote',nodeId:node.id})}">提升</Button><Button :disabled="!capabilities.canDemote" @click="()=>{if(node)operation({kind:'demote',nodeId:node.id})}">降低</Button><Button :disabled="!capabilities.canMoveUp" @click="move(-1)">上移</Button><Button :disabled="!capabilities.canMoveDown" @click="move(1)">下移</Button></Space>
             <FormItem label="文字大小"><InputNumber :value="node?.text.fontSize??14" :min="1" :max="400" :disabled="!node" @change="fontSize" /></FormItem>
             <FormItem><Checkbox :checked="node?.fontSizeMode!=='manual'" :disabled="!node" @change="event=>{if(node)operation({kind:'node',nodeId:node.id,update:{fontSizeMode:event.target.checked?'automatic':'manual'}})}">自动调整字号</Checkbox></FormItem>
             <FormItem label="方向"><Select :value="data?.direction??'ltr'" :options="[{value:'ltr',label:'从左向右'},{value:'rtl',label:'从右向左'}]" @change="direction=>operation({kind:'direction',direction})" /></FormItem>

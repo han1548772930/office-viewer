@@ -26,6 +26,7 @@
     "test:browser:compute": "playwright test --config tests/browser/playwright.config.ts",
     "test:browser:production": "playwright test --config tests/browser/production-office-io.playwright.config.ts",
     "dev": "pnpm run build:wasm:all && pnpm --filter @office-studio/workbench dev",
+    "server": "cargo run --manifest-path services/office-server/Cargo.toml",
     "preview": "pnpm --filter @office-studio/workbench preview"
   },
   "dependencies": {

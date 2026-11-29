@@ -21,6 +21,7 @@ import { sheetShapeDrawingGeometry } from '../features/sheet-shapes/sheet-shape-
 import { sheetShapeDependencyRanges, sheetShapeDependentIds, sheetShapeReferencedIds } from '../features/sheet-shapes/sheet-shape-dependencies.ts'
 import { patchSheetShapeText } from '../features/sheet-shapes/sheet-shape-text-edit.ts'
 import { applySheetSmartArtOperation, layoutSheetSmartArt, type SheetSmartArtOperation } from '../features/sheet-shapes/sheet-smart-art.ts'
+import { sheetSmartArtThemeFromShape } from '../features/sheet-shapes/sheet-smart-art-theme.ts'
 import { registerSheetDrawingPropertiesCommand } from './sheet-drawing-property-commands.ts'
 import { sheetSmartArtStableId } from '../features/sheet-shapes/sheet-smart-art-id.ts'
 
@@ -45,7 +46,7 @@ export interface SheetShapeCommandInput {
   conversionIds?: string[]
   presetId?: string
   smartArtOperations?: SheetSmartArtOperation[]
-  smartArtPrepared?: {data:SheetSmartArtData;authorSignature:string;operationSignature:string}
+  smartArtPrepared?: {data:SheetSmartArtData;authorSignature:string;operationSignature:string;themeSignature:string}
 }
 type ShapeMutationId = typeof SHEET_SHAPE_COMMANDS[keyof typeof SHEET_SHAPE_COMMANDS]
 export function sheetShapeCommandInput(value: unknown): SheetShapeCommandInput {
@@ -89,8 +90,16 @@ function editShape(shape: SheetDrawingShapeDTO, id: ShapeMutationId, input: Shee
   if (id === SHEET_SHAPE_COMMANDS.smartArt || input.smartArtOperations) {
     let smartArt = shape.shapeData?.smartArt
     if (!smartArt || !input.smartArtOperations?.length) throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt命令缺少逻辑图或编辑操作。')
-    if(input.smartArtPrepared){if(input.smartArtPrepared.authorSignature!==sheetSmartArtStableId('smart-art-author',JSON.stringify(smartArt))||input.smartArtPrepared.operationSignature!==sheetSmartArtStableId('smart-art-operations',JSON.stringify(input.smartArtOperations)))throw new SheetShapeError('SHEET_SHAPE_STALE','SmartArt计算作者或操作已变化。');smartArt=normalizeSheetShapeData({version:1,smartArt:input.smartArtPrepared.data}).smartArt!}
-    else{for (const operation of input.smartArtOperations) smartArt = applySheetSmartArtOperation(smartArt, operation,{userId});if (smartArt.structureDirty) smartArt = layoutSheetSmartArt(smartArt,{...smartArt.viewport,userId})}
+    const theme = sheetSmartArtThemeFromShape(shape)
+    if (input.smartArtPrepared) {
+      if (input.smartArtPrepared.authorSignature !== sheetSmartArtStableId('smart-art-author', JSON.stringify(smartArt))
+        || input.smartArtPrepared.operationSignature !== sheetSmartArtStableId('smart-art-operations', JSON.stringify(input.smartArtOperations))
+        || input.smartArtPrepared.themeSignature !== (theme?.sourceSignature ?? '')) throw new SheetShapeError('SHEET_SHAPE_STALE', 'SmartArt计算作者、操作或主题已变化。')
+      smartArt = normalizeSheetShapeData({ version: 1, smartArt: input.smartArtPrepared.data }).smartArt!
+    } else {
+      for (const operation of input.smartArtOperations) smartArt = applySheetSmartArtOperation(smartArt, operation, { userId, theme })
+      if (smartArt.structureDirty) smartArt = layoutSheetSmartArt(smartArt, { ...smartArt.viewport, userId, theme })
+    }
     return patchSheetShape(shape, { shapeData: { ...shape.shapeData!, smartArt } }, axes)
   }
   if (id === SHEET_SHAPE_COMMANDS.quickStyle) return patchSheetShape(shape, { shapeData: applySheetShapeQuickStyle(shape.shapeData, input.presetId ?? input.value ?? '', shape.shapeData?.connector || shape.source.kind === 'preset' && /(?:^line|Connector)/.test(shape.source.preset) ? 'line' : 'shape') }, axes)

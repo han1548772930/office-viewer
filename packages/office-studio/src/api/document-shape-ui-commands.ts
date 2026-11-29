@@ -7,7 +7,6 @@ import { FDocument } from './facade'
 import { assertDocumentShapeRequestData } from './document-shape-command-host'
 import { DOCUMENT_SHAPE_UI_COMMANDS as UI, requestDocumentShapeEditor, type DocumentShapeUiRequest } from './document-shape-editors'
 import { cloneModel } from '../domain/serialization'
-import { documentSegmentIdForHost } from './document-segments'
 import { documentModelForBlockHost } from '../features/document/services/document-block-host'
 import { documentId, collapsedSelection, textTargets } from '../features/document/model/document-model'
 import { sameDocumentInputLocation } from '../features/document/model/document-input-session'
@@ -19,17 +18,20 @@ import { SHEET_SHAPE_CATALOG, sheetShapeDefaultData } from '../features/sheet-sh
 import { applySheetShapeQuickStyle } from '../features/sheet-shapes/sheet-shape-quick-styles'
 import { patchSheetShapeText } from '../features/sheet-shapes/sheet-shape-text-edit'
 import type { SheetShapeText } from '../domain/sheet-shapes'
+import type { SheetShapeCreateInput } from '../features/sheet-shapes/sheet-shape-authoring'
 
 export type DocumentShapeUiInput = { unitId?: string; shapeId?: string; expectedRevision?: number; expectedHistoryGeneration?: number; value?: string; close?: boolean;
-  create?: { catalogId?: string }; presetId?: string; textPatch?: Partial<SheetShapeText> }
+  create?: SheetShapeCreateInput; presetId?: string; textPatch?: Partial<SheetShapeText> }
 export function planDocumentShapeUiMutation(model: DocumentModel,selection: DocumentSelection,id:string,raw:unknown,userId:string):DocumentShapeCommand|null {
   assertDocumentShapeRequestData(raw??{})
   const input=JSON.parse(JSON.stringify(raw??{})) as DocumentShapeUiInput
-  if(id===UI.insert&&input.create?.catalogId){const entry=SHEET_SHAPE_CATALOG.flatMap(group=>group.entries).find(entry=>entry.id===input.create!.catalogId)
-    if(!entry)throw new RangeError('形状目录项不存在。')
+  if(id===UI.insert&&input.create){const create=input.create,entry=create.catalogId?SHEET_SHAPE_CATALOG.flatMap(group=>group.entries).find(entry=>entry.id===create.catalogId):undefined
+    if(create.catalogId&&!entry)throw new RangeError('形状目录项不存在。')
     const point=selection.focus
-    return {id:'doc.command.insert-shape',shapeId:documentId('shape'),shapeType:entry.preset,shapeData:sheetShapeDefaultData(entry),
-      placement:{wrappingStyle:'inline',anchor:{paragraphId:point.cellBlockId??point.blockId,position:'offset',offset:point.offset}}}}
+    return {id:'doc.command.insert-shape',shapeId:documentId('shape'),shapeType:entry?.preset??create.preset??'rect',shapeData:create.shapeData??(entry?sheetShapeDefaultData(entry):undefined),
+      ...(create.source?{source:create.source}:{}),...(create.name!==undefined?{name:create.name}:{}),...(create.description!==undefined?{description:create.description}:{}),
+      ...(create.visible!==undefined?{visible:create.visible}:{}),...(create.selectable!==undefined?{selectable:create.selectable}:{}),
+      transform:{width:create.width??160,height:create.height??100,rotation:create.rotation??0},placement:{wrappingStyle:'inline',anchor:{paragraphId:point.cellBlockId??point.blockId,position:'offset',offset:point.offset}}}}
   if(![UI.quick,UI.changeType,UI.textPatch].some(value=>value===id))return null
   const shape=model.shapes?.find(shape=>shape.id===input.shapeId)
   if(!shape)throw new RangeError('请先选择一个形状。')

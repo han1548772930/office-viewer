@@ -7,67 +7,102 @@ import { sheetShapeMediaKey, sheetShapePictureResources } from '../../sheet-shap
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { documentShapePermissionTargets } from './document-shape-permissions'
 import { resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { documentDrawingEffectiveProperties } from './document-drawing-state'
 
-export interface DocumentShapeRasterSource { shape: DocumentLayoutShape; raster: SheetShapeRaster }
+export interface DocumentShapeRasterSource { shape: DocumentLayoutShape; raster: SheetShapeRaster; rank?: number }
 export type DocumentShapeRasterSources = ReadonlyMap<string, DocumentShapeRasterSource>
+export interface DocumentShapeRasterSyncOptions { pages?: ReadonlySet<number>; dpr?: number; hostDocument?: Document }
 interface Entry extends DocumentShapeRasterSource { signature: string }
 /** Host-local, bounded Canvas raster owner. Render backends consume the same
  * image commands; the author model and its geometry never become bitmaps. */
 export class DocumentShapeRasterOwner {
   private entries = new Map<string, Entry>()
   private media = new Map<string, HTMLImageElement>()
-  private pending = new Set<string>()
+  private mediaBytes = new Map<string, number>()
+  private mediaErrors = new Map<string, string>()
+  private rasterErrors = new Map<string, string>()
+  private pending = new Map<string, Promise<void>>()
+  private finishMedia = new Map<string, () => void>()
   private generation = 0
   private version = 0
   private disposed = false
   constructor(private readonly changed: () => void = () => {}, private readonly failed: (message: string) => void = () => {},
     private readonly maximumBytes = 96 * 1024 * 1024) {}
-  sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, permission?: DocumentPermissionContext): void {
+  sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, permission?: DocumentPermissionContext, options: DocumentShapeRasterSyncOptions = {}): void {
     if (this.disposed) return
-    const scale = viewport.zoom / 100, visiblePages = new Set(layout.pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
+    const scale = viewport.zoom / 100, dpr = options.dpr ?? Math.max(1, Math.min(2, (globalThis.devicePixelRatio ?? 1) * scale)), visiblePages = options.pages ?? new Set(layout.pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
       && (page.y + page.height) * scale >= viewport.scrollTop - 64).map(page => page.index))
-    const all = documentLayoutShapes(layout), visible = all.filter(shape => visiblePages.has(shape.page)
+    const properties = documentDrawingEffectiveProperties(model), all = documentLayoutShapes(layout).map(shape => properties.get('shape:' + shape.shape.id)?.selectable === false ? { ...shape, shape: { ...shape.shape, selectable: false } } : shape),
+      visible = all.filter(shape => visiblePages.has(shape.page) && properties.get('shape:' + shape.shape.id)?.visible !== false
       && (!permission || resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', documentShapePermissionTargets(model, shape.shape.id)).allowed))
-    const resourceKeys = new Set<string>(), generation = this.generation
-    for (const resource of sheetShapePictureResources(visible.map(item => item.shape))) {
-      const key = sheetShapeMediaKey(resource); resourceKeys.add(key)
-      if (this.media.has(key)) continue
-      const image = new Image(); this.media.set(key, image); this.pending.add(key)
-      image.onload = () => { if (!this.disposed && generation === this.generation && this.media.get(key) === image) { this.pending.delete(key); this.invalidate(); this.changed() } }
-      image.onerror = () => { if (!this.disposed && generation === this.generation && this.media.get(key) === image) { this.pending.delete(key); this.failed('形状图片填充加载失败。'); this.changed() } }
+    const resources = sheetShapePictureResources(visible.map(item => item.shape)), resourceKeys = new Set(resources.map(sheetShapeMediaKey)), generation = this.generation
+    for (const [key, image] of this.media) if (!resourceKeys.has(key)) {
+      image.onload = image.onerror = null; image.src = ''; this.media.delete(key); this.mediaBytes.delete(key); this.finishMedia.get(key)?.()
+    }
+    for (const key of this.mediaErrors.keys()) if (!resourceKeys.has(key)) this.mediaErrors.delete(key)
+    for (const resource of resources) {
+      const key = sheetShapeMediaKey(resource)
+      if (this.media.has(key) || this.mediaErrors.has(key)) continue
+      const bytes = resource.width * resource.height * 4
+      if (bytes + this.estimatedBytes > this.maximumBytes) this.invalidate()
+      const reserved = this.estimatedBytes
+      if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes + reserved > this.maximumBytes) {
+        const message = '形状图片填充超过解码内存预算。'; this.mediaErrors.set(key, message); this.failed(message); continue
+      }
+      const image = options.hostDocument?.createElement('img') ?? new Image()
+      this.media.set(key, image); this.mediaBytes.set(key, bytes)
+      this.pending.set(key, new Promise<void>(resolve => { this.finishMedia.set(key, () => { this.pending.delete(key); this.finishMedia.delete(key); resolve() }) }))
+      const finish = (message?: string) => {
+        if (this.disposed || generation !== this.generation || this.media.get(key) !== image) return
+        image.onload = image.onerror = null; this.finishMedia.get(key)?.()
+        if (message) { this.mediaErrors.set(key, message); this.mediaBytes.delete(key); image.src = ''; this.failed(message) }
+        this.invalidate(); this.changed()
+      }
+      image.onload = () => finish(image.naturalWidth === resource.width && image.naturalHeight === resource.height ? undefined : '形状图片填充的实际尺寸与作者资源不一致。')
+      image.onerror = () => finish('形状图片填充加载失败。')
       image.src = resource.source
     }
-    for (const [key, image] of this.media) if (!resourceKeys.has(key)) { image.onload = image.onerror = null; image.src = ''; this.media.delete(key); this.pending.delete(key) }
-    const retained = new Set<string>(); let bytes = 0
+    this.rasterErrors.clear()
+    const retained = new Set<string>(); let bytes = [...this.mediaBytes.values()].reduce((sum, value) => sum + value, 0)
     for (const shape of visible) {
       const shapes = all.filter(other => other.page === shape.page && sameDocumentBlockHost(other.shape.placement.host, shape.shape.placement.host))
         .map(other => ({ ...other.shape, geometry: other.geometry }))
       const projected = { ...shape.shape, geometry: shape.geometry }
-      const signature = JSON.stringify([projected, shapes.filter(item => shape.shape.shapeData?.connector && item.id !== projected.id), scale])
+      const signature = JSON.stringify([projected, shapes.filter(item => shape.shape.shapeData?.connector && item.id !== projected.id), scale, dpr])
+      const signatureBytes = signature.length * 2
+      if (signatureBytes + bytes > this.maximumBytes) { const message = '形状作者场景超过缓存预算。'; this.rasterErrors.set(shape.key, message); this.failed(message); continue }
       let entry = this.entries.get(shape.key)
       if (entry?.signature !== signature) { entry?.raster.dispose(); this.entries.delete(shape.key); entry = undefined }
       if (!entry) {
         const resources = sheetShapePictureResources([projected])
-        if (resources.some(resource => this.pending.has(sheetShapeMediaKey(resource)))) continue
+        if (resources.some(resource => this.pending.has(sheetShapeMediaKey(resource)) || this.mediaErrors.has(sheetShapeMediaKey(resource)))) continue
         try {
-          const raster = renderSheetShapeRaster(projected, { hostOffset: { x: 0, y: 0 }, dpr: Math.max(1, Math.min(2, (globalThis.devicePixelRatio ?? 1) * scale)),
-            maxWorkingBytes: Math.max(0, this.maximumBytes - bytes), sourceVersion: ++this.version, connectors: { shapes },
+          const raster = renderSheetShapeRaster(projected, { hostOffset: { x: 0, y: 0 }, dpr,
+            maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion: ++this.version, connectors: { shapes },
             imageSource: resource => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } })
-          entry = { shape, raster, signature }; this.entries.set(shape.key, entry)
-        } catch (error) { this.failed(error instanceof Error ? error.message : String(error)); continue }
+          entry = { shape, raster, signature, rank: properties.get('shape:'+shape.shape.id)?.rank }; this.entries.set(shape.key, entry)
+        } catch (error) { const message = error instanceof Error ? error.message : String(error); this.rasterErrors.set(shape.key, message); this.failed(message); continue }
       }
-      bytes += entry.raster.bytes
-      if (bytes > this.maximumBytes) { entry.raster.dispose(); this.entries.delete(shape.key); this.failed('可见形状绘制超出内存预算。'); continue }
-      entry.shape = shape; retained.add(shape.key)
+      bytes += entry.raster.bytes + signatureBytes
+      if (bytes > this.maximumBytes) { entry.raster.dispose(); this.entries.delete(shape.key); const message = '可见形状绘制超出内存预算。'; this.rasterErrors.set(shape.key, message); this.failed(message); continue }
+      entry.shape = shape; entry.rank=properties.get('shape:'+shape.shape.id)?.rank; retained.add(shape.key)
     }
     for (const [key, entry] of this.entries) if (!retained.has(key)) { entry.raster.dispose(); this.entries.delete(key) }
   }
   sources(): DocumentShapeRasterSources { return this.entries }
+  get estimatedBytes(): number { return [...this.mediaBytes.values()].reduce((sum, value) => sum + value, 0) + [...this.entries.values()].reduce((sum, entry) => sum + entry.raster.bytes + entry.signature.length * 2, 0) }
+  async ready(): Promise<void> {
+    while (this.pending.size) await Promise.all(this.pending.values())
+    if (this.disposed) throw new Error('文档形状绘制已释放。')
+    const message = this.mediaErrors.values().next().value ?? this.rasterErrors.values().next().value
+    if (message) throw new Error(message)
+  }
   private invalidate(): void { for (const entry of this.entries.values()) entry.raster.dispose(); this.entries.clear() }
   clear(): void {
     this.generation++; this.invalidate()
     for (const image of this.media.values()) { image.onload = image.onerror = null; image.src = '' }
-    this.media.clear(); this.pending.clear()
+    for (const finish of [...this.finishMedia.values()]) finish()
+    this.media.clear(); this.mediaBytes.clear(); this.mediaErrors.clear(); this.rasterErrors.clear()
   }
   dispose(): void { this.clear(); this.disposed = true }
 }

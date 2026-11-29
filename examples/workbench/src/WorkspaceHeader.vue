@@ -7,7 +7,7 @@ import { theme } from 'antdv-next'
 import type { ExportTask, WorkspaceKind } from './workspace-file-operations'
 import { isRibbonVariant, RIBBON_VARIANTS, supportedOfficeLocales, WORKBENCH_ACCENTS, WORKBENCH_CHROME, WORKBENCH_ZOOMS, type OfficeLocale, type RibbonVariant, type WorkbenchAccent, type WorkbenchChrome, type WorkbenchZoom } from '@office-studio/office-studio'
 
-export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'open' | 'save' | 'export' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export'
+export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'open' | 'save' | 'export' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export' | 'service'
 const props = defineProps<{
   activeKind: WorkspaceKind
   fileName: string
@@ -100,13 +100,14 @@ const menuItems = computed<MenuProps['items']>(() => [
   ...(props.parserStatus === 'loading' ? [{ key: 'cancel-import', label: t('workspace.cancel-import') }] : []),
   ...(props.exportTask ? [{ key: 'cancel-export', label: t('workspace.cancel-export') }] : []),
   { type: 'divider' },
+  { key: 'service', label: '协作与版本' },
   { key: 'diagnostics', label: `${t('workspace.diagnostics')}${props.diagnosticCount ? ` (${props.diagnosticCount})` : ''}` },
 ])
 const statusText = computed(() => props.exportTask?.message || (props.parserStatus === 'loading' ? props.parserMessage : props.modified ? t('workspace.unsaved') : t('workspace.saved')))
 
 function onMenuClick(info: { key: string | number }): void {
   const key = String(info.key)
-  if (key === 'new-workbook' || key === 'new-document' || key === 'open' || key === 'save' || key === 'export' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export') {
+  if (key === 'new-workbook' || key === 'new-document' || key === 'open' || key === 'save' || key === 'export' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export' || key === 'service') {
     fileMenuOpen.value = false
     emit('action', key)
   }

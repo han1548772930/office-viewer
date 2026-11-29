@@ -24,8 +24,9 @@ function setProperty(rect: SmartArtRect, key: string, value: number, metrics: Re
 }
 const descendants = (box: SmartArtProgramBox): SmartArtProgramBox[] => box.children.flatMap(child => [child, ...descendants(child)])
 function targets(box: SmartArtProgramBox, instruction: SheetSmartArtInstruction, reference = false): SmartArtProgramBox[] {
-  const attributes = instruction.attributes, name = attributes[reference ? 'refForName' : 'forName'], axis = attributes[reference ? 'refFor' : 'for'], kind = attributes[reference ? 'refPtType' : 'ptType'], candidates = name ? [box, ...descendants(box)].filter(value => value.name === name) : axis === 'des' ? descendants(box) : axis === 'ch' ? box.children : [box]
-  return candidates.filter(value => !kind || kind === 'all' || kind === 'node' && (value.point.kind === 'node' || value.point.kind === 'asst') || value.point.kind === kind || kind === 'nonAsst' && value.point.kind === 'node')
+  const attributes = instruction.attributes, name = attributes[reference ? 'refForName' : 'forName'], axis = attributes[reference ? 'refFor' : 'for'], kind = attributes[reference ? 'refPtType' : 'ptType'],
+    candidates = axis === 'des' ? descendants(box) : axis === 'ch' ? box.children : [box]
+  return candidates.filter(value => (!name || value.name === name) && (!kind || kind === 'all' || kind === 'node' && (value.point.kind === 'node' || value.point.kind === 'asst') || value.point.kind === kind || (kind === 'nonAsst' || kind === 'norm') && value.point.kind === 'node' || kind === 'nonNorm' && value.point.kind !== 'node'))
 }
 /** Resolve the active named coordinate graph. All standard scalar constraints
  * are retained, including user variables, offsets, margins and font metrics. */
@@ -36,9 +37,14 @@ function constrain(box: SmartArtProgramBox, parent: SmartArtRect, local: Map<Sma
     for (const instruction of constraints) {
       const p = instruction.attributes, type = p.type; if (!type || onlyMetrics && !scalar(type) && !type.startsWith('user') && !type.endsWith('Off')) continue
       const selected = targets(box, instruction), references = targets(box, instruction, true), explicit = p.val === undefined ? undefined : Number(p.val), factor = numeric(p.fact, 1)
+      // INF represents an unconstrained extent, and NaN an absent numerical
+      // request. Neither may fall through to an unrelated parent dimension.
+      if (explicit !== undefined && !Number.isFinite(explicit)) continue
       for (const [index, value] of selected.entries()) {
         const targetRect = rect(value); if (!targetRect) continue
-        const ref = references[index] ?? references[0] ?? box, refRect = rect(ref) ?? own, old = property(targetRect, type, measure(value)), desired = explicit !== undefined && Number.isFinite(explicit) ? explicit : property(refRect, p.refType ?? type, measure(ref)) * factor,
+        const matching = references.filter(ref => ref.point.id === value.point.id), ref = matching[index] ?? matching[0] ?? references[index] ?? references[0]
+        if (explicit === undefined && (!ref || !rect(ref))) continue
+        const refRect = ref ? rect(ref)! : own, old = property(targetRect, type, measure(value)), desired = explicit ?? property(refRect, p.refType ?? type, measure(ref!)) * factor,
           op = p.op ?? 'equ', next = op === 'lte' ? Math.min(old, desired) : op === 'gte' ? Math.max(old, desired) : desired
         setProperty(targetRect, type, next, measure(value)); delta = Math.max(delta, Math.abs(old - next))
       }
@@ -77,18 +83,24 @@ export function layoutSheetSmartArtProgramGeometry(root: SmartArtProgramBox, vie
       }
     } else if (algorithm === 'snake') {
       const columnFlow = p.flowDir === 'col', itemAspect = children.reduce((sum, child) => sum + intrinsic(child), 0) / Math.max(1, n), fixed = p.bkpt === 'fixed' ? Math.max(1, Math.floor(numeric(p.bkPtFixedVal, 1))) : undefined,
-        columns = columnFlow ? Math.ceil(n / (fixed ?? Math.max(1, Math.ceil(Math.sqrt(n * frame.height / frame.width * itemAspect))))) : fixed ?? Math.max(1, Math.ceil(Math.sqrt(n * frame.width / frame.height / positive(itemAspect)))), rows = Math.max(1, Math.ceil(n / Math.max(1, columns))), width = positive((frame.width - gap * (columns - 1)) / columns), height = positive((frame.height - gap * (rows - 1)) / rows), grow = p.grDir ?? 'tL'
+        hasExtent = box.constraints.some(instruction => instruction.attributes.type === (columnFlow ? 'h' : 'w') && targets(box, instruction).some(value => value !== box)),
+        canvasLimit = p.bkpt === 'endCnv' && hasExtent ? Math.max(1, Math.floor(((columnFlow ? frame.height : frame.width) + gap) / positive(Math.max(...children.map(child => columnFlow ? local.get(child)!.height : local.get(child)!.width), .01) + gap))) : undefined,
+        perLine = fixed ?? canvasLimit, columns = Math.max(1, columnFlow ? Math.ceil(n / (perLine ?? Math.max(1, Math.ceil(Math.sqrt(n * frame.height / frame.width * itemAspect))))) : perLine ?? Math.max(1, Math.ceil(Math.sqrt(n * frame.width / frame.height / positive(itemAspect))))),
+        rows = Math.max(1, Math.ceil(n / columns)), width = positive((frame.width - gap * (columns - 1)) / columns), height = positive((frame.height - gap * (rows - 1)) / rows), grow = p.grDir ?? 'tL'
       for (const [index, child] of children.entries()) {
         let col = columnFlow ? Math.floor(index / rows) : index % columns, row = columnFlow ? index % rows : Math.floor(index / columns)
         if (p.contDir === 'revDir' && (columnFlow ? col : row) % 2) { if (columnFlow) row = rows - row - 1; else col = columns - col - 1 }
         if (grow.endsWith('R')) col = columns - col - 1; if (grow.startsWith('b')) row = rows - row - 1
-        local.set(child, { left: col * (width + gap), top: row * (height + gap), width, height })
+        const count = Math.min(columnFlow ? rows : columns, n - (columnFlow ? Math.floor(index / rows) * rows : Math.floor(index / columns) * columns)), missing = (columnFlow ? rows : columns) - count,
+          aligned = p.off === 'ctr' ? missing * (columnFlow ? height + gap : width + gap) / 2 : 0
+        local.set(child, { left: col * (width + gap) + (columnFlow ? 0 : grow.endsWith('R') ? -aligned : aligned), top: row * (height + gap) + (columnFlow ? grow.startsWith('b') ? -aligned : aligned : 0), width, height })
       }
     } else if (algorithm === 'cycle') {
-      const centerName = p.ctrShpMap, center = children.find(child => child.name === centerName), orbit = children.filter(child => child !== center), diameter = Math.min(frame.width, frame.height), extent = Math.min(diameter / 2.8, diameter / Math.max(2.8, orbit.length / 2)),
+      const centerName = p.ctrShpMap, center = centerName === 'fNode' ? children.find(child => child.algorithm.type !== 'conn' && child.point.kind !== 'parTrans' && child.point.kind !== 'sibTrans') : centerName && centerName !== 'none' ? children.find(child => child.name === centerName) : undefined,
+        orbit = children.filter(child => child !== center), diameter = Math.min(frame.width, frame.height), extent = Math.min(diameter / 2.8, diameter / Math.max(2.8, orbit.length / 2)),
         rx = positive((frame.width - extent) / 2), ry = positive((frame.height - extent) / 2), start = numeric(p.stAng, -90) * Math.PI / 180, span = numeric(p.spanAng, 360) * Math.PI / 180, closed = Math.abs(Math.abs(span) - Math.PI * 2) < .001, denominator = Math.max(1, orbit.length - (closed ? 0 : 1))
       for (const [index, child] of orbit.entries()) { const angle = start + span * index / denominator, aspect = intrinsic(child), width = extent, height = Math.min(extent / aspect, frame.height); local.set(child, { left: frame.width / 2 + Math.cos(angle) * rx - width / 2, top: frame.height / 2 + Math.sin(angle) * ry - height / 2, width, height, ...(p.rotPath === 'alongPath' ? { rotation: angle * 180 / Math.PI + 90 } : {}) }) }
-      if (center) local.set(center, { left: (frame.width - extent) / 2, top: (frame.height - extent) / 2, width: extent, height: extent })
+      if (center) { const requested = local.get(center)!, width = Math.min(requested.width, extent), height = Math.min(requested.height, extent / intrinsic(center)); local.set(center, { left: (frame.width - width) / 2, top: (frame.height - height) / 2, width, height }) }
     } else if (algorithm === 'hierRoot') {
       const level = (child: SmartArtProgramBox) => { let point = child.point, depth = 0; while (point.parentId && point.kind !== 'doc') { depth++; const ancestor = findPoint(root, point.parentId); if (!ancestor) break; point = ancestor }; return depth }, levels = new Map<number, SmartArtProgramBox[]>()
       for (const child of children) { const depth = level(child); levels.set(depth, [...levels.get(depth) ?? [], child]) }
@@ -116,7 +128,16 @@ export function layoutSheetSmartArtProgramGeometry(root: SmartArtProgramBox, vie
     }
     if (box.algorithm.type === 'composite') for (const child of nested) {
       const requested = local.get(child)!, old = previous.get(child)!
-      if (Math.max(Math.abs(requested.left - old.left), Math.abs(requested.top - old.top), Math.abs(requested.width - old.width), Math.abs(requested.height - old.height)) > .0001) transform(child, { ...requested, left: requested.left + frame.left, top: requested.top + frame.top })
+      if (Math.max(Math.abs(requested.left - old.left), Math.abs(requested.top - old.top), Math.abs(requested.width - old.width), Math.abs(requested.height - old.height)) > .0001) {
+        const before = { ...bounds.get(child)! }, desired = { ...requested, left: requested.left + frame.left, top: requested.top + frame.top }
+        transform(child, desired)
+        // moveWith is a placement dependency; attached accents/text retain
+        // their local offset when the named layout node is repositioned.
+        const dx = desired.left - before.left, dy = desired.top - before.top
+        if (dx || dy) for (const dependent of nested) if (dependent.moveWith === child.name && dependent !== child && dependent.point.id === child.point.id && !descendants(child).includes(dependent)) {
+          const current = bounds.get(dependent)!; transform(dependent, { ...current, left: current.left + dx, top: current.top + dy })
+        }
+      }
     }
     for (const child of box.children) refine(child)
   }

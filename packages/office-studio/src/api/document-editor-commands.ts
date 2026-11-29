@@ -74,6 +74,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.remove-chart': '删除图表',
   'doc.command.group-drawings': '组合绘图',
   'doc.command.ungroup-drawings': '取消绘图组合',
+  'doc.command.remove-drawings': '删除绘图',
   'doc.command.transform-drawings': '变换绘图',
   'doc.command.arrange-drawings': '调整绘图层级',
   'doc.command.update-image': '编辑图片',

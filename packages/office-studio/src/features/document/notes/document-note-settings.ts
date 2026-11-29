@@ -2,6 +2,9 @@ import type { DocumentContentControl, DocumentEndnoteSettings, DocumentFootnoteS
 import { cloneModel } from '../../../domain/serialization'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from '../services/section-header-footer'
 import { appendDocumentNoteContentControls, appendDocumentNoteDrawingContent, assertDocumentNoteSerializable, prepareDocumentNoteContentWithControls, validateDocumentNoteContent } from './document-note-content'
+import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
+import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
+import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 import type { DocumentNoteDecorationControls, DocumentNoteKind } from './document-note-types'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, documentNoteDecorationSourceIdentity,
   DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
@@ -135,6 +138,9 @@ export function setDocumentNoteSettings(model: DocumentModel, kind: DocumentNote
     }
   }
   if (JSON.stringify(model) === JSON.stringify(candidate)) return false
+  if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
+  if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
+  reconcileDocumentDrawingOwners(model, candidate)
   validateDocumentContentControlRanges(candidate)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)

@@ -7,7 +7,7 @@ import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocument, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
-import { cloneDocument, marksAtPoint, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
+import { cloneDocument, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -66,6 +66,7 @@ import { appendDocumentWatermarkScene } from '../../features/document/rendering/
 import { useDocumentWatermarkCanvas } from './use-document-watermark-canvas'
 import { useDocumentAuthorWatermark } from './use-document-author-watermark'
 import { useDocumentShapeRaster } from './use-document-shape-raster'
+import { useDocumentChartRender } from './use-document-chart-render'
 import { assertDocumentShapeEditable, type DocumentShapeCommand } from '../../features/document/commands/document-shape-commands'
 import DocumentShapeOverlay from './DocumentShapeOverlay.vue'
 import { documentShapeWrapPlacement } from './document-shape-ribbon'
@@ -74,7 +75,8 @@ import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingSelec
   type DocumentCanvasDrawing,type DocumentDrawingCanvasRequest} from '../../features/document/controllers/document-drawing-canvas'
 import type {DocumentDrawingRef} from '../../domain/document-shapes'
 import {drawingRefKey} from '../../features/drawing-groups/drawing-group-model'
-import {drawingAffinePoint,invertDrawingAffine,multiplyDrawingAffine} from '../../domain/drawing-affine'
+import {invertDrawingAffine,multiplyDrawingAffine} from '../../domain/drawing-affine'
+import {cloneModel} from '../../domain/serialization'
 import {documentShapeCanvasHandles} from '../../features/document/controllers/document-shape-canvas'
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
@@ -234,11 +236,13 @@ const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.wa
   user: () => props.watermarkUser ?? {}, permission: () => props.permissionContext })
 const shapeRaster = useDocumentShapeRaster({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
+const chartRender = useDocumentChartRender({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
 const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
 const drawingObjects=computed(()=>documentDrawingCanvasObjects(props.model,layout.value,props.host)),selectedDrawings=computed(()=>documentDrawingSelectedObjects(drawingObjects.value,props.selectedDrawingRefs??[])),
-  drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;input?:DocumentInputSession;selection:DocumentSelection;start:{x:number;y:number};handle?:'nw'|'ne'|'sw'|'se'|'rotate';pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
+  drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;host?:DocumentAuxiliaryBlockHost;input?:DocumentInputSession;selection:DocumentSelection;drawingSelection:DocumentDrawingRef[];start:{x:number;y:number};handle?:'nw'|'ne'|'sw'|'se'|'rotate';pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
 const drawingPreview=computed(()=>drawingGesture.value&&drawingGeometryPreview.value?{refs:[drawingGesture.value.object.ref],transform:multiplyDrawingAffine(drawingGeometryPreview.value.matrix,invertDrawingAffine(drawingGesture.value.object.geometry.matrix))}:undefined)
-function drawingsEditable(){return !composing.value&&!storyComposing.value&&documentDrawingEditable(editingModel.value,props.selectedDrawingRefs??[],props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})}
+function drawingsEditable(){return active&&!disposed&&!legacyStoryActive.value&&!composing.value&&!storyComposing.value&&documentDrawingEditable(editingModel.value,props.selectedDrawingRefs??[],props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})}
 function drawingDispatch(command:DocumentCommand){if(drawingsEditable())emit('drawing-command',documentDrawingCanvasRequest(props.model,props.selection,command,props.host,props.captureInputSession?.(props.model)))}
 function drawingGroup(){try{drawingDispatch(documentDrawingGroupCommand(editingModel.value,layout.value,drawingObjects.value,[...(props.selectedDrawingRefs??[])]))}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
 function drawingUngroup(){try{drawingDispatch(documentDrawingUngroupCommand(editingModel.value,layout.value,drawingObjects.value,props.selectedDrawingRefs??[]))}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
@@ -252,10 +256,10 @@ function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boole
   if(at>=0&&additive)selection.splice(at,1);else if(at<0)selection.push(hit.ref)
   event.preventDefault();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag();emit('shape-selection',undefined);emit('image-selection',undefined);emit('drawing-selection',selection)
   if(!additive&&documentDrawingEditable(editingModel.value,[hit.ref],props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})){
-    drawingGesture.value={object:hit,source:props.model,input:props.captureInputSession?.(props.model),selection:cloneDocumentSelection(props.selection),start:point,pointerId:event.pointerId,...(handle?{handle}:{})};scrollRef.value?.setPointerCapture(event.pointerId)}
+    drawingGesture.value={object:hit,source:props.model,...(props.host?{host:cloneModel(props.host)}:{}),input:props.captureInputSession?.(props.model),selection:cloneDocumentSelection(props.selection),drawingSelection:cloneModel(selection),start:point,pointerId:event.pointerId,...(handle?{handle}:{})};scrollRef.value?.setPointerCapture(event.pointerId)}
   focus();requestDraw();return true
 }
-function drawingGestureCurrent(){const gesture=drawingGesture.value,latest=props.captureInputSession?.(props.model);return !!gesture&&gesture.source===props.model&&JSON.stringify(gesture.selection)===JSON.stringify(props.selection)&&(!props.captureInputSession||!!gesture.input?.valid&&!!latest?.valid&&gesture.input.generation===latest.generation&&gesture.input.modelRevision===latest.modelRevision&&sameDocumentInputLocation(gesture.input.location,latest.location))}
+function drawingGestureCurrent(){const gesture=drawingGesture.value,latest=props.captureInputSession?.(props.model);return !!gesture&&drawingsEditable()&&gesture.source===props.model&&sameDocumentBlockHost(gesture.host,props.host)&&JSON.stringify(gesture.drawingSelection)===JSON.stringify(props.selectedDrawingRefs??[])&&JSON.stringify(gesture.selection)===JSON.stringify(props.selection)&&(!props.captureInputSession||!!gesture.input?.valid&&!!latest?.valid&&gesture.input.generation===latest.generation&&gesture.input.modelRevision===latest.modelRevision&&sameDocumentInputLocation(gesture.input.location,latest.location))}
 function drawingPointerMove(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(!drawingGestureCurrent()){cancelDrawingGesture();return true}const point=coordinatesFromEvent(event);if(point)drawingGeometryPreview.value=documentDrawingGestureGeometry(gesture.object.geometry,gesture.start,point,gesture.handle,event.shiftKey);event.preventDefault();requestDraw();return true}
 function drawingPointerUp(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(event.type==='pointerup')drawingPointerMove(event);const geometry=drawingGeometryPreview.value,current=drawingGestureCurrent();cancelDrawingGesture();if(event.type==='pointerup'&&current&&geometry&&JSON.stringify(geometry)!==JSON.stringify(gesture.object.geometry))drawingDispatch(documentDrawingTransformCommand(editingModel.value,layout.value,gesture.object,geometry));return true}
 const canvasShape = computed(() => [...shapeRaster.sources.value.values()].map(value => value.shape).find(shape => shape.shape.id === props.selectedShapeId
@@ -348,7 +352,7 @@ function fontsChanged() {
   fontVersion++; fontsReady = fontSet?.status !== 'loading'
   // Widths cached for fallback fonts cannot serve a new font generation.
   measurer = createTextMeasurer(hostRef.value?.ownerDocument)
-  if (!disposed && active) relayout()
+  if (!disposed && active) { shapeRaster.invalidate(); chartRender.invalidate(); relayout() }
 }
 const { inputValue: storyInputValue, composing: storyComposing, bridgeVersion: storyBridgeVersion, storyRange, storyEventIsCurrent, syncStorySelection, focusStory, storyInputChanged,
   captureStoryInput, storyCompositionStart, storyCompositionEnd, storyFocused, cancelStoryInput } = useDocumentStoryInput(props, {
@@ -661,8 +665,10 @@ watch(tablePreview, requestDraw)
 watch(watermarkCanvas.sceneOptions, requestDraw)
 watch(authorWatermarkCanvas.sources, requestDraw)
 watch(shapeRaster.sources, requestDraw)
+watch(chartRender.sources, requestDraw)
 watch(() => props.selectedShapeId, requestDraw)
-watch(()=>props.selectedDrawingRefs,requestDraw,{deep:true})
+watch(()=>props.selectedDrawingRefs,()=>{if(drawingGesture.value&&!drawingGestureCurrent())cancelDrawingGesture();requestDraw()},{deep:true})
+watch(()=>[props.model,props.host,props.zoom],cancelDrawingGesture)
 watch(() => [props.model, props.host, props.zoom], cancelShapeGesture)
 watch(() => props.zoom, (zoom) => {
   clearNoteHover()
@@ -683,6 +689,7 @@ watch(() => props.zoom, (zoom) => {
 onActivated(() => { active = true; contentControlActive.value = true; void nextTick(() => { resize(); relayout() }) })
 onDeactivated(() => {
   active = false
+  cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
   nextPasteMode = 'source'
   cancelImageGesture(); imageContextPoint.value = undefined
@@ -736,6 +743,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
   fontSet?.removeEventListener('loading', fontsLoading)
   fontSet?.removeEventListener('loadingdone', fontsChanged)
@@ -827,6 +835,7 @@ function requestDraw() {
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
       authorWatermarks: authorWatermarkCanvas.sources.value,
       shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
+      charts: chartRender.sources.value,
       permission:props.permissionContext,
       drawingSelection:selectedDrawings.value,drawingPreview:drawingPreview.value,
       ...(shapeGesture.value && shapePreview.value ? {shapePreview:{key:shapeGesture.value.shape.key,geometry:shapePreview.value}} : {}),
@@ -1532,6 +1541,14 @@ function keydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if(selectedDrawings.value.length){
+    if(event.key==='Escape'){event.preventDefault();if(drawingGesture.value)cancelDrawingGesture();else emit('drawing-selection',[]);return}
+    if(command&&key==='g'){event.preventDefault();if(event.shiftKey)drawingUngroup();else drawingGroup();return}
+    if(event.key==='Enter'&&selectedDrawings.value.length===1&&selectedDrawings.value[0]?.ref.kind==='chart'){event.preventDefault();emit('drawing-operation',selectedDrawings.value[0]);return}
+    if(event.key==='Delete'||event.key==='Backspace'){event.preventDefault();drawingDispatch({id:'doc.command.remove-drawings',selection:[...(props.selectedDrawingRefs??[])]});return}
+    const delta=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}as Record<string,number[]>)[event.key]
+    if(delta&&!command&&selectedDrawings.value.length===1&&drawingsEditable()){event.preventDefault();const selected=selectedDrawings.value[0]!,step=event.shiftKey?10:1,geometry=documentDrawingGestureGeometry(selected.geometry,{x:0,y:0},{x:delta[0]!*step,y:delta[1]!*step});drawingDispatch(documentDrawingTransformCommand(editingModel.value,layout.value,selected,geometry));return}
+  }
   if (canvasShape.value) {
     if(event.key==='Escape'){event.preventDefault();if(shapeGesture.value)cancelShapeGesture();else emit('shape-selection',undefined);return}
     const target=shapeTarget()!
@@ -1701,6 +1718,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentDrawingOverlay :objects="selectedDrawings" :layout="layout" :viewport="viewport" :disabled="!drawingsEditable()" @group="drawingGroup" @ungroup="drawingUngroup" @format="()=>{if(selectedDrawings[0])emit('drawing-operation',selectedDrawings[0])}"
+      @remove="drawingDispatch({id:'doc.command.remove-drawings',selection:[...(selectedDrawingRefs??[])]})"
       @arrange="arrange=>drawingDispatch({id:'doc.command.arrange-drawings',selection:[...(selectedDrawingRefs??[])],arrange})" />
     <DocumentShapeOverlay :shape="canvasShape" :layout="layout" :viewport="viewport" :visible="shapeToolbarVisible !== false && !shapeGesture" :disabled="!shapeEditable()"
       @format="shapeOperation('format')" @text="shapeOperation('text')" @remove="()=>{if(selectedShapeId)shapeCommand({id:'doc.command.remove-shapes',shapeIds:[selectedShapeId]})}"
@@ -1739,7 +1757,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
       :title="watermarkCanvas.error.value" aria-label="水印显示错误" @close="closeWatermarkError" @pointerdown.stop />
-    <Alert v-if="shapeRaster.error.value" class="document-shape-error" type="error" show-icon closable :title="shapeRaster.error.value" aria-label="??????" @close="shapeRaster.error.value = String()" @pointerdown.stop />
+    <Alert v-if="shapeRaster.error.value||chartRender.error.value" class="document-shape-error" type="error" show-icon closable :title="shapeRaster.error.value||chartRender.error.value" aria-label="绘图呈现错误" @close="()=>{shapeRaster.error.value='';chartRender.error.value=''}" @pointerdown.stop />
     <Alert v-if="authorWatermarkCanvas.error.value" class="document-author-watermark-error" type="error" show-icon closable
       :title="authorWatermarkCanvas.error.value" aria-label="作者水印显示错误" @close="closeAuthorWatermarkError" @pointerdown.stop />
     <span class="backend-announcement" aria-live="polite">{{ backend }}</span>

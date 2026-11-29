@@ -5,6 +5,8 @@ import { shallowReactive, watch } from 'vue'
 import { OfficeRegionalSettings } from '../i18n/regional-settings.ts'
 import type { ChartModel, CellRange, DocumentModel, OfficeKind, PivotAggregation, PivotDateGroupType, PivotDateGroupingMode, PivotFieldArea, PivotFieldFilter, PivotManualGroup, PivotNumberGroup, PivotTableOptions, SheetFilterCriteria, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetSortCriterion, SheetSlicerConnections, SlicerTimelineRange, WorkbookModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { canonicalSyncContent } from '../features/collaboration/sync-content-model'
+import { syncRecord, type SyncRecord } from '../features/collaboration/office-server-protocol'
 import { createCell } from '../domain/model'
 import { registerSparklineCommands } from '../features/sparkline/sparkline-command.ts'
 import { publishWorkbookSparklineChanges } from './sparkline-events.ts'
@@ -316,6 +318,10 @@ export class OfficeStudio {
   private selectionPublication = 0
   private pendingSheetSelection: { unitId: string; sheetId: string } | undefined
   private readonly pendingDocumentInputPublications = new Set<string>()
+  private readonly contentWriteGuards = new Map<string, Set<(candidate?: WorkbookModel | DocumentModel) => void>>()
+  private readonly outputPermissionGuards = new Map<string, Set<(action: 'export' | 'print') => void>>()
+  private readonly contentPublications = new Map<string, 'workbook' | 'document'>()
+  private contentPublicationScheduled = false
   private publishedSheetSelection: { unitId: string; sheetId: string; selection: ApiSheetSelection | null } | undefined
   private readonly eventListenerErrors: ApiEventMap['EventListenerError'][] = []
 
@@ -471,6 +477,59 @@ export class OfficeStudio {
     return this.documentRevisions.get(id) ?? 0
   }
 
+  /** Optional service adapters subscribe to settled author changes. No server
+   * connection is created by the core editor. */
+  registerContentWriteGuard(unitId: string, guard: (candidate?: WorkbookModel | DocumentModel) => void): Disposable {
+    this.assertAlive()
+    const guards = this.contentWriteGuards.get(unitId) ?? new Set<(candidate?: WorkbookModel | DocumentModel) => void>()
+    guards.add(guard); this.contentWriteGuards.set(unitId, guards)
+    return { dispose: () => { guards.delete(guard); if (!guards.size && this.contentWriteGuards.get(unitId) === guards) this.contentWriteGuards.delete(unitId) } }
+  }
+  private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel): void { for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate) }
+  registerOutputPermissionGuard(unitId: string, guard: (action: 'export' | 'print') => void): Disposable {
+    this.assertAlive()
+    const guards = this.outputPermissionGuards.get(unitId) ?? new Set<(action: 'export' | 'print') => void>()
+    guards.add(guard); this.outputPermissionGuards.set(unitId, guards)
+    return { dispose: () => { guards.delete(guard); if (!guards.size && this.outputPermissionGuards.get(unitId) === guards) this.outputPermissionGuards.delete(unitId) } }
+  }
+  getSynchronizedContent(unitId: string): SyncRecord {
+    this.assertAlive()
+    const model = this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)
+    if (!model) throw new Error('同步文档不存在。')
+    return canonicalSyncContent(model)
+  }
+  /** Receive an acknowledged candidate without creating a second undo stack.
+   * The adapter must hold this exact runtime history generation and revision. */
+  applySynchronizedContent(input: SyncRecord, expected: { modelRevision: number; historyGeneration: number; localHistory?: boolean }): void {
+    this.assertAlive(); syncRecord(input)
+    const unitId = input.id, kind = input.kind
+    if (typeof unitId !== 'string' || kind !== 'workbook' && kind !== 'document') throw new TypeError('同步文档身份无效。')
+    const current = kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
+    if (!current) throw new Error('同步文档已关闭。')
+    const revision = kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
+    if (revision !== expected.modelRevision || history.generation !== expected.historyGeneration) throw new Error('同步候选的本地版本或宿主已失效。')
+    if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === 'workbook' ? workbookFromInput(input) : documentFromInput(input))
+    if (kind === 'workbook') {
+      const before = this.getWorkbookModel(unitId)!, candidate = workbookFromInput({ ...input, activeSheetId: before.activeSheetId })
+      assertWorkbookConditionalFormatBudget(candidate.sheets)
+      for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)
+        || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
+      if (expected.localHistory) { assertWorksheetProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate) }
+      candidate.modified = this.editor.history.isDirty(unitId)
+      const publish = () => this.replaceWorkbookModel(unitId, candidate)
+      if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
+    } else {
+      const before = this.getDocumentModel(unitId)!, candidate = documentFromInput(input)
+      assertDocumentSnapshotViewPermission(candidate, this.currentUserId)
+      assertDocumentShapePlaceholders(candidate)
+      if (candidate.customXmlParts !== undefined) candidate.customXmlParts = validateDocumentCustomXmlParts(candidate.customXmlParts)
+      assertDocumentCustomXmlBindings(candidate)
+      preserveDocumentZoomRatio(candidate, before); candidate.modified = this.editor.history.isDirty(unitId)
+      const publish = () => expected.localHistory ? this.replaceDocumentHistorySnapshot(unitId, candidate, false) : this.replaceDocumentModel(unitId, candidate)
+      if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
+    }
+  }
+
   getDocumentZoomRatio(id: string = this._activeDocumentId): number {
     this.assertAlive()
     const model = this.getDocumentModel(id)
@@ -620,6 +679,7 @@ export class OfficeStudio {
   assertCanPrintWorkbook(unitId: string, targets?: readonly WorkbookOutputTarget[]): void { this.assertWorkbookOutput('print', unitId, targets) }
   assertCanExportWorkbook(unitId: string, targets?: readonly WorkbookOutputTarget[]): void { this.assertWorkbookOutput('export', unitId, targets) }
   private assertWorkbookOutput(action: keyof WorkbookOutputPermissions, unitId: string, targets?: readonly WorkbookOutputTarget[]): void {
+    for (const guard of this.outputPermissionGuards.get(unitId) ?? []) guard(action)
     if (!this.getWorkbookOutputPermissions(unitId)[action]) throw new Error(action === 'print' ? '当前用户没有工作簿打印权限。' : '当前用户没有工作簿导出权限。')
     const workbook = this.getWorkbookModel(unitId)!
     const scopes: WorkbookOutputTarget[] = targets === undefined ? workbook.sheets.filter(sheet => action === 'export' || sheet.visible !== false).map(sheet => ({ sheetId: sheet.id })) : normalizeWorkbookOutputTargets(targets)
@@ -670,6 +730,7 @@ export class OfficeStudio {
   assertCanExportDocument(unitId: string): void { this.assertDocumentOutput('export', unitId) }
   private assertDocumentOutput(action: keyof DocumentOutputPermissions, unitId: string): void {
     this.assertAlive()
+    for (const guard of this.outputPermissionGuards.get(unitId) ?? []) guard(action)
     const model = this.getDocumentModel(unitId)
     if (!model) throw new Error(`Document not found: ${unitId}`)
     const context = { documentId: unitId, userId: this.currentUserId, permissionAdminUserId: this.permissionAdminUserId }
@@ -1023,6 +1084,7 @@ export class OfficeStudio {
   private prepareWorkbookChange(id: string, label: string, update: (draft: WorkbookModel) => void,
     options: boolean | WorkbookCommitOptions): PreparedWorkbookChange | undefined {
     this.assertAlive()
+    this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
     if (!current) throw new Error(`Workbook not found: ${id}`)
@@ -1079,6 +1141,7 @@ export class OfficeStudio {
     refreshWorkbookAutoRowHeights(recalculated, before, { measure: this.sheetTextMeasure, region: this.regionalSettings.region.value })
     reconcileWorkbookDrawingStates(before, recalculated)
     recalculated.id = id
+    this.assertContentWriteAllowed(id, recalculated)
     if (JSON.stringify(before) === JSON.stringify(recalculated)) return undefined
     recalculated.modified = true
     const single = typeof options === 'boolean' ? undefined : options.selection
@@ -1181,6 +1244,7 @@ export class OfficeStudio {
   private commitDocumentTransaction(id: string, label: string, update: (draft: DocumentModel) => void, permissionAdminCommand: boolean,
     amendment?: HistorySavepoint, restoreHistorySelection?: (direction: 'undo' | 'redo') => void): boolean {
     this.assertAlive()
+    this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('document', id)
     const current = this.getDocumentModel(id)
     if (!current) throw new Error(`Document not found: ${id}`)
@@ -1201,6 +1265,7 @@ export class OfficeStudio {
         [...documentNoteMutationPermissionTargets(before, after), ...documentShapeMutationPermissionTargets(before, after)])
     }
     after.id = id
+    this.assertContentWriteAllowed(id, after)
     if (JSON.stringify(before) === JSON.stringify(after)) return false
     after.modified = true
     const latest = this.getDocumentModel(id)
@@ -1556,6 +1621,7 @@ export class OfficeStudio {
     this.releaseDocumentPrintEditors()
     this.releaseSheetPrintEditors()
     this.disposed = true
+    this.contentWriteGuards.clear(); this.outputPermissionGuards.clear(); this.contentPublications.clear()
     for (const controller of this.workbookCreationTasks) controller.abort()
     this.workbookCreationTasks.clear()
     for (const controller of this.documentCreationTasks) controller.abort()
@@ -1673,6 +1739,7 @@ export class OfficeStudio {
     this.sheetFill.clearSession(id)
     this.numericIndexService.setDocumentRevision(id, revision)
     this.chartStatisticsService.setDocumentRevision(id, revision)
+    this.queueContentPublication(id, 'workbook')
   }
 
   private replaceDocumentModel(id: string, model: DocumentModel): void {
@@ -1704,6 +1771,23 @@ export class OfficeStudio {
   private advanceDocumentRevision(id: string): void {
     this.documentRevisions.set(id, (this.documentRevisions.get(id) ?? 0) + 1)
     if (this.documentInput.invalidate(id)) this.publishDocumentInputState(id)
+    this.queueContentPublication(id, 'document')
+  }
+
+  private queueContentPublication(unitId: string, kind: 'workbook' | 'document'): void {
+    this.contentPublications.set(unitId, kind)
+    if (this.contentPublicationScheduled) return
+    this.contentPublicationScheduled = true
+    queueMicrotask(() => {
+      this.contentPublicationScheduled = false
+      const entries = [...this.contentPublications]; this.contentPublications.clear()
+      if (this.disposed) return
+      for (const [unitId, kind] of entries) {
+        const model = kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)
+        if (model) this.publishObserverEvent('ContentChanged', () => ({ unitId, kind,
+          modelRevision: kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId) }))
+      }
+    })
   }
 
   private publishDocumentInputState(unitId: string): void {

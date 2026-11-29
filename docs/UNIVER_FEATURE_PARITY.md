@@ -19,6 +19,8 @@ SHEET-29 和 DOC-22 对齐 [Univer Exchange 的公开行为](UNIVER_REFERENCE_RU
 
 **当前所有条目均为未验收。** 已有组件草稿和 Rust 解析接口不作为完整验收证据。各项可有部分进度，只有补齐第 5 节的证据后才可标为已验收。
 
+2026-11-29 恢复线程 `01a220e4-d3c8-7c12-af93-4ea1f6c3e654`，继续 Sheets/Docs 与后端实现；旧“后端暂缓”由该线程后续明确要求解除，Office 转换保留前端 WASM。新增[独立 ntex 服务入口、持久作业与可选前端连接](feature-evidence/COMMON-06-07-08-09-12-server-plugin-2026-11-29.md)，`main.rs`、HTTP/SQLite/作业模块和 Ant“协作与版本”面板均已落盘。先实现、再集中补测试及统一验证；本批新增测试/运行均0，锁文件正常生成不作为构建通过。完整结构OT、编辑器评论锚点/历史选择和大任务等边界继续保留，65组仍全部未验收。Sheets SmartArt程序/主题与Docs混合对象在途增量按各专项证据继续记录，不把新增服务路由算为Ribbon或功能验收数。
+
 2026-11-28 续接以现有提交及在途代码为基线，继续使用 Sheets / Docs 两个子任务。最新修改与缺口见[本次源码续接记录](feature-evidence/WORKBENCH-CONTINUATION-2026-11-28.md)。其中修复填充后网格缩到目标范围、编辑态填充柄命中、Sheets 初始化依赖和 Docs 缺省 metadata 初始化；追加结构化表格原生范围保真与目录命令闭环。历史段落中的“待确认/未实施”应结合最新代码和本次记录阅读，不能重复把既有字符选择器、页面设置、表格创建或页眉页脚公共接口当作空入口；新旧链路均须实际验收。
 
 同日恢复线程 `01a220b5-b017-7723-b522-04979a516e34` 后，继续补[函数自动引用和一次批量插入](feature-evidence/SHEET-09-function-insertion-2026-11-28.md)、[筛选表头/颜色/合并整组](feature-evidence/SHEET-11-filter-header-color-2026-11-28.md)、[颜色筛选原生 Office 边界](feature-evidence/SHEET-11-29-color-filter-office-2026-11-28.md)及[目录完整布局/单历史、手动更新/删除与公开对话框](feature-evidence/DOC-04-toc-layout-history-2026-11-28.md)。筛选 API 同步检查旧/新范围及相交合并尾部的权限和发布上下文。历史“自动范围/批量插入、目录迭代、flat update/delete 未实施”由这些记录中的新链路替代；Worker 大任务、复杂数组/原生样本及真实运行验收仍保留缺口。唯一函数目录仍为215项/8类，常规Ribbon根增量0；所有65组继续未验收。用户追加的 `pnpm dev` 要求已改为先依次构建 parser/compute/writer/bridge，任一步失败即中止启动；该入口修改批先做静态检查，后续用户构建报错的实际验证另列。

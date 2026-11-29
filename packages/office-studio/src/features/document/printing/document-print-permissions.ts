@@ -4,6 +4,12 @@ import { permissionTargetsForBlock, permissionTargetsForImage, assertDocumentPer
 import { documentNoteDecorationPermissionTargets, documentNotePermissionTargets } from '../permissions/document-note-permissions'
 import { documentSectionIds } from '../services/section-header-footer'
 import { documentWatermarkRuleTargets, documentWatermarkRulesForPage } from '../watermark/document-watermark'
+import { documentLayoutShapes } from '../layout/document-shape-layout'
+import { documentLayoutCharts } from '../layout/document-chart-layout'
+import { documentShapePermissionTargets } from '../shapes/document-shape-permissions'
+import { documentChartPermissionTargets } from '../charts/document-chart-model'
+import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
+import { indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
 
 /** Print authorization is independent of export; scoped view grants must also
  * cover the actual body, inherited stories, objects, notes and watermarks. */
@@ -17,6 +23,17 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   for (const cell of [...(content?.cells ?? []), ...auxiliary.flatMap(item => item.cells)]) {
     if (cell.tableId) add(permissionTargetsForBlock(model, cell.tableId))
     if (cell.cellId) add([{ scope: 'entity', id: cell.cellId }])
+  }
+  const properties = documentDrawingEffectiveProperties(model)
+  const graph = model.drawingState && indexDrawingState(readDrawingState(model.drawingState))
+  const groups = (key: string) => { let id = graph?.parents.get(key); while (id) { add([{ scope: 'entity', id }]); id = graph?.parents.get('group:' + id) } }
+  for (const shape of documentLayoutShapes(layout)) if (shape.page === page.index && properties.get('shape:' + shape.shape.id)?.visible !== false) {
+    add(documentShapePermissionTargets(model, shape.shape.id))
+    groups('shape:' + shape.shape.id)
+  }
+  for (const chart of documentLayoutCharts(layout)) if (chart.page === page.index && properties.get('chart:' + chart.chart.id)?.visible !== false) {
+    add(documentChartPermissionTargets(model, chart.chart.id))
+    groups('chart:' + chart.chart.id)
   }
   const stories = layout.pageHeaderFooters[page.index]
   if (stories && !stories.isParityBlank) for (const story of [stories.headerStory, stories.footerStory]) {
@@ -39,5 +56,8 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
 export function assertDocumentPrintPages(model: DocumentModel, layout: DocumentLayout, pages: readonly LayoutPage[], context: DocumentPermissionContext): void {
   const rules = model.permissionRules ?? []
   assertDocumentPermission(rules, context, 'print')
-  for (const page of pages) assertDocumentPermission(rules, context, 'view', documentPrintPageTargets(model, layout, page))
+  for (const page of pages) {
+    const targets = documentPrintPageTargets(model, layout, page)
+    assertDocumentPermission(rules, context, 'view', targets)
+  }
 }

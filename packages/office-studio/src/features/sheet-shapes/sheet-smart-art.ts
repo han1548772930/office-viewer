@@ -10,6 +10,7 @@ import { applySheetSmartArtColorStyle, applySheetSmartArtQuickStyle } from './sh
 import { editSheetShapeText, patchSheetShapeText } from './sheet-shape-text-edit.ts'
 import { normalizeSheetImageResource } from '../sheet-images/sheet-image-model.ts'
 import { reframeSheetSmartArtTextGeometry } from './sheet-smart-art-presentation.ts'
+import type { SheetSmartArtTheme } from './sheet-smart-art-theme.ts'
 
 export type SheetSmartArtPosition = 'before' | 'after' | 'above' | 'below' | 'assistant'
 export interface SheetSmartArtInsert { node: SheetSmartArtNode; targetNodeId?: string; position: SheetSmartArtPosition }
@@ -47,7 +48,8 @@ function validateDepth(data: SheetSmartArtData, before: SheetSmartArtData): void
 
 /** Logical edits are independent of Canvas. A changed tree invalidates the
  * old presentation graph and is reflowed once by the host's layout service. */
-export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: SheetSmartArtOperation,options:{userId?:string}={}): SheetSmartArtData {
+export interface SheetSmartArtCalculationOptions { userId?: string; theme?: SheetSmartArtTheme }
+export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: SheetSmartArtOperation,options:SheetSmartArtCalculationOptions={}): SheetSmartArtData {
   const userId=options.userId??'local-user'
   assertSheetShapeJson(operation)
   if (!['batch', 'replace', 'insert', 'delete', 'move', 'promote', 'demote', 'node', 'nodeText', 'direction', 'layout', 'quickStyle', 'colorStyle', 'presentation', 'presentationText', 'presentationImage', 'reset'].includes(operation.kind)) invalid('未知SmartArt编辑操作。')
@@ -118,7 +120,7 @@ export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: S
     delete data.quickStyleId; delete data.colorStyleId
     if (data.definitions) { delete data.definitions.quickStyle; delete data.definitions.colorStyle }
     data.structureDirty = true
-    const reset = layoutSheetSmartArt(data, { ...data.viewport, preservePresentationStyles: false,userId })
+    const reset = layoutSheetSmartArt(data, { ...options, ...data.viewport, preservePresentationStyles: false,userId })
     for(const shape of Object.values(reset.presentationShapes)){const picture=before.presentationShapes[shape.id]?.data.fill?.picture;if(shape.role==='image'&&picture)shape.data.fill={kind:'picture',picture:{resource:picture.resource,mode:'stretch'}}}
     for (const value of Object.values(reset.nodes)) {
       const original = before.nodes[value.id]!, rendered = reset.presentationOrder.map(id => reset.presentationShapes[id]!).find(shape => shape.data.text && shape.dataNodeIds.includes(value.id))?.data.text
@@ -134,7 +136,7 @@ export function applySheetSmartArtOperation(raw: SheetSmartArtData, operation: S
   return normalizeSheetSmartArt(data)
 }
 
-export interface SheetSmartArtLayoutPlan { width: number; height: number; gap?: number; preservePresentationStyles?: boolean; userId?:string }
+export interface SheetSmartArtLayoutPlan extends SheetSmartArtCalculationOptions { width: number; height: number; gap?: number; preservePresentationStyles?: boolean }
 function isPinnedProgram(data: SheetSmartArtData): boolean {
   const pinned = sheetSmartArtLayoutDefinition(data.layout.id), current = data.definitions?.layout
   const comparable = (value: NonNullable<typeof pinned>): unknown => [value.operation, value.attributes, value.children.map(comparable)]
@@ -146,11 +148,11 @@ export function layoutSheetSmartArt(raw: SheetSmartArtData, options: SheetSmartA
   const data = normalizeSheetSmartArt(raw), width = options.width, height = options.height, gap = options.gap ?? 16
   if (![width, height, gap].every(value => Number.isFinite(value) && value > 0)) invalid('SmartArt布局尺寸无效。')
   data.viewport = { width, height }
-  const preserveStyles = options.preservePresentationStyles !== false, cached = isPinnedProgram(data) ? applySheetSmartArtMatchingCache(data, preserveStyles) : undefined, evaluated = cached ?? reflowSheetSmartArtProgram(data, preserveStyles,options.userId)?.data
+  const preserveStyles = options.preservePresentationStyles !== false, cached = isPinnedProgram(data) ? applySheetSmartArtMatchingCache(data, preserveStyles, options.theme) : undefined, evaluated = cached ?? reflowSheetSmartArtProgram(data, preserveStyles,options.userId,options.theme)?.data
   if (evaluated) {
     let styled = evaluated
-    if (data.colorStyleId) styled = applySheetSmartArtColorStyle(styled, data.colorStyleId,options.userId)
-    if (data.quickStyleId) styled = applySheetSmartArtQuickStyle(styled, data.quickStyleId,options.userId)
+    if (data.colorStyleId&&!data.definitions?.colorStyle) styled = applySheetSmartArtColorStyle(styled, data.colorStyleId,options.userId)
+    if (data.quickStyleId&&!data.definitions?.quickStyle) styled = applySheetSmartArtQuickStyle(styled, data.quickStyleId,options.userId)
     if (preserveStyles) for (const [id, shape] of Object.entries(styled.presentationShapes)) { const previous = data.presentationShapes[id]; if (previous) shape.data = { ...shape.data, ...previous.data, ...(shape.data.text ? { text: shape.data.text } : {}) } }
     return normalizeSheetSmartArt(styled)
   }

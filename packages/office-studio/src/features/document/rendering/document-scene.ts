@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DrawCommand, RenderRect, RenderScene } from '../../../rendering/contracts'
 import { intersectRect, parseColor } from '../../../rendering/geometry'
 import type { DocumentSelection } from '../model/document-model'
-import { blockAtPoint, documentTextColor, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets, type TextTarget } from '../model/document-model'
+import { documentTextColor, findDocumentBlock, orderedSelection, sameTarget, selectionCollapsed, tableForBlock, targetKey, textTargets, type TextTarget } from '../model/document-model'
 import { caretRect, documentStoryCaretRect, type DocumentLayout, type LayoutStoryLine } from '../layout/document-layout'
 import { codeBlockData, codeBlocks as documentCodeBlocks, tokenizeCode, type CodeTokenKind } from '../code-blocks/code-blocks.ts'
 import { documentTocHighlightLayout } from '../toc/document-toc-layout'
@@ -21,21 +21,25 @@ import type { DocumentLayoutShape } from '../layout/document-shape-layout'
 import { documentShapeCanvasHandles } from '../controllers/document-shape-canvas'
 import {documentLayoutCharts} from '../layout/document-chart-layout'
 import {drawDocumentChart} from '../charts/document-chart-render'
+import type {DocumentChartRenderSources} from '../charts/document-chart-render-owner'
 import {documentChartPermissionTargets} from '../charts/document-chart-model'
 import {resolveDocumentPermission,type DocumentPermissionContext} from '../permissions/document-permissions'
 import type {DocumentCanvasDrawing} from '../controllers/document-drawing-canvas'
 import type {DocumentDrawingRef} from '../../../domain/document-shapes'
 import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} from '../../drawing-groups/drawing-group-model'
+import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
+export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
 export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
+  const drawingProperties=documentDrawingEffectiveProperties(model)
   const drawingLayers=new Map<DrawCommand,{page:number;front:boolean}>(),pushDrawing=(command:DrawCommand,page:number,front:boolean)=>{commands.push(command);drawingLayers.set(command,{page,front})}
   const scale = viewport.zoom / 100
   const { x: pageOffsetX, y: pageOffsetY } = sceneOffset(layout, viewport)
@@ -56,6 +60,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       ? { ...image, ...preview.rectangle, wrappingStyle: preview.wrappingStyle ?? image.wrappingStyle } : image
   }
   const appendImage = (image: LayoutImage, source: HTMLImageElement, clip: RenderRect) => {
+    if(drawingProperties.get('image:'+image.blockId)?.visible===false)return
     if(image.localGeometry){const geometry=image.localGeometry,crop=image.crop;pushDrawing({kind:'image',x:0,y:0,width:geometry.width,height:geometry.height,source,clip,drawingRef:{kind:'image',id:image.blockId},
       matrix:multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:x(image.x),f:y(image.y)},geometry.matrix),...(crop?{sourceRect:{x:crop.left,y:crop.top,width:1-crop.left-crop.right,height:1-crop.top-crop.bottom}}:{})},image.page,image.wrappingStyle==='inFrontOfText');return}
     const width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height, crop = image.crop
@@ -65,13 +70,14 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   }
   const appendShapes = (page: number, front: boolean) => {
     for(const placed of documentLayoutCharts(layout).filter(chart=>chart.page===page&&(chart.chart.placement.wrappingStyle==='inFrontOfText')===front)){
-      if(!visible(placed)||options.permission&&!resolveDocumentPermission(model.permissionRules??[],options.permission,'view',documentChartPermissionTargets(model,placed.chart.id)).allowed)continue
+      if(!visible(placed)||drawingProperties.get('chart:'+placed.chart.id)?.visible===false||options.permission&&!resolveDocumentPermission(model.permissionRules??[],options.permission,'view',documentChartPermissionTargets(model,placed.chart.id)).allowed)continue
       const clip=placed.clip?intersectRect(rect(layout.pages[page]!),rect(placed.clip)):rect(layout.pages[page]!),matrix=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},placed.geometry.matrix)
-      for(const command of drawDocumentChart(placed.chart))pushDrawing({...command,drawingRef:{kind:'chart',id:placed.chart.id},clip,matrix:command.matrix?multiplyDrawingAffine(matrix,command.matrix):matrix,...(command.clip?{localClip:command.clip}:{})},page,front)
+      const cached=options.charts?.get(placed.chart.id)
+      for(const command of options.charts?cached??[]:drawDocumentChart(placed.chart))pushDrawing({...command,drawingRef:{kind:'chart',id:placed.chart.id},clip,matrix:command.matrix?multiplyDrawingAffine(matrix,command.matrix):matrix,...(command.clip?{localClip:command.clip}:{})},page,front)
     }
     for (const { shape, raster } of [...options.shapes?.values() ?? []].filter(entry => entry.shape.page === page
       && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
-      if (!visible(shape) || raster.command.kind !== 'image') continue
+      if (!visible(shape) || drawingProperties.get('shape:'+shape.shape.id)?.visible===false || raster.command.kind !== 'image') continue
       const clip = shape.clip ? intersectRect(rect(layout.pages[page]!), rect(shape.clip)) : rect(layout.pages[page]!)
       const command = raster.command, preview = options.shapePreview?.key === shape.key ? options.shapePreview : undefined
       const matrix = preview ? multiplyDrawingAffine(multiplyDrawingAffine(preview.geometry.matrix,invertDrawingAffine(shape.geometry.matrix)),command.matrix!) : command.matrix!
@@ -176,7 +182,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         color: '#b3bdca', width: Math.max(1, scale), clip: rect(layout.pages[pageIndex]!) })
     }
     for (const image of content.images.map(projectedImage).filter(image => image.wrappingStyle !== 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))) {
-      if (!visible(image)) continue
+      if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src)
     const clip = image.clip ? intersectRect(rect(layout.pages[pageIndex]!), rect(image.clip)) : rect(layout.pages[pageIndex]!)
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
@@ -184,8 +190,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
       commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px Arial`, color: '#738096', clip })
     }
-    appendShapes(pageIndex, false)
     }
+    appendShapes(pageIndex, false)
   }
   const tocHighlight = options.printing || options.story || options.host || tableView ? undefined : documentTocHighlightLayout(model, layout, options.selection)
   for (const range of tocHighlight?.ranges ?? []) {
@@ -275,7 +281,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     ...[...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === page).flatMap(content => content.images)])
     .map(projectedImage).filter(image => image.wrappingStyle === 'inFrontOfText').sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0))
   for (const image of foregroundImages) {
-    if (!visible(image)) continue
+    if (!visible(image) || drawingProperties.get('image:'+image.blockId)?.visible===false) continue
     const source = options.images.get(image.src), page = layout.pages[image.page]
     if (!page) continue
     const clip = image.clip ? intersectRect(rect(page), rect(image.clip)) : rect(page)

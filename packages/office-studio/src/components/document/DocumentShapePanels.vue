@@ -19,10 +19,10 @@ const {selected,selectedId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,t
   <DocumentShapeObjectList :open="objectsOpen" :shapes="viewable" :selected-id="selectedId" :editable="editor.editable" @select="editor.select" @close="editor.close" @closed="editor.closed"
     @patch="(id,patch)=>{if(editor.select(id))editor.patch(patch)}" @arrange="(id,arrange)=>{if(editor.select(id))editor.dispatch('doc.command.arrange-shapes',{shapeIds:[id],arrange})}" />
   <Modal :open="pickerOpen" title="插入形状" :footer="null" :width="450" :after-close="editor.closed" @cancel="editor.close">
-    <Alert v-if="error" :message="error" type="error" show-icon /><SheetShapePicker :disabled="!editor.canInsert.value" @insert="input=>editor.dispatch(UI.insert,input)" />
+    <Alert v-if="error" :message="error" type="error" show-icon /><SheetShapePicker allow-smart-art :disabled="!editor.canInsert.value" @insert="input=>editor.dispatch(UI.insert,input)" />
   </Modal>
   <SheetShapeTextDialog :open="textOpen" :value="textValue" :error="error" :disabled="!editor.editable()||!editor.current()" @update:value="textValue=$event" @confirm="editor.textConfirm" @cancel="editor.close" @closed="editor.closed" />
-  <DocumentSmartArtPanel :open="smartArtOpen" :data="selected?.shapeData?.smartArt" :disabled="!editor.editable()||!editor.current()" @operation="editor.smartArt" @convert="editor.convert" @close="editor.close" @closed="editor.closed" />
+  <DocumentSmartArtPanel :open="smartArtOpen" :data="selected?.shapeData?.smartArt" :disabled="busy||!editor.editable()||!editor.current()" :error="error" :user-id="editor.userId.value" @operation="editor.smartArt" @convert="editor.convert" @close="editor.close" @closed="editor.closed" />
   <Alert v-if="error&&!formatOpen&&!textOpen&&!pickerOpen" class="document-shape-error" :message="error" type="error" show-icon closable @close="error=''" />
 </template>
 <style scoped>.document-shape-error{position:fixed;z-index:1200;inset-inline-end:20px;bottom:36px;max-width:min(480px,calc(100vw - 40px))}</style>

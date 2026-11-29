@@ -1,0 +1,167 @@
+import { OFFICE_SERVER_PROTOCOL, OfficeServerError, cloneSyncValue, decodeOfficeServerJob, decodeOfficeServerPolicy, decodeOfficeServerComment, decodeSyncChangeset, decodeSyncPage, decodeSyncSnapshot,
+  syncIdentity, syncInteger, syncProtocol, syncRecord, syncString, type OfficeJobKind, type OfficeServerJob, type SyncChangeset, type SyncChangesetPage,
+  type SyncRequest, type SyncSnapshot, type SyncValue, type SyncVersionPage, type OfficeServerPolicy, type OfficeServerGrant, type OfficeServerComment,
+  type OfficeServerCommentWrite } from './office-server-protocol'
+
+export interface OfficeServerClientOptions {
+  baseUrl: string
+  token: () => string | Promise<string>
+  fetch?: typeof globalThis.fetch
+  timeoutMs?: number
+  maxResponseBytes?: number
+}
+export interface OfficeServerRequestOptions { signal?: AbortSignal }
+async function abortableToken(provider: () => string | Promise<string>, signal: AbortSignal): Promise<string> {
+  let abort: (() => void) | undefined
+  try {
+    return await Promise.race([Promise.resolve().then(provider), new Promise<never>((_, reject) => {
+      abort = () => reject(new DOMException('后端登录请求已取消。', 'AbortError'))
+      signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort()
+    })])
+  } finally { if (abort) signal.removeEventListener('abort', abort) }
+}
+export class OfficeServerClient {
+  readonly baseUrl: string
+  private readonly fetcher: typeof globalThis.fetch
+  private readonly active = new Set<AbortController>()
+  private disposed = false
+  private loginToken?: string
+  constructor(private readonly options: OfficeServerClientOptions) {
+    const url = new URL(options.baseUrl)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new TypeError('后端地址必须是无凭据的 HTTP(S) URL。')
+    url.pathname = url.pathname.replace(/\/$/, '').replace(/\/api\/v1$/, '') + '/api/v1/'
+    this.baseUrl = url.href
+    this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis)
+    for (const value of [options.timeoutMs ?? 30_000, options.maxResponseBytes ?? 128 * 1024 * 1024]) if (!Number.isSafeInteger(value) || value <= 0) throw new RangeError('后端请求预算必须为正整数。')
+  }
+  private async request(path: string, method: string, body: SyncValue | undefined, options: OfficeServerRequestOptions = {}, binary = false): Promise<unknown> {
+    if (this.disposed) throw new OfficeServerError('DISPOSED', '后端连接已释放。')
+    const controller = new AbortController(), abort = () => controller.abort(options.signal?.reason)
+    this.active.add(controller); options.signal?.addEventListener('abort', abort, { once: true })
+    if (options.signal?.aborted) abort()
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, this.options.timeoutMs ?? 30_000)
+    try {
+      const token = await abortableToken(this.options.token, controller.signal)
+      if (!token || /[\r\n]/.test(token)) throw new OfficeServerError('AUTH_REQUIRED', '后端连接缺少有效登录凭据。')
+      if (this.loginToken !== undefined && token !== this.loginToken) throw new OfficeServerError('AUTH_CHANGED', '后端凭据已更换，请释放旧连接并重新登录。', 401)
+      this.loginToken = token
+      if (controller.signal.aborted) throw new DOMException('后端请求已取消。', 'AbortError')
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}`, Accept: binary ? '*/*' : 'application/json' }
+      if (body !== undefined) headers['Content-Type'] = 'application/json'
+      const response = await this.fetcher(new URL(path, this.baseUrl), { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: controller.signal, credentials: 'omit', cache: 'no-store', redirect: 'error' })
+      const max = this.options.maxResponseBytes ?? 128 * 1024 * 1024, length = Number(response.headers.get('content-length'))
+      if (length > max) { controller.abort(); throw new OfficeServerError('RESOURCE_LIMIT', '后端响应超过字节预算。') }
+      const chunks: Uint8Array[] = []; let bytes = 0
+      if (response.body) {
+        const reader = response.body.getReader()
+        try {
+          for (;;) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            bytes += chunk.value.byteLength
+            if (bytes > max) { await reader.cancel(); throw new OfficeServerError('RESOURCE_LIMIT', '后端响应超过字节预算。') }
+            chunks.push(chunk.value)
+          }
+        } finally { reader.releaseLock() }
+      }
+      const buffer = new Uint8Array(bytes); let offset = 0
+      for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.length }
+      if (binary && response.ok) return buffer
+      let text: string
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
+      catch { throw new OfficeServerError('PROTOCOL_INVALID', '后端响应不是有效 UTF-8。', response.status) }
+      let data: unknown
+      try { data = text ? JSON.parse(text) : null } catch { throw new OfficeServerError('PROTOCOL_INVALID', '后端响应不是有效 JSON。', response.status) }
+      if (!response.ok) {
+        syncRecord(data, '后端错误')
+        const error = data.error && typeof data.error === 'object' && !Array.isArray(data.error) ? data.error : data
+        throw new OfficeServerError(syncString(error.code), syncString(error.message, '错误信息'), response.status, error.retryable === true,
+          error.details === undefined ? undefined : cloneSyncValue(error.details))
+      }
+      return data
+    } catch (error) {
+      if (timedOut) throw new OfficeServerError('REQUEST_TIMEOUT', '后端请求超时，未确认的事务将保留以供重试。', 0, true)
+      if (error instanceof OfficeServerError || controller.signal.aborted) throw error
+      throw new OfficeServerError('NETWORK_ERROR', error instanceof Error ? error.message : '后端连接失败。', 0, true)
+    } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', abort); this.active.delete(controller) }
+  }
+  private unit(unitId: string): string { return `units/${encodeURIComponent(syncIdentity(unitId))}` }
+  async identity(options?: OfficeServerRequestOptions): Promise<{ userId: string; displayName: string }> {
+    const value = await this.request('me', 'GET', undefined, options); syncRecord(value); syncProtocol(value)
+    return { userId: syncIdentity(value.userId), displayName: syncString(value.displayName, '用户名称') }
+  }
+  async createUnit(model: SyncValue, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
+    syncRecord(model, '文档模型')
+    return decodeSyncSnapshot(await this.request('units', 'POST', { protocolVersion: 1, unitId: syncIdentity(model.id), model }, options))
+  }
+  async snapshot(unitId: string, revision?: number, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
+    return decodeSyncSnapshot(await this.request(this.unit(unitId) + '/snapshot' + (revision === undefined ? '' : `?revision=${syncInteger(revision)}`), 'GET', undefined, options))
+  }
+  async changesets(unitId: string, afterRevision: number, options?: OfficeServerRequestOptions): Promise<SyncChangesetPage> {
+    return decodeSyncPage(await this.request(`${this.unit(unitId)}/changesets?afterRevision=${syncInteger(afterRevision)}&limit=100`, 'GET', undefined, options))
+  }
+  async submit(unitId: string, request: SyncRequest, options?: OfficeServerRequestOptions): Promise<SyncChangeset> {
+    return decodeSyncChangeset(await this.request(this.unit(unitId) + '/changesets', 'POST', cloneSyncValue(request), options))
+  }
+  async history(unitId: string, beforeRevision?: number, options?: OfficeServerRequestOptions): Promise<SyncVersionPage> {
+    const value = await this.request(this.unit(unitId) + '/history?limit=100' + (beforeRevision === undefined ? '' : `&beforeRevision=${syncInteger(beforeRevision)}`), 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    if (!Array.isArray(value.versions) || value.versions.length > 1000 || typeof value.hasMore !== 'boolean') throw new OfficeServerError('PROTOCOL_INVALID', '版本分页无效。')
+    return { protocolVersion: 1, unitId: syncString(value.unitId), revision: syncInteger(value.revision), hasMore: value.hasMore,
+      versions: value.versions.map(item => { syncRecord(item); return { revision: syncInteger(item.revision), timestamp: syncInteger(item.timestamp),
+        ...(item.userId == null ? {} : { userId: syncString(item.userId) }), ...(item.label == null ? {} : { label: syncString(item.label, '标签') }) } }) }
+  }
+  async restore(unitId: string, input: { requestId: string; clientId: string; baseServerRevision: number; sourceRevision: number }, options?: OfficeServerRequestOptions): Promise<SyncChangeset> {
+    return decodeSyncChangeset(await this.request(this.unit(unitId) + '/restore', 'POST', cloneSyncValue({ protocolVersion: OFFICE_SERVER_PROTOCOL, ...input }), options))
+  }
+  async createJob(unitId: string, sourceRevision: number, kind: OfficeJobKind, requestId: string = crypto.randomUUID(), options?: OfficeServerRequestOptions): Promise<OfficeServerJob> {
+    return decodeOfficeServerJob(await this.request(this.unit(unitId) + '/jobs', 'POST', cloneSyncValue({ protocolVersion: 1, requestId, sourceRevision, kind }), options))
+  }
+  async job(unitId: string, jobId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerJob> {
+    return decodeOfficeServerJob(await this.request(`${this.unit(unitId)}/jobs/${encodeURIComponent(syncString(jobId))}`, 'GET', undefined, options))
+  }
+  async cancelJob(unitId: string, jobId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerJob> {
+    return decodeOfficeServerJob(await this.request(`${this.unit(unitId)}/jobs/${encodeURIComponent(syncString(jobId))}/cancel`, 'POST', undefined, options))
+  }
+  async jobResult(unitId: string, jobId: string, options?: OfficeServerRequestOptions): Promise<SyncValue> {
+    return cloneSyncValue(await this.request(`${this.unit(unitId)}/jobs/${encodeURIComponent(syncString(jobId))}/result`, 'GET', undefined, options))
+  }
+  async permissions(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerPolicy> {
+    return decodeOfficeServerPolicy(await this.request(`${this.unit(unitId)}/permissions`, 'GET', undefined, options))
+  }
+  async setPermissions(unitId: string, expectedGeneration: number, grants: OfficeServerGrant[], options?: OfficeServerRequestOptions): Promise<OfficeServerPolicy> {
+    await this.request(`${this.unit(unitId)}/permissions`, 'PUT', cloneSyncValue({ protocolVersion: 1, expectedGeneration, grants }), options)
+    return this.permissions(unitId, options)
+  }
+  async jobs(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerJob[]> {
+    const value = await this.request(`${this.unit(unitId)}/jobs?limit=100`, 'GET', undefined, options); syncRecord(value); syncProtocol(value)
+    if (!Array.isArray(value.jobs) || value.jobs.length > 1000) throw new OfficeServerError('PROTOCOL_INVALID', '作业列表无效。')
+    return value.jobs.map(decodeOfficeServerJob)
+  }
+  async comments(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerComment[]> {
+    const value = await this.request(`${this.unit(unitId)}/comments`, 'GET', undefined, options); syncRecord(value); syncProtocol(value)
+    if (!Array.isArray(value.comments) || value.comments.length > 100_000) throw new OfficeServerError('PROTOCOL_INVALID', '评论列表无效。')
+    return value.comments.map(decodeOfficeServerComment)
+  }
+  async writeComment(unitId: string, input: OfficeServerCommentWrite, options?: OfficeServerRequestOptions): Promise<OfficeServerComment> {
+    return decodeOfficeServerComment(await this.request(`${this.unit(unitId)}/comments`, 'POST', cloneSyncValue(input), options))
+  }
+  async setPresence(unitId: string, clientId: string, value: SyncValue, options?: OfficeServerRequestOptions): Promise<void> {
+    await this.request(`${this.unit(unitId)}/presence/${encodeURIComponent(syncString(clientId))}`, 'PUT', cloneSyncValue(value, 16 * 1024), options)
+  }
+  async removePresence(unitId: string, clientId: string, options?: OfficeServerRequestOptions): Promise<void> {
+    await this.request(`${this.unit(unitId)}/presence/${encodeURIComponent(syncString(clientId))}`, 'DELETE', undefined, options)
+  }
+  async events(unitId: string, cursor: number, sessionId?: string, options?: OfficeServerRequestOptions): Promise<{
+    sessionId: string; cursor: number; revision: number; permissionGeneration: number; resyncRequired: boolean; events: SyncValue[]
+  }> {
+    const value = await this.request(`${this.unit(unitId)}/events?cursor=${syncInteger(cursor)}&waitMs=25000` + (sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''), 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    if (value.unitId !== unitId || typeof value.resyncRequired !== 'boolean' || !Array.isArray(value.events)) throw new OfficeServerError('PROTOCOL_INVALID', '后端事件页无效。')
+    return { sessionId: syncString(value.sessionId), cursor: syncInteger(value.cursor), revision: syncInteger(value.revision),
+      permissionGeneration: syncInteger(value.permissionGeneration), resyncRequired: value.resyncRequired, events: value.events }
+  }
+  dispose(): void { if (this.disposed) return; this.disposed = true; for (const controller of this.active) controller.abort(); this.active.clear() }
+}

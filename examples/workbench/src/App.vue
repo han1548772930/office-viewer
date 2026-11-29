@@ -2,7 +2,7 @@
 import { Button, ConfigProvider, Form, FormItem, Input, Modal, theme, Upload } from 'antdv-next'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DocumentWorkbench, ExcelWorkbench, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WORKBENCH_ACCENTS, WORKBENCH_CONTROL_THEME, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
+import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WORKBENCH_ACCENTS, WORKBENCH_CONTROL_THEME, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
 import { useDisplayPreferences } from './display-preferences'
 import WorkspaceHeader, { type WorkspaceHeaderAction } from './WorkspaceHeader.vue'
 import WorkspaceFeedback from './WorkspaceFeedback.vue'
@@ -21,6 +21,7 @@ const {
 interface WorkbenchHandle { save: () => void; focus?: () => void }
 const workbookRef = ref<WorkbenchHandle | null>(null)
 const documentRef = ref<WorkbenchHandle | null>(null)
+const serviceOpen = ref(false)
 const { locale, t, te } = useI18n()
 const { p: preferences, display, reset } = useDisplayPreferences(localStorage)
 const regional = studio.regionalSettings
@@ -77,6 +78,7 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
   else if (action === 'save' || action === 'export') requestExport(action)
   else if (action === 'rename') requestRename()
   else if (action === 'diagnostics') diagnosticsOpen.value = true
+  else if (action === 'service') serviceOpen.value = true
   else if (action === 'cancel-import') cancelImport()
   else if (action === 'cancel-export') files.cancelExport()
 }
@@ -136,6 +138,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         </FormItem>
       </Form>
     </Modal>
+    <OfficeServerPanel v-model:open="serviceOpen" :studio="studio" :unit-id="editor.state.activeKind === 'workbook' ? editor.state.workbook.id! : editor.state.document.id!" />
     <Modal :open="pendingNewKind !== null" :title="pendingNewKind === 'workbook' ? t('workspace.new-workbook') : t('workspace.new-document')" :ok-text="t('workspace.continue-create')" :cancel-text="t('workspace.return-editing')" @ok="pendingNewKind && createNew(pendingNewKind)" @cancel="pendingNewKind = null">
       <p>{{ t('workspace.pending-new', { kind: t(pendingNewKind === 'workbook' ? 'workspace.pending-workbook' : 'workspace.pending-document') }) }}</p>
     </Modal>
