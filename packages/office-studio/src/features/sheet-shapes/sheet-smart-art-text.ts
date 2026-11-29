@@ -64,7 +64,7 @@ export function synchronizeSheetSmartArtPresentationText(before: SheetSmartArtDa
     if (old.textBindings || owners.length) shape.textBindings = desired.flatMap((paragraph, paragraphIndex) => paragraph.nodeId ? [{ nodeId: paragraph.nodeId, paragraphIndex }] : [])
   }
 }
-export function applySheetSmartArtPresentationText(data: SheetSmartArtData, shape: SheetSmartArtPresentationShape, text: SheetShapeText, fontSizeNodeId?: string, fontSizeChanged = false): void {
+export function applySheetSmartArtPresentationText(data: SheetSmartArtData, shape: SheetSmartArtPresentationShape, text: SheetShapeText, fontSizeNodeId?: string, fontSizeChanged = false,userId='local-user'): void {
   const old = paragraphOwners(shape), next = text.text.split('\n'), output: Paragraph[] = [], previousText = shape.data.text, common = Math.min(old.length, next.length)
   let prefix = 0, suffix = 0
   while (prefix < common && old[prefix]!.text === next[prefix]) prefix++
@@ -78,9 +78,9 @@ export function applySheetSmartArtPresentationText(data: SheetSmartArtData, shap
   for (const owner of owners) {
     const node = data.nodes[owner]; if (!node) continue
     const content = output.filter(paragraph => paragraph.nodeId === owner).map(paragraph => paragraph.text).join('\n')
-    node.text = editSheetShapeText(node.text, content)
+    node.text = editSheetShapeText(node.text, content,userId)
     const patch = stylePatch(previousText, text)
-    if (Object.keys(patch).length) node.text = formatSheetShapeTextRange(node.text, 0, node.text.text.length, patch)
+    if (Object.keys(patch).length) node.text = formatSheetShapeTextRange(node.text, 0, node.text.text.length, patch,userId)
     const override = { ...node.formatOverrides }
     if (patch.color !== undefined) override.color = true
     if (patch.fontFamily !== undefined) override.family = true

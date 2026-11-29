@@ -139,7 +139,7 @@ fn current_group(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resourc
     for chart in &mut decoded.charts{
         let native_id=chart["nativeId"].as_u64().and_then(|id|u32::try_from(id).ok()).ok_or_else(||invalid("Word group chart has no actual identity"))?;let frame=source.descendants("graphicFrame").into_iter().find(|frame|frame.children.iter().find(|node|node.name=="cNvPr").and_then(|node|node.attribute_ns("","id"))==Some(native_id.to_string().as_str())).ok_or_else(||invalid("Word group chart has no actual frame"))?;
         let data=frame.descendants("graphicData").into_iter().find(|node|shapes::native::main(node,"graphicData")).ok_or_else(||invalid("Word group chart has no graphicData"))?;let geometry:shapes::Affine=serde_json::from_value(chart["geometry"].clone()).map_err(|error|invalid(&error.to_string()))?;
-        let previous=previous.and_then(|group|group.charts.iter().find(|author|author.get("id")==chart.get("id")));let mut author=charts::read(archive,part,&data,geometry,current_placement(drawing,part,native_id)?,previous,theme_xml)?;author["id"]=chart["id"].clone();let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;*chart=author;
+        let previous=previous.and_then(|group|group.charts.iter().find(|author|author.get("id")==chart.get("id")));let mut author=charts::read(archive,part,&data,geometry,current_placement(drawing,part,native_id)?,previous,theme_xml)?;author["id"]=chart["id"].clone();if let Some(identity)=frame.children.iter().find(|node|node.is(contract::WPG_NS,"cNvPr")){native_identity(&frame,identity,&mut author);}let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;*chart=author;
     }
     let root_id=decoded.root["id"].as_str().ok_or_else(||invalid("decoded group has no owner"))?.to_owned();
     let mut baseline=json!({"authors":decoded.shapes.iter().map(|shape|Ok((shape.id.clone(),contract::semantic(&serde_json::to_value(shape).map_err(|error|invalid(&error.to_string()))?)))).collect::<Result<BTreeMap<_,_>,String>>()?,"groups":decoded.groups.iter().map(|group|{let mut group=group.clone();let key=group["id"].as_str().unwrap().to_owned();group.as_object_mut().unwrap().remove("metadata");group.as_object_mut().unwrap().remove("host");(key,group)}).collect::<BTreeMap<_,_>>()});
@@ -172,6 +172,13 @@ fn supported_word_group(node:&Element)->bool{
 fn drawing_host(node:&Element)->bool{
     node.is(contract::WORD_NS,"drawing")&&node.descendants("graphicData").iter().any(|data|shapes::native::main(data,"graphicData")&&data.attribute_ns("","uri").is_some_and(|uri|uri!="http://schemas.openxmlformats.org/drawingml/2006/picture"))
 }
+fn native_identity(node:&Element,identity:&Element,author:&mut Value){
+    if let Some(name)=identity.attribute_ns("","name"){author["name"]=json!(name);}if let Some(description)=identity.attribute_ns("","descr"){author["description"]=json!(description);}
+    author["visible"]=json!(!identity.attribute_ns("","hidden").is_some_and(|value|value=="1"||value=="true"));
+    let properties=node.children.iter().find(|node|["cNvFrPr","cNvGraphicFramePr","cNvGrpSpPr"].contains(&node.name.as_str())).or_else(||node.children.iter().find(|node|node.namespace==contract::WP_NS&&["inline","anchor"].contains(&node.name.as_str())).and_then(|wp|wp.children.iter().find(|node|node.is(contract::WP_NS,"cNvGraphicFramePr"))));
+    let locked=properties.is_some_and(|properties|properties.children.iter().any(|locks|["graphicFrameLocks","grpSpLocks"].contains(&locks.name.as_str())&&locks.attribute_ns("","noSelect").is_some_and(|value|value=="1"||value=="true")));
+    author["selectable"]=json!(author.get("selectable").and_then(Value::as_bool)!=Some(false)&&!locked);
+}
 fn whole_native_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resource>,package:&native_package::Package,previous:Option<&Value>)->Result<Value,String>{
     let wp=drawing.children.iter().find(|node|node.namespace==contract::WP_NS&&["inline","anchor"].contains(&node.name.as_str())).ok_or_else(||invalid("native Word drawing has no placement"))?;
     let extent=wp.children.iter().find(|node|node.is(contract::WP_NS,"extent")).ok_or_else(||invalid("native Word drawing has no actual extent"))?;
@@ -179,6 +186,7 @@ fn whole_native_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::R
     let identity=wp.children.iter().find(|node|node.is(contract::WP_NS,"docPr")).ok_or_else(||invalid("native Word drawing has no identity"))?;
     let shape_id=previous.and_then(|author|author.get("id")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(||format!("office-native-drawing-{part}-{id}"));
     let mut author=json!({"id":shape_id,"name":identity.attribute_ns("","name").unwrap_or("Native Word drawing"),"description":identity.attribute_ns("","descr").unwrap_or(""),"geometry":{"width":dimension("cx")?,"height":dimension("cy")?,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},"source":{"kind":"preset","preset":"rect"},"shapeData":{"version":1,"fill":{"kind":"none"}},"placement":current_placement(drawing,part,id)?,"metadata":{"officeNativeDrawing":{"version":1,"kind":"wordDrawing","nativeId":id,"partName":part}}});
+    native_identity(drawing,identity,&mut author);
     let baseline=contract::semantic(&author);
     author["metadata"]["officeDocumentShapeSource"]=json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":resources,"package":package,"baseline":baseline,"wholeNative":true,"unresolved":["DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED"]});
     if let Some(previous)=previous{author["metadata"]["retainedShapeAuthors"]=json!([previous]);}Ok(author)
@@ -190,6 +198,7 @@ fn current_author(drawing:&Element,part:&str,id:u32,resources:Vec<shapes::Resour
     let extent=wp.children.iter().find(|n|n.name=="extent").ok_or_else(||invalid("shape has no native extent"))?;let mut ext=extent.clone();ext.namespace=shapes::DRAWING_NS.into();ext.qualified_name="xdr:ext".into();anchor.push(ext);let identity=wp.children.iter().find(|node|node.is(contract::WP_NS,"docPr")).ok_or_else(||invalid("Word shape has no drawing identity"))?;anchor.push(to_xdr_shape(&wps,Some(identity))?);
     let mut shape=shapes::native::read(&anchor,"native-docs",resources,&BTreeMap::new())?;shape.sheet_id=None;shape.id=previous.and_then(|p|p.get("id")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(||format!("office-shape-{part}-{id}"));
     let mut value=serde_json::to_value(&shape).map_err(|e|invalid(&e.to_string()))?;
+    native_identity(drawing,identity,&mut value);
     value["placement"]=current_placement(drawing,part,id)?;
     value["metadata"].as_object_mut().unwrap().remove("officeShapeSource");
     let baseline=contract::semantic(&value);
@@ -238,7 +247,7 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
                     let author=if fresh&&prior.is_some_and(|projection|projection.author.get("data").is_some()){prior.unwrap().author.clone()}else{
                         let frame=whole_native_author(node,part,id,resources.clone(),&package,None)?;let geometry:shapes::Affine=serde_json::from_value(frame["geometry"].clone()).map_err(|error|invalid(&error.to_string()))?;
                         let mut author=match charts::read(archive,part,graphic,geometry,current_placement(node,part,id)?,prior.map(|projection|&projection.author),theme_xml){Ok(author)=>author,Err(error)=>{output.warnings.push(format!("DOCUMENT_NATIVE_CHART_SOURCE: {part}/{id}; {error}; complete native chart and related data are retained"));let author=whole_native_author(node,part,id,resources.clone(),&package,prior.map(|projection|&projection.author))?;output.current_roots.push(json!({"kind":"shape","id":author["id"]}));let token=add_marker(output,author)?;*node=marker_atom(&token);return Ok(true);}};
-                        if prior.is_none(){author["id"]=json!(format!("office-chart-{part}-{id}"));let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;}author
+                        native_identity(node,&identity,&mut author);if prior.is_none(){author["id"]=json!(format!("office-chart-{part}-{id}"));}let baseline=contract::semantic(&author);author["metadata"]["officeDocumentChartSource"]["baseline"]=baseline;author
                     };output.current_roots.push(json!({"kind":"chart","id":author["id"]}));let token=add_chart_marker(output,author)?;*node=marker_atom(&token);return Ok(true);
                 }
                 if !fresh&&top_graphic.is_some_and(|graphic|graphic.attribute_ns("","uri")==Some(contract::WPG_NS)){

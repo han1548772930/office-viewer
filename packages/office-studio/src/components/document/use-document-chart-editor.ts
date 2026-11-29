@@ -22,7 +22,7 @@ export function useDocumentChartEditor(environment:{model():DocumentModel;source
   function close(){open.value=false}
   function closed(){if(current())void nextTick(()=>{if(current()&&!open.value)environment.focus()})}
   function apply(value:DocumentDrawingChartDTO){if(!current()){error.value='图表或输入位置已变化，请重新打开。';return}try{const chart=normalizeDocumentCharts([value])[0]!;applying=true
-      const {id,...patch}=chart,point=environment.selection().focus,{anchor:_anchor,host:_host,...placement}=chart.placement,
+      const {id,revision:_revision,...patch}=chart,point=environment.selection().focus,{anchor:_anchor,host:_host,...placement}=chart.placement,
         command:DocumentCommand=inserting.value?{id:'doc.command.insert-chart',chart:{...chart,placement:{...placement,anchor:{paragraphId:point.cellBlockId??point.blockId,position:'offset',offset:point.offset}}}}:{id:'doc.command.update-chart',chartId:chart.id,patch}
       if(environment.execute(command,false)){selectedId.value=chart.id;token={source:environment.source(),session:environment.session(),userId:environment.permission().userId};open.value=false}else error.value='图表操作未应用。'
     }catch(reason){error.value=reason instanceof Error?reason.message:String(reason)}finally{applying=false}}

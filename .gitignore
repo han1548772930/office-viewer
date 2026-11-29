@@ -27,3 +27,5 @@ dist-ssr
 *.sw?
 
 /crates/**/target
+/services/**/target
+/services/office-server/.data/

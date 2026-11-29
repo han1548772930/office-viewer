@@ -81,7 +81,7 @@ pub(super) fn block(context:&mut WriteContext<'_>,block:&Value)->Result<Option<S
 }
 fn standalone(context:&mut WriteContext<'_>,mut owner:Value)->Result<String,ExportError>{
     for key in ["positionH","positionV","distances","wrapSide","layer"]{if let Some(value)=owner["image"].get(key).cloned(){owner["placement"][key]=value;}}
-    let native_id=context.shapes.next_id;context.shapes.next_id=native_id.checked_add(1).ok_or_else(||invalid("picture native ID overflow"))?;let mut picture=picture(context,&owner,native_id)?;let proxy=proxy(&owner)?;
+    let native_id=context.shapes.next_id;context.shapes.next_id=native_id.checked_add(1).ok_or_else(||invalid("picture native ID overflow"))?;let child_id=context.shapes.next_id;context.shapes.next_id=child_id.checked_add(1).ok_or_else(||invalid("picture native ID overflow"))?;let mut picture=picture(context,&owner,child_id)?;let proxy=proxy(&owner)?;
     let width=shapes::emu(proxy.geometry.width).map_err(ExportError::invalid)?.max(1).to_string();let height=shapes::emu(proxy.geometry.height).map_err(ExportError::invalid)?.max(1).to_string();
     let uri=if picture.is(contract::WPG_NS,"grpSp"){picture.name="wgp".into();picture.qualified_name="wpg:wgp".into();picture.replace_children(|node|node.is(contract::WPG_NS,"cNvPr"),Vec::new());contract::WPG_NS}else{PIC_NS};
     let drawing=word_graphic(&proxy,native_id,&width,&height,&format!("<a:graphicData uri=\"{uri}\">{}</a:graphicData>",picture.render()))?;Ok(format!("<w:r>{drawing}</w:r>"))

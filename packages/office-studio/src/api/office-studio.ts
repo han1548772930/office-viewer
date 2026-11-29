@@ -86,6 +86,7 @@ import { documentShapeFieldsFromInput } from './document-shape-input.ts'
 import { assertDocumentShapeRequestData, isDocumentShapeCommandId, resolveDocumentShapeEditorRequest } from './document-shape-command-host.ts'
 import { reconcileDocumentShapesAfterTextEdit, assertDocumentShapePlaceholders } from '../features/document/shapes/document-shape-anchors.ts'
 import { reconcileDocumentChartsAfterTextEdit, documentChartPermissionTargets } from '../features/document/charts/document-chart-model.ts'
+import { SHEET_DRAWING_PROPERTIES_COMMAND } from './sheet-drawing-property-commands.ts'
 import { documentShapeMutationPermissionTargets, documentShapePermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 import type { SlicerCommandContext } from './slicer-command-context.ts'
 import { reconcileWorkbookDrawingStates } from '../features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
@@ -2952,7 +2953,7 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
-    if (Object.values(SHEET_SHAPE_COMMANDS).some(id => id === commandId)) {
+    if (Object.values(SHEET_SHAPE_COMMANDS).some(id => id === commandId) || commandId === SHEET_DRAWING_PROPERTIES_COMMAND) {
       const read = () => {
         const { signal, ...dto } = sheetShapeCommandInput(params)
         const unitId = dto.unitId ?? this._activeWorkbookId, owner = this.getWorkbookModel(unitId)

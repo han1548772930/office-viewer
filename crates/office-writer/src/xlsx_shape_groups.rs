@@ -45,6 +45,7 @@ pub(super) fn compose(state:&Value,out:String,first_id:u32,resources:Vec<(String
         if let Some(source)=group.get("metadata").and_then(|metadata|metadata.get("officeSheetGroupSource")){
             if source.get("version").and_then(Value::as_u64)!=Some(1){return Err(ExportError::invalid("invalid native group properties source"));}
             let body=anchor.children.iter_mut().find(|node|contract::native::drawing(node,"grpSp")).unwrap();
+            if let Some(nonvisual)=source.get("nonvisualXml").and_then(Value::as_str){let nonvisual=xml::parse(nonvisual).map_err(ExportError::invalid)?;if !contract::native::drawing(&nonvisual,"nvGrpSpPr"){return Err(ExportError::invalid("native group nonvisual properties have an invalid root"));}body.replace_children(|node|contract::native::drawing(node,"nvGrpSpPr"),vec![nonvisual]);}
             if let Some(properties)=source.get("propertiesXml").and_then(Value::as_str){
                 let mut properties=xml::parse(properties).map_err(ExportError::invalid)?;if !contract::native::drawing(&properties,"grpSpPr"){return Err(ExportError::invalid("native group properties have an invalid root"));}
                 let projected=body.children.iter().find(|node|contract::native::drawing(node,"grpSpPr")).unwrap();
@@ -53,6 +54,15 @@ pub(super) fn compose(state:&Value,out:String,first_id:u32,resources:Vec<(String
                 body.replace_children(|node|contract::native::drawing(node,"grpSpPr"),vec![properties]);
             }
             for extension in source.get("extensionsXml").and_then(Value::as_array).into_iter().flatten(){let value=xml::parse(extension.as_str().ok_or_else(||ExportError::invalid("native group extension must be XML"))?).map_err(ExportError::invalid)?;if !contract::native::drawing(&value,"extLst")&&!contract::native::main(&value,"extLst"){return Err(ExportError::invalid("native group extension has an invalid root"));}body.push(value);}
+        }
+        let body=anchor.children.iter_mut().find(|node|contract::native::drawing(node,"grpSp")).unwrap();
+        if let Some(nonvisual)=body.children.iter_mut().find(|node|contract::native::drawing(node,"nvGrpSpPr")){
+            if let Some(named)=nonvisual.children.iter_mut().find(|node|contract::native::drawing(node,"cNvPr")){named.set_attr("id",native_id.to_string());named.set_attr("name",group.get("name").and_then(Value::as_str).unwrap_or(id));named.set_attr("descr",group.get("description").and_then(Value::as_str).unwrap_or(""));named.attrs.remove("hidden");named.attribute_namespaces.remove("hidden");if group.get("visible").and_then(Value::as_bool)==Some(false){named.set_attr("hidden","1");}}
+            if let Some(properties)=nonvisual.children.iter_mut().find(|node|contract::native::drawing(node,"cNvGrpSpPr")){
+                let locked=group.get("selectable").and_then(Value::as_bool)==Some(false);
+                if let Some(locks)=properties.children.iter_mut().find(|node|contract::native::main(node,"grpSpLocks")){locks.attrs.remove("noSelect");locks.attribute_namespaces.remove("noSelect");if locked{locks.set_attr("noSelect","1");}}
+                else if locked{let mut locks=Element::prefixed(contract::MAIN_NS,"a","grpSpLocks");locks.set_attr("noSelect","1");properties.push(locks);}
+            }
         }
         Ok(anchor)
     }

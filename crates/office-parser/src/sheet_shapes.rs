@@ -153,8 +153,10 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
                     for group in &mut decoded.groups{
                         let Some(native)=group.get_mut("metadata").and_then(|metadata|metadata.get_mut("officeSheetGroupSource"))else{continue;};let mut container=Element::prefixed(contract::DRAWING_NS,"xdr","groupSource");
                         let properties=native.get("propertiesXml").and_then(serde_json::Value::as_str).ok_or_else(||contract::invalid("native group properties were not retained"))?;container.push(xml::parse(properties)?);
+                        if let Some(nonvisual)=native.get("nonvisualXml").and_then(serde_json::Value::as_str){container.push(xml::parse(nonvisual)?);}
                         for extension in native.get("extensionsXml").and_then(serde_json::Value::as_array).into_iter().flatten(){container.push(xml::parse(extension.as_str().ok_or_else(||contract::invalid("native group extension is not XML"))?)?);}
                         native["package"]=serde_json::to_value(dependencies(&mut archive,&path,&container,&types)?).map_err(|error|contract::invalid(&error.to_string()))?;
+                        if let Some(theme)=&theme{native["themeXml"]=json!(theme);}
                     }
                     let native_ids=contract::native::anchor_ids(anchor)?;
                     let retained=saved.as_ref().map(|source|source.projections.iter().filter(|projection|projection.office_sheet_id==part.office_sheet_id&&native_ids.contains(&projection.native_id)).map(|projection|projection.author.clone()).collect::<Vec<_>>()).unwrap_or_default();

@@ -1,0 +1,16 @@
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
+INSERT OR IGNORE INTO schema_version VALUES(1);
+CREATE TABLE IF NOT EXISTS identities(user_id TEXT PRIMARY KEY,display_name TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,disabled INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS units(unit_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL REFERENCES identities(user_id),kind TEXT NOT NULL,revision INTEGER NOT NULL,permission_generation INTEGER NOT NULL DEFAULT 0,model TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS snapshots(unit_id TEXT NOT NULL REFERENCES units(unit_id),revision INTEGER NOT NULL,model TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit_id,revision));
+CREATE TABLE IF NOT EXISTS changesets(unit_id TEXT NOT NULL REFERENCES units(unit_id),revision INTEGER NOT NULL,client_id TEXT NOT NULL,transaction_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES identities(user_id),request_hash TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(unit_id,revision),UNIQUE(unit_id,client_id,transaction_id));
+CREATE TABLE IF NOT EXISTS grants(unit_id TEXT NOT NULL REFERENCES units(unit_id),grant_id TEXT NOT NULL,user_id TEXT NOT NULL,scope TEXT NOT NULL,actions TEXT NOT NULL,deny INTEGER NOT NULL,PRIMARY KEY(unit_id,grant_id));
+CREATE TABLE IF NOT EXISTS media(media_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(unit_id),owner_id TEXT NOT NULL REFERENCES identities(user_id),mime_type TEXT NOT NULL,name TEXT NOT NULL,sha256 TEXT NOT NULL,bytes BLOB NOT NULL,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS media_refs(unit_id TEXT NOT NULL REFERENCES units(unit_id),media_id TEXT NOT NULL REFERENCES media(media_id),reference_id TEXT NOT NULL,PRIMARY KEY(unit_id,media_id,reference_id));
+CREATE TABLE IF NOT EXISTS jobs(job_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(unit_id),user_id TEXT NOT NULL REFERENCES identities(user_id),request_id TEXT NOT NULL,request_hash TEXT NOT NULL,source_revision INTEGER NOT NULL,status TEXT NOT NULL,cancel_requested INTEGER NOT NULL DEFAULT 0,attempt INTEGER NOT NULL DEFAULT 0,data TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(unit_id,user_id,request_id));
+CREATE INDEX IF NOT EXISTS job_queue ON jobs(status,created_at);
+CREATE TABLE IF NOT EXISTS websocket_tickets(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES identities(user_id),unit_id TEXT NOT NULL REFERENCES units(unit_id),expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS embeddings(parent_id TEXT NOT NULL REFERENCES units(unit_id),embedding_id TEXT NOT NULL,child_id TEXT NOT NULL REFERENCES units(unit_id),mode TEXT NOT NULL,child_revision INTEGER,snapshot TEXT,PRIMARY KEY(parent_id,embedding_id));

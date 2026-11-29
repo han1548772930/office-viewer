@@ -56,7 +56,7 @@ fn native_fill(node: &Element,resources: &[Resource],unresolved: &mut Vec<String
             let id=blip.attribute_ns(REL_NS,"embed").or_else(||blip.attribute_ns(REL_NS,"link"));if let Some(resource)=id.and_then(|id|resources.iter().find(|r|r.id==id)){
                 let source=resource.target.clone().or_else(||Some(format!("data:{};base64,{}",resource.mime_type.as_ref()?,resource.data_base64.as_ref()?)));
                 let mime=resource.mime_type.as_deref().unwrap_or("image/png");
-                if !["image/png","image/jpeg","image/gif","image/bmp","image/webp"].contains(&mime){unresolved.push("SHEET_SHAPE_NATIVE_VECTOR_IMAGE_SOURCE".into());return json!({"kind":"none"});}
+                if !["image/png","image/jpeg","image/gif","image/bmp","image/webp","image/svg+xml"].contains(&mime){unresolved.push("SHEET_SHAPE_NATIVE_VECTOR_IMAGE_SOURCE".into());return json!({"kind":"none"});}
                 if let Some(source)=source{let length=resource.data_base64.as_ref().and_then(|s|crate::document_custom_xml::resource_byte_length(s).ok()).unwrap_or(0);unresolved.push("SHEET_SHAPE_NATIVE_IMAGE_DIMENSIONS".into());return json!({"kind":"picture","picture":{"resource":{"id":format!("native-{}",resource.id),"name":"Office shape image","mimeType":mime,"source":source,"width":1,"height":1,"byteLength":length},"mode":if child(fill,"tile").is_some(){"tile"}else{"stretch"}}});}
             }
         }

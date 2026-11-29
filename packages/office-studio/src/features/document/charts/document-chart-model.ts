@@ -9,6 +9,7 @@ import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { resolveChartType } from '../../charts/chart-catalog'
 import { validateChartAxis,validateChartOptions,validateChartPalette } from '../../charts/chart-option-validation'
 import { permissionTargetsForBlock,type DocumentPermissionTarget } from '../permissions/document-permissions'
+import {reconcileDocumentDrawingOwners} from '../shapes/document-drawing-state'
 
 export const DOCUMENT_CHART_ATOM='\uFFFC'
 export function documentChartAtom(run:Pick<InlineRun,'id'|'text'|'metadata'>):DocumentChartAtom|undefined{
@@ -38,8 +39,9 @@ export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):Docu
     for(const key of ['title','subtitle','name','description']as const)if(chart[key]!==undefined&&(typeof chart[key]!=='string'||chart[key]!.length>32768))throw new TypeError('文档图表文本无效。')
     for(const key of ['visible','selectable']as const)if(chart[key]!==undefined&&typeof chart[key]!=='boolean')throw new TypeError('文档图表状态无效。')
     const data=normalizeDocumentChartData(chart.data),field=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<data.fields.length
-    if(!field(chart.categoryField)||!Array.isArray(chart.valueFields)||!chart.valueFields.length||chart.valueFields.some(n=>!field(n))||new Set(chart.valueFields).size!==chart.valueFields.length||!Number.isSafeInteger(chart.revision)||chart.revision<0)throw new RangeError('文档图表字段绑定或版本无效。')
-    if(!chart.legend||typeof chart.legend.visible!=='boolean'||!['top','bottom','left','right','none'].includes(chart.legend.position))throw new TypeError('图表图例无效。')
+    if(!field(chart.categoryField)||!Array.isArray(chart.valueFields)||chart.valueFields.some(n=>!field(n))||new Set(chart.valueFields).size!==chart.valueFields.length||!Number.isSafeInteger(chart.revision)||chart.revision<0)throw new RangeError('文档图表字段绑定或版本无效。')
+    if(chart.seriesToCategory!==undefined&&(!chart.seriesToCategory||typeof chart.seriesToCategory!=='object'||Array.isArray(chart.seriesToCategory)||Object.entries(chart.seriesToCategory).some(([key,values])=>!field(Number(key))||String(Number(key))!==key||!Array.isArray(values)||values.some(value=>!field(value))||new Set(values).size!==values.length)))throw new RangeError('文档图表系列类别映射无效。')
+    if(!chart.legend||typeof chart.legend.visible!=='boolean'||!['top','bottom','left','right'].includes(chart.legend.position))throw new TypeError('图表图例无效。')
     validateChartAxis(chart.xAxis,'横轴');validateChartAxis(chart.yAxis,'纵轴');validateChartPalette(chart.palette);if(chart.options)validateChartOptions(chart.options)
     return {...JSON.parse(JSON.stringify(chart)) as DocumentDrawingChartDTO,data,geometry:normalizeDrawingAffineGeometry(chart.geometry),placement:normalizeDocumentShapePlacement(chart.placement)}})
   if(model){const atoms=documentChartPlaceholderIndex(model);for(const chart of charts){const point=atoms.get(chart.id);if(!point||point.paragraph.id!==chart.placement.anchor.paragraphId||point.run.id!==chart.placement.anchor.runId||!sameDocumentBlockHost(point.host,chart.placement.host))throw new RangeError('图表作者与真实文字锚点不一致。')}
@@ -51,4 +53,5 @@ export function reconcileDocumentChartsAfterTextEdit(before:DocumentModel,after:
   const old=documentChartPlaceholderIndex(before),points=documentChartPlaceholderIndex(after),removed=new Set((before.charts??[]).filter(chart=>old.has(chart.id)&&!points.has(chart.id)).map(chart=>chart.id))
   after.charts=(after.charts??[]).filter(chart=>!removed.has(chart.id)).map(chart=>{const point=points.get(chart.id);if(!point)throw new RangeError('新增文档图表必须同时创建真实占位字符。');const {host:_host,...placement}=chart.placement;return {...chart,placement:{...placement,anchor:{paragraphId:point.paragraph.id,runId:point.run.id},...(point.host?{host:point.host}:{})}}})
   normalizeDocumentCharts(after.charts,after)
+  reconcileDocumentDrawingOwners(before,after)
 }

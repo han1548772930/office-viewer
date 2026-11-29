@@ -5,9 +5,9 @@ import { chartNumber, type ChartRecords } from './chart-data'
 import { cloneOptionValue } from './chart-options'
 
 /** Switching a chart converts field roles while preserving its source and authored appearance. */
-export function convertChartType(source: ChartConfig, type: ChartType, records?: ChartRecords): ChartConfig {
+export function convertChartType<T extends Pick<ChartConfig, 'type' | 'options' | 'categoryField' | 'valueFields' | 'seriesToCategory' | 'yAxis'>>(source: T, type: ChartType, records?: ChartRecords): T {
   const previous = resolveChartType(source.type), descriptor = resolveChartType(type)
-  const next = cloneOptionValue(source) as ChartConfig
+  const next = cloneOptionValue(source) as T
   next.type = type
   const mapping = (next.options ??= {}).mapping ??= {}
   const valid = (field: number | undefined): field is number => field !== undefined && Number.isSafeInteger(field) && field >= 0

@@ -1,5 +1,6 @@
 import type { DrawingAffineGeometry } from './drawing-affine'
 import type { SheetShapeData, ShapeRenderInput } from './sheet-shapes'
+import type { SheetDrawingProperties } from './sheet-drawings'
 
 /** Persisted Docs addresses. A public segment ID is resolved at the API
  * boundary; native/local sources retain their actual content owner here. */
@@ -42,7 +43,7 @@ export interface DocumentDrawingShapeDTO extends ShapeRenderInput {
 
 export type DocumentDrawingLeafRef = { kind: 'image' | 'shape' | 'chart'; id: string }
 export type DocumentDrawingRef = DocumentDrawingLeafRef | { kind: 'group'; id: string }
-export interface DocumentDrawingGroup {
+export interface DocumentDrawingGroup extends SheetDrawingProperties {
   id: string
   members: DocumentDrawingRef[]
   /** Frame in the same host drawing coordinate space as the members. */

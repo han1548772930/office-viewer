@@ -64,14 +64,15 @@ export function useSheetSmartArtCanvas(context: Context) {
   }
   function submit(owner: Owner, operation: SheetSmartArtOperation): void {
     if (!current(owner)) { cancel(); return }
-    const candidate: ShapeRenderInput = { ...owner.parent, shapeData: { ...owner.parent.shapeData!, smartArt: applySheetSmartArtOperation(owner.parent.shapeData!.smartArt!, operation) } }
+    const candidate: ShapeRenderInput = { ...owner.parent, shapeData: { ...owner.parent.shapeData!, smartArt: applySheetSmartArtOperation(owner.parent.shapeData!.smartArt!, operation,{userId:owner.userId}) } }
     if (!context.canEdit(owner.parent, candidate, context.parents())) { error.value = '没有修改SmartArt完整范围的权限。'; return }
     context.command(SHEET_SHAPE_COMMANDS.smartArt, { shapeId: owner.parent.id, sheetId: owner.sheetId, ...(owner.unitId ? { unitId: owner.unitId, host: { unitId: owner.unitId, sheetId: owner.sheetId } } : {}), expectedRevision: owner.revision, expectedHistoryGeneration: owner.generation, expectedSelection: owner.selection, smartArtOperations: [operation] })
   }
   function begin(position: { x: number; y: number }, event: PointerEvent): boolean {
     if (!parent.value || !active || disposed || context.blocked() || textEdit.value || event.button !== 0) return false
+    if(gesture.value?.mode==='keyboard')cancel()
     const control = hitSheetDrawingFrame(layouts.value, position, editable.value), owner = capture(), pane = control?.layout ?? sheetDrawingPaneLayouts(context.geometry(), context.viewport(), parent.value.geometry, true).find(pane => within(position, pane.clip)); if (!owner || !pane) return false
-    const world = sheetDrawingWorldPoint(context.viewport(), position, pane), selected = control ? selectedChild.value : hit(world)
+    const world = sheetDrawingWorldPoint(context.viewport(), position, pane), selected = control?.handle ? selectedChild.value : hit(world) ?? (control ? selectedChild.value : undefined)
     if (!selected) { cancel(true); return false }
     childId.value = selected.id; event.preventDefault(); event.stopPropagation(); context.focus()
     if (editable.value) {
@@ -84,7 +85,7 @@ export function useSheetSmartArtCanvas(context: Context) {
     const state = gesture.value; if (!state || state.pointerId !== event.pointerId || state.mode !== 'pointer') return false
     if (!current(state)) { cancel(); return true }
     try {
-      const world = sheetDrawingWorldPoint(state.viewport, position, state.pane), next = state.adjustment ? shapeAtEditHandle(state.child, state.adjustment, world, { shapes: children.value }, { skipBinding: event.altKey, snapDistance: 8 / state.viewport.zoom }) : { ...state.child, geometry: sheetDrawingGestureFrame(state.child.geometry, state.start, world, state.handle, event) }, operation = localOperation(state, state.child, next), candidate = { ...state.parent, shapeData: { ...state.parent.shapeData!, smartArt: applySheetSmartArtOperation(state.parent.shapeData!.smartArt!, operation) } }
+      const world = sheetDrawingWorldPoint(state.viewport, position, state.pane), next = state.adjustment ? shapeAtEditHandle(state.child, state.adjustment, world, { shapes: children.value }, { skipBinding: event.altKey, snapDistance: 8 / state.viewport.zoom }) : { ...state.child, geometry: sheetDrawingGestureFrame(state.child.geometry, state.start, world, state.handle, event) }, operation = localOperation(state, state.child, next), candidate = { ...state.parent, shapeData: { ...state.parent.shapeData!, smartArt: applySheetSmartArtOperation(state.parent.shapeData!.smartArt!, operation,{userId:state.userId}) } }
       if (!context.canEdit(state.parent, candidate, context.parents())) throw new Error('没有修改SmartArt完整范围的权限。')
       gesture.value = { ...state, preview: next, operation }; error.value = ''; context.render()
     } catch (reason) { error.value = reason instanceof Error ? reason.message : 'SmartArt编辑失败。' }
@@ -97,7 +98,7 @@ export function useSheetSmartArtCanvas(context: Context) {
     if (result?.operation && !error.value && JSON.stringify(result.preview) !== JSON.stringify(result.child)) submit(result, result.operation)
     context.render(); return true
   }
-  const contentPreview = (id: string): ShapeRenderInput | undefined => { const state = gesture.value; return state?.parent.id === id && state.operation ? { ...state.parent, shapeData: { ...state.parent.shapeData!, smartArt: applySheetSmartArtOperation(state.parent.shapeData!.smartArt!, state.operation) } } : undefined }
+  const contentPreview = (id: string): ShapeRenderInput | undefined => { const state = gesture.value; return state?.parent.id === id && state.operation ? { ...state.parent, shapeData: { ...state.parent.shapeData!, smartArt: applySheetSmartArtOperation(state.parent.shapeData!.smartArt!, state.operation,{userId:state.userId}) } } : undefined }
   function openText() { const owner = capture(), value = presentation.value; if (!owner || !value || !editable.value || value.role === 'image' || value.role === 'connector') return; draft.value = value.data.text?.text ?? ''; textEdit.value = { ...owner, id: value.id, text: draft.value }; void nextTick(() => textInput.value?.focus()) }
   function confirmText() { const owner = textEdit.value, value = owner?.parent.shapeData?.smartArt?.presentationShapes[owner.id]; if (!owner || !value || composing.value) return; if (current(owner) && draft.value !== owner.text) submit(owner, { kind: 'presentationText', id: owner.id, text: editSheetShapeText(value.data.text ?? { text: '' }, draft.value, owner.userId) }); textEdit.value = undefined; context.focus() }
   const textStyle = computed(() => {
@@ -112,16 +113,19 @@ export function useSheetSmartArtCanvas(context: Context) {
     if (!parent.value || event.isComposing || event.keyCode === 229 || composing.value || context.blocked()) return false
     if (textEdit.value) { if (event.key === 'Escape') { textEdit.value = undefined; context.focus() } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) confirmText(); else return false }
     else if (event.key === 'Escape') { if (gesture.value) cancel(); else cancel(true) }
-    else if ((event.key === 'Enter' || event.key === 'F2') && !event.ctrlKey && !event.metaKey && !event.altKey) openText()
-    else if (event.key === 'Tab') { const order = parent.value.shapeData!.smartArt!.presentationOrder, index = order.indexOf(childId.value ?? ''), offset = event.shiftKey ? -1 : 1; childId.value = order[(index + offset + order.length) % order.length] }
+    else if ((event.key === 'Enter' || event.key === 'F2') && !event.ctrlKey && !event.metaKey && !event.altKey) { if(gesture.value?.mode==='keyboard')cancel();openText() }
+    else if (event.key === 'Tab') { if(gesture.value?.mode==='keyboard')cancel();const order = parent.value.shapeData!.smartArt!.presentationOrder, index = order.indexOf(childId.value ?? ''), offset = event.shiftKey ? -1 : 1; childId.value = order[(index + offset + order.length) % order.length] }
     else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && editable.value) {
-      const child = selectedChild.value, owner = capture(); if (!child || !owner) return false
-      const step = event.shiftKey ? 10 : 1, next = { ...child, geometry: { ...child.geometry, matrix: { ...child.geometry.matrix, e: child.geometry.matrix.e + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0), f: child.geometry.matrix.f + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0) } } }; submit(owner, localOperation(owner, child, next))
+      const child = selectedChild.value, owner = capture(), pane=layouts.value[0]; if (!child || !owner || !pane) return false
+      const state=gesture.value??{...owner,child,presentationId:child.id,preview:child,start:{x:0,y:0},pane,mode:'keyboard' as const};if(state.mode!=='keyboard'||!current(state))return false
+      const step = event.shiftKey ? 10 : 1, next = { ...child, geometry: { ...child.geometry, matrix: { ...child.geometry.matrix, e: child.geometry.matrix.e + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0), f: child.geometry.matrix.f + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0) } } },operation=localOperation(state,state.child,next),candidate={...state.parent,shapeData:{...state.parent.shapeData!,smartArt:applySheetSmartArtOperation(state.parent.shapeData!.smartArt!,operation,{userId:state.userId})}}
+      if(context.canEdit(state.parent,candidate,context.parents())){gesture.value={...state,preview:next,operation};error.value=''}else error.value='没有修改SmartArt完整范围的权限。'
     } else return false
     event.preventDefault(); event.stopPropagation(); context.render(); return true
   }
+  function keyup(event:KeyboardEvent):boolean{const state=gesture.value;if(!state||state.mode!=='keyboard'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return false;gesture.value=undefined;if(state.operation&&!error.value&&JSON.stringify(state.preview)!==JSON.stringify(state.child))submit(state,state.operation);event.preventDefault();event.stopPropagation();context.render();return true}
   watch([() => context.selection(), context.unitId, context.sheetId, context.userId], (next, before) => { if (!parent.value || next[1] !== before[1] || next[2] !== before[2] || next[3] !== before[3]) cancel(true) }, { deep: true })
   watch([context.revision, context.generation, () => JSON.stringify(context.parents()), () => JSON.stringify(context.viewport())], () => { if (gesture.value && !current(gesture.value) || textEdit.value && !current(textEdit.value)) cancel() })
   onActivated(() => { active = true }); onDeactivated(() => { active = false; cancel(true) }); onUnmounted(() => { disposed = true; cancel(true) })
-  return { parent, presentation, selectedChild, childId, editable, commands, menuPosition, error, textEdit, draft, composing, textStyle, textClip, setTextInput, enter, begin, move, end, keydown, cancel, openText, confirmText, patch, contentPreview, hasGesture: () => !!gesture.value }
+  return { parent, presentation, selectedChild, childId, editable, commands, menuPosition, error, textEdit, draft, composing, textStyle, textClip, setTextInput, enter, begin, move, end, keydown, keyup, cancel, openText, confirmText, patch, contentPreview, hasGesture: () => !!gesture.value }
 }

@@ -45,7 +45,7 @@ export function reconcileDrawingState(input: SheetDrawingSceneInput, changes: Sh
     .map(group => ({ ...group, members: group.members.filter(ref => !removedRefs.has(drawingRefKey(ref))) }))
   for (const mapping of mappings.values()) if (mapping.source.kind === 'group' && mapping.target.kind === 'group') {
     const original = source.groups.get(mapping.source.id)!, id = mapping.target.id
-    next.groups.push({ id, members: original.members.map(ref => cloneDrawingRef(mappings.get(drawingRefKey(ref))!.target)),
+    next.groups.push({ ...cloneModel(original), id, members: original.members.map(ref => cloneDrawingRef(mappings.get(drawingRefKey(ref))!.target)),
       frame: mapping.frame ? cloneDrawingGeometry(mapping.frame) : cloneDrawingGeometry(original.frame),
       ...(original.metadata === undefined ? {} : { metadata: cloneModel(original.metadata) }),
     })

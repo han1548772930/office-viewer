@@ -4,7 +4,7 @@ import { FormItem, Input } from 'antdv-next'
 import type { SheetSmartArtData } from '../../domain/sheet-shapes.ts'
 import type { SheetSmartArtOperation } from '../../features/sheet-shapes/sheet-smart-art.ts'
 import { editSheetShapeText } from '../../features/sheet-shapes/sheet-shape-text-edit.ts'
-const props = defineProps<{ data: SheetSmartArtData; disabled?: boolean; selected?: string }>()
+const props = defineProps<{ data: SheetSmartArtData; disabled?: boolean; selected?: string; userId?:string }>()
 const emit = defineEmits<{ (event: 'operation', operation: SheetSmartArtOperation): void; (event: 'select', id: string): void; (event: 'composing', value: boolean): void }>()
 const root = ref<HTMLElement>(), drafts = ref<Record<string, string>>({}), composing = ref<string>(), rows = computed(() => { const result: Array<{ id: string; depth: number }> = []; const visit = (id: string, depth: number) => { result.push({ id, depth }); props.data.nodes[id]!.childIds.forEach(child => visit(child, depth + 1)) }; props.data.rootNodeIds.forEach(id => visit(id, 0)); return result })
 watch(() => props.data, data => { if (composing.value) { composing.value = undefined; emit('composing', false) }; drafts.value = Object.fromEntries(Object.values(data.nodes).map(node => [node.id, node.text.text])) }, { immediate: true })
@@ -15,7 +15,7 @@ function keydown(id: string, event: KeyboardEvent) {
   const node = props.data.nodes[id]!, target = event.target, text = drafts.value[id] ?? node.text.text, rowIndex = rows.value.findIndex(row => row.id === id), atStart = target.selectionStart === 0 && target.selectionEnd === 0, atEnd = target.selectionStart === text.length && target.selectionEnd === text.length
   if (event.key === 'Enter' && !event.shiftKey && props.data.layout.supportsAddAfter !== false) {
     event.preventDefault(); event.stopPropagation()
-    const start = target.selectionStart, end = target.selectionEnd, nextId = crypto.randomUUID(), first = text.slice(0, start), second = text.slice(end), newNode = { ...node, id: nextId, childIds: [], text: editSheetShapeText(node.text, second) }; delete newNode.parentId
+    const start = target.selectionStart, end = target.selectionEnd, nextId = crypto.randomUUID(), first = text.slice(0, start), second = text.slice(end), newNode = { ...node, id: nextId, childIds: [], text: editSheetShapeText(node.text, second,props.userId) }; delete newNode.parentId
     emit('operation', { kind: 'batch', operations: [{ kind: 'nodeText', nodeId: id, text: first }, { kind: 'insert', input: { node: newNode, targetNodeId: id, position: 'after' } }] }); focus(nextId)
   } else if (event.key === 'Tab') {
     const siblings = node.parentId ? props.data.nodes[node.parentId]!.childIds : props.data.rootNodeIds, allowed = event.shiftKey ? !!node.parentId : siblings.indexOf(id) > 0

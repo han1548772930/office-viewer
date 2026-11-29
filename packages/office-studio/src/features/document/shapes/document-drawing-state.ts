@@ -1,15 +1,45 @@
 import type { DocumentModel } from '../../../domain/model'
-import type { DocumentDrawingHost, DocumentDrawingRef, DocumentDrawingState } from '../../../domain/document-shapes'
+import type { DocumentDrawingHost, DocumentDrawingRef, DocumentDrawingState, DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { SheetDrawingRef } from '../../../domain/sheet-drawings'
 import { assertSheetShapeJson } from '../../sheet-shapes/sheet-shape-model'
 import { readDrawingState, indexDrawingState, drawingDescendants, drawingRefKey } from '../../drawing-groups/drawing-group-model'
 import { documentImageEntries } from '../images/document-image-model'
 import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from '../model/document-block-host'
 import { normalizeDocumentDrawingHost, normalizeDocumentShapes, normalizeDocumentShapePlacement } from './document-shape-model'
+import { createRun } from '../model/document-model'
+import { setDocumentImageAtom } from '../images/document-image-atom'
 
 function documentRef(ref: SheetDrawingRef): DocumentDrawingRef {
   if (ref.kind !== 'image' && ref.kind !== 'shape' && ref.kind !== 'chart' && ref.kind !== 'group') throw new TypeError('文档绘图不能包含工作表专有对象。')
   return { kind: ref.kind, id: ref.id }
+}
+export function documentDrawingLeafPlacement(model: DocumentModel, ref: DocumentDrawingRef): DocumentShapePlacement | undefined {
+  if (ref.kind === 'shape') return model.shapes?.find(shape => shape.id === ref.id)?.placement
+  if (ref.kind === 'chart') return model.charts?.find(chart => chart.id === ref.id)?.placement
+  if (ref.kind !== 'image') return undefined
+  const marker = model.metadata?.documentEditingBlockSourceHost, current = marker === undefined ? documentEditingBlockHost(model) : normalizeDocumentDrawingHost(marker),
+    parts = [{ blocks: model.blocks, host: current }, ...documentStoredBlockHosts(model)]
+  for (const part of parts) {
+    const entry = documentImageEntries({ blocks: part.blocks }).find(entry => entry.imageId === ref.id)
+    if (!entry) continue
+    const image = entry.image
+    return { anchor: { paragraphId: entry.block.id, runId: entry.inline?.run.id ?? `block:${entry.block.id}` }, ...(part.host ? { host: part.host } : {}), wrappingStyle: image.wrappingStyle ?? 'inline',
+      ...(image.positionH ? { positionH: image.positionH } : {}), ...(image.positionV ? { positionV: image.positionV } : {}), ...(image.distances ? { distances: image.distances } : {}), ...(image.wrapSide ? { wrapSide: image.wrapSide } : {}) }
+  }
+  return undefined
+}
+/** Legacy block pictures become the existing inline picture author inside the
+ * same real block. Groups then use a genuine U+FFFC run in every content host. */
+export function materializeDocumentGroupImageAnchors(model: DocumentModel): void {
+  if (!model.drawingState?.groups.length) return
+  const state = readDrawingState(model.drawingState), graph = indexDrawingState(state), grouped = new Set(state.groups.flatMap(group => drawingDescendants(graph, [{ kind: 'group' as const, id: group.id }])).filter(ref => ref.kind === 'image').map(ref => ref.id))
+  for (const part of [{ blocks: model.blocks }, ...documentStoredBlockHosts(model)]) for (const entry of documentImageEntries(part)) {
+    if (entry.inline || !grouped.has(entry.imageId)) continue
+    const { image: _image, ...metadata } = entry.block.metadata, run = createRun('\uFFFC', { metadata })
+    setDocumentImageAtom(run, entry.imageId, entry.image)
+    entry.block.type = 'paragraph'; entry.block.runs = [...entry.block.runs, run]; entry.block.metadata = metadata
+    for (const group of model.drawingState.groups) if (group.placement?.anchor.paragraphId === entry.block.id && group.placement.anchor.runId === `block:${entry.block.id}`) group.placement.anchor.runId = run.id
+  }
 }
 export function documentDrawingLeafOwners(model: DocumentModel): Map<string, { ref: DocumentDrawingRef; host?: DocumentDrawingHost }> {
   const owners = new Map<string, { ref: DocumentDrawingRef; host?: DocumentDrawingHost }>()
@@ -36,7 +66,7 @@ export function normalizeDocumentDrawingState(value: unknown, document?: Documen
   if (!Array.isArray(rawGroups) || rawGroups.length > 10000) throw new RangeError('文档绘图组合超过数量预算。')
   const rawHosts = new Map<string, DocumentDrawingHost>()
   for (const group of rawGroups) {
-    if (!group || typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some(key => !['id','members','frame','host','placement','metadata'].includes(key))) throw new TypeError('文档组合字段无效。')
+    if (!group || typeof group !== 'object' || Array.isArray(group) || Object.keys(group).some(key => !['id','members','frame','host','placement','name','description','visible','selectable','metadata'].includes(key))) throw new TypeError('文档组合字段无效。')
     const host = Reflect.get(group, 'host')
     if (host !== undefined) rawHosts.set(String(Reflect.get(group, 'id')), normalizeDocumentDrawingHost(host))
   }
@@ -52,11 +82,14 @@ export function normalizeDocumentDrawingState(value: unknown, document?: Documen
   }
   for (const owner of owners.values()) if (!graph.refs.has(drawingRefKey(owner.ref))) state.rootOrder.push(owner.ref)
   for (const group of state.groups) {
-    const children = drawingDescendants(graph, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== 'group').map(ref => owners.get(drawingRefKey(ref))!)
+    const refs = drawingDescendants(graph, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== 'group'), children = refs.map(ref => owners.get(drawingRefKey(ref))!)
     const expected = group.host ?? children[0]?.host
     if (children.some(child => !sameDocumentBlockHost(child.host, expected))) throw new RangeError('文档组合的成员必须属于同一真实内容区。')
     if (expected) group.host = { ...expected }
     if(group.placement&&!sameDocumentBlockHost(group.placement.host,expected))throw new RangeError('文档组合的排版锚点必须位于成员所属内容区。')
+    const placements = refs.map(ref => documentDrawingLeafPlacement(document, documentRef(ref))).filter((placement): placement is DocumentShapePlacement => !!placement)
+    if (!group.placement && placements[0]) group.placement = { ...placements[0], anchor: { ...placements[0].anchor } }
+    if (group.placement && !placements.some(placement => placement.anchor.paragraphId === group.placement!.anchor.paragraphId && placement.anchor.runId === group.placement!.anchor.runId)) throw new RangeError('文档组合锚点不属于其真实成员。')
   }
   return state
 }
@@ -90,7 +123,10 @@ export function reconcileDocumentDrawingOwners(before:DocumentModel,after:Docume
   let changed=true;while(changed){changed=false;for(const group of state.groups){group.members=group.members.filter(ref=>ref.kind!=='group'||!empty.has(ref.id));if(!group.members.length&&!empty.has(group.id)){empty.add(group.id);changed=true}}}
   state.groups=state.groups.filter(group=>!empty.has(group.id));state.rootOrder=state.rootOrder.filter(ref=>ref.kind==='group'?!empty.has(ref.id):!removed.has(drawingRefKey(ref)))
   if(removed.size||empty.size)state.revision++
-  for(const group of state.groups)if(group.placement){const placement=group.placement,shape=after.shapes?.find(shape=>shape.placement.anchor.runId===placement.anchor.runId),chart=after.charts?.find(chart=>chart.placement.anchor.runId===placement.anchor.runId)
-    if(shape||chart)group.placement={...placement,anchor:{...(shape??chart)!.placement.anchor}}
-    else{const graph=indexDrawingState(readDrawingState(state)),leaves=drawingDescendants(graph,[{kind:'group',id:group.id}]),firstShape=leaves.map(ref=>ref.kind==='shape'?after.shapes?.find(shape=>shape.id===ref.id):ref.kind==='chart'?after.charts?.find(chart=>chart.id===ref.id):undefined).find(Boolean);if(firstShape)group.placement={...placement,anchor:{...firstShape.placement.anchor}}}}
+  const graph = indexDrawingState(readDrawingState(state))
+  for (const group of state.groups) {
+    const placements = drawingDescendants(graph, [{ kind: 'group', id: group.id }]).filter(ref => ref.kind !== 'group').map(ref => documentDrawingLeafPlacement(after, documentRef(ref))).filter((placement): placement is DocumentShapePlacement => !!placement),
+      current = placements.find(placement => placement.anchor.runId === group.placement?.anchor.runId) ?? placements[0]
+    if (current) group.placement = { ...(group.placement ?? current), anchor: { ...current.anchor }, ...(current.host ? { host: current.host } : {}) }
+  }
 }

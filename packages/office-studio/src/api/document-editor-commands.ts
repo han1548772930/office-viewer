@@ -15,6 +15,8 @@ import { synchronizeDocumentContentControlBindings } from '../features/document/
 import { resolveDocumentTableCommandTarget, type DocumentTableCommand } from '../features/document/commands/table-commands.ts'
 import { documentTableTextInputEdits } from '../features/document/commands/table-mutations.ts'
 import { documentHyperlinks } from '../features/document/services/document-hyperlinks.ts'
+import { prepareDocumentChartResourceEdit } from '../features/document/charts/document-chart-resources.ts'
+import { documentShapeMutationPermissionTargets } from '../features/document/shapes/document-shape-permissions.ts'
 
 export interface DocumentEditorCommandRequest {
   unitId: string
@@ -227,7 +229,12 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
   if (!documentContentControlCommandIsTextInput(request.command)
     || request.command.id === 'docs.command.update-hyper-link' && request.command.label === hyperlink?.label
     || !model.contentControls?.length && request.command.activeContentControlId === undefined) {
-    return applyDocumentEditorCommandMutation(model, request, permissionContext)
+    const before = cloneModel(model), candidate = cloneModel(model)
+    const next = applyDocumentEditorCommandMutation(candidate, request, permissionContext)
+    prepareDocumentChartResourceEdit(before, candidate, request.command.id === 'doc.command.update-chart' ? request.command.dataEditMode : undefined)
+    assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', documentShapeMutationPermissionTargets(before, candidate))
+    Object.assign(model, candidate)
+    return next
   }
   const before = cloneModel(model), candidate = cloneModel(model)
   const scoped = request.command.host ? documentModelForBlockHost(candidate, request.command.host, true) : candidate
@@ -246,7 +253,8 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
   const editResult = synchronizeDocumentContentControlsAfterEdit(before, candidate, { origin: 'text-input', selection, activeControlId: inputControlId })
   const bindings = synchronizeDocumentContentControlBindings(before, candidate, { sourceSelection: selection, selection: nextSelection,
     host: request.command.host, activeControlId: inputControlId, originTextEdits, editResult, permissionContext })
-  assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+  prepareDocumentChartResourceEdit(before, candidate)
+  assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', [...permissionTargetsForChangedBlocks(model, candidate), ...documentShapeMutationPermissionTargets(before, candidate)])
   Object.assign(model, candidate)
   return bindings.selection ?? nextSelection
 }

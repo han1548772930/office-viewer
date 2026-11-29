@@ -12,7 +12,8 @@ export function prepareSheetSmartArtForOffice(raw: SheetSmartArtData): SheetSmar
     const knownAlias = SHEET_SMART_ART_CATEGORIES.some(category => category.id === data.layout.id), id = knownAlias ? resolveSheetSmartArtLayoutId(data.layout.id) : data.layout.id, definition = sheetSmartArtLayoutDefinition(id)
     if (definition) { data.layout.id = id; data.definitions = { ...data.definitions, layout: definition } }
   }
-  if (!data.definitions?.quickStyle && data.quickStyleId && SHEET_SMART_ART_QUICK_STYLES.some(style => style.id === data.quickStyleId || style.key === data.quickStyleId)) data.definitions = { ...data.definitions, quickStyle: applySheetSmartArtQuickStyle(data, data.quickStyleId).definitions!.quickStyle! }
-  if (!data.definitions?.colorStyle && data.colorStyleId && SHEET_SMART_ART_COLOR_STYLES.some(style => style.id === data.colorStyleId || style.key === data.colorStyleId)) data.definitions = { ...data.definitions, colorStyle: applySheetSmartArtColorStyle(data, data.colorStyleId).definitions!.colorStyle! }
+  const definitionInput={...data,presentationShapes:Object.fromEntries(Object.entries(data.presentationShapes).map(([id,shape])=>{const{text:_text,...paint}=shape.data;return[id,{...shape,data:paint}]}))}
+  if (!data.definitions?.quickStyle && data.quickStyleId && SHEET_SMART_ART_QUICK_STYLES.some(style => style.id === data.quickStyleId || style.key === data.quickStyleId)) data.definitions = { ...data.definitions, quickStyle: applySheetSmartArtQuickStyle(definitionInput, data.quickStyleId).definitions!.quickStyle! }
+  if (!data.definitions?.colorStyle && data.colorStyleId && SHEET_SMART_ART_COLOR_STYLES.some(style => style.id === data.colorStyleId || style.key === data.colorStyleId)) data.definitions = { ...data.definitions, colorStyle: applySheetSmartArtColorStyle(definitionInput, data.colorStyleId).definitions!.colorStyle! }
   return data
 }

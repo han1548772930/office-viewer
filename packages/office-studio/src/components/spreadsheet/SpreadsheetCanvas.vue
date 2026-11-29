@@ -180,7 +180,7 @@ function openFilterHeader(control: SheetFilterHeaderControl): void {
 const headerDrag = ref<(SheetAxisHeaderMoveSource & { pointerStart: number; moved: boolean; copy: boolean; destination?: number; allowed: boolean; revision?: number })>()
 const region = useOfficeRegion()
 const slicerScrollPreviews = ref(new Map<string, number>())
-const slicerLayouts = computed(() => slicerObjectLayouts(geometry.value, props.slicers ?? [], props.sheet.date1904 ?? false,
+const slicerLayouts = computed(() => slicerObjectLayouts(geometry.value, (props.slicers ?? []).filter(control => control.model.visible !== false && (!props.drawingScene || effectiveSheetDrawingProperties(props.drawingScene, {kind:control.model.type,id:control.model.id}).visible !== false)), props.sheet.date1904 ?? false,
   region.value, drawingCanvas.previewGeometry.value, slicerScrollPreviews.value))
 const slicerControlPanes = computed(() => slicerControlPaneLayouts(geometry.value, viewport.value, slicerLayouts.value,
   props.drawingScene, drawingCanvas.previewGeometry.value, drawingVisible))
@@ -1792,7 +1792,7 @@ function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): voi
   else if (kind === 'cut') emit('cut', event)
   else emit('paste', event)
 }
-function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) shapeHandles.cancel(true) }
+function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) {shapeHandles.cancel(true);smartArtCanvas.cancel()} }
 function onWheel(event: WheelEvent) {
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
@@ -1999,7 +1999,7 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
   } catch (error) { screenshotError.value = error instanceof Error ? error.message : '无法生成选区截图。'; return false }
   finally { for (const canvas of shapeCanvases) canvas.width = canvas.height = 1 }
 }
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend, operateImageCrop: imageCanvas.operateImageCrop, routeDrawingEvent })
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend, operateImageCrop: imageCanvas.operateImageCrop, routeDrawingEvent, isShapeTextEditing:()=>!!smartArtCanvas.textEdit.value })
 watch(scene, queueRender)
 watch([() => props.workbookId, () => props.sheet.id, () => props.workbookRevision, () => props.workbookHistoryGeneration, () => props.currentUserId], () => { contextMenuOpen.value = false })
 watch(() => [geometry.value.headerWidth, geometry.value.headerHeight] as const, ([headerWidth, headerHeight]) => {
@@ -2118,7 +2118,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
     :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" tabindex="0"
-    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="shapeHandles.keyup"
+    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="event=>{if(!smartArtCanvas.keyup(event))shapeHandles.keyup(event)}"
     @beforeinput.capture="nativeInput.capture($event, 'beforeinput')" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
     @focusin.capture="onEditorSelectionCapture" @focusout="onShapeHandleFocusOut" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"

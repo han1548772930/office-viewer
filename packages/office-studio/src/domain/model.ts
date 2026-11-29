@@ -970,6 +970,7 @@ export interface PivotChartControls {
 }
 
 export interface ChartModel extends SheetDrawingProperties {
+  metadata?: Record<string, unknown>
   id: string
   sheetId: string
   type: ChartType

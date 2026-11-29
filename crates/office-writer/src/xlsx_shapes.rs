@@ -24,8 +24,11 @@ pub(super) fn merge_theme(workbook:&WorkbookInput,mut selected:Option<String>)->
     }
     for sheet in &workbook.sheets{
         for shape in &sheet.shapes{for key in ["officeShapeSource","officeSmartArtSource"]{if let Some(theme)=shape.metadata.as_ref().and_then(|m|m.get(key)).and_then(|m|m.get("themeXml")).and_then(serde_json::Value::as_str){merge(&mut selected,theme)?;}}}
+        for group in sheet.drawing_state.as_ref().and_then(|state|state.get("groups")).and_then(serde_json::Value::as_array).into_iter().flatten(){if let Some(theme)=group.get("metadata").and_then(|metadata|metadata.get("officeSheetGroupSource")).and_then(|source|source.get("themeXml")).and_then(serde_json::Value::as_str){merge(&mut selected,theme)?;}}
         for source in retained(sheet)?{if let Some(theme)=source.theme_xml{merge(&mut selected,&theme)?;}}
-    }Ok(selected)
+    }
+    for chart in workbook.charts.iter().flatten(){if let Some(theme)=chart.metadata.as_ref().and_then(|metadata|metadata.get("officeChartSource")).and_then(|source|source.get("themeXml")).and_then(serde_json::Value::as_str){merge(&mut selected,theme)?;}}
+    Ok(selected)
 }
 
 pub(super) fn validate(workbook:&WorkbookInput)->Result<(),ExportError>{
@@ -129,6 +132,7 @@ pub(super) fn compose_groups(sheet:&SheetInput,drawing:String,sheet_index:usize,
         let Some(native)=group.get_mut("metadata").and_then(|metadata|metadata.get_mut("officeSheetGroupSource"))else{continue;};
         let mut container=Element::prefixed(contract::DRAWING_NS,"xdr","groupSource");
         container.push(xml::parse(native.get("propertiesXml").and_then(serde_json::Value::as_str).ok_or_else(||ExportError::invalid("native group has no retained properties"))?).map_err(ExportError::invalid)?);
+        if let Some(nonvisual)=native.get("nonvisualXml").and_then(serde_json::Value::as_str){container.push(xml::parse(nonvisual).map_err(ExportError::invalid)?);}
         for extension in native.get("extensionsXml").and_then(serde_json::Value::as_array).into_iter().flatten(){container.push(xml::parse(extension.as_str().ok_or_else(||ExportError::invalid("native group extension must be XML"))?).map_err(ExportError::invalid)?);}
         let native_id=first_id.checked_add(index as u32).ok_or_else(||ExportError::invalid("native group ID overflow"))?;
         if let Some(value)=native.get("package"){
@@ -139,7 +143,9 @@ pub(super) fn compose_groups(sheet:&SheetInput,drawing:String,sheet_index:usize,
             let mut retained:Vec<contract::Resource>=serde_json::from_value(native.get("resources").cloned().unwrap_or_else(||serde_json::json!([]))).map_err(|error|ExportError::invalid(error.to_string()))?;
             let mapping=write_resources(package,path,native_id,&mut retained)?;rewrite_relationships(&mut container,&mapping);native["resources"]=serde_json::to_value(retained).map_err(|error|ExportError::invalid(error.to_string()))?;
         }
-        native["propertiesXml"]=serde_json::json!(container.children[0].render());native["extensionsXml"]=serde_json::json!(container.children.iter().skip(1).map(Element::render).collect::<Vec<_>>());
+        native["propertiesXml"]=serde_json::json!(container.children[0].render());
+        if let Some(nonvisual)=container.children.iter().find(|node|contract::native::drawing(node,"nvGrpSpPr")){native["nonvisualXml"]=serde_json::json!(nonvisual.render());}
+        native["extensionsXml"]=serde_json::json!(container.children.iter().filter(|node|contract::native::drawing(node,"extLst")||contract::native::main(node,"extLst")).map(Element::render).collect::<Vec<_>>());
     }
     let root=xml::parse(&drawing).map_err(ExportError::invalid)?;let dependencies=package.drawing_dependencies(path,&root)?;
     let resources=dependencies.relationships.iter().map(|relationship|{

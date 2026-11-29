@@ -1,11 +1,15 @@
 import type { SheetSmartArtData } from '../../domain/sheet-shapes.ts'
 import { assertSheetShapeJson, SheetShapeError } from './sheet-shape-model.ts'
-import { sheetShapeDataFromPublic, sheetShapeTextFromPublic, sheetSmartArtFromPublic, sheetSmartArtNodeFromPublic, type SheetShapePublicInputOptions } from './sheet-shape-public-input.ts'
+import { sheetShapeDataFromPublic, sheetShapeGeometryFromPublic, sheetShapeTextFromPublic, sheetSmartArtFromPublic, sheetSmartArtNodeFromPublic, type SheetShapePublicInputOptions } from './sheet-shape-public-input.ts'
 import type { SheetSmartArtOperation } from './sheet-smart-art.ts'
 import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-source.ts'
 
 const record = (value: unknown): Record<string, unknown> => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SheetShapeError('SHEET_SHAPE_SMARTART_OPERATION', 'SmartArt操作必须是对象。'); return value as Record<string, unknown> }
 const requiredString = (value: unknown): string => { if (typeof value !== 'string' || !value.trim()) throw new SheetShapeError('SHEET_SHAPE_SMARTART_OPERATION', 'SmartArt操作标识无效。'); return value }
+export function sheetSmartArtPresentationUpdateFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): Extract<SheetSmartArtOperation,{kind:'presentation'}>['update'] {
+  const update = record(value), data = update.shapeData ? record(update.shapeData) : undefined, source = data && (data.shapeType !== undefined || data.customGeometry !== undefined || data.adjustValues !== undefined) ? { ...(data.customGeometry ? {preset:'none'} : typeof data.shapeType === 'string' ? {preset:data.shapeType} : {}), ...(data.customGeometry ? { geometry: sheetShapeGeometryFromPublic(data.customGeometry) } : {}), ...(data.adjustValues ? { adjustments: record(data.adjustValues) as Record<string,number> } : {}) } : undefined
+  return { ...(data ? { data: sheetShapeDataFromPublic(data,options) } : {}), ...(source ? {source} : {}), ...(update.transform ? {geometry:JSON.parse(JSON.stringify(update.transform))} : {}) }
+}
 /** v1.6.0's complete public operation discriminant maps into one local command
  * model. Canonical operations and public operations never run separate engines. */
 export function sheetSmartArtOperationFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetSmartArtOperation {
@@ -22,7 +26,7 @@ export function sheetSmartArtOperationFromPublic(value: unknown, options: SheetS
     return { kind: 'node', nodeId: nodeId(), update: { ...(role === undefined ? {} : { role }), ...(fontSizeMode === undefined ? {} : { fontSizeMode }), ...(update.text === undefined ? {} : { text: sheetShapeTextFromPublic(update.text, options) }) } }
   }
   if (type === 'updateNodeText') { if (typeof source.text !== 'string') throw new SheetShapeError('SHEET_SHAPE_SMARTART_OPERATION', 'SmartArt文字必须是字符串。'); return { kind: 'nodeText', nodeId: nodeId(), text: source.text } }
-  if (type === 'updatePresentationShape') { const update = record(source.update); return { kind: 'presentation', id: id(), update: { ...(update.shapeData ? { data: sheetShapeDataFromPublic(update.shapeData, options) } : {}), ...(update.transform ? { geometry: JSON.parse(JSON.stringify(update.transform)) } : {}) } } }
+  if (type === 'updatePresentationShape') return { kind: 'presentation', id: id(), update: sheetSmartArtPresentationUpdateFromPublic(source.update,options) }
   if (type === 'updatePresentationText') return { kind: 'presentationText', id: id(), text: sheetShapeTextFromPublic(source.shapeText, options), ...(source.fontSizeChanged === undefined ? {} : { fontSizeChanged: source.fontSizeChanged === true }), ...(source.fontSizeNodeId ? { fontSizeNodeId: requiredString(source.fontSizeNodeId) } : {}) }
   if (type === 'replacePresentationImage') return { kind: 'presentationImage', id: id(), resource: sheetImageResourceFromDataUrl(requiredString(source.source)) }
   if (type === 'setDirection') { const direction = source.direction === 'rightToLeft' ? 'rtl' : source.direction === 'leftToRight' ? 'ltr' : source.direction; if (direction !== 'ltr' && direction !== 'rtl') throw new SheetShapeError('SHEET_SHAPE_SMARTART_OPERATION', 'SmartArt方向无效。'); return { kind: 'direction', direction } }

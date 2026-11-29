@@ -2,7 +2,7 @@ import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { WorkbookModel } from '../domain/model.ts'
 import type { SheetDrawingRef, SheetDrawingShapeDTO } from '../domain/sheet-drawings.ts'
-import type { SheetShapeData, SheetShapeText } from '../domain/sheet-shapes.ts'
+import type { SheetShapeData, SheetShapeText, SheetSmartArtData } from '../domain/sheet-shapes.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { assertSheetShapeRelations, changeSheetShapeType, createSheetShape, flipSheetShape, mergeSheetShapeData, patchSheetShape, rotateSheetShape,
   type SheetShapeCreateInput, type SheetShapePatch } from '../features/sheet-shapes/sheet-shape-authoring.ts'
@@ -21,6 +21,8 @@ import { sheetShapeDrawingGeometry } from '../features/sheet-shapes/sheet-shape-
 import { sheetShapeDependencyRanges, sheetShapeDependentIds, sheetShapeReferencedIds } from '../features/sheet-shapes/sheet-shape-dependencies.ts'
 import { patchSheetShapeText } from '../features/sheet-shapes/sheet-shape-text-edit.ts'
 import { applySheetSmartArtOperation, layoutSheetSmartArt, type SheetSmartArtOperation } from '../features/sheet-shapes/sheet-smart-art.ts'
+import { registerSheetDrawingPropertiesCommand } from './sheet-drawing-property-commands.ts'
+import { sheetSmartArtStableId } from '../features/sheet-shapes/sheet-smart-art-id.ts'
 
 export const SHEET_SHAPE_COMMANDS = {
   insert: 'sheet.command.insert-shape', menuInsert: 'sheet.command.menu-insert-shape', update: 'sheet.command.update-shape-data',
@@ -43,6 +45,7 @@ export interface SheetShapeCommandInput {
   conversionIds?: string[]
   presetId?: string
   smartArtOperations?: SheetSmartArtOperation[]
+  smartArtPrepared?: {data:SheetSmartArtData;authorSignature:string;operationSignature:string}
 }
 type ShapeMutationId = typeof SHEET_SHAPE_COMMANDS[keyof typeof SHEET_SHAPE_COMMANDS]
 export function sheetShapeCommandInput(value: unknown): SheetShapeCommandInput {
@@ -86,8 +89,8 @@ function editShape(shape: SheetDrawingShapeDTO, id: ShapeMutationId, input: Shee
   if (id === SHEET_SHAPE_COMMANDS.smartArt || input.smartArtOperations) {
     let smartArt = shape.shapeData?.smartArt
     if (!smartArt || !input.smartArtOperations?.length) throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt命令缺少逻辑图或编辑操作。')
-    for (const operation of input.smartArtOperations) smartArt = applySheetSmartArtOperation(smartArt, operation)
-    if (smartArt.structureDirty) smartArt = layoutSheetSmartArt(smartArt)
+    if(input.smartArtPrepared){if(input.smartArtPrepared.authorSignature!==sheetSmartArtStableId('smart-art-author',JSON.stringify(smartArt))||input.smartArtPrepared.operationSignature!==sheetSmartArtStableId('smart-art-operations',JSON.stringify(input.smartArtOperations)))throw new SheetShapeError('SHEET_SHAPE_STALE','SmartArt计算作者或操作已变化。');smartArt=normalizeSheetShapeData({version:1,smartArt:input.smartArtPrepared.data}).smartArt!}
+    else{for (const operation of input.smartArtOperations) smartArt = applySheetSmartArtOperation(smartArt, operation,{userId});if (smartArt.structureDirty) smartArt = layoutSheetSmartArt(smartArt,{...smartArt.viewport,userId})}
     return patchSheetShape(shape, { shapeData: { ...shape.shapeData!, smartArt } }, axes)
   }
   if (id === SHEET_SHAPE_COMMANDS.quickStyle) return patchSheetShape(shape, { shapeData: applySheetShapeQuickStyle(shape.shapeData, input.presetId ?? input.value ?? '', shape.shapeData?.connector || shape.source.kind === 'preset' && /(?:^line|Connector)/.test(shape.source.preset) ? 'line' : 'shape') }, axes)
@@ -152,7 +155,7 @@ export function runSheetShapeCommand(api: OfficeStudio, id: ShapeMutationId, raw
   return changed
 }
 export function registerSheetShapeCommands(api: OfficeStudio): Disposable {
-  const registrations: Disposable[] = []
+  const registrations: Disposable[] = [registerSheetDrawingPropertiesCommand(api)]
   for (const id of [SHEET_SHAPE_COMMANDS.insert, SHEET_SHAPE_COMMANDS.menuInsert, SHEET_SHAPE_COMMANDS.update, SHEET_SHAPE_COMMANDS.drawingData, SHEET_SHAPE_COMMANDS.flip, SHEET_SHAPE_COMMANDS.rotate,
     SHEET_SHAPE_COMMANDS.vertical, SHEET_SHAPE_COMMANDS.connector, SHEET_SHAPE_COMMANDS.lineResize, SHEET_SHAPE_COMMANDS.text, SHEET_SHAPE_COMMANDS.changeType, SHEET_SHAPE_COMMANDS.convertSmartArt, SHEET_SHAPE_COMMANDS.quickStyle, SHEET_SHAPE_COMMANDS.smartArt] as const) registrations.push(api.registerCommand<SheetShapeCommandInput | undefined, boolean>(id, input => runSheetShapeCommand(api, id, input)))
   for (const [id, kind, close] of [

@@ -60,6 +60,7 @@ const props = withDefaults(defineProps<{
   selectedDrawingRefs?: readonly SheetDrawingRef[]
   drawingOrder?: readonly SheetDrawingLeafRef[]
   drawingVisible?: (ref: SheetDrawingLeafRef) => boolean
+  drawingSelectable?: (ref: SheetDrawingLeafRef) => boolean
   routeDrawingEvent?: (event: MouseEvent, chartId: string) => boolean
 }>(), { zoom: 100, active: true, restoreFocusAllowed: true })
 
@@ -196,6 +197,7 @@ const objectActions = useChartObjectActions({
 
 const sheetCharts = computed(() => (props.workbook.charts ?? []).filter(chart => chart.visible !== false && chart.sheetId === props.activeSheetId
   && (props.drawingVisible?.({ kind: 'chart', id: chart.id }) ?? true)))
+const chartSelectable = (chart: ChartModel) => chart.selectable !== false && (props.drawingSelectable?.({ kind:'chart',id:chart.id }) ?? true)
 const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : toChartWorkbook(props.workbook))
 const { statistics, snapshots, pending, errors: computeErrors, diagnostics } = useChartStatistics({
   studio: () => props.studio, workbook: () => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : domainWorkbook.value, activeSheetId: () => props.activeSheetId,
@@ -1478,7 +1480,8 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       v-for="item in displayCharts"
       :key="item.chart.id"
       class="chart-object"
-      :class="{ 'chart-object-has-pivot-fields': (item.chart.ownedPivot || item.chart.pivotTableId) && pivotChartControls(item.chart).showFieldButtons }"
+      :inert="!chartSelectable(item.chart)"
+      :class="{ 'chart-object-unselectable':!chartSelectable(item.chart), 'chart-object-has-pivot-fields': (item.chart.ownedPivot || item.chart.pivotTableId) && pivotChartControls(item.chart).showFieldButtons }"
       :style="chartStyle(item)"
       @pointerdown.capture="routeNativeDrawingEvent($event, item)"
       @pointermove.capture="routeNativeDrawingEvent($event, item)"
@@ -1514,7 +1517,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       :data-compute-revision="snapshots[item.chart.id]?.modelRevision"
       :data-source-diagnostic="diagnostics[item.chart.id]?.code"
       :aria-busy="Boolean(pending[item.chart.id]) || titleCommit?.chartId === item.chart.id || plotAreaCommit?.chartId === item.chart.id || elementCommit?.chartId === item.chart.id || objectActions.busyChartId.value === item.chart.id || pivotAxis.commit.value?.chartId === item.chart.id || pivotFieldBusy[item.chart.id]"
-      tabindex="0"
+      :tabindex="chartSelectable(item.chart)?0:-1"
       @pointerdown="beginDrag($event, item, 'move')"
       @pointermove="hoverChart($event, item)"
       @wheel="scaleRelationContent($event, item)"
@@ -1587,6 +1590,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
 <style scoped>
 .chart-overlay { position: absolute; z-index: 2; inset: 0; overflow: hidden; clip-path: inset(26px 0 0 44px); pointer-events: none; }
 .chart-object { position: absolute; pointer-events: none; }
+.chart-object-unselectable :deep(*) { pointer-events: none !important; }
 .chart-object-has-pivot-fields :deep(.field-button-area-column) { padding-right: 64px; }
 .chart-content-tooltip-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .chart-title-menu-host { position: absolute; z-index: var(--chart-author-layer); pointer-events: auto; }

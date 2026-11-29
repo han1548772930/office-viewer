@@ -9,6 +9,7 @@ import { visitDocumentBlocks } from '../features/document/model/document-structu
 import { drawingDescendants, indexDrawingState } from '../features/drawing-groups/drawing-group-model.ts'
 import { rebindDocumentShapeNativeSource, rebindDocumentGroupNativeSource } from '../features/document/shapes/document-shape-native-source.ts'
 import { materializeImportedSmartArt } from '../features/sheet-shapes/sheet-smart-art-import.ts'
+import { hydrateImportedShapeMedia, hydrateImportedShapeMediaValues } from '../features/sheet-shapes/sheet-shape-import-media.ts'
 import { documentImageAtom } from '../features/document/images/document-image-atom.ts'
 import type { DocumentDrawingChartDTO } from '../domain/document-charts.ts'
 import { normalizeDocumentCharts, setDocumentChartAtom } from '../features/document/charts/document-chart-model.ts'
@@ -34,7 +35,7 @@ export function applyImportedDocumentShapes(model: DocumentModel, value: unknown
       }
       delete input.metadata!.officeDocumentShapeText
     }
-    return normalizeDocumentShape(materializeImportedSmartArt(input))
+    return normalizeDocumentShape(materializeImportedSmartArt(hydrateImportedShapeMedia(input)))
   }), byId = new Map(authors.map(shape => [shape.id, shape]))
   if (byId.size !== authors.length) throw new TypeError('原生 Office 形状作者标识重复。')
   const authorBytes = new Map(authors.map(shape => [shape.id, new TextEncoder().encode(JSON.stringify(shape)).byteLength]))
@@ -144,6 +145,7 @@ export function applyImportedDocumentShapes(model: DocumentModel, value: unknown
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Reflect.get(raw, 'version') !== 1) continue
       rebindDocumentGroupNativeSource(group, ids, groupIds, ownerImageMaps.get(key), ownerChartMaps.get(key))
       const source = raw as Record<string, unknown>, baseline = source.baseline
+      hydrateImportedShapeMediaValues(baseline)
       // Rich text is hydrated from the parser's current txbxContent. Rebind
       // only that representation; the original frame/paint remains the proof.
       const nativeAuthors = baseline && typeof baseline === 'object' && !Array.isArray(baseline) ? Reflect.get(baseline, 'authors') : undefined

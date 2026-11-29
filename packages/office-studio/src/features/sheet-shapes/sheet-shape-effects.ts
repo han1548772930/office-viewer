@@ -45,8 +45,9 @@ export function applySheetShapeBitmapEffects(canvas: HTMLCanvasElement, options:
     if (blur > 0) { context.globalCompositeOperation = 'destination-in'; context.filter = `blur(${blur * options.dpr}px)`; context.drawImage(source, 0, 0); context.filter = 'none'; context.globalCompositeOperation = 'source-over' }
     if (reflection) {
       const scale = reflection.scaleY ?? .5, factor = Math.abs(scale) > 10 ? scale / 100000 : scale, start = reflection.startAlpha ?? .4, end = reflection.endAlpha ?? 0,
-        baseline = (options.shapeHeight - options.originY + (reflection.distance ?? 0)) * options.dpr, height = Math.max(1, options.shapeHeight * Math.abs(factor) * options.dpr), reflected = document.createElement('canvas'); reflected.width = canvas.width; reflected.height = canvas.height
+        baseline = (options.shapeHeight - options.originY + (reflection.distance ?? 0)) * options.dpr, height = Math.max(1, options.shapeHeight * Math.abs(factor) * options.dpr), reflected = document.createElement('canvas')
       if (bytes * 2 > options.budget) throw new RangeError('形状反射临时位图超过内存预算。')
+      reflected.width = canvas.width; reflected.height = canvas.height
       try {
         const target = reflected.getContext('2d'); if (!target) throw new Error('无法创建形状反射Canvas。')
         target.translate(0, baseline + (options.shapeHeight - options.originY) * Math.abs(factor) * options.dpr); target.scale(1, -Math.abs(factor)); target.filter = `blur(${(reflection.blur ?? 0) * options.dpr}px)`; target.drawImage(source, 0, 0); target.setTransform(1, 0, 0, 1, 0, 0); target.filter = 'none'; target.globalCompositeOperation = 'destination-in'

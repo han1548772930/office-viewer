@@ -239,6 +239,11 @@ struct ConditionalFormatStyleInput {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct ChartInput {
+    #[serde(default)] metadata: Option<Value>,
+    #[serde(default)] name: Option<String>,
+    #[serde(default)] description: Option<String>,
+    #[serde(default)] visible: Option<bool>,
+    #[serde(default)] selectable: Option<bool>,
     #[serde(default)]
     drawing_geometry: Option<office_io_common::sheet_shape::Affine>,
     #[serde(default)]
@@ -1445,6 +1450,10 @@ fn drawing_xml(charts: &[(&ChartInput, usize)]) -> Result<String, ExportError> {
         if let Some(offset)=transform.children.iter_mut().find(|node|node.name=="off"){offset.set_attr("x","0");offset.set_attr("y","0");}
         transform.namespace=office_io_common::sheet_shape::DRAWING_NS.into();transform.qualified_name="xdr:xfrm".into();
         let graphic=anchor.children.iter_mut().find(|node|node.name=="graphicFrame").ok_or_else(||ExportError::invalid("chart has no actual native frame"))?;graphic.replace_children(|node|node.name=="xfrm",vec![transform]);
+        if let Some(properties)=graphic.children.iter_mut().find(|node|node.name=="nvGraphicFramePr"){
+            if let Some(named)=properties.children.iter_mut().find(|node|node.name=="cNvPr"){if let Some(name)=&chart.name{named.set_attr("name",name);}if let Some(description)=&chart.description{named.set_attr("descr",description);}if chart.visible==Some(false){named.set_attr("hidden","1");}}
+            if chart.selectable==Some(false){if let Some(visual)=properties.children.iter_mut().find(|node|node.name=="cNvGraphicFramePr"){let mut locks=office_io_common::conditional_format_xml::Element::prefixed(office_io_common::sheet_shape::MAIN_NS,"a","graphicFrameLocks");locks.set_attr("noSelect","1");visual.push(locks);}}
+        }
     }
     Ok(root.render())
 }
@@ -2078,11 +2087,13 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 .enumerate()
             {
                 let chart = &charts[*chart_index];
-                package.add_xml(
-                    &format!("xl/charts/chart{}.xml", chart_index + 1),
+                let chart_path=format!("xl/charts/chart{}.xml",chart_index+1);
+                let pivot_name=chart.pivot_table_id.as_deref().and_then(|id|pivot_exports.iter().find(|item|item.0==id).map(|item|format!("[{}]{}!{}",workbook_filename,sheet_names[item.3],item.1)));
+                if !chart::native_merge::write(package,&workbook,chart,*chart_index,pivot_name.as_deref(),&chart_path)?{package.add_xml(
+                    &chart_path,
                     "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
-                    chart_xml(&workbook, chart, *chart_index, chart.pivot_table_id.as_deref().and_then(|id| pivot_exports.iter().find(|item| item.0 == id).map(|item| format!("[{}]{}!{}", workbook_filename, sheet_names[item.3], item.1))).as_deref())?,
-                )?;
+                    chart_xml(&workbook,chart,*chart_index,pivot_name.as_deref())?,
+                )?;}
                 package.add_relationship(
                     Some(&drawing_path),
                     &format!("rIdChart{}", local_index + 1),

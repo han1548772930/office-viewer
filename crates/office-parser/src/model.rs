@@ -574,6 +574,8 @@ pub struct DataValidationRangePayload {
 #[serde(rename_all = "camelCase")]
 pub struct ChartPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub office_chart_source: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing_geometry: Option<Value>,
     pub index: usize,
     pub kind: String,

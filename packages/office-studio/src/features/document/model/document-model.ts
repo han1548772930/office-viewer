@@ -761,6 +761,10 @@ function inlineRunsFromElement(root: HTMLElement, defaults: RunPatch = {}): Docu
       const id=node.getAttribute('data-office-shape-id');if(!id)throw new TypeError('HTML形状占位缺少身份。')
       const run=createRun('\uFFFC',patch);setDocumentShapeAtom(run,id);runs.push(run);return
     }
+    if(node.dataset.officeChart==='v1'){
+      const id=node.getAttribute('data-office-chart-id');if(!id)throw new TypeError('HTML图表占位缺少身份。')
+      const run=createRun('\uFFFC',patch);setDocumentChartAtom(run,id);runs.push(run);return
+    }
     if (node.tagName === 'IMG') {
       const source = node.getAttribute('src') ?? ''
       if (!/^(?:https?:\/\/|blob:|data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);base64,)/i.test(source)) return
@@ -772,7 +776,7 @@ function inlineRunsFromElement(root: HTMLElement, defaults: RunPatch = {}): Docu
       const height = retained.height ?? Number(node.getAttribute('height') ?? (Number.parseFloat(node.style.height) || 120))
       if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
       const run = createRun('\uFFFC', patch)
-      setDocumentImageAtom(run, documentId('image'), { ...retained, src: source, alt: node.getAttribute('alt') ?? '', width, height, wrappingStyle: retained.wrappingStyle ?? 'inline' })
+      setDocumentImageAtom(run, node.dataset.officeImage==='v1'&&node.dataset.officeImageId?node.dataset.officeImageId:documentId('image'), { ...retained, src: source, alt: node.getAttribute('alt') ?? '', width, height, wrappingStyle: retained.wrappingStyle ?? 'inline' })
       runs.push(run)
       return
     }
@@ -807,8 +811,10 @@ function runsHtml(runs: readonly InlineRun[]): string {
     const run = source as DocumentRun
     const shape=documentShapeAtom(run)
     if(shape)return `<span data-office-shape="v1" data-office-shape-id="${escapeHtml(shape.shapeId)}">${escapeHtml(run.text)}</span>`
-    const image = documentImageAtom(run)?.image
-    if (image) return `<img data-office-image="v1" data-office-image-data="${escapeHtml(JSON.stringify(image))}" src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}" width="${image.width}" height="${image.height}">`
+    const chart=documentChartAtom(run)
+    if(chart)return `<span data-office-chart="v1" data-office-chart-id="${escapeHtml(chart.chartId)}">${escapeHtml(run.text)}</span>`
+    const imageAtom = documentImageAtom(run),image=imageAtom?.image
+    if (image) return `<img data-office-image="v1" data-office-image-id="${escapeHtml(imageAtom!.imageId)}" data-office-image-data="${escapeHtml(JSON.stringify(image))}" src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt)}" width="${image.width}" height="${image.height}">`
     const formula = run.metadata?.latexFormula
     if (run.text === '\uFFFC' && isRecord(formula) && formula.version === 1 && typeof formula.latex === 'string' && (formula.mode === 'inline' || formula.mode === 'block')) {
       const latex = escapeHtml(formula.latex)

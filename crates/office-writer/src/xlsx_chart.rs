@@ -24,6 +24,8 @@ mod dates;
 #[path = "xlsx_chart_series.rs"]
 mod series_plan;
 use series_plan::specifications;
+#[path = "xlsx_chart_native_merge.rs"]
+pub(super) mod native_merge;
 
 #[derive(Debug, Clone)]
 pub(super) struct NativeVector { formula: String, values: Vec<Option<f64>> }
@@ -441,6 +443,11 @@ fn plot_end(kind: NativeChartKind, chart: &ChartInput, series_count: usize, x: u
 }
 
 pub(super) fn chart_xml(workbook: &WorkbookInput, chart: &ChartInput, chart_index: usize, pivot_table_name: Option<&str>) -> Result<String, ExportError> {
+    if let Some(replayed)=native_merge::replay(workbook,chart)?{return Ok(replayed);}
+    let generated=generated_chart_xml(workbook,chart,chart_index,pivot_table_name)?;
+    native_merge::merge_xml(workbook,chart,chart_index,pivot_table_name,generated)
+}
+pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, chart_index: usize, pivot_table_name: Option<&str>) -> Result<String, ExportError> {
     if chart.pivot_table_id.is_some() && pivot_table_name.is_none() { return Err(ExportError::unsupported(format!("XLSX pivot chart {} requires pivot chart parts", chart.id))); }
     if chart.options.mapping.as_ref().and_then(|mapping| mapping.bubble.as_ref()).is_some_and(|mapping| mapping.series_index.is_some()) && chart.native_bindings.is_none() {
         return Err(ExportError::invalid("grouped bubble chart formula bindings were not prepared"));
@@ -518,7 +525,7 @@ pub(super) fn chart_xml(workbook: &WorkbookInput, chart: &ChartInput, chart_inde
     out.truncate(out.len() - closing.len());
     let (first_row, first_col, last_row, last_col) = context.bounds;
     let source = serde_json::json!({"version":1,"nativeSignature":signature,"authored":{
-        "id":chart.id,"drawingGeometry":chart.drawing_geometry,"type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
+        "id":chart.id,"name":chart.name,"description":chart.description,"visible":chart.visible,"selectable":chart.selectable,"drawingGeometry":chart.drawing_geometry,"type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
         "categoryField":chart.category_field,"valueFields":chart.value_fields,"seriesToCategory":chart.series_to_category,"options":chart.options,
         "title":chart.title,"subtitle":chart.subtitle,"palette":chart.palette,"xAxis":chart.x_axis,"yAxis":chart.y_axis,
         "legend":chart.legend.as_ref().map(|legend| serde_json::json!({"visible":legend.visible,"position":legend.position,"font":legend.font})),

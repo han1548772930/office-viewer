@@ -23,6 +23,7 @@ export function documentImageFrameCorners(image: DocumentImageFrame) {
 export function documentImageRotationHandle(image: DocumentImageFrame, zoom: number) {
   const corners = documentImageFrameCorners(image), first = corners[0]!, second = corners[1]!
   const stemX = (first.x + second.x) / 2, stemY = (first.y + second.y) / 2
+  if(image.localGeometry){const center=drawingAffinePoint(image.localGeometry.matrix,image.localGeometry.width/2,image.localGeometry.height/2),dx=stemX-image.x-center.x,dy=stemY-image.y-center.y,length=Math.hypot(dx,dy)||1,distance=24/Math.max(.1,zoom/100);return {stemX,stemY,x:stemX+dx/length*distance,y:stemY+dy/length*distance}}
   const radians = (image.angle ?? 0) * Math.PI / 180, distance = 24 / Math.max(0.1, zoom / 100)
   return { stemX, stemY, x: stemX + Math.sin(radians) * distance, y: stemY - Math.cos(radians) * distance }
 }

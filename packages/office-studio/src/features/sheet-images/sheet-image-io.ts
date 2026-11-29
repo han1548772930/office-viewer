@@ -49,7 +49,7 @@ export async function prepareSheetImageFiles(files: readonly File[], options: {
   signal?: AbortSignal; current?: () => boolean; progress?: (completed: number, total: number) => void
 } = {}): Promise<SheetImageResource[]> {
   if (files.length > 1000) throw new RangeError('一次最多插入 1000 张图片。')
-  if (files.some(file => !(file instanceof File) || file.size <= 0 || file.size > SHEET_IMAGE_MAX_FILE_BYTES)) throw new RangeError('请选择非空且不超过 5 MiB 的图片。')
+  if (files.some(file => !(file instanceof File) || file.size <= 0 || file.size > SHEET_IMAGE_MAX_FILE_BYTES)) throw new RangeError('请选择非空且不超过 8 MiB 的图片。')
   if (files.reduce((sum, file) => sum + file.size, 0) > SHEET_IMAGE_MAX_BATCH_BYTES) throw new RangeError('本次图片总大小超过 32 MiB。')
   const resources: SheetImageResource[] = []
   for (const file of files) {
@@ -60,7 +60,8 @@ export async function prepareSheetImageFiles(files: readonly File[], options: {
     try {
       assertLive(options.signal, options.current)
       resources.push(normalizeSheetImageResource({ id: crypto.randomUUID(), name: file.name, source, byteLength: file.size,
-        ...header, width: decoded.naturalWidth, height: decoded.naturalHeight }))
+        ...header, width: header.mimeType === 'image/svg+xml' ? header.width : decoded.naturalWidth,
+        height: header.mimeType === 'image/svg+xml' ? header.height : decoded.naturalHeight }))
     } finally { decoded.src = '' }
     options.progress?.(resources.length, files.length)
   }
@@ -69,7 +70,7 @@ export async function prepareSheetImageFiles(files: readonly File[], options: {
 
 /** Used by programmatic URLs; fetched bytes are embedded so reopen does not depend on a temporary URL. */
 export async function prepareSheetImageUrl(source: string, options: { signal?: AbortSignal; name?: string } = {}): Promise<SheetImageResource> {
-  if (!/^(?:https?:\/\/|data:image\/(?:png|jpeg|jpg|gif|bmp|webp);base64,)/i.test(source)) throw new TypeError('图片来源无效。')
+  if (!/^(?:https?:\/\/|data:image\/(?:png|jpeg|jpg|gif|bmp|webp|svg\+xml);base64,)/i.test(source)) throw new TypeError('图片来源无效。')
   const response = await fetch(source, { signal: options.signal })
   if (!response.ok) throw new Error('图片下载失败。')
   const reader = response.body?.getReader(), chunks: Uint8Array[] = []
@@ -80,7 +81,7 @@ export async function prepareSheetImageUrl(source: string, options: { signal?: A
       const part = await reader.read()
       if (part.done) break
       length += part.value.byteLength
-      if (length > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('图片超过 5 MiB 限制。')
+      if (length > SHEET_IMAGE_MAX_FILE_BYTES) throw new RangeError('图片超过 8 MiB 限制。')
       chunks.push(part.value)
     }
   } finally { await reader.cancel(); reader.releaseLock() }

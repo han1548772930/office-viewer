@@ -31,6 +31,9 @@ import { unresolvedSheetPrintSource } from './sheet-print-office-source.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
 import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
+import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
+import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
+import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
@@ -45,6 +48,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
   if (!Number.isSafeInteger(maximum) || maximum < 1024 * 1024) throw new SheetPrintError('SHEET_PRINT_LIMIT', '打印工作内存预算无效或过小。')
   const now = new Date(), plan = await planSheetPrint(workbook, settings, options), userId = options.userId ?? 'local-user', user = normalizeSheetWatermarkUser(options.user ?? { name: userId, uid: userId })
+  const drawingScenes = new Map(workbook.sheets.map(sheet => [sheet.id, createSheetDrawingScene(workbook, sheet.id)])), drawingVisible = (sheetId: string, ref: SheetDrawingRef) => effectiveSheetDrawingProperties(drawingScenes.get(sheetId)!, ref).visible !== false
   options.assertPrintTargets?.(plan.targets); assertSheetPrintTask(options)
   const sources = new Map<string, HTMLImageElement>(), ownedImages = new Set<HTMLImageElement>(), tiles = new Map<SheetWatermarkModel, SheetWatermarkRasterTile>(),
     pageTiles = new Map<string, SheetWatermarkRasterTile>(), overlays = new Map<string, DrawCommand[]>(), media = new Map<string, SheetImageResource>(), fonts = new Set<string>(['13px Arial']), shapeCanvases = new Set<HTMLCanvasElement>(),
@@ -97,7 +101,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         }
       }
       for (const shape of workbook.sheets.find(item => item.id === sheetId)?.shapes ?? []) {
-        if (shape.visible === false) continue
+        if (!drawingVisible(sheetId,{kind:'shape',id:shape.id})) continue
         const model = workbook.sheets.find(item => item.id === sheetId)!, geometry = sheetShapeDrawingGeometry(shape, sheetClipboardObjectAxes(workbook, model)), bounds = drawingAffineBounds(geometry), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)), endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)),
           startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }
         if (!selected(sheetId, range)) continue
@@ -111,6 +115,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         for (const resource of sheetShapePictureResources([shape])) media.set(resourceKey(resource), resource)
       }
       for (const image of sheet.sheet.images ?? []) {
+        if (!drawingVisible(sheetId,{kind:'image',id:image.id})) continue
         const range = sheetImageGeometryRange(sheet.geometry, image)
         if (!selected(sheetId, range)) continue
         assertRead(sheetId, range); media.set(resourceKey(image.resource), image.resource)
@@ -133,6 +138,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
     for (const chart of workbook.charts ?? []) {
+      if (!drawingVisible(chart.sheetId,{kind:'chart',id:chart.id})) continue
       const sheet = plan.sheets.get(chart.sheetId); if (!sheet) continue
       const bounds = chartDrawingWorldBounds(chart), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top - GRID_HEADER_HEIGHT)),
         endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - GRID_HEADER_HEIGHT)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left - GRID_HEADER_WIDTH)),
@@ -151,6 +157,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       budget(commands.length * 512); residentBytes += commands.length * 512; overlays.set(chart.sheetId, [...overlays.get(chart.sheetId) ?? [], ...commands]); await yieldSheetPrint(task)
     }
     for (const slicer of workbook.slicers ?? []) {
+      if (!drawingVisible(slicer.hostSheetId,{kind:slicer.type,id:slicer.id})) continue
       const sheet = plan.sheets.get(slicer.hostSheetId); if (!sheet) continue
       const frame = slicerDrawingGeometry(slicer, sheet.geometry), bounds = drawingAffineBounds(frame), range = { startRow: sheet.geometry.rows.locate(Math.max(0, bounds.top)),
         endRow: sheet.geometry.rows.locate(Math.max(0, bounds.top + bounds.height - 1e-7)), startCol: sheet.geometry.columns.locate(Math.max(0, bounds.left)), endCol: sheet.geometry.columns.locate(Math.max(0, bounds.left + bounds.width - 1e-7)) }

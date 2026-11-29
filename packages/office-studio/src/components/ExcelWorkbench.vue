@@ -760,7 +760,7 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
     column: input.range && ('startCol' in input.range ? input.range.startCol : input.range.startColumn) }),
   hidePasteOptions: () => props.hidePasteOptions,
   exclusiveRange: () => props.clipboardContext?.exclusiveRange ?? false,
-  shapeTextEditing: () => props.clipboardContext?.shapeTextEditing ?? false,
+  shapeTextEditing: () => Boolean(props.clipboardContext?.shapeTextEditing || shapeUi.textOpen.value || shapeUi.smartArtOpen.value || spreadsheetCanvas.value?.isShapeTextEditing()),
   get permission() { return props.clipboardPermission },
   active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
   prepareView: prepareAxisWorkbookView, applyView: applyExternalWorkbook,
@@ -3522,7 +3522,7 @@ onActivated(() => { workbenchActive.value = true })
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
       @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer" />
         <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
-          :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :route-drawing-event="routeChartDrawingEvent"
+          :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :drawing-selectable="ref=>!!drawingScene&&effectiveSheetDrawingProperties(drawingScene,ref).selectable!==false" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
           @overlay-commands="chartCommands = $event" @update-chart="updateChartLayout" @remove-chart="removeChart" />
@@ -3590,10 +3590,10 @@ onActivated(() => { workbenchActive.value = true })
       @prepare-image="watermarkUi.prepareImage" @use-workbook="watermarkUi.run(SHEET_INSTANCE_WATERMARK_COMMANDS.reset)" />
     <SheetShapeFormatPanel :open="shapeUi.panelOpen.value" :shape="shapeUi.shape.value" :disabled="!shapeUi.editable.value" :busy="shapeUi.busy.value" :error="shapeUi.error.value"
       @patch="shapeUi.patch" @text-patch="shapeUi.run(SHEET_SHAPE_COMMANDS.text, {textPatch:$event})" @placement-kind="shapeUi.placement" @picture="shapeUi.picture" @text="shapeUi.openText()" @smart-art="shapeUi.openSmartArt()" @rotate="shapeUi.run(SHEET_SHAPE_COMMANDS.rotate, {angle:$event})" @close="shapeUi.panelOpen.value = false" @closed="shapeUi.afterClose" />
-    <SheetSmartArtPanel :open="shapeUi.smartArtOpen.value" :data="shapeUi.shape.value?.shapeData?.smartArt" :disabled="!shapeUi.editable.value||!shapeUi.smartArtCurrent.value" :error="shapeUi.error.value" @operation="shapeUi.smartArtOperation" @convert="shapeUi.convertSmartArt" @close="shapeUi.smartArtOpen.value=false" @closed="shapeUi.afterClose" />
-    <SheetShapeObjectList :open="shapeUi.objectListOpen.value" :shapes="shapeUi.shapes.value" :selected="selectedDrawingRefs" :disabled="!shapeUi.editable.value"
+    <SheetSmartArtPanel :open="shapeUi.smartArtOpen.value" :data="shapeUi.shape.value?.shapeData?.smartArt" :user-id="userId" :disabled="shapeUi.busy.value||!shapeUi.editable.value||!shapeUi.smartArtCurrent.value" :error="shapeUi.error.value" @operation="shapeUi.smartArtOperation" @convert="shapeUi.convertSmartArt" @close="shapeUi.smartArtOpen.value=false" @closed="shapeUi.afterClose" />
+    <SheetShapeObjectList :open="shapeUi.objectListOpen.value" :objects="shapeUi.objects.value" :shapes="shapeUi.shapes.value" :selected="selectedDrawingRefs" :disabled="!shapeUi.editable.value" :error="shapeUi.error.value"
       @select="(ref, additive) => selectDrawing(ref, additive)" @patch="(id, patch) => shapeUi.run(SHEET_SHAPE_COMMANDS.update, {shapeId:id,patch})"
-      @arrange="(id, arrangeType) => runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange, {selection:[{kind:'shape',id}],arrangeType})" @close="shapeUi.objectListOpen.value = false" @closed="shapeUi.afterClose" />
+      @object-patch="shapeUi.patchObject" @object-arrange="(ref,arrangeType)=>runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange,{selection:[ref],arrangeType})" @arrange="(id, arrangeType) => runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.arrange, {selection:[{kind:'shape',id}],arrangeType})" @close="shapeUi.objectListOpen.value = false" @closed="shapeUi.afterClose" />
     <SheetShapeTextDialog :open="shapeUi.textOpen.value" v-model:value="shapeUi.textDraft.value" :error="shapeUi.error.value" @confirm="shapeUi.confirmText" @cancel="shapeUi.closeText" @closed="shapeUi.afterClose" />
     <SheetPrintDialog :open="printUi.open.value" :settings="printUi.settings.value" :prepared="printUi.prepared.value" :page-index="printUi.pageIndex.value"
       :busy="printUi.busy.value" :printing="printUi.printing.value" :error="printUi.error.value" :progress="printUi.progress.value"

@@ -1,4 +1,5 @@
-/** Inspect an SVG's real intrinsic viewport without a DOM or raster copy. */
+/** Inspect an SVG viewport without a DOM or raster copy.
+ * https://www.w3.org/TR/SVG/coords.html#IntrinsicSizing */
 export function inspectSheetSvgBytes(bytes: Uint8Array): { mimeType: 'image/svg+xml'; width: number; height: number } | undefined {
   let source: string
   try { source = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return undefined }
@@ -59,7 +60,6 @@ export function inspectSheetSvgBytes(bytes: Uint8Array): { mimeType: 'image/svg+
   let width = length(attributes.get('width')), height = length(attributes.get('height'))
   if (width === undefined && height !== undefined && ratio) width = height * ratio
   if (height === undefined && width !== undefined && ratio) height = width / ratio
-  if (width === undefined && height === undefined && view) { width = view[2]; height = view[3] }
   width ??= 300; height ??= 150
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw new RangeError('SVG 固有尺寸必须为正数。')
   return { mimeType: 'image/svg+xml', width, height }

@@ -5,6 +5,7 @@ import { isChartType } from '../features/charts/chart-catalog.ts'
 import { validateChartAxis, validateChartFont, validateChartOptions, validateChartPalette } from '../features/charts/chart-options.ts'
 import { array, finite, record } from './validation.ts'
 import { normalizeDrawingAffineGeometry, drawingAffineFrame } from '../domain/drawing-affine.ts'
+import { hydrateWorkbookChartNativeSource } from './workbookChartNativeSource.ts'
 
 interface ChartRange extends CellRange { sheetId: string }
 interface SeriesVectors {
@@ -78,6 +79,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
           source.rowCount = Math.max(source.rowCount, chart.source.range.endRow + 1)
           source.columnCount = Math.max(source.columnCount, chart.source.range.endCol + 1)
         }
+        hydrateWorkbookChartNativeSource(chart, raw, sheets)
         if (codes.length) differences[chart.id] = { index, reasons: [...new Set(codes)] }
         charts.push(chart)
       } catch (error) {

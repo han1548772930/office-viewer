@@ -88,10 +88,11 @@ pub fn read_with_embedded_shapes(anchor:&Element,sheet_id:&str,resources:Vec<Res
             members.push(json!({"kind":"shape","id":shape.id}));out.shapes.push(shape);
         }
         if members.is_empty(){return Err(invalid("native group has no real shape members"));}
-        let properties=child(group,"grpSpPr").unwrap();let extensions=group.children.iter().filter(|node|drawing(node,"extLst")||main(node,"extLst")).map(|node|group.detached_child(node).render()).collect::<Vec<_>>();
-        let mut refs=BTreeSet::new();references(properties,&mut refs);for node in group.children.iter().filter(|node|drawing(node,"extLst")||main(node,"extLst")){references(node,&mut refs);}
+        let properties=child(group,"grpSpPr").unwrap();let nonvisual=child(group,"nvGrpSpPr").unwrap();let extensions=group.children.iter().filter(|node|drawing(node,"extLst")||main(node,"extLst")).map(|node|group.detached_child(node).render()).collect::<Vec<_>>();
+        let mut refs=BTreeSet::new();references(properties,&mut refs);references(nonvisual,&mut refs);for node in group.children.iter().filter(|node|drawing(node,"extLst")||main(node,"extLst")){references(node,&mut refs);}
         let group_resources=resources.iter().filter(|resource|refs.contains(&resource.id)).collect::<Vec<_>>();
-        out.groups.push(json!({"id":id,"members":members,"frame":frame,"metadata":{"nativeGroupName":nv.attribute_ns("","name"),"nativeGroupId":native_id,"officeSheetGroupSource":{"version":1,"propertiesXml":group.detached_child(properties).render(),"extensionsXml":extensions,"resources":group_resources}}}));
+        let selectable=!nonvisual.descendants("grpSpLocks").iter().any(|node|node.attribute_ns("","noSelect").is_some_and(|value|value=="1"||value=="true"));let visible=!nv.attribute_ns("","hidden").is_some_and(|value|value=="1"||value=="true");
+        out.groups.push(json!({"id":id,"name":nv.attribute_ns("","name").unwrap_or(&id),"description":nv.attribute_ns("","descr").unwrap_or(""),"visible":visible,"selectable":selectable,"members":members,"frame":frame,"metadata":{"nativeGroupName":nv.attribute_ns("","name"),"nativeGroupId":native_id,"officeSheetGroupSource":{"version":1,"propertiesXml":group.detached_child(properties).render(),"nonvisualXml":group.detached_child(nonvisual).render(),"extensionsXml":extensions,"resources":group_resources}}}));
         Ok(json!({"kind":"group","id":id}))
     }
     result.root=visit(group,&identity(),sheet_id,&resources,ids,prefix,embedded,&mut seen,&mut 0usize,&mut result)?;

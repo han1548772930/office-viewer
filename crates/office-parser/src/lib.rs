@@ -16,6 +16,7 @@ mod sheet_shapes;
 mod sheet_images;
 mod smart_art_package;
 mod sheet_smart_art;
+mod sheet_chart_source;
 #[cfg(test)]
 mod sheet_shapes_roundtrip_tests;
 #[cfg(test)]

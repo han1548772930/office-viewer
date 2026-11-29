@@ -9,9 +9,11 @@ import { assertDocumentTextSelectionEditable } from '../services/document-text-f
 import { assertDocumentPermission,permissionTargetsForChangedBlocks,permissionTargetsForSelection,type DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentWatermarkJson } from '../watermark/document-watermark-model'
 import { documentChartPermissionTargets,documentChartPlaceholderIndex,normalizeDocumentCharts,reconcileDocumentChartsAfterTextEdit,setDocumentChartAtom } from '../charts/document-chart-model'
+import { encodeDocumentChartPatch,patchDocumentChart,type DocumentChartPatchEnvelope } from '../charts/document-chart-patch'
+import { prepareDocumentChartResourceEdit,type DocumentChartDataEditMode } from '../charts/document-chart-resources'
 export type DocumentChartCommand=
   |{id:'doc.command.insert-chart';chart:Omit<DocumentDrawingChartDTO,'placement'|'id'> & {id?:string;placement:Omit<DocumentDrawingChartDTO['placement'],'anchor'|'host'>&{anchor:DocumentShapeParagraphAnchorInput}}}
-  |{id:'doc.command.update-chart';chartId:string;patch:Partial<Omit<DocumentDrawingChartDTO,'id'>>}
+  |({id:'doc.command.update-chart';chartId:string;dataEditMode?:DocumentChartDataEditMode}&DocumentChartPatchEnvelope)
   |{id:'doc.command.remove-chart';chartId:string}
 export const DOCUMENT_CHART_COMMAND_IDS=['doc.command.insert-chart','doc.command.update-chart','doc.command.remove-chart']as const
 export function isDocumentChartCommand(command:{id:string}):command is DocumentChartCommand{return (DOCUMENT_CHART_COMMAND_IDS as readonly string[]).includes(command.id)}
@@ -23,7 +25,9 @@ export function assertDocumentChartEditable(model:DocumentModel,id:string,contex
 }
 export function executeDocumentChartCommand(model:DocumentModel,selection:DocumentSelection,input:DocumentChartCommand,context:DocumentPermissionContext,
   replaceText:(model:DocumentModel,selection:DocumentSelection,text:string,marks?:RunPatch)=>DocumentSelection):DocumentSelection{
-  assertDocumentWatermarkJson(input,true,32*1024*1024);const command=JSON.parse(JSON.stringify(input))as DocumentChartCommand,candidate=cloneModel(model);let next=selection
+  assertDocumentWatermarkJson(input,true,32*1024*1024)
+  const encoded=input.id==='doc.command.update-chart'?encodeDocumentChartPatch(input.patch):undefined,
+    command=JSON.parse(JSON.stringify(encoded?{...input,patch:encoded.patch,clear:[...('clear'in input?input.clear??[]:[]),...(encoded.clear??[])]}:input))as DocumentChartCommand,candidate=cloneModel(model);let next=selection
   if(command.id==='doc.command.insert-chart'){
     const anchor=command.chart.placement.anchor,block=findDocumentBlock(candidate,anchor.paragraphId),target=textTargets(candidate).find(target=>(target.cellBlockId??target.blockId)===anchor.paragraphId)
     if(!block||!target)throw new RangeError('图表需要真实的文字段落。')
@@ -44,10 +48,11 @@ export function executeDocumentChartCommand(model:DocumentModel,selection:Docume
       next=replaceText(candidate,{anchor:{...target,offset:point.offset},focus:{...target,offset:point.offset+1}},'')
     }else{
       if(command.patch.placement){const placement=command.patch.placement;if(placement.anchor.paragraphId!==chart.placement.anchor.paragraphId||placement.anchor.runId!==chart.placement.anchor.runId||!sameDocumentBlockHost(placement.host,chart.placement.host))throw new RangeError('图表换锚点必须经过真实文字移动事务。')}
-      const updated=normalizeDocumentCharts([{...chart,...command.patch,revision:chart.revision+1}])[0]!
+      const updated=patchDocumentChart(chart,command)
       candidate.charts=candidate.charts!.map(item=>item.id===chart.id?updated:item)
     }
   }
+  prepareDocumentChartResourceEdit(model,candidate,command.id==='doc.command.update-chart'?command.dataEditMode:undefined)
   reconcileDocumentChartsAfterTextEdit(model,candidate)
   assertDocumentPermission(model.permissionRules??[],context,'edit',[...permissionTargetsForChangedBlocks(model,candidate),...(model.charts??[]).filter(chart=>JSON.stringify(chart)!==JSON.stringify(candidate.charts?.find(item=>item.id===chart.id))).flatMap(chart=>documentChartPermissionTargets(model,chart.id))])
   Object.assign(model,candidate);return next

@@ -49,3 +49,32 @@ Word 文字当前映射多段、基本字体/大小/粗斜体/下划线/删除�
 两产品共用的 native group 数学/身份/资源5条草稿只计入 [Sheets 主线47条](SHEET-21-29-COMMON-05-native-shapes-2026-11-29.md)，不再次相加；Docs 子任务和 Sheets 自有草稿独立。14辅助 host、4种浮动样式是草稿内展开输入，不等于新增功能组或测试通过数量。
 
 中途完整只读快照：相对 `d01253c` 213文件、149段脚本、16模板、11样式、2671处本地引用、1162相对链接和40份Rust语法，errors=[]、productExecutions=0。此快照早于最后身份 helper、草稿和文档，不冒称最终检查；后续以续接记录的实际快照为准。没有执行任何产品、测试、类型或构建命令。
+
+## 第四子任务：原生依赖、混合组与富文本续接
+
+本节记录随后四子任务分工中的 DOCX 保真实现，替换前文“当前 mixed WPG 一律拒绝写出”“只映射基础 Word 文本”“同段纯形状组”的旧代码事实；整体仍为开发中、未验收。用户随后明确先批量完成实现，再集中补测试，因此本实现批没有新增或执行测试草稿。此前20条 Rust 草稿维持未运行，不外推为覆盖本节。
+
+规范来源补查 Microsoft [CT_GraphicFrame](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/8ae0d876-8e2a-405f-b9c1-3e777d3f8a40)、[Grouped Graphical Objects](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/93dfd142-15e0-4653-ab77-02cee470ccff)及 [WordprocessingShape schema](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-odrawxml/f73ea06d-4749-4611-b20b-755df087eb21)。WPG 的 picture、graphicFrame、嵌套 grpSp 是不同真实成员；WPS schema 没有 txXfrm，不能把 DiagramML 的独立文字变换直接写入 WPS。固定 Univer 入口及 Pro 类型依据继续沿用前文固定 v1.6.0 来源，没有添加 Ribbon 根或把对象种类计为功能完成数。
+
+已落生产实现：
+
+- [document_drawing_package.rs](../../crates/office-io-common/src/document_drawing_package.rs)建立实际 OPC 关系闭包，保留每个内部 part 的 MIME、原字节和 typed relationships，包含图片、chart、嵌入 XLSX、样式、颜色、SmartArt 四部件/缓存与未知扩展依赖。循环只访问一次；上限为单 part 16MiB、合计64MiB、2048个 part，形状作者仍受已有32MiB约束。只对实际引用闭包作证明，不以一个 drawing XML 指纹假设其图表数据没有被外部修改。
+- [docx_drawing_package.rs](../../crates/office-writer/src/docx_drawing_package.rs)重绑真实 story owner、内部绝对 OPC target、外部 relationship 及图形/连接器 ID。二进制/子 XML 留在真正 OPC part；重复保存使用有界新文件名，避免保留路径不断嵌套增长。主任务另将同一 closure capture/materialize 接到共享 Package，不引入第二个 Office 转换服务。
+- [document_shapes.rs](../../crates/office-parser/src/document_shapes.rs)将无法完整 typed 解码的当前 WPG/其他 graphicalData 绑定一个真实 U+FFFC 作者和完整 XML/closure；当前真实文件可以再次输出 native object。它不再只留 `nativeDocumentDrawings` 并使所有新导入 mixed 组都拒绝导出。旧内部快照若仅有无位置的该 metadata、缺实际引用，仍明确拒绝猜位置；重新打开原 Office 文件会使用新的实际引用链，此历史迁移尚有缺口。
+- 当前可解释 WPG 同时解码 WPS、图片、chart graphicFrame 和 DiagramML graphicFrame。唯一 shape/chart 作者分别进入 `DocumentModel.shapes/charts`，图片进入现有 imageAtom；解析 marker 分别为 documentShapeRef、documentImageRef 和 documentChartRef。各成员原真实文字位置由各自 bookmark 保留，支持跨段同内容区；native drawing 删除后不根据 bookmark 或来源复活成员。跨不同定位基准的组仍保个体 native drawing/作者图并诊断，尚未等价为一个完整原生组。
+- [docx_shape_groups.rs](../../crates/office-writer/src/docx_shape_groups.rs)把真实图片、形状、图表和 SmartArt 成员写到同一个 WPG，递归组保持 grpSp。Source 的 GroupProjection 增加 images/imageIds、charts/chartIds 和 packageFingerprint；成员真内容、作者图和全部 native 资源均匹配才恢复精确作者。图片完整仿射成为 `DocumentImage.drawingGeometry`，geometry 修改参与组证明，不把 metadata baseline 随移动重设。shear 使用共享 SVD 拆成原生 affine group 与实际图片/graphicFrame，未栅格化。
+- [document_shape_text.rs](../../crates/office-parser/src/document_shape_text.rs)在同一已打开 Duke package、样式和实际 part 关系上解析 txbxContent 片段，借用同一 source model 后完整恢复。继续使用项目现有块提取、table/paragraph/field 适配；不第二次 parse_docx、不用第二个外层 model 猜实际段落。临时 officeDocumentShapeText 经主任务同一 normalizer 回调进入 `shapeData.text.document`，不保第二份实时作者。
+- [docx_shape_text.rs](../../crates/office-writer/src/docx_shape_text.rs)通过正文同一 `context.blocks/runs/table` 生成富 txbxContent，图片使用实际 relationship；主任务已将各 text.document.blocks 加入编号/表格/字段等共享准备。`text.geometry` 的 text-local→shape-local affine 写成实际透明 WPS 文本框，与实际几何形状进入一个 WPG；不输出不合法的 WPS txXfrm。共享 DiagramML 自己的 dsp:txXfrm 由 SmartArt 任务实现。
+- [docx_shape_native_merge.rs](../../crates/office-writer/src/docx_shape_native_merge.rs)对现有 WPS 定向替换 geometry/fill/stroke/effects/text/placement，保未修改字段、table、图片和未知扩展。整体未知 WPG 的移动/尺寸通过包裹真实原组变换，填充/轮廓/效果只更新对应当前成员属性；没有把未知组重建成空矩形后写出。
+- [docx_document_images.rs](../../crates/office-writer/src/docx_document_images.rs)复用现有 block image/imageAtom，写真实图片、裁剪、翻转、环绕与完整仿射。原图片属性与 closure 保留在来源，替换媒体或变换不静默清空原生效果。主任务已接正文和全部 story/note 的 writer hooks；同 part 多 host 身份重绑由主任务 importer 承担。
+- [document_charts.rs](../../crates/office-parser/src/document_charts.rs)复用 native_chart 解析器读取当前 chart part、样式与真实嵌入工作簿数据，linked/literal 图用当前缓存向量；完整 native XML 和 closure 同时保留。typed DTO 是独立字段/记录及公共 chart presentation，不制造 worksheet owner。超出当前 typed 数据预算或未解释原生图时保整原生对象，未声称已经具备完整 typed 编辑。
+- [docx_document_charts.rs](../../crates/office-writer/src/docx_document_charts.rs)复用本项目 XLSX chart writer，将作者数据写入真实嵌入 XLSX，并通过 c:externalData/package relationship 连接真实 chart part。图表在 WPG graphicFrame 中保旋转/仿射；内容和样式未修改时重放当前完整资源图，单独移动不覆盖 native chart 内容。原生 data/settings 修改后的所有未知 chart XML 属性局部合并仍需后续补齐，不能据此宣称复杂 chart 保真已全覆盖。
+- 通用 name/description/visible/selectable 进入真实 wp:docPr 的 name/descr/hidden 和 a:graphicFrameLocks.noSelect；组内 chart/SmartArt 的 cNvPr/cNvFrPr 同步这些属性。当前 native 导入恢复实际值，来源重放会同步当前作者值；组合外层不继承首个隐藏成员，单成员隐藏不会把整个组隐藏。
+
+所有转换仍运行在现有 parser/writer Worker 路径；本批没有额外主线程算法、商业 SDK、DOM 控件或第二套图表引擎。完整包/图片 JSON 与 base64 有必要复制，未提供端到端性能或零拷贝声明。
+
+剩余工作包括：旧无实际引用内部快照的确定性迁移、跨不同定位基准的真实组合、完整未知成员 Canvas/typed 编辑、native chart data/settings 修改时的全部局部属性合并、复杂 txbx 内 SDT/批注/嵌入对象的所有来源准备、独立文字几何在 Office 改写后的语义折回及第三方 Office 视觉/重开。随后应集中补 closure 缺 part/循环/外部修改、图文图表/DiagramML混合组、多 host、删除/复制/移动、shear、富表格/图片/字段与独立 text geometry 草稿，再按统一安排运行测试、类型、构建、Rust/WASM、浏览器、Office 和性能验收。
+
+实现中只读快照曾到326文件、226段脚本、22模板、15样式、3562本地引用、1200链接及66份 Rust 语法，errors=[]、productExecutions=0；该快照不覆盖其后尾项，最终只读结果由续接主线记录。所有65组继续未验收。
+
+本子任务尾项实际执行只读审计 `node .research.local/office-readonly-audit.mjs --rust --since d01253c`：346文件、245段脚本、24模板、16样式、3766本地引用、1210链接、67份 Rust 语法，errors=[]、productExecutions=0；指定文件 `git diff --check` 通过。该数字含同时在途的其他子任务，仅证明当时读到的语法/引用/链接，不是类型、编译、行为、Office 或性能结果。后续再有改动需以新的静态快照为准。

@@ -6,6 +6,7 @@ import { clipRenderTexturePolygon, renderRectPoints, type RenderPoint } from '..
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import type { RenderRect } from '../../rendering/contracts.ts'
 import type { SlicerObjectLayout } from './slicer-renderer.ts'
+import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
 
 export interface SlicerControlPaneLayout {
   key: string
@@ -79,6 +80,7 @@ export function slicerControlPaneLayouts(
   const result: SlicerControlPaneLayout[] = []
   for (const layout of layouts) {
     const ref: SheetDrawingLeafRef = { kind: layout.model.type, id: layout.id }, order = owners.findIndex(owner => drawingRefKey(owner.ref) === drawingRefKey(ref))
+    if (layout.model.selectable === false || scene && effectiveSheetDrawingProperties(scene, ref).selectable === false) continue
     if (order < 0 || visible && !visible(ref, layout.geometry)) continue
     const later = owners.slice(order + 1).flatMap(owner => sheetDrawingPaneLayouts(grid, viewport, owner.geometry))
     for (const pane of sheetDrawingPaneLayouts(grid, viewport, layout.geometry)) {

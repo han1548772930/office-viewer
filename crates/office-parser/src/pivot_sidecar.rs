@@ -229,7 +229,7 @@ fn read_chart_part(archive: &mut ZipArchive<std::io::Cursor<&[u8]>>, path: &str)
 }
 
 fn unsupported_chart(index: usize, source: String, reason: String) -> ChartPayload {
-    ChartPayload { drawing_geometry: None, index, kind: "office".into(), title: None, subtitle: None, series: Vec::new(), legend: false, legend_position: None,
+    ChartPayload { office_chart_source: None, drawing_geometry: None, index, kind: "office".into(), title: None, subtitle: None, series: Vec::new(), legend: false, legend_position: None,
         legend_font: None, options: None, authored: None, unsupported_reasons: vec![reason], office_source: Some(source), data_labels: false,
         x_axis_title: None, y_axis_title: None, x_axis: None, y_axis: None, from: AnchorCellPayload::default(), to: AnchorCellPayload::default(), drawing: None, pivot_table_id: None }
 }

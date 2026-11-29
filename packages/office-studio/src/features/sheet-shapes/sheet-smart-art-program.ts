@@ -16,6 +16,7 @@ export interface SmartArtProgramScope { point: SmartArtProgramPoint; position: n
 export interface SmartArtProgramBox {
   name: string; point: SmartArtProgramPoint; nodeIds: string[]; algorithm: { type: string; parameters: Record<string, string> }
   constraints: SheetSmartArtInstruction[]; rules: SheetSmartArtInstruction[]; children: SmartArtProgramBox[]; shape?: SheetSmartArtInstruction; variables: Record<string, string>; order: number
+  styleLabel?:string
 }
 export interface SmartArtProgramTrace { branches: Array<{ name: string; selected: boolean; value: string | number }>; visited: number; algorithms: string[]; operations: string[]; directionHandled: boolean }
 export interface SmartArtProgramGraph { root: SmartArtProgramBox; points: ReadonlyMap<string, SmartArtProgramPoint>; trace: SmartArtProgramTrace }
@@ -90,6 +91,7 @@ export function evaluateSheetSmartArtProgram(data: SheetSmartArtData): SmartArtP
     if (depth > 64) fail('SmartArt布局超过层级预算。')
     const result: SmartArtProgramBox = { name: instruction.attributes.name ?? `layout:${paintOrder}`, point: scope.point, nodeIds: allNodes.some(point => point.id === scope.point.id) ? [scope.point.id] : [], algorithm: { type: 'composite', parameters: {} }, constraints: [], rules: [], children: [], variables: { ...scope.variables }, order: paintOrder++ }
     const local = { ...scope, variables: result.variables }
+    if(instruction.attributes.styleLbl)result.styleLabel=instruction.attributes.styleLbl
     const nativePoint = data.topology?.points[scope.point.id]
     if (nativePoint) {
       for (const name of nativePoint.layoutVariableOrder ?? Object.keys(nativePoint.layoutVariables ?? {})) { const value = nativePoint.layoutVariables?.[name]; if (value) result.variables[name] = value.val ?? value.value ?? '' }

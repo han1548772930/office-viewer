@@ -842,6 +842,9 @@ fn parse_workbook(
         warnings.extend(crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
             crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX SmartArt", Some(details),
         ))?);
+        warnings.extend(crate::sheet_chart_source::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
+            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX chart resources", Some(details),
+        ))?);
     }
     if workbook.text_truncated {
         warnings.push("Some text cells were omitted after the parser allocation limit".into());
@@ -1112,6 +1115,7 @@ fn chart_payload(
         .find(|item| item.kind == rxls::DrawingObjectKind::Chart && item.object_index == index)
         .map(chart_drawing_payload);
     ChartPayload {
+        office_chart_source: None,
         drawing_geometry: None,
         index,
         kind: format!("{:?}", chart.kind).to_ascii_lowercase(),

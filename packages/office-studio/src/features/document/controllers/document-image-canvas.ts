@@ -8,6 +8,9 @@ import type { DocumentImageCommand } from '../commands/document-image-commands'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
 import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
 import { documentImageBatchBounds, transformDocumentImageBatch, type DocumentImageBatchMember, type DocumentImageBatchTransform, type DocumentImageBatchUpdate } from '../images/document-image-batch'
+import {drawingAffinePoint,invertDrawingAffine,multiplyDrawingAffine,drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
+import {documentImageRelativeGeometry} from '../images/document-image-geometry'
+import {documentDrawingGestureGeometry} from './document-drawing-canvas'
 
 export interface DocumentImageCanvasTarget { source: DocumentModel; imageId: string; imageIds?: string[]; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
 export interface DocumentImageCanvasCommandRequest { target: DocumentImageCanvasTarget; command: DocumentImageCommand }
@@ -53,6 +56,7 @@ export function documentImageAtPoint(model: DocumentModel, layout: DocumentLayou
     && (!image.clip || x >= image.clip.x && x <= image.clip.x + image.clip.width && y >= image.clip.y && y <= image.clip.y + image.clip.height))
     .sort((a, b) => Number(b.wrappingStyle === 'inFrontOfText') - Number(a.wrappingStyle === 'inFrontOfText') || (b.layer ?? 0) - (a.layer ?? 0))
   return candidates.find(image => {
+    if(image.localGeometry){const point=drawingAffinePoint(invertDrawingAffine(image.localGeometry.matrix),x-image.x,y-image.y);return point.x>=0&&point.x<=image.localGeometry.width&&point.y>=0&&point.y<=image.localGeometry.height}
     const angle = -(image.angle ?? 0) * Math.PI / 180, dx = x - image.x - image.width / 2, dy = y - image.y - image.height / 2
     const localX = dx * Math.cos(angle) - dy * Math.sin(angle), localY = dx * Math.sin(angle) + dy * Math.cos(angle)
     return Math.abs(localX) <= (image.paintWidth ?? image.width) / 2 && Math.abs(localY) <= (image.paintHeight ?? image.height) / 2
@@ -93,6 +97,11 @@ export function documentImageBatchGestureResult(gesture: DocumentImageBatchGestu
 /** The pointer preview never changes the model; pointer-up commits one object command. */
 export function documentImageGestureResult(gesture: DocumentImageGesture, x: number, y: number, unlockRatio = false, snapRotation = false): DocumentImageGestureResult {
   const dx = x - gesture.start.x, dy = y - gesture.start.y, old = gesture.rectangle
+  if(old.localGeometry){const world={...old.localGeometry,matrix:multiplyDrawingAffine({a:1,b:0,c:0,d:1,e:old.x,f:old.y},old.localGeometry.matrix)},geometry=documentDrawingGestureGeometry(world,gesture.start,{x,y},gesture.rotate?'rotate':gesture.corner,gesture.rotate?snapRotation:!unlockRatio&&gesture.image.keepAspectRatio!==false),bounds=drawingAffineBounds(geometry),frame=drawingAffineFrame(geometry),
+    rectangle:DocumentImageFrame={x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,paintWidth:frame.width,paintHeight:frame.height,angle:Math.atan2(geometry.matrix.b,geometry.matrix.a)*180/Math.PI,localGeometry:documentImageRelativeGeometry(geometry,bounds.width,bounds.height)},
+    patch:DocumentImagePatch={drawingGeometry:geometry,width:frame.width,height:frame.height,angle:rectangle.angle,...(gesture.image.wrappingStyle==='inline'?{}:{positionH:{relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x},positionV:{relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}})}
+    if(!gesture.corner&&!gesture.rotate){patch.wrappingStyle=(gesture.image.wrappingStyle??'inline')==='inline'?'inFrontOfText':gesture.image.wrappingStyle;patch.positionH={relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x};patch.positionV={relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}}
+    return {rectangle,patch}}
   if (gesture.rotate) {
     const angle = ((gesture.image.angle ?? 0) + rotationDelta(old, gesture.start, x, y, snapRotation) + 360) % 360
     const radians = angle * Math.PI / 180, paintWidth = old.paintWidth ?? old.width, paintHeight = old.paintHeight ?? old.height

@@ -28,6 +28,7 @@ pub mod smart_art_data;
 pub mod smart_art_drawing;
 pub mod smart_art_native;
 pub mod chart_xml;
+pub mod chart_native_merge;
 mod xml_namespaces;
 pub mod excel_date;
 pub mod formula_references;

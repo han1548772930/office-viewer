@@ -16,8 +16,9 @@ import { documentFromPublicInput } from './document-input.ts'
 import { createBlankDocument } from '../domain/model.ts'
 import { editSheetShapeText, formatSheetShapeText, patchSheetShapeText } from '../features/sheet-shapes/sheet-shape-text-edit.ts'
 import { documentRunStyleFromBody } from './document-body-style.ts'
-import { sheetSmartArtOperationFromPublic } from '../features/sheet-shapes/sheet-smart-art-public-operation.ts'
+import { sheetSmartArtOperationFromPublic, sheetSmartArtPresentationUpdateFromPublic } from '../features/sheet-shapes/sheet-smart-art-public-operation.ts'
 import { prepareSheetImageUrl } from '../features/sheet-images/sheet-image-io.ts'
+import { SheetSmartArtComputeService, type SmartArtComputeOptions } from '../features/sheet-shapes/sheet-smart-art-compute.ts'
 
 export interface ShapeHandlePatch {
   source?: ShapeRenderInput['source']; shapeData?: SheetShapeData; geometry?: ShapeRenderInput['geometry']
@@ -88,7 +89,7 @@ export class FShape {
   protected data(): SheetShapeData { return required(this.read()).shape.shapeData ?? { version: 1 } }
   protected paint(patch: Partial<SheetShapeData>): this { assertSheetShapeJson(patch); return this.patch({ shapeData: normalizeSheetShapeData({ ...this.data(), ...patch }) }) }
   protected textPatch(patch: Partial<SheetShapeText>): this { const before = this.data(); return this.paint({ text: patchSheetShapeText(before.text ?? { text: '' }, patch, this.host.userId()) }) }
-  protected smart(operation: SheetSmartArtOperation): this { assertSheetShapeJson(operation); let data = applySheetSmartArtOperation(required(this.data().smartArt), operation); if (data.structureDirty) data = layoutSheetSmartArt(data); return this.paint({ smartArt: data }) }
+  protected smart(operation: SheetSmartArtOperation): this { assertSheetShapeJson(operation); let data = applySheetSmartArtOperation(required(this.data().smartArt), operation,{userId:this.host.userId()}); if (data.structureDirty) data = layoutSheetSmartArt(data,{...data.viewport,userId:this.host.userId()}); return this.paint({ smartArt: data }) }
   isConnectorShape(): boolean { const shape = this.read()?.shape; return !!shape && (!!shape.shapeData?.connector || shape.source.kind === 'preset' && /Connector/.test(shape.source.preset)) }
   getId(): string { return this.shapeId }
   getName(): string | undefined { return this.read()?.shape.name }
@@ -126,13 +127,18 @@ export class FShape {
   updateSmartArtPresentationText(id: string, text: SheetShapePublicRecord, options: { fontSizeChanged?: boolean; fontSizeNodeId?: string } = {}): this { return this.smart(copy({ kind: 'presentationText', id, text: sheetShapeTextFromPublic(text, inputOptions), ...options })) }
   replaceSmartArtPresentationImage(id: string, source: string): this { return this.smart({ kind: 'presentationImage', id, resource: sheetImageResourceFromDataUrl(source) }) }
   resetSmartArt(): this { return this.smart({ kind: 'reset' }) }
+  async applySmartArtOperationsAsync(operations:readonly (SheetSmartArtOperation|SheetShapePublicRecord)[],options:Pick<SmartArtComputeOptions,'signal'|'memoryBudgetBytes'|'timeoutMs'>={}):Promise<this>{
+    assertSheetShapeJson(operations)
+    const token=this.host.capture?.(),shape=required(this.read()).shape,signature=JSON.stringify(shape),userId=this.host.userId(),service=new SheetSmartArtComputeService(),current=()=>{this.host.assertCurrent?.(token);if(this.host.userId()!==userId||JSON.stringify(this.read()?.shape)!==signature)throw new SheetShapeError('SHEET_SHAPE_STALE','SmartArt计算期间作者或宿主已变化。')}
+    try{const result=await service.run(required(shape.shapeData?.smartArt),operations.map(operation=>sheetSmartArtOperationFromPublic(operation,inputOptions)),{...options,documentId:this.unitId,userId,assertCurrent:current});current();return this.paint({smartArt:result.data})}finally{service.dispose()}
+  }
   async replaceSmartArtPresentationImageAsync(id: string, source: string, options: { signal?: AbortSignal } = {}): Promise<this> {
     const token = this.host.capture?.(), signature = JSON.stringify(required(this.read()).shape), user = this.host.userId(), resource = await prepareSheetImageUrl(source, options)
     this.host.assertCurrent?.(token)
     if (options.signal?.aborted || this.host.userId() !== user || JSON.stringify(this.read()?.shape) !== signature) throw new SheetShapeError('SHEET_SHAPE_STALE', '图片准备期间SmartArt或宿主已变化。')
     return this.smart({ kind: 'presentationImage', id, resource })
   }
-  updateSmartArtPresentationShape(id: string, update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry'>> & { shapeData?: SheetShapePublicRecord; transform?: SheetSmartArtPresentationShape['geometry'] }): this { assertSheetShapeJson(update); if (update.data && update.shapeData || update.geometry && update.transform) throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt呈现对象不能同时提交两种数据或变换表示。'); return this.smart({ kind: 'presentation', id, update: copy({ data: update.shapeData ? sheetShapeDataFromPublic(update.shapeData, inputOptions) : update.data, geometry: update.transform ?? update.geometry }) }) }
+  updateSmartArtPresentationShape(id: string, update: Partial<Pick<SheetSmartArtPresentationShape, 'data' | 'geometry' | 'source'>> & { shapeData?: SheetShapePublicRecord; transform?: SheetSmartArtPresentationShape['geometry'] }): this { assertSheetShapeJson(update); if (update.data && update.shapeData || update.geometry && update.transform) throw new SheetShapeError('SHEET_SHAPE_SMARTART', 'SmartArt呈现对象不能同时提交两种数据或变换表示。'); return this.smart({ kind: 'presentation', id, update: copy({ ...sheetSmartArtPresentationUpdateFromPublic(update,inputOptions), ...(update.data?{data:update.data}:{}),...(update.geometry?{geometry:update.geometry}:{}),...(update.source?{source:update.source}:{}) }) }) }
   convertSmartArtToShapes(): FShape[] { const data = required(this.data().smartArt), ids = data.presentationOrder.map(() => crypto.randomUUID()); return this.host.convertSmartArt(this.shapeId, ids) ? ids.map(id => required(this.host.handle(id))) : [] }
   getSnapshot(): SheetShapePublicRecord | null { const state = this.read(); return state ? copy({ hostType: this.getHostType(), unitId: this.unitId, subUnitId: this.subUnitId, shapeId: this.shapeId, shapeType: this.getShapeType(), shapeData: this.getShapeData(), name: state.shape.name, description: state.shape.description, visible: state.shape.visible !== false, selectable: state.shape.selectable !== false, transform: this.getTransform() }) : null }
   getTransform(): SheetShapeTransform | null { const state = this.read(); return state ? transform(state.shape) : null }
@@ -198,8 +204,8 @@ export class FShape {
     }
     if (accepted.smartArtOperations) {
       let data = required((patch.shapeData ?? state.shape.shapeData)?.smartArt)
-      for (const operation of accepted.smartArtOperations) data = applySheetSmartArtOperation(data, sheetSmartArtOperationFromPublic(operation, inputOptions))
-      patch.shapeData = { ...patch.shapeData ?? state.shape.shapeData ?? { version: 1 }, smartArt: data.structureDirty ? layoutSheetSmartArt(data) : data }
+      for (const operation of accepted.smartArtOperations) data = applySheetSmartArtOperation(data, sheetSmartArtOperationFromPublic(operation, inputOptions),{userId:this.host.userId()})
+      patch.shapeData = { ...patch.shapeData ?? state.shape.shapeData ?? { version: 1 }, smartArt: data.structureDirty ? layoutSheetSmartArt(data,{...data.viewport,userId:this.host.userId()}) : data }
     }
     if (accepted.transform) {
       const next = shapeWithAffineTransform(state.shape, accepted.transform)

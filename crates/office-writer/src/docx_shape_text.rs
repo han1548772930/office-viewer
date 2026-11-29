@@ -55,7 +55,7 @@ pub(super) fn independent(context:&mut WriteContext<'_>,drawing:&mut Element,aut
         if node.is(contract::WPS_NS,"wsp"){
             let body=node.children.iter().filter(|node|node.is(contract::WPS_NS,"txbx")||node.is(contract::WPS_NS,"bodyPr")).map(Element::render).collect::<String>();
             let mut base=node.clone();let nested=base.children.iter().any(|node|node.is(contract::WPS_NS,"cNvPr"));base.replace_children(|node|node.is(contract::WPS_NS,"txbx")||node.is(contract::WPS_NS,"linkedTxbx"),Vec::new());
-            if !nested{let mut identity=Element::prefixed(contract::WPS_NS,"wps","cNvPr");identity.set_attr("id",native_id.to_string());identity.set_attr("name","Shape geometry");base.insert_before(|_|true,identity);}
+            if !nested{let mut identity=Element::prefixed(contract::WPS_NS,"wps","cNvPr");identity.set_attr("id",base_id.to_string());identity.set_attr("name","Shape geometry");base.insert_before(|_|true,identity);}
             let mut text=xml::parse(&format!("<wps:wsp xmlns:wps=\"{}\" xmlns:w=\"{}\" xmlns:a=\"{}\" xmlns:r=\"{}\"><wps:cNvPr id=\"{text_id}\" name=\"Independent shape text\"/><wps:cNvSpPr txBox=\"1\"/><wps:spPr>{transform}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr>{body}</wps:wsp>",contract::WPS_NS,contract::WORD_NS,shapes::MAIN_NS,shapes::REL_NS)).map_err(ExportError::invalid)?;
             if let Some(parent)=parent{let xdr=shapes::geometry::affine_group(parent,parent_id.unwrap(),&text.render()).map_err(ExportError::invalid)?;let xdr=xml::parse(&format!("<root xmlns:xdr=\"{}\" xmlns:a=\"{}\">{xdr}</root>",shapes::DRAWING_NS,shapes::MAIN_NS)).map_err(ExportError::invalid)?;let converted=to_word_object(xdr.children.first().ok_or_else(||invalid("missing independent text affine group"))?,true)?;let converted=xml::parse(&format!("<root xmlns:wpg=\"{}\">{converted}</root>",contract::WPG_NS)).map_err(ExportError::invalid)?;text=converted.detached_child(converted.children.first().ok_or_else(||invalid("missing independent Word text group"))?);}
             let mut left=f64::INFINITY;let mut top=f64::INFINITY;let mut right=f64::NEG_INFINITY;let mut bottom=f64::NEG_INFINITY;
@@ -67,5 +67,13 @@ pub(super) fn independent(context:&mut WriteContext<'_>,drawing:&mut Element,aut
     }
     if !rewrite(drawing,&shape,&frame,&transform,parent.as_ref(),parent_id,native_id,text_id,base_id)?{return Err(invalid("independent text geometry has no real Word shape host"));}
     fn bind_uri(node:&mut Element){if shapes::native::main(node,"graphicData")&&node.children.iter().any(|child|child.is(contract::WPG_NS,"wgp")){node.set_attr("uri",contract::WPG_NS);}for child in &mut node.children{bind_uri(child);}}bind_uri(drawing);
+    fn viewport(node:&mut Element){
+        if node.namespace==contract::WP_NS&&["inline","anchor"].contains(&node.name.as_str()){
+            let group=node.children.iter().find(|node|shapes::native::main(node,"graphic")).and_then(|graphic|graphic.children.iter().find(|node|shapes::native::main(node,"graphicData"))).and_then(|data|data.children.iter().find(|node|node.is(contract::WPG_NS,"wgp")));
+            let extent=group.and_then(|group|group.children.iter().find(|node|node.is(contract::WPG_NS,"grpSpPr"))).and_then(|properties|properties.children.iter().find(|node|shapes::native::main(node,"xfrm"))).and_then(|transform|transform.children.iter().find(|node|shapes::native::main(node,"ext"))).map(|extent|(extent.attribute_ns("","cx").unwrap_or("1").to_owned(),extent.attribute_ns("","cy").unwrap_or("1").to_owned()));
+            if let Some((width,height))=extent{if let Some(extent)=node.children.iter_mut().find(|node|node.is(contract::WP_NS,"extent")){extent.set_attr("cx",width);extent.set_attr("cy",height);}}
+        }
+        for child in &mut node.children{viewport(child);}
+    }viewport(drawing);
     Ok(())
 }

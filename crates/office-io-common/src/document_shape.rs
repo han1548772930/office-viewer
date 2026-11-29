@@ -24,5 +24,14 @@ pub fn semantic(author:&Value)->Value{
 }
 impl Source{
     pub fn to_xml(&self)->Result<String,String>{let json=serde_json::to_string(self).map_err(|e|e.to_string())?;if json.len()>sheet_shape::MAX_BYTES{return Err("DOCUMENT_SHAPE_LIMIT: author source exceeds 32 MiB".into());}Ok(format!("<os:documentShapes xmlns:os=\"{SOURCE_NS}\">{}</os:documentShapes>",xml::escape(&json)))}
-    pub fn from_xml(value:&str)->Result<Self,String>{let root=xml::parse(value)?;if !root.is(SOURCE_NS,"documentShapes")||!root.children.is_empty()||root.text.len()>sheet_shape::MAX_BYTES{return Err("DOCUMENT_SHAPE_SOURCE_INVALID: invalid author source".into());}let source:Self=serde_json::from_str(&root.text).map_err(|e|e.to_string())?;if source.version!=1||source.projections.len()>sheet_shape::MAX_SHAPES||source.groups.len()>sheet_shape::MAX_SHAPES||source.groups.iter().map(|group|group.authors.len()).sum::<usize>()>sheet_shape::MAX_SHAPES{return Err("DOCUMENT_SHAPE_SOURCE_INVALID: invalid version/count".into());}let mut ids=std::collections::BTreeSet::new();for(part,id)in source.projections.iter().map(|projection|(&projection.part_name,projection.native_id)).chain(source.groups.iter().map(|group|(&group.part_name,group.native_id))){if id==0||!ids.insert((part,id)){return Err("DOCUMENT_SHAPE_SOURCE_INVALID: duplicate native projection identity".into());}}Ok(source)}
+    pub fn from_xml(value:&str)->Result<Self,String>{
+        let root=xml::parse(value)?;
+        if !root.is(SOURCE_NS,"documentShapes")||!root.children.is_empty()||root.text.len()>sheet_shape::MAX_BYTES{return Err("DOCUMENT_SHAPE_SOURCE_INVALID: invalid author source".into());}
+        let source:Self=serde_json::from_str(&root.text).map_err(|error|error.to_string())?;
+        let count=source.groups.iter().fold(source.projections.len(),|count,group|count.saturating_add(1).saturating_add(group.authors.len()).saturating_add(group.images.len()).saturating_add(group.charts.len()));
+        if source.version!=1||count>sheet_shape::MAX_SHAPES{return Err("DOCUMENT_SHAPE_SOURCE_INVALID: invalid version/count".into());}
+        let mut ids=std::collections::BTreeSet::new();
+        for(part,id)in source.projections.iter().map(|projection|(&projection.part_name,projection.native_id)).chain(source.groups.iter().map(|group|(&group.part_name,group.native_id))){if id==0||!ids.insert((part,id)){return Err("DOCUMENT_SHAPE_SOURCE_INVALID: duplicate native projection identity".into());}}
+        Ok(source)
+    }
 }

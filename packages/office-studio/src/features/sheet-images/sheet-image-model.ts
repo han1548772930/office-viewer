@@ -68,7 +68,7 @@ export function normalizeSheetFloatingImage(value: unknown): SheetFloatingImage 
     offsetX: sheetImageNumber(anchor.offsetX, '水平偏移', -Number.MAX_SAFE_INTEGER), offsetY: sheetImageNumber(anchor.offsetY, '垂直偏移', -Number.MAX_SAFE_INTEGER) },
     size: { ...cloneModel(size), width: sheetImageNumber(size.width, '图片宽度', 1, 100_000), height: sheetImageNumber(size.height, '图片高度', 1, 100_000) },
     opacity: sheetImageNumber(input.opacity, '图片不透明度', 0, 1), keepRatio: input.keepRatio }
-  for (const key of ['name', 'description'] as const) if (input[key] !== undefined) result[key] = sheetImageText(input[key], key)
+  for (const key of ['name', 'description'] as const) if (input[key] !== undefined) { if (typeof input[key] !== 'string' || input[key].length > 16384) throw new TypeError('图片名称或替代文字无效。'); result[key] = input[key] }
   for (const key of ['visible', 'selectable'] as const) if (input[key] !== undefined) { if (typeof input[key] !== 'boolean') throw new TypeError('图片可见/选择开关无效。'); result[key] = input[key] }
   const kind = input.anchorType ?? '0'
   if (kind !== '0' && kind !== '1' && kind !== '2') throw new TypeError('图片锚点类型无效。')

@@ -51,7 +51,8 @@ export function sheetSmartArtPresentationShapes(parent: ShapeRenderInput, ids?: 
       if (!target) return previous ?? { x: 0, y: 0 }
       const otherIndex = otherId ? data.presentationOrder.indexOf(otherId) : -1, other = otherIndex >= 0 ? result[otherIndex] : undefined,
         center = other ? drawingAffinePoint(other.geometry.matrix, other.geometry.width / 2, other.geometry.height / 2) : drawingAffinePoint(shape.geometry.matrix, previous?.x ?? shape.geometry.width / 2, previous?.y ?? shape.geometry.height / 2),
-        sites = sheetShapeGeometry(target)?.connections ?? [], nearest = sites.map((site, index) => ({ index, world: drawingAffinePoint(target.geometry.matrix, site.x, site.y) })).sort((a, b) => Math.hypot(a.world.x - center.x, a.world.y - center.y) - Math.hypot(b.world.x - center.x, b.world.y - center.y))[0],
+        sites = sheetShapeGeometry(target)?.connections ?? [], bound=previous&&'shapeId' in previous&&previous.shapeId===target.id&&'connectionIndex' in previous&&typeof previous.connectionIndex==='number'?previous.connectionIndex:undefined,
+        nearest = sites.map((site, index) => ({ index, world: drawingAffinePoint(target.geometry.matrix, site.x, site.y) })).sort((a, b) => bound===a.index?-1:bound===b.index?1:Math.hypot(a.world.x - center.x, a.world.y - center.y) - Math.hypot(b.world.x - center.x, b.world.y - center.y))[0],
         world = nearest?.world ?? drawingAffinePoint(target.geometry.matrix, target.geometry.width / 2, target.geometry.height / 2), inverse = invertDrawingAffine(shape.geometry.matrix), local = drawingAffinePoint(inverse, world.x, world.y)
       return nearest ? { ...local, shapeId: target.id, connectionIndex: nearest.index } : local
     }, connector = shape.shapeData?.connector

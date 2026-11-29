@@ -7,6 +7,7 @@ import { columnLabel } from '../../rendering/spreadsheet/layout.ts'
 import { sheetImageDrawCommands, sheetImagePaneLayouts } from '../sheet-images/sheet-image-layout.ts'
 import { drawingPaintOrder } from '../drawing-groups/index.ts'
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
+import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
 import { paintSheetWatermarkViewport, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
 import { sheetPrintHeaderFooterCommands } from './sheet-print-header-footer.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
@@ -34,7 +35,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
   const sheet = resources.plan.sheets.get(page.sheetId)
   if (!sheet) throw new SheetPrintError('SHEET_PRINT_SOURCE', '分页对应的工作表不存在。')
   const { geometry } = sheet, commands: DrawCommand[] = [{ kind: 'rect', x: 0, y: 0, width: page.size.w, height: page.size.h, fill: '#ffffff' }],
-    drawingOrder = drawingPaintOrder(createSheetDrawingScene(resources.workbook, page.sheetId))
+    drawings = createSheetDrawingScene(resources.workbook, page.sheetId), drawingOrder = drawingPaintOrder(drawings)
   let cells = 0
   for (const fragment of page.fragments) {
     const rows = geometry.rows.visible(fragment.sourceY, fragment.sourceY + fragment.rect.height / page.scale, fragment.range.startRow, fragment.range.endRow + 1),
@@ -43,7 +44,7 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     if (cells > 250000) throw new SheetPrintError('SHEET_PRINT_LIMIT', '单页可见单元格超过绘制预算，请调整适页或打印区域。')
     const from = { x: geometry.headerWidth, y: geometry.headerHeight, width: fragment.rect.width, height: fragment.rect.height },
       viewport = { width: from.x + from.width, height: from.y + from.height, zoom: page.scale, scrollLeft: fragment.sourceX * page.scale, scrollTop: fragment.sourceY * page.scale },
-      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport), resources.imageSource),
+      imageCommands = sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport).filter(layout => effectiveSheetDrawingProperties(drawings, {kind:'image',id:layout.image.id}).visible !== false), resources.imageSource),
       scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true,
         region: resources.locale, imageSource: resources.imageSource, imageCommands, drawingOrder, overlayCommands: resources.overlayCommands?.get(page.sheetId),
         canViewCell: resources.canViewCell ? (row, col) => resources.canViewCell!(page.sheetId, row, col) : undefined,

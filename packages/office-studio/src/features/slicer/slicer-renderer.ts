@@ -77,6 +77,7 @@ export function slicerObjectLayouts(geometry: SpreadsheetGeometry, controls: rea
   previews?: ReadonlyMap<string, DrawingAffineGeometry>, scrollPreviews?: ReadonlyMap<string, number>): SlicerObjectLayout[] {
   return controls.map((control, index) => ({ ...control, order: control.model.drawing?.zIndex ?? index }))
     .sort((first, second) => first.order - second.order).flatMap<SlicerObjectLayout>(({ model, items, itemState, members, styleOwner, timeline, memberWindow, dataStatus }) => {
+    if (model.visible === false) return []
     const anchored = resolveSlicerBounds(model, geometry)
     if (anchored.width <= 0 || anchored.height <= 0) return []
     const drawing = previews?.get(`${model.type}:${model.id}`) ?? slicerDrawingGeometry(model, geometry),
@@ -341,6 +342,7 @@ function roundedRect(commands: DrawCommand[], rect: RenderRect, radius: number, 
 
 export function hitTestSlicerObjects(layouts: readonly SlicerObjectLayout[], x: number, y: number, timelineMenuId = ''): SlicerCanvasHit | undefined {
   for (const layout of [...layouts].reverse()) {
+    if (layout.model.selectable === false) continue
     const local = slicerObjectLocalPoint(layout, { x, y }), hit = hitTestSlicerLocalObject(layout, local.x, local.y, timelineMenuId)
     if (hit) return hit
   }

@@ -36,8 +36,12 @@ pub(super) fn merge(value:&Value,id:u32,mut generated:shape::NativeShape)->Resul
    node.set_attr("id",id.to_string());
    for(key,field)in[("descr","altText"),("title","title")]{if !same(value,baseline,field){node.set_attr(key,value.get(field).and_then(Value::as_str).unwrap_or(""));}}
    if value.get("resource").and_then(|resource|resource.get("name"))!=baseline.get("resource").and_then(|resource|resource.get("name")){node.set_attr("name",shape::string(&value["resource"],"name","Image"));}
+   if !same(value,baseline,"name"){node.set_attr("name",shape::string(value,"name",shape::string(&value["resource"],"name","Image")));}
+   if !same(value,baseline,"description"){node.set_attr("descr",shape::string(value,"description",shape::string(value,"altText","")));}
+   if !same(value,baseline,"visible"){node.attrs.remove("hidden");node.attribute_namespaces.remove("hidden");if value.get("visible").and_then(Value::as_bool)==Some(false){node.set_attr("hidden","1");}}
   }
   if main(node,"picLocks")&&!same(value,baseline,"keepRatio"){node.set_attr("noChangeAspect",u8::from(shape::flag(value,"keepRatio",true)).to_string());}
+  if main(node,"picLocks")&&!same(value,baseline,"selectable"){node.attrs.remove("noSelect");node.attribute_namespaces.remove("noSelect");if value.get("selectable").and_then(Value::as_bool)==Some(false){node.set_attr("noSelect","1");}}
   for child in &mut node.children{identity(child,id,value,baseline);}
  }identity(&mut picture,id,&current,baseline);
  picture.order_children(&["nvPicPr","blipFill","spPr","style","extLst"]);

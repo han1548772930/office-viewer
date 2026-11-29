@@ -154,7 +154,8 @@ export function executeDocumentShapeCommand(model: DocumentModel, selection: Doc
       updated = { ...original, placement }
     } else if (command.id === 'doc.command.smart-art') {
       if (!original.shapeData?.smartArt) throw new RangeError('当前形状不是 SmartArt。')
-      const data = layoutSheetSmartArt(applySheetSmartArtOperation(original.shapeData.smartArt, command.operation))
+      let data = applySheetSmartArtOperation(original.shapeData.smartArt, command.operation, { userId: context.userId })
+      if (data.structureDirty) data = layoutSheetSmartArt(data)
       updated = { ...original, shapeData: { ...original.shapeData, smartArt: data } }
     } else {
       const patch = command.patch ?? {}, { clear, ...fields } = patch
