@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { resolveDocumentNoteLabels, type DocumentNoteLabel } from '../notes/document-note-numbering'
-import { appendDocumentBlocks } from './document-block-layout'
+import { appendDocumentBlockSteps } from './document-block-layout'
 import { DocumentSectionFlow } from './document-section-flow'
 import { DocumentEndnoteLayout } from './document-endnote-layout'
 import { layoutDocumentFootnotes } from './document-footnote-layout'
@@ -14,6 +14,8 @@ import {appendDocumentGroupImages} from './document-drawing-group-layout'
 
 const MAX_NOTE_LAYOUT_PASSES = 64
 const EPSILON = 1e-6
+
+export interface DocumentPaginationProgress { completed: number; total: number }
 
 function sameNumberMap<Key>(left: ReadonlyMap<Key, number>, right: ReadonlyMap<Key, number>): boolean {
   return left.size === right.size && [...left].every(([key, value]) => {
@@ -49,7 +51,8 @@ function refreshStories(model: DocumentModel, result: DocumentLayout, flow: Docu
  * Every pass is a derived view of one source model. No cached reference text,
  * note body, source offset or printed page number is mutated by pagination.
  */
-export function layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMeasurer, bodyMarkers?: Map<string, ParagraphListMarker>): DocumentLayout {
+export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMeasurer,
+  bodyMarkers?: Map<string, ParagraphListMarker>): Generator<DocumentPaginationProgress, DocumentLayout> {
   const decorations = new DocumentNoteDecorationLayout(model, measurer)
   let referencePages = new Map<string, number>(), reservations = new Map<number, number>()
   let footnoteNoticePages = new Set<number>(), endnoteNoticePages = new Set<number>()
@@ -61,8 +64,9 @@ export function layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutMe
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
-    appendDocumentBlocks(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
+    const body = appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
       beforeSectionBreak: () => endnotes.finishSection(flow, result, flow.location.sectionId, false) })
+    for (const completed of body) yield { completed, total: model.blocks.length }
     endnotes.finishSection(flow, result, flow.location.sectionId, true)
     refreshStories(model, result, flow, measurer, display)
     const reached = documentLayoutReferencePages(result)

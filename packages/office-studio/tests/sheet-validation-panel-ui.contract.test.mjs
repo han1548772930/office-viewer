@@ -19,7 +19,7 @@ test('item ordering moves colors together with labels and saves one stable CSV/c
   const settings = validationPanelSettings(previous), original = cloneModel(settings.listItems), green = settings.listItems[1]
   settings.listItems = moveValidationListItem(settings.listItems, green.id, -1)
   const next = validationRuleFromPanel(settings, ranges, {}, previous)
-  assert.equal(next.id, 'colored'); assert.equal(next.formula1, '""Green, dark",Red,It""s blue"'); assert.equal(next.formula2, '#00ff00,#ff0000,#0000ff')
+  assert.equal(next.id, 'colored'); assert.deepEqual(JSON.parse(next.formula1), ['Green, dark', 'Red', 'It"s blue']); assert.equal(next.formula2, '#00ff00,#ff0000,#0000ff')
   assert.deepEqual(original.map(item => item.label), ['Red', 'Green, dark', 'It"s blue'])
   assert.deepEqual(moveValidationListItem(settings.listItems, green.id, -1), settings.listItems)
 })

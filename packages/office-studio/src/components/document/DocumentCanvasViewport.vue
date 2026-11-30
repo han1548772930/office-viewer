@@ -7,7 +7,7 @@ import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
-import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocument, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
+import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocumentCooperatively, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
@@ -86,7 +86,7 @@ import {documentShapeCanvasHandles} from '../../features/document/controllers/do
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
-import { DocumentTextPreparation } from '../../features/document/layout/document-text-preparation'
+import { DocumentTextPreparation, type DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 
@@ -363,16 +363,24 @@ let glyphRaster: DocumentGlyphRasterOwner | undefined
 let fontVersion = 0
 let fontSet: FontFaceSet | undefined
 let fontsReady = false
+let layoutPreparationProgress: DocumentPreparationProgress | undefined
+let layoutProgressFrame: number | undefined
+function clearLayoutProgress() {
+  layoutPreparationProgress = undefined
+  if (layoutProgressFrame !== undefined) cancelAnimationFrame(layoutProgressFrame)
+  layoutProgressFrame = undefined
+}
 function publishLayoutState(complete = false) {
   const officeLayout = active && !disposed && !preview.value && !composing.value && !storyComposing.value && !inspectionActive.value
   const ready = complete && officeLayout && layoutSource === displayModel.value && fontsReady && fontSet?.status !== 'loading'
-  const pending = officeLayout && !ready
-    ? fontSet?.status === 'loading' ? 'fonts' : layoutController ? 'layout' : undefined
-    : undefined
+  const loadingFonts = fontSet?.status === 'loading' || layoutPreparationProgress?.phase === 'fonts'
+  const pending = officeLayout && !ready ? loadingFonts ? 'fonts' : layoutController ? 'layout' : undefined : undefined
+  const progress = pending && (pending === 'fonts') === (layoutPreparationProgress?.phase === 'fonts')
+    ? layoutPreparationProgress : undefined
   emit('layout-state', { source: displayModel.value, layoutGeneration, fontVersion,
-    complete: ready, pending, layout: sourceLayout.value, engine: 'main-thread' })
+    complete: ready, pending, progress, layout: sourceLayout.value, engine: 'main-thread' })
 }
-function fontsLoading() { fontVersion++; fontsReady = false; publishLayoutState() }
+function fontsLoading() { fontVersion++; fontsReady = false; clearLayoutProgress(); publishLayoutState() }
 function fontsChanged() {
   fontVersion++; fontsReady = fontSet?.status !== 'loading'
   // Widths cached for fallback fonts cannot serve a new font generation.
@@ -729,7 +737,7 @@ onActivated(() => { active = true; contentControlActive.value = true; void nextT
 onDeactivated(() => {
   clearHyperlinkHover()
   active = false
-  layoutController?.abort(); layoutController = undefined
+  layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
   nextPasteMode = 'source'
@@ -787,7 +795,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
-  layoutController?.abort(); layoutController = undefined; textPreparation.dispose()
+  layoutController?.abort(); layoutController = undefined; clearLayoutProgress(); textPreparation.dispose()
   fontRegistry?.dispose(); glyphRaster?.dispose(); fontRegistry = undefined; glyphRaster = undefined
   measurer.dispose?.()
   clearHyperlinkHover()
@@ -846,7 +854,7 @@ function onViewportResize() {
 function relayout() {
   if (disposed || !active || !hostRef.value) return
   layoutGeneration++
-  layoutController?.abort()
+  layoutController?.abort(); clearLayoutProgress()
   const controller = new AbortController(), generation = layoutGeneration, source = displayModel.value,
     sourceModel = props.model, inspection = inspectionActive.value ? props.inspectionHost : undefined, fontGeneration = fontVersion
   layoutController = controller
@@ -863,20 +871,29 @@ function relayout() {
   publishLayoutState()
   const current = () => !disposed && active && !controller.signal.aborted && generation === layoutGeneration && source === displayModel.value
     && sourceModel === props.model && fontGeneration === fontVersion
-  void registry.prepare(source, { signal: controller.signal, isCurrent: current }).then(fonts => {
+  const onProgress = (progress?: DocumentPreparationProgress) => {
+    if (!current()) return
+    layoutPreparationProgress = progress
+    layoutProgressFrame ??= requestAnimationFrame(() => {
+      layoutProgressFrame = undefined
+      if (current()) publishLayoutState()
+    })
+  }
+  void registry.prepare(source, { signal: controller.signal, isCurrent: current,
+    onProgress: (completed, total) => onProgress({ phase: 'fonts', completed, total }) }).then(fonts => {
     if (!current()) return undefined
     // This compute revision identifies the display-layout generation, including
     // composition previews; it is not the persisted content revision.
-    return textPreparation.layout(prepared => inspection ? layoutDocumentBlockHostInspection(source, inspection, prepared)
-      : layoutDocument(source, prepared), measurer, { documentId: sourceModel.id ?? 'docs-layout', modelRevision: generation,
-        signal: controller.signal, isCurrent: current, fonts })
+    return textPreparation.layout((prepared, scheduling) => inspection ? layoutDocumentBlockHostInspection(source, inspection, prepared)
+      : layoutDocumentCooperatively(source, prepared, scheduling), measurer, { documentId: sourceModel.id ?? 'docs-layout', modelRevision: generation,
+        signal: controller.signal, isCurrent: current, fonts, onProgress })
   }).then(prepared => {
     if (!prepared || !current()) return
-    layoutController = undefined; layoutSource = source; sourceLayout.value = prepared
+    layoutController = undefined; clearLayoutProgress(); layoutSource = source; sourceLayout.value = prepared
     publishPreparedLayout(source, generation)
   }).catch(cause => {
     if (!current()) return
-    layoutController = undefined; publishLayoutState()
+    layoutController = undefined; clearLayoutProgress(); publishLayoutState()
     error.value = cause instanceof Error ? cause.message : String(cause)
   })
 }

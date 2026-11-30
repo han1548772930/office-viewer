@@ -43,3 +43,9 @@
 浏览器主题切换、键盘、拖放、弹层焦点恢复、IME、standalone 历史、Office 保存重开与跨表资源错误场景仍未验收。大样本候选复制、重命名扫描和重排的 Worker/WASM 路径及内存／耗时基准仍未验收。
 
 按用户要求，本批未运行测试、类型检查、构建、Rust/WASM、浏览器、dev 或性能基准。SHEET-01 整组保持未验收。
+
+## 数值隐藏状态写出
+
+固定 `packages/core/src/sheets/typedef.ts` 和 `packages/sheets/src/commands/commands/set-worksheet-hide.command.ts` 将普通隐藏与深度隐藏保存为不同的状态。本地生命周期命令已经写入 1／2，XLSX 写出也按数值保存对应状态，并兼容早期文件中的字符串和布尔来源。补一个覆盖五种来源的 writer → parser 往返草稿，运行待统一测试。[工作簿写出](../../crates/office-writer/src/xlsx.rs) [解析往返](../../crates/office-parser/src/parser.rs)
+
+同批核对固定 `set-tab-color.command.ts` 的颜色写入和撤销，XLSX 通过 worksheet `sheetPr/tabColor` 读写标签色，复用已有主题、调色板和 tint 投影。导入的主题或索引色在工作簿模型中保留原生来源并显示解析出的 RGB，输出采用同色 RGB。清空标签色同时清理未解析的原生属性。原生测试草稿包含显式 RGB 和带 tint 的索引色，另补清空原生来源的命令草稿，两项均待统一测试。[属性写出](../../crates/office-writer/src/xlsx_print.rs) [颜色读回](../../crates/office-parser/src/sheet_dimension_sidecar.rs)

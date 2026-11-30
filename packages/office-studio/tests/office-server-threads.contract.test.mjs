@@ -2,6 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
+import { workbookFromInput } from '../src/api/model-utils.ts'
+import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
+import { mapSheetAxisIndex } from '../src/domain/sheet-axis-structure.ts'
 import { captureOfficeServerCommentAnchor, officeServerThreads, visitOfficeServerCommentAnchor } from '../src/features/collaboration/office-server-threads.ts'
 
 const key = value => ({ kind: 'key', value })
@@ -85,4 +89,44 @@ test('captures each selected author and restores a reverse selection in document
     additionalRanges: [{ path: [key('blocks'), id('two'), key('runs')], start: 0, end: 3 }] })
   assert.equal(visitOfficeServerCommentAnchor(studio, comment('range', 'range', { anchor })), true)
   assert.deepEqual(visited, { anchor: selection.focus, focus: selection.anchor })
+})
+
+test('projects a header selection around a native page field using the stored literal coordinates', () => {
+  const model = createBlankDocument()
+  model.id = 'unit'
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'AB',
+    pageFields: [{ story: 'header', field: 'PAGE', offset: 1 }] } }
+  const range = { sectionId: 'first', story: 'header', start: 2, end: 3 }
+  let visited
+  const studio = {
+    getWorkbookModel: () => undefined, getDocumentModel: () => model, getSynchronizedContent: () => model,
+    getDocumentInputState: () => ({ valid: true, location: { kind: 'story', range } }),
+    setDocumentInputSelection: (_unit, _body, story) => { visited = story },
+  }
+  const anchor = captureOfficeServerCommentAnchor(studio, 'unit')
+  assert.deepEqual(anchor, { path: [key('sectionHeaderFooters'), key('first'), key('header')], start: 1, end: 2 })
+  assert.equal(visitOfficeServerCommentAnchor(studio, comment('header', 'header', { anchor })), true)
+  assert.deepEqual(visited, range)
+})
+
+test('workbook row and column operations preserve the identities of moved blank grid positions', () => {
+  const workbook = workbookFromInput({ id: 'grid', sheets: [{ id: 'sheet', name: 'Grid', rowCount: 60, columnCount: 40 }] })
+  const edits = [
+    { axis: 'row', kind: 'insert', start: 3, count: 2 },
+    { axis: 'row', kind: 'move', start: 6, count: 2, destination: 2 },
+    { axis: 'column', kind: 'copy', start: 3, count: 2, destination: 8 },
+  ]
+  const { workbook: result } = planWorkbookAxisStructureCommand(workbook, 'sheet', edits)
+  const { row, column } = result.sheets[0].metadata.officeAxisIdentity
+  const point = (runs, original) => {
+    let current = 0
+    for (const run of runs) {
+      if (run.origin === 'original' && original >= run.first && original < run.first + run.length) return current + original - run.first
+      current += run.length
+    }
+  }
+  assert.equal(point(row, 4), mapSheetAxisIndex(mapSheetAxisIndex(4, edits[0]), edits[1]))
+  assert.equal(point(column, 10), mapSheetAxisIndex(10, edits[2]))
+  assert.equal(workbook.sheets[0].metadata.officeAxisIdentity, undefined)
+  assert.equal(result.sheets[0].cells['4:4'], undefined)
 })

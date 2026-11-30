@@ -10,7 +10,7 @@ import { documentPointAtClampedBodyOffset, insertDocumentBlocksAtPoint } from '.
 import { reconcileDocumentTableAnchors } from '../services/document-table-anchors'
 import { documentTableSelectionForCell, prepareDocumentTablePasteMutation } from './table-mutations'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
-import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../collaboration/office-server-embedding'
+import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../../domain/office-embedded-anchor'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks, documentTableCellContentContainers } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
@@ -105,7 +105,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.insert-divider' }
   | { id: 'doc.command.horizontal-line' }
   | { id: 'doc.command.insert-horizontal-line-bellow' }
-  | { id: 'doc.command.paste-blocks'; blocks: DocumentBlock[]; tablePasteMode?: 'source' | 'destination' }
+  | { id: 'doc.command.paste-blocks'; blocks: DocumentBlock[]; tablePasteMode?: 'source' | 'destination'; isolateNumbering?: boolean }
   | { id: 'doc.command.insert-embedded-unit'; blockId: string; anchor: OfficeEmbeddedAnchor }
   | { id: 'doc.command.table-tab'; direction: -1 | 1 }
   | { id: 'doc.command.set-section-header-footer'; sectionId: string; patch: SectionHeaderFooterPatch; input?: DocumentStoryInputCommit }
@@ -833,11 +833,13 @@ function executeDocumentCommandMutation(
       return insertBlocks(model, selection, [block], { activeControlId: command.activeContentControlId })
     }
     case 'doc.command.paste-blocks': {
-      const blocks = copyDocumentBlocksForPaste(command.blocks,{source:sourceModel,destination:model,permission:context})
+      const blocks = copyDocumentBlocksForPaste(command.blocks,
+        { source: sourceModel, destination: model, permission: context }, command.isolateNumbering)
       const bookmarks = takeDocumentPasteBookmarks(blocks)
       const paragraph = blocks.length === 1 && blocks[0]?.type === 'paragraph' ? blocks[0] : undefined
       const text = paragraph && runText(paragraph.runs)
-      if (paragraph && paragraph.metadata[OFFICE_EMBEDDED_DOC_BLOCK] === undefined && text !== undefined && !/[\r\n]/.test(text)) {
+      if (paragraph && paragraph.metadata[OFFICE_EMBEDDED_DOC_BLOCK] === undefined
+        && !(command.isolateNumbering && blockHasNumbering(paragraph)) && text !== undefined && !/[\r\n]/.test(text)) {
         const { start, end } = orderedSelection(model, selection)
         const fields = documentTextFields(paragraph)
         const next = replaceSelectionText(model, selection, text, undefined, { activeControlId: command.activeContentControlId }, paragraph.runs)

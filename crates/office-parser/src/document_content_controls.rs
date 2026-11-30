@@ -2,7 +2,7 @@
 //! normalization. Duke's simplified form-field projection is not the SDT model.
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::Cursor};
 
-use duke_pages::{DocModel, DocumentBlock, StructuredDocument};
+use duke_pages::{BlockDetails, DocModel, DocumentBlock, StructuredDocument};
 use office_io_common::{chart_xml::{self, Node}, document_content_controls::{self as contract,
     ControlSourceEntry, NativeControlRowRange, NativeControlTextRange, NativeDocumentContentControl,
     WORD_2010_NAMESPACE, WORD_2012_NAMESPACE, word, word_attribute}};
@@ -17,6 +17,36 @@ use crate::{document_format_sidecar::{Element, parse_xml, read_xml},
 pub(crate) struct Restoration {
     pub controls: Vec<NativeDocumentContentControl>,
     pub warnings: Vec<String>,
+}
+
+/// An otherwise empty physical continuation can still be an editable SDT host.
+pub(crate) fn retain_control_anchors(
+    document: &mut StructuredDocument,
+    controls: &[NativeDocumentContentControl],
+) {
+    let mut ids = HashSet::new();
+    for control in controls {
+        let owns_cell = control.properties["metadata"]["nativeTableCellControl"].as_bool() == Some(true);
+        if !owns_cell && control.properties["placement"].as_str() != Some("inline") {
+            continue;
+        }
+        if control.block_ids.is_empty() {
+            ids.extend(control.text_ranges.iter().map(|range| range.block_id.as_str()));
+        } else {
+            ids.extend(control.block_ids.iter().map(String::as_str));
+        }
+    }
+    fn visit(blocks: &mut [DocumentBlock], ids: &HashSet<&str>) {
+        for block in blocks {
+            if block.content.is_empty() && ids.contains(block.id.as_str()) {
+                let mut details = block.details.to_json_value();
+                details["nativeContentControlAnchor"] = json!(true);
+                block.details = BlockDetails::Raw(details);
+            }
+            visit(&mut block.children, ids);
+        }
+    }
+    if !ids.is_empty() { visit(&mut document.blocks, &ids); }
 }
 
 fn child<'a>(node: &'a Node, name: &str) -> Option<&'a Node> { node.children.iter().find(|node| word(node, name)) }
@@ -271,6 +301,14 @@ impl Walker<'_> {
                     let mut blocks = content_children(source, node, "p", &namespaces);
                     blocks.extend(content_children(source, node, "tbl", &namespaces));
                     blocks.sort_by_key(|(source, _, _)| source.start);
+                    // A cell ending in a nested table needs a physical tail
+                    // paragraph. Our writer identifies this synthetic node.
+                    if has_physical_cell && blocks.len() > 1 && blocks.last().is_some_and(|(_, node, _)| {
+                        word(node, "p") && node.children.is_empty()
+                            && node.attribute_ns(office_io_common::document_table_source::TABLE_SOURCE_NAMESPACE, "tableEnd") == Some("1")
+                    }) {
+                        blocks.pop();
+                    }
                     blocks.iter().map(|(source, _, _)| self.paragraphs.get(&source.start).map(|(block, _)| block.clone())
                         .or_else(|| self.tables.get(&source.start).cloned())).collect::<Option<Vec<_>>>().unwrap_or_default()
                 }).unwrap_or_default()

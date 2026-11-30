@@ -73,7 +73,7 @@ test.each(['list', 'listMultiple'])('INDEX %s authoring, candidate selection and
     h.book.undo(); assert.deepEqual(h.current(), before); h.book.redo(); assert.deepEqual(h.current(), after)
     const selected = h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { unitId: before.id, sheetId: 'data', row: 5, column: 5,
       ruleId: 'index-source', values: ['Green, dark'] })
-    assert.equal(selected.accepted, true); assert.equal(h.current().sheets[0].cells['5:5'].value, type === 'listMultiple' ? '"Green, dark"' : 'Green, dark')
+    assert.equal(selected.accepted, true); assert.equal(h.current().sheets[0].cells['5:5'].value, type === 'listMultiple' ? '["Green, dark"]' : 'Green, dark')
     sheet.getRange('D3').setValue('Approved'); assert.deepEqual(sheet.getCellValidationOptions(5, 5), ['Red', 'Green, dark', 'Approved'])
     const saved = h.book.save(), reopened = new OfficeStudio({ workbook: saved })
     try {

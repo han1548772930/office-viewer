@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ChartNoAxesColumn, ChevronLeft, ChevronRight, Maximize, Minus, Plus } from 'lucide-vue-next'
-import { Button, Popover, Select, Slider, Spin, Tooltip, theme } from 'antdv-next'
+import { Button, Popover, Progress, Select, Slider, Spin, Tooltip, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DocumentPhysicalStatistics, DocumentTextStatistics } from '../../features/document/services/document-statistics'
+import type { DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
 import { DOCUMENT_ZOOM_SHORTCUTS } from '../../features/document/services/document-zoom'
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const props = defineProps<{
   physicalStatistics?: DocumentPhysicalStatistics
   statisticsPending: boolean
   layoutPending?: 'fonts' | 'layout'
+  layoutProgress?: DocumentPreparationProgress
   zoom: number
   zoomDisabled?: boolean
   modified: boolean
@@ -38,6 +40,11 @@ watch(() => !!props.layoutPending, (pending, _, cleanup) => {
 }, { immediate: true })
 const numbers = computed(() => new Intl.NumberFormat(props.locale))
 const format = (value?: number) => value === undefined ? '—' : numbers.value.format(value)
+const layoutStageLabels = { fonts: '正在准备字体', math: '正在排版公式', bidi: '正在分析文字方向', shaping: '正在塑形文字', pagination: '正在排版正文' }
+const layoutStatusLabel = computed(() => props.layoutProgress ? layoutStageLabels[props.layoutProgress.phase]
+  : props.layoutPending === 'fonts' ? layoutStageLabels.fonts : '正在排版')
+const layoutPercent = computed(() => props.layoutProgress
+  ? Math.floor(props.layoutProgress.completed / props.layoutProgress.total * 100) : 0)
 const displayedStatistics = computed(() => props.viewingSelection ? props.selectionStatistics : props.documentStatistics)
 const statisticsLabel = computed(() => props.viewingSelection
   ? `已选 ${format(props.selectionStatistics?.words)} / ${format(props.documentStatistics?.words)} 个字词`
@@ -80,9 +87,12 @@ const statisticsRows = computed(() => {
       <span class="status-divider" aria-hidden="true"></span>
       <span class="save-status" :class="{ modified }" role="status">{{ modified ? '未保存更改' : '无未保存更改' }}</span>
     </div>
-    <div v-if="layoutProgressVisible && layoutPending" class="layout-progress" role="status" aria-live="polite">
-      <Spin size="small" aria-hidden="true" />
-      <span>{{ layoutPending === 'fonts' ? '正在准备字体' : '正在排版' }}</span>
+    <div v-if="layoutProgressVisible && layoutPending" class="layout-progress" :data-layout-phase="layoutProgress?.phase">
+      <Progress v-if="layoutProgress" size="small" :percent="layoutPercent" :show-info="false" class="layout-progress-meter"
+        :aria-label="layoutStatusLabel" :aria-valuetext="`${format(layoutProgress.completed)} / ${format(layoutProgress.total)}`" />
+      <Spin v-else size="small" aria-hidden="true" />
+      <span role="status" aria-live="polite">{{ layoutStatusLabel }}</span>
+      <span v-if="layoutProgress" aria-hidden="true">{{ format(layoutProgress.completed) }} / {{ format(layoutProgress.total) }}</span>
     </div>
     <div class="status-right">
       <Tooltip v-if="focusMode" title="退出专注模式"><Button type="text" aria-label="退出专注模式" @click="emit('exit-focus')"><Maximize :size="15" /></Button></Tooltip>
@@ -109,6 +119,7 @@ const statisticsRows = computed(() => {
 .document-statistics-rows div { display: flex; justify-content: space-between; gap: 18px; }
 .document-statistics-rows dd { margin: 0; font-variant-numeric: tabular-nums; }
 .layout-progress { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; pointer-events: none; }
+.layout-progress-meter { flex: 0 0 38px; width: 38px; }
 .status-divider { flex: 0 0 1px; width: 1px; height: 14px; background: var(--document-footer-border); }
 .status-right { flex-shrink: 0; gap: 2px; }
 .status-right :deep(.ant-btn) { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--document-footer-text); }

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { Button, ConfigProvider, Form, FormItem, Input, Modal, Tooltip, theme, Upload } from 'antdv-next'
+import { Button, ConfigProvider, Form, FormItem, Input, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
 import { UsersRound } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, useOfficePresence, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WORKBENCH_ACCENTS, WORKBENCH_CONTROL_THEME, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
+import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, useOfficePresence, useOfficeServerViewBlocked, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WORKBENCH_ACCENTS, WORKBENCH_CONTROL_THEME, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
 import { useDisplayPreferences } from './display-preferences'
 import WorkspaceHeader, { type WorkspaceHeaderAction } from './WorkspaceHeader.vue'
 import WorkspaceFeedback from './WorkspaceFeedback.vue'
@@ -25,6 +25,7 @@ const documentRef = ref<WorkbenchHandle | null>(null)
 const serviceOpen = ref(false)
 const currentUnitId = computed(() => (editor.state.activeKind === 'workbook' ? editor.state.workbook.id : editor.state.document.id) ?? '')
 const { members: presenceMembers, cursors: remoteCursors } = useOfficePresence(studio, () => currentUnitId.value)
+const viewBlocked = useOfficeServerViewBlocked(studio, () => currentUnitId.value)
 const presenceLabel = computed(() => '在线协作者 ' + new Set(presenceMembers.value.map(member => member.userId)).size + ' 人')
 const { locale, t, te } = useI18n()
 const { p: preferences, display, reset } = useDisplayPreferences(localStorage)
@@ -125,7 +126,10 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 
     <main :id="editor.state.activeKind === 'workbook' ? 'workbook-workspace' : 'document-workspace'" class="workspace" role="tabpanel" :aria-labelledby="editor.state.activeKind === 'workbook' ? 'workbook-tab' : 'document-tab'" :aria-label="editor.state.activeKind === 'workbook' ? t('workspace.workbook-area') : t('workspace.document-area')">
       <WorkspaceFeedback :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage" :notice="notice" @cancel-import="cancelImport" @dismiss-parser-error="editor.state.parserStatus = 'idle'" />
-      <KeepAlive :max="2">
+      <Result v-if="viewBlocked" status="403" title="查看权限已失效">
+        <template #extra><Button @click="serviceOpen = true">打开协作与版本</Button></template>
+      </Result>
+      <KeepAlive v-else :max="2">
         <ExcelWorkbench
           v-if="editor.state.activeKind === 'workbook'" :key="'workbook:' + editor.state.workbook.id" ref="workbookRef"
           :model-value="excelView" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :studio="studio" :show-header="false" :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
@@ -135,6 +139,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         <DocumentWorkbench
           v-else :key="'document:' + editor.state.document.id" ref="documentRef"
           :model-value="editor.state.document" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :file-name="editor.state.document.name" :document-api="documentApi" :studio="studio" :show-header="false"
+          :permission-user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId"
           :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
           @update:model-value="onDocumentChange" @import-file="files.importFile" @save="(payload) => saveDocument(payload, requestedAction)"
           @undo="undoContent('document', $event)" @redo="redoContent('document', $event)" @notify="(message) => showNotice('info', message)"

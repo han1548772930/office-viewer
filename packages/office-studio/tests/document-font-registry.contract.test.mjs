@@ -34,9 +34,12 @@ async function waitForFace(environment, count = 1) {
 test('FontFace publication occurs only after the whole candidate has loaded', async () => {
   const environment = host(), registry = new DocumentFontRegistry(environment.document), model = createBlankDocument()
   setDocumentFontAsset(model, await asset())
-  const pending = registry.prepare(model), face = await waitForFace(environment)
+  const progress = []
+  const pending = registry.prepare(model, { onProgress: (done, total) => progress.push([done, total]) }), face = await waitForFace(environment)
+  assert.deepEqual(progress, [[0, 1]])
   assert.equal(environment.fonts.size, 0)
   face.resolve(); const ready = await pending
+  assert.deepEqual(progress, [[0, 1], [1, 1]])
   assert.equal(environment.fonts.size, 1); assert.equal(ready.fonts[0].face, face)
   assert.equal(ready.find(`16px "Office Test"`).face, face)
   assert.ok(registry.estimatedBytes > 0)

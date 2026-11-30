@@ -11,7 +11,8 @@ import { applySyncMutations, mergeSyncHistory } from './sync-mutations'
 import { useOfficeServerStore } from './office-server-store'
 import { OfficePresenceSession } from './office-presence-session'
 import { decodeOfficePresenceValue, type OfficePresencePosition } from './office-presence-value'
-import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor, type OfficeServerEmbedding } from './office-server-embedding'
+import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor, type OfficeEmbeddedSheetTarget,
+  type OfficeServerEmbedding } from './office-server-embedding'
 import { assertSyncPolicyAction, assertSyncPolicyChange } from './sync-permissions'
 import { appendHistoryVersionPage, refreshHistoryVersionList } from '../history/history-version-pages'
 import { WORKSHEET_LIFECYCLE_COMMANDS } from '../sheet-workbench/sheet-worksheet-lifecycle'
@@ -21,6 +22,7 @@ import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-obj
 import type { SheetShapePlacement } from '../../domain/sheet-shapes'
 import { collapsedSelection, selectionCollapsed } from '../document/model/document-model'
 import { documentPointAtClampedBodyOffset } from '../document/services/document-block-insertion'
+import { canViewWorksheetProtection } from '../sheet-protection/range-protection'
 
 export interface OfficeServerPluginOptions extends OfficeServerClientOptions {
   journal?: SyncJournal
@@ -135,14 +137,17 @@ export class OfficeServerPlugin implements Disposable {
     const value = { version: 1 as const, revision: state.serverRevision }
     binding.presence.update(decodeOfficePresenceValue({ ...value, position }) ?? value)
   }
-  private async authenticate(): Promise<void> {
+  private async authenticate(bindInitialIdentity = false): Promise<void> {
     this.current()
     try {
       const identity = await (this.identity ??= this.client.identity())
       this.current()
-      if (identity.userId !== this.studio.currentUserId) throw new OfficeServerError('AUTH_IDENTITY', '工作台用户与实际后端登录身份不一致。', 403)
+      const matches = bindInitialIdentity ? this.studio.bindAuthenticatedServerIdentity(identity.userId) : identity.userId === this.studio.currentUserId
+      if (!matches) throw new OfficeServerError('AUTH_IDENTITY', '工作台用户与实际后端登录身份不一致。', 403)
     } catch (error) { this.identity = undefined; throw error }
   }
+  /** Verifies the bearer and binds a standalone workbench before it opens a document. */
+  async signIn(): Promise<void> { await this.authenticate(true) }
   async connect(unitId: string, options: OfficeServerConnectOptions = {}): Promise<SyncUnitSession> {
     this.current()
     if (this.units.has(unitId) || this.connecting.has(unitId)) throw new OfficeServerError('SYNC_IN_USE', '文档已经连接或正在连接后端。')
@@ -185,6 +190,11 @@ export class OfficeServerPlugin implements Disposable {
       if (!policy.capabilities.view) throw new OfficeServerError('PERMISSION_DENIED', '没有查看该文档的权限。', 403)
       snapshot.model = canonicalSyncContent(snapshot.model)
       let authorizationValid = true
+      const rejectView = () => {
+        authorizationValid = false
+        if (session && this.units.get(unitId)?.session === session) this.state.blockedViews[unitId] = true
+        this.closeEmbeddings(unitId)
+      }
       const acceptPolicy = (latest: OfficeServerPolicy): void => {
         assertCurrent()
         if (session?.state.status === 'closed') throw new OfficeServerError('SYNC_OWNER_CHANGED', '共享权限的连接已关闭。')
@@ -205,10 +215,7 @@ export class OfficeServerPlugin implements Disposable {
           acceptPolicy(await this.client.permissions(unitId))
           if (!policy.capabilities.view) throw new OfficeServerError('PERMISSION_DENIED', '没有查看该文档的权限。', 403)
         } catch (error) {
-          if (error instanceof OfficeServerError && (error.status === 401 || error.status === 403)) {
-            authorizationValid = false
-            this.closeEmbeddings(unitId)
-          }
+          if (error instanceof OfficeServerError && (error.status === 401 || error.status === 403)) rejectView()
           throw error
         }
       }
@@ -242,6 +249,7 @@ export class OfficeServerPlugin implements Disposable {
           if (generation === policy.generation) return
           await refreshPolicy()
         },
+        onViewRejected: rejectView,
       })
       this.sessionOwners.add(session)
       await session.open(snapshot, options.keepLocal)
@@ -269,11 +277,12 @@ export class OfficeServerPlugin implements Disposable {
         assertSyncPolicyChange(policy, userId, candidate ? this.studio.getSynchronizedContent(unitId) : undefined, candidate ? canonicalSyncContent(candidate) : undefined)
         if (!publishing && connected.blocked) throw connected.state.error ?? new OfficeServerError('SYNC_BLOCKED', '同步冲突或日志失败，当前编辑已保留。')
       })
-      const outputGuard = this.studio.registerOutputPermissionGuard(unitId, action => {
+      const assertOutput = (action: 'export' | 'print' | 'copy') => {
         assertCurrent()
         if (!authorizationValid || connected.state.error?.status === 401 || connected.state.error?.status === 403) throw new OfficeServerError('PERMISSION_DENIED', '后端登录或查看权限已失效。', 403)
         assertSyncPolicyAction(policy, action)
-      })
+      }
+      const outputGuard = this.studio.registerOutputPermissionGuard(unitId, assertOutput, () => assertOutput('copy'))
       const presence = new OfficePresenceSession(this.client, unitId, userId, members => {
         if (this.units.get(unitId)?.presence === presence) this.state.presence[unitId] = members
       })
@@ -342,17 +351,34 @@ export class OfficeServerPlugin implements Disposable {
     return this.client.setEmbedding(unitId, input)
   }
 
-  async attachEmbeddingSheetTab(unitId: string, embeddingId: string): Promise<string> {
+  async listEmbeddingSheetTargets(unitId: string, embeddingId: string, signal?: AbortSignal): Promise<Array<{ value: string; label: string }>> {
+    const parent = this.embeddingParent(unitId)
+    const { worksheets } = await this.client.embeddingTargets(unitId, embeddingId, { signal })
+    if (this.embeddingParent(unitId) !== parent) throw new OfficeServerError('SYNC_OWNER_CHANGED', '父文档的连接已改变。')
+    return worksheets
+  }
+
+  private async embeddingAttachment(unitId: string, embeddingId: string, target?: OfficeEmbeddedSheetTarget): Promise<{
+    record: OfficeServerEmbedding; displayTarget?: OfficeEmbeddedSheetTarget
+  }> {
+    const { embedding: record, worksheets } = await this.client.embeddingTargets(unitId, embeddingId)
+    if (!target) return { record }
+    const subUnitId = syncIdentity(target.subUnitId, '嵌入工作表')
+    if (!worksheets.some(sheet => sheet.value === subUnitId)) throw new OfficeServerError('EMBED_TARGET_MISSING', '选定的嵌入工作表不存在或不可查看。')
+    return { record, displayTarget: { subUnitId } }
+  }
+
+  async attachEmbeddingSheetTab(unitId: string, embeddingId: string, target?: OfficeEmbeddedSheetTarget): Promise<string> {
     const parent = this.embeddingParent(unitId, 'edit')
     const workbook = this.studio.getWorkbookModel(unitId)
     if (!workbook) throw new OfficeServerError('EMBED_HOST_MISMATCH', '工作表标签需要以工作簿为宿主。')
     const expectedRevision = this.studio.getWorkbookRevision(unitId)
     const expectedHistoryGeneration = this.studio.editor.history.captureSavepoint(unitId).generation
-    const record = await this.client.embedding(unitId, embeddingId)
+    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent) throw new OfficeServerError('SYNC_OWNER_CHANGED', '父工作簿的连接已改变。')
     const existing = this.studio.getWorkbookModel(unitId)?.sheets.find(sheet => {
       const tab = readOfficeEmbeddedSheetTab(sheet.metadata)
-      return tab?.embeddingId === record.embeddingId && tab.childId === record.childId
+      return tab?.embeddingId === record.embeddingId && tab.childId === record.childId && tab.displayTarget?.subUnitId === displayTarget?.subUnitId
     })
     if (existing) {
       if (existing.visible === false) this.studio.executeCommandSync(WORKSHEET_LIFECYCLE_COMMANDS.show, { unitId, sheetId: existing.id })
@@ -364,6 +390,7 @@ export class OfficeServerPlugin implements Disposable {
       unitId, expectedRevision, expectedHistoryGeneration,
       sheet: { id, name: '嵌入文档', metadata: { [OFFICE_EMBEDDED_SHEET_TAB]: {
         version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
+        ...(displayTarget ? { displayTarget } : {}),
       } } },
     })
     if (!inserted) throw new OfficeServerError('EMBED_HOST_CHANGED', '工作表标签插入已取消。')
@@ -376,7 +403,7 @@ export class OfficeServerPlugin implements Disposable {
     if (this.units.get(unitId) === owner) this.closeEmbeddings(unitId, embeddingId)
   }
 
-  async attachEmbeddingSheetDrawing(unitId: string, embeddingId: string, placement?: SheetShapePlacement): Promise<string> {
+  async attachEmbeddingSheetDrawing(unitId: string, embeddingId: string, placement?: SheetShapePlacement, target?: OfficeEmbeddedSheetTarget): Promise<string> {
     const parent = this.embeddingParent(unitId, 'edit')
     const workbook = this.studio.getWorkbookModel(unitId)
     const selection = this.studio.getSelection()
@@ -388,12 +415,13 @@ export class OfficeServerPlugin implements Disposable {
     const row = sameSelection ? selection.startRow : 0, column = sameSelection ? selection.startColumn : 0
     const expectedRevision = this.studio.getWorkbookRevision(unitId)
     const expectedHistoryGeneration = this.studio.editor.history.captureSavepoint(unitId).generation
-    const record = await this.client.embedding(unitId, embeddingId)
+    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent || this.studio.getWorkbookModel(unitId)?.activeSheetId !== sheet.id) {
       throw new OfficeServerError('SYNC_OWNER_CHANGED', '嵌入对象的目标工作表已改变。')
     }
     const axes = sheetClipboardObjectAxes(workbook, sheet)
-    const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId }
+    const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
+      ...(displayTarget ? { displayTarget } : {}) }
     const shape = createSheetShape(sheet.id, {
       preset: 'roundRect', name: '嵌入文档', description: '打开嵌入文档',
       left: axes.columns.offset(column), top: axes.rows.offset(row), width: 320, height: 128,
@@ -409,7 +437,7 @@ export class OfficeServerPlugin implements Disposable {
     return shape.id
   }
 
-  async attachEmbeddingDocBlock(unitId: string, embeddingId: string, startIndex?: number): Promise<string> {
+  async attachEmbeddingDocBlock(unitId: string, embeddingId: string, startIndex?: number, target?: OfficeEmbeddedSheetTarget): Promise<string> {
     const parent = this.embeddingParent(unitId, 'edit')
     const document = this.studio.getDocumentModel(unitId)
     if (!document) throw new OfficeServerError('EMBED_HOST_MISMATCH', '嵌入块需要以文档正文为宿主。')
@@ -420,21 +448,23 @@ export class OfficeServerPlugin implements Disposable {
       : collapsedSelection(documentPointAtClampedBodyOffset(document, startIndex ?? Number.MAX_SAFE_INTEGER))
     const revision = this.studio.getDocumentRevision(unitId)
     const history = this.studio.editor.history.captureSavepoint(unitId).generation
-    const record = await this.client.embedding(unitId, embeddingId)
+    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent || this.studio.getDocumentRevision(unitId) !== revision
       || this.studio.editor.history.captureSavepoint(unitId).generation !== history
       || this.studio.getDocumentInputState(unitId)?.generation !== input?.generation) {
       throw new OfficeServerError('EMBED_HOST_CHANGED', '嵌入块的插入位置已改变。')
     }
     const blockId = crypto.randomUUID()
-    const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId }
+    const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
+      ...(displayTarget ? { displayTarget } : {}) }
     const result = this.studio.executeDocumentEditorCommand(unitId, { id: 'doc.command.insert-embedded-unit', blockId, anchor }, selection)
     if (!result.changed) throw new OfficeServerError('EMBED_HOST_CHANGED', '嵌入块插入已取消。')
     this.studio.setDocumentInputSelection(unitId, result.selection)
     return blockId
   }
 
-  async openEmbedding(unitId: string, embeddingId: string, signal?: AbortSignal, sourceUnitId = unitId): Promise<OfficeEmbeddedView> {
+  async openEmbedding(unitId: string, embeddingId: string, signal?: AbortSignal, sourceUnitId = unitId,
+    displayTarget?: OfficeEmbeddedSheetTarget): Promise<OfficeEmbeddedView> {
     const owner = this.embeddingParent(unitId)
     const source = syncIdentity(sourceUnitId, '嵌入来源宿主')
     const current = () => {
@@ -447,6 +477,13 @@ export class OfficeServerPlugin implements Disposable {
       throw new OfficeServerError('EMBED_HOST_MISMATCH', '嵌入文档不能再次打开当前文档或其上层宿主。')
     }
     const child = new OfficeStudio({ currentUserId: this.studio.currentUserId })
+    const applyDisplayTarget = (model?: WorkbookModel) => {
+      if (!model?.id || !displayTarget) return
+      const sourceSheet = model.sheets.find(sheet => sheet.id === displayTarget.subUnitId)
+      if (sourceSheet && sourceSheet.visible !== false && canViewWorksheetProtection(sourceSheet, child.currentUserId)) {
+        child.setSelection(model.id, sourceSheet.id, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
+      }
+    }
     let plugin: OfficeServerPlugin | undefined
     let view: OfficeEmbeddedView | undefined
     const active = shallowRef(true)
@@ -482,7 +519,11 @@ export class OfficeServerPlugin implements Disposable {
       if (embedding.mode === 'snapshot') {
         const data = embedding.snapshot, revision = embedding.childRevision
         if (!data || revision === undefined) throw new OfficeServerError('PROTOCOL_INVALID', '嵌入快照缺少已确认版本。')
-        const model = data.kind === 'workbook' ? await child.createWorkbookAsync(data) : await child.createDocumentAsync(data)
+        let model = data.kind === 'workbook' ? await child.createWorkbookAsync(data) : await child.createDocumentAsync(data)
+        if (model.kind === 'workbook') {
+          applyDisplayTarget(model)
+          model = child.getWorkbookModel(embedding.childId) ?? model
+        }
         view = { parentId: unitId, embedding, mode: 'snapshot', model, revision, active, dispose: close }
       } else {
         plugin = new OfficeServerPlugin(child, {
@@ -491,7 +532,9 @@ export class OfficeServerPlugin implements Disposable {
           journal: this.options.journal, databaseName: this.options.databaseName,
         }, [...this.embeddingAncestors, unitId])
         await plugin.open(embedding.childId)
-        const kind = child.getWorkbookModel(embedding.childId) ? 'workbook' : 'document'
+        const workbook = child.getWorkbookModel(embedding.childId)
+        applyDisplayTarget(workbook)
+        const kind = workbook ? 'workbook' : 'document'
         view = { parentId: unitId, embedding, mode: 'reference', studio: child, plugin, kind, active, dispose: close }
       }
       current()

@@ -1,4 +1,7 @@
 import { OfficeServerError, syncIdentity, syncInteger, syncRecord, type SyncRecord } from './office-server-protocol'
+export { OFFICE_EMBEDDED_SHEET_TAB, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_DOC_BLOCK,
+  readOfficeEmbeddedAnchor, readOfficeEmbeddedSheetTab, readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedDocBlock,
+  type OfficeEmbeddedAnchor, type OfficeEmbeddedSheetTab, type OfficeEmbeddedSheetTarget } from '../../domain/office-embedded-anchor'
 
 export interface OfficeServerEmbedding {
   embeddingId: string
@@ -7,40 +10,6 @@ export interface OfficeServerEmbedding {
   childRevision?: number
 }
 export type OfficeServerResolvedEmbedding = OfficeServerEmbedding & { snapshot?: SyncRecord }
-
-export const OFFICE_EMBEDDED_SHEET_TAB = 'officeEmbeddedSheetTab'
-export const OFFICE_EMBEDDED_SHEET_DRAWING = 'officeEmbeddedSheetDrawing'
-export const OFFICE_EMBEDDED_DOC_BLOCK = 'officeEmbeddedDocBlock'
-
-export interface OfficeEmbeddedAnchor {
-  version: 1
-  embeddingId: string
-  childId: string
-  parentUnitId?: string
-}
-export type OfficeEmbeddedSheetTab = OfficeEmbeddedAnchor
-
-export function readOfficeEmbeddedAnchor(value: unknown): OfficeEmbeddedAnchor | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { version, embeddingId, childId, parentUnitId } = value as Partial<OfficeEmbeddedAnchor>
-  if (version !== 1 || typeof embeddingId !== 'string' || typeof childId !== 'string'
-    || parentUnitId !== undefined && typeof parentUnitId !== 'string') return undefined
-  try { return { version, embeddingId: syncIdentity(embeddingId), childId: syncIdentity(childId),
-    ...(parentUnitId === undefined ? {} : { parentUnitId: syncIdentity(parentUnitId) }) } }
-  catch (error) { if (error instanceof OfficeServerError) return undefined; throw error }
-}
-
-export function readOfficeEmbeddedSheetTab(metadata?: Record<string, unknown>): OfficeEmbeddedSheetTab | undefined {
-  return readOfficeEmbeddedAnchor(metadata?.[OFFICE_EMBEDDED_SHEET_TAB])
-}
-
-export function readOfficeEmbeddedSheetDrawing(metadata?: Record<string, unknown>): OfficeEmbeddedAnchor | undefined {
-  return readOfficeEmbeddedAnchor(metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING])
-}
-
-export function readOfficeEmbeddedDocBlock(metadata?: Record<string, unknown>): OfficeEmbeddedAnchor | undefined {
-  return readOfficeEmbeddedAnchor(metadata?.[OFFICE_EMBEDDED_DOC_BLOCK])
-}
 
 export function decodeOfficeServerEmbedding(value: unknown, requireSnapshot = false): OfficeServerResolvedEmbedding {
   syncRecord(value, '嵌入文档')

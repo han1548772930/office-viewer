@@ -12,6 +12,7 @@ import { normalizeWorkbookDataValidations } from './workbookDataValidation.ts'
 import { normalizeWorkbookCharts } from './workbookCharts.ts'
 import { normalizePivotCollapseInfo } from '../features/pivot/services/pivot-axis-state.ts'
 import { readPivotFieldAuthorState } from './pivot-author-state.ts'
+import { bindNativePivotOutputCells } from './pivot-output-ownership.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
 import { getPivotShowDataAsBaseFieldIds, PIVOT_SHOW_DATA_AS_RULES, pivotShowDataAsItemKey } from '../features/pivot/services/pivot-show-data-as.ts'
 import { normalizeSlicerCaches } from '../features/slicer/slicer-connections.ts'
@@ -266,7 +267,9 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     rowCount: Math.max(rowCount, axis.rowExtent, finite(dimensions.lastRow, -1) + 1, autoFilter ? autoFilter.range.endRow + 1 : 0),
     columnCount: Math.max(columnCount, axis.columnExtent, finite(dimensions.lastCol, -1) + 1, autoFilter ? autoFilter.range.endCol + 1 : 0),
     zoom: positive(raw.zoom, 100) / 100,
+    ...(typeof raw.tabColor === 'string' && /^#[0-9a-f]{6}$/i.test(raw.tabColor) ? { tabColor: raw.tabColor } : {}),
     metadata: { source: raw, ...(text(raw.visible).toLowerCase() === 'veryhidden' ? { hiddenState: 'veryHidden' } : {}),
+      ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
   applyImportedSheetShapes(normalized, raw.shapes)
@@ -546,6 +549,13 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     workbook.sheets = workbook.sheets.filter(sheet => sheet.id !== sheetId)
     workbook.pivotTables = workbook.pivotTables?.filter(report => report.id !== reportId)
   }
+  for (const sheetId of chartImport.pivotProjectionHelpers ?? []) {
+    if (workbook.activeSheetId === sheetId || workbook.tables?.some(table => table.sheetId === sheetId)
+      || workbook.pivotTables?.some(report => report.anchor.subUnitId === sheetId || report.source.subUnitId === sheetId)
+      || workbook.charts?.some(chart => chart.sheetId === sheetId || chart.source.sheetId === sheetId)) continue
+    workbook.sheets = workbook.sheets.filter(sheet => sheet.id !== sheetId)
+  }
+  bindNativePivotOutputCells(workbook)
   initializeWorkbookDrawingStates(workbook)
   return workbook
 }

@@ -9,6 +9,7 @@ import type {
   WorkbookModel,
 } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { formulaHasArrayShape } from '../formula/formula-engine.ts'
 import { parseFormula } from '../formula/formula-parser.ts'
 import { isFormulaError, type FormulaNode } from '../formula/formula-types.ts'
 import { reanchorSheetDataValidationRule, sheetValidationFormulaAnchor, sheetValidationFormulaAt } from './validation-formulas.ts'
@@ -147,18 +148,19 @@ export function validateSheetDataValidationChanges(
 ): SheetValidationResult {
   const sheet = workbook.sheets.find(item => item.id === sheetId)
   if (!sheet) throw new Error(`Worksheet not found: ${sheetId}`)
-  const optionValues = new Map<SheetDataValidationRule, string[]>()
-  const optionsForRule = (rule: SheetDataValidationRule): string[] => {
+  const optionValues = new Map<SheetDataValidationRule, ReadonlySet<string>>()
+  const optionsForRule = (rule: SheetDataValidationRule): ReadonlySet<string> => {
     const cached = optionValues.get(rule)
     if (cached) return cached
-    const values = sheetDataValidationOptions(rule, workbook, sheet.id, canReadSource, region)
+    const normalize = rule.type === 'checkbox' ? normalizeSheetCheckboxValue : normalizeListValue
+    const values = new Set(sheetDataValidationOptions(rule, workbook, sheet.id, canReadSource, region).map(normalize))
     optionValues.set(rule, values)
     return values
   }
   const issues = positions.flatMap(position => {
     const cell = sheet.cells[`${position.row}:${position.column}`]
     return dataValidationsAt(sheet, position.row, position.column)
-      .filter(rule => !isValidValue(rule, workbook, sheet, position.row, position.column, canReadSource, optionsForRule))
+      .filter(rule => !isValidValue(rule, workbook, sheet, position.row, position.column, optionsForRule, canReadSource))
       .map(rule => toIssue(rule, cell?.value ?? null, position))
   })
   return { valid: issues.length === 0, blocked: issues.some(issue => issue.severity === 'stop'), issues }
@@ -180,22 +182,16 @@ export function sheetDataValidationOptions(
   const inline = inlineListValues(rule.formula1 ?? '')
   if (inline) return inline
   const anchor = sheetValidationFormulaAnchor(rule)
-  const source = validationListSource(rule.formula1 ?? '', workbook, sheetId,
-    anchor && { row: anchor.row, column: anchor.col }, canReadSource)
-  if (!source) return []
-  const sheet = source.sheet
-  const values: string[] = []
-  const positions = Object.values(sheet.cells).filter(cell => contains(source.range, cell.row, cell.col))
-    .sort((left, right) => left.row - right.row || left.col - right.col)
-  for (const cell of positions) {
-    const value = sheetValidationCellValue(workbook, sheet, cell.row, cell.col, canReadSource)
-    if (isFormulaError(value) || value === null || value === '') continue
-    // A referenced list stores its formatted labels as choices; source scalars and formula caches remain untouched.
-    const pattern = typeof value === 'string' ? undefined : resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook).numberFormat
-    const formatted = pattern && !/^general$/i.test(pattern) ? formatSheetValue(value, pattern, workbook.date1904, region) : undefined
-    values.push(formatted ?? String(value))
-  }
-  return [...new Set(values)]
+  const values = new Set<string>()
+  const source = sheetValidationFormulaReference(rule.formula1 ?? '', workbook, sheetId,
+    anchor && { row: anchor.row, column: anchor.col }, canReadSource, (sheet, row, column, value) => {
+      if (isFormulaError(value) || value === null || value === '') return
+      const pattern = sheet && typeof value !== 'string'
+        ? resolveSheetCellStyle(sheet, row, column, sheet.cells[`${row}:${column}`], workbook).numberFormat : undefined
+      const formatted = pattern && !/^general$/i.test(pattern) ? formatSheetValue(value, pattern, workbook.date1904, region) : undefined
+      values.add(formatted ?? String(value))
+    })
+  return isFormulaError(source) ? [] : [...values]
 }
 
 export function validationPromptForCell(sheet: SpreadsheetSheet, row: number, column: number): { title: string; message: string } | undefined {
@@ -210,8 +206,8 @@ function isValidValue(
   sheet: SpreadsheetSheet,
   row: number,
   column: number,
+  optionsForRule: (rule: SheetDataValidationRule) => ReadonlySet<string>,
   canReadSource?: SheetValidationSourceReader,
-  optionsForRule?: (rule: SheetDataValidationRule) => string[],
 ): boolean {
   if (rule.type === 'any') return true
   const actual = sheetValidationCellValue(workbook, sheet, row, column, canReadSource)
@@ -219,17 +215,15 @@ function isValidValue(
   if (isFormulaError(actual)) return false
 
   if (rule.type === 'checkbox') {
-    const value = normalizeSheetCheckboxValue(actual)
-    return (optionsForRule?.(rule) ?? sheetDataValidationOptions(rule, workbook, sheet.id, canReadSource)).some(option =>
-      value === normalizeSheetCheckboxValue(option))
+    return optionsForRule(rule).has(normalizeSheetCheckboxValue(actual))
   }
   if (rule.type === 'list' || rule.type === 'listMultiple') {
-    const options = (optionsForRule?.(rule) ?? sheetDataValidationOptions(rule, workbook, sheet.id, canReadSource)).map(normalizeListValue)
-    if (!options.length) return false
-    // Cell CSV has no formula1 wrapper; add it so the parser preserves quoted fields.
-    const selected = rule.type === 'listMultiple'
-      ? parseValidationListItems(`"${String(actual)}"`) : [String(actual)]
-    return selected.length > 0 && selected.every(item => options.includes(normalizeListValue(item)))
+    const text = String(actual)
+    const savedSelection = rule.type === 'listMultiple' ? parseValidationListJson(text) : undefined
+    if (savedSelection?.length === 0) return rule.allowBlank !== false
+    const selected = rule.type === 'listMultiple' ? savedSelection ?? parseValidationListCsv(text) : [text]
+    const options = optionsForRule(rule)
+    return selected.length > 0 && selected.every(item => options.has(normalizeListValue(item)))
   }
   if (rule.type === 'custom') {
     const formula = rule.formula1?.trim()
@@ -345,12 +339,35 @@ function inlineListValues(formula?: string): string[] | undefined {
 }
 
 export function serializeValidationListItems(values: readonly string[]): string {
-  const items = values.map(value => /[,"\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value)
-  return `"${items.join(',')}"`
+  return JSON.stringify(values.filter(Boolean))
 }
 
 export function parseValidationListItems(value: string): string[] {
-  const content = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value
+  const formula = value.trim()
+  return parseValidationListJson(formula) ?? parseValidationListCsv(formula.startsWith('"') && formula.endsWith('"') ? formula.slice(1, -1) : formula)
+}
+
+export function parseValidationListCellItems(value: string): string[] {
+  return parseValidationListJson(value) ?? parseValidationListCsv(value)
+}
+
+function parseValidationListJson(value: string): string[] | undefined {
+  const text = value.trim()
+  if (!text.startsWith('[') || !text.endsWith(']')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (Array.isArray(parsed) && parsed.every((item): item is string => typeof item === 'string')) return parsed.filter(Boolean)
+  } catch {
+    // Older workbook and Office values use CSV.
+  }
+  return undefined
+}
+
+export function serializeValidationListCsv(values: readonly string[]): string {
+  return values.map(value => /[,"\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value).join(',')
+}
+
+export function parseValidationListCsv(content: string): string[] {
   const items: string[] = []
   let current = '', quoted = false
   for (let index = 0; index < content.length; index++) {
@@ -396,9 +413,9 @@ function validateRuleSettings(rule: SheetDataValidationDraft, previous?: SheetDa
 
 function validateFormula(formula: string, allowListReferenceFunctions: boolean): void {
   const node = parseFormula(formula)
-  const functions = collectFormulaFunctions(node)
-  if (allowListReferenceFunctions && functions.length && !functions.some(name => ['IF', 'INDIRECT', 'CHOOSE', 'OFFSET', 'INDEX'].includes(name))) {
-    throw new TypeError('下拉列表引用公式仅支持 IF、INDIRECT、CHOOSE、OFFSET、INDEX 和区域引用。')
+  if (allowListReferenceFunctions && !formulaHasArrayShape(node)) {
+    const functions = collectFormulaFunctions(node)
+    if (functions.length && !functions.includes('IF')) throw new TypeError('下拉列表公式仅支持区域引用或返回数组的公式。')
   }
 }
 
@@ -407,14 +424,6 @@ function collectFormulaFunctions(node: FormulaNode): string[] {
   if (node.kind === 'unary') return collectFormulaFunctions(node.operand)
   if (node.kind === 'binary') return [...collectFormulaFunctions(node.left), ...collectFormulaFunctions(node.right)]
   return []
-}
-
-function validationListSource(formula: string, workbook: WorkbookModel, sheetId: string, position?: SheetValidationPosition,
-  canReadSource?: SheetValidationSourceReader): { sheet: SpreadsheetSheet; range: CellRange } | undefined {
-  const reference = sheetValidationFormulaReference(formula, workbook, sheetId, position, canReadSource)
-  if (isFormulaError(reference)) return undefined
-  const sheet = workbook.sheets.find(candidate => candidate.id === reference.sheetId)
-  return sheet && { sheet, range: reference.range }
 }
 
 function subtractRanges(source: CellRange, cuts: readonly CellRange[]): CellRange[] {

@@ -622,9 +622,15 @@ pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, 
     if let Some(helper) = &chart.office_pivot_projection {
         helpers.push(serde_json::json!({"name":helper.helper_sheet_name,"key":helper.key}));
     }
+    let author_value_fields = chart
+        .office_owned_pivot
+        .as_ref()
+        .or(chart.office_pivot_projection.as_ref())
+        .and_then(|owner| owner.author_value_fields.as_deref())
+        .unwrap_or(&chart.value_fields);
     let source = serde_json::json!({"version":1,"nativeSignature":signature,"authored":{
         "id":chart.id,"name":chart.name,"description":chart.description,"visible":chart.visible,"selectable":chart.selectable,"drawingGeometry":chart.drawing_geometry,"type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
-        "categoryField":chart.category_field,"valueFields":chart.value_fields,"seriesToCategory":chart.series_to_category,"options":chart.options,
+        "categoryField":chart.category_field,"valueFields":author_value_fields,"seriesToCategory":chart.series_to_category,"options":chart.options,
         "title":chart.title,"subtitle":chart.subtitle,"palette":chart.palette,"xAxis":chart.x_axis,"yAxis":chart.y_axis,
         "legend":chart.legend.as_ref().map(|legend| serde_json::json!({"visible":legend.visible,"position":legend.position,"font":legend.font})),
         "ownedPivot":chart.office_owned_pivot.as_ref().map(|owner| serde_json::json!({

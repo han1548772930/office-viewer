@@ -1766,6 +1766,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         context.relationship(REL_COMMENTS, "comments.xml", false)?;
         context.relationship(REL_COMMENTS_EXTENDED, "commentsExtended.xml", false)?;
     }
+    let glossary = glossary_writer::prepare(&mut context, &model)?;
     table_writer::write_sources(&mut context)?;
     control_writer::write_sources(&mut context)?;
     let fields = std::mem::take(&mut context.text_fields);
@@ -1807,10 +1808,13 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     // Package global resources after body, tables, stories, notes and comments
     // have all had the opportunity to import their native dependency closures.
-    glossary_writer::write(&mut context, &model)?;
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
+    let styles_xml = context.source_styles.styles_xml().map_err(ExportError::invalid)?;
+    if let Some(glossary) = glossary {
+        glossary.write(context.package, &styles_xml, &numbering_xml, context.source_styles.theme_xml().is_some())?;
+    }
     context.package.add_xml("word/numbering.xml", NUMBERING_CONTENT_TYPE, numbering_xml)?;
-    context.package.add_xml("word/styles.xml", STYLES_CONTENT_TYPE, context.source_styles.styles_xml().map_err(ExportError::invalid)?)?;
+    context.package.add_xml("word/styles.xml", STYLES_CONTENT_TYPE, styles_xml)?;
     if let Some(theme) = context.source_styles.theme_xml().map(str::to_owned) {
         context.package.add_xml("word/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
         context.relationship(REL_THEME, "theme/theme1.xml", false)?;
@@ -1833,7 +1837,7 @@ fn styles_xml() -> String {
         };
         let outline = level - 1;
         headings.push_str(&format!(
-            "<w:style w:type=\"paragraph\" w:styleId=\"Heading{level}\"><w:name w:val=\"heading {level}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr><w:outlineLvl w:val=\"{outline}\"/></w:style>"
+            "<w:style w:type=\"paragraph\" w:styleId=\"Heading{level}\"><w:name w:val=\"heading {level}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\"/><w:outlineLvl w:val=\"{outline}\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>"
         ));
     }
     format!(

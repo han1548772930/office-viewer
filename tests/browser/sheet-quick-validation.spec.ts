@@ -74,7 +74,7 @@ test('editing a quick list keeps commas and quotes inside each option and commit
     const { studio, officeAPI } = await import(path) as RuntimeModule
     const book = officeAPI.getActiveWorkbook()!
     book.getActiveSheet()!.setDataValidation('A1', {
-      type: 'list', formula1: '"Red,"Green, dark","It""s blue""', renderMode: 'custom',
+      type: 'list', formula1: JSON.stringify(['Red', 'Green, dark', 'It"s blue']), renderMode: 'custom',
     })
     studio.editor.history.clear(book.getId())
   })

@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { normalizeWorkbook } from '../src/parser/workbookNormalizer.ts'
 import { normalizeWorkbookDataValidations } from '../src/parser/workbookDataValidation.ts'
-import { createSheetDataValidationRule, validateSheetDataValidationChanges, validationPromptForCell } from '../src/features/sheet-validation/validation-engine.ts'
+import { createSheetDataValidationRule, sheetDataValidationOptions, validateSheetDataValidationChanges, validationPromptForCell } from '../src/features/sheet-validation/validation-engine.ts'
 import { sheetValidationUsesRelativeAnchor } from '../src/features/sheet-validation/validation-formulas.ts'
 import { validationPanelSettings, validationRuleFromPanel } from '../src/features/sheet-validation/validation-panel-state.ts'
 
@@ -44,6 +44,20 @@ test('the production workbook normalizer preserves a disjoint rule predicate at 
   assert.equal(validateSheetDataValidationChanges(workbook, sheet.id, [{ row: 1, column: 1 }]).valid, true)
   assert.equal(validateSheetDataValidationChanges(workbook, sheet.id, [{ row: 3, column: 3 }]).blocked, true)
   assert.deepEqual(validationPromptForCell(sheet, 3, 3), { title: 'Input', message: 'Use the referenced value' })
+})
+
+test.each([true, false])('imported JSON list choices preserve their exact text and handle an empty selection with allowBlank=%s', allowBlank => {
+  const labels = ['Green, dark', '"Quoted"', 'Line\nbreak'], formula1 = JSON.stringify(labels)
+  const workbook = normalizeWorkbook({ schemaVersion: 1, parserVersion: 'draft', format: 'xlsx', fileName: 'validation.xlsx', size: 10,
+    model: 'spreadsheet', payload: { modelType: 'spreadsheet', data: { sheets: [{ name: 'Data', cells: [
+      { row: 1, col: 1, value: JSON.stringify(labels) }, { row: 3, col: 3, value: '[]' },
+    ], dataValidations: [source({ type: 'listMultiple', formula1, allowBlank })] }] } },
+    diagnostics: { warnings: [], errors: [], stats: {}, capabilities: [] } })
+  const sheet = workbook.sheets[0], rule = sheet.dataValidations[0]
+  assert.equal(rule.formula1, formula1)
+  assert.deepEqual(sheetDataValidationOptions(rule, workbook, sheet.id), labels)
+  assert.equal(validateSheetDataValidationChanges(workbook, sheet.id, [{ row: 1, column: 1 }]).valid, true)
+  assert.equal(validateSheetDataValidationChanges(workbook, sheet.id, [{ row: 3, column: 3 }]).valid, allowBlank)
 })
 
 test('invalid origins coverage typed settings and duplicate IDs reject before model installation', () => {

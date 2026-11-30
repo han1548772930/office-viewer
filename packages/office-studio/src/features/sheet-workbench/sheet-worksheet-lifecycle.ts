@@ -146,8 +146,10 @@ export function planWorksheetTabColor(original: WorkbookModel, id: string, value
   const source = targetSheet(original, id, userId)
   if (typeof value !== 'string' || value.length > 128 || /[\u0000-\u001f]/.test(value)) throw new TypeError('标签颜色无效。')
   const color = value.trim() || undefined, candidate = cloneModel(original)
-  if (source.tabColor === color) return result(candidate, id, false)
-  candidate.sheets.find(sheet => sheet.id === id)!.tabColor = color
+  if (source.tabColor === color && (color !== undefined || source.metadata?.nativeTabColor === undefined)) return result(candidate, id, false)
+  const sheet = candidate.sheets.find(sheet => sheet.id === id)!
+  sheet.tabColor = color
+  if (sheet.metadata) delete sheet.metadata.nativeTabColor
   return result(candidate, id, true)
 }
 

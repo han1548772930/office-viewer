@@ -49,6 +49,57 @@ test('a dynamic range follows source/control edits and keeps current candidate s
   h.sheet.cells['0:5'].value = 'Data!$D$3:$D$4'; assert.deepEqual(h.options('=INDIRECT($F$1)'), ['Approved', 'Red'])
 })
 
+test('a newly evaluated spill and its intersecting ranges provide row-major values before any cached cell exists', () => {
+  const h = sample()
+  h.sheet.rowCount = 1_048_576; h.sheet.columnCount = 16_384
+  h.sheet.cells['0:5'] = createCell(0, 5, 3)
+  const anchor = h.sheet.cells['0:7'] = createCell(0, 7, null)
+  anchor.formula = '=SEQUENCE($F$1,2)'
+  h.sheet.cells['1048575:16383'] = createCell(1048575, 16383, 'last')
+  h.sheet.columnStyles = { 8: { numberFormat: '0.00' } }
+  const before = cloneModel(h.model)
+  assert.deepEqual(h.options('=H1#'), ['1', '2.00', '3', '4.00', '5', '6.00'])
+  assert.deepEqual(h.options('=H2:I3'), ['3', '4.00', '5', '6.00'])
+  assert.deepEqual(h.options('=H:XFD'), ['1', '2.00', '3', '4.00', '5', '6.00', 'last'])
+  assert.deepEqual(h.model, before)
+
+  h.sheet.cells['0:5'].value = 2
+  const stale = h.sheet.cells['2:7'] = createCell(2, 7, 'stale')
+  stale.metadata = { formulaSpillOwner: { version: 1, sheetId: h.sheet.id, row: 0, column: 7, rowOffset: 2, columnOffset: 0 } }
+  assert.deepEqual(h.options('=H1#'), ['1', '2.00', '3', '4.00'])
+  assert.deepEqual(h.options('=H2:I3'), ['3', '4.00'])
+  anchor.formula = '=1'; anchor.metadata = { formulaSpill: { version: 1, rows: 3, columns: 2 } }
+  assert.deepEqual(h.options('=H1#'), [])
+})
+
+test('array-valued rule authoring uses the shared formula runtime and reevaluates after dependency changes', () => {
+  const h = sample(), formula = '=SORT(UNIQUE(D1:D4))'
+  const settings = validationPanelSettings(undefined, 'list')
+  settings.listMode = 'reference'; settings.listReference = formula
+  const rule = validationRuleFromPanel(settings, [area(1, 1)], {})
+  assert.equal(rule.formula1, formula)
+  assert.deepEqual(h.options(rule.formula1), ['Blue', 'Green, dark', 'Red'])
+  h.sheet.cells['2:3'].value = 'Approved'
+  assert.deepEqual(h.options(rule.formula1), ['Approved', 'Green, dark', 'Red'])
+  h.sheet.rangeProtectionRules = [{ id: 'array-input', ranges: [area(2, 3)], ownerUserId: 'peer', allowedUserIds: [],
+    viewState: 'noOneElseCanView', editState: 'onlyMe' }]
+  assert.deepEqual(h.options(rule.formula1), [])
+})
+
+test('a private dependency or derived cell masks a spill source before any candidate is delivered', () => {
+  const h = sample(), anchor = h.sheet.cells['0:7'] = createCell(0, 7, null)
+  anchor.formula = '=SEQUENCE($E$2)'
+  const protectedRule = { id: 'source', ranges: [area(1, 4)], ownerUserId: 'peer', allowedUserIds: [],
+    viewState: 'noOneElseCanView', editState: 'onlyMe' }
+  assert.deepEqual(h.options('=H1#'), ['1', '2'])
+  h.sheet.rangeProtectionRules = [protectedRule]
+  assert.deepEqual(h.options('=H1#'), [])
+  assert.deepEqual(h.options('=H1:H2'), [])
+  protectedRule.ranges = [area(1, 7)]
+  assert.deepEqual(h.options('=H1#'), [])
+  assert.deepEqual(h.options('=H1'), ['1'])
+})
+
 test('OFFSET can use a nested count formula without being rejected as an unsupported dropdown function', () => {
   const formula = '=OFFSET($D$1,0,0,COUNTA($D$1:$D$4),1)', rule = createSheetDataValidationRule({ id: 'offset', type: 'list', formula1: formula }, [area(1, 1)])
   assert.equal(rule.formula1, formula)
@@ -139,7 +190,8 @@ test.each(['list', 'listMultiple'])('formatted %s choices validate their stored 
   assert.equal(validateSheetDataValidationChanges(h.model, h.sheet.id, [{ row: 1, column: 1 }], reader).blocked, true)
   const plan = planSheetValidationListInput(h.model, { unitId: h.model.id, sheetId: h.sheet.id, row: 1, column: 1, ruleId: rule.id, values: ['25%'] },
     { region: 'en-US', currentYear: 2026, userId: 'local-user' })
-  assert.equal(plan.result.accepted, true); assert.equal(plan.cell.value, '25%'); assert.equal(plan.cell.dataType, 'text'); assert.deepEqual(h.model, before)
+  assert.equal(plan.result.accepted, true); assert.equal(plan.cell.value, type === 'listMultiple' ? '["25%"]' : '25%')
+  assert.equal(plan.cell.dataType, 'text'); assert.deepEqual(h.model, before)
   h.sheet.cells['1:1'] = plan.cell
   assert.equal(validateSheetDataValidationChanges(h.model, h.sheet.id, [{ row: 1, column: 1 }], reader, 'en-US').valid, true)
   assert.equal(h.sheet.cells['0:3'].value, 0.25); assert.equal(h.sheet.cells['0:3'].dataType, 'number')

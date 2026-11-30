@@ -4,7 +4,13 @@ import { extractDocumentFontFace } from './document-font-face'
 
 export interface DocumentLoadedFont { asset: DocumentFontAsset; bytes: Uint8Array; face: FontFace; cssFamily: string }
 export interface DocumentLoadedFontSet { fonts: readonly DocumentLoadedFont[]; find(font: string): DocumentLoadedFont | undefined; resolveFont(font: string): string }
-export interface DocumentFontPreparationOptions { signal?: AbortSignal; isCurrent?(): boolean; deadline?: number; maximumBytes?: number }
+export interface DocumentFontPreparationOptions {
+  signal?: AbortSignal
+  isCurrent?(): boolean
+  deadline?: number
+  maximumBytes?: number
+  onProgress?(completed: number, total: number): void
+}
 function assertCurrent(options: DocumentFontPreparationOptions): void {
   if (options.signal?.aborted) throw new DocumentFontAssetError('DOC_FONT_CANCELLED', '文档字体准备已取消。')
   if (options.isCurrent?.() === false) throw new DocumentFontAssetError('DOC_FONT_STALE', '文档字体准备结果已失效。')
@@ -89,6 +95,7 @@ export class DocumentFontRegistry {
     if (!Number.isSafeInteger(maximum) || maximum < 0) throw new DocumentFontAssetError('DOC_FONT_MEMORY_LIMIT', '文档字体内存预算无效。')
     const resident = [...this.loaded.values()].reduce((bytes, value) => bytes + value.bytes.byteLength, 0)
     let bytes = 0, stagedBytes = 0
+    if (assets.length) options.onProgress?.(0, assets.length)
     for (const asset of assets) {
       assertCurrent(options); used.add(asset.id)
       let loaded = this.loaded.get(asset.id)
@@ -110,6 +117,7 @@ export class DocumentFontRegistry {
       bytes += loaded.bytes.byteLength
       if (bytes > maximum) throw new DocumentFontAssetError('DOC_FONT_MEMORY_LIMIT', '文档已加载字体超过内存预算。')
       fonts.push(loaded)
+      options.onProgress?.(fonts.length, assets.length)
       await waitForFontPreparation(new Promise<void>(resolve => setTimeout(resolve, 0)), options)
     }
     assertCurrent(options)

@@ -54,7 +54,6 @@ fn marker(source: &Element, node: &Node, xml: &str, namespaces: &BTreeMap<String
     if start && !name.as_deref().is_some_and(contract::valid_identity) { return Err("DOCX_BOOKMARK_RANGE_INVALID: missing or oversized bookmark name".into()); }
     let internal = node.attribute_ns(contract::INTERNAL_BOOKMARK_NAMESPACE, "role").is_some()
         || name.as_ref().is_some_and(|name| internal_names.contains(name)
-            || name.starts_with(office_io_common::office_embed::BOOKMARK_PREFIX)
             || code && (name.starts_with("office_code_v1_") || name.starts_with("office_code_plain_v1_")));
     Ok(Marker { start, native_id, name, internal, xml: complete_fragment(xml, source, namespaces)? })
 }
@@ -103,10 +102,12 @@ fn generated_id(story: &SourceStory<'_>, id: &str) -> String {
     format!("word-bookmark-{hash:016x}-{id}")
 }
 
-pub(crate) fn restore(document: &StructuredDocument, source: &DocModel, archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Restoration, String> {
+pub(crate) fn restore<'a>(document: &StructuredDocument, source: &DocModel, archive: &mut ZipArchive<Cursor<&[u8]>>,
+    embed_markers: impl Iterator<Item = &'a String>) -> Result<Restoration, String> {
     let source_entries = read_xml(archive, contract::BOOKMARK_SOURCE_PART)?.map(|xml| contract::read_source_xml(&xml)).transpose()?.unwrap_or_default();
     let sources = source_entries.into_iter().map(|entry| (entry.native_name.clone(), entry)).collect::<HashMap<_, _>>();
     let mut internal_names = crate::document_text_fields::read_identities(archive)?.into_keys().collect::<HashSet<_>>();
+    internal_names.extend(embed_markers.cloned());
     if let Some(xml) = read_xml(archive, "customXml/office-numbering.xml")? {
         let root = chart_xml::parse(&xml)?;
         if root.name == "officeNumbering" && root.namespace.as_deref() == Some("urn:office-studio:numbering:1") && root.attrs.get("version").map(String::as_str) == Some("1") {

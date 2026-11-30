@@ -1,5 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout } from '../layout/document-layout'
+import type { DocumentPreparationProgress } from '../layout/document-text-preparation'
 
 /** Published by the authoritative Canvas layout path, including pending font
  * work. Layout generations describe computations, not physical page numbers. */
@@ -9,6 +10,7 @@ export interface DocumentTocLayoutPublication {
   fontVersion: number
   complete: boolean
   pending?: 'fonts' | 'layout'
+  progress?: DocumentPreparationProgress
   layout?: DocumentLayout
   engine: 'main-thread' | 'worker'
 }

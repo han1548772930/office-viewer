@@ -80,6 +80,7 @@ async function connect(): Promise<void> {
     plugin.value = current
   }
   try {
+    if (props.studio.needsServerIdentity) await current.signIn()
     if (form.mode === 'open') await current.open(unitId, { resetLocalHistory: form.resetHistory })
     else await current.connect(unitId, { create: form.mode === 'create', keepLocal: form.mode === 'merge', resetLocalHistory: form.resetHistory })
     form.token = ''; await current.refresh(unitId)
@@ -173,7 +174,7 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
       <FormItem label="连接方式" name="mode"><Select v-model:value="form.mode" :disabled="busy" :options="[{ value: 'create', label: '将当前文档保存到服务' }, { value: 'merge', label: '接入已存文档，保留本地编辑' }, { value: 'open', label: '打开共享文档' }]" /></FormItem>
       <FormItem v-if="form.mode === 'open'" label="共享文档标识" name="remoteUnitId" required><Input v-model:value="form.remoteUnitId" :disabled="busy" :maxlength="256" /></FormItem>
       <FormItem name="resetHistory"><Checkbox v-model:checked="form.resetHistory" :disabled="busy">接入时重置现有撤销历史，保留文档内容</Checkbox></FormItem>
-      <p :style="{ color: token.colorTextSecondary }">登录身份须与当前工作台用户 {{ studio.currentUserId }} 一致。</p>
+      <p v-if="!studio.needsServerIdentity" :style="{ color: token.colorTextSecondary }">当前工作台用户 {{ studio.currentUserId }}</p>
       <Button type="primary" html-type="submit" :loading="busy">连接当前文档</Button>
     </Form>
     <template v-else>

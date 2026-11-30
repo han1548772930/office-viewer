@@ -22,7 +22,9 @@ async function executable(): Promise<string> {
     'build', '--locked', '--manifest-path', join(workspace, 'services', 'office-server', 'Cargo.toml'),
     '--bin', 'office-server', '--message-format', 'json',
   ], { cwd: workspace, maxBuffer: 32 * 1024 * 1024, timeout: 300_000 })
-  const binary = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
+  const binary = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line) as {
+    reason: string; target?: { name: string }; executable?: string
+  })
     .find(message => message.reason === 'compiler-artifact' && message.target?.name === 'office-server' && message.executable)?.executable
   if (!binary) throw new Error('Cargo did not produce the Office Server executable')
   return binary
@@ -56,8 +58,10 @@ async function openBrowserClient(page: Page, baseURL: string, token: string, use
   await page.goto('/')
   return page.evaluate(async ({ modulePath, baseURL, token, userId, unit }) => {
     const { FOffice, OfficeServerPlugin, OfficeStudio } = await import(modulePath) as Library
-    const studio = new OfficeStudio({ currentUserId: userId })
+    const studio = new OfficeStudio({ bindServerIdentityOnFirstLogin: true })
     const plugin = new OfficeServerPlugin(studio, { baseUrl: baseURL, token: () => token })
+    await plugin.signIn()
+    if (studio.currentUserId !== userId) throw new Error('Unexpected identity returned by the fixture service')
     const unitId = unit ?? studio.activeWorkbookId
     if (unit) await plugin.open(unit)
     else await plugin.connect(unitId, { create: true })
@@ -114,6 +118,15 @@ test('two authenticated browser clients rebase offline changes and recover a sha
       }])
     })
     await openBrowserClient(collaborator, serviceURL, collaboratorToken, 'fixture-collaborator', unit)
+    const copyError = await collaborator.evaluate(() => {
+      const { studio, unit } = (window as TestWindow).officeCollaborationClient!
+      try {
+        studio.executeCommandSync('sheet.command.copy', { unitId: unit, sheetId: studio.getWorkbookModel(unit)!.activeSheetId,
+          range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } })
+        return null
+      } catch (error) { return error && typeof error === 'object' && 'code' in error ? error.code : null }
+    })
+    expect(copyError).toBe('PERMISSION_DENIED')
 
     await collaborator.evaluate(() => {
       const { studio, unit } = (window as TestWindow).officeCollaborationClient!
@@ -154,15 +167,24 @@ test('two authenticated browser clients rebase offline changes and recover a sha
           { kind: 'key', value: 'cells' }, { kind: 'key', value: '10:5' }] },
       })
     })
+    await owner.evaluate(async () => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      await plugin.replacePermissions(unit, plugin.policy(unit)!.generation, [])
+    })
+    await expect.poll(() => collaborator.evaluate(() => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      return plugin.state.blockedViews[unit]
+    }), { timeout: 15_000 }).toBe(true)
     await finish(server)
     await start()
     const reconnected = await ownerContext.newPage()
     await openBrowserClient(reconnected, serviceURL, ownerToken, 'fixture-owner', unit)
     await expect.poll(() => compareCells(reconnected)).toEqual(['online owner', 'offline contributor'])
-    await expect(reconnected.evaluate(async () => {
+    const restoredComment = await reconnected.evaluate(async () => {
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
       return (await plugin.client.comments(unit)).find(item => item.commentId === 'blank-cell-thread')?.body
-    })).resolves.toBe('Comment on a blank cell')
+    })
+    expect(restoredComment).toBe('Comment on a blank cell')
   } finally {
     await Promise.allSettled([ownerContext.close(), memberContext.close()])
     await finish(server)

@@ -5,7 +5,7 @@ import { sheetCellShrinkToFit, sheetCellTextRotation, sheetCellWrapStrategy, typ
 import { layoutSheetCellText, layoutSheetStackedText, rotatedSheetTextSize, sheetCellTextFont, sheetCellTextIndent,
   type SheetCellTextFont, type SheetTextMeasure } from '../sheet-workbench/sheet-cell-text-layout.ts'
 import { sheetColorHex } from '../sheet-workbench/sheet-colors.ts'
-import { parseValidationListItems } from './validation-engine.ts'
+import { parseValidationListCellItems, parseValidationListItems } from './validation-engine.ts'
 
 /** Local Canvas padding is shared by painting and automatic dimensions; the Ant trigger occupies the trailing slot. */
 export const SHEET_VALIDATION_TAG_PADDING = { cellX: 4, cellY: 4, tagX: 6, tagY: 3, gap: 4, icon: 22, radius: 4 } as const
@@ -70,7 +70,7 @@ export function sheetValidationTagLabels(rule: SheetDataValidationRule | undefin
   if (!rule || rule.type !== 'list' && rule.type !== 'listMultiple' || rule.renderMode === 'text'
     || rule.type === 'list' && rule.renderMode === 'arrow' || cell?.image) return undefined
   const raw = String(cell?.rawValue ?? cell?.cachedValue ?? cell?.value ?? '')
-  const selected = rule.type === 'listMultiple' ? parseValidationListItems(`"${raw}"`) : raw ? [raw] : []
+  const selected = rule.type === 'listMultiple' ? parseValidationListCellItems(raw) : raw ? [raw] : []
   const canonical = canonicalTagOptions(rule, options)
   return selected.map(text => {
     const match = canonical.get(text.trim().toLocaleLowerCase())

@@ -157,7 +157,7 @@ function normalizeDefaultStyle(value: unknown): DocumentDefaultStyle | undefined
     }),
   }
 }
-function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<typeof documentNumberingIndex>): DocumentBlock {
+function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<typeof documentNumberingIndex>, listScope = ''): DocumentBlock {
   const raw = record(value)
   const details = record(raw.details)
   const sectionBreakData = record(details.sectionBreak)
@@ -247,7 +247,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     }
   }
   const numberingId = numbering.numId
-  const numberingListId = text(details.numberingListId, `num-${numberingId}`)
+  const numberingListId = listScope + text(details.numberingListId, `num-${numberingId}`)
   const hasNumbering = Object.keys(numbering).length > 0 && numberingId !== 0 && ['paragraph', 'heading', 'numbered', 'bullet', 'checklist'].includes(type)
   if (type === 'numbered' || type === 'bullet' || type === 'checklist') block.level = listLevel
   else if (hasNumbering) block.metadata.numberingLevel = listLevel
@@ -259,7 +259,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     block.metadata.numberingListId = numberingListId
   }
   if (type === 'checklist') block.checklist = {
-    listId: typeof numberingId === 'string' || typeof numberingId === 'number' ? String(numberingId) : id,
+    listId: typeof numberingId === 'string' || typeof numberingId === 'number' ? listScope + String(numberingId) : id,
     checked: listLabel.startsWith('☑'),
   }
   const officeNumberingMarker = record(details.officeNumberingMarker)
@@ -569,10 +569,10 @@ function importedCommentMessage(raw: Record<string, unknown>, id: string): Docum
   }
 }
 
-function normalizeGlossaryEntries(input: unknown): DocumentGlossaryEntry[] {
+function normalizeGlossaryEntries(input: unknown, numbering: unknown): DocumentGlossaryEntry[] {
   if (!Array.isArray(input)) throw new TypeError('原生文档部件索引须为数组。')
   const ids = new Set<string>()
-  const lists = documentNumberingIndex(undefined)
+  const lists = documentNumberingIndex(numbering)
   return input.map(raw => {
     const entry = record(raw)
     const id = entry.id
@@ -585,7 +585,7 @@ function normalizeGlossaryEntries(input: unknown): DocumentGlossaryEntry[] {
     ids.add(id)
     const blocks = entry.blocks.flatMap((block, index) => {
       const fallback = `${id}-block-${index}`
-      return normalizeParsedDocumentBlockGroup([record(block)], fallback, (value, blockId) => normalizeBlock(value, blockId, lists), fallback)
+      return normalizeParsedDocumentBlockGroup([record(block)], fallback, (value, blockId) => normalizeBlock(value, blockId, lists, `${id}:`), fallback)
     })
     projectParsedDocumentFieldRanges(blocks)
     documentTextFieldRanges({ blocks })
@@ -667,12 +667,12 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, nativeBookmarks: _nativeBookmarks,
+  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, glossaryNumberingDefinitions, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
-  const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries)
+  const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries, glossaryNumberingDefinitions)
   result.metadata = {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,

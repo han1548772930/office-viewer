@@ -1,5 +1,5 @@
 import type { DocumentModel, SpreadsheetSheet } from '../domain/model'
-import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../features/collaboration/office-server-embedding'
+import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../domain/office-embedded-anchor'
 import { visitDocumentBlocks } from '../features/document/model/document-structural-blocks'
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -40,7 +40,7 @@ export function restoreNativeSheetEmbedTabs(sheets: readonly SpreadsheetSheet[],
     const literal = typeof entry.refersTo === 'string' ? /^=?"([A-Za-z0-9+/=]{1,160})"$/.exec(entry.refersTo.trim()) : null
     const bucket = candidates.get(entry.sheet) ?? { count, chunks: new Map<number, string>(), invalid: false }
     candidates.set(entry.sheet, bucket)
-    if (!literal || position < 1 || position > count || count > 12 || count !== bucket.count || bucket.chunks.has(position)) {
+    if (!literal || position < 1 || position > count || count > 20 || count !== bucket.count || bucket.chunks.has(position)) {
       bucket.invalid = true
       continue
     }

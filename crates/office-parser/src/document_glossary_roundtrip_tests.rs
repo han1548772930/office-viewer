@@ -58,6 +58,17 @@ fn export(model: &Value) -> Vec<u8> {
         .0
 }
 
+fn related_xml(bytes: &[u8], owner: &str, kind: &str) -> String {
+    let relationships = text_part(bytes, &opc::relationship_part(owner));
+    let relationships = opc::relationships(&relationships).expect("valid resource relationships");
+    let link = relationships
+        .iter()
+        .find(|link| opc::relationship_is(&link.kind, kind))
+        .expect("glossary must link its resource");
+    let target = opc::resolve_target(owner, &link.target).expect("resource target resolves");
+    text_part(bytes, &target)
+}
+
 fn read(bytes: &[u8]) -> Value {
     let parsed = crate::parser::parse_office_bytes(bytes, "glossary.docx")
         .expect("the actual DOCX glossary must reopen");
@@ -197,4 +208,158 @@ fn authored_library_entries_and_native_gallery_edits_are_written_as_word_parts()
         1
     );
     assert_eq!(next["glossaryEntries"][0]["name"], "Terms table");
+}
+
+#[test]
+fn independent_glossary_styles_and_numbering_survive_mixed_authoring() {
+    let mut model = model();
+    let native_body = format!(
+        r#"<w:glossaryDocument xmlns:w="{WORD_NAMESPACE}">
+        <w:docParts><w:docPart><w:docPartPr><w:name w:val="Native"/></w:docPartPr><w:docPartBody>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        <w:r><w:t>Roman item</w:t></w:r></w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#
+    );
+    let native_styles = format!(
+        r#"<w:styles xmlns:w="{WORD_NAMESPACE}">
+        <w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Library Normal"/><w:rPr><w:color w:val="9A3456"/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Library Heading"/><w:basedOn w:val="Normal"/></w:style>
+        </w:styles>"#
+    );
+    let native_numbering = format!(
+        r#"<w:numbering xmlns:w="{WORD_NAMESPACE}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">
+        <w:start w:val="4"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        </w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let parts = model["metadata"]["source"]["nativeGlossary"]["parts"]
+        .as_array_mut()
+        .expect("native fixture parts");
+    parts[0]["dataBase64"] = json!(opc::encode_resource(native_body.as_bytes()));
+    parts[0]["relationships"].as_array_mut().expect("fixture relationships").push(json!({
+        "id": "catalogNumbering", "kind": format!("{REL}/numbering"), "target": "numbering.xml", "external": false
+    }));
+    parts[1]["dataBase64"] = json!(opc::encode_resource(native_styles.as_bytes()));
+    parts.push(json!({
+        "partName": "word/source/numbering.xml",
+        "contentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+        "dataBase64": opc::encode_resource(native_numbering.as_bytes()),
+    }));
+    model["metadata"]["documentGlossaryModified"] = json!(true);
+    model["metadata"]["documentGlossaryNativeIndices"] = json!([0]);
+    model["metadata"]["documentGlossaryEntries"] = json!([
+        { "id": "native", "nativeIndex": 0, "name": "Native" },
+        { "id": "author", "name": "Author", "blocks": [
+            { "id": "author-title", "type": "heading", "level": 1, "runs": [{ "text": "Authored heading" }] },
+            { "id": "author-list", "type": "numbered", "level": 0, "list": { "id": "author-number", "preset": "ORDER_LIST" }, "runs": [{ "text": "Decimal item" }] }
+        ] }
+    ]);
+    let bytes = export(&model);
+    let owner = "word/glossary/document.xml";
+    let native = text_part(&bytes, owner);
+    assert!(
+        native.contains(r#"<w:pStyle w:val="Heading1""#),
+        "the original heading must keep its ID"
+    );
+    assert!(
+        native.contains(r#"<w:pStyle w:val="OfficeGlossaryStyle"#),
+        "the authored heading must bind to a separate style"
+    );
+    let styles = related_xml(&bytes, owner, "styles");
+    assert!(
+        styles.contains("9A3456"),
+        "the original style color must survive"
+    );
+    assert!(
+        styles.contains(r#"w:styleId="OfficeGlossaryStyle"#),
+        "the separate author style must be physically declared"
+    );
+    let reopened = read(&bytes);
+    let native_list = &reopened["glossaryEntries"][0]["blocks"][0];
+    let author_list = &reopened["glossaryEntries"][1]["blocks"][1];
+    assert_eq!(native_list["details"]["numbering"]["numId"], 1);
+    let author_id = author_list["details"]["numbering"]["numId"]
+        .as_i64()
+        .expect("author list still numbered");
+    assert_ne!(
+        author_id, 1,
+        "the new paragraph needs its own numbering instance"
+    );
+    let definitions = &reopened["glossaryNumberingDefinitions"];
+    let levels = |id: i64| {
+        let instance = definitions["instances"]
+            .as_array()
+            .expect("numbering instances")
+            .iter()
+            .find(|value| value["numId"] == id)
+            .expect("paragraph numbering instance declared");
+        let abstract_definition = definitions["abstracts"]
+            .as_array()
+            .expect("abstract numbering definitions")
+            .iter()
+            .find(|value| value["abstractNumId"] == instance["abstractNumId"])
+            .expect("related abstract definition declared");
+        &abstract_definition["levels"][0]
+    };
+    assert_eq!(levels(1)["format"], "upperRoman");
+    assert_eq!(levels(1)["start"], 4);
+    assert_eq!(levels(author_id)["format"], "decimal");
+
+    model["metadata"]["source"]["nativeGlossary"] = reopened["nativeGlossary"].clone();
+    model["metadata"]["documentGlossaryModified"] = json!(false);
+    let again = export(&model);
+    assert_eq!(text_part(&again, owner), native);
+    assert_eq!(
+        read(&again)["glossaryNumberingDefinitions"],
+        definitions.clone()
+    );
+}
+
+#[test]
+fn a_glossary_owned_field_reopens_with_its_range_and_authored_identity() {
+    let mut model = model();
+    let native = format!(
+        r#"<w:glossaryDocument xmlns:w="{WORD_NAMESPACE}"><w:docParts><w:docPart><w:docPartPr>
+        <w:name w:val="Page field"/></w:docPartPr><w:docPartBody><w:p><w:r><w:t>😀</w:t></w:r>
+        <w:fldSimple w:instr=" PAGE " w:fldLock="1"><w:r><w:t>12</w:t></w:r></w:fldSimple>
+        <w:r><w:t>items</w:t></w:r></w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#
+    );
+    model["metadata"]["source"]["nativeGlossary"]["parts"][0]["dataBase64"] =
+        json!(opc::encode_resource(native.as_bytes()));
+    model["metadata"]["documentGlossaryModified"] = json!(true);
+    model["metadata"]["documentGlossaryNativeIndices"] = json!([0]);
+    model["metadata"]["documentGlossaryEntries"] = json!([
+        { "id": "native", "nativeIndex": 0, "name": "Page field" },
+        { "id": "author", "name": "Dated part", "blocks": [{
+            "type": "paragraph", "id": "author-field-paragraph", "runs": [{ "text": "🙂2026 remainder" }],
+            "metadata": { "documentTextFields": { "version": 1, "fields": [{
+                "id": "日期-部件", "field": "DATE", "instruction": r#"DATE \@ "yyyy""#,
+                "startOffset": 2, "endOffset": 6, "locked": true
+            }] } }
+        }] }
+    ]);
+    let bytes = export(&model);
+    let body = text_part(&bytes, "word/glossary/document.xml");
+    assert!(
+        body.contains("<w:fldSimple"),
+        "the retained owner's field must remain native"
+    );
+    assert!(
+        body.contains("w:fldCharType=\"begin\""),
+        "the authored part must contain an actual complex field"
+    );
+    let reopened = read(&bytes);
+    let native_block = &reopened["glossaryEntries"][0]["blocks"][0];
+    assert_eq!(native_block["content"], "😀12items");
+    let native_field = &native_block["details"]["documentTextFields"]["fields"][0];
+    assert_eq!(native_field["field"], "PAGE");
+    assert_eq!(native_field["cachedResult"], "12");
+    assert_eq!(native_field["startOffset"], 2);
+    assert_eq!(native_field["endOffset"], 4);
+    assert_eq!(native_field["locked"], true);
+    let authored =
+        &reopened["glossaryEntries"][1]["blocks"][0]["details"]["documentTextFields"]["fields"][0];
+    assert_eq!(authored["id"], "日期-部件");
+    assert_eq!(authored["field"], "DATE");
+    assert_eq!(authored["cachedResult"], "2026");
+    assert_eq!(authored["startOffset"], 2);
+    assert_eq!(authored["endOffset"], 6);
 }

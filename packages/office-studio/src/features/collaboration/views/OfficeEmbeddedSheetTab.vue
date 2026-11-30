@@ -5,6 +5,7 @@ import type { OfficeStudio } from '../../../api/office-studio'
 import type { OfficeEmbeddedSheetTab } from '../office-server-embedding'
 import { officeServerPluginForUnit, type OfficeEmbeddedView } from '../office-server-plugin'
 import { useOfficeServerStore } from '../office-server-store'
+import type { OfficeHistoryLocation } from '../../history/office-history-diff'
 
 const OfficeEmbeddedReference = defineAsyncComponent(() => import('./OfficeEmbeddedReference.vue'))
 const OfficeHistoryCanvas = defineAsyncComponent(() => import('../../history/views/OfficeHistoryCanvas.vue'))
@@ -14,8 +15,16 @@ const loading = ref(false), error = ref('')
 const store = computed(() => useOfficeServerStore(props.studio.pinia))
 const policy = computed(() => store.value.policies[props.unitId])
 const canConnect = computed(() => props.active && policy.value?.capabilities.view === true
+  && store.value.blockedViews[props.unitId] !== true
   && ![401, 403].includes(store.value.connections[props.unitId]?.error?.status ?? 0))
 const changes = computed(() => store.value.embeddingChanges[props.unitId])
+const snapshotLocation = computed<OfficeHistoryLocation | undefined>(() => {
+  const snapshot = view.value, id = props.tab.displayTarget?.subUnitId
+  if (snapshot?.mode !== 'snapshot' || snapshot.model.kind !== 'workbook' || !id) return
+  const worksheet = snapshot.model.sheets.find(sheet => sheet.id === id && sheet.visible !== false)
+  if (!worksheet) return
+  return { kind: 'sheet', sheetId: id, label: worksheet.name, range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }
+})
 let request: AbortController | undefined
 function close(): void {
   request?.abort()
@@ -29,13 +38,13 @@ async function open(): Promise<void> {
   error.value = ''
   if (!props.active) return
   const plugin = officeServerPluginForUnit(props.studio, props.unitId)
-  if (!plugin || !canConnect.value) { error.value = '请连接此工作簿以加载嵌入文档。'; return }
+  if (!plugin || !canConnect.value) { error.value = '请连接宿主文档以加载嵌入文档。'; return }
   const owner = new AbortController()
   request = owner
   const { unitId, tab } = props
   loading.value = true
   try {
-    const result = await plugin.openEmbedding(unitId, tab.embeddingId, owner.signal, tab.parentUnitId ?? unitId)
+    const result = await plugin.openEmbedding(unitId, tab.embeddingId, owner.signal, tab.parentUnitId ?? unitId, tab.displayTarget)
     if (request !== owner || owner.signal.aborted) { result.dispose(); return }
     if (result.embedding.childId !== tab.childId) { result.dispose(); throw new Error('嵌入来源已变更。') }
     view.value = result
@@ -46,6 +55,7 @@ async function open(): Promise<void> {
 watch([
   () => props.studio, () => props.active, () => props.unitId, () => props.tab.embeddingId, () => props.tab.childId,
   () => props.tab.parentUnitId,
+  () => props.tab.displayTarget?.subUnitId,
   canConnect, () => changes.value?.reset, () => changes.value?.revisions.get(props.tab.embeddingId),
 ], () => { void open() }, { immediate: true })
 watch(() => view.value?.active.value, active => {
@@ -61,7 +71,7 @@ onBeforeUnmount(close)
   <section class="office-embedded-tab" data-office-embedded-editor aria-label="嵌入文档">
     <OfficeEmbeddedReference v-if="view?.mode === 'reference' && view.active.value" :key="view.embedding.embeddingId" :view="view" />
     <OfficeHistoryCanvas v-else-if="view?.mode === 'snapshot' && view.active.value" :key="view.embedding.embeddingId" :model="view.model"
-      :revision="view.revision" :user-id="studio.currentUserId" :zoom="100" :can-copy="policy?.capabilities.copy === true" />
+      :revision="view.revision" :user-id="studio.currentUserId" :zoom="100" :location="snapshotLocation" :can-copy="policy?.capabilities.copy === true" />
     <Result v-else-if="loading" title="正在打开嵌入文档"><template #icon><Spin /></template></Result>
     <Alert v-else-if="error" type="warning" show-icon :message="error">
       <template v-if="canConnect" #action><Button size="small" @click="open">重试</Button></template>

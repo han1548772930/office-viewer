@@ -4,7 +4,7 @@ import { Alert, Button, Checkbox, Collapse, ColorPicker, Form, FormItem, Input, 
 import { ArrowDown, ArrowUp, MousePointer2, Plus, Trash2, X } from 'lucide-vue-next'
 import type { CellRange, SheetDataValidationErrorStyle, SheetDataValidationOperator, SheetDataValidationRenderMode, SheetDataValidationRule as DataValidationRule, SheetDataValidationType } from '../../domain/model'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
-import { serializeValidationListItems } from '../../features/sheet-validation/validation-engine.ts'
+import { serializeValidationListCsv } from '../../features/sheet-validation/validation-engine.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { moveValidationListItem, parseValidationRanges, validationListItemsFromCsv, validationPanelSettings, validationPickedAddress,
   validationRuleFromPanel, validationUsesOperator, validationUsesTwoFormulas, type ValidationListItem, type ValidationRangeTarget } from '../../features/sheet-validation/validation-panel-state.ts'
@@ -133,9 +133,10 @@ function loadRule(current: DataValidationRule | null, initialType?: SheetDataVal
   operator.value = current ? current.operator ?? '' : validationUsesOperator(type.value) && type.value !== 'date' ? 'between' : ''
   formula1.value = current?.formula1 ?? (type.value === 'checkbox' ? 'TRUE' : '1')
   formula2.value = current?.formula2 ?? (type.value === 'checkbox' ? 'FALSE' : type.value === 'list' || type.value === 'listMultiple' ? '' : '10')
-  listValues.value = current?.formula1?.replace(/^"|"$/g, '') ?? ''
-  listItems.value = validationPanelSettings(current, initialType).listItems
-  listMode.value = current?.formula1?.trim().startsWith('=') ? 'reference' : 'inline'
+  const settings = validationPanelSettings(current, initialType)
+  listItems.value = settings.listItems
+  listMode.value = settings.listMode === 'reference' ? 'reference' : 'inline'
+  listValues.value = listMode.value === 'reference' ? settings.listReference : serializeValidationListCsv(settings.listItems.map(item => item.label))
   inlineDraft = listMode.value === 'inline' ? listValues.value : ''
   referenceDraft = listMode.value === 'reference' ? listValues.value : '='
   checkboxCustomValues.value = current?.type === 'checkbox' && (current.formula1 !== undefined || current.formula2 !== undefined)
@@ -186,7 +187,7 @@ watch(type, (value, previous) => {
 function updateItems(items: ValidationListItem[]): void {
   if (disabled.value || composing.value) return
   syncingList = true
-  try { listItems.value = items; listValues.value = serializeValidationListItems(items.map(item => item.label)).slice(1, -1) }
+  try { listItems.value = items; listValues.value = serializeValidationListCsv(items.map(item => item.label)) }
   finally { syncingList = false }
 }
 function updateItem(id: string, value: string, color?: string): void {

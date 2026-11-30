@@ -29,6 +29,18 @@ const studio = new OfficeStudio({ document: initial, currentUserId: 'local-user'
 const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), visible = ref(true), preview = ref(false)
 const previewModel = copy(initial), previewSelection = ref({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } }), previewCommands = []
 const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
+let releaseMath
+function holdFormulaLayout() {
+  const send = Worker.prototype.postMessage
+  Worker.prototype.postMessage = function(request, ...transfer) {
+    if (request?.kind !== 'documentMath') return send.call(this, request, ...transfer)
+    Worker.prototype.postMessage = send
+    releaseMath = () => send.call(this, request, ...transfer)
+  }
+  const point = { blockId: 'body', offset: 0 }
+  const result = api.value.executeCommand({ id: 'doc.command.insert-latex-formula', latex: 'x^{37}+y_3', mode: 'inline' }, { anchor: point, focus: point })
+  if (!result.changed) throw new Error('The staged formula was not inserted')
+}
 window.documentContentSearchFixture = {
   toggle: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-find'),
   history: () => { const unit = studio.editor.history.units[api.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
@@ -38,6 +50,7 @@ window.documentContentSearchFixture = {
   reopenOther: () => { const next = copy(initial); next.id = 'other-search'; next.blocks[0].runs[0].text = 'omega'; studio.createDocument(next); studio.activateDocument(next.id); api.value = new FDocument(studio, next.id); model.value = api.value.getModel() },
   select: (start, end = start) => api.value.setInputSelection({ anchor: { blockId: 'body', offset: start }, focus: { blockId: 'body', offset: end } }),
   preview: value => { preview.value = value }, previewSnapshot: () => copy(previewModel), previewCommands: () => copy(previewCommands),
+  holdFormulaLayout, formulaLayoutHeld: () => !!releaseMath, releaseFormulaLayout: () => { releaseMath?.(); releaseMath = undefined },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, { default: () => [
   h(KeepAlive, {}, { default: () => visible.value ? h(DocumentWorkbench, { key: 'editor', modelValue: model.value, documentApi: api.value,
@@ -75,6 +88,20 @@ async function allStories() {
   await page.locator('.find-replace-toolbar .ant-select').click()
   await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
 }
+
+test('the footer shows actual formula worker counts only after the layout delay', async () => {
+  const trigger = page.getByRole('button', { name: '文档统计', exact: true })
+  await expect(trigger).toContainText('第 1 页')
+  const progress = page.locator('.layout-progress[data-layout-phase="math"]')
+  await page.evaluate(() => window.documentContentSearchFixture.holdFormulaLayout())
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.formulaLayoutHeld())).toBe(true)
+  await expect(progress).toBeHidden()
+  await expect(progress).toContainText('正在排版公式', { timeout: 5_000 })
+  await expect(progress).toContainText('0 / 1')
+  await page.evaluate(() => window.documentContentSearchFixture.releaseFormulaLayout())
+  await expect(progress).toBeHidden({ timeout: 10_000 })
+  await expect(trigger).toContainText('第 1 页')
+}, { timeout: 20_000 })
 
 test('the statistics popover reads the current body and selection without editing content', async () => {
   const trigger = page.getByRole('button', { name: '文档统计', exact: true })

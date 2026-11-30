@@ -67,6 +67,41 @@ test('worker export projects an owned pivot and chart series to a private sheet 
   } finally { f.dispose() }
 })
 
+test('linked PivotChart export keeps its ordinary report relationship and refreshes actual series formulas', async () => {
+  const f = setup({ ownership: 'linked', configured: true })
+  try {
+    const pivot = f.book.getPivotTableById('linked-report')
+    const before = model(f)
+    const wire = nativeProjection.workbookWithNativePivotCharts(before)
+    const chart = wire.charts.find(item => item.id === 'chart-a')
+    const helper = wire.sheets.find(item => item.id === chart.source.sheetId)
+    const report = wire.pivotTables.find(item => item.id === chart.pivotTableId)
+    const reportSheet = before.sheets.find(item => item.id === report.anchor.subUnitId)
+    assert.equal(chart.pivotTableId, pivot.getId())
+    assert.equal(wire.pivotTables.length, before.pivotTables.length)
+    assert.equal(chart.ownedPivot, undefined)
+    assert.match(helper.name, /^__ov_chart_pivot_\d+$/)
+    const { startRow, startCol } = chart.source.range
+    assert.ok(helper.cells[`${startRow + 1}:${startCol + 1}`].formula.includes(`'${reportSheet.name}'!`))
+    const firstValue = helper.cells[`${startRow + 1}:${startCol + 1}`].value
+    f.data.getRange('E4').setValue(200)
+    await pivot.refresh()
+    const after = nativeProjection.workbookWithNativePivotCharts(model(f))
+    const refreshed = after.charts.find(item => item.id === 'chart-a')
+    const target = after.sheets.find(item => item.id === refreshed.source.sheetId)
+    assert.notEqual(target.cells[`${startRow + 1}:${startCol + 1}`].value, firstValue)
+    const authored = { type: chart.type, source: { ...chart.source, sheetName: helper.name }, categoryField: chart.categoryField,
+      valueFields: chart.officePivotProjection.authorValueFields,
+      helperSheets: [{ name: helper.name, key: chart.officePivotProjection.key }] }
+    const raw = wire.sheets.map(item => ({ charts: item.id === chart.sheetId ? [{ authored, pivotTableId: report.id }] : [] }))
+    const imported = nativeCharts.normalizeWorkbookCharts(raw, wire.sheets, wire.pivotTables)
+    assert.equal(imported.charts[0].pivotTableId, report.id)
+    assert.equal(imported.charts[0].source.sheetId, reportSheet.id)
+    assert.equal(imported.ownedPivotHelpers, undefined)
+    assert.deepEqual(imported.pivotProjectionHelpers, [helper.id])
+  } finally { f.dispose() }
+})
+
 test.each([false, true])('range creation with configured=%s owns a report without reserving worksheet cells', async configured => {
   const f = setup(); let reopened
   try {

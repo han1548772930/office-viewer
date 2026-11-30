@@ -269,6 +269,25 @@ fn parse_document_impl(
         .map_err(ParseFailure::office_file)?;
         format_warnings.append(&mut shape_restoration.warnings);
     }
+    let field_identities = archive
+        .as_mut()
+        .filter(|_| is_docx)
+        .map(crate::document_text_fields::read_identities)
+        .transpose()
+        .map_err(|error| {
+            ParseFailure::office_file(format!(
+                "DOCX native field identities could not be retained: {error}"
+            ))
+        })?
+        .unwrap_or_default();
+    let (native_glossary, glossary) = archive
+        .as_mut()
+        .zip(docx_package.as_ref())
+        .map(|(zip, docx)| crate::document_glossary::read(zip, docx, &field_identities, &mut document.warnings))
+        .transpose()
+        .map_err(|error| ParseFailure::office_file(format!("DOCX glossary could not be retained: {error}")))?
+        .flatten()
+        .map_or_else(|| (None, Default::default()), |(source, projection)| (Some(source), projection));
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
@@ -308,16 +327,6 @@ fn parse_document_impl(
             &mut document,
             &numbering_restoration,
         );
-        let field_identities = archive
-            .as_mut()
-            .map(crate::document_text_fields::read_identities)
-            .transpose()
-            .map_err(|error| {
-                ParseFailure::office_file(format!(
-                    "DOCX native field identities could not be retained: {error}"
-                ))
-            })?
-            .unwrap_or_default();
         let restoration =
             crate::document_text_fields::restore(&mut document, &source_model, &field_identities);
         document.warnings.extend(restoration.warnings);
@@ -333,7 +342,7 @@ fn parse_document_impl(
     crate::document_shapes::restore_markers(&mut document, &source_model, &shape_restoration)
         .map_err(ParseFailure::office_file)?;
     let bookmark_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        crate::document_bookmarks::restore(&document, &source_model, zip)
+        crate::document_bookmarks::restore(&document, &source_model, zip, native_embedding_anchors.keys())
             .map_err(ParseFailure::office_file)?
     } else {
         crate::document_bookmarks::Restoration::default()
@@ -349,18 +358,11 @@ fn parse_document_impl(
                 ))
             })?;
         document.warnings.extend(restoration.warnings);
+        crate::document_content_controls::retain_control_anchors(&mut document, &restoration.controls);
         (!restoration.controls.is_empty()).then_some(restoration.controls)
     } else {
         None
     };
-    let (native_glossary, glossary_entries) = archive
-        .as_mut()
-        .zip(docx_package.as_ref())
-        .map(|(zip, docx)| crate::document_glossary::read(zip, docx, &mut document.warnings))
-        .transpose()
-        .map_err(|error| ParseFailure::office_file(format!("DOCX glossary could not be retained: {error}")))?
-        .flatten()
-        .map_or_else(|| (None, Vec::new()), |(source, entries)| (Some(source), entries));
     let note_scope = crate::document_paragraph_source::canonical_scope(&source_model)
         .map_err(ParseFailure::office_file)?;
     let body_part = source_model
@@ -624,7 +626,8 @@ fn parse_document_impl(
             custom_xml_parts,
             native_content_controls,
             native_glossary,
-            glossary_entries,
+            glossary_entries: glossary.entries,
+            glossary_numbering_definitions: glossary.numbering,
             native_bookmarks: bookmark_restoration.bookmarks,
             dormant_story_owners,
             native_story_owner_source,
@@ -1421,6 +1424,8 @@ fn sheet_payload(
         name: sheet.name.clone(),
         is_worksheet: sheet.is_worksheet,
         visible: format!("{:?}", metadata.visible).to_ascii_lowercase(),
+        tab_color: None,
+        native_tab_color: None,
         cells,
         dimensions,
         merged_ranges,
@@ -2534,6 +2539,53 @@ mod tests {
         assert_eq!(tables[0]["columns"][1]["name"], "Amount");
         assert_eq!(tables[0]["showTotalsRow"], true);
         assert_eq!(tables[0]["styleName"], "TableStyleMedium4");
+    }
+
+    #[test]
+    fn writer_worksheet_visibility_reopens_numeric_and_legacy_hidden_states() {
+        let workbook = serde_json::json!({
+            "kind":"workbook","name":"Visibility","activeSheetId":"visible","sheets":[
+                {"id":"visible","name":"Visible","metadata":{"hiddenState":0},"tabColor":"#3f83f8","cells":{"A1":{"value":0}}},
+                {"id":"hidden","name":"Hidden","visible":false,"metadata":{"hiddenState":1},"cells":{"A1":{"value":1}}},
+                {"id":"deep","name":"Very hidden","visible":false,"metadata":{"hiddenState":2},"cells":{"A1":{"value":2}}},
+                {"id":"legacy","name":"Legacy","visible":false,"metadata":{"hiddenState":"veryHidden","nativeTabColor":{"indexed":"10","tint":"0.5"}},"cells":{"A1":{"value":3}}},
+                {"id":"flag","name":"Boolean only","visible":false,"cells":{"A1":{"value":4}}}
+            ]
+        });
+        let (bytes, warnings) = office_writer::export_xlsx_bytes(&workbook.to_string())
+            .expect("worksheet visibility must be representable in XLSX");
+        assert!(
+            warnings.is_empty(),
+            "visibility cases are native: {warnings:?}"
+        );
+        let reopened = parse_office_bytes(&bytes, "visibility.xlsx")
+            .expect("visible and hidden worksheets reopen");
+        let payload =
+            serde_json::to_value(reopened).expect("worksheet visibility payload serializes");
+        let sheets = payload["payload"]["data"]["sheets"]
+            .as_array()
+            .expect("worksheet output");
+        assert_eq!(sheets.len(), 5, "both hidden states retain the worksheet");
+        for (sheet, expected) in
+            sheets
+                .iter()
+                .zip(["visible", "hidden", "veryhidden", "veryhidden", "hidden"])
+        {
+            let state = sheet["visible"].as_str().expect("native visibility string");
+            assert!(
+                state.eq_ignore_ascii_case(expected),
+                "{} reopened as {state}",
+                sheet["name"]
+            );
+        }
+        assert_eq!(sheets[0]["tabColor"], "#3F83F8");
+        assert_eq!(sheets[0]["nativeTabColor"]["rgb"], "FF3F83F8");
+        assert_eq!(sheets[3]["tabColor"], "#FF8080");
+        assert_eq!(sheets[3]["nativeTabColor"]["indexed"], "10");
+        assert!(
+            sheets[4]["tabColor"].is_null(),
+            "no tab color is not an explicit black tab"
+        );
     }
 
     #[test]

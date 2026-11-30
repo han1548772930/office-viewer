@@ -1,6 +1,6 @@
 import type { CellRange, SheetDataValidationOperator, SheetDataValidationRule, SheetDataValidationType } from '../../domain/model.ts'
 import { parseSheetAddress } from '../sheet-workbench/sheet-workbench.ts'
-import { createSheetDataValidationRule, parseValidationListItems, serializeValidationListItems } from './validation-engine.ts'
+import { createSheetDataValidationRule, parseValidationListCsv, parseValidationListItems, serializeValidationListItems } from './validation-engine.ts'
 import { sheetOpaqueColorHex } from '../sheet-workbench/sheet-colors.ts'
 
 export type ValidationRangeTarget = 'range' | 'list' | 'formula1' | 'formula2'
@@ -13,7 +13,7 @@ export function validationPickedAddress(target: ValidationRangeTarget, ranges: r
 }
 export interface ValidationListItem { id: string; label: string; color: string }
 export function validationListItemsFromCsv(value: string, previous: readonly ValidationListItem[], createId: () => string = () => crypto.randomUUID()): ValidationListItem[] {
-  const items = parseValidationListItems(`"${value}"`), used = new Set<string>()
+  const items = parseValidationListCsv(value), used = new Set<string>()
   return items.flatMap(label => {
     const key = label.trim().toLocaleLowerCase()
     if (used.has(key)) return []

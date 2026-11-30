@@ -2332,7 +2332,11 @@ function bindTocLayout() {
   } })
 }
 function onDocumentLayoutState(publication: DocumentTocLayoutPublication) {
+  const previous = tocLayoutPublication.value
   tocLayoutPublication.value = publication
+  if (previous?.source === publication.source && previous.layoutGeneration === publication.layoutGeneration
+    && previous.fontVersion === publication.fontVersion && previous.complete === publication.complete
+    && previous.pending === publication.pending && previous.layout === publication.layout && previous.engine === publication.engine) return
   tocLayoutSnapshot.value = undefined
   const api = props.documentApi
   if (inputStateActive && api && api.id === model.value.id && publication.source === model.value) {
@@ -3098,6 +3102,8 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     return
   }
   try {
+    if (props.documentApi) props.documentApi.assertCanCopyContent()
+    else if (model.value.id) props.studio?.assertCanCopyContent(model.value.id)
     const images = selectedImageIds.value
     const shapeId=selectedShapeId.value
     if (cut) for (const imageId of images) assertDocumentImageEditable(editingModel.value, imageId, true)
@@ -4024,6 +4030,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       :anchor="documentEmbedding" @close="closeDocumentEmbedding" />
     <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
       :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :layout-pending="footerLayoutPublication?.pending"
+      :layout-progress="footerLayoutPublication?.progress"
       :document-statistics="footerDocumentStatistics" :selection-statistics="footerSelectionStatistics" :physical-statistics="footerPhysicalStatistics"
       :statistics-pending="footerDocumentStatisticsPending || footerSelectionStatisticsPending" :zoom="zoom" :zoom-disabled="zoomDisabled"
       :modified="model.modified" :focus-mode="isFocusMode" @statistics-open="footerStatisticsOpen = $event"

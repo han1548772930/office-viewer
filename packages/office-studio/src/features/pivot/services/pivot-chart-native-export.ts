@@ -4,8 +4,8 @@ import { renderPivotTable } from './pivot-engine.ts'
 import { pivotRangeAddress } from './pivot-panel-state.ts'
 
 interface OfficePivotChart extends ChartModel {
-  officeOwnedPivot?: { helperSheetName: string; key: string }
-  officePivotProjection?: { helperSheetName: string; key: string }
+  officeOwnedPivot?: { helperSheetName: string; key: string; authorValueFields: number[] }
+  officePivotProjection?: { helperSheetName: string; key: string; authorValueFields: number[] }
 }
 
 const maxRows = 1_048_576
@@ -54,7 +54,8 @@ export function workbookWithNativePivotCharts(workbook: WorkbookModel): Workbook
     const worksheet = sheets.find(sheet => sheet.id === report.anchor.subUnitId)
     if (!worksheet) throw new Error('透视图显示来源工作表不存在。')
     const data = readPivotChartSource(output, reportId, false, true)
-    const fieldCount = Math.max(2, data.fields.length, chart.categoryField + 1, ...chart.valueFields.map(field => field + 1))
+    const values = !chart.valueFields.length || data.syntheticValues && chart.valueFields.includes(0) ? data.valueFields : chart.valueFields
+    const fieldCount = Math.max(2, data.fields.length, chart.categoryField + 1, ...values.map(field => field + 1))
     const recordCount = Math.max(1, data.records.length)
     if (fieldCount > maxColumns || recordCount >= maxRows) throw new RangeError('独立透视图数据超出 XLSX 工作表边界。')
     const right = owned ? report.outputRange!.endCol + 2 : 2
@@ -82,9 +83,9 @@ export function workbookWithNativePivotCharts(workbook: WorkbookModel): Workbook
     const range = { startRow, endRow: startRow + recordCount, startCol, endCol: startCol + fieldCount - 1 }
     helper.rowCount = Math.max(helper.rowCount, range.endRow + 1, owned ? report.outputRange!.endRow + 1 : 0)
     helper.columnCount = Math.max(helper.columnCount, range.endCol + 1, owned ? report.outputRange!.endCol + 1 : 0)
-    return { ...chart, pivotTableId: reportId, source: { sheetId: helperId, range, orientation: 'columns' },
-      ...(owned ? { officeOwnedPivot: { helperSheetName: helperName, key } }
-        : { officePivotProjection: { helperSheetName: helperName, key } }) }
+    const owner = { helperSheetName: helperName, key, authorValueFields: chart.valueFields }
+    return { ...chart, pivotTableId: reportId, valueFields: values, source: { sheetId: helperId, range, orientation: 'columns' },
+      ...(owned ? { officeOwnedPivot: owner } : { officePivotProjection: owner }) }
   })
   return output
 }

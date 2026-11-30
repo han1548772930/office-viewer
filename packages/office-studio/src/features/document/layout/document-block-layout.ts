@@ -30,10 +30,17 @@ export interface DocumentBlockLayoutOptions {
 /** Body, notes and separator drafts share paragraph/table/object pagination. */
 export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
   measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): void {
+  const steps = appendDocumentBlockSteps(blocks, flow, result, measurer, options)
+  while (!steps.next().done) { /* Synchronous consumers run the same flow to completion. */ }
+}
+
+export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
+  measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): Generator<number, void> {
   const markers = options.markers ?? paragraphListMarkers(blocks)
   const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
   const paginationContext = { markers, measurer, display: options.textDisplay, code: options.code }
   for (const [index, block] of blocks.entries()) {
+    yield index
     if (anchorIds.has(block.id)) continue
     if (block.type === 'pageBreak') { flow.pageBreak(); continue }
     if (block.type === 'columnBreak') { flow.nextColumn(true); continue }
@@ -106,4 +113,5 @@ export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSect
     }
     flow.addSpace(style.spaceAfter)
   }
+  if (blocks.length) yield blocks.length
 }

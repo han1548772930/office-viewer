@@ -95,14 +95,16 @@ test('one math layout pins more than 512 invalid formulas without repeating work
   vi.stubGlobal('Worker', FormulaWorker)
   const math = new DocumentMathPreparation()
   const formulas = Array.from({ length: 520 }, (_, index) => '$invalid-' + index)
+  const progress = []
   try {
     math.begin()
     for (const formula of formulas) assert.equal(math.resolve(formula, false), undefined)
-    await math.prepare({ documentId: 'large-math', modelRevision: 1 })
+    await math.prepare({ documentId: 'large-math', modelRevision: 1, onProgress: (done, total) => progress.push([done, total]) })
     math.nextPass()
     for (const formula of formulas) assert.throws(() => math.resolve(formula, false), /Bad TeX/)
     assert.equal(math.hasPending, false)
     assert.equal(requests.length, Math.ceil(formulas.length / 16))
+    assert.deepEqual(progress, [[0, formulas.length], ...requests.map((_, index) => [Math.min((index + 1) * 16, formulas.length), formulas.length])])
   } finally {
     math.dispose()
     vi.unstubAllGlobals()

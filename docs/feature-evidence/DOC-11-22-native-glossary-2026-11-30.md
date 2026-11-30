@@ -12,6 +12,14 @@
 
 属性窗提供保存当前控件内容为部件、重命名和删除。保存时检查实际内容的查看与复制权限，在同一文档历史登记独立块和运行标识。重命名及删除分别更新本地库条目，撤销恢复该条目，后续应用点仍从实际内容读取。应用多块部件到行内控件时，先在同一候选中用现有段落编辑命令隔离控件段落，再切换到完整块范围和复用粘贴命令，周围的文字继续保留。[属性表单](../../packages/office-studio/src/components/document/DocumentContentControlPanel.vue) · [部件服务](../../packages/office-studio/src/features/document/services/document-glossary.ts)
 
-库编辑后，DOCX 出口在实际 glossary XML 中重命名或移除当前原生条目，用当前文档写出器将作者段落和表格生成真实 `w:docPartBody`。原始部件根的编辑使用实际位置索引，原权限、移除历史和未知本机条目保留在相应来源。作者库名称按 Word 的 `DocPartGalleryValues` 映射；控件的 gallery 过滤仍保留公开字符串属性。独立库写出支持主样式和编号的关系，带本机独立编号和样式的库混合创作仍有冲突消解缺口。[原生写出](../../crates/office-writer/src/docx_glossary.rs) · [Word Gallery 枚举](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.docpartgalleryvalues?view=openxml-3.0.1)
+库编辑后，DOCX 出口在实际 glossary XML 中重命名或移除当前原生条目，用当前文档写出器将作者段落和表格生成真实 `w:docPartBody`。原始部件根的编辑使用实际位置索引，原权限、移除历史和未知本机条目保留在相应来源。作者库名称按 Word 的 `DocPartGalleryValues` 映射；控件的 gallery 过滤仍保留公开字符串属性。[原生写出](../../crates/office-writer/src/docx_glossary.rs) · [Word Gallery 枚举](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.docpartgalleryvalues?view=openxml-3.0.1)
 
-额外增加一条 Rust 草稿、两条命令草稿和一条浏览器草稿，覆盖实际作者表格、原生条目重命名/移除、历史和部分 Unicode 段落。定向语法和 diff 检查通过。模板级图库、浮动对象和复杂字段的完整可编辑投影、真实 Word 样本、浏览器、性能仍待补齐与运行验收。整表、单元格内重复和物理外壳另有独立证据。[Rust 草稿](../../crates/office-parser/src/document_glossary_roundtrip_tests.rs) · [命令草稿](../../packages/office-studio/tests/content-control-command-integration.contract.test.mjs) · [浏览器草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.mjs) · [整表和原生单元格范围](DOC-11-native-table-cell-controls-2026-11-30.md)
+额外增加一条 Rust 草稿、两条命令草稿和一条浏览器草稿，覆盖实际作者表格、原生条目重命名/移除、历史和部分 Unicode 段落。定向语法和 diff 检查通过。整表、单元格内重复和物理外壳另有独立证据。[Rust 草稿](../../crates/office-parser/src/document_glossary_roundtrip_tests.rs) · [命令草稿](../../packages/office-studio/tests/content-control-command-integration.contract.test.mjs) · [浏览器草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.mjs) · [整表和原生单元格范围](DOC-11-native-table-cell-controls-2026-11-30.md)
+
+## 独立样式、编号与域
+
+- 混合库按现有部件的实际 OPC 样式和编号内容保留原 ID，另给冲突的作者样式、编号、抽象编号及图片编号分配 ID。作者 XML 中的样式继承、编号引用和图片关系同步更新。关系别名指向原生成的实际图片部件，保留每个库自己的图片标记。含独立样式的图库为作者段落分配显式的主文档默认样式；仅重命名或删除原生条目时仍复用原资源。[样式与编号合并](../../crates/office-writer/src/docx_glossary_resources.rs) · [Office 部件库关系](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.packaging.glossarydocumentpart?view=openxml-3.0.1)
+- 读回部件时使用实际库关系解析段落样式、主题和列表定义。部件份数、正文列表及同一部件的各次插入使用独立的列表身份，每次插入内部仍按原有列表分组。整段列表留在部件块内，部分段落捕获沿选中的富文本写入，保持原内容控件的权限及历史。[解析](../../crates/office-parser/src/document_glossary.rs) · [模型归一化](../../packages/office-studio/src/parser/documentNormalizer.ts) · [粘贴时的编号](../../packages/office-studio/src/features/document/services/document-block-paste.ts)
+- 原生域复用正文的逻辑文本范围、字段指令和缓存提取。作者库与正文复用字段身份映射，分别从真实 `w:docPartBody` 和正文段落取值，保留 UTF-16 范围和域锁。[取值](../../crates/office-parser/src/document_text_fields.rs) · [字段计划](../../crates/office-writer/src/docx_text_fields.rs)
+
+增加两条 Rust 草稿和一条命令草稿，覆盖冲突样式和编号、原生条目二次保存、独立插入列表及原生/作者域锁与 UTF-16 结果范围。模板级图库、独立主题的跨目录继承、浮动对象及复杂结构字段继续待补。Office 独立重开、浏览器交互和大文件性能待运行验收。[Rust 草稿](../../crates/office-parser/src/document_glossary_roundtrip_tests.rs) · [命令草稿](../../packages/office-studio/tests/content-control-command-integration.contract.test.mjs)

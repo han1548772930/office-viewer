@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, io::Cursor};
 
 use office_io_common::conditional_format_xml as xml;
 use office_io_common::document_custom_xml as opc;
-use office_io_common::office_embed::{BOOKMARK_PREFIX, DOCX_RELATIONSHIP, EmbeddedAnchor, NAMESPACE};
+use office_io_common::office_embed::{
+    BOOKMARK_PREFIX, DOCX_RELATIONSHIP, EmbeddedAnchor, NAMESPACE,
+};
 use zip::ZipArchive;
 
 use crate::document_custom_xml::{self, PackageNames};
@@ -19,7 +21,9 @@ pub(crate) fn read(
     let Some((_, relationships)) = document_custom_xml::related(archive, &names, &owner)? else {
         return Ok(BTreeMap::new());
     };
-    let mut relationships = relationships.into_iter().filter(|link| link.kind == DOCX_RELATIONSHIP);
+    let mut relationships = relationships
+        .into_iter()
+        .filter(|link| link.kind == DOCX_RELATIONSHIP);
     let Some(relationship) = relationships.next() else {
         return Ok(BTreeMap::new());
     };
@@ -36,11 +40,19 @@ pub(crate) fn read(
     }
     let mut result = BTreeMap::new();
     for element in &root.children {
-        let marker = element.attribute_ns("", "marker")
-            .filter(|value| value.len() <= 40 && value.strip_prefix(BOOKMARK_PREFIX).is_some_and(
-                |suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()),
-            )).ok_or("Invalid DOCX embed bookmark name.")?;
-        if result.insert(marker.to_owned(), EmbeddedAnchor::from_element(element)?).is_some() {
+        let marker = element
+            .attribute_ns("", "marker")
+            .filter(|value| {
+                value.len() <= 40
+                    && value.strip_prefix(BOOKMARK_PREFIX).is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            })
+            .ok_or("Invalid DOCX embed bookmark name.")?;
+        if result
+            .insert(marker.to_owned(), EmbeddedAnchor::from_element(element)?)
+            .is_some()
+        {
             return Err("Duplicate DOCX embed bookmark name.".into());
         }
     }

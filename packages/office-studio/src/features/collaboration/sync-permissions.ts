@@ -15,6 +15,12 @@ function read(model: SyncRecord, path: SyncPath): SyncValue | undefined {
 }
 const record = (value: SyncValue | undefined): value is SyncRecord => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const prefix = (a: SyncPath, b: SyncPath): boolean => a.length <= b.length && a.every((value, index) => value.kind === b[index]?.kind && value.value === b[index]?.value)
+function pathEntity(path: SyncPath, index: number): string | undefined {
+  const segment = path[index], root = path[0]
+  if (segment?.kind === 'id' || segment?.kind === 'key' && index === 1 && root?.kind === 'key'
+    && ['sectionHeaderFooters', 'footnotes', 'endnotes'].includes(root.value)) return segment.value
+  return undefined
+}
 export function syncMutationPermissionPaths(mutation: SyncMutation): SyncPath[] {
   if (mutation.kind === 'move') return [syncMoveSource(mutation), syncMoveTarget(mutation)]
   const id = mutation.kind === 'insert' ? syncAuthorId(mutation.value) : undefined
@@ -25,8 +31,9 @@ function targets(before: SyncRecord, after: SyncRecord, path: SyncPath): Targets
   let sheet: string | undefined, cell = false
   for (let index = 0; index < path.length; index++) {
     const segment = path[index]!, previous = path[index - 1]
+    const entity = pathEntity(path, index)
+    if (entity !== undefined) result.entities.add(entity)
     if (segment.kind === 'id') {
-      result.entities.add(segment.value)
       if (previous?.kind === 'key' && previous.value === 'sheets') { sheet = segment.value; result.sheets.add(sheet) }
     }
     for (const model of [before, after]) {
@@ -71,7 +78,7 @@ function covers(scope: OfficeServerPermissionScope, target: Targets): boolean {
   if (target.whole) return false
   switch (scope.kind) {
     case 'path': return prefix(scope.path, target.path)
-    case 'entity': return target.path.some(segment => segment.kind === 'id' && segment.value === scope.id)
+    case 'entity': return target.path.some((_, index) => pathEntity(target.path, index) === scope.id)
     case 'sheet': return target.sheets.size > 0 && [...target.sheets].every(sheet => sheet === scope.sheetId)
       && target.path.some((segment, index) => segment.kind === 'key' && segment.value === 'sheets' && target.path[index + 1]?.kind === 'id' && target.path[index + 1]?.value === scope.sheetId)
     case 'range': return !target.broad.size && target.cells.length > 0 && target.cells.every(cell => inside(scope, cell))

@@ -2,7 +2,7 @@
 import { Alert, Button, Drawer, Empty, Flex, Form, FormItem, Input, InputNumber, Listy, Modal, Popconfirm, Select, Space, Spin, Tag, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeEmbeddedView, OfficeServerPlugin } from '../office-server-plugin'
-import type { OfficeServerEmbedding } from '../office-server-embedding'
+import type { OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from '../office-server-embedding'
 import { syncIdentity } from '../office-server-protocol'
 import OfficeHistoryCanvas from '../../history/views/OfficeHistoryCanvas.vue'
 import OfficeEmbeddedReference from './OfficeEmbeddedReference.vue'
@@ -15,6 +15,9 @@ const opened = shallowRef<OfficeEmbeddedView>()
 const form = reactive<{ childId: string; mode: OfficeServerEmbedding['mode']; revision: number | null }>({ childId: '', mode: 'reference', revision: null })
 const formOpen = ref(false), loading = ref(false), busy = ref(false), opening = ref('')
 const error = ref(''), formError = ref('')
+type EmbedSurface = 'tab' | 'drawing' | 'block'
+const attachment = shallowRef<{ record: OfficeServerEmbedding; surface: EmbedSurface; choices: Array<{ value: string; label: string }> }>()
+const targetForm = reactive<{ subUnitId?: string }>({})
 let formId = ''
 const modes = [{ value: 'reference', label: '实时引用' }, { value: 'snapshot', label: '版本快照' }]
 const workbook = computed(() => props.plugin.studio.getWorkbookModel(props.unitId))
@@ -107,24 +110,36 @@ async function remove(record: OfficeServerEmbedding): Promise<void> {
     if (alive) error.value = message(reason)
   } finally { if (alive) busy.value = false }
 }
-async function attach(record: OfficeServerEmbedding, surface: 'tab' | 'drawing' | 'block'): Promise<void> {
-  if (!props.canEdit || busy.value) return
-  const { plugin, unitId } = props
+async function attach(record: OfficeServerEmbedding, surface: EmbedSurface, confirmTarget = false): Promise<void> {
+  if (!props.canEdit || busy.value || !props.enabled) return
+  const { plugin, unitId, generation } = props
+  const current = () => alive && props.enabled && props.plugin === plugin && props.unitId === unitId && props.generation === generation
   busy.value = true
   error.value = ''
   try {
-    if (surface === 'tab') await plugin.attachEmbeddingSheetTab(unitId, record.embeddingId)
-    else if (surface === 'drawing') await plugin.attachEmbeddingSheetDrawing(unitId, record.embeddingId)
-    else await plugin.attachEmbeddingDocBlock(unitId, record.embeddingId)
-    if (alive && props.plugin === plugin && props.unitId === unitId) emit('attached')
+    if (!confirmTarget) {
+      const choices = await plugin.listEmbeddingSheetTargets(unitId, record.embeddingId)
+      if (!current()) return
+      if (choices.length) {
+        targetForm.subUnitId = undefined
+        attachment.value = { record, surface, choices }
+        return
+      }
+    }
+    const target: OfficeEmbeddedSheetTarget | undefined = confirmTarget && targetForm.subUnitId ? { subUnitId: targetForm.subUnitId } : undefined
+    if (surface === 'tab') await plugin.attachEmbeddingSheetTab(unitId, record.embeddingId, target)
+    else if (surface === 'drawing') await plugin.attachEmbeddingSheetDrawing(unitId, record.embeddingId, undefined, target)
+    else await plugin.attachEmbeddingDocBlock(unitId, record.embeddingId, undefined, target)
+    if (current()) { attachment.value = undefined; emit('attached') }
   }
-  catch (reason) { if (alive) error.value = message(reason) }
+  catch (reason) { if (current()) error.value = message(reason) }
   finally { if (alive) busy.value = false }
 }
 watch(() => [props.enabled, props.plugin, props.unitId] as const, ([enabled]) => {
   catalogRequest?.abort()
   closeChild()
   formOpen.value = false
+  attachment.value = undefined
   rows.value = []
   if (enabled) void refresh()
 }, { immediate: true })
@@ -174,6 +189,16 @@ onBeforeUnmount(() => { alive = false; catalogRequest?.abort(); closeChild() })
       <FormItem label="嵌入方式" name="mode"><Select v-model:value="form.mode" :options="modes" /></FormItem>
       <FormItem v-if="form.mode === 'snapshot'" label="来源版本" name="revision" extra="留空时使用来源文档最新的已确认版本。">
         <InputNumber v-model:value="form.revision" :min="0" />
+      </FormItem>
+    </Form>
+  </Modal>
+  <Modal :open="!!attachment" title="嵌入工作表" :confirm-loading="busy" :ok-button-props="{ disabled: !canEdit }"
+    :mask-closable="false" @ok="attachment && attach(attachment.record, attachment.surface, true)" @cancel="!busy && (attachment = undefined)">
+    <Alert v-if="error" type="error" show-icon :message="error" />
+    <Form :model="targetForm" layout="vertical" :disabled="busy || !canEdit"
+      @finish="attachment && attach(attachment.record, attachment.surface, true)">
+      <FormItem label="打开时显示" name="subUnitId">
+        <Select v-model:value="targetForm.subUnitId" :options="attachment?.choices ?? []" allow-clear placeholder="使用来源工作簿默认视图" />
       </FormItem>
     </Form>
   </Modal>

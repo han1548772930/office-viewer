@@ -23,6 +23,14 @@ pub struct EmbeddedAnchor {
     embedding_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent_unit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_target: Option<DisplayTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DisplayTarget {
+    sub_unit_id: String,
 }
 
 impl EmbeddedAnchor {
@@ -32,16 +40,26 @@ impl EmbeddedAnchor {
     }
 
     fn from_value(value: &Value) -> Result<Self, String> {
-        let anchor: Self = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        let anchor: Self =
+            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
         anchor.validate()?;
         Ok(anchor)
     }
 
     fn validate(&self) -> Result<(), String> {
-        let ids = [&self.embedding_id, &self.child_id].into_iter().chain(&self.parent_unit_id);
-        if self.version != 1 || ids.into_iter().any(|id| {
-            id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control)
-        }) {
+        let ids = [&self.embedding_id, &self.child_id]
+            .into_iter()
+            .chain(&self.parent_unit_id)
+            .chain(
+                self.display_target
+                    .as_ref()
+                    .map(|target| &target.sub_unit_id),
+            );
+        if self.version != 1
+            || ids.into_iter().any(|id| {
+                id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control)
+            })
+        {
             return Err("An Office embed has an invalid identity or version.".into());
         }
         Ok(())
@@ -49,13 +67,23 @@ impl EmbeddedAnchor {
 
     /// Renders a namespaced XML element. The optional marker is an actual native Word bookmark.
     pub fn element(&self, marker: Option<&str>) -> String {
-        let marker = marker.map_or(String::new(), |value| format!(" marker=\"{}\"", xml::escape(value)));
+        let marker = marker.map_or(String::new(), |value| {
+            format!(" marker=\"{}\"", xml::escape(value))
+        });
         let child = xml::escape(&self.child_id);
         let embedding = xml::escape(&self.embedding_id);
         let parent = self.parent_unit_id.as_ref().map_or(String::new(), |id| {
             format!(" parentUnitId=\"{}\"", xml::escape(id))
         });
-        format!("<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}/>")
+        let target = self
+            .display_target
+            .as_ref()
+            .map_or(String::new(), |target| {
+                format!(" subUnitId=\"{}\"", xml::escape(&target.sub_unit_id))
+            });
+        format!(
+            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}/>"
+        )
     }
 
     /// Reads one namespaced anchor element from a package or DrawingML extension.
@@ -65,9 +93,20 @@ impl EmbeddedAnchor {
         }
         let anchor = Self {
             version: 1,
-            child_id: element.attribute_ns("", "childId").unwrap_or_default().to_owned(),
-            embedding_id: element.attribute_ns("", "embeddingId").unwrap_or_default().to_owned(),
+            child_id: element
+                .attribute_ns("", "childId")
+                .unwrap_or_default()
+                .to_owned(),
+            embedding_id: element
+                .attribute_ns("", "embeddingId")
+                .unwrap_or_default()
+                .to_owned(),
             parent_unit_id: element.attribute_ns("", "parentUnitId").map(str::to_owned),
+            display_target: element.attribute_ns("", "subUnitId").map(|sub_unit_id| {
+                DisplayTarget {
+                    sub_unit_id: sub_unit_id.to_owned(),
+                }
+            }),
         };
         anchor.validate()?;
         Ok(anchor)

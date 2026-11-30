@@ -75,6 +75,29 @@ impl Package {
             || self.preserved_relationships.get(&source).is_some_and(|ids| ids.contains(id))
     }
 
+    pub(crate) fn alias_generated_relationship(
+        &mut self,
+        source: &str,
+        id: &str,
+        owner: &str,
+        alias: &str,
+    ) -> Result<(), ExportError> {
+        use office_io_common::document_custom_xml as opc;
+        let key = opc::part_name_key(source).map_err(ExportError::invalid)?;
+        let link = self.relationships.get(&Some(key))
+            .and_then(|links| links.iter().find(|link| link.id == id))
+            .ok_or_else(|| ExportError::invalid(format!("Missing generated OPC relationship {id:?} on {source}")))?;
+        let target = if link.external {
+            link.target.clone()
+        } else {
+            let name = opc::resolve_target(source, &link.target).map_err(ExportError::invalid)?;
+            format!("/{name}")
+        };
+        let kind = link.kind.clone();
+        let external = link.external;
+        self.add_relationship(Some(owner), alias, &kind, &target, external)
+    }
+
     pub(crate) fn add_xml(
         &mut self,
         path: &str,

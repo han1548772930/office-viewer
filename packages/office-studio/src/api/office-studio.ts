@@ -1,7 +1,7 @@
 import { createPinia } from 'pinia'
 import { prepareDocumentSnapshotInput, type DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import type { Pinia } from 'pinia'
-import { shallowReactive, watch } from 'vue'
+import { shallowReactive, shallowRef, watch } from 'vue'
 import { OfficeRegionalSettings } from '../i18n/regional-settings.ts'
 import type { ChartModel, CellRange, DocumentModel, OfficeKind, PivotAggregation, PivotDateGroupType, PivotDateGroupingMode, PivotFieldArea, PivotFieldFilter, PivotManualGroup, PivotNumberGroup, PivotTableOptions, SheetFilterCriteria, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetSortCriterion, SheetSlicerConnections, SlicerTimelineRange, WorkbookModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -265,6 +265,8 @@ export interface OfficeStudioOptions {
   chartStatisticsOptions?: ChartStatisticsServiceOptions
   slicerOptions?: SlicerMemberQueryOptions
   currentUserId?: string
+  /** A standalone workbench may bind its initial identity on the first verified service login. */
+  bindServerIdentityOnFirstLogin?: boolean
   /** Local permission-rule manager. Defaults to currentUserId and is not server authorization. */
   permissionAdminUserId?: string
   /** Inject font measurement for deterministic/headless axis layout. Browser defaults to shared Canvas metrics. */
@@ -341,8 +343,10 @@ export class OfficeStudio {
   readonly numericIndexService: NumericIndexService
   readonly chartStatisticsService: ChartStatisticsService
   readonly slicerMemberQueryService: SlicerMemberQueryService
-  readonly currentUserId: string
-  readonly permissionAdminUserId: string
+  private readonly localUserId: string
+  private readonly localPermissionAdminUserId?: string
+  private readonly bindServerIdentityOnFirstLogin: boolean
+  private readonly authenticatedUserId = shallowRef<string>()
   readonly sheetTextMeasure: SheetTextMeasure
   private readonly workbooks = new Map<string, WorkbookModel>()
   private readonly documents = new Map<string, DocumentModel>()
@@ -374,7 +378,7 @@ export class OfficeStudio {
   private pendingSheetSelection: { unitId: string; sheetId: string } | undefined
   private readonly pendingDocumentInputPublications = new Set<string>()
   private readonly contentWriteGuards = new Map<string, Set<(candidate?: WorkbookModel | DocumentModel) => void>>()
-  private readonly outputPermissionGuards = new Map<string, Set<(action: 'export' | 'print') => void>>()
+  private readonly outputPermissionGuards = new Map<string, Set<(action: 'export' | 'print' | 'copy') => void>>()
   private readonly contentPublications = new Map<string, 'workbook' | 'document'>()
   private contentPublicationScheduled = false
   private publishedSheetSelection: { unitId: string; sheetId: string; selection: ApiSheetSelection | null } | undefined
@@ -404,8 +408,9 @@ export class OfficeStudio {
     if (workbook.id === document.id) throw new TypeError('工作簿与文档必须使用不同标识，不能共用内容历史。')
     this._activeWorkbookId = workbook.id!
     this._activeDocumentId = document.id!
-    this.currentUserId = options.currentUserId?.trim() || 'local-user'
-    this.permissionAdminUserId = options.permissionAdminUserId?.trim() || this.currentUserId
+    this.localUserId = options.currentUserId?.trim() || 'local-user'
+    this.localPermissionAdminUserId = options.permissionAdminUserId?.trim() || undefined
+    this.bindServerIdentityOnFirstLogin = options.bindServerIdentityOnFirstLogin === true && !options.currentUserId?.trim()
     workbook.activeSheetId = this.activeWorksheetIdForView(workbook)
     this.sheetTextMeasure = options.sheetTextMeasure ?? measureSpreadsheetText
     this.workbooks.set(workbook.id!, workbook)
@@ -536,6 +541,17 @@ export class OfficeStudio {
   get activeWorkbookId(): string { return this._activeWorkbookId }
   get activeDocumentId(): string { return this._activeDocumentId }
   get isDisposed(): boolean { return this.disposed }
+  get currentUserId(): string { return this.authenticatedUserId.value ?? this.localUserId }
+  get permissionAdminUserId(): string { return this.localPermissionAdminUserId ?? this.currentUserId }
+  get needsServerIdentity(): boolean { return this.bindServerIdentityOnFirstLogin && !this.authenticatedUserId.value }
+
+  /** Binds a verified service user before any collaboration session starts. */
+  bindAuthenticatedServerIdentity(userId: string): boolean {
+    this.assertAlive()
+    if (!userId.trim()) return false
+    if (this.needsServerIdentity) this.authenticatedUserId.value = userId
+    return this.currentUserId === userId
+  }
   getInstanceSheetWatermark(): SheetWatermarkModel | null | undefined { return this.instanceSheetWatermark.snapshot() }
   get instanceSheetWatermarkGeneration(): number { return this.instanceSheetWatermark.generation }
   setInstanceSheetWatermark(value: SheetWatermarkModel | null | undefined): void {
@@ -780,11 +796,16 @@ export class OfficeStudio {
     return { dispose: () => { guards.delete(guard); if (!guards.size && this.contentWriteGuards.get(unitId) === guards) this.contentWriteGuards.delete(unitId) } }
   }
   private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel): void { for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate) }
-  registerOutputPermissionGuard(unitId: string, guard: (action: 'export' | 'print') => void): Disposable {
+  registerOutputPermissionGuard(unitId: string, guard: (action: 'export' | 'print') => void, copyGuard?: () => void): Disposable {
     this.assertAlive()
-    const guards = this.outputPermissionGuards.get(unitId) ?? new Set<(action: 'export' | 'print') => void>()
-    guards.add(guard); this.outputPermissionGuards.set(unitId, guards)
-    return { dispose: () => { guards.delete(guard); if (!guards.size && this.outputPermissionGuards.get(unitId) === guards) this.outputPermissionGuards.delete(unitId) } }
+    const guards = this.outputPermissionGuards.get(unitId) ?? new Set<(action: 'export' | 'print' | 'copy') => void>()
+    const check = (action: 'export' | 'print' | 'copy') => action === 'copy' ? copyGuard?.() : guard(action)
+    guards.add(check); this.outputPermissionGuards.set(unitId, guards)
+    return { dispose: () => { guards.delete(check); if (!guards.size && this.outputPermissionGuards.get(unitId) === guards) this.outputPermissionGuards.delete(unitId) } }
+  }
+  assertCanCopyContent(unitId: string): void {
+    this.assertAlive()
+    for (const guard of this.outputPermissionGuards.get(unitId) ?? []) guard('copy')
   }
   getSynchronizedContent(unitId: string): SyncRecord {
     this.assertAlive()

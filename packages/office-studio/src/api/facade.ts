@@ -3285,6 +3285,7 @@ export class FDocument {
     return this.getParagraphs(segmentId).at(-1)!
   }
   getModel(): DocumentModel { return this.model() }
+  assertCanCopyContent(): void { this.api.assertCanCopyContent(this.id) }
   /** Bind the actual renderer; public TOC commands await this layout instead of estimating pages. */
   bindTocLayout(provider: DocumentTocLayoutProvider): DocumentTocLayoutHandle { return bindDocumentTocLayout(this.api, this.id, provider) }
   bindTocDialogEditor(editor: DocumentTocDialogEditor): DocumentTocDialogEditorHandle { return bindDocumentTocDialogEditor(this.api, this.id, editor) }

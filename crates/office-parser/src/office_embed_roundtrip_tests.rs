@@ -27,7 +27,8 @@ fn parsed(bytes: &[u8], file_name: &str) -> Value {
 
 #[test]
 fn document_embedding_uses_an_internal_relationship_and_a_native_paragraph_bookmark() {
-    let anchor = json!({"version":1, "embeddingId":"关系😀", "childId":"book<&"});
+    let anchor = json!({"version":1, "embeddingId":"关系😀", "childId":"book<&",
+        "parentUnitId":"source-parent", "displayTarget":{"subUnitId":"worksheet<&"}});
     let document = json!({
         "kind":"document", "id":"reference-doc", "name":"Embedded",
         "blocks":[
@@ -39,10 +40,19 @@ fn document_embedding_uses_an_internal_relationship_and_a_native_paragraph_bookm
     });
     let (bytes, _) = office_writer::export_docx_bytes(&document.to_string()).expect("DOCX exports");
     let relationships = text_part(&bytes, "word/_rels/document.xml.rels");
-    assert!(relationships.contains(DOCX_RELATIONSHIP), "main story owns the anchor registry");
-    assert!(text_part(&bytes, DOCX_PART).contains("book&lt;&amp;"), "XML attributes are escaped");
+    assert!(
+        relationships.contains(DOCX_RELATIONSHIP),
+        "main story owns the anchor registry"
+    );
+    assert!(
+        text_part(&bytes, DOCX_PART).contains("book&lt;&amp;"),
+        "XML attributes are escaped"
+    );
     let payload = parsed(&bytes, "embedded.docx");
-    let bookmark = payload["blocks"].as_array().expect("body blocks loaded").iter()
+    let bookmark = payload["blocks"]
+        .as_array()
+        .expect("body blocks loaded")
+        .iter()
         .filter_map(|block| block["details"]["bookmarks"].as_array())
         .flatten()
         .filter_map(|bookmark| bookmark["name"].as_str())
@@ -69,18 +79,39 @@ fn worksheet_tab_uses_local_names_and_the_drawing_has_an_independent_native_exte
     });
     let (bytes, _) = office_writer::export_xlsx_bytes(&workbook.to_string()).expect("XLSX exports");
     let drawing = text_part(&bytes, "xl/drawings/drawing1.xml");
-    assert!(drawing.contains(NAMESPACE), "independent DrawingML anchor identifies the embed");
+    assert!(
+        drawing.contains(NAMESPACE),
+        "independent DrawingML anchor identifies the embed"
+    );
     let payload = parsed(&bytes, "embedded.xlsx");
-    let mut chunks = payload["localDefinedNames"].as_array().expect("worksheets have local names")
-        .iter().filter(|entry| entry["sheet"] == "Tab").collect::<Vec<_>>();
-    chunks.sort_by_key(|entry| entry["name"].as_str());
-    assert!(chunks.len() >= 2, "large UTF-8 anchors are split into valid formula lengths");
-    let encoded = chunks.iter().map(|entry| {
-        entry["refersTo"].as_str().expect("local name is a string formula")
-            .trim_start_matches('=').trim_matches('"')
-    }).collect::<String>();
-    let anchor: Value = serde_json::from_slice(&document_custom_xml::decode_resource(&encoded).expect("valid base64"))
-        .expect("anchor serializes as JSON");
+    let mut chunks = payload["localDefinedNames"]
+        .as_array()
+        .expect("worksheets have local names")
+        .iter()
+        .filter(|entry| entry["sheet"] == "Tab")
+        .collect::<Vec<_>>();
+    chunks.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    assert!(
+        chunks.len() >= 2,
+        "large UTF-8 anchors are split into valid formula lengths"
+    );
+    let encoded = chunks
+        .iter()
+        .map(|entry| {
+            entry["refersTo"]
+                .as_str()
+                .expect("local name is a string formula")
+                .trim_start_matches('=')
+                .trim_matches('"')
+        })
+        .collect::<String>();
+    let anchor: Value = serde_json::from_slice(
+        &document_custom_xml::decode_resource(&encoded).expect("valid base64"),
+    )
+    .expect("anchor serializes as JSON");
     assert_eq!(anchor, sheet_anchor);
-    assert_eq!(payload["sheets"][0]["shapes"][0]["metadata"]["officeEmbeddedSheetDrawing"], drawing_anchor);
+    assert_eq!(
+        payload["sheets"][0]["shapes"][0]["metadata"]["officeEmbeddedSheetDrawing"],
+        drawing_anchor
+    );
 }

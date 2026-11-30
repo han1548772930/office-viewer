@@ -72,6 +72,33 @@ fn checkbox_multi_selection_and_prompt_only_rules_keep_their_product_types() {
 }
 
 #[test]
+fn json_inline_choices_write_a_standard_excel_literal_and_preserve_the_author_rule() {
+    let labels = vec!["Red", "Green", "Embedded \"quote\""];
+    let formula = serde_json::to_string(&labels).unwrap();
+    let rule = json!({"id":"json", "type":"listMultiple", "formula1":formula, "formula2":"#ff0000,#00ff00,",
+        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]});
+    let bytes = export(json!([rule.clone()]));
+    assert!(worksheet(&bytes).contains("<formula1>&quot;Red,Green,Embedded &quot;&quot;quote&quot;&quot;&quot;</formula1>"));
+    let restored = parsed(&bytes);
+    let restored = &restored["payload"]["data"]["sheets"][0]["dataValidations"][0];
+    for field in ["id", "type", "formula1", "formula2", "ranges"] {
+        assert_eq!(restored[field], rule[field], "{field}");
+    }
+}
+
+#[test]
+fn inline_labels_that_excel_cannot_represent_still_reopen_with_each_exact_json_label() {
+    let formula = serde_json::to_string(&["Green, dark", "Line\nbreak"]).unwrap();
+    let rule = json!({"id":"special", "type":"list", "formula1":formula,
+        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]});
+    let workbook = json!({"kind":"workbook","sheets":[{"id":"data","name":"Data","cells":{},"dataValidations":[rule.clone()]}]});
+    let (bytes, warnings) = office_writer::export_xlsx_bytes(&workbook.to_string()).unwrap();
+    assert!(warnings.iter().any(|warning| warning.code == "DATA_VALIDATION_INLINE_LIST_FALLBACK"));
+    let reopened = parsed(&bytes);
+    assert_eq!(reopened["payload"]["data"]["sheets"][0]["dataValidations"][0]["formula1"], rule["formula1"]);
+}
+
+#[test]
 fn externally_changed_standard_formula_invalidates_the_original_model_snapshot() {
     let bytes = export(json!([anchored()]));
     let changed = rewrite(&bytes, |xml| {

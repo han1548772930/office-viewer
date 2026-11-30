@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentPoint } from '../model/document-model'
 import { createRun, sameTarget, targetKey } from '../model/document-model'
 import { sameDocumentBlockHost } from '../model/document-block-host'
-import { layoutDocumentWithNotes } from './document-note-layout'
+import { layoutDocumentWithNotes, type DocumentPaginationProgress } from './document-note-layout'
 import { documentHeadingVisibility } from '../headings/heading-collapse'
 import { paragraphListMarkers } from '../model/document-lists'
 import { intersectTableRect } from './document-table-measurement'
@@ -13,10 +13,44 @@ export type { DocumentLayout, LayoutCell, LayoutColumn, LayoutDivider, LayoutFlo
 export { PAGE_GAP, PAGE_INSET, STORY_LINE_HEIGHT } from './document-layout-types'
 export { createTextMeasurer, runFont } from './document-text-layout'
 
-export function layoutDocument(model: DocumentModel, measurer: LayoutMeasurer): DocumentLayout {
+function documentLayoutSteps(model: DocumentModel, measurer: LayoutMeasurer): Generator<DocumentPaginationProgress, DocumentLayout> {
   const visibility = documentHeadingVisibility(model)
   return visibility.blocks === model.blocks ? layoutDocumentWithNotes(model, measurer)
     : layoutDocumentWithNotes({ ...model, blocks: visibility.blocks }, measurer, paragraphListMarkers(model.blocks))
+}
+
+export function layoutDocument(model: DocumentModel, measurer: LayoutMeasurer): DocumentLayout {
+  const steps = documentLayoutSteps(model, measurer)
+  for (let step = steps.next(); ; step = steps.next()) {
+    if (step.done) return step.value
+  }
+}
+
+export interface DocumentLayoutScheduling {
+  checkCurrent(): void
+  onProgress?(progress: DocumentPaginationProgress): void
+  sliceBudgetMs?: number
+}
+
+/** Yield only at completed block boundaries. A provisional note-layout pass
+ * stays private until references and page reservations settle. */
+export async function layoutDocumentCooperatively(model: DocumentModel, measurer: LayoutMeasurer,
+  scheduling: DocumentLayoutScheduling): Promise<DocumentLayout> {
+  scheduling.checkCurrent()
+  const budget = scheduling.sliceBudgetMs ?? 8
+  let limit = performance.now() + budget
+  const steps = documentLayoutSteps(model, measurer)
+  for (let step = steps.next(); ; step = steps.next()) {
+    if (step.done) {
+      scheduling.checkCurrent()
+      return step.value
+    }
+    if (performance.now() < limit) continue
+    scheduling.onProgress?.(step.value)
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    scheduling.checkCurrent()
+    limit = performance.now() + budget
+  }
 }
 
 export function lineForPoint(layout: DocumentLayout, point: DocumentPoint): LayoutLine | undefined {

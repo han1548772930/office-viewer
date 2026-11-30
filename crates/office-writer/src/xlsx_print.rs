@@ -186,10 +186,54 @@ fn contains_header_picture(source: &str) -> bool {
     let mut chars = source.chars();
     while let Some(ch) = chars.next() { if ch == '&' && chars.next() == Some('G') { return true; } } false
 }
-pub(super) fn sheet_properties(sheet: &SheetInput, original: String) -> Result<String, ExportError> {
-    let Some(source) = &sheet.print_projection else { return Ok(original); }; let Some(node) = source.node("pageSetUpPr").map_err(ExportError::invalid)? else { return Ok(original); };
-    let mut root = if original.is_empty() { Element::new(MAIN_NAMESPACE,"sheetPr") } else { xml::parse(&original).map_err(ExportError::invalid)? };
-    root.replace_children(|v| v.is_main("pageSetUpPr"),vec![node]); root.order_children(&["tabColor","outlinePr","pageSetUpPr"]); Ok(root.render())
+pub(super) fn sheet_properties(
+    sheet: &SheetInput,
+    original: String,
+) -> Result<String, ExportError> {
+    let print = sheet
+        .print_projection
+        .as_ref()
+        .map(|source| source.node("pageSetUpPr"))
+        .transpose()
+        .map_err(ExportError::invalid)?
+        .flatten();
+    let mut tab = Element::new(MAIN_NAMESPACE, "tabColor");
+    if let Some(color) = sheet
+        .tab_color
+        .as_deref()
+        .filter(|color| !color.trim().is_empty())
+    {
+        let rgb = super::normalize_color(color);
+        if rgb != "none" {
+            tab.set_attr("rgb", rgb);
+        }
+    } else if let Some(native) = sheet
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("nativeTabColor"))
+    {
+        for key in ["rgb", "theme", "indexed", "tint", "auto"] {
+            if let Some(value) = native.get(key).and_then(Value::as_str) {
+                tab.set_attr(key, value);
+            }
+        }
+    }
+    if print.is_none() && tab.attrs.is_empty() {
+        return Ok(original);
+    }
+    let mut root = if original.is_empty() {
+        Element::new(MAIN_NAMESPACE, "sheetPr")
+    } else {
+        xml::parse(&original).map_err(ExportError::invalid)?
+    };
+    if let Some(node) = print {
+        root.replace_children(|v| v.is_main("pageSetUpPr"), vec![node]);
+    }
+    if !tab.attrs.is_empty() {
+        root.replace_children(|v| v.is_main("tabColor"), vec![tab]);
+    }
+    root.order_children(&["tabColor", "outlinePr", "pageSetUpPr"]);
+    Ok(root.render())
 }
 pub(super) fn worksheet_xml(sheet: &SheetInput) -> String {
     let Some(source) = &sheet.print_projection else { return String::new(); };

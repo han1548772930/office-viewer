@@ -9,6 +9,7 @@ let apiModule
 let chartEngine
 let pivotPanelState
 let pivotEngine
+let workbookNormalizer
 
 beforeAll(async () => {
   server = await createServer({
@@ -22,6 +23,7 @@ beforeAll(async () => {
   chartEngine = await server.ssrLoadModule('/packages/office-studio/src/features/charts/chart-engine.ts')
   pivotPanelState = await server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-panel-state.ts')
   pivotEngine = await server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-engine.ts')
+  workbookNormalizer = await server.ssrLoadModule('/packages/office-studio/src/parser/workbookNormalizer.ts')
 })
 
 afterAll(async () => {
@@ -279,6 +281,64 @@ test('generic custom data managers supply field names and a typed record predica
     assert.equal(generic.getNameWithColumnIndex(0), 'Territory')
     assert.deepEqual(generic.getPivotSourceData()[0], ['Region', 'Sales'])
     assert.deepEqual(generic.getResultByCalculate().dataArr.slice(1), [['West', 40]])
+  } finally { studio.dispose() }
+})
+
+test('generic partitions advance at subtotals even when those rows are hidden and respect the report totals options', () => {
+  const { studio, officeApi } = setup()
+  try {
+    const pivot = officeApi.generatePivotTable([
+      ['Region', 'Product', 'Sales'], ['North', 'A', 12], ['North', 'B', 18], ['South', 'A', 20], ['South', 'B', 30],
+    ])
+    pivot.addFieldWithName('Region', 'row')
+    pivot.addFieldWithName('Product', 'row')
+    pivot.addValueFieldWithName('Sales', { format: '0.00' })
+    const withoutTotals = pivot.getResultByCalculate()
+    assert.deepEqual(withoutTotals.dataArrWithSplit.map(block => block.slice(1).map(row => row[2])), [
+      ['12.00', '18.00'],
+      ['20.00', '30.00'],
+    ])
+    const withTotals = pivot.getResultByCalculate({ showRowSubTotal: true, showRowGrandTotal: true })
+    assert.deepEqual(withTotals.dataArrWithSplit.map(block => block.at(-1)[2]), ['30.00', '50.00', '80.00'])
+    pivot.setOptions({ showRowSubtotals: false, showRowGrandTotal: false })
+    const disabled = pivot.getResultByCalculate({ showRowSubTotal: true, showRowGrandTotal: true })
+    assert.deepEqual(disabled.dataArrWithSplit, [withoutTotals.dataArr])
+  } finally { studio.dispose() }
+})
+
+test('native pivot output is rebound on reopen and can be refreshed without clearing adjacent workbook content', async () => {
+  const cells = rows => rows.flatMap((values, row) => values.map((value, col) => ({ row, col, value })))
+  const model = workbookNormalizer.normalizeWorkbook({ fileName: 'native-pivot.xlsx', format: 'xlsx', parserVersion: 'fixture',
+    payload: { data: {
+      sheets: [
+        { name: 'Data', cells: cells([['Group', 'Amount'], ['A', 5], ['B', 7]]) },
+        { name: 'Report', cells: [...cells([['Group', 'Amount'], ['A', 5], ['B', 7], ['Grand total', 12]]),
+          { row: 0, col: 2, value: 'Adjacent' }] },
+      ],
+      pivotTables: [{
+        id: 'native-report', source: { sheetName: 'Data', range: { startRow: 0, startCol: 0, endRow: 2, endCol: 1 } },
+        anchor: { subUnitId: 'Report', row: 0, col: 0 }, outputRange: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 },
+        fields: [
+          { id: '0', name: 'Group', sourceColumn: 0, area: 'row', position: 0 },
+          { id: '1', name: 'Amount', sourceColumn: 1, area: 'value', position: 0, aggregation: 'sum' },
+        ],
+      }],
+    } } })
+  const pivot = model.pivotTables[0], report = model.sheets.find(sheet => sheet.name === 'Report')
+  assert.equal(report.cells['1:1'].metadata.pivotTableId, pivot.id)
+  assert.equal(report.cells['0:2'].metadata.pivotTableId, undefined)
+  assert.equal(pivot.generatedCellKeys.length, 8)
+  const studio = new apiModule.OfficeStudio({ workbook: model })
+  try {
+    const workbook = apiModule.FOffice.newAPI(studio).getActiveWorkbook()
+    const opened = workbook.getPivotTableById(pivot.id)
+    assert.deepEqual(opened.drillDown(1, 1).rows, [['A', 5]])
+    workbook.getSheetByName('Data').getRange('B2').setValue(11)
+    await opened.refresh()
+    assert.deepEqual(opened.getData()[1], ['A', 11])
+    assert.equal(workbook.getSheetByName('Report').getRange('C1').getValue(), 'Adjacent')
+    workbook.undo()
+    assert.deepEqual(opened.getData()[1], ['A', 5])
   } finally { studio.dispose() }
 })
 

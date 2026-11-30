@@ -98,7 +98,7 @@ test('multiple choices commit immediately in candidate order, rebase one owner a
     assert.deepEqual(owner.selected, ['Red']); assert.equal(owner.multiple, true)
     assert.equal((await owner.chooseList(['Green, dark', 'Red'])).accepted, true); assert.equal(owner.visible, true)
     assert.equal(h.controller.popup.value, owner); assert.deepEqual(owner.selected, ['Red', 'Green, dark']); assert.equal(h.count(), 1)
-    assert.equal((await owner.chooseList(['Green, dark'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, '"Green, dark"')
+    assert.equal((await owner.chooseList(['Green, dark'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, '["Green, dark"]')
     assert.deepEqual(owner.selected, ['Green, dark']); assert.equal(h.count(), 2); assert.equal(owner.visible, true); assert.equal(entry.open(), false)
     owner.setOpen(false); owner.afterOpenChange(false); await nextTick(); assert.equal(h.focused.length, 1)
     const reopened = h.open(); assert.deepEqual(reopened.selected, ['Green, dark']); assert.equal(h.count(), 2)

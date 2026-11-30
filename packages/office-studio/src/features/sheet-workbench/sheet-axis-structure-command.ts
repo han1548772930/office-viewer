@@ -11,6 +11,7 @@ import { assertSheetCommandRanges, assertSheetRangesEditable, normalizeSheetComm
 import { transformWorkbookAxisResources } from './sheet-axis-structure-resources.ts'
 import { refreshWorkbookCellStyles, transformSheetDefaultStyles } from './sheet-style-inheritance.ts'
 import { transformSheetPublicAxisSources } from './sheet-public-axis.ts'
+import { transformSheetAxisIdentities } from './sheet-axis-identities.ts'
 import { transformSheetRangeThemeRules } from './sheet-range-theme-model.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { assertFormulaSpillAxisEdit } from './sheet-formula-spill-protection.ts'
@@ -216,6 +217,7 @@ export function planWorkbookAxisStructureCommand(model: WorkbookModel, sheetId: 
     transformSheetDefaultStyles(sheet, edit, edit.kind === 'insert' ? Math.max(0, Math.min(currentCount - 1,
       edit.start - (insertionStyle === 'after' ? 1 : 0))) : undefined)
     transformSheetPublicAxisSources(sheet, edit)
+    transformSheetAxisIdentities(sheet, edit)
     transformSheetRangeThemeRules(sheet, edit)
     sheet.cells = transformed.cells
     sheet.mergedRanges = merges

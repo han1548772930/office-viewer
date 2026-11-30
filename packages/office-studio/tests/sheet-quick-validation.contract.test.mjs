@@ -38,7 +38,7 @@ test('quick checkbox, dropdown and date presets create rules over all selected r
     dropdownValues: [' Red ', 'Green, dark', 'It"s blue', ''],
   })
   assert.equal(dropdown.type, 'list')
-  assert.equal(dropdown.formula1, '"Red,"Green, dark","It""s blue""')
+  assert.deepEqual(JSON.parse(dropdown.formula1), ['Red', 'Green, dark', 'It"s blue'])
   assert.equal(dropdown.renderMode, 'custom')
 
   const date = quickValidation.createQuickSheetDataValidationRule('date', ranges)
@@ -157,7 +157,7 @@ for (const source of ['inline', 'reference']) {
       assert.deepEqual(sheet.getCellValidationOptions(0, 1), values)
       const target = { unitId: book.getId(), sheetId: sheet.getSheetId(), row: 0, column: 1 }
       for (const selected of [[values[1]], [values[2]], [values[3]], values, ['red', 'green, DARK', 'it"s BLUE']]) {
-        const csv = validationEngine.serializeValidationListItems(selected).slice(1, -1)
+        const csv = validationEngine.serializeValidationListCsv(selected)
         assert.equal(office.executeCommandSync('sheet.command.commit-cell-input', { ...target, input: csv }).accepted, true)
         assert.equal(sheet.getRange('B1').getValue(), csv)
         assert.deepEqual(sheet.getDataValidationErrors('B1'), [])
@@ -170,11 +170,11 @@ for (const source of ['inline', 'reference']) {
       assert.equal(sheet.getDataValidationErrors('B1').length, 1)
       const beforeInvalid = JSON.stringify(book.save())
       const rejected = office.executeCommandSync('sheet.command.commit-cell-input', {
-        ...target, input: validationEngine.serializeValidationListItems(['Green, dark']).slice(1, -1),
+        ...target, input: validationEngine.serializeValidationListCsv(['Green, dark']),
       })
       assert.equal(rejected.accepted, false)
       assert.equal(JSON.stringify(book.save()), beforeInvalid)
-      const nextValue = validationEngine.serializeValidationListItems(['It"s blue', 'Approved']).slice(1, -1)
+      const nextValue = JSON.stringify(['It"s blue', 'Approved'])
       assert.equal(office.executeCommandSync('sheet.command.commit-cell-input', { ...target, input: nextValue }).accepted, true)
       assert.equal(studio.editor.history.units[book.getId()].undo.length, 2)
       book.undo()

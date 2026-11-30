@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { layoutDocument, layoutDocumentCooperatively } from '../src/features/document/layout/document-layout.ts'
+import { DocumentTextPreparation } from '../src/features/document/layout/document-text-preparation.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
 import {
   calculateDocumentTextStatistics,
@@ -36,4 +37,76 @@ test('aborting replaced statistics suppresses the prior document result', async 
   const counting = calculateDocumentTextStatistics(['old '.repeat(10_000)], 'en-US', controller.signal)
   controller.abort(new DOMException('Selection changed', 'AbortError'))
   await assert.rejects(counting, { name: 'AbortError' })
+})
+
+test('cooperative pagination publishes completed blocks and uses the same physical pages', async () => {
+  const model = createBlankDocument()
+  model.blocks = [createParagraph('first page'), { ...createParagraph(''), type: 'pageBreak', runs: [] }, createParagraph('second page')]
+  const measurer = { measure: value => value.length * 8 }
+  const progress = [], expected = layoutDocument(model, measurer)
+  const result = await layoutDocumentCooperatively(model, measurer, {
+    checkCurrent() {},
+    onProgress: value => progress.push(value),
+    sliceBudgetMs: 0,
+  })
+  assert.equal(result.pages.length, 2)
+  assert.deepEqual(result.pages, expected.pages)
+  assert.deepEqual(result.lines, expected.lines)
+  assert.deepEqual(progress, [0, 1, 2, 3].map(completed => ({ completed, total: 3 })))
+})
+
+test('cooperative pagination stops at the next block after invalidation', async () => {
+  const model = createBlankDocument()
+  model.blocks = ['keep', 'drop', 'later'].map(value => createParagraph(value))
+  const measured = [], progress = []
+  let active = true
+  const pending = layoutDocumentCooperatively(model, { measure: value => { measured.push(value); return value.length * 8 } }, {
+    checkCurrent() { if (!active) throw new Error('layout replaced') },
+    onProgress(value) {
+      progress.push(value.completed)
+      if (value.completed === 1) active = false
+    },
+    sliceBudgetMs: 0,
+  })
+  await assert.rejects(pending, /layout replaced/)
+  assert.deepEqual(progress, [0, 1])
+  assert.ok(measured.length > 0)
+  assert.ok(measured.every(value => !value.includes('later')))
+})
+
+test('layout progress reports accepted paragraph batches and rejects counts from a canceled result', async () => {
+  for (const canceled of [false, true]) {
+    let release
+    const progress = [], controller = new AbortController()
+    const client = { submit(input, options) {
+      return { promise: new Promise(resolve => {
+        release = () => resolve({
+          documentId: options.documentId, modelRevision: options.modelRevision,
+          output: { kind: 'documentBidi', levels: new Uint8Array(input.text.length), baseLevels: new Uint8Array(input.text.length),
+            paragraphLevels: new Uint8Array(input.directions.length) },
+        })
+      }) }
+    } }
+    const preparation = new DocumentTextPreparation(client)
+    try {
+      const pending = preparation.layout(measurer => [measurer.bidi('one'), measurer.bidi('two')], { measure: () => 8 }, {
+        documentId: 'progress', modelRevision: 1, signal: controller.signal, onProgress: value => progress.push(value),
+      })
+      assert.equal(typeof release, 'function')
+      assert.deepEqual(progress, [undefined, { phase: 'bidi', completed: 0, total: 2 }])
+      if (canceled) controller.abort()
+      release()
+      if (canceled) {
+        await assert.rejects(pending, { code: 'DOC_TEXT_CANCELLED' })
+        assert.deepEqual(progress, [undefined, { phase: 'bidi', completed: 0, total: 2 }])
+      } else {
+        assert.deepEqual((await pending).map(value => value.text), ['one', 'two'])
+        assert.deepEqual(progress, [
+          undefined, { phase: 'bidi', completed: 0, total: 2 }, { phase: 'bidi', completed: 2, total: 2 }, undefined,
+        ])
+      }
+    } finally {
+      preparation.dispose()
+    }
+  }
 })

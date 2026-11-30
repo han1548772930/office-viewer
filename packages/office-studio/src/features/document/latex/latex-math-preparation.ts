@@ -6,6 +6,7 @@ import type { DocumentMathVector } from './latex-mathjax-types'
 export interface DocumentMathPreparationOptions {
   documentId: string; modelRevision: number; signal?: AbortSignal; isCurrent?(): boolean; deadline?: number
   onMathMetrics?(metrics: DocumentMathWorkerReply['metrics']): void
+  onProgress?(completed: number, total: number): void
 }
 type MathError = { message: string; offset: number }
 type PreparedMath = { bytes: number } & ({ vector: DocumentMathVector } | { error: MathError })
@@ -75,6 +76,7 @@ export class DocumentMathPreparation {
   async prepare(options: DocumentMathPreparationOptions): Promise<void> {
     this.current(options)
     const items = [...this.pending.values()]
+    if (items.length) options.onProgress?.(0, items.length)
     for (let start = 0; start < items.length;) {
       this.current(options)
       let end = start, bytes = 0
@@ -104,6 +106,7 @@ export class DocumentMathPreparation {
       }
       options.onMathMetrics?.(response.metrics)
       start = end
+      options.onProgress?.(start, items.length)
       await new Promise<void>(resolve => setTimeout(resolve, 0)); this.current(options)
     }
   }

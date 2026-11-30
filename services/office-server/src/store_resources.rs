@@ -46,8 +46,9 @@ pub(super) fn transform_comment_anchors(
     for data in rows {
         let mut comment: Comment = serde_json::from_str(&data)?;
         let Some(anchor) = comment.anchor.as_mut() else { continue };
-        if anchor.orphaned { continue; }
+        let was_orphaned = anchor.orphaned;
         comment_anchors::transform(anchor, before, after, changes);
+        if was_orphaned && anchor.orphaned { continue; }
         comment.source_revision = source_revision;
         connection.execute(
             "UPDATE comments SET data=? WHERE unit_id=? AND comment_id=?",
@@ -315,6 +316,34 @@ impl Store {
             snapshot,
         })
     }
+    /// Resolve the active relationship and list its visible worksheet targets.
+    pub fn embedding_targets(&self, unit: &str, user: &str, embedding_id: &str) -> Result<Value> {
+        let mut embedding = self.embedding(unit, user, embedding_id)?;
+        let model = match embedding.snapshot.take() {
+            Some(model) => model,
+            None => self.snapshot(&embedding.child_id, user, None)?.model,
+        };
+        let mut worksheets = Vec::new();
+        if model["kind"] == "workbook" {
+            for sheet in model["sheets"].as_array().into_iter().flatten() {
+                let hidden = &sheet["metadata"]["hiddenState"];
+                if sheet["visible"].as_bool() == Some(false)
+                    || matches!(hidden.as_str(), Some("hidden" | "veryHidden"))
+                    || matches!(hidden.as_u64(), Some(1 | 2))
+                {
+                    continue;
+                }
+                if let (Some(id), Some(name)) = (sheet["id"].as_str(), sheet["name"].as_str()) {
+                    worksheets.push(json!({ "subUnitId": id, "name": name }));
+                }
+            }
+        }
+        Ok(json!({
+            "protocolVersion": PROTOCOL_VERSION, "unitId": unit, "embedding": embedding,
+            "worksheets": worksheets,
+        }))
+    }
+
     pub fn set_embedding(
         &self,
         unit: &str,

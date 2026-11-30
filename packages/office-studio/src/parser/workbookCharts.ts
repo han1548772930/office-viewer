@@ -27,12 +27,14 @@ export interface WorkbookChartImport {
    * reject unresolved objects instead of silently writing a chart-free file. */
   unresolved: UnresolvedOfficeChart[]
   ownedPivotHelpers?: Array<{ sheetId: string; reportId: string }>
+  pivotProjectionHelpers?: string[]
 }
 
 export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly SpreadsheetSheet[], pivots: readonly PivotTableModel[],
   readOwnedReport?: (source: unknown, native: PivotTableModel) => PivotTableModel | undefined): WorkbookChartImport {
   const charts: ChartModel[] = [], unresolved: UnresolvedOfficeChart[] = []
   const ownedPivotHelpers: NonNullable<WorkbookChartImport['ownedPivotHelpers']> = []
+  const pivotProjectionHelpers: string[] = []
   for (const [sheetIndex, sheetValue] of array(rawSheets).entries()) {
     const host = sheets[sheetIndex]
     if (!host) continue
@@ -64,6 +66,12 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
           codes.push(reason)
         }
         let ownedHelper: SpreadsheetSheet | undefined
+        const projection = pivot && array(authored.helperSheets).some(value => {
+          const owner = record(value)
+          return typeof owner.key === 'string' && /^\d+$/.test(owner.key) && owner.name === `__ov_chart_pivot_${owner.key}`
+            && sheets.some(sheet => sheet.id === chart.source.sheetId && !sheet.visible && sheet.name === owner.name
+              && sheet.cells['0:0']?.value === `office-studio:chart-helper:v1:${owner.key}`)
+        })
         if (pivot) {
           const helper = readOwnedPivotHelper(chart, authored.ownedPivot, sheets, pivot)
           if (helper) {
@@ -90,7 +98,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
           const frame = drawingAffineFrame(chart.drawingGeometry)
           chart.position = { x: frame.left, y: frame.top }; chart.size = { width: frame.width, height: frame.height }
         }
-        restoreHelperOwnership(authored.helperSheets, chart, sheets)
+        const helperIds = restoreHelperOwnership(authored.helperSheets, chart, sheets)
         const source = sheets.find(sheet => sheet.id === chart.source.sheetId)
         if (source) {
           source.rowCount = Math.max(source.rowCount, chart.source.range.endRow + 1)
@@ -100,6 +108,7 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         if (codes.length) differences[chart.id] = { index, reasons: [...new Set(codes)] }
         charts.push(chart)
         if (ownedHelper && pivot) ownedPivotHelpers.push({ sheetId: ownedHelper.id, reportId: pivot.id })
+        if (ownedHelper || projection) pivotProjectionHelpers.push(...helperIds)
       } catch (error) {
         unresolved.push({ sheetId: host.id, index, reason: error instanceof Error ? error.message : 'CHART_IMPORT_INVALID' })
       }
@@ -107,7 +116,8 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
     if (Object.keys(differences).length) host.metadata.officeChartDifferences = differences
     else delete host.metadata.officeChartDifferences
   }
-  return { charts, unresolved, ...(ownedPivotHelpers.length ? { ownedPivotHelpers } : {}) }
+  return { charts, unresolved, ...(ownedPivotHelpers.length ? { ownedPivotHelpers } : {}),
+    ...(pivotProjectionHelpers.length ? { pivotProjectionHelpers } : {}) }
 }
 
 function readOwnedPivotHelper(chart: ChartModel, value: unknown, sheets: readonly SpreadsheetSheet[], pivot: PivotTableModel): SpreadsheetSheet | undefined {
@@ -121,7 +131,8 @@ function readOwnedPivotHelper(chart: ChartModel, value: unknown, sheets: readonl
   return sheet
 }
 
-function restoreHelperOwnership(value: unknown, chart: ChartModel, sheets: readonly SpreadsheetSheet[]): void {
+function restoreHelperOwnership(value: unknown, chart: ChartModel, sheets: readonly SpreadsheetSheet[]): string[] {
+  const result: string[] = []
   for (const item of array(value)) {
     const helper = record(item)
     if (typeof helper.name !== 'string' || typeof helper.key !== 'string' || !helper.name.startsWith('__ov_chart_')) continue
@@ -131,7 +142,9 @@ function restoreHelperOwnership(value: unknown, chart: ChartModel, sheets: reado
     const previous = record(sheet.metadata.officeChartHelper)
     if (previous.chartId !== undefined && previous.chartId !== chart.id) throw new TypeError('CHART_HELPER_OWNER_CONFLICT')
     sheet.metadata.officeChartHelper = { version: 1, chartId: chart.id, key: helper.key }
+    result.push(sheet.id)
   }
+  return result
 }
 
 function chartType(value: unknown): ChartModel['type'] {

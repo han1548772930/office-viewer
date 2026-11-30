@@ -17,7 +17,7 @@ export type { IRegisterFunction, IRegisterAsyncFunction, FormulaCustomFunctionDe
 export type { FormulaRecalculationPort, WaitForWorkbookFormulaOptions } from './features/formula/workbook-formula-coordinator.ts'
 export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
 export type { OfficeEmbeddedView } from './features/collaboration/office-server-plugin'
-export type { OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
+export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
 export { SyncUnitSession, type SyncConnectionState, type SyncConnectionStatus } from './features/collaboration/sync-unit-session'
@@ -26,7 +26,7 @@ export type { SyncValue, SyncRecord, SyncMutation, SyncPath, SyncRequest, SyncSn
   OfficeServerPolicy, OfficeServerGrant, OfficeServerAction, OfficeServerComment, OfficeServerCommentWrite, OfficeServerCommentAnchor,
   OfficeServerJob, OfficeJobKind, OfficeJobStatus } from './features/collaboration/office-server-protocol'
 export { default as OfficeServerPanel } from './features/collaboration/views/OfficeServerPanel.vue'
-export { useOfficePresence } from './features/collaboration/office-server-store'
+export { useOfficePresence, useOfficeServerViewBlocked } from './features/collaboration/office-server-store'
 export type { OfficePresenceMember, OfficePresencePosition, OfficePresenceValue } from './features/collaboration/office-presence-value'
 export type { DocumentOutputPermissions } from './api/office-studio'
 export type { DocumentPrintEditor, DocumentPrintEditorHandle } from './api/document-print-editors'

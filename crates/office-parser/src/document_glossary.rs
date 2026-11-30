@@ -1,8 +1,11 @@
 //! Retain the actual Word glossary and every OPC part it addresses.
 
-use std::{cell::RefCell, collections::HashMap, io::Cursor};
+use std::{cell::RefCell, collections::HashMap, fmt::Write, io::Cursor};
 
-use duke_pages::{DocModel, DocModelMetadata, DocumentBlock, OoxmlPackage, OoxmlPart, parse};
+use duke_pages::{
+    DocModel, DocModelMetadata, DocumentBlock, NumberingDefinitionSet, OoxmlPackage, OoxmlPart,
+    parse,
+};
 use office_io_common::{
     conditional_format_xml::{self as xml, Element},
     document_content_controls::{STRICT_WORD_NAMESPACE, WORD_NAMESPACE, validate_glossary_part},
@@ -29,11 +32,18 @@ pub struct GlossaryEntry {
     blocks: Vec<DocumentBlock>,
 }
 
+#[derive(Default)]
+pub(crate) struct GlossaryProjection {
+    pub entries: Vec<GlossaryEntry>,
+    pub numbering: Option<NumberingDefinitionSet>,
+}
+
 pub(crate) fn read(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     docx: &OoxmlPackage,
+    field_identities: &HashMap<String, String>,
     warnings: &mut Vec<String>,
-) -> Result<Option<(native::Package, Vec<GlossaryEntry>)>, String> {
+) -> Result<Option<(native::Package, GlossaryProjection)>, String> {
     let names = PackageNames::read(archive)?;
     let owner = main_part(archive, &names)?;
     let Some((_, relationships)) = related(archive, &names, &owner)? else {
@@ -55,15 +65,16 @@ pub(crate) fn read(
         return Err("The Word glossary cannot be the main story".into());
     }
     let mime = ContentTypes::read(archive, &names)?;
-    let mut entries = Vec::new();
+    let mut projection = GlossaryProjection::default();
+    let glossary_key = opc::part_name_key(&glossary)?;
     let package = native::capture_relationships(&owner, vec![root], |path| {
         let mime_type = mime.for_part(path)?;
         let data = bytes(archive, &names, path, native::MAX_PART_BYTES)?
             .ok_or_else(|| format!("Missing related Word glossary part {path:?}"))?;
-        if path == glossary {
+        if opc::part_name_key(path)? == glossary_key {
             validate_glossary_part(&mime_type, &data)?;
             let (text, _, _) = opc::decode_xml_text(&data, native::MAX_PART_BYTES)?;
-            entries = read_entries(&text, docx, path, warnings)?;
+            projection = read_entries(&text, docx, path, field_identities, warnings)?;
         }
         let links = related(archive, &names, path)?
             .map(|(_, relationships)| {
@@ -75,7 +86,7 @@ pub(crate) fn read(
             .unwrap_or_default();
         Ok((mime_type, data, links))
     })?;
-    Ok(Some((package, entries)))
+    Ok(Some((package, projection)))
 }
 
 fn word<'a>(node: &'a Element, name: &str) -> Option<&'a Element> {
@@ -109,7 +120,10 @@ fn normalize_prefixes(node: &mut Element, prefixes: &HashMap<String, String>) {
         let name = format!("{prefix}:{local}");
         if name != key {
             if let Some(attribute) = node.attrs.remove(&key) {
-                node.attrs.insert(name, attribute);
+                node.attrs.insert(name.clone(), attribute);
+                if let Some(namespace) = node.attribute_namespaces.remove(&key) {
+                    node.attribute_namespaces.insert(name, namespace);
+                }
             }
         }
     }
@@ -118,54 +132,81 @@ fn normalize_prefixes(node: &mut Element, prefixes: &HashMap<String, String>) {
     }
 }
 
-fn glossary_styles(package: &OoxmlPackage, part: &str) -> parse::ParsedStyleSheet {
-    if duke_pages::relationship_target(package, part, "styles").is_none() {
-        return parse::parse_style_sheet(package);
-    }
-    let owners = ["styles", "theme"]
-        .into_iter()
-        .filter_map(|kind| duke_pages::relationship_target(package, part, kind))
-        .chain(std::iter::once(part.to_owned()));
+const PACKAGE_REL_NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+fn glossary_resources(package: &OoxmlPackage, part: &str) -> OoxmlPackage {
+    // Scope Duke's document resource lookup to this glossary. The document
+    // resources provide the existing fallback if the glossary omits a kind.
     let mut parts = HashMap::new();
-    for owner in owners {
-        for name in [&owner, &opc::relationship_part(&owner)] {
-            if name != part {
-                if let Some(source) = package.parts.get(name) {
-                    parts.insert(name.to_owned(), source.clone());
+    let mut binary_assets = HashMap::new();
+    let mut relationships = format!(r#"<Relationships xmlns="{PACKAGE_REL_NAMESPACE}">"#);
+    for (index, kind) in ["styles", "theme", "numbering"].into_iter().enumerate() {
+        let owner = duke_pages::relationship_target(package, part, kind)
+            .unwrap_or_else(|| duke_pages::related_document_part_name(package, kind));
+        if let Some(resource) = package.parts.get(&owner) {
+            parts.insert(owner.clone(), resource.clone());
+            let _ = write!(
+                relationships,
+                r#"<Relationship Id="rId{index}" Type="{}/{kind}" Target="/{}"/>"#,
+                native::REL_NS,
+                xml::escape(&owner),
+            );
+            if kind == "numbering" {
+                if let Some(rels) = package.parts.get(&opc::relationship_part(&owner)) {
+                    parts.insert(rels.name.clone(), rels.clone());
+                }
+                for target in parse::parse_part_relationships(package, &owner).into_values() {
+                    if let Some(bytes) = package.binary_assets.get(&target) {
+                        binary_assets.entry(target).or_insert_with(|| bytes.clone());
+                    }
                 }
             }
         }
     }
-    // Scope style and theme resolution to the glossary's actual relationships.
+    relationships.push_str("</Relationships>");
+    let name = opc::relationship_part(part);
+    parts.insert(
+        name.clone(),
+        OoxmlPart {
+            name,
+            content: relationships,
+        },
+    );
     let name = "_rels/.rels".to_owned();
     let content = format!(
-        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/{}"/></Relationships>"#,
+        r#"<Relationships xmlns="{PACKAGE_REL_NAMESPACE}"><Relationship Id="rId1" Type="{}/officeDocument" Target="/{}"/></Relationships>"#,
+        native::REL_NS,
         xml::escape(part)
     );
     parts.insert(name.clone(), OoxmlPart { name, content });
-    parse::parse_style_sheet(&OoxmlPackage {
+    OoxmlPackage {
         parts,
-        binary_assets: HashMap::new(),
+        binary_assets,
         warnings: Vec::new(),
-    })
+    }
 }
 
 fn read_entries(
     text: &str,
     package: &OoxmlPackage,
     part: &str,
+    field_identities: &HashMap<String, String>,
     warnings: &mut Vec<String>,
-) -> Result<Vec<GlossaryEntry>, String> {
+) -> Result<GlossaryProjection, String> {
     let root = xml::parse(text)?;
     let Some(collection) = word(&root, "docParts") else {
-        return Ok(Vec::new());
+        return Ok(GlossaryProjection::default());
     };
+    let resources = glossary_resources(package, part);
+    let content_types = parse::parse_content_types(package);
+    let style_sheet = parse::parse_style_sheet(&resources);
+    let numbering = parse::parse_numbering_definitions(&resources, &content_types);
     let context = parse::ParseContext {
         relationships: parse::parse_part_relationships(package, part),
-        content_types: parse::parse_content_types(package),
+        content_types,
         parts: &package.parts,
         binary_assets: &package.binary_assets,
-        style_sheet: glossary_styles(package, part),
+        style_sheet,
         warnings: RefCell::new(Vec::new()),
     };
     let mut entries = Vec::new();
@@ -180,8 +221,15 @@ fn read_entries(
         office_io_common::document_math_source::STRICT_OMML_NAMESPACE.into(),
         "m".into(),
     );
-    let metadata: DocModelMetadata = serde_json::from_str(r#"{"sourceParts":1,"warnings":[],"headerSections":[],"footerSections":[],"paragraphStyles":[]}"#)
+    let mut metadata: DocModelMetadata = serde_json::from_str(r#"{"sourceParts":1,"warnings":[],"headerSections":[],"footerSections":[],"paragraphStyles":[]}"#)
         .map_err(|error| error.to_string())?;
+    metadata.default_paragraph_style_id = context.style_sheet.default_paragraph_style_id.clone();
+    metadata.paragraph_styles = context.style_sheet.paragraph_styles.clone();
+    metadata.numbering_definitions = numbering;
+    metadata.source_part_names = Some(std::collections::BTreeMap::from([(
+        "document".into(),
+        part.into(),
+    )]));
     for (index, item) in collection.children.iter().enumerate() {
         let Some(properties) = word(item, "docPartPr") else {
             continue;
@@ -221,15 +269,16 @@ fn read_entries(
                 .insert(format!("xmlns:{prefix}"), namespace.clone());
         }
         let math = crate::document_shapes::project_glossary_equations(&mut body, part)?;
+        metadata.document_id = Some(identity.clone());
         let model = DocModel {
-            metadata: DocModelMetadata {
-                document_id: Some(identity.clone()),
-                ..metadata.clone()
-            },
+            metadata,
             nodes: parse::parse_document_xml(&body.render(), &context),
         };
         let mut document = duke_pages::extract_document_blocks(&model);
+        let fields = crate::document_text_fields::restore(&mut document, &model, field_identities);
+        warnings.extend(fields.warnings);
         crate::document_shapes::restore_markers(&mut document, &model, &math)?;
+        metadata = model.metadata;
         warnings.extend(math.warnings);
         entries.push(GlossaryEntry {
             id: identity,
@@ -244,5 +293,8 @@ fn read_entries(
         });
     }
     warnings.extend(context.warnings.into_inner());
-    Ok(entries)
+    Ok(GlossaryProjection {
+        entries,
+        numbering: metadata.numbering_definitions,
+    })
 }

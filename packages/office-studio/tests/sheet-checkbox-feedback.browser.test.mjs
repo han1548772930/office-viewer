@@ -116,7 +116,7 @@ for (const variant of ['classic', 'grid']) {
     await expect(listPopup('B4').getByRole('checkbox', { name: '25%', exact: true })).toBeChecked()
     await expect(listPopup('B4').locator('.ant-tag').filter({ hasText: '1234,50' })).toHaveCount(1)
     await listPopup('B4').getByRole('checkbox', { name: '1234,50', exact: true }).check()
-    const changed = await cell(3, 1), expected = type === 'listMultiple' ? '25%,"1234,50"' : '1234,50'
+    const changed = await cell(3, 1), expected = type === 'listMultiple' ? JSON.stringify(['25%', '1234,50']) : '1234,50'
     assert.equal(changed.value, expected); assert.equal(changed.dataType, 'text'); assert.equal((await history()).undo, oldHistory.undo + 1)
     assert.deepEqual(await cell(0, 3), before.sheets[0].cells['0:3']); assert.deepEqual(await cell(1, 3), before.sheets[0].cells['1:3'])
     if (type === 'listMultiple') await listPopup('B4').getByRole('button', { name: '关闭', exact: true }).click()

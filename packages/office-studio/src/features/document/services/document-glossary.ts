@@ -4,6 +4,7 @@ import { executeDocumentCommand } from '../commands/document-commands'
 import { documentContentControlSelectionForId } from '../controllers/content-control-interaction'
 import { documentBlockHostForId } from '../model/document-block-host'
 import { documentGlossaryEntries } from '../model/document-glossary'
+import { blockHasNumbering, clearBlockNumbering } from '../model/document-numbering'
 import { collapsedSelection, documentId, findDocumentBlock, runText, runsForTarget, sliceRuns } from '../model/document-model'
 import { resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
 import { assertDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -65,7 +66,10 @@ export function editDocumentGlossary(model: DocumentModel, controlId: string, ed
       const source = findDocumentBlock(scope, control.blockId)
       if (!source) throw new RangeError('文档部件的段落已不存在。')
       const copy = cloneModel(source)
-      copy.type = 'paragraph'
+      if (control.startOffset !== 0 || control.endOffset !== runText(source.runs).length) {
+        copy.type = 'paragraph'
+        clearBlockNumbering(copy)
+      }
       copy.runs = sliceRuns(copy.runs, control.startOffset, control.endOffset)
       const slices = [{ source, copy, start: control.startOffset, end: control.endOffset }]
       projectDocumentClipboardTextRanges(scope, slices)
@@ -74,7 +78,7 @@ export function editDocumentGlossary(model: DocumentModel, controlId: string, ed
     }
     assertDocumentRichClipboardBlocks(blocks)
     const entry = { id: documentId('glossary'), name, gallery: nativeGalleryName(control.docPart?.gallery?.trim() || 'Quick Parts'),
-      category: control.docPart?.category?.trim() || 'General', blocks: copyDocumentBlocksForPaste(blocks) }
+      category: control.docPart?.category?.trim() || 'General', blocks: copyDocumentBlocksForPaste(blocks, undefined, true) }
     assertGlossaryNameAvailable(entries, entry)
     entries.push(entry)
   } else {
@@ -135,7 +139,8 @@ export function insertDocumentGlossaryEntry(model: DocumentModel, controlId: str
   let selection = requireSelection()
 
   const [first] = entry.blocks
-  const inline = entry.blocks.length === 1 && first?.type === 'paragraph' && !/[\r\n]/.test(runText(first.runs))
+  const inline = entry.blocks.length === 1 && first?.type === 'paragraph' && !blockHasNumbering(first)
+    && !/[\r\n]/.test(runText(first.runs))
   if (!inline && !control.blockRange) {
     if (control.tableRowRange) throw new RangeError('文档部件需要可用的段落容器。')
     const split = { id: 'doc.command.insert-text', text: '\n', ...(host ? { host } : {}) } as const
@@ -155,7 +160,7 @@ export function insertDocumentGlossaryEntry(model: DocumentModel, controlId: str
     selection = requireSelection()
   }
   executeDocumentCommand(model, selection, {
-    id: 'doc.command.paste-blocks', blocks: entry.blocks, activeContentControlId: controlId,
+    id: 'doc.command.paste-blocks', blocks: entry.blocks, activeContentControlId: controlId, isolateNumbering: true,
     ...(host ? { host } : {}),
   }, permission)
   updateDocumentContentControl(model, controlId, { ...properties, showingPlaceholder: false })

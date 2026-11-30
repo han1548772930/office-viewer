@@ -1,7 +1,7 @@
 import type { CellScalar, SheetDataValidationRule, WorkbookModel } from '../../domain/model.ts'
 import { sheetOpaqueColorHex } from '../sheet-workbench/sheet-colors.ts'
 import type { SheetCellInputDefaults, SheetCellInputPlan } from '../sheet-workbench/sheet-cell-input-command.ts'
-import { parseValidationListItems, serializeValidationListItems, sheetDataValidationOptions, validateSheetDataValidationChanges } from './validation-engine.ts'
+import { parseValidationListCellItems, serializeValidationListItems, sheetDataValidationOptions, validateSheetDataValidationChanges } from './validation-engine.ts'
 import { sheetValidationSourceReader } from './validation-value-read.ts'
 import { planSheetValidationWidgetValue, resolveSheetValidationWidgetTarget, sheetValidationWidgetTargetInput,
   validationWidgetRecord, type SheetValidationWidgetTargetInput } from './validation-widget-input.ts'
@@ -22,14 +22,14 @@ export function sheetValidationListOptions(rule: SheetDataValidationRule, workbo
     return [{ value: label, label, ...(color ? { color } : {}) }]
   })
 }
-/** Stored CSV is read with the formula wrapper; candidate spelling, order and uniqueness remain authoritative. */
 export function sheetValidationListSelected(options: readonly SheetValidationListOption[], value: CellScalar | undefined, multiple: boolean): string[] {
-  const raw = String(value ?? ''), items = multiple ? parseValidationListItems(`"${raw}"`) : raw === '' ? [] : [raw]
+  const raw = String(value ?? ''), items = multiple ? parseValidationListCellItems(raw) : raw === '' ? [] : [raw]
   const selected = new Set(items.map(key))
   return options.filter(option => selected.has(key(option.value))).map(option => option.value).slice(0, multiple ? undefined : 1)
 }
 export function sheetValidationListValue(values: readonly string[], multiple: boolean): string {
-  return multiple ? serializeValidationListItems(values).slice(1, -1) : values[0] ?? ''
+  if (!multiple) return values[0] ?? ''
+  return values.length ? serializeValidationListItems(values) : ''
 }
 export function sheetValidationListInput(value: unknown): SheetValidationListInput {
   const source = validationWidgetRecord(value, '列表输入命令参数'), values = source.values
@@ -47,7 +47,9 @@ export function planSheetValidationListInput(workbook: WorkbookModel, input: She
   if (!multiple && selected.size > 1) throw new TypeError('单选列表只能选择一个值。')
   const values = options.filter(option => selected.has(key(option.value))).map(option => option.value)
   const value = sheetValidationListValue(values, multiple), previous = target.sheet.cells[`${target.position.row}:${target.position.column}`]
-  if (previous?.value === value && !previous.formula && !previous.richText?.length && !previous.image) {
+  if (previous && !previous.formula && !previous.richText?.length && !previous.image
+    && (previous.value === value || multiple && values.length > 0 && typeof previous.value === 'string'
+      && serializeValidationListItems(parseValidationListCellItems(previous.value)) === value)) {
     const validation = validateSheetDataValidationChanges(workbook, target.sheet.id, [target.position], sheetValidationSourceReader(defaults.userId), target.region)
     const issue = validation.issues.find(item => item.severity === 'stop')
     return { position: target.position, result: { accepted: !validation.blocked, changed: false, issues: validation.issues,

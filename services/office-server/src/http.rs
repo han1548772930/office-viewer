@@ -118,6 +118,8 @@ fn route(store:&Store,request:Request)->Result<Output> {
             "protocolVersion": PROTOCOL_VERSION, "embeddings": store.embedding_catalog(unit, user)?,
         })),
         ("GET", ["units", unit, "embeddings", embedding]) => output(store.embedding(unit, user, embedding)?),
+        ("GET", ["units", unit, "embeddings", embedding, "display-targets"]) =>
+            output(store.embedding_targets(unit, user, embedding)?),
         ("PUT",["units",unit,"embeddings",embedding])=>{let input:Embedding=json_body(&request.body)?;if input.embedding_id!=*embedding{return Err(ApiError::invalid("Embedding path and identity differ."));}output(store.set_embedding(unit,user,input)?)},
         ("DELETE",["units",unit,"embeddings",embedding])=>{store.remove_embedding(unit,user,embedding)?;Ok(Output::Empty)}
         _=>Err(ApiError::not_found()),

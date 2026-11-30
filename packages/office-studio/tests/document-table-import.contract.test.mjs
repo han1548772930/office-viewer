@@ -164,6 +164,26 @@ test('independent native continuation text becomes current domain blocks with st
   assert.deepEqual(source.source, raw.children[2])
 })
 
+test('blank native continuation SDT keeps its own physical cell editing address', () => {
+  const raw = rawTable(), input = envelope(raw)
+  raw.children[2].children[0].details.nativeContentControlAnchor = true
+  input.payload.data.nativeContentControls = [{
+    id: 'continuation-sdt', partName: 'word/document.xml', story: 'body', sourceXml: '<w:sdt/>',
+    properties: { type: 'richText', placement: 'block', metadata: { nativeTableCellControl: true } },
+    textRanges: [], blockIds: ['a-continued-paragraph'],
+  }]
+  const model = normalizeDocument(input)
+  const cell = tableForBlock(model.blocks[0]).rows[0].cells[0]
+  assert.deepEqual(cell.style.nativeContinuationContent[1].blocks.map(block => block.id), ['a-continued-paragraph'])
+  assert.ok(textTargets(model).some(target => target.cellBlockId === 'a-continued-paragraph'))
+  const control = model.contentControls.find(item => item.id === 'continuation-sdt')
+  assert.deepEqual(control.blockRange, { blockIds: ['a-continued-paragraph'] })
+  assert.equal(control.startOffset, 0)
+  assert.equal(control.endOffset, 0)
+  assert.equal(control.metadata.nativeTableCellControl, true)
+  assert.equal(model.metadata.nativeContentControlSource.unmapped.length, 0)
+})
+
 test('native text cleared externally cannot be resurrected by an old authored continuation mapping', () => {
   const raw = rawTable(); raw.details.officeTable = authoredSource()
   raw.details.officeTable.data.rows[0].cells[0].style.nativeContinuationContent = { 1: {

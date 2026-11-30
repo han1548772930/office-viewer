@@ -4,11 +4,17 @@ import { DOCUMENT_BIDI_UNICODE_VERSION } from '../../../compute/document-bidi-pr
 import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bidi-line'
 import type { LayoutMeasurer } from './document-layout-types'
 import type { DocumentModel } from '../../../domain/model'
-import { layoutDocument } from './document-layout'
+import { layoutDocumentCooperatively, type DocumentLayoutScheduling } from './document-layout'
 import type { DocumentLayout } from './document-layout-types'
 import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
 import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
 import { DocumentMathPreparation } from '../latex/latex-math-preparation'
+
+export interface DocumentPreparationProgress {
+  phase: 'fonts' | 'math' | 'bidi' | 'shaping' | 'pagination'
+  completed: number
+  total: number
+}
 
 export interface DocumentTextPreparationOptions {
   documentId: string
@@ -17,6 +23,7 @@ export interface DocumentTextPreparationOptions {
   isCurrent?(): boolean
   deadline?: number
   onMetrics?(result: ComputeResult): void
+  onProgress?(progress?: DocumentPreparationProgress): void
   fonts?: DocumentLoadedFontSet
 }
 export class DocumentTextPreparationError extends Error {
@@ -90,7 +97,8 @@ export class DocumentTextPreparation {
     }
     if (this.residentBytes + bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '当前文档文本与字体塑形超过布局缓存预算。')
   }
-  async layout<T>(create: (measurer: LayoutMeasurer) => T, base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<T> {
+  async layout<T>(create: (measurer: LayoutMeasurer, scheduling: DocumentLayoutScheduling) => T | Promise<T>,
+    base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<T> {
     this.assertCurrent(options)
     const generation = ++this.generation, ownerCurrent = options.isCurrent
     options = { ...options, isCurrent: () => this.generation === generation && ownerCurrent?.() !== false }
@@ -98,16 +106,26 @@ export class DocumentTextPreparation {
     this.activeShapeKeys.clear(); this.fonts = options.fonts
     this.math.begin()
     const measurer = this.measurer(base)
+    const scheduling: DocumentLayoutScheduling = {
+      checkCurrent: () => this.assertCurrent(options),
+      onProgress: progress => options.onProgress?.({ phase: 'pagination', ...progress }),
+    }
     // Generated fields/notes can discover new display paragraphs after pagination.
     for (let pass = 0; pass < 32; pass++) {
+      options.onProgress?.()
       this.pending.clear()
       this.pendingShapes.clear()
       this.math.nextPass()
-      const candidate = create(measurer)
+      const created = create(measurer, scheduling)
+      const candidate = created instanceof Promise ? await created : created
       this.assertCurrent(options)
       if (!this.pending.size && !this.pendingShapes.size && !this.math.hasPending) return candidate
-      if (this.math.hasPending) { await this.math.prepare(options); this.assertCurrent(options) }
+      if (this.math.hasPending) {
+        await this.math.prepare({ ...options, onProgress: (completed, total) => options.onProgress?.({ phase: 'math', completed, total }) })
+        this.assertCurrent(options)
+      }
       const requests = [...this.pending.values()]
+      if (requests.length) options.onProgress?.({ phase: 'bidi', completed: 0, total: requests.length })
       for (let start = 0; start < requests.length;) {
         this.assertCurrent(options)
         let end = start, units = 0
@@ -135,8 +153,12 @@ export class DocumentTextPreparation {
           this.bidi.set(request.key, entry); this.residentBytes += bytes; offset += length
         }
         start = end
+        options.onProgress?.({ phase: 'bidi', completed: start, total: requests.length })
         await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
       }
+      const totalShapes = this.pendingShapes.size
+      let completedShapes = 0
+      if (totalShapes) options.onProgress?.({ phase: 'shaping', completed: 0, total: totalShapes })
       for (const request of this.pendingShapes.values()) {
         this.assertCurrent(options)
         const fontSize = Number(/([\d.]+)px/u.exec(request.font)?.[1]), source = request.context.before + request.text + request.context.after,
@@ -159,6 +181,7 @@ export class DocumentTextPreparation {
         if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段字体塑形超过布局缓存预算。')
         this.reserve(bytes)
         this.shapes.set(request.key, shaped); this.residentBytes += bytes
+        options.onProgress?.({ phase: 'shaping', completed: ++completedShapes, total: totalShapes })
         await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
       }
     }
@@ -171,6 +194,8 @@ export class DocumentTextPreparation {
 export async function prepareDocumentTextLayout(model: DocumentModel, base: LayoutMeasurer,
   options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
   const preparation = new DocumentTextPreparation()
-  try { return await preparation.layout(measurer => layoutDocument(model, measurer), base, options) }
+  try {
+    return await preparation.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
+  }
   finally { preparation.dispose() }
 }

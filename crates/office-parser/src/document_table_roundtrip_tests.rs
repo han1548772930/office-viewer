@@ -108,6 +108,38 @@ fn native_cell_sdt_stays_around_the_physical_cell_and_restores_its_editable_bloc
 }
 
 #[test]
+fn blank_physical_continuation_under_an_sdt_retains_a_real_edit_anchor() {
+    let mut document = model();
+    let owner = &mut document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0];
+    owner["style"]["nativeContinuationContent"] = json!({"1":{
+        "version":1,"ownerCellId":"stable-merged-cell","rowId":"stable-covered","colSpan":1,
+        "blocks":[{"id":"blank-continuation","type":"paragraph","runs":[{"text":""}]}]
+    }});
+    document["contentControls"] = json!([{
+        "id":"continuation-sdt","type":"richText","placement":"block",
+        "blockRange":{"blockIds":["blank-continuation"]},"blockId":"blank-continuation",
+        "startOffset":0,"endOffset":0,"metadata":{"nativeTableCellControl":true}
+    }]);
+    let bytes = export(&document);
+    let table = native_table(&part(&bytes, "word/document.xml"));
+    let continued = table.children.iter().filter(|child| child.name == "tr").nth(1)
+        .and_then(|row| row.child("sdt")).and_then(|sdt| sdt.child("sdtContent"))
+        .and_then(|sdt| sdt.child("tc")).expect("the second physical tc is still wrapped");
+    assert!(continued.child("tcPr").and_then(|properties| properties.child("vMerge")).is_some(),
+        "the second physical tc must retain the vertical merge");
+    let reopened = reopen(&bytes);
+    let raw = &reopened["payload"]["data"];
+    let control = &raw["nativeContentControls"][0];
+    assert_eq!(control["id"], "continuation-sdt");
+    let block_id = control["blockIds"][0].as_str().expect("the SDT must identify its actual blank paragraph");
+    let paragraph = tables(&reopened)[0]["children"].as_array().expect("reopened table cells")
+        .iter().filter_map(|cell| cell["children"].as_array()).flatten()
+        .find(|paragraph| paragraph["id"] == block_id).expect("editable continuation survives parser extraction");
+    assert_eq!(paragraph["content"], "");
+    assert_eq!(paragraph["details"]["nativeContentControlAnchor"], true);
+}
+
+#[test]
 fn native_covered_rows_keep_authored_ids_column_types_and_precise_geometry() {
     let bytes = export(&model());
     assert!(part(&bytes, TABLE_SOURCE_PART).contains(TABLE_SOURCE_NAMESPACE));

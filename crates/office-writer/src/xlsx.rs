@@ -124,6 +124,8 @@ struct SheetInput {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    tab_color: Option<String>,
     #[serde(default = "default_true")]
     visible: bool,
     #[serde(default)]
@@ -292,6 +294,8 @@ struct ChartInput {
 struct OfficePivotWorksheetInput {
     helper_sheet_name: String,
     key: String,
+    #[serde(default)]
+    author_value_fields: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1706,9 +1710,20 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     out.push_str(&format!("<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"1\"/><workbookPr date1904=\"{}\"/>", if workbook.date1904 { 1 } else { 0 }));
     out.push_str(&format!("<bookViews><workbookView xWindow=\"0\" yWindow=\"0\" windowWidth=\"24000\" windowHeight=\"12000\" activeTab=\"{}\"/></bookViews><sheets>", active_index));
     for (index, (sheet, name)) in workbook.sheets.iter().zip(&sheet_names).enumerate() {
-        let visibility = if sheet.metadata.as_ref().and_then(|metadata| metadata.get("hiddenState"))
-            .and_then(Value::as_str).is_some_and(|value| value.eq_ignore_ascii_case("veryHidden")) { "veryHidden" }
-            else if sheet.visible { "visible" } else { "hidden" };
+        let hidden_state = sheet
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("hiddenState"));
+        let visibility = match (
+            hidden_state.and_then(Value::as_u64),
+            hidden_state.and_then(Value::as_str),
+        ) {
+            (Some(2), _) => "veryHidden",
+            (_, Some(value)) if value.eq_ignore_ascii_case("veryHidden") => "veryHidden",
+            (Some(1), _) | (_, Some("hidden")) => "hidden",
+            _ if !sheet.visible => "hidden",
+            _ => "visible",
+        };
         out.push_str(&format!(
             "<sheet name=\"{}\" sheetId=\"{}\" state=\"{}\" r:id=\"rIdSheet{}\"/>",
             esc(name),

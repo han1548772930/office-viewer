@@ -113,6 +113,45 @@ test('a multiline glossary part preserves the surrounding text of a partial Unic
   }
 })
 
+test('applying the same numbered glossary part twice starts two editable lists', () => {
+  const model = fixture('Pick', { type: 'docPartObj', docPart: { gallery: 'Quick Parts' } })
+  const second = copy(model.blocks[0])
+  second.id = 'p2'
+  second.runs[0].id = 'p2-run'
+  model.blocks.push(second)
+  controls.createDocumentContentControl(model, { id: 'other', type: 'docPartObj', blockId: 'p2',
+    startOffset: 0, endOffset: 4, docPart: { gallery: 'Quick Parts' } })
+  const item = (index) => {
+    const block = copy(model.blocks[0])
+    block.id = `catalog-item-${index}`
+    block.type = 'numbered'
+    block.list = { id: 'catalog-numbering', preset: 'ORDER_LIST' }
+    block.runs[0].id = `catalog-item-run-${index}`
+    block.runs[0].text = `Item ${index}`
+    return block
+  }
+  model.metadata.documentGlossaryEntries = [{ id: 'items', name: 'Items', gallery: 'docParts', blocks: [item(1), item(2)] }]
+  const { studio, document } = open(model)
+  const apply = controlId => document.executeContentControlCommand('doc.command.insert-content-control-document-part', {
+    controlId, entryId: 'items',
+  })
+  try {
+    assert.equal(apply('control'), true)
+    assert.equal(apply('other'), true)
+    const items = document.getModel().blocks.filter(block => block.type === 'numbered')
+    assert.deepEqual(items.map(block => block.runs[0].text), ['Item 1', 'Item 2', 'Item 1', 'Item 2'])
+    assert.equal(items[0].list.id, items[1].list.id)
+    assert.equal(items[2].list.id, items[3].list.id)
+    assert.notEqual(items[0].list.id, items[2].list.id)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 2)
+    document.undo()
+    assert.equal(document.getModel().blocks.filter(block => block.type === 'numbered').length, 2)
+    document.redo()
+    assert.deepEqual(document.getModel().blocks.filter(block => block.type === 'numbered').map(block => block.list.id),
+      items.map(block => block.list.id))
+  } finally { studio.dispose() }
+})
+
 test('the shared editor rejects ordinary dropdown edits without mutating its caller-owned candidate', () => {
   const model = fixture('Alpha', { type: 'dropDownList', value: 'A', items: [{ value: 'A', displayText: 'Alpha' }] }), before = copy(model)
   assert.throws(() => editor.applyDocumentEditorCommand(model, { unitId: model.id, selection: selection(0, 5),

@@ -151,6 +151,7 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
     const copying = action.action === 'copy' || action.action === 'cut'
     if (!target || !currentTarget(api, input, target)) return copying ? copyFailure() : failure(action.action === 'optional-paste' ? 'stale-paste' : 'stale-target')
     api.assertCanViewWorksheet(target.unitId, target.sheetId)
+    if (copying) api.assertCanCopyContent(target.unitId)
     const current = api.getWorkbookModel(target.unitId)!, baseRevision = api.getWorkbookRevision(target.unitId)
     const baseSavepoint = api.editor.history.captureSavepoint(target.unitId), clipboardGeneration = api.sheetClipboard.clipboardGeneration
     if (copying && input.imageIds) return copySheetImageObjects(api, input, target, action.action === 'cut')

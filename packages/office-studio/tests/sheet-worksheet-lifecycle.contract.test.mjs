@@ -43,6 +43,18 @@ function fixture() {
   return workbook
 }
 
+test('tab colour reset clears an unresolved native source through the worksheet transaction', () => {
+  const workbook = fixture()
+  const previous = { auto: '1' }
+  workbook.sheets[0].metadata = { nativeTabColor: previous, retained: true }
+  const result = planWorksheetTabColor(workbook, 'data', '', 'owner')
+  assert.equal(result.changed, true)
+  assert.equal(result.workbook.sheets[0].tabColor, undefined)
+  assert.deepEqual(result.workbook.sheets[0].metadata, { retained: true })
+  assert.deepEqual(workbook.sheets[0].metadata.nativeTabColor, previous)
+  assert.equal(planWorksheetTabColor(result.workbook, 'data', '', 'owner').changed, false)
+})
+
 test('rename updates every modeled reference owner while preserving source identity and literal text', () => {
   const source = fixture(), before = structuredClone(source)
   const next = planWorksheetRename(source, 'data', "Budget's data", 'owner').workbook

@@ -26,6 +26,7 @@ import {
   type WorkbookModel,
 } from '../../../domain/model'
 import { randomId } from '../../../api/model-utils'
+import { equivalentModelData } from '../../../platform/commands/model-equivalence.ts'
 import { isRecordValue, pivotRecordScalar, pivotRecordValueKey, type PivotRecordValue, type RecordValue } from '../../../domain/record-value.ts'
 import { sheetCellRecordValue } from '../../sheet-workbench/sheet-record-value.ts'
 import { parseTimelineDate } from '../../slicer/timeline-date'
@@ -990,10 +991,18 @@ export function pivotDrillDown(
 ): { headers: string[]; rows: CellScalar[][] } {
   validateIndex(row, 'pivot row offset')
   validateIndex(col, 'pivot column offset')
-  const map = (pivot as PivotTableModelWithDrillDown).drillDownMap ?? {}
+  const map = pivotDetailsForOutput(workbook, pivot)
   const entry = map[`${row}:${col}`] ?? map[`${pivot.anchor.row + row}:${pivot.anchor.col + col}`]
   return { headers: getPivotSourceFields(workbook, pivot).map(field => field.fieldName),
     rows: pivotDetailRecords(workbook, pivot, entry).map(record => record.values) }
+}
+
+function pivotDetailsForOutput(workbook: WorkbookModel, pivot: PivotTableModel): Record<string, PivotDrillDownEntry> {
+  if (pivot.drillDownMap) return pivot.drillDownMap
+  if (!pivot.outputRange) return {}
+  const calculated = calculatePivotReport(workbook, pivot)
+  // A native cache becomes actionable only if the current calculation describes the same cells.
+  return equivalentModelData(calculated.values, pivotOutputValues(workbook, pivot)) ? calculated.drillDownMap : {}
 }
 
 function pivotDetailRecords(workbook: WorkbookModel, pivot: PivotTableModel, entry: PivotDrillDownEntry | undefined): SourceRecord[] {
@@ -1007,7 +1016,7 @@ export function pivotDrillDownSheetCells(workbook: WorkbookModel, pivot: PivotTa
   validateIndex(col, 'pivot worksheet column')
   const output = pivot.outputRange
   if (!output || !contains(output, row, col)) throw new RangeError('Cell is outside the pivot report')
-  const records = pivotDetailRecords(workbook, pivot, pivot.drillDownMap?.[`${row - output.startRow}:${col - output.startCol}`])
+  const records = pivotDetailRecords(workbook, pivot, pivotDetailsForOutput(workbook, pivot)[`${row - output.startRow}:${col - output.startCol}`])
   if (!records.length) throw new RangeError('The selected pivot cell has no source records')
   const cells: Record<string, SpreadsheetCell> = {}
   const source = sourceSheet(workbook, pivot)

@@ -191,13 +191,32 @@ test.each([false, true])('single/multiple=%s keeps numeric-looking and formula-l
   } finally { h.dispose() }
 })
 
-test('multiple CSV selection round-trips separators, escaped quotes and line breaks without a second parser', () => {
+test('multiple JSON selection round-trips separators, escaped quotes and line breaks and reads legacy CSV', () => {
   const labels = ['Green, dark', 'It"s blue', '"Quoted"', 'Line\nbreak'], options = labels.map(label => ({ value: label, label }))
   for (const selected of labels.map(label => [label]).concat([labels])) {
     const value = sheetValidationListValue(selected, true)
+    assert.deepEqual(JSON.parse(value), selected)
     assert.deepEqual(sheetValidationListSelected(options, value, true), selected)
   }
   assert.deepEqual(sheetValidationListSelected(options, '"green, DARK",it""s BLUE', true), labels.slice(0, 2))
+})
+
+test('a legacy CSV selection is preserved on a no-op and undo restores the same bytes after a JSON update', () => {
+  const legacy = 'Red,"Green, dark"'
+  const h = fixture((_model, sheet) => {
+    sheet.cells['0:0'] = createCell(0, 0, legacy)
+    Object.assign(sheet.dataValidations[0], { type: 'listMultiple', formula1: JSON.stringify(['Red', 'Green, dark', 'Blue']) })
+  })
+  const select = values => h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(), values })
+  try {
+    const same = select(['Green, dark', 'Red'])
+    assert.equal(same.accepted, true); assert.equal(same.changed, false); assert.equal(h.count(), 0); assert.equal(h.cell().value, legacy)
+    const changed = select(['Blue', 'Green, dark'])
+    assert.equal(changed.accepted, true); assert.equal(changed.changed, true); assert.equal(h.count(), 1)
+    assert.deepEqual(JSON.parse(h.cell().value), ['Green, dark', 'Blue'])
+    h.book.undo(); assert.equal(h.cell().value, legacy)
+    h.book.redo(); assert.deepEqual(JSON.parse(h.cell().value), ['Green, dark', 'Blue'])
+  } finally { h.dispose() }
 })
 
 test('candidate colors stay aligned after case-fold deduplication and reference edits provide new live candidates', () => {
@@ -207,13 +226,13 @@ test('candidate colors stay aligned after case-fold deduplication and reference 
   })
   try {
     assert.equal(h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(), values: ['green, DARK', 'red'] }).accepted, true)
-    assert.equal(h.cell().value, 'Red,"Green, dark"')
+    assert.deepEqual(JSON.parse(h.cell().value), ['Red', 'Green, dark'])
     h.book.getActiveSheet().getRange('D2').setValue('Approved')
     const before = cloneModel(h.current()), count = h.count()
     assert.throws(() => h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(), values: ['Green, dark'] }), /候选/)
     assert.deepEqual(h.current(), before); assert.equal(h.count(), count)
     assert.equal(h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(), values: ['approved', 'RED'] }).accepted, true)
-    assert.equal(h.cell().value, 'Red,Approved')
+    assert.deepEqual(JSON.parse(h.cell().value), ['Red', 'Approved'])
     const rule = { type: 'listMultiple', formula1: serializeValidationListItems(['Red', 'red', 'Green']), formula2: '#abc,#ff0000,#123456' }
     assert.deepEqual(sheetValidationListOptions(rule, h.current(), 'data'), [
       { value: 'Red', label: 'Red', color: '#aabbcc' }, { value: 'Green', label: 'Green', color: '#123456' },
@@ -301,7 +320,7 @@ test.each(['list', 'listMultiple'])('formatted %s selection stores the regional 
     const before = cloneModel(h.current()), options = sheetValidationListOptions(h.current().sheets[0].dataValidations[0], h.current(), 'data', 'local-user', 'de-DE')
     assert.deepEqual(options.map(option => option.value), ['25%', '1234,50']); assert.deepEqual(h.book.getActiveSheet().getCellValidationOptions(0, 0), ['25%', '1234,50'])
     const result = h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(false), region: 'de-DE', values: ['1234,50'] })
-    assert.equal(result.accepted, true); assert.equal(result.changed, true); assert.equal(h.cell().value, type === 'listMultiple' ? '"1234,50"' : '1234,50')
+    assert.equal(result.accepted, true); assert.equal(result.changed, true); assert.equal(h.cell().value, type === 'listMultiple' ? '["1234,50"]' : '1234,50')
     assert.equal(h.cell().dataType, 'text'); assert.equal(h.count(), 1); assert.equal(events.length, 1)
     assert.deepEqual(h.current().sheets[0].cells['0:3'], before.sheets[0].cells['0:3']); assert.deepEqual(h.current().sheets[0].cells['1:3'], before.sheets[0].cells['1:3'])
     const after = cloneModel(h.current()), unchanged = h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, { ...h.target(false), region: 'de-DE', values: ['1234,50'] })

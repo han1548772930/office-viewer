@@ -36,8 +36,16 @@ fn covers(scope:&Scope,targets:&Targets)->bool{
         Scope::Unit=>true,
         Scope::Path{path}=>!targets.paths.is_empty()&&targets.paths.iter().all(|target|mutations::prefix(path,target)),
         Scope::Sheet{sheet_id}=>!targets.sheets.is_empty()&&targets.sheets.iter().all(|sheet|sheet==sheet_id)&&targets.paths.iter().all(|path|path.windows(2).any(|pair|matches!((&pair[0],&pair[1]),(Segment::Key(key),Segment::Id(id))if key=="sheets"&&id==sheet_id))),
-        Scope::Entity{id}=>!targets.paths.is_empty()&&targets.paths.iter().all(|path|path.iter().any(|segment|matches!(segment,Segment::Id(value)if value==id))),
+        Scope::Entity{id}=>!targets.paths.is_empty()&&targets.paths.iter().all(|path|path.iter().enumerate().any(|(index,_)|path_entity(path,index)==Some(id.as_str()))),
         Scope::Range{sheet_id,start_row,end_row,start_column,end_column}=>targets.broad_sheets.is_empty()&&!targets.cells.is_empty()&&targets.cells.iter().all(|(sheet,row,column)|sheet==sheet_id&&row>=start_row&&row<=end_row&&column>=start_column&&column<=end_column),
+    }
+}
+fn path_entity(path: &[Segment], index: usize) -> Option<&str> {
+    match path.get(index)? {
+        Segment::Id(id) => Some(id),
+        Segment::Key(id) if index == 1 && matches!(path.first(), Some(Segment::Key(root))
+            if matches!(root.as_str(), "sectionHeaderFooters" | "footnotes" | "endnotes")) => Some(id),
+        _ => None,
     }
 }
 pub fn authorize(connection:&Connection,unit:&str,user:&str,action:Action,targets:&Targets)->Result<()>{
@@ -78,7 +86,8 @@ fn targets_for_paths(before:&Value,after:&Value,paths:&[Path])->Result<Targets>{
     for path in paths{
         result.paths.push(path.clone());let mut sheet=None;let mut cell=None;
         for(index,segment)in path.iter().enumerate(){
-            if let Segment::Id(id)=segment{result.entities.insert(id.clone());if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="sheets"){sheet=Some(id.clone());result.sheets.insert(id.clone());}}
+            if let Some(id) = path_entity(path, index) { result.entities.insert(id.to_owned()); }
+            if let Segment::Id(id)=segment{if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="sheets"){sheet=Some(id.clone());result.sheets.insert(id.clone());}}
             for model in [before,after]{if let Ok(owner)=mutations::read(model,&path[..=index]){if let Some(id)=owner.get("id").and_then(Value::as_str){result.entities.insert(id.into());if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="sheets"){sheet=Some(id.into());result.sheets.insert(id.into());}}for field in ["sheetId","hostSheetId"]{if let Some(owner_sheet)=owner.get(field).and_then(Value::as_str){result.sheets.insert(owner_sheet.into());result.broad_sheets.insert(owner_sheet.into());}}}}
             if index>0&&matches!(&path[index-1],Segment::Key(key)if key=="cells"){if let(Segment::Key(key),Some(sheet))=(segment,&sheet){if let Some((row,column))=key.split_once(':').and_then(|(row,column)|Some((row.parse::<u32>().ok()?,column.parse::<u32>().ok()?))){cell=Some((sheet.clone(),row,column));}}}
         }

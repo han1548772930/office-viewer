@@ -13,8 +13,13 @@ use office_io_common::{
 };
 use serde_json::Value;
 
-use super::{CONTENT_NAMESPACES, REL_NUMBERING, REL_STYLES, WriteContext, get, xml_attribute};
+use super::{
+    CONTENT_NAMESPACES, REL_NUMBERING, REL_STYLES, REL_THEME, WriteContext, get, xml_attribute,
+};
 use crate::ExportError;
+
+#[path = "docx_glossary_resources.rs"]
+mod resources;
 
 const GLOSSARY_PART: &str = "word/glossary/document.xml";
 
@@ -49,14 +54,15 @@ pub(super) fn authored_block_groups(model: &Value) -> Result<Vec<&[Value]>, Expo
 #[derive(Default)]
 struct RestoredGlossary {
     bytes: Vec<u8>,
-    has_styles: bool,
-    has_numbering: bool,
+    resources: resources::Resources,
+    has_theme: bool,
     highest_relationship: u32,
 }
 
 fn restore(
     context: &mut WriteContext<'_>,
     source: &Value,
+    has_authored_entries: bool,
 ) -> Result<RestoredGlossary, ExportError> {
     let source = serde_json::from_value::<native::Package>(source.clone())
         .map_err(|error| ExportError::invalid(format!("Invalid Word glossary package: {error}")))?;
@@ -94,6 +100,35 @@ fn restore(
         destinations.insert(key, name);
     }
     let mut result = RestoredGlossary::default();
+    let mut styles = None;
+    let mut numbering = None;
+    if has_authored_entries {
+        let part = source
+            .parts
+            .iter()
+            .find(|part| opc::part_name_key(&part.part_name).is_ok_and(|name| name == root_part))
+            .ok_or_else(|| ExportError::invalid("Missing Word glossary document part"))?;
+        for link in &part.relationships {
+            let target = if opc::relationship_is(&link.kind, "styles") {
+                &mut styles
+            } else if opc::relationship_is(&link.kind, "numbering") {
+                &mut numbering
+            } else {
+                continue;
+            };
+            let key = opc::resolve_target(&part.part_name, &link.target)
+                .and_then(|name| opc::part_name_key(&name))
+                .map_err(ExportError::invalid)?;
+            if link.external || key == root_part || target.replace(key).is_some() {
+                return Err(ExportError::invalid("Invalid Word glossary resource owner"));
+            }
+        }
+        if styles.is_some() && styles == numbering {
+            return Err(ExportError::invalid(
+                "Word glossary styles and numbering require separate parts",
+            ));
+        }
+    }
     for part in &source.parts {
         let key = opc::part_name_key(&part.part_name).map_err(ExportError::invalid)?;
         let output = &destinations[&key];
@@ -101,6 +136,17 @@ fn restore(
         if key == root_part {
             validate_glossary_part(&part.content_type, &data).map_err(ExportError::invalid)?;
             result.bytes = data;
+        } else if styles.as_ref() == Some(&key) || numbering.as_ref() == Some(&key) {
+            let resource = resources::Part {
+                path: output.clone(),
+                content_type: part.content_type.clone(),
+                bytes: data,
+            };
+            if styles.as_ref() == Some(&key) {
+                result.resources.styles = Some(resource);
+            } else {
+                result.resources.numbering = Some(resource);
+            }
         } else {
             context
                 .package
@@ -108,8 +154,7 @@ fn restore(
         }
         for link in &part.relationships {
             if key == root_part {
-                result.has_styles |= opc::relationship_is(&link.kind, "styles");
-                result.has_numbering |= opc::relationship_is(&link.kind, "numbering");
+                result.has_theme |= opc::relationship_is(&link.kind, "theme");
                 if let Some(index) = link
                     .id
                     .strip_prefix("rId")
@@ -270,7 +315,7 @@ fn edit_native(
     source: &RestoredGlossary,
     model: &Value,
     entries: &[Value],
-) -> Result<String, ExportError> {
+) -> Result<EditedGlossary, ExportError> {
     let managed = get(get(model, "metadata"), "documentGlossaryNativeIndices")
         .as_array()
         .into_iter()
@@ -345,6 +390,8 @@ fn edit_native(
             updated.push(native.clone());
         }
     }
+    let first_authored = updated.len();
+    let mut theme_relationship = None;
     if !authored.is_empty() {
         let next = source
             .highest_relationship
@@ -354,51 +401,120 @@ fn edit_native(
         let prior_relationship = std::mem::replace(&mut context.next_relationship, next);
         let tables = std::mem::take(&mut context.tables);
         let generated = (|| {
-            if !source.has_styles {
-                context.relationship(REL_STYLES, "/word/styles.xml", false)?;
+            if source.resources.styles.is_none() {
+                let target = format!("/{}", source.resources.styles_path());
+                context.relationship(REL_STYLES, &target, false)?;
             }
-            if !source.has_numbering {
-                context.relationship(REL_NUMBERING, "/word/numbering.xml", false)?;
+            if source.resources.numbering.is_none() {
+                let target = format!("/{}", source.resources.numbering_path());
+                context.relationship(REL_NUMBERING, &target, false)?;
             }
             authored
                 .into_iter()
                 .map(|entry| author_entry(context, entry, &namespace))
                 .collect::<Result<Vec<_>, _>>()
         })();
+        if !source.has_theme {
+            theme_relationship = Some(format!("rId{}", context.next_relationship));
+        }
         context.tables = tables;
         context.next_relationship = prior_relationship;
         context.relationship_owner = owner;
         updated.extend(generated?);
     }
     parts.replace_children(|_| true, updated);
-    let output = root.render();
-    if output.len() > native::MAX_PART_BYTES {
-        return Err(ExportError::invalid(
-            "Word glossary content exceeds the package part budget",
-        ));
-    }
-    Ok(output)
+    Ok(EditedGlossary {
+        root,
+        first_authored,
+        theme_relationship,
+    })
 }
 
-pub(super) fn write(context: &mut WriteContext<'_>, model: &Value) -> Result<(), ExportError> {
+struct EditedGlossary {
+    root: native_xml::Element,
+    first_authored: usize,
+    theme_relationship: Option<String>,
+}
+
+enum GlossaryDocument {
+    Original(Vec<u8>),
+    Edited(EditedGlossary),
+}
+
+pub(super) struct PendingGlossary {
+    document: GlossaryDocument,
+    resources: resources::Resources,
+}
+
+pub(super) fn prepare(
+    context: &mut WriteContext<'_>,
+    model: &Value,
+) -> Result<Option<PendingGlossary>, ExportError> {
     let source = get(get(get(model, "metadata"), "source"), "nativeGlossary");
     let entries = edited_entries(model)?;
     if source.is_null() && entries.is_none_or(<[Value]>::is_empty) {
-        return Ok(());
+        return Ok(None);
     }
+    let has_authored_entries = entries.is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| get(entry, "nativeIndex").is_null())
+    });
     let source = if source.is_null() {
         RestoredGlossary::default()
     } else {
-        restore(context, source)?
+        restore(context, source, has_authored_entries)?
     };
-    let bytes = if let Some(entries) = entries {
-        edit_native(context, &source, model, entries)?.into_bytes()
+    let document = if let Some(entries) = entries {
+        GlossaryDocument::Edited(edit_native(context, &source, model, entries)?)
     } else {
-        source.bytes
+        GlossaryDocument::Original(source.bytes)
     };
-    context
-        .package
-        .add_binary(GLOSSARY_PART, GLOSSARY_CONTENT_TYPE, bytes)?;
     context.relationship(GLOSSARY_RELATIONSHIP, "glossary/document.xml", false)?;
-    Ok(())
+    Ok(Some(PendingGlossary {
+        document,
+        resources: source.resources,
+    }))
+}
+
+impl PendingGlossary {
+    pub(super) fn write(
+        self,
+        package: &mut crate::opc::Package,
+        styles: &str,
+        numbering: &str,
+        has_document_theme: bool,
+    ) -> Result<(), ExportError> {
+        let bytes = match self.document {
+            GlossaryDocument::Original(bytes) => bytes,
+            GlossaryDocument::Edited(mut edited) => {
+                let namespace = edited.root.namespace.clone();
+                let parts =
+                    word_child_mut(&mut edited.root, &namespace, "docParts").ok_or_else(|| {
+                        ExportError::invalid("Word glossary has no writable collection")
+                    })?;
+                self.resources.write(
+                    package,
+                    &mut parts.children[edited.first_authored..],
+                    styles,
+                    numbering,
+                )?;
+                if has_document_theme && let Some(id) = edited.theme_relationship {
+                    package.add_relationship(
+                        Some(GLOSSARY_PART),
+                        &id,
+                        REL_THEME,
+                        "/word/theme/theme1.xml",
+                        false,
+                    )?;
+                }
+                edited
+                    .root
+                    .validate_fragment()
+                    .map_err(ExportError::invalid)?;
+                edited.root.render().into_bytes()
+            }
+        };
+        package.add_binary(GLOSSARY_PART, GLOSSARY_CONTENT_TYPE, bytes)
+    }
 }

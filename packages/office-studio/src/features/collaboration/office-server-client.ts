@@ -185,6 +185,24 @@ export class OfficeServerClient {
     }
     return record
   }
+  async embeddingTargets(unitId: string, embeddingId: string, options?: OfficeServerRequestOptions): Promise<{
+    embedding: OfficeServerEmbedding; worksheets: Array<{ value: string; label: string }>
+  }> {
+    const value = await this.request(this.embeddingPath(unitId, embeddingId) + '/display-targets', 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    const embedding = decodeOfficeServerEmbedding(value.embedding)
+    if (value.unitId !== unitId || embedding.embeddingId !== embeddingId || embedding.childId === unitId || !Array.isArray(value.worksheets)) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '嵌入工作表目录无效。')
+    }
+    const worksheets = value.worksheets.map(sheet => {
+      syncRecord(sheet)
+      return { value: syncIdentity(sheet.subUnitId, '嵌入工作表'), label: syncString(sheet.name, '工作表名称') }
+    })
+    if (new Set(worksheets.map(sheet => sheet.value)).size !== worksheets.length) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '嵌入工作表目录包含重复标识。')
+    }
+    return { embedding, worksheets }
+  }
   async removeEmbedding(unitId: string, embeddingId: string, options?: OfficeServerRequestOptions): Promise<void> {
     await this.request(this.embeddingPath(unitId, embeddingId), 'DELETE', undefined, options)
   }

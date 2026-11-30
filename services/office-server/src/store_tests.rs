@@ -131,7 +131,10 @@ fn embedding_keeps_reference_access_separate_and_preserves_snapshot_revision() {
                 unit_id: Some("sheet".into()),
                 model: json!({
                     "id": "sheet", "kind": "workbook", "name": "First",
-                    "sheets": [{"id": "data", "name": "Sheet1", "visible": true, "cells": {}}]
+                    "sheets": [
+                        {"id": "data", "name": "Sheet1", "visible": true, "cells": {}},
+                        {"id": "private-grid", "name": "Hidden", "visible": false, "cells": {}}
+                    ]
                 }),
             },
         )
@@ -201,6 +204,13 @@ fn embedding_keeps_reference_access_separate_and_preserves_snapshot_revision() {
         store.embedding("doc", "alice", "reference").is_err(),
         "A reference still requires child view access"
     );
+    assert!(
+        store.embedding_targets("doc", "alice", "reference").is_err(),
+        "Target discovery checks the same child access"
+    );
+    let targets = store.embedding_targets("doc", "alice", "snapshot").expect("Pinned targets may be listed");
+    assert_eq!(targets["worksheets"], json!([{ "subUnitId": "data", "name": "Sheet1" }]));
+    assert!(targets["embedding"]["snapshot"].is_null(), "Target discovery carries no child body");
     let saved = store
         .embedding("doc", "alice", "snapshot")
         .expect("The parent has a permitted separate copy");
@@ -309,7 +319,7 @@ fn a_destination_grant_cannot_authorize_removal_from_a_denied_source() {
 #[test]
 fn comments_follow_moved_authors_and_utf16_edits_then_survive_restart() {
     let mut fixture=Fixture::new();let mut path=container("left");path.extend([id("a"),key("text")]);
-    fixture.store().write_comment("doc","owner",CommentWrite{comment_id:"comment".into(),thread_id:None,body:Some("Anchored".into()),anchor:Some(CommentAnchor{path,start:Some(1),end:Some(2),additional_ranges:Vec::new(),orphaned:false}),resolved:None,deleted:None,source_revision:0,expected_updated_at:None}).unwrap();
+    fixture.store().write_comment("doc","owner",CommentWrite{comment_id:"comment".into(),thread_id:None,body:Some("Anchored".into()),anchor:Some(CommentAnchor{path,start:Some(1),end:Some(2),additional_ranges:Vec::new(),orphaned:false,displaced_cell:None}),resolved:None,deleted:None,source_revision:0,expected_updated_at:None}).unwrap();
     let mut path=container("right");path.extend([id("a"),key("text")]);
     fixture.store().commit("doc","owner",request("move-comment",0,vec![
         Mutation::Move{path:container("right"),from_path:Some(container("left")),id:"a".into(),before_id:None,next_id:None},

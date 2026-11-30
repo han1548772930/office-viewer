@@ -66,6 +66,7 @@ HTTP 数据库任务最多 `HTTP_WORKERS × 16`，事件等待任务另限 `HTTP
 | `PUT/DELETE /units/:id/embeddings/:embeddingId` | reference/snapshot 子文档；真实身份/权限与循环校验 |
 | `GET /units/:id/embedding-catalog` | 按父文档返回嵌入关系、来源及版本元数据 |
 | `GET /units/:id/embeddings/:embeddingId` | 按需读取版本快照，实时引用再次校验来源查看权限 |
+| `GET /units/:id/embeddings/:embeddingId/display-targets` | 已授权嵌入关系与可用工作表标识及名称 |
 
 `capabilities` 包含 view/edit/copy/comment/export/print/manage/restore 八个单元整体判断；范围级规则仍需从 grants 和作者模型逐目标判断。非管理员读取 grants 只返回自己的规则及 `*` 规则。部分隐藏文档不能通过下载整份快照绕过 View；服务目前整份读取按最严格目标拒绝，并未实现受限内容的删减快照协议。
 

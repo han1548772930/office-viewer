@@ -68,6 +68,23 @@ test('a marked sheet is stored as an ordinary author tab through history and the
   } finally { studio.dispose() }
 })
 
+test('validates a bounded target projection and rejects conflicting worksheet identities', async () => {
+  const worksheets = [{ subUnitId: 'worksheet-1', name: 'Source' }]
+  const client = new OfficeServerClient({ baseUrl: 'https://example.test', token: () => 'fixture',
+    fetch: async target => {
+      assert.equal(target.pathname, '/api/v1/units/parent/embeddings/live/display-targets')
+      return Response.json({ protocolVersion: 1, unitId: 'parent', embedding: reference, worksheets })
+    },
+  })
+  try {
+    assert.deepEqual(await client.embeddingTargets('parent', 'live'), {
+      embedding: reference, worksheets: [{ value: 'worksheet-1', label: 'Source' }],
+    })
+    worksheets.push({ subUnitId: 'worksheet-1', name: 'Other' })
+    await assert.rejects(client.embeddingTargets('parent', 'live'), { code: 'PROTOCOL_INVALID' })
+  } finally { client.dispose() }
+})
+
 test('a Docs embed splits a paragraph and the block persists through undo, redo and the author snapshot', () => {
   const studio = new OfficeStudio()
   try {
@@ -109,7 +126,8 @@ test('a floating embed keeps its attached worksheet placement and payload in ord
 })
 
 test('Office carrier restoration requires the current bookmark or all worksheet-local chunks', () => {
-  const anchor = { version: 1, embeddingId: '表格😀'.repeat(10), childId: 'source-doc' }
+  const anchor = { version: 1, embeddingId: '表格😀'.repeat(10), childId: 'source-workbook',
+    parentUnitId: 'source-parent', displayTarget: { subUnitId: 'source-sheet' } }
   const document = createBlankDocument()
   const marker = 'office_embed_v1_1'
   document.blocks[0].metadata.source = { details: { bookmarks: [{ name: marker }] } }
@@ -119,11 +137,12 @@ test('Office carrier restoration requires the current bookmark or all worksheet-
   const workbook = workbookFromInput({ id: 'book', sheets: [{ id: 'sheet', name: 'Mapped' }] })
   const sheet = workbook.sheets[0]
   const raw = Buffer.from(JSON.stringify(anchor)).toString('base64')
-  const names = [raw.slice(0, 160), raw.slice(160)].map((text, index) =>
-    ({ sheet: sheet.name, name: '_OfficeStudio_EmbeddedTab_V1_0' + (index + 1) + '_02', refersTo: '="' + text + '"' }))
+  const chunks = raw.match(/.{1,160}/g)
+  const names = chunks.map((text, index) =>
+    ({ sheet: sheet.name, name: '_OfficeStudio_EmbeddedTab_V1_0' + (index + 1) + '_0' + chunks.length, refersTo: '="' + text + '"' }))
   const namedRange = { sheet: sheet.name, name: 'ActualRange', refersTo: 'A1:B2' }
   assert.deepEqual(restoreNativeSheetEmbedTabs(workbook.sheets, [names[0]]), [])
   assert.equal(readOfficeEmbeddedSheetTab(sheet.metadata), undefined)
-  assert.deepEqual(restoreNativeSheetEmbedTabs(workbook.sheets, [names[1], namedRange, names[0]]), [namedRange])
+  assert.deepEqual(restoreNativeSheetEmbedTabs(workbook.sheets, [namedRange, ...names.reverse()]), [namedRange])
   assert.deepEqual(readOfficeEmbeddedSheetTab(sheet.metadata), anchor)
 })

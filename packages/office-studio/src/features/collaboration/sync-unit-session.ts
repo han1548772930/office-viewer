@@ -11,6 +11,7 @@ export interface SyncUnitSessionOptions {
   onState?: (state: SyncConnectionState) => void
   onEvents?: (events: readonly SyncValue[], resyncRequired: boolean) => void
   onPolicyGeneration?: (generation: number) => void | Promise<void>
+  onViewRejected?: () => void
   beforeSynchronize?: () => Promise<void>
 }
 function serverError(error: unknown): OfficeServerError {
@@ -169,11 +170,22 @@ export class SyncUnitSession {
     this.confirmed = { protocolVersion: 1, unitId: confirmed.unitId, revision: changeset.serverRevision, model, timestamp: changeset.timestamp }
     this.pending = nextPending.filter(item => item.request || item.mutations.length)
   }
+  private async readWithViewCheck<T>(request: Promise<T>): Promise<T> {
+    try { return await request }
+    catch (error) {
+      if (!this.lifetime.signal.aborted && error instanceof OfficeServerError && (error.status === 401 || error.status === 403)) {
+        this.options.onViewRejected?.()
+      }
+      throw error
+    }
+  }
+
   private async pull(): Promise<void> {
     let pages = 0
     for (;;) {
       this.current()
-      const revision = this.confirmed!.revision, page = await this.options.client.changesets(this.options.unitId, revision, { signal: this.lifetime.signal })
+      const revision = this.confirmed!.revision
+      const page = await this.readWithViewCheck(this.options.client.changesets(this.options.unitId, revision, { signal: this.lifetime.signal }))
       this.current()
       if (page.unitId !== this.options.unitId || page.afterRevision !== revision || page.revision < revision || page.hasMore && !page.changesets.length) throw new OfficeServerError('PROTOCOL_INVALID', '后端增量分页不匹配。')
       this.observe()
@@ -228,7 +240,7 @@ export class SyncUnitSession {
       while (!this.lifetime.signal.aborted && !this.blocked) {
         try {
           if (this.pending.length || this.stateValue.status === 'offline') await this.synchronize()
-          const page = await this.options.client.events(this.options.unitId, cursor, sessionId, { signal: this.lifetime.signal })
+          const page = await this.readWithViewCheck(this.options.client.events(this.options.unitId, cursor, sessionId, { signal: this.lifetime.signal }))
           this.current(); cursor = page.cursor; sessionId = page.sessionId
           await this.options.onPolicyGeneration?.(page.permissionGeneration)
           this.current()

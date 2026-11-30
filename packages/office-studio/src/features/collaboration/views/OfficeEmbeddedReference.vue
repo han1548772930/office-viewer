@@ -7,7 +7,7 @@ import ExcelWorkbench from '../../../components/ExcelWorkbench.vue'
 import DocumentWorkbench from '../../../components/DocumentWorkbench.vue'
 import { toExcelWorkbookView } from '../../../services/excelViewAdapter'
 import type { OfficeEmbeddedView } from '../office-server-plugin'
-import { useOfficePresence } from '../office-server-store'
+import { useOfficePresence, useOfficeServerViewBlocked } from '../office-server-store'
 
 const props = defineProps<{ view: Extract<OfficeEmbeddedView, { mode: 'reference' }> }>()
 const { studio, plugin } = props.view
@@ -20,6 +20,7 @@ const workbookView = computed(() => workbook.value ? toExcelWorkbookView(workboo
 const document = computed(() => props.view.kind === 'document' ? studio.getDocumentModel(childId) : undefined)
 const documentApi = props.view.kind === 'document' ? new FDocument(studio, childId) : undefined
 const { cursors } = useOfficePresence(studio, () => childId)
+const viewBlocked = useOfficeServerViewBlocked(studio, () => childId)
 const saving = ref(false), error = ref('')
 
 function documentChanged(model: DocumentModel): void {
@@ -55,13 +56,14 @@ function keydown(event: KeyboardEvent): void {
       <Button size="small" :loading="saving" :disabled="policy?.capabilities.edit !== true" @click="save">同步子文档</Button>
     </Space>
     <Alert v-if="error || connection?.error" type="error" show-icon :message="error || connection?.error?.message" />
-    <template v-if="policy?.capabilities.view">
+    <template v-if="policy?.capabilities.view && !viewBlocked">
       <ExcelWorkbench v-if="workbookView" class="embedded-workbench" :model-value="workbookView" :studio="studio"
         :remote-presence="cursors" :can-undo="editor.canUndo" :can-redo="editor.canRedo"
         @update:model-value="editor.replaceWorkbookFromView($event, studio.regionalSettings.region.value)"
         @undo="history('undo')" @redo="history('redo')" />
       <DocumentWorkbench v-else-if="document && documentApi" class="embedded-workbench" :model-value="document" :document-api="documentApi" :studio="studio"
-        :permission-user-id="studio.currentUserId" :remote-presence="cursors" :can-undo="editor.canUndo" :can-redo="editor.canRedo"
+        :permission-user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId"
+        :remote-presence="cursors" :can-undo="editor.canUndo" :can-redo="editor.canRedo"
         @update:model-value="documentChanged" @undo="history('undo')" @redo="history('redo')" />
     </template>
     <Alert v-else type="warning" show-icon message="当前账户无法查看此来源文档。" />

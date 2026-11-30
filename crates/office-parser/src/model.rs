@@ -75,6 +75,8 @@ pub struct DocumentPayload {
     pub native_glossary: Option<office_io_common::document_drawing_package::Package>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub glossary_entries: Vec<crate::document_glossary::GlossaryEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glossary_numbering_definitions: Option<duke_pages::NumberingDefinitionSet>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_bookmarks: Vec<office_io_common::document_bookmarks::NativeDocumentBookmark>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -512,6 +514,10 @@ pub struct SheetPayload {
     pub name: String,
     pub is_worksheet: bool,
     pub visible: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_tab_color: Option<Value>,
     pub cells: Vec<CellPayload>,
     pub dimensions: Option<DimensionPayload>,
     pub merged_ranges: Vec<RangePayload>,

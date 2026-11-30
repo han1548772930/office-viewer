@@ -29,7 +29,7 @@ test('a CSV multi-value cell paints separate colored labels and retains separato
 })
 
 test('tag wrapping emits only visible labels even when a cell contains thousands of selections', () => {
-  const labels = Array.from({ length: 3000 }, (_, index) => `v${index}`), value = serializeValidationListItems(labels).slice(1, -1)
+  const labels = Array.from({ length: 3000 }, (_, index) => `v${index}`), value = JSON.stringify(labels)
   const rule = { type: 'listMultiple', renderMode: 'custom', formula1: serializeValidationListItems(labels) }
   const commands = createSheetValidationTagCommands(rule, { value, rawValue: value, vertical: 'top', fontSize: 11 },
     { x: 0, y: 0, width: 220, height: 24 }, { x: 0, y: 0, width: 220, height: 24 }, 1, theme, measure)

@@ -223,6 +223,7 @@ function cellBlocks(source: Record<string, unknown>, cellId: string, property: R
   let blocks = normalizeParsedDocumentBlockGroup(array(source.children), `${cellId}-block`, normalizeBlock)
   const lastSource = record(array(source.children).at(-1)), lastBlock = blocks.at(-1)
   if (property?.syntheticTail === true && lastBlock?.type === 'paragraph' && lastBlock.runs.every(run => !run.text)
+    && record(lastSource.details).nativeContentControlAnchor !== true
     && !array(lastSource.children).length && array(record(lastSource.details).inlines).every(inline => record(inline).type === 'text' && !text(record(inline).text))) blocks = blocks.slice(0, -1)
   if (!blocks.length && source.children === undefined && text(source.content)) blocks = [normalizeBlock({ type: 'text', content: source.content }, `${cellId}-text`)]
   return blocks
@@ -384,7 +385,8 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
     const independentContent = text(source.cell.content).length > 0 || children.length > 1 || children.some(child => {
       const raw = record(child), details = record(raw.details)
       return !['text', 'paragraph'].includes(text(raw.type)) || array(raw.children).length > 0
-        || details.documentTextFields !== undefined || details.nativeFieldSource !== undefined || Object.keys(record(details.numbering)).length > 0
+        || details.nativeContentControlAnchor === true || details.documentTextFields !== undefined
+        || details.nativeFieldSource !== undefined || Object.keys(record(details.numbering)).length > 0
     })
     if (independentContent) {
       const property = nativeCellSources.get(`${source.row}:${source.column}`)

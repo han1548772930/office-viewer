@@ -1,8 +1,10 @@
 import type { OfficeStudio } from '../../api/office-studio'
 import type { DocumentModel } from '../../domain/model'
 import { documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../document/model/document-block-host'
-import { orderedSelection, runText, runsForTarget, sameTarget, textTargets, type DocumentPoint } from '../document/model/document-model'
-import { isDocumentTextBoundary } from '../document/model/document-story'
+import { collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, textTargets, type DocumentPoint } from '../document/model/document-model'
+import { DOCUMENT_STORY_KEYS, isDocumentTextBoundary, type DocumentStoryKey, type DocumentStoryRange } from '../document/model/document-story'
+import { resolveSectionHeaderFooter } from '../document/services/section-header-footer'
+import { storyBuffer } from '../document/services/story-editor'
 import type { OfficeServerComment, OfficeServerCommentAnchor, OfficeServerCommentRange, SyncPath, SyncPathSegment, SyncRecord, SyncValue } from './office-server-protocol'
 import { readSyncValue, syncAuthorId, syncPathPrefix } from './sync-structural-mutations'
 
@@ -74,6 +76,22 @@ function usableSheetCoordinate(row: number, column: number): boolean {
   return Number.isInteger(row) && row >= 0 && row < 1_048_576 && Number.isInteger(column) && column >= 0 && column < 16_384
 }
 
+function storedStoryBuffer(model: DocumentModel, sectionId: string, story: DocumentStoryKey) {
+  const stored = model.sectionHeaderFooters?.[sectionId]
+  if (!stored || sectionId !== 'first' && (stored.storyLinkToPrevious?.[story] ?? stored.linkToPrevious)) return undefined
+  const section = resolveSectionHeaderFooter(model, sectionId)
+  if (stored[story] !== section[story]) return undefined
+  return { literal: stored[story], buffer: storyBuffer(section, story) }
+}
+
+function captureStoryAnchor(model: DocumentModel, range: DocumentStoryRange): OfficeServerCommentAnchor | undefined {
+  const current = storedStoryBuffer(model, range.sectionId, range.story)
+  if (!current || !validTextRange(current.buffer.value, range.start, range.end)) return undefined
+  const start = current.buffer.literalOffsets[range.start], end = current.buffer.literalOffsets[range.end]
+  if (start === undefined || end === undefined) return undefined
+  return { path: [key('sectionHeaderFooters'), key(range.sectionId), key(range.story)], start, end }
+}
+
 function projectParagraphRanges(model: DocumentModel, content: SyncRecord, root: SyncPath, selection: { anchor: DocumentPoint; focus: DocumentPoint }): OfficeServerCommentAnchor | undefined {
   const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
   const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
@@ -103,7 +121,9 @@ export function captureOfficeServerCommentAnchor(studio: OfficeStudio, unitId: s
     return { path: [key('sheets'), byId(selection.sheetId), key('cells'), key(selection.startRow + ':' + selection.startColumn)] }
   }
   const model = studio.getDocumentModel(unitId), input = studio.getDocumentInputState(unitId)
-  if (!model || !input?.valid || input.location.kind !== 'body' || input.location.selection.tableSelection) return undefined
+  if (!model || !input?.valid) return undefined
+  if (input.location.kind === 'story') return captureStoryAnchor(model, input.location.range)
+  if (input.location.selection.tableSelection) return undefined
   const { host, selection } = input.location
   const root = hostPath(host)
   if (!root) return undefined
@@ -147,6 +167,18 @@ export function visitOfficeServerCommentAnchor(studio: OfficeStudio, item: Offic
   if (!model) return false
   const canonical = studio.getSynchronizedContent(item.unitId)
   const ranges = [{ path: anchor.path, start: anchor.start, end: anchor.end }, ...(anchor.additionalRanges ?? [])]
+  if (ranges.length === 1 && anchor.path.length === 3 && collection?.kind === 'key' && collection.value === 'sectionHeaderFooters'
+    && sheetId?.kind === 'key' && cells?.kind === 'key') {
+    const story = DOCUMENT_STORY_KEYS.find(story => story === cells.value)
+    const current = story && storedStoryBuffer(model, sheetId.value, story)
+    const target = textTargets(model)[0]
+    if (!story || !current || !target || !validTextRange(current.literal, anchor.start, anchor.end)) return false
+    const start = current.buffer.literalOffsets.lastIndexOf(anchor.start)
+    const end = anchor.end === anchor.start ? start : current.buffer.literalOffsets.indexOf(anchor.end)
+    if (start < 0 || end < start) return false
+    studio.setDocumentInputSelection(item.unitId, collapsedSelection({ ...target, offset: 0 }), { sectionId: sheetId.value, story, start, end })
+    return true
+  }
   if (ranges.every(range => range.path.at(-1)?.value === 'runs')) {
     const root = documentStoredBlockHosts(model).find(entry => {
       const path = hostPath(entry.host)

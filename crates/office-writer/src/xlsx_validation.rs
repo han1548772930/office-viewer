@@ -217,6 +217,8 @@ pub(super) fn write_xml(
         let target = FormulaAnchor { row: rule.ranges[0].start_row, col: rule.ranges[0].start_col };
         let formula1 = if rule.validation_type == "checkbox" {
             Some("\"TRUE,FALSE\"".to_owned())
+        } else if matches!(rule.validation_type.as_str(), "list" | "listMultiple") {
+            rule.formula1.as_deref().map(|formula| project_list_formula(formula, &rule.id, &sheet.name, warnings))
         } else {
             projected_formula(rule, rule.formula1.as_deref(), target)
         };
@@ -227,6 +229,20 @@ pub(super) fn write_xml(
     }
     out.push_str("</dataValidations>");
     Ok(out)
+}
+
+fn project_list_formula(formula: &str, rule_id: &str, sheet_name: &str, warnings: &mut Vec<ExportWarning>) -> String {
+    if !formula.trim_start().starts_with('[') { return formula.to_owned(); }
+    let Ok(items) = serde_json::from_str::<Vec<String>>(formula) else { return formula.to_owned(); };
+    let labels = items.iter().filter(|item| !item.is_empty()).collect::<Vec<_>>();
+    let inline = labels.iter().map(|label| label.as_str()).collect::<Vec<_>>().join(",");
+    let literal = format!("\"{}\"", inline.replace('"', "\"\""));
+    if labels.iter().any(|label| label.contains([',', '\r', '\n'])) || literal.encode_utf16().count() > 255 {
+        warnings.push(ExportWarning::new("DATA_VALIDATION_INLINE_LIST_FALLBACK", format!(
+            "Worksheet {sheet_name:?} list validation {rule_id:?} exceeds the native Excel inline list representation. The complete choices are saved in Office Viewer validation metadata."
+        )));
+    }
+    literal
 }
 
 fn projected_formula(rule: &DataValidationInput, formula: Option<&str>, target: FormulaAnchor) -> Option<String> {

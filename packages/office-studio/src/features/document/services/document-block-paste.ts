@@ -1,6 +1,7 @@
 import type { DocumentBlock } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentId, tableForBlock } from '../model/document-model'
+import { blockNumberingDefinition, blockNumberingId, consecutiveNumberingGroup } from '../model/document-numbering'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellContentContainers, rebindDocumentTableContinuations } from '../model/document-table-continuations'
 import { documentTextFieldRanges, documentTextFields, remapDocumentTextFieldIds } from '../model/document-text-fields'
@@ -15,7 +16,8 @@ import { prepareDocumentClipboardBookmarks } from './document-bookmark-paste'
 import { rebindDocumentClipboardBoundarySources } from './document-clipboard-token-source'
 
 /** Clipboard blocks are borrowed input; IDs and continuation bindings belong to each new paste. */
-export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shapeContext?:DocumentShapeCopyContext): DocumentBlock[] {
+export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], shapeContext?: DocumentShapeCopyContext,
+  isolateNumbering = false): DocumentBlock[] {
   const payloads=blocks.map(block=>block.metadata?.documentClipboardDrawings).filter(value=>value!==undefined)
   if(payloads.length>1)throw new TypeError('复制形状来源重复。')
   if(shapeContext&&payloads.length)shapeContext={...shapeContext,source:documentShapeClipboardSource(payloads[0],shapeContext.source)}
@@ -59,6 +61,15 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shap
   documentTextFieldRanges({ blocks: [...blocks] })
   const copies = cloneModel([...blocks]), blockIds = new Map<string, string>(), paragraphs: DocumentBlock[] = []
   const listIds = new Map<string, string>()
+  const numberingIds = new Map<string, string>()
+  const copiedNumberingId = (previous: string) => {
+    let id = numberingIds.get(previous)
+    if (!id) {
+      id = documentId('list')
+      numberingIds.set(previous, id)
+    }
+    return id
+  }
   const visit = (container: DocumentBlock[]) => {
     for (const block of container) {
       const nextId = documentId(block.type)
@@ -80,6 +91,19 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[],shap
         const previous = block.checklist.listId
         if (!listIds.has(previous)) listIds.set(previous, documentId('checklist'))
         block.checklist.listId = listIds.get(previous)!
+      } else if (isolateNumbering) {
+        const previous = blockNumberingId(block)
+        if (previous) {
+          const definition = blockNumberingDefinition(block)
+          const group = definition && consecutiveNumberingGroup(definition, previous)
+          const id = copiedNumberingId(group?.primary ? group.id : previous)
+          if (block.list) block.list.id = id
+          block.metadata.numberingListId = id
+          if (definition && group && definition.instance.consecutiveListId != null) {
+            definition.instance.consecutiveListId = copiedNumberingId(group.id)
+            block.metadata.numberingDefinition = definition
+          }
+        }
       }
       paragraphs.push(block)
       if (block.columns) for (const column of block.columns.columns) column.id = documentId('column')
