@@ -24,7 +24,7 @@ interface SheetDrawingUiContext {
   active(): boolean
   finishEdit(): boolean
   blocked(): boolean
-  prepareView?(next: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView?(next: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   changed(options?: SheetAxisHostChangeOptions): void
   notify(message: string): void
@@ -98,7 +98,7 @@ export function useSheetDrawings(context: SheetDrawingUiContext) {
           nextSelection = applySheetDrawingTransaction(model, sheetId, plan.transaction).selection
         }
         if (!canViewProtectedRanges(sheet, ranges, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有操作绘图完整占用范围的权限。')
-        const next = toExcelWorkbookView(model), prepared = context.prepareView?.(next, view) ?? next
+        const next = toExcelWorkbookView(model), prepared = await (context.prepareView?.(next, view) ?? next)
         current()
         context.applyView(prepared); context.select(nextSelection)
         const published = host.publishedCurrent()

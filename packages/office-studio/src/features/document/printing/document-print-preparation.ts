@@ -3,7 +3,9 @@ import type { DocumentLayout, LayoutPage } from '../layout/document-layout-types
 import type { SheetWatermarkRasterTile } from '../../sheet-watermark/sheet-watermark-raster'
 import { prepareDocumentOutputFonts } from '../services/document-output-fonts'
 import { cloneDocument } from '../model/document-model'
-import { createTextMeasurer, layoutDocument } from '../layout/document-layout'
+import { createTextMeasurer } from '../layout/document-layout'
+import { prepareDocumentTextLayout } from '../layout/document-text-preparation'
+import { DocumentFontRegistry } from '../fonts/document-font-registry'
 import { prepareDocumentWatermarkRaster, type PreparedDocumentWatermarkRaster } from '../watermark/document-watermark-export'
 import { documentWatermarkRulesForPage } from '../watermark/document-watermark'
 import { prepareSheetWatermarkRasterTile } from '../../sheet-watermark/sheet-watermark-raster'
@@ -33,19 +35,27 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
   const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - performance.now()))
   let disposed = false, residentBytes = 0, author: PreparedDocumentWatermarkRaster | undefined, instanceTile: SheetWatermarkRasterTile | undefined
   const images = new Map<string, HTMLImageElement>()
+  let fontsRegistry: DocumentFontRegistry | undefined
   const options: DocumentPrintOptions = { ...requested, deadline, signal: controller.signal,
     isCurrent: () => !disposed && !requested.signal?.aborted && (requested.isCurrent?.() ?? true) }
   const dispose = () => {
     if (disposed) return; disposed = true; controller.abort(); clearTimeout(timer); requested.signal?.removeEventListener('abort', externalAbort)
     for (const image of images.values()) image.src = ''; images.clear(); author?.dispose()
+    fontsRegistry?.dispose(); fontsRegistry = undefined
     if (instanceTile) instanceTile.canvas.width = instanceTile.canvas.height = 1
   }
   try {
     assertDocumentPrintTask(options)
     const model = cloneDocument(input), settings = normalizeDocumentPrintSettings(requested.settings)
-    const host = await prepareDocumentOutputFonts(model, { ...options, deadline, maxWorkingBytes: options.maxWorkingBytes ?? 256 * 1024 * 1024, onProgress: (done, total) => options.onProgress?.('fonts', done, total) })
+    const host = requested.hostDocument ?? document
+    fontsRegistry = new DocumentFontRegistry(host)
+    const fonts = await fontsRegistry.prepare(model, { signal: options.signal, isCurrent: options.isCurrent, deadline, maximumBytes: options.maxWorkingBytes })
+    residentBytes += fonts.fonts.reduce((sum, font) => sum + font.bytes.byteLength + font.asset.source.length * 2, 0)
+    await prepareDocumentOutputFonts(model, { ...options, hostDocument: host, resolveFont: fonts.resolveFont, deadline,
+      maxWorkingBytes: options.maxWorkingBytes ?? 256 * 1024 * 1024, onProgress: (done, total) => options.onProgress?.('fonts', done, total) })
     await yieldDocumentPrint(options)
-    const layout = layoutDocument(model, createTextMeasurer(host, true)), pages = selectDocumentPrintPages(layout, settings)
+    const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { documentId: model.id ?? 'docs-print', modelRevision: 0,
+      signal: options.signal, deadline, isCurrent: options.isCurrent, fonts }), pages = selectDocumentPrintPages(layout, settings)
     options.onProgress?.('layout', layout.pages.length, layout.pages.length)
     const context = requested.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
     assertDocumentPrintPages(model, layout, pages, context); await yieldDocumentPrint(options)

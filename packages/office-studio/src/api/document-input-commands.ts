@@ -1,6 +1,6 @@
 import type { DocumentModel, DocumentPermissionAction } from '../domain/model.ts'
 import type { DocumentEditorCommandRequest } from './document-editor-commands.ts'
-import { resolveDocumentEditorSelection } from './document-editor-commands.ts'
+import { assertDocumentSelectionCoordinates, resolveDocumentEditorSelection } from './document-editor-commands.ts'
 import { documentRunFormatPatch, runText, runsForTarget, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
 import { DOCUMENT_STORY_KEYS, documentStoryInputEdit, isDocumentTextBoundary, type DocumentStoryRange } from '../features/document/model/document-story.ts'
 import { documentInputLocation, documentInputLocationCollapsed, sameDocumentInputLocation, sanitizeDocumentInputSelection, type DocumentInputLocation,
@@ -13,23 +13,37 @@ import { prepareDocumentStoryTextFormatting } from '../features/document/service
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer.ts'
 import { storyBuffer } from '../features/document/services/story-editor.ts'
 import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
-import { documentModelForBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
+import { documentModelForBlockHost, documentModelForStoredBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { normalizeDocumentHeadingSelection } from '../features/document/headings/heading-collapse'
 
-export interface DocumentInputSelectionRequest { unitId: string; selection: DocumentSelection; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }
+export interface DocumentInputSelectionRequest {
+  unitId: string
+  selection: DocumentSelection
+  story?: DocumentStoryRange
+  host?: DocumentAuxiliaryBlockHost
+  /** Select the exact stored story owner for bookmark/native-source navigation. */
+  stored?: boolean
+}
 
 export function parseDocumentInputSelectionRequest(params: DocumentInputSelectionRequest): DocumentInputSelectionRequest {
   if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.unitId !== 'string' || !params.unitId.trim()
     || !params.selection || typeof params.selection !== 'object') throw new TypeError('文档输入选区参数无效。')
+  assertDocumentSelectionCoordinates(params.selection)
   if (params.host) validateDocumentBlockHost(params.host)
   if (params.host && params.story) throw new RangeError('输入选区不能同时指定块内容区和旧页眉页脚范围。')
+  if (params.stored !== undefined && typeof params.stored !== 'boolean') throw new TypeError('存储内容区选区标志无效。')
+  if (params.stored && !params.host) throw new RangeError('存储内容区选区必须指定实际块内容区。')
   return params
 }
 
 export function resolveDocumentInputLocation(model: DocumentModel, selection: DocumentSelection, story: DocumentStoryRange | undefined,
-  context: DocumentPermissionContext, action?: DocumentPermissionAction, host?: DocumentAuxiliaryBlockHost): { selection: DocumentSelection; location: DocumentInputLocation } {
+  context: DocumentPermissionContext, action?: DocumentPermissionAction, host?: DocumentAuxiliaryBlockHost, stored = false): { selection: DocumentSelection; location: DocumentInputLocation } {
   if (host && story) throw new RangeError('输入选区不能同时指定块内容区和旧页眉页脚范围。')
-  const scoped = host ? documentModelForBlockHost(model, host, action === 'edit') : model
+  assertDocumentSelectionCoordinates(selection)
+  if (stored && !host) throw new RangeError('存储内容区选区必须指定实际块内容区。')
+  // A stored navigation location does not grant permission to edit a linked story.
+  if (stored && host && action === 'edit') documentModelForBlockHost(model, host, true)
+  const scoped = host ? stored ? documentModelForStoredBlockHost(model, host) : documentModelForBlockHost(model, host, action === 'edit') : model
   const resolved = story ? sanitizeDocumentInputSelection(model, { anchor: selection.anchor, focus: selection.focus }) : resolveDocumentEditorSelection(scoped, selection)
   const bodySelection = !story && !host ? normalizeDocumentHeadingSelection(scoped, resolved) : resolved
   if (story) {
@@ -44,7 +58,7 @@ export function resolveDocumentInputLocation(model: DocumentModel, selection: Do
     if (!isDocumentTextBoundary(runText(runsForTarget(scoped, point)), point.offset)) throw new RangeError('文档选区的 UTF-16 位置无效。')
   }
   if (action) assertDocumentPermission(model.permissionRules ?? [], context, action, permissionTargetsForSelection(scoped, bodySelection))
-  return { selection: bodySelection, location: documentInputLocation(bodySelection, undefined, host) }
+  return { selection: bodySelection, location: documentInputLocation(bodySelection, undefined, host, stored) }
 }
 
 /** Caret formatting validates the same permission, lock, Unicode and patch boundary before touching session state. */

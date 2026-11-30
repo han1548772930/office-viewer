@@ -11,6 +11,7 @@ import { readFormulaNumericOutput } from './formula-numeric-results.ts'
 import { formulaNumericLengths } from './formula-numeric-protocol.ts'
 import { readFormulaRecalculationOutput } from './formula-recalculation-tasks.ts'
 import { formulaWorkbookViews, formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
+import { documentTextOutputBytes, documentTextOutputViews, readDocumentBidiOutput, readDocumentShapingOutput } from './document-text-results.ts'
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -27,6 +28,8 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'documentBidi') return { total: task.params.textUnits + task.params.paragraphCount, unit: 'values' }
+  if (task.kind === 'documentShaping') return { total: task.params.segmentCount, unit: 'jobs' }
   if (task.kind === 'formulaRecalculation') return { total: task.params.sourceCells, unit: 'cells' }
   if (task.kind === 'formulaNumeric') return { total: 1, unit: 'jobs' }
   if (task.kind === 'validationListQuery') return { total: task.params.rowCount, unit: 'rows' }
@@ -50,6 +53,18 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'documentBidi' || task.kind === 'documentShaping') {
+    const output = task.kind === 'documentBidi' ? readDocumentBidiOutput(data.output, task.params) : readDocumentShapingOutput(data.output, task.params)
+    if (!output) return null
+    const outputViews = documentTextOutputViews(output), outputBytes = documentTextOutputBytes(output), inputs = taskViews(task)
+    if (new Set(outputViews.map(view => view.buffer)).size !== outputViews.length
+      || boundary.inputCopies !== inputs.filter(view => view.byteLength > 0).length || boundary.inputBytes !== memory.inputBytes
+      || boundary.outputCopies !== outputViews.filter(view => view.byteLength > 0).length || boundary.outputBytes !== outputBytes
+      || boundary.controlDtoConversions !== 2 || boundary.jsonConversions !== 0 || boundary.rustBufferClones !== 0
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== inputs.length || transport.outputBytes !== outputBytes
+      || transport.outputTransfers !== outputViews.length || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'formulaRecalculation') {
     const output = readFormulaRecalculationOutput(data.output, task)
     if (!output) return null

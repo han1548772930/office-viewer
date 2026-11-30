@@ -22,11 +22,9 @@ pub(super) fn auxiliary_contents<'a>(model: &'a Value, body: &[Value], notes: &'
     let mut result = Vec::new();
     let mut section_ids = vec!["first"];
     section_ids.extend(body.iter().filter(|block| get(block, "type").as_str() == Some("sectionBreak")).filter_map(|block| get(block, "id").as_str()));
-    for (index, section_id) in section_ids.into_iter().enumerate() {
+    for section_id in section_ids {
         let section = get(get(model, "sectionHeaderFooters"), section_id);
-        let legacy_linked = index > 0 && (section.is_null() || get(section, "linkToPrevious").as_bool() == Some(true));
         for story in ["header", "footer", "firstPageHeader", "firstPageFooter", "evenPageHeader", "evenPageFooter"] {
-            if index > 0 && get(get(section, "storyLinkToPrevious"), story).as_bool().unwrap_or(legacy_linked) { continue; }
             let content = get(get(section, "storyContent"), story);
             if let Some(blocks) = content_blocks(content)? {
                 result.push(AuxiliaryContent { key: format!("{section_id}:{story}"), content, blocks, page_field_objects: true });

@@ -15,7 +15,7 @@ export interface DrawingCommandOwner {
 export interface RectCommand extends RenderRect, DrawingCommandOwner { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }
 export interface LineCommand extends DrawingCommandOwner { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width?: number; clip?: RenderRect }
 export interface PolygonCommand extends DrawingCommandOwner { kind: 'polygon'; points: Array<{ x: number; y: number }>; fill: string; clip?: RenderRect }
-export interface TextCommand extends DrawingCommandOwner { kind: 'text'; x: number; y: number; text: string; font: string; color: string; align?: 'left' | 'center' | 'right'; baseline?: 'top' | 'middle' | 'alphabetic' | 'bottom'; maxWidth?: number; rotation?: number; clip?: RenderRect }
+export interface TextCommand extends DrawingCommandOwner { kind: 'text'; x: number; y: number; text: string; font: string; color: string; direction?: 'ltr' | 'rtl'; align?: 'left' | 'center' | 'right'; baseline?: 'top' | 'middle' | 'alphabetic' | 'bottom'; maxWidth?: number; rotation?: number; clip?: RenderRect }
 export interface ImageCommand extends RenderRect, DrawingCommandOwner {
   kind: 'image'; source: CanvasImageSource; sourceVersion?: number; opacity?: number; clip?: RenderRect
   /** Fractions of the complete source bitmap; out-of-bounds portions leave empty destination space. */

@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { sameTarget, targetKey, textTargets, type DocumentSelection } from '../model/document-model'
-import { documentModelForBlockHost } from '../services/document-block-host'
+import { documentModelForBlockHost, documentModelForStoredBlockHost } from '../services/document-block-host'
 import { documentContentSearchHosts, type DocumentContentSearchMatch } from '../services/document-content-search'
 
 export function documentSearchMatchIndex(matches: readonly DocumentContentSearchMatch[], selection: DocumentSelection,
@@ -15,12 +15,12 @@ export function documentSearchMatchIndex(matches: readonly DocumentContentSearch
 /** Source host order remains deterministic when the current host has no hits.
  * Page affinity is view state and does not change a text match's identity. */
 export function adjacentDocumentSearchMatch(model: DocumentModel, matches: readonly DocumentContentSearchMatch[],
-  selection: DocumentSelection, host: DocumentAuxiliaryBlockHost | undefined, direction: -1 | 1): DocumentContentSearchMatch | undefined {
+  selection: DocumentSelection, host: DocumentAuxiliaryBlockHost | undefined, direction: -1 | 1, stored = false): DocumentContentSearchMatch | undefined {
   if (!matches.length) return undefined
   const selected = documentSearchMatchIndex(matches, selection, host)
   if (selected >= 0) return matches[(selected + direction + matches.length) % matches.length]
   const hosts = documentContentSearchHosts(model), currentHostIndex = hosts.findIndex(candidate => sameDocumentBlockHost(candidate, host))
-  const source = host ? documentModelForBlockHost(model, host) : model
+  const source = host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(model, host) : model
   const targets = textTargets(source), targetOrder = new Map(targets.map((target, index) => [targetKey(target), index]))
   const currentTargetIndex = targetOrder.get(targetKey(selection.focus)) ?? -1
   const eligible = (match: DocumentContentSearchMatch) => {

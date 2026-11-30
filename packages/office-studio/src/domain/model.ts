@@ -1281,6 +1281,8 @@ export interface InlineRun {
 
 export interface DocumentParagraphStyle {
   align: 'left' | 'center' | 'right' | 'justify'
+  /** Undefined inherits; auto resolves the base direction from paragraph text. */
+  direction?: 'auto' | 'ltr' | 'rtl'
   indent: number
   lineHeight: number
   spaceBefore: number

@@ -16,7 +16,7 @@ import { captureSheetClipboardHost, type SheetClipboardHostContext } from './she
 export interface SheetAutoFillUiContext extends SheetClipboardHostContext {
   userId(): string
   finishEdit(): boolean
-  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   selection(range: CellRange): void
   changed(options: { prepared: true; syncSelection?: boolean; current: () => boolean }): void
@@ -59,7 +59,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
     }
   }
 
-  function runFillCommand(commandId: string, params?: unknown): boolean {
+  async function runFillCommand(commandId: string, params?: unknown): Promise<boolean> {
     const owner = context.studio(), unitId = context.workbook().id, sheetId = context.sheetId()
     if (!context.active() || !context.finishEdit() || context.studio() !== owner
       || context.workbook().id !== unitId || context.sheetId() !== sheetId) return false
@@ -120,7 +120,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
         return true
       }
       const model = { ...host.model, sheets: host.model.sheets.map(sheet => sheet.id === host.sheetId ? plan.sheet! : sheet) }
-      const next = context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
+      const next = await context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
       if (!host.current() || task !== requestNumber) return false
       if (host.view.id === undefined) delete next.id
       const signature = JSON.stringify(next)
@@ -132,17 +132,17 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
       void nextTick(() => { if (current() && host.focusUnchanged()) context.focus() })
       return true
     } catch (error) {
-      context.notify({ type: 'error', message: error instanceof Error ? error.message : '填充操作未能提交。' })
+      if (host.sameTarget() && task === requestNumber) context.notify({ type: 'error', message: error instanceof Error ? error.message : '填充操作未能提交。' })
       return false
     }
   }
 
-  function fillSelection(source: GridRange, pointer: { row: number; column: number }, applyType?: SheetFillApplyType): boolean {
+  function fillSelection(source: GridRange, pointer: { row: number; column: number }, applyType?: SheetFillApplyType): Promise<boolean> {
     const sourceRange = modelRange(source)
     return runFillCommand(SHEET_AUTO_FILL_COMMAND, { sourceRange,
       targetRange: sheetFillPointerTarget(sourceRange, pointer.row, pointer.column), applyType })
   }
-  function refill(option: { sessionId: string; applyType: SheetFillApplyType }): boolean {
+  function refill(option: { sessionId: string; applyType: SheetFillApplyType }): Promise<boolean> {
     return runFillCommand(SHEET_REFILL_COMMAND, option)
   }
   function handleFillKeydown(event: KeyboardEvent): boolean {
@@ -151,7 +151,7 @@ export function useSheetAutoFill(context: SheetAutoFillUiContext) {
     const key = event.key.toLowerCase()
     if (key !== 'd' && key !== 'r') return false
     event.preventDefault()
-    runFillCommand(key === 'd' ? SHEET_COPY_DOWN_COMMAND : SHEET_COPY_RIGHT_COMMAND)
+    void runFillCommand(key === 'd' ? SHEET_COPY_DOWN_COMMAND : SHEET_COPY_RIGHT_COMMAND)
     return true
   }
   return { fillOptions, runFillCommand, fillSelection, refill, handleFillKeydown }

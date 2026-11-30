@@ -13,12 +13,21 @@ import type { SheetTableSelectorRequest } from '../features/sheet-tables/sheet-t
 import type { SheetWatermarkModel } from '../domain/sheet-watermark.ts'
 import type { SheetPrintSettings, SheetPrintRenderConfig } from '../domain/sheet-print.ts'
 import type { PublicSheetPrintLayoutConfig } from './sheet-print-public.ts'
+import type { ComputeErrorData, ComputeProgress } from '../compute/protocol.ts'
+import type { FormulaRecalculationCandidate } from '../features/formula/formula-recalculation-service.ts'
+import type { ISetFormulaCalculationResultMutation } from './formula-results.ts'
 
 export interface Disposable {
   dispose(): void
 }
 
 export interface ApiEventMap {
+  FormulaCalculationStarted: { unitId: string; modelRevision: number; generation: number; forceCalculation: boolean }
+  FormulaCalculationProgress: { unitId: string; modelRevision: number; generation: number; progress: ComputeProgress }
+  FormulaCalculationEnded: { unitId: string; modelRevision: number; generation: number; status: 'applied' | 'cancelled' | 'failed'; error?: ComputeErrorData }
+  FormulaCalculationResultApplied: { unitId: string; baseRevision: number; modelRevision: number; historyGeneration: number;
+    generation: number; requestId: string; recalculatedCells: FormulaRecalculationCandidate['recalculatedCells'];
+    diagnostics: FormulaRecalculationCandidate['diagnostics']; metrics: FormulaRecalculationCandidate['metrics'] } & ISetFormulaCalculationResultMutation
   BeforeSheetPrintOpen: { workbook: FWorkbook; worksheet: FWorksheet; cancel?: boolean }
   SheetPrintOpen: { workbook: FWorkbook; worksheet: FWorksheet; cancel?: boolean }
   BeforeSheetPrintConfirm: { layoutConfig: PublicSheetPrintLayoutConfig; renderConfig: SheetPrintRenderConfig; cancel?: boolean }
@@ -74,6 +83,10 @@ export interface ApiEventMap {
 }
 
 export class FEventName {
+  readonly FormulaCalculationStarted = 'FormulaCalculationStarted'
+  readonly FormulaCalculationProgress = 'FormulaCalculationProgress'
+  readonly FormulaCalculationEnded = 'FormulaCalculationEnded'
+  readonly FormulaCalculationResultApplied = 'FormulaCalculationResultApplied'
   readonly BeforeSheetPrintOpen = 'BeforeSheetPrintOpen'
   readonly SheetPrintOpen = 'SheetPrintOpen'
   readonly BeforeSheetPrintConfirm = 'BeforeSheetPrintConfirm'

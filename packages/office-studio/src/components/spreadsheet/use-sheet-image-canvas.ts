@@ -72,7 +72,7 @@ interface ImageCropSession {
 export function useSheetImageCanvas(context: ImageCanvasContext) {
   const imageError = ref(''), imageVersion = ref(0), gesture = shallowRef<ImageGesture>(), cropSession = shallowRef<ImageCropSession>()
   let active = true, disposed = false
-  const cache = new SheetImageRenderCache(() => { if (active && !disposed) { imageVersion.value++; context.render() } },
+  const cache = new SheetImageRenderCache(() => { if (active && !disposed) { imageError.value = cache.errors[0]?.message ?? ''; imageVersion.value++; context.render() } },
     message => { if (active && !disposed) imageError.value = message })
   const visible = (row: number, column: number) => canViewWorksheetProtection(context.sheet(), context.userId()) && canViewProtectedRanges(context.sheet(),
     [{ startRow: row, endRow: row, startCol: column, endCol: column }], context.userId())
@@ -86,7 +86,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   const resources = computed(() => [...visibleSheetImageResources(context.geometry(), context.viewport(), visible, canViewWorksheetProtection(context.sheet(), context.userId()), floatingVisible),
     ...(cropSession.value && floatingVisible(cropSession.value.original) ? [cropSession.value.preview.resource] : [])])
   const backgroundConfig = computed(() => canViewWorksheetProtection(context.sheet(), context.userId()) ? context.sheet().backgroundImage : undefined)
-  watch([resources, backgroundConfig], ([value, background]) => { if (active && !disposed) { imageError.value = ''; cache.sync(value, background) } }, { immediate: true })
+  watch([resources, backgroundConfig], ([value, background]) => { if (active && !disposed) { cache.sync(value, background); imageError.value = cache.errors[0]?.message ?? '' } }, { immediate: true })
   const layouts = computed(() => {
     const order = context.drawingOrder?.(), ranks = new Map(order?.map((id, index) => [id, index]) ?? [])
     const images = (context.sheet().images ?? []).filter(floatingVisible).map(image => {
@@ -124,6 +124,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
         ...sheetImageDrawCommands(cropLayouts, resource => cache.get(resource), crop.original.id, context.color(), context.background(), { crop: true }))
     }
     return { imageSource: (resource: Parameters<SheetImageRenderCache['get']>[0]) => cache.get(resource),
+      imageStatus: (resource: Parameters<SheetImageRenderCache['status']>[0]) => cache.status(resource),
       imageVisible: visible,
       backgroundImageSource: cache.backgroundSource(context.geometry(), viewport, canViewWorksheetProtection(context.sheet(), context.userId()) ? context.sheet().backgroundImage : undefined),
       backgroundImageVersion: cache.backgroundVersion,
@@ -344,6 +345,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   onActivated(() => { active = true; cache.sync(resources.value, backgroundConfig.value); imageVersion.value++ })
   onUnmounted(() => { disposed = true; cancel(); cancelCrop(); cache.dispose() })
   return { imageError, imageVersion, sceneOptions, menuPosition, selectedEditable, begin, move, end, editAt, selectAt, keydown, cancel,
+    retryImages: () => { if (active && !disposed) { imageError.value = ''; cache.retry() } },
     hasControlAt: (position: { x: number; y: number }) => context.selectionControls?.() !== false && Boolean(hitSheetFloatingImage(
       selectedImages.value.length > 1 ? selectionLayouts.value : layouts.value, position.x, position.y,
       selectedImages.value.length > 1 ? '__sheet_image_selection__' : context.selectedId())?.handle),

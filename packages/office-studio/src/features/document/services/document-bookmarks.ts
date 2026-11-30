@@ -2,13 +2,13 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { assertDocumentBookmarkName, assertDocumentBookmarkParagraphRange, documentBookmarkMetadata, documentBookmarkNameKey,
   setDocumentBookmarks, type DocumentBookmark, type DocumentBookmarkEndpoint } from '../model/document-bookmark-anchors'
-import { documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentId, orderedSelection, runText, runsForTarget, sameTarget, textTargets, type DocumentSelection } from '../model/document-model'
 import { documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { assertDocumentNoteReferenceBoundaryRank } from '../model/document-note-boundary'
 import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
-import { documentModelForBlockHost, resolveDocumentBlockHost } from './document-block-host'
+import { documentModelForBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from './document-block-host'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { remapDocumentBookmarkReferences, type DocumentBookmarkReferenceEditRange } from './document-bookmark-references'
 
@@ -29,6 +29,7 @@ export interface DocumentBookmarkLocation {
   selection: DocumentSelection
   model: DocumentModel
   host?: DocumentAuxiliaryBlockHost
+  stored?: true
   startNoteReferenceCount: number
   endNoteReferenceCount: number
 }
@@ -84,7 +85,7 @@ function permission(model: DocumentModel, scoped: DocumentModel, selection: Docu
 function assertReferenceEditsEditable(model: DocumentModel, host: DocumentAuxiliaryBlockHost | undefined,
   edits: readonly DocumentBookmarkReferenceEditRange[], context: DocumentPermissionContext): void {
   if (!edits.length) return
-  const scoped = host ? documentModelForBlockHost(model, host) : model, targets = textTargets(scoped)
+  const scoped = host ? documentModelForStoredBlockHost(model, host) : model, targets = textTargets(scoped)
   for (const edit of edits) {
     const start = targets.find(target => (target.cellBlockId ?? target.blockId) === edit.blockId)
     const end = targets.find(target => (target.cellBlockId ?? target.blockId) === (edit.endBlockId ?? edit.blockId))
@@ -106,7 +107,7 @@ export function documentBookmarkLocation(model: DocumentModel, idOrName: string,
   context: DocumentPermissionContext = { documentId: model.id ?? '', userId: 'local-user' }, edit = false): DocumentBookmarkLocation | undefined {
   const bookmark = documentBookmarkByNameOrId(model, idOrName)
   if (!bookmark) return undefined
-  const scoped = bookmark.host ? documentModelForBlockHost(model, bookmark.host, edit) : model
+  const scoped = bookmark.host ? documentModelForStoredBlockHost(model, bookmark.host) : model
   const paragraphs = documentTextFieldParagraphs(scoped), targets = textTargets(scoped)
   assertDocumentBookmarkParagraphRange(bookmark, paragraphs)
   const point = (endpoint: DocumentBookmarkEndpoint) => {
@@ -118,7 +119,8 @@ export function documentBookmarkLocation(model: DocumentModel, idOrName: string,
   permission(model, scoped, selection, context, edit)
   const rank = (endpoint: DocumentBookmarkEndpoint) => assertDocumentNoteReferenceBoundaryRank(paragraphs.find(item => item.block.id === endpoint.blockId)!.noteReferences,
     endpoint.offset, endpoint.noteReferenceCount)
-  return { bookmark: cloneModel(bookmark), model: scoped, selection, host: bookmark.host ? cloneModel(bookmark.host) : undefined,
+  const stored = bookmark.host?.kind === 'story' && !sameDocumentBlockHost(resolveDocumentBlockHost(model, bookmark.host).sourceHost, bookmark.host)
+  return { bookmark: cloneModel(bookmark), model: scoped, selection, host: bookmark.host ? cloneModel(bookmark.host) : undefined, ...(stored ? { stored: true as const } : {}),
     startNoteReferenceCount: rank(bookmark.start), endNoteReferenceCount: rank(bookmark.end) }
 }
 

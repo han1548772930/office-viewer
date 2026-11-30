@@ -7,7 +7,7 @@ use office_io_common::{chart_xml::{self, Node}, document_bookmarks::{self as con
     NativeBookmarkEndpoint, NativeDocumentBookmark}, document_content_controls::{word, word_attribute}};
 use serde_json::{Value, json};
 use zip::ZipArchive;
-use crate::{document_format_sidecar::{Element, parse_xml, read_xml}, document_native_xml::{complete_fragment, scope},
+use crate::{document_format_sidecar::{Element, parse_xml, read_xml}, document_native_xml::{complete_fragment, scope, standard_word_namespaces},
     document_story_source::{SourceAddress, SourceStory, collect, stories}};
 
 #[derive(Default)]
@@ -48,8 +48,8 @@ impl Projection {
 }
 
 fn marker(source: &Element, node: &Node, xml: &str, namespaces: &BTreeMap<String, String>, internal_names: &HashSet<String>, code: bool) -> Result<Marker, String> {
-    let native_id = word_attribute(node, "id").and_then(|id| id.parse::<u64>().ok()).filter(|id| *id <= 9_007_199_254_740_991)
-        .ok_or("DOCX_BOOKMARK_RANGE_INVALID: bookmark ID must be a nonnegative safe integer")?.to_string();
+    let native_id = word_attribute(node, "id").and_then(contract::normalize_native_id)
+        .ok_or("DOCX_BOOKMARK_RANGE_INVALID: bookmark ID must be a bounded decimal identity")?;
     let start = word(node, "bookmarkStart"); let name = word_attribute(node, "name").map(str::to_owned);
     if start && !name.as_deref().is_some_and(contract::valid_identity) { return Err("DOCX_BOOKMARK_RANGE_INVALID: missing or oversized bookmark name".into()); }
     let internal = node.attribute_ns(contract::INTERNAL_BOOKMARK_NAMESPACE, "role").is_some()
@@ -122,7 +122,7 @@ pub(crate) fn restore(document: &StructuredDocument, source: &DocModel, archive:
         if let Some(xml) = read_xml(archive, story.part)? {
             let raw = parse_xml(&xml)?; let native = chart_xml::parse(&xml)?;
             for node in native.descendants("bookmarkStart").into_iter().filter(|node| word(node, "bookmarkStart")) {
-                if let Some(name) = word_attribute(node, "name") { *name_counts.entry(name.to_owned()).or_default() += 1; }
+                if let Some(name) = word_attribute(node, "name") { *name_counts.entry(name.to_lowercase()).or_default() += 1; }
             }
             parts.insert(story.part.to_owned(), (xml, raw, native));
         }
@@ -144,7 +144,8 @@ pub(crate) fn restore(document: &StructuredDocument, source: &DocModel, archive:
         for ((address, paragraph), (raw, node)) in paragraphs.iter().zip(&raw_paragraphs) {
             let prepared = (|| {
                 let (block, expected) = blocks.get(address).ok_or("A native bookmark paragraph has no extracted leaf")?;
-                let inherited = scope(raw, &part_scope);
+                let mut inherited = scope(raw, &part_scope);
+                inherited.extend(standard_word_namespaces());
                 let source_xml = paragraph.source_xml.clone().unwrap_or(complete_fragment(xml, raw, &inherited)?);
                 let raw = parse_xml(&source_xml)?;
                 let source_xml = complete_fragment(&source_xml, &raw, &scope(&raw, &inherited))?;
@@ -199,7 +200,7 @@ pub(crate) fn restore(document: &StructuredDocument, source: &DocModel, archive:
                     return Err("DOCX_BOOKMARK_RANGE_INVALID: reversed bookmark endpoints".into());
                 }
                 let native_name = start.marker.name.as_deref().ok_or("DOCX_BOOKMARK_RANGE_INVALID: missing bookmark name")?;
-                let restored: Option<&BookmarkSourceEntry> = sources.get(native_name).filter(|_| name_counts.get(native_name) == Some(&1));
+                let restored: Option<&BookmarkSourceEntry> = sources.get(native_name).filter(|_| name_counts.get(&native_name.to_lowercase()) == Some(&1));
                 let id = restored.map(|entry| entry.id.clone()).unwrap_or_else(|| generated_id(&story, &start.marker.native_id));
                 if !ids.insert(id.clone()) { return Err("DOCX_BOOKMARK_SOURCE_INVALID: duplicated public bookmark identity".into()); }
                 if restored.is_some() { used_sources.insert(native_name.to_owned()); }

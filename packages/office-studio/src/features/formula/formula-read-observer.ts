@@ -20,6 +20,16 @@ export class FormulaReadObserver {
     const targets = this.dependencies.get(owner) ?? new Set<string>()
     targets.add(target); this.dependencies.set(owner, targets)
   }
+  *readRanges(owner: string): Iterable<{ sheetId: string; range: CellRange }> {
+    for (const [sheetId, reads] of this.owners.get(owner) ?? []) {
+      for (const range of reads.ranges) yield { sheetId, range: { ...range } }
+      for (const point of reads.cells) {
+        const row = Math.floor(point / 16_384), column = point % 16_384
+        yield { sheetId, range: { startRow: row, endRow: row, startCol: column, endCol: column } }
+      }
+    }
+  }
+  formulaTargets(owner: string): Iterable<string> { return this.dependencies.get(owner) ?? [] }
 
   observe(active: readonly string[], sheetId: string, range: CellRange): void {
     const owner = active.at(-1)

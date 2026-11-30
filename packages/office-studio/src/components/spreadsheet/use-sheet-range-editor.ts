@@ -7,6 +7,8 @@ import { applySheetViewMergeCommand, mergeActionForCommand, type SheetMergeComma
 import { assertSheetRangeChangedValuesValid } from '../../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from '../../features/sheet-workbench/sheet-range-command.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
+import { cloneModel } from '../../domain/serialization.ts'
+import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './sheet-axis-command-host.ts'
 
 interface SheetRangeEditorContext {
   studio(): OfficeStudio | undefined
@@ -18,8 +20,9 @@ interface SheetRangeEditorContext {
   userId(): string
   region(): string
   active(): boolean
+  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
-  changed(recalculate: boolean): void
+  changed(recalculate: boolean, options?: SheetAxisHostChangeOptions): void
   focus(): void
 }
 type PendingMerge = { request: SheetMergeConfirmationRequest; studio: OfficeStudio }
@@ -92,7 +95,7 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
   function afterMergeClose(): void {
     void nextTick(() => { if (context.active() && !pending.value) context.focus() })
   }
-  watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active], cancelMerge, { flush: 'sync' })
+  watch([context.studio, () => context.workbook().id ?? context.workbook().name, context.sheetId, context.active, context.userId, context.region], cancelMerge, { flush: 'sync' })
   watch(context.studio, (studio, _previous, onCleanup) => {
     if (!studio) return
     const confirmation = studio.events.addEvent('SheetMergeConfirmationRequested', request => {
@@ -111,8 +114,10 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
     const model = studio.getWorkbookModel(unitId)
     if (model) context.applyView(toExcelWorkbookView(model))
   }
-  function runClear(commandId: string, params?: unknown): boolean {
+  async function runClear(commandId: string, params?: unknown): Promise<boolean> {
     if (!sheet.value || !context.ranges().length) return false
+    const host = captureSheetAxisCommandHost(context), user = context.userId(), region = context.region(), source = host.view,
+      sourceSignature = JSON.stringify(source), rangesSignature = JSON.stringify(context.ranges())
     const input: SheetClearCommandInput = { unitId: context.workbook().id, sheetId: sheet.value.id, ranges: context.ranges(), options: clearUiOptions(params) }
     const mode = clearModeForCommand(commandId, input)
     if (!mode || mode === 'none') return false
@@ -122,25 +127,29 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
       changed = studio.executeCommandSync<SheetClearCommandInput, boolean>(commandId, input)
       if (changed) refreshStudioView(studio, unitId)
     } else {
-      const before = applyExcelWorkbookView(createBlankWorkbook(), context.workbook(), context.region())
-      const candidate: ExcelWorkbookView = JSON.parse(JSON.stringify(context.workbook()))
+      const before = applyExcelWorkbookView(createBlankWorkbook(), source, region)
+      const candidate = cloneModel(source)
       const target = candidate.sheets.find(item => item.id === sheet.value!.id)!
       changed = applySheetViewClearCommand(target, context.ranges(), mode, context.userId())
       if (changed) {
         if (mode !== 'format') assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === target.id)!,
           applyExcelWorkbookView(before, candidate, context.region()), target.id, { userId: context.userId(), region: context.region() })
-        context.applyView(candidate)
+        const prepared = await (context.prepareView?.(candidate, cloneModel(source)) ?? candidate)
+        if (!host.sourceCurrent() || context.userId() !== user || context.region() !== region
+          || JSON.stringify(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== rangesSignature) return false
+        context.applyView(prepared)
       }
     }
-    if (changed) context.changed(!studio && mode !== 'format')
+    if (changed && host.sameTarget()) context.changed(!studio && !context.prepareView && mode !== 'format', { current: host.publishedCurrent() })
     return changed
   }
-  function runStandaloneMerge(commandId: string, input: SheetMergeCommandInput, signature?: string): boolean {
-    const current = context.workbook()
+  async function runStandaloneMerge(commandId: string, input: SheetMergeCommandInput, signature?: string, ownerCurrent?: () => boolean): Promise<boolean> {
+    const host = captureSheetAxisCommandHost(context), current = host.view, user = context.userId(), region = context.region(),
+      sourceSignature = JSON.stringify(current), rangesSignature = JSON.stringify(context.ranges())
     if (signature !== undefined && JSON.stringify(current) !== signature) throw new Error('工作簿已更改，请取消后重新选择区域。')
     const targetId = input.sheetId ?? context.sheetId(), ranges = input.ranges?.map(range => 'startCol' in range ? range
       : { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }) ?? context.ranges()
-    const candidate: ExcelWorkbookView = JSON.parse(JSON.stringify(current))
+    const candidate = cloneModel(current)
     const target = candidate.sheets.find(item => item.id === targetId)
     if (!target) throw new Error('找不到目标工作表。')
     const action = mergeActionForCommand(commandId, input)
@@ -159,12 +168,15 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
     const before = applyExcelWorkbookView(createBlankWorkbook(), current, context.region())
     if (action.kind === 'merge') assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === targetId)!,
       applyExcelWorkbookView(before, candidate, context.region()), targetId, { userId: context.userId(), region: context.region() })
-    context.applyView(candidate)
+    const prepared = await (context.prepareView?.(candidate, cloneModel(current)) ?? candidate)
+    if (!host.sourceCurrent() || context.userId() !== user || context.region() !== region || ownerCurrent && !ownerCurrent()
+      || JSON.stringify(context.workbook()) !== sourceSignature || JSON.stringify(context.ranges()) !== rangesSignature) return false
+    context.applyView(prepared)
     if (action.kind === 'unmerge') context.resetPrimary()
-    context.changed(action.kind === 'merge')
+    if (host.sameTarget()) context.changed(!context.prepareView && action.kind === 'merge', { current: host.publishedCurrent() })
     return true
   }
-  function runMerge(commandId: string, params?: unknown): boolean {
+  async function runMerge(commandId: string, params?: unknown): Promise<boolean> {
     if (!sheet.value || !context.ranges().length) return false
     const input: SheetMergeCommandInput = { ...mergeUiInput(params), unitId: context.workbook().id,
       sheetId: sheet.value.id, ranges: context.ranges(), isForceMerge: true }
@@ -174,7 +186,7 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
     if (changed) { refreshStudioView(studio, unitId); context.changed(false) }
     return changed
   }
-  function confirmMerge(): void {
+  async function confirmMerge(): Promise<void> {
     const state = pending.value
     if (!state || !context.active()) return
     const request = state.request
@@ -184,9 +196,9 @@ export function useSheetRangeEditor(context: SheetRangeEditorContext) {
         if (state.studio !== context.studio() || context.workbook().id !== request.workbookId || context.sheetId() !== request.sheetId) throw new Error('目标工作簿已切换，请重新选择区域。')
         const changed = state.studio.executeCommandSync<SheetMergeCommandInput, boolean>(request.commandId, input)
         if (changed) { refreshStudioView(state.studio, request.workbookId); context.changed(false) }
-      } else runStandaloneMerge(request.commandId, input, state.signature)
-      cancelMerge()
-    } catch (error: unknown) { mergeError.value = error instanceof Error ? error.message : '合并失败，数据没有修改。' }
+      } else await runStandaloneMerge(request.commandId, input, state.signature, () => pending.value === state)
+      if (pending.value === state) cancelMerge()
+    } catch (error: unknown) { if (pending.value === state) mergeError.value = error instanceof Error ? error.message : '合并失败，数据没有修改。' }
   }
 
   return { canMerge, canUnmerge, mergeActive, mergeRequest, mergeError, runClear, runMerge, confirmMerge, cancelMerge, afterMergeClose }

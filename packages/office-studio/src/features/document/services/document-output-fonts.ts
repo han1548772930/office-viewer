@@ -10,7 +10,7 @@ import { sheetShapeTextBlocks } from '../../sheet-shapes/sheet-shape-text-model'
 import { chartFont } from '../../charts/chart-geometry'
 import { chartTitleFont } from '../../charts/chart-titles'
 
-export interface DocumentOutputFontOptions extends DocumentWatermarkPreparationOptions { hostDocument?: Document; onProgress?(done: number, total: number): void }
+export interface DocumentOutputFontOptions extends DocumentWatermarkPreparationOptions { hostDocument?: Document; resolveFont?(font: string): string; onProgress?(done: number, total: number): void }
 class DocumentOutputFontSamples {
   readonly fonts = new Map<string, Set<string>>()
   private characters = 0
@@ -131,7 +131,7 @@ async function loadDocumentOutputFonts(fonts: ReadonlyMap<string, ReadonlySet<st
   })
   let done = 0
   for (const [font, sample] of fonts) {
-    check(); await wait(host.fonts.load(font, [...sample].join('') || '汉字Aa')); check()
+    check(); await wait(host.fonts.load(options.resolveFont?.(font) ?? font, [...sample].join('') || '汉字Aa')); check()
     options.onProgress?.(++done, fonts.size); await new Promise<void>(resolve => setTimeout(resolve, 0))
   }
   await wait(host.fonts.ready); check(); return host

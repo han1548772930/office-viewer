@@ -109,6 +109,8 @@ fn editor_sidecar(xml: &str) -> Result<bool, String> {
     Ok(matches!((name.as_str(), namespace.as_deref()),
         ("officeNumbering", Some("urn:office-studio:numbering:1"))
         | ("fields", Some("urn:office-studio:document-fields:1"))
+        | ("bookmarks", Some("urn:office-studio:document-bookmarks:1"))
+        | ("stories", Some("urn:office-studio:document-story-owners:1"))
         | ("tables", Some("urn:office-studio:document-tables:1"))
         | ("documentWatermarks", Some("urn:office-studio:document-watermark:1"))
         | ("documentShapes", Some("urn:office-studio:document-shapes:1"))

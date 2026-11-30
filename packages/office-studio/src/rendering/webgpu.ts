@@ -57,10 +57,11 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const white = makeEntry(whiteTexture, 1, 1)
   const clearTextTiles = () => { textCache.forEach(entry => entry.texture.destroy()); textCache.clear() }
   const measureText = (command: TextCommand): TextMetricsEntry => {
-    const key = `${command.baseline ?? 'alphabetic'}\u0000${command.font}\u0000${command.text}`
+    const key = `${command.direction ?? 'ltr'}\u0000${command.baseline ?? 'alphabetic'}\u0000${command.font}\u0000${command.text}`
     const cached = textMetrics.get(key)
     if (cached) return cached
     measure.font = command.font
+    measure.direction = command.direction ?? 'ltr'
     measure.textBaseline = command.baseline ?? 'alphabetic'
     const metrics = measure.measureText(command.text)
     const entry = { advance: metrics.width, left: Math.floor(-metrics.actualBoundingBoxLeft) - 2, top: Math.floor(-metrics.actualBoundingBoxAscent) - 2, right: Math.ceil(metrics.actualBoundingBoxRight) + 2, bottom: Math.ceil(metrics.actualBoundingBoxDescent) + 2 }
@@ -68,7 +69,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     textMetrics.set(key, entry); return entry
   }
   const getTextTile = (command: TextCommand, x: number, y: number, width: number, height: number, phaseX: number): TextureEntry => {
-    const key = `${command.font}\u0000${command.color}\u0000${command.baseline ?? 'alphabetic'}\u0000${command.maxWidth ?? ''}\u0000${x},${y},${width},${height},${phaseX}\u0000${command.text}`
+    const key = `${command.direction ?? 'ltr'}\u0000${command.font}\u0000${command.color}\u0000${command.baseline ?? 'alphabetic'}\u0000${command.maxWidth ?? ''}\u0000${x},${y},${width},${height},${phaseX}\u0000${command.text}`
     const cached = textCache.get(key)
     if (cached) { cached.used = frame; return cached }
     const raster = document.createElement('canvas')
@@ -77,6 +78,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     const rasterContext = raster.getContext('2d')!
     rasterContext.setTransform(scaleX, 0, 0, scaleY, phaseX - x, -y)
     rasterContext.font = command.font
+    rasterContext.direction = command.direction ?? 'ltr'
     rasterContext.fillStyle = command.color
     rasterContext.textAlign = 'left'
     rasterContext.textBaseline = command.baseline ?? 'alphabetic'

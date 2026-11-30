@@ -1,4 +1,4 @@
-import { formulaArray } from './formula-array-runtime.ts'
+import { executeFormulaRegex, type FormulaRegexTask } from './formula-regex-runtime.ts'
 import { formulaError, isFormulaError, type FormulaValue } from './formula-types.ts'
 import { failFormula, formulaArity, formulaFinite, formulaInteger, formulaNumber, type FormulaFunctionContext, type FormulaFunctionResult } from './formula-function-context.ts'
 import { formatSheetValue } from '../sheet-workbench/sheet-number-format.ts'
@@ -97,15 +97,6 @@ function thaiInteger(value: bigint): string {
 }
 const euroRates: Readonly<Record<string, readonly [number, number]>> = { BEF: [40.3399, 0], LUF: [40.3399, 0], DEM: [1.95583, 2], ESP: [166.386, 0], FRF: [6.55957, 2], IEP: [0.787564, 2],
   ITL: [1936.27, 0], NLG: [2.20371, 2], ATS: [13.7603, 2], PTE: [200.482, 0], FIM: [5.94573, 2], GRD: [340.75, 0], SIT: [239.64, 2], EUR: [1, 2] }
-function regex(pattern: string, global: boolean): RegExp {
-  if (pattern.length > 8192) failFormula('#NUM!')
-  let source = pattern, flags = global ? 'g' : ''
-  const slash = /^\/([\s\S]*)\/([dgimsuvy]*)$/.exec(pattern)
-  if (slash) { source = slash[1]!; flags = [...new Set(flags + slash[2]!)].join('') }
-  const inline = /^\(\?([ims]+)\)/.exec(source)
-  if (inline) { source = source.slice(inline[0].length); flags = [...new Set(flags + inline[1]!)].join('') }
-  try { return new RegExp(source, flags) } catch { failFormula('#REF!') }
-}
 export function evaluateTextFunctions(name: string, context: FormulaFunctionContext): FormulaFunctionResult {
   if (!names.has(name)) return undefined
   if (name === 'CONCATENATE') {
@@ -175,14 +166,20 @@ export function evaluateTextFunctions(name: string, context: FormulaFunctionCont
     if (name === 'REPLACEB') return byteSlice(text, 0, Math.min(start - 1, size)) + context.text(context.scalar(3)) + byteSlice(text, start - 1 + count, size)
     return byteSlice(text, name === 'RIGHTB' ? Math.max(0, size - count) : start - 1, Math.min(size, count))
   }
-  formulaArity(context, name === 'REGEXREPLACE' ? 3 : 2, name === 'REGEXREPLACE' ? 3 : 2)
-  const text = context.text(context.scalar(0)), pattern = context.text(context.scalar(1))
-  if (text.length > 16 * 1024 * 1024) failFormula('#NUM!')
-  const expression = regex(pattern, name === 'REGEXREPLACE')
-  if (name === 'REGEXMATCH' || name === 'REGEXTEST') return expression.test(text)
-  if (name === 'REGEXREPLACE') return text.replace(expression, context.text(context.scalar(2)))
-  const match = expression.exec(text)
-  if (!match) return formulaError('#N/A')
-  if (match.length <= 2) return match[1] ?? match[0]
-  return formulaArray(1, match.length - 1, match.slice(1).map(value => value ?? ''))
+  formulaArity(context, name === 'REGEXREPLACE' ? 3 : 2, name === 'REGEXREPLACE' ? 5 : name === 'REGEXEXTRACT' ? 4 : name === 'REGEXTEST' ? 3 : 2)
+  const task: FormulaRegexTask = { operation: name === 'REGEXREPLACE' ? 'replace' : name === 'REGEXEXTRACT' ? 'extract' : 'test',
+    text: context.text(context.scalar(0)), pattern: context.text(context.scalar(1)) }
+  const caseIndex = name === 'REGEXREPLACE' ? 4 : name === 'REGEXEXTRACT' ? 3 : name === 'REGEXTEST' ? 2 : -1
+  if (caseIndex >= 0 && context.has(caseIndex)) {
+    const sensitivity = formulaNumber(context, caseIndex)
+    if (sensitivity !== 0 && sensitivity !== 1) failFormula('#VALUE!')
+    task.insensitive = sensitivity === 1
+  }
+  if (name === 'REGEXREPLACE') { task.replacement = context.text(context.scalar(2)); task.occurrence = formulaInteger(context, 3, 0) }
+  if (name === 'REGEXEXTRACT' && context.count > 2) {
+    const mode = formulaNumber(context, 2, 0)
+    if (mode !== 0 && mode !== 1 && mode !== 2) failFormula('#VALUE!')
+    task.mode = mode
+  }
+  return context.regexKernel ? context.regexKernel(task) : executeFormulaRegex(task)
 }

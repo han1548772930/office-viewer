@@ -7,6 +7,8 @@ mod slicer;
 mod checkbox;
 mod validation_list_query;
 mod formula_numeric;
+mod document_bidi;
+mod document_shaping;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 #[cfg(target_arch = "wasm32")]
@@ -19,6 +21,10 @@ mod checkbox_wasm;
 mod validation_list_query_wasm;
 #[cfg(target_arch = "wasm32")]
 mod formula_numeric_wasm;
+#[cfg(target_arch = "wasm32")]
+mod document_bidi_wasm;
+#[cfg(target_arch = "wasm32")]
+mod document_shaping_wasm;
 
 pub use aggregate::{NumericAggregate, NumericStatistics};
 pub use chart::{ChartJob, ChartMemoryEstimate, ChartSegment, ChartSeries, ChartStatistics,
@@ -29,6 +35,8 @@ pub use filter::NumericFilter;
 pub use checkbox::{CheckboxCells, CheckboxCellsParams, CheckboxCellsResult, CheckboxCellsMemory};
 pub use validation_list_query::{ValidationListQuery, ValidationListQueryParams, ValidationListQueryResult, ValidationListQueryMemory};
 pub use formula_numeric::{FormulaNumeric, FormulaNumericMemory, FormulaNumericOperation, FormulaNumericParams, FormulaNumericResult};
+pub use document_bidi::{DocumentBidi, DocumentBidiParams, DocumentBidiResult, DocumentBidiMemory, DOCUMENT_BIDI_UNICODE_VERSION};
+pub use document_shaping::{DocumentShaping, DocumentShapingParams, DocumentShapingResult, DocumentShapingMemory, DocumentShapingVariation, DOCUMENT_SHAPING_ENGINE_VERSION};
 pub use sort::StableNumericSort;
 pub use slicer::{SlicerMembers, SlicerMembersParams, SlicerMembersResult, SlicerMembersMemory,
     SlicerQueryMode, SlicerSortOrder, SlicerCrossFilter, SLICER_NO_TEXT, SLICER_BLANK, SLICER_NUMBER,
@@ -45,6 +53,10 @@ pub use checkbox_wasm::*;
 pub use validation_list_query_wasm::*;
 #[cfg(target_arch = "wasm32")]
 pub use formula_numeric_wasm::*;
+#[cfg(target_arch = "wasm32")]
+pub use document_bidi_wasm::*;
+#[cfg(target_arch = "wasm32")]
+pub use document_shaping_wasm::*;
 
 #[cfg(test)]
 mod tests;

@@ -19,7 +19,7 @@ interface SheetRangeThemeUiContext {
   userId(): string
   active(): boolean
   finishEdit(): boolean
-  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   changed(options?: SheetAxisHostChangeOptions): void
   focus(): void
@@ -62,7 +62,7 @@ export function useSheetRangeTheme(context: SheetRangeThemeUiContext) {
     const current = closeCurrent; closeCurrent = undefined
     void nextTick(() => { if (!pending.value && current?.()) context.focus() })
   }
-  function runRangeThemeCommand(commandId: string, params?: unknown): boolean {
+  async function runRangeThemeCommand(commandId: string, params?: unknown): Promise<boolean> {
     if (commandId !== SHEET_RANGE_THEME_COMMANDS.set && commandId !== SHEET_RANGE_THEME_COMMANDS.remove || !context.active()) return false
     const input = sheetRangeThemeCommandInput(params)
     if (!context.finishEdit() || !context.active()) return false
@@ -105,7 +105,7 @@ export function useSheetRangeTheme(context: SheetRangeThemeUiContext) {
     }
     if (!plan.changed) return false
     applySheetRangeThemeWorkbookPlan(candidate, plan)
-    const next = context.prepareView?.(candidate, cloneModel(view)) ?? candidate
+    const next = await (context.prepareView?.(candidate, cloneModel(view)) ?? candidate)
     if (!sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
     if (view.id === undefined) delete next.id
     else next.id = view.id
@@ -147,7 +147,7 @@ export function useSheetRangeTheme(context: SheetRangeThemeUiContext) {
       request: { ranges, themeNames, themeStyles, initialTheme, mixed, canRemove: current.some(name => name !== undefined) } }
     rangeThemeError.value = ''; closeCurrent = undefined
   }
-  function confirmRangeTheme(action: 'apply' | 'remove', themeName?: string, draft?: SheetRangeThemeStyleJson): void {
+  async function confirmRangeTheme(action: 'apply' | 'remove', themeName?: string, draft?: SheetRangeThemeStyleJson): Promise<void> {
     const state = pending.value
     if (!state || !context.active()) return
     try {
@@ -159,7 +159,7 @@ export function useSheetRangeTheme(context: SheetRangeThemeUiContext) {
       const definition = action === 'apply' && draft !== undefined ? normalizeSheetRangeThemeStyle(draft) : undefined
       if (action === 'apply' && (!themeName || !definition && !state.request.themeNames.includes(themeName))) throw new Error('请选择可用的范围主题。')
       if (definition && (definition.name !== themeName || SHEET_BUILTIN_RANGE_THEME_NAMES.includes(definition.name))) throw new Error('请为编辑的主题选择可用的自定义名称。')
-      runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { ...state.input, themeName: action === 'remove' ? null : themeName,
+      await runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { ...state.input, themeName: action === 'remove' ? null : themeName,
         rangeThemeStyle: undefined, rangeThemeStyleJson: definition })
       if (pending.value === state) cancelRangeTheme()
     } catch (error: unknown) { if (pending.value === state) rangeThemeError.value = error instanceof Error ? error.message : '无法设置范围主题。' }

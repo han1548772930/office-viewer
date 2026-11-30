@@ -70,9 +70,9 @@ export function goToDocumentBookmark(owner: FDocument, idOrName: string, select 
   const location = documentBookmarkLocation(source, idOrName, context(owner))
   if (!location) return false
   const selection = select ? location.selection : collapsedSelection(location.selection.anchor)
-  owner.setInputSelection(selection, undefined, location.host)
+  owner.setInputSelection(selection, undefined, location.host, location.stored === true)
   const input = owner.getInputState()
   return source === owner.getModel() && revision === owner.getModelRevision() && history === owner.getHistoryGeneration() && userId === owner.getCurrentUserId()
-    && input?.valid === true && input.location.kind === 'body' && sameDocumentBlockHost(input.location.host, location.host)
+    && input?.valid === true && input.location.kind === 'body' && input.location.stored === location.stored && sameDocumentBlockHost(input.location.host, location.host)
     && JSON.stringify(input.location.selection) === JSON.stringify(selection)
 }

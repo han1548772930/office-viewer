@@ -1,7 +1,9 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentWatermarkModel } from '../../../domain/document-watermark'
 import type { DocumentLayout, LayoutLine } from '../layout/document-layout-types'
-import { createTextMeasurer, layoutDocument } from '../layout/document-layout'
+import { createTextMeasurer } from '../layout/document-layout'
+import { prepareDocumentTextLayout } from '../layout/document-text-preparation'
+import { DocumentFontRegistry } from '../fonts/document-font-registry'
 import { documentBlockAncestry, findDocumentBlock, runText } from '../model/document-model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import { prepareDocumentOutputFonts } from '../services/document-output-fonts'
@@ -48,9 +50,14 @@ export function documentWatermarkPageAnchors(model: DocumentModel, author: Docum
 export async function prepareDocumentWatermarkPageAnchors(model: DocumentModel, author: DocumentWatermarkModel, options: DocumentWatermarkPreparationOptions): Promise<DocumentWatermarkPageAnchorPlan> {
   assertDocumentWatermarkPreparation(options)
   if (!author.rules.some(rule => rule.scope.kind === 'pages')) return { anchors: [], unprojectedPages: [] }
-  const host = await prepareDocumentOutputFonts(model, options)
-  assertDocumentWatermarkPreparation(options)
-  const layout = layoutDocument(model, createTextMeasurer(host, true)), result = documentWatermarkPageAnchors(model, author, layout)
-  await new Promise<void>(resolve => setTimeout(resolve, 0)); assertDocumentWatermarkPreparation(options)
-  return result
+  const host = document, registry = new DocumentFontRegistry(host)
+  try {
+    const fonts = await registry.prepare(model, { signal: options.signal, deadline: options.deadline, isCurrent: options.isCurrent, maximumBytes: options.maxWorkingBytes })
+    await prepareDocumentOutputFonts(model, { ...options, hostDocument: host, resolveFont: fonts.resolveFont })
+    assertDocumentWatermarkPreparation(options)
+    const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { documentId: model.id ?? 'docs-watermark-export',
+      modelRevision: 0, signal: options.signal, deadline: options.deadline, isCurrent: options.isCurrent, fonts }), result = documentWatermarkPageAnchors(model, author, layout)
+    await new Promise<void>(resolve => setTimeout(resolve, 0)); assertDocumentWatermarkPreparation(options)
+    return result
+  } finally { registry.dispose() }
 }

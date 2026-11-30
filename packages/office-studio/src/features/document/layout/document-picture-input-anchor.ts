@@ -5,6 +5,7 @@ import { documentTextFields } from '../model/document-text-fields'
 import { appendListMarker, paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, positionLine, wrapRuns } from './document-text-layout'
 import type { DocumentTextLayoutDisplay, LayoutImage, LayoutLine, LayoutMeasurer } from './document-layout-types'
+import { documentParagraphDirection } from './document-bidi-line'
 
 /** The empty input host and its adjacent picture occupy one physical line without losing either block ID. */
 export function documentPictureInputAnchors(blocks: readonly DocumentBlock[]): Map<string, DocumentBlock> {
@@ -26,7 +27,7 @@ export function layoutDocumentPictureInputAnchor(anchor: DocumentBlock, image: L
   available: number, left: number, measurer: LayoutMeasurer, images: LayoutImage[], list?: ParagraphListMarker, display?: DocumentTextLayoutDisplay): LayoutLine {
   const geometry = paragraphGeometry(anchor, list, available, measurer)
   const raw = wrapRuns(anchor.runs, geometry.width, measurer, anchor.style.wordWrap === true, undefined, undefined,
-    { references: display?.references, leading: display?.leadingLabels?.get(anchor.id) })[0]
+    { references: display?.references, leading: display?.leadingLabels?.get(anchor.id) }, { direction: documentParagraphDirection(anchor) })[0]
   if (!raw) throw new RangeError('图片输入锚点缺少合法的空文字布局。')
   const height = Math.min(image.height, paragraphLineHeight(Math.max(raw.fontHeight, geometry.markerHeight), anchor.style))
   const marker = list?.marker ?? (anchor.type === 'quote' ? '│' : undefined)

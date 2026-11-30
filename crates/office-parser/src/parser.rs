@@ -3,7 +3,7 @@ use crate::model::{
     ChartDrawingPayload, ChartPayload, ChartSeriesCachePayload, ChartSeriesPayload,
     ChartSeriesStylePayload, DataValidationPayload, DataValidationRangePayload, DimensionPayload,
     DocumentCommentPayload, DocumentCommentTargetPayload, DocumentModel,
-    DocumentPayload, DocumentSectionLayoutPayload, DocumentStoryReferencePayload,
+    DocumentPayload, DocumentSectionLayoutPayload, DocumentStoryReferencePayload, DocumentDormantStoryOwnerPayload,
     FontPayload, FreezePanePayload, HyperlinkPayload, LocalDefinedNamePayload,
     ParseEnvelope, ParseFailure, ParserDiagnostics, ProtectionPayload, RangePayload,
     RichTextRunPayload, SCHEMA_VERSION, SheetPayload, StyleLossPayload, StylePayload,
@@ -153,6 +153,11 @@ fn parse_document_impl(
             Err(error) => { format_warnings.push(format!("DOCX story styles could not be resolved: {error}")); duke_pages::parse::ParsedStyleSheet::empty() },
         }
     } else { duke_pages::parse::ParsedStyleSheet::empty() };
+    let story_owners = if let (Some(package), Some(zip)) = (docx_package.as_ref(), archive.as_mut().filter(|_| is_docx)) {
+        crate::document_story_owners::restore(&mut source_model, package, zip, &story_style_sheet).map_err(ParseFailure::office_file)?
+    } else { crate::document_story_owners::Restoration::default() };
+    format_warnings.extend(story_owners.warnings);
+    let native_story_owner_source = (!story_owners.retained.is_empty()).then(||serde_json::json!({"version":1,"unmapped":story_owners.retained}));
     let mut native_notes = crate::document_notes::read(docx_package.as_ref().or(doc_package.as_ref()), &mut source_model, &story_style_sheet)
         .map_err(|error| ParseFailure::office_file(format!("Native note settings and special stories could not be retained: {error}")))?;
     let mut document = crate::document_block_extraction::extract_with_resources(&mut source_model, docx_package.as_ref().or(doc_package.as_ref()), &story_style_sheet);
@@ -252,6 +257,11 @@ fn parse_document_impl(
             })
         })
         .collect::<Result<Vec<_>,String>>().map_err(ParseFailure::office_file)?;
+    let dormant_story_owners = story_owners.owners.into_iter().map(|owner| {
+        let header = !(owner.source.story == "footer" || owner.source.story.ends_with("Footer"));
+        DocumentDormantStoryOwnerPayload { section_index: owner.section_index, story: owner.source.story.clone(),
+            reference: story_reference(&owner.source.part_name, &Some("default".into()), header), source: owner.source }
+    }).collect();
     let even_and_odd_headers = source_model
         .metadata
         .compatibility
@@ -317,6 +327,8 @@ fn parse_document_impl(
             custom_xml_parts,
             native_content_controls,
             native_bookmarks: bookmark_restoration.bookmarks,
+            dormant_story_owners,
+            native_story_owner_source,
             native_bookmark_source,
         }),
         diagnostics,

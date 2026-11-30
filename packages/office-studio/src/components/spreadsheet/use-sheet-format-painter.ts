@@ -13,6 +13,7 @@ import { useSheetFormatPainterStore } from '../../features/sheet-workbench/sheet
 import { sheetRangeCommandInputRanges } from '../../features/sheet-workbench/sheet-range-command.ts'
 import { assertSheetRangeChangedValuesValid } from '../../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
+import { captureSheetAxisCommandHost, type SheetAxisHostChangeOptions } from './sheet-axis-command-host.ts'
 
 interface SheetFormatPainterContext {
   studio(): OfficeStudio | undefined
@@ -25,9 +26,10 @@ interface SheetFormatPainterContext {
   editing(): boolean
   canStart(): boolean
   hasObjectSelection(): boolean
+  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   selection(ranges: CellRange[]): void
-  changed(recalculate: boolean): void
+  changed(recalculate: boolean, options?: SheetAxisHostChangeOptions): void
   focus(): void
   notify(message: string): void
 }
@@ -89,8 +91,12 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     onCleanup(() => { confirmation.dispose(); disposed.dispose(); lifecycle.dispose() })
   }, { immediate: true, flush: 'sync' })
 
-  function standalonePaint(input: SheetFormatPainterCommandInput, source: SheetFormatPainterSource, state: SheetFormatPainterState, signature?: string): boolean {
-    const current = context.workbook()
+  async function standalonePaint(input: SheetFormatPainterCommandInput, source: SheetFormatPainterSource, state: SheetFormatPainterState, signature?: string): Promise<boolean> {
+    const host = captureSheetAxisCommandHost(context), current = host.view, store = painter.value,
+      user = context.userId(), region = context.region(), sourceSignature = JSON.stringify(current), rangesSignature = JSON.stringify(context.ranges())
+    const ownerCurrent = () => host.sourceCurrent() && painter.value === store && store.state.sessionId === state.sessionId
+      && context.userId() === user && context.region() === region && !context.editing()
+      && JSON.stringify(context.workbook()) === sourceSignature && JSON.stringify(context.ranges()) === rangesSignature
     if (signature !== undefined && JSON.stringify(current) !== signature) throw new Error('工作簿已更改，请取消后重新选择格式刷目标。')
     const targetId = input.sheetId ?? input.subUnitId ?? context.sheetId(), ranges = sheetRangeCommandInputRanges(input) ?? context.ranges()
     const candidate = cloneModel(current), sheet = candidate.sheets.find(item => item.id === targetId)
@@ -115,13 +121,15 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === targetId)!, applyExcelWorkbookView(before, candidate, context.region()),
           targetId, { userId: context.userId(), region: context.region() })
       }
-      context.applyView(candidate)
-      context.changed(result.contentChanged)
+      const prepared = await (context.prepareView?.(candidate, cloneModel(current)) ?? candidate)
+      if (!ownerCurrent()) return false
+      context.applyView(prepared)
+      if (host.sameTarget()) context.changed(!context.prepareView && result.contentChanged, { current: host.publishedCurrent() })
     }
-    if (targetId === context.sheetId()) context.selection(result.ranges)
+    if (host.sameTarget() && targetId === context.sheetId()) context.selection(result.ranges)
     return true
   }
-  function runFormatPainterCommand(commandId: string, params?: unknown): boolean {
+  async function runFormatPainterCommand(commandId: string, params?: unknown): Promise<boolean> {
     const supplied = sheetFormatPainterCommandInput(params), action = formatPainterActionForCommand(commandId, supplied)
     if (!action || !context.active()) return false
     if ((action.kind === 'apply' || action.kind === 'confirm') && context.editing()) return false
@@ -151,11 +159,11 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     if (action.kind === 'confirm') {
       const request = painter.value.getConfirmation(), state = pending.value
       if (!request || !state || 'studio' in state || request.requestId !== input.requestId) throw new Error('格式刷确认请求已经失效。')
-      return painter.value.apply(request.workbookId, (source, current) => standalonePaint({ ...request.input, mergeConfirmed: true }, source, current, state.signature), request.sessionId)
+      return painter.value.applyAsync(request.workbookId, (source, current) => standalonePaint({ ...request.input, mergeConfirmed: true }, source, current, state.signature), request.sessionId)
     }
     if (action.kind === 'apply') {
       if (painterState.value.confirmationId) return false
-      return painter.value.apply(input.unitId!, (source, current) => standalonePaint(input, source, current), input.sessionId)
+      return painter.value.applyAsync(input.unitId!, (source, current) => standalonePaint(input, source, current), input.sessionId)
     }
     if (action.kind === 'set-mode' && action.mode === 'off') { clearPainterSession(); return true }
     const sheet = context.workbook().sheets.find(item => item.id === input.sheetId), range = sheetRangeCommandInputRanges(input)?.at(-1)
@@ -164,30 +172,30 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     return action.kind === 'activate' ? painter.value.activate(input.unitId!, sheet.id, capture, action.continuous, action.legacyToggle)
       : painter.value.setMode(input.unitId!, sheet.id, capture, action.mode)
   }
-  function armFormatPainter(continuous = false): void {
+  async function armFormatPainter(continuous = false): Promise<void> {
     try {
-      if (runFormatPainterCommand(continuous ? SHEET_FORMAT_PAINTER_COMMANDS.continuous : SHEET_FORMAT_PAINTER_COMMANDS.activate)) context.focus()
+      if (await runFormatPainterCommand(continuous ? SHEET_FORMAT_PAINTER_COMMANDS.continuous : SHEET_FORMAT_PAINTER_COMMANDS.activate)) context.focus()
     } catch (error: unknown) { context.notify(error instanceof Error ? error.message : '无法采样格式刷。') }
   }
-  function cancelFormatPainter(): void {
-    try { runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.cancel) }
+  async function cancelFormatPainter(): Promise<void> {
+    try { await runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.cancel) }
     catch (error: unknown) { context.notify(error instanceof Error ? error.message : '无法取消格式刷。') }
   }
-  function finishFormatPainterSelection(event: { canceled: boolean; ranges: GridRange[]; key: string }): void {
+  async function finishFormatPainterSelection(event: { canceled: boolean; ranges: GridRange[]; key: string }): Promise<void> {
     if (event.canceled || !painterActive.value || !context.active() || context.hasObjectSelection()) return
     try {
-      runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.apply, { sessionId: painterState.value.sessionId,
+      await runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.apply, { sessionId: painterState.value.sessionId,
         ranges: event.ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn })) })
     } catch (error: unknown) { context.notify(error instanceof Error ? error.message : '格式刷应用失败，数据没有修改。') }
   }
-  function cancelPainterConfirmation(): void {
+  async function cancelPainterConfirmation(): Promise<void> {
     if (!pending.value) return
-    try { runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.cancelConfirmation, { requestId: pending.value.request.requestId }) }
+    try { await runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.cancelConfirmation, { requestId: pending.value.request.requestId }) }
     catch (error: unknown) { painterError.value = error instanceof Error ? error.message : '无法取消格式刷确认。' }
   }
-  function confirmPainter(): void {
+  async function confirmPainter(): Promise<void> {
     if (!pending.value) return
-    try { runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.confirm, { requestId: pending.value.request.requestId, expectedRevision: pending.value.request.baseRevision }) }
+    try { await runFormatPainterCommand(SHEET_FORMAT_PAINTER_COMMANDS.confirm, { requestId: pending.value.request.requestId, expectedRevision: pending.value.request.baseRevision }) }
     catch (error: unknown) { painterError.value = error instanceof Error ? error.message : '格式刷应用失败，数据没有修改。' }
   }
   function afterPainterClose(): void { void nextTick(() => { if (context.active() && !pending.value && !context.editing()) context.focus() }) }

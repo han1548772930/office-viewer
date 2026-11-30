@@ -15,7 +15,7 @@ import { storyBuffer } from './story-editor'
 import { cloneDocumentSelection, documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { sanitizeDocumentInputSelection } from '../model/document-input-session'
 import { documentBlockHostId, documentEditingBlockHost, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, resolveDocumentBlockHost, validateDocumentBlockHost } from './document-block-host'
+import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost, validateDocumentBlockHost } from './document-block-host'
 import { assertDocumentStoryLocksPreserved } from './document-story-locks'
 
 export interface DocumentStoryFieldRefreshRequest {
@@ -28,6 +28,8 @@ export interface DocumentStoryFieldRefreshRequest {
   bodySelection?: DocumentSelection
   /** The bodySelection uses block/cell coordinates in this auxiliary content area. */
   host?: DocumentAuxiliaryBlockHost
+  /** The view caret belongs to the exact stored owner, including dormant linked stories. */
+  stored?: true
   /** The caller publishes the same content transaction without adding a history entry. */
   onOpen?: boolean
 }
@@ -46,12 +48,14 @@ export interface DocumentStoryFieldRefreshPlan {
   /** Transient host body selections mapped by the same replacements as selection. */
   mappedAdditionalBodySelections?: DocumentSelection[]
   mappedAdditionalBodySelectionHosts?: Array<DocumentAuxiliaryBlockHost | undefined>
+  mappedAdditionalBodySelectionStored?: boolean[]
   updatedFields: number
 }
 
 export interface DocumentFieldSelectionAddress {
   selection: DocumentSelection
   host?: DocumentAuxiliaryBlockHost
+  stored?: boolean
 }
 
 /** Keep cached run boundaries when a refreshed result changes within several formats. */
@@ -305,7 +309,8 @@ function refreshedBodyRuns(range: DocumentTextFieldRange, paragraphs: readonly D
 
 /** One range engine refreshes the body and every source story/note while preserving selection addresses. */
 export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: DocumentStoryFieldRefreshRequest, context: DocumentPermissionContext,
-  selection?: DocumentSelection, additionalBodySelections?: readonly (DocumentSelection | DocumentFieldSelectionAddress)[], selectionHost?: DocumentAuxiliaryBlockHost): DocumentStoryFieldRefreshPlan | undefined {
+  selection?: DocumentSelection, additionalBodySelections?: readonly (DocumentSelection | DocumentFieldSelectionAddress)[], selectionHost?: DocumentAuxiliaryBlockHost,
+  selectionStored = false): DocumentStoryFieldRefreshPlan | undefined {
   if (!request || typeof request !== 'object') throw new TypeError('字段更新请求无效。')
   if (request.host) validateDocumentBlockHost(request.host)
   if (selectionHost) validateDocumentBlockHost(selectionHost)
@@ -317,7 +322,8 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
     if (!value || typeof value !== 'object') throw new TypeError('附加内容区选区无效。')
     const address = 'selection' in value ? value : { selection: value, ...(scope ? { host: scope } : {}) }
     if (address.host) validateDocumentBlockHost(address.host)
-    return { selection: cloneDocumentSelection(address.selection), ...(address.host ? { host: { ...address.host } } : {}) }
+    if (address.stored !== undefined && typeof address.stored !== 'boolean' || address.stored && !address.host) throw new TypeError('存储选区必须具有明确的内容区地址。')
+    return { selection: cloneDocumentSelection(address.selection), ...(address.host ? { host: { ...address.host } } : {}), ...(address.stored ? { stored: true } : {}) }
   })
   if (scope) {
     if (request.host && !sameDocumentBlockHost(scope, request.host) || currentHost && !sameDocumentBlockHost(scope, currentHost)
@@ -325,12 +331,13 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
     const local = { ...request }; delete local.host
     const plan = prepareScopedDocumentStoryFieldRefresh(model, local, context, currentSelection, additional.map(address => address.selection), true)
     return plan ? { ...plan, host: { ...scope }, ...(plan.mappedAdditionalBodySelections ? {
-      mappedAdditionalBodySelectionHosts: additional.map(() => ({ ...scope })) } : {}) } : undefined
+      mappedAdditionalBodySelectionHosts: additional.map(() => ({ ...scope })), mappedAdditionalBodySelectionStored: additional.map(address => address.stored === true) } : {}),
+      ...(selectionStored ? { stored: true } : {}) } : undefined
   }
-  const addressModel = (host?: DocumentAuxiliaryBlockHost) => host ? documentModelForBlockHost(model, host) : model
-  if (currentSelection) bodySelectionRanges(addressModel(currentHost), currentSelection)
+  const addressModel = (host?: DocumentAuxiliaryBlockHost, stored = false) => host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(model, host) : model
+  if (currentSelection) bodySelectionRanges(addressModel(currentHost, selectionStored), currentSelection)
   if (request.bodySelection) bodySelectionRanges(addressModel(request.host), request.bodySelection)
-  for (const address of additional) bodySelectionRanges(addressModel(address.host), address.selection)
+  for (const address of additional) bodySelectionRanges(addressModel(address.host, address.stored), address.selection)
   const sectionIds = documentSectionIds(model), sections = sectionIds.map(sectionId => resolveSectionHeaderFooter(model, sectionId))
   if (request.stories !== undefined && !Array.isArray(request.stories)) throw new TypeError('字段更新选区列表无效。')
   for (const range of request.stories ?? []) {
@@ -339,8 +346,8 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
     if (index < 0) throw new RangeError('字段更新片段所在的节不存在。')
     validateStoryRange(storyBuffer(sections[index]!, range.story).value, range)
   }
-  const ownerId = (host?: DocumentAuxiliaryBlockHost) => host ? documentBlockHostId(resolveDocumentBlockHost(model, host).sourceHost) : 'body'
-  const currentOwner = ownerId(currentHost), additionalOwners = additional.map(address => ownerId(address.host))
+  const ownerId = (host?: DocumentAuxiliaryBlockHost, stored = false) => host ? documentBlockHostId(stored ? host : resolveDocumentBlockHost(model, host).sourceHost) : 'body'
+  const currentOwner = ownerId(currentHost, selectionStored), additionalOwners = additional.map(address => ownerId(address.host, address.stored))
   const selectedAreas = request.stories !== undefined || request.bodySelection !== undefined || request.host !== undefined
   const candidate = cloneModel(model)
   let updatedFields = 0, bodyUpdated = false, notesUpdated = false
@@ -398,16 +405,17 @@ export function prepareDocumentStoryFieldRefresh(model: DocumentModel, request: 
   }
   if (!updatedFields) return undefined
   assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
-  const finalModel = (host?: DocumentAuxiliaryBlockHost) => host ? documentModelForBlockHost(candidate, host) : candidate
-  if (nextSelection) nextSelection = sanitizeDocumentInputSelection(finalModel(currentHost), nextSelection)
-  const finalAdditional = mappedAdditional.map((range, index) => sanitizeDocumentInputSelection(finalModel(additional[index]?.host), range))
+  const finalModel = (host?: DocumentAuxiliaryBlockHost, stored = false) => host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(candidate, host) : candidate
+  if (nextSelection) nextSelection = sanitizeDocumentInputSelection(finalModel(currentHost, selectionStored), nextSelection)
+  const finalAdditional = mappedAdditional.map((range, index) => sanitizeDocumentInputSelection(finalModel(additional[index]?.host, additional[index]?.stored), range))
   return { sectionHeaderFooters: candidate.sectionHeaderFooters, updatedFields,
     contentControls: candidate.contentControls, comments: candidate.comments,
     ...(bodyUpdated ? { blocks: candidate.blocks } : {}),
     ...(notesUpdated ? { footnotes: candidate.footnotes, endnotes: candidate.endnotes } : {}),
-    ...(nextSelection ? { selection: nextSelection, ...(currentHost ? { host: { ...currentHost } } : {}) } : {}),
+    ...(nextSelection ? { selection: nextSelection, ...(currentHost ? { host: { ...currentHost } } : {}), ...(selectionStored ? { stored: true } : {}) } : {}),
     ...(additionalBodySelections !== undefined ? { mappedAdditionalBodySelections: finalAdditional,
-      mappedAdditionalBodySelectionHosts: additional.map(address => address.host ? { ...address.host } : undefined) } : {}) }
+      mappedAdditionalBodySelectionHosts: additional.map(address => address.host ? { ...address.host } : undefined),
+      mappedAdditionalBodySelectionStored: additional.map(address => address.stored === true) } : {}) }
 }
 
 function applyScopedDocumentFieldPlan(model: DocumentModel, plan: DocumentStoryFieldRefreshPlan): void {

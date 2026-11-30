@@ -7,6 +7,8 @@ import type { SlicerMembersParams } from './slicer-member-protocol.ts'
 import type { CheckboxCellsParams } from './checkbox-cell-protocol.ts'
 import type { ValidationListQueryParams } from './validation-list-query-protocol.ts'
 import type { FormulaNumericParams } from './formula-numeric-protocol.ts'
+import type { DocumentBidiParams } from './document-bidi-protocol.ts'
+import type { DocumentShapingParams } from './document-shaping-protocol.ts'
 
 export interface WasmAggregate {
   step(budget: number): boolean
@@ -19,12 +21,23 @@ export interface WasmChartResult { copy_values(): Float64Array; copy_indices(): 
 export interface WasmSlicerMemberResult { copy_indices(): Uint32Array; copy_has_data(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmCheckboxCellsResult { copy_runs(): Uint32Array; metadata(): unknown; free(): void }
 export interface WasmFormulaNumericResult { copy_values(): Float64Array; metadata(): unknown; free(): void }
+export interface WasmDocumentBidiResult {
+  copy_levels(): Uint8Array; copy_base_levels(): Uint8Array; copy_paragraph_levels(): Uint8Array; metadata(): unknown; free(): void
+}
+export interface WasmDocumentShapingResult {
+  copy_glyphs(): Uint32Array; copy_positions(): Float64Array; copy_path_offsets(): Uint32Array
+  copy_path_commands(): Uint8Array; copy_path_coordinates(): Float64Array; metadata(): unknown; free(): void
+}
 export interface WasmStepper<Result = WasmIndexResult> { step(budget: number): boolean; progress(): number; finish(): Result; free(): void }
 export interface ComputeWasmModule {
   default(): Promise<unknown>
   compute_protocol_version(): number
   compute_version(): string
   compute_yield(): Promise<void>
+  create_document_bidi(text: Uint16Array, paragraphs: Uint32Array, directions: Uint8Array,
+    control: { context: WasmTaskControl; params: DocumentBidiParams }): WasmStepper<WasmDocumentBidiResult>
+  create_document_shaping(text: Uint16Array, segments: Uint32Array, fontBytes: Uint8Array,
+    control: { context: WasmTaskControl; params: DocumentShapingParams }): WasmStepper<WasmDocumentShapingResult>
   create_formula_numeric(left: Float64Array, right: Float64Array,
     control: { context: WasmTaskControl; params: FormulaNumericParams }): WasmStepper<WasmFormulaNumericResult>
   create_validation_list_query(offsets: Uint32Array, textBytes: Uint8Array, queryBytes: Uint8Array,
@@ -48,7 +61,8 @@ export interface LoadedComputeWasm { module: ComputeWasmModule; memory: WebAssem
 export function isComputeWasmModule(value: unknown): value is ComputeWasmModule {
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
     'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics',
-    'create_slicer_members', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric'].every((key) => typeof value[key] === 'function')
+    'create_slicer_members', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
+    'create_document_bidi', 'create_document_shaping'].every((key) => typeof value[key] === 'function')
 }
 export async function initializeComputeWasm(value: unknown): Promise<LoadedComputeWasm> {
   if (!isComputeWasmModule(value)) throw new ComputeError('COMPUTE_WASM_API_MISSING', 'Rust 计算模块缺少协议 2 接口，请执行 build:compute')

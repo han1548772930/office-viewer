@@ -148,4 +148,19 @@ export class SheetFormatPainterSession {
       return accepted
     } finally { this.applying = false; this.notify() }
   }
+  async applyAsync(unitId: string, perform: (source: SheetFormatPainterSource, state: SheetFormatPainterState) => boolean | Promise<boolean>, sessionId?: string): Promise<boolean> {
+    const current = this.session
+    if (!current || this.applying || unitId !== current.unitId || sessionId !== undefined && sessionId !== current.id) return false
+    this.applying = true
+    try {
+      this.notify()
+      if (this.session !== current) return false
+      const accepted = await perform(current.source, this.getState())
+      if (accepted && this.session === current) {
+        if (this.mode === 'once') this.cancel()
+        else { this.confirmation = null; this.notify() }
+      }
+      return accepted
+    } finally { this.applying = false; this.notify() }
+  }
 }

@@ -20,7 +20,7 @@ interface SheetAxisUiContext {
   region(): string
   active(): boolean
   finishEdit(): boolean
-  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   changed(options?: SheetAxisHostChangeOptions): void
   focus(): void
@@ -62,7 +62,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     const current = captureDimensionHost().publishedCurrent()
     void nextTick(() => { if (!pending.value && current()) context.focus() })
   }
-  function runAxisDimensionCommand(commandId: string, params?: unknown): boolean {
+  async function runAxisDimensionCommand(commandId: string, params?: unknown): Promise<boolean> {
     if (!context.active()) return false
     const input = sheetAxisDimensionCommandInput(params), action = sheetAxisDimensionActionForCommand(commandId)
     if (!action) return false
@@ -102,7 +102,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
       action, normalized, userId, { measure: studio?.sheetTextMeasure ?? measureSpreadsheetText, region, styleContext: candidate, userId,
         validationTagOptions: validationWorkbook ? createSheetValidationTagOptionsResolver(validationWorkbook, sheet.id, userId, region) : undefined })
     if (!changed || !sourceMatches()) return false
-    const next = context.prepareView?.(candidate, cloneModel(workbook)) ?? candidate
+    const next = await (context.prepareView?.(candidate, cloneModel(workbook)) ?? candidate)
     if (!sourceMatches()) return false
     if (workbook.id === undefined) delete next.id
     else next.id = workbook.id
@@ -138,7 +138,7 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
     pending.value = state
     axisSizeError.value = ''
   }
-  function confirmAxisSize(value: number): void {
+  async function confirmAxisSize(value: number): Promise<void> {
     const state = pending.value
     if (!state || !context.active()) return
     try {
@@ -146,9 +146,9 @@ export function useSheetAxisDimensions(context: SheetAxisUiContext) {
       if (state !== pending.value || state.generation !== contextGeneration || state.studio !== context.studio() || state.unitId !== context.workbook().id
         || state.request.sheetId !== context.sheetId() || state.userId !== context.userId() || state.region !== context.region()) throw new Error('目标工作簿、工作表、用户或区域设置已切换，请重新打开尺寸设置。')
       if ((!state.studio || !state.unitId) && state.signature !== JSON.stringify(context.workbook())) throw new Error('工作簿已更改，请重新打开尺寸设置。')
-      runAxisDimensionCommand(state.request.axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value })
-      cancelAxisSize()
-    } catch (error: unknown) { axisSizeError.value = error instanceof Error ? error.message : '无法设置行列尺寸。' }
+      await runAxisDimensionCommand(state.request.axis === 'row' ? SHEET_AXIS_DIMENSION_COMMANDS.rowHeight : SHEET_AXIS_DIMENSION_COMMANDS.columnWidth, { ...state.input, value })
+      if (pending.value === state) cancelAxisSize()
+    } catch (error: unknown) { if (pending.value === state) axisSizeError.value = error instanceof Error ? error.message : '无法设置行列尺寸。' }
   }
   return { pending, axisSizeError, openAxisSizeDialog, runAxisDimensionCommand, confirmAxisSize, cancelAxisSize, afterAxisSizeClose }
 }

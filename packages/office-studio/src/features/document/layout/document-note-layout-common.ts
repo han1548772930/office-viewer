@@ -17,6 +17,7 @@ import { paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
+import { documentParagraphDirection } from './document-bidi-line'
 
 export function createDocumentFlowResult(flow: DocumentSectionFlow): DocumentLayout {
   return { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [],
@@ -54,7 +55,7 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
   if (block.type === 'divider') return block.style.spaceBefore + 18
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
-    { ...display, leading: display.leadingLabels?.get(block.id) })[0]!
+    { ...display, leading: display.leadingLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
   return block.style.spaceBefore + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
 }
 

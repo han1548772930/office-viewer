@@ -378,7 +378,7 @@ function standaloneDimensionsHost({ measure, configure = () => {} } = {}) {
 const changeDimensionContext = (host, property) => { host.state[property] = property === 'userId' ? 'peer' : 'de-DE' }
 const setStandaloneHeight = host => host.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.rowHeight, { value: 38 })
 
-test('standalone auto-column width uses the inherited style and formatted source candidate without a workbook ID', () => {
+test('standalone auto-column width uses the inherited style and formatted source candidate without a workbook ID', async () => {
   const h = standaloneDimensionsHost({ measure: options.measure, configure: (workbook, sheet) => {
     workbook.defaultStyle = { font: { size: 24 }, rotation: 90 }; sheet.cells['0:0'].authoredStyle = {}
     const source = createBlankSheet('Source'); source.cells['0:0'] = createCell(0, 0, 'A'); workbook.sheets.push(source)
@@ -386,7 +386,7 @@ test('standalone auto-column width uses the inherited style and formatted source
   } })
   try {
     const before = copy(h.state.model)
-    assert.equal(h.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.columnAutoWidth), true)
+    assert.equal((await h.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.columnAutoWidth)), true)
     assert.equal(sheetColumnWidth(h.state.model.sheets[0], 0), 68); assert.equal(h.state.model.id, undefined)
     assert.equal(h.calls.prepared, 1); assert.equal(h.calls.applied, 1); assert.equal(h.calls.changed.length, 1)
     assert.equal(h.calls.changed[0].current(), true); assert.deepEqual(h.state.model.sheets[1], before.sheets[1])
@@ -394,18 +394,18 @@ test('standalone auto-column width uses the inherited style and formatted source
   } finally { h.dispose() }
 })
 
-test.each(['userId', 'region'])('%s changes during standalone source getters abort before preparation or publication', property => {
+test.each(['userId', 'region'])('%s changes during standalone source getters abort before preparation or publication', async property => {
   const h = standaloneDimensionsHost()
   try {
     const original = h.state.model, cell = original.sheets[0].cells.A1, raw = cell.rawValue
     Object.defineProperty(cell, 'rawValue', { enumerable: true, get: () => { changeDimensionContext(h, property); return raw } })
-    assert.equal(setStandaloneHeight(h), false); assert.equal(h.state.model, original)
+    assert.equal((await setStandaloneHeight(h)), false); assert.equal(h.state.model, original)
     assert.equal(sheetRowHeight(original.sheets[0], 0), 26)
     assert.equal(h.calls.prepared, 0); assert.equal(h.calls.applied, 0); assert.deepEqual(h.calls.changed, [])
   } finally { h.dispose() }
 })
 
-test.each(['userId', 'region'])('%s changes during standalone tag measurement discard the complete candidate before preparing it', property => {
+test.each(['userId', 'region'])('%s changes during standalone tag measurement discard the complete candidate before preparing it', async property => {
   let h, measurements = 0
   h = standaloneDimensionsHost({ measure: text => {
     if (h) { measurements++; changeDimensionContext(h, property) }
@@ -415,28 +415,28 @@ test.each(['userId', 'region'])('%s changes during standalone tag measurement di
   } })
   try {
     const original = h.state.model, before = copy(original)
-    assert.equal(h.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.columnAutoWidth), false); assert.ok(measurements > 0)
+    assert.equal((await h.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.columnAutoWidth)), false); assert.ok(measurements > 0)
     assert.equal(h.state.model, original); assert.deepEqual(h.state.model, before)
     assert.equal(h.calls.prepared, 0); assert.equal(h.calls.applied, 0); assert.deepEqual(h.calls.changed, [])
   } finally { h.dispose() }
 })
 
-test.each(['userId', 'region'])('%s changes while preparing standalone dimensions reject publication and preserve the source', property => {
+test.each(['userId', 'region'])('%s changes while preparing standalone dimensions reject publication and preserve the source', async property => {
   const h = standaloneDimensionsHost()
   try {
     const before = copy(h.state.model), prepare = h.context.prepareView
     h.context.prepareView = next => { const result = prepare(next); changeDimensionContext(h, property); return result }
-    assert.equal(setStandaloneHeight(h), false); assert.deepEqual(h.state.model, before)
+    assert.equal((await setStandaloneHeight(h)), false); assert.deepEqual(h.state.model, before)
     assert.equal(h.calls.prepared, 1); assert.equal(h.calls.applied, 0); assert.deepEqual(h.calls.changed, [])
   } finally { h.dispose() }
 })
 
-test.each(['userId', 'region'])('%s changes during standalone publication suppress later notifications without losing the applied size', property => {
+test.each(['userId', 'region'])('%s changes during standalone publication suppress later notifications without losing the applied size', async property => {
   const h = standaloneDimensionsHost()
   try {
     const publish = h.context.applyView
     h.context.applyView = next => { publish(next); changeDimensionContext(h, property) }
-    assert.equal(setStandaloneHeight(h), true); assert.equal(sheetRowHeight(h.state.model.sheets[0], 0), 38)
+    assert.equal((await setStandaloneHeight(h)), true); assert.equal(sheetRowHeight(h.state.model.sheets[0], 0), 38)
     assert.equal(h.calls.applied, 1); assert.deepEqual(h.calls.changed, [])
   } finally { h.dispose() }
 })
@@ -445,7 +445,7 @@ test.each(['userId', 'region'])('%s changes invalidate saved publication guards 
   const h = standaloneDimensionsHost()
   try {
     const original = h.state[property]
-    assert.equal(setStandaloneHeight(h), true); assert.equal(h.calls.changed[0].current(), true)
+    assert.equal((await setStandaloneHeight(h)), true); assert.equal(h.calls.changed[0].current(), true)
     h.ui.afterAxisSizeClose(); changeDimensionContext(h, property); h.state[property] = original
     await nextTick(); assert.equal(h.calls.changed[0].current(), false); assert.equal(h.calls.focused, 0)
     assert.equal(h.calls.applied, 1); assert.equal(sheetRowHeight(h.state.model.sheets[0], 0), 38)
@@ -458,9 +458,9 @@ test.each(['userId', 'region'])('%s changes cancel captured dimension dialogs an
     const original = h.state[property], before = copy(h.state.model)
     h.ui.openAxisSizeDialog('row'); assert.ok(h.ui.pending.value)
     changeDimensionContext(h, property); assert.equal(h.ui.pending.value, null)
-    h.state[property] = original; h.ui.confirmAxisSize(40)
+    h.state[property] = original; (await h.ui.confirmAxisSize(40))
     assert.deepEqual(h.state.model, before); assert.equal(h.calls.applied, 0)
-    h.ui.openAxisSizeDialog('row'); h.ui.confirmAxisSize(40); h.ui.afterAxisSizeClose(); await nextTick()
+    h.ui.openAxisSizeDialog('row'); (await h.ui.confirmAxisSize(40)); h.ui.afterAxisSizeClose(); await nextTick()
     assert.equal(sheetRowHeight(h.state.model.sheets[0], 0), 40); assert.equal(h.ui.pending.value, null)
     assert.equal(h.calls.applied, 1); assert.equal(h.calls.changed.length, 1); assert.equal(h.calls.focused, 1)
   } finally { h.dispose() }

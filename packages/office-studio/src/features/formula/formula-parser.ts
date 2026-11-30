@@ -2,7 +2,8 @@ import type { FormulaNode, FormulaRangeReference, FormulaReference } from './for
 import { readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas.ts'
 import { readFormulaStructuredSpecifier } from './formula-structured-references.ts'
 
-type TokenKind = 'number' | 'string' | 'reference' | 'range' | 'identifier' | 'structured' | 'operator' | 'leftParen' | 'rightParen' | 'leftBrace' | 'rightBrace' | 'separator' | 'colon' | 'percent' | 'spill' | 'error' | 'eof'
+export type FormulaTokenKind = 'number' | 'string' | 'reference' | 'range' | 'identifier' | 'structured' | 'operator' | 'leftParen' | 'rightParen' | 'leftBrace' | 'rightBrace' | 'separator' | 'colon' | 'percent' | 'spill' | 'error' | 'eof'
+type TokenKind = FormulaTokenKind
 interface Token { kind: TokenKind; text: string; reference?: FormulaReference; range?: FormulaRangeReference; sheetName?: string }
 
 export class FormulaSyntaxError extends Error {
@@ -25,12 +26,28 @@ export function parseFormula(formula: string): FormulaNode {
   return node
 }
 
-interface PositionedToken extends Token { position: number }
+export interface FormulaLexicalToken extends Token { position: number; endPosition: number }
+type PositionedToken = FormulaLexicalToken
+export interface FormulaNodeSourceSpan { start: number; end: number }
+const nodeSourceSpans = new WeakMap<FormulaNode, FormulaNodeSourceSpan>()
+export function readFormulaNodeSourceSpan(node: FormulaNode): FormulaNodeSourceSpan | undefined {
+  const own = nodeSourceSpans.get(node)
+  if (own) return { ...own }
+  const children = node.kind === 'binary' ? [node.left, node.right] : node.kind === 'spill' ? [node.operand] : []
+  const spans = children.map(readFormulaNodeSourceSpan).filter((span): span is FormulaNodeSourceSpan => span !== undefined)
+  return spans.length ? { start: Math.min(...spans.map(span => span.start)), end: Math.max(...spans.map(span => span.end)) } : undefined
+}
+/** Editor tooling uses the same lexer as calculation, with indices relative to
+ * the expression after a leading '=' and inclusive/exclusive token boundaries. */
+export function readFormulaLexicalTokens(formula: string): FormulaLexicalToken[] {
+  if (typeof formula !== 'string') throw new TypeError('Formula must be a string')
+  return tokenize(formula.startsWith('=') ? formula.slice(1) : formula, true).filter(token => token.kind !== 'eof')
+}
 
-function tokenize(source: string): PositionedToken[] {
+function tokenize(source: string, allowUnresolvedReference = false): PositionedToken[] {
   const tokens: PositionedToken[] = []
   let index = 0
-  const push = (kind: TokenKind, text: string, position: number, extra: Partial<Token> = {}) => tokens.push({ kind, text, position, ...extra })
+  const push = (kind: TokenKind, text: string, position: number, extra: Partial<Token> = {}) => tokens.push({ kind, text, position, endPosition: index, ...extra })
   while (index < source.length) {
     const character = source[index]!
     if (/\s/.test(character)) { index += 1; continue }
@@ -38,7 +55,7 @@ function tokenize(source: string): PositionedToken[] {
     const axisSpan = readFormulaReferenceArea(source, start)
     if (axisSpan) {
       const area = axisSpan.area
-      if (area.external || area.threeDimensional) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'This workbook has no resolved external or three-dimensional formula source', start)
+      if (!allowUnresolvedReference && (area.external || area.threeDimensional)) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'This workbook has no resolved external or three-dimensional formula source', start)
       if (area.sheetName && area.endSheetName && area.sheetName.toLocaleLowerCase() !== area.endSheetName.toLocaleLowerCase()) {
         throw new FormulaSyntaxError('FORMULA_RANGE', 'A range cannot span different sheets', start)
       }
@@ -57,7 +74,7 @@ function tokenize(source: string): PositionedToken[] {
     }
     const qualifier = readFormulaSheetQualifier(source, start)
     if (qualifier) {
-      if (qualifier.external || qualifier.threeDimensional) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unresolved external or three-dimensional name scope', start)
+      if (!allowUnresolvedReference && (qualifier.external || qualifier.threeDimensional)) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Unresolved external or three-dimensional name scope', start)
       index = qualifier.end
       const error = /^#(?:DIV\/0!|N\/A|NAME\?|NULL!|NUM!|REF!|VALUE!|CIRCULAR!|SPILL!|CALC!|GETTING_DATA)/i.exec(source.slice(index))
       if (error) { index += error[0].length; push('error', error[0].toUpperCase(), start); continue }
@@ -127,7 +144,7 @@ function tokenize(source: string): PositionedToken[] {
     if (character === '%') { index += 1; push('percent', character, start); continue }
     throw new FormulaSyntaxError('FORMULA_TOKEN', `Unexpected character ${character}`, start)
   }
-  tokens.push({ kind: 'eof', text: '', position: source.length })
+  tokens.push({ kind: 'eof', text: '', position: source.length, endPosition: source.length })
   return tokens
 }
 
@@ -135,6 +152,10 @@ class Parser {
   private readonly tokens: PositionedToken[]
   private index = 0
   constructor(tokens: PositionedToken[]) { this.tokens = tokens }
+  private span<T extends FormulaNode>(node: T, start: number): T {
+    nodeSourceSpans.set(node, { start, end: this.tokens[Math.max(0, this.index - 1)]?.endPosition ?? start })
+    return node
+  }
   peek(): PositionedToken { return this.tokens[this.index] ?? this.tokens.at(-1)! }
   take(): PositionedToken { const token = this.peek(); this.index += 1; return token }
   accept(kind: TokenKind, text?: string): PositionedToken | undefined {
@@ -179,8 +200,8 @@ class Parser {
   }
   private parseUnary(): FormulaNode {
     if (this.peek().kind === 'operator' && ['+', '-', '@'].includes(this.peek().text)) {
-      const operator = this.take().text as '+' | '-' | '@'
-      return { kind: 'unary', operator, operand: this.parseUnary() }
+      const token = this.take(), operator = token.text as '+' | '-' | '@'
+      return this.span({ kind: 'unary', operator, operand: this.parseUnary() }, token.position)
     }
     return this.parsePower()
   }
@@ -190,6 +211,7 @@ class Parser {
     return node
   }
   private parsePostfix(): FormulaNode {
+    const start = this.peek().position
     let node = this.parsePrimary()
     for (;;) {
       if (this.accept('percent')) node = { kind: 'binary', operator: '/', left: node, right: { kind: 'literal', value: 100 } }
@@ -208,26 +230,26 @@ class Parser {
         node = { kind: 'binary', operator: ':', left: node, right: end }
       } else throw new FormulaSyntaxError('FORMULA_RANGE', 'Range endpoints must return references', this.peek().position)
     }
-    return node
+    return this.span(node, start)
   }
   private parsePrimary(): FormulaNode {
     const token = this.take()
-    if (token.kind === 'number') return { kind: 'literal', value: Number(token.text) }
-    if (token.kind === 'string') return { kind: 'literal', value: token.text }
-    if (token.kind === 'error') return { kind: 'error', code: token.text }
+    if (token.kind === 'number') return this.span({ kind: 'literal', value: Number(token.text) }, token.position)
+    if (token.kind === 'string') return this.span({ kind: 'literal', value: token.text }, token.position)
+    if (token.kind === 'error') return this.span({ kind: 'error', code: token.text }, token.position)
     if (token.kind === 'range') {
       if (!token.range) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Invalid whole-axis reference', token.position)
-      return { kind: 'range', reference: token.range }
+      return this.span({ kind: 'range', reference: token.range }, token.position)
     }
-    if (token.kind === 'structured') return { kind: 'structured', specifier: token.text }
+    if (token.kind === 'structured') return this.span({ kind: 'structured', specifier: token.text }, token.position)
     if (token.kind === 'reference') {
       if (!token.reference) throw new FormulaSyntaxError('FORMULA_REFERENCE', 'Invalid cell reference', token.position)
-      return { kind: 'reference', reference: { ...token.reference, sheetName: token.sheetName } }
+      return this.span({ kind: 'reference', reference: { ...token.reference, sheetName: token.sheetName } }, token.position)
     }
     if (token.kind === 'leftParen') {
       const node = this.parseComparison()
       this.expect('rightParen')
-      return node
+      return this.span(node, token.position)
     }
     if (token.kind === 'leftBrace') {
       const rows: FormulaNode[][] = [[]]
@@ -239,17 +261,17 @@ class Parser {
         if (separator.text === ';') rows.push([])
       }
       if (rows.some(row => row.length !== rows[0]!.length)) throw new FormulaSyntaxError('FORMULA_ARRAY', 'Array rows must have the same width', token.position)
-      return { kind: 'array', rows }
+      return this.span({ kind: 'array', rows }, token.position)
     }
     if (token.kind === 'identifier') {
-      if (this.peek().kind === 'structured') return { kind: 'structured', tableName: token.text, sheetName: token.sheetName, specifier: this.take().text }
+      if (this.peek().kind === 'structured') return this.span({ kind: 'structured', tableName: token.text, sheetName: token.sheetName, specifier: this.take().text }, token.position)
       if (this.accept('leftParen')) {
-        return { kind: 'function', name: token.text.replace(/^(?:_(?:xlfn|xlws|xleta)\.)+/i, '').toUpperCase(), arguments: this.parseArguments() }
+        return this.span({ kind: 'function', name: token.text.replace(/^(?:_(?:xlfn|xlws|xleta)\.)+/i, '').toUpperCase(), arguments: this.parseArguments() }, token.position)
       }
       const upper = token.text.toLocaleUpperCase()
-      if (!token.sheetName && upper === 'TRUE') return { kind: 'literal', value: true }
-      if (!token.sheetName && upper === 'FALSE') return { kind: 'literal', value: false }
-      return { kind: 'name', name: token.text, sheetName: token.sheetName }
+      if (!token.sheetName && upper === 'TRUE') return this.span({ kind: 'literal', value: true }, token.position)
+      if (!token.sheetName && upper === 'FALSE') return this.span({ kind: 'literal', value: false }, token.position)
+      return this.span({ kind: 'name', name: token.text, sheetName: token.sheetName }, token.position)
     }
     throw new FormulaSyntaxError('FORMULA_SYNTAX', `Unexpected token ${token.text || 'end of formula'}`, token.position)
   }

@@ -45,6 +45,7 @@ import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/control
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
 
 export interface DocumentRibbonContext {
+  fontsDisabled?: boolean
   shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
   latex?: DocumentLatexRibbonContext
@@ -208,6 +209,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         format('doc-bold', '加粗', Bold, 'bold'), format('doc-italic', '斜体', Italic, 'italic'), format('doc-underline', '下划线', Underline, 'underline'), format('doc-strike', '删除线', Strikethrough, 'strike'),
         verticalFormat('doc-superscript', '上标', Superscript, 'superscript'), verticalFormat('doc-subscript', '下标', Subscript, 'subscript'),
         palette('doc-highlight', '文本高亮', 'highlight', PaintBucket), palette('doc-text-color', '字体颜色', 'color', Palette),
+        action('doc-font-assets', '文档字体资源', FileCog, 'doc.operation.open-font-assets', undefined,
+          { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 9, rowSpan: 2, showLabel: true } }),
       ] },
       { id: 'doc-layout', title: '段落与列表', order: 2, items: [
         { id: 'doc-align', type: 'menu', title: '段落对齐', disabled: context.editingDisabled, icon: alignments.find((item) => item.value === state.paragraph.align)?.icon ?? AlignLeft, gridLayout: { row: 1, column: 1 }, children: alignments.map((item) => action(`doc-align-${item.value}`, item.title, item.icon, 'doc.command.format-paragraph', { patch: { align: item.value } }, { activated: state.paragraph.align === item.value, shortcut: item.shortcut })) },

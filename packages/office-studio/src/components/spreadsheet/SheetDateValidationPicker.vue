@@ -8,7 +8,7 @@ import type { SheetCellInputCommandResult } from '../../features/sheet-workbench
 import type { SheetDateInputChange, SheetDateInputState } from '../../features/sheet-validation/validation-date-input.ts'
 
 const props = defineProps<{ state: SheetDateInputState; disabled?: boolean; message?: string; region: string; currentYear: number;
-  submit: (change: SheetDateInputChange) => SheetCellInputCommandResult }>()
+  submit: (change: SheetDateInputChange) => SheetCellInputCommandResult | Promise<SheetCellInputCommandResult> }>()
 const emit = defineEmits<{ cancel: []; composition: [value: boolean] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback), { token } = theme.useToken()
 const composing = ref(false), busy = ref(false), error = ref(''), dateDirty = ref(false), timeDirty = ref(false), serialDirty = ref(false)
@@ -61,10 +61,10 @@ function draftChange(): SheetDateInputChange {
   if (timeDirty.value) return { kind: 'time', ...timeParts }
   return { kind: 'date', ...dateParts }
 }
-function commit(): void {
+async function commit(): Promise<void> {
   if (blocked.value) return
   busy.value = true; error.value = ''
-  try { const result = props.submit(draftChange()); if (!result.accepted) error.value = result.message ?? t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
+  try { const result = await props.submit(draftChange()); if (!result.accepted) error.value = result.message ?? t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
   catch (cause) { error.value = cause instanceof Error ? cause.message : t('sheet.validation.date.save-failed', '日期或时间未能保存，草稿已保留。') }
   finally { busy.value = false }
 }

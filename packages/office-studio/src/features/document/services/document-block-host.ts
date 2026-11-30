@@ -8,7 +8,7 @@ import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { mergeDocumentBookmarkHostModel } from '../model/document-bookmark-anchors'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryParagraphs, type DocumentStoryKey } from '../model/document-story'
 import { documentStoryDisplayToInputOffset, documentStoryInputToDisplayOffset, migrateDocumentStoryBlocks, projectDocumentStoryBlocks, validateDocumentStoryBlocks } from '../model/document-story-blocks'
-import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious } from './section-header-footer'
+import { DEFAULT_DOCUMENT_SECTION_ID, EMPTY_SECTION_HEADER_FOOTER, documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious } from './section-header-footer'
 import { createRun } from '../model/document-model'
 import { visitDocumentBlocks } from '../model/document-structural-blocks'
 import { defaultDocumentNoteDecoration } from '../notes/document-note-decorations'
@@ -63,6 +63,23 @@ export function resolveDocumentBlockHost(model: DocumentModel, host: DocumentAux
   return { host: { ...host }, sourceHost: { ...host }, content, sectionId: sectionIdForBlock(model, ancestry?.[0]?.id ?? note.referenceBlockId), linked: false }
 }
 
+/** A registry/native source owns the actual stored story. Resolving a linked
+ * header for display would silently substitute another section's paragraphs. */
+export function resolveDocumentStoredBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentBlockHostView {
+  validateDocumentBlockHost(host)
+  if (host.kind !== 'story') {
+    if (host.kind === 'noteDecoration' && !documentNoteDecorationContent(model, host)) throw new RangeError('注释分隔区没有对应的真实存储内容。')
+    return resolveDocumentBlockHost(model, host)
+  }
+  if (!documentSectionIds(model).includes(host.sectionId)) throw new RangeError('存储页眉页脚所属节已不存在。')
+  const stored = model.sectionHeaderFooters?.[host.sectionId]
+  if (!stored) throw new RangeError('页眉页脚没有对应的真实存储内容。')
+  const section = { ...EMPTY_SECTION_HEADER_FOOTER, ...stored }, content = migrateDocumentStoryBlocks(documentStoryContent(section, host.story, model),
+    (section.pageFields ?? []).filter(field => field.story === host.story), host, documentStoryDefaultStyle(model))
+  return { host: { ...host }, sourceHost: { ...host }, content, sectionId: host.sectionId,
+    linked: host.sectionId !== documentSectionIds(model)[0] && sectionStoryLinkedToPrevious(section, host.story) }
+}
+
 function blockIds(blocks: NonNullable<DocumentStoryContent['blocks']>): Set<string> {
   const ids = new Set<string>()
   visitDocumentBlocks(blocks, block => { ids.add(block.id) })
@@ -91,6 +108,16 @@ function legacyStoryLockControls(view: DocumentBlockHostView): DocumentContentCo
 export function documentModelForBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost, forEdit = false): DocumentModel {
   const view = resolveDocumentBlockHost(model, host)
   if (forEdit && view.linked) throw new Error('请先取消“链接到前一节”再编辑页眉页脚块内容。')
+  return modelForBlockHostView(model, host, view)
+}
+
+/** Exact stored paragraphs for bookmark/native hydration and metadata edits.
+ * This does not switch the visible linked-story input session. */
+export function documentModelForStoredBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {
+  return modelForBlockHostView(model, host, resolveDocumentStoredBlockHost(model, host))
+}
+
+function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBlockHost, view: DocumentBlockHostView): DocumentModel {
   const blocks = view.content.blocks!, ids = blockIds(blocks), sourceId = documentBlockHostId(view.sourceHost)
   const geometry = documentHostContentGeometry(model, view.sourceHost)
   const controls = (model.contentControls ?? []).filter(control => ids.has(control.blockId))

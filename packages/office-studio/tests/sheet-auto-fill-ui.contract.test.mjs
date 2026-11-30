@@ -47,12 +47,12 @@ function key(key, extra = {}) { return { key, ctrlKey: true, metaKey: false, alt
 
 test('pointer fill publishes the complete model once and shows options only while its exact selection/history remain current', async t => {
   const h = host(t)
-  assert.equal(h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 5, column: 0 }), true)
+  assert.equal((await h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 5, column: 0 })), true)
   await nextTick()
   assert.deepEqual([2, 3, 4, 5].map(row => h.current().sheets[0].cells[`${row}:0`].value), [3, 4, 5, 6])
   assert.equal(h.calls.applied, 1); assert.equal(h.calls.changed, 1); assert.equal(h.calls.focus, 1)
   const option = h.ui.fillOptions.value; assert.equal(option.applyType, 'SERIES'); assert.equal(option.supportsSeries, true)
-  assert.equal(h.ui.refill({ sessionId: option.id, applyType: 'COPY' }), true)
+  assert.equal((await h.ui.refill({ sessionId: option.id, applyType: 'COPY' })), true)
   assert.deepEqual([2, 3, 4, 5].map(row => h.current().sheets[0].cells[`${row}:0`].value), [1, 2, 1, 2])
   assert.equal(h.studio.editor.history.units['fill-ui-book'].undo.length, 1)
   h.selected.value = range(10, 3); assert.equal(h.ui.fillOptions.value, undefined)
@@ -73,10 +73,10 @@ test('keyboard copy uses canonical commands while editing, composing and other m
 
 test('an equivalent refill updates the options and focus without publishing another model or content history', async t => {
   const h = host(t)
-  assert.equal(h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 5, column: 0 }), true)
+  assert.equal((await h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 5, column: 0 })), true)
   await nextTick()
   const session = h.ui.fillOptions.value, revision = h.studio.getWorkbookRevision('fill-ui-book')
-  assert.equal(h.ui.refill({ sessionId: session.id, applyType: 'NO_FORMAT' }), true)
+  assert.equal((await h.ui.refill({ sessionId: session.id, applyType: 'NO_FORMAT' })), true)
   await nextTick()
   assert.equal(h.calls.applied, 1); assert.equal(h.calls.changed, 1); assert.equal(h.calls.focus, 2)
   assert.equal(h.ui.fillOptions.value.applyType, 'NO_FORMAT'); assert.equal(h.studio.getWorkbookRevision('fill-ui-book'), revision)
@@ -85,7 +85,7 @@ test('an equivalent refill updates the options and focus without publishing anot
 
 test('controlled standalone fill uses the shared model planner and one existing change callback without a private undo stack', async t => {
   const h = host(t, { standalone: true })
-  assert.equal(h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 }), true)
+  assert.equal((await h.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), true)
   await nextTick()
   assert.deepEqual([2, 3, 4].map(row => h.current().sheets[0].cells[`${row}:0`].value), [3, 4, 5])
   assert.deepEqual(h.selected.value, range(0, 0, 4)); assert.equal(h.calls.changed, 1)
@@ -94,9 +94,9 @@ test('controlled standalone fill uses the shared model planner and one existing 
 
 test('a failed standalone preparation never publishes and a changed host suppresses later callbacks/focus', async t => {
   const failed = host(t, { standalone: true, prepare: () => { throw new Error('prepare failed') } }), before = copy(failed.view.value)
-  assert.equal(failed.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 }), false)
+  assert.equal((await failed.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), false)
   assert.deepEqual(failed.view.value, before); assert.equal(failed.calls.changed, 0); assert.equal(failed.calls.applied, 0)
   const switched = host(t, { onApply: context => { context.workbook().activeSheetId = 'another' } })
-  assert.equal(switched.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 }), true)
+  assert.equal((await switched.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), true)
   await nextTick(); assert.equal(switched.calls.changed, 0); assert.equal(switched.calls.focus, 0)
 })

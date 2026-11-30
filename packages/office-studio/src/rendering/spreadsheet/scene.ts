@@ -23,7 +23,8 @@ import type { CellRange } from '../../domain/model.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { SheetDrawingLeafRef } from '../../domain/sheet-drawings.ts'
 import { orderSheetDrawingCommands } from './drawing-order.ts'
-import { effectiveFormulaImage, formulaImageCellId, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
+import { effectiveFormulaImage, formulaImageCellId, formulaImageRenderLabel, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
+import type { SheetImageRenderStatus } from '../../features/sheet-images/sheet-image-render-cache.ts'
 import { formulaCellImageRect, formulaImageIntrinsicSize } from '../../features/formula/formula-image-layout.ts'
 import { createSheetValidationTagCommands, type SheetValidationTagTheme } from './validation-cell-tags.ts'
 import { createSheetValidationInvalidMarker } from './validation-cell-markers.ts'
@@ -65,6 +66,7 @@ export interface SpreadsheetSceneOptions {
   /** Drawing-object commands are expressed in unscaled worksheet CSS pixels. */
   overlayCommands?: readonly DrawCommand[]
   imageSource?: (resource: SheetImageResource) => CanvasImageSource | undefined
+  imageStatus?: (resource: SheetImageResource) => SheetImageRenderStatus | undefined
   imageVisible?: (row: number, column: number) => boolean
   backgroundImageSource?: CanvasImageSource
   backgroundImageVersion?: number
@@ -172,9 +174,9 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
     if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, clip })
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const decodedImage = effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
-    const presentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
+    const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
     if (decodedImage && effectiveImage && !foregroundOnly) foreground.push({ kind: 'image', ...formulaCellImageRect(rect,
-      formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), presentation?.kind === 'image' ? presentation : undefined, z),
+      formulaImageIntrinsicSize(decodedImage, effectiveImage.resource), imagePresentation?.kind === 'image' ? imagePresentation : undefined, z),
       source: decodedImage, clip: intersectRect(rect, clip) })
     if (isSelected(row, column) && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'rgba(36,107,253,0.09)', clip })
     if ((cell?.border || merge) && !foregroundOnly) {
@@ -204,7 +206,8 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
     const presentation = presentSheetCellNumber(cell, geometry.sheet.date1904, options.region,
       sheetNumberFormatPreviewPatternAt(options.numberFormatPreview, row, column))
     const hideValue = Boolean(conditionalStyle.dataBar && !conditionalStyle.dataBar.showValue || conditionalStyle.icon && !conditionalStyle.icon.showValue)
-    const text = hideValue ? '' : presentation.text
+    const text = hideValue ? '' : imagePresentation?.kind === 'image' && effectiveImage
+      ? decodedImage ? '' : formulaImageRenderLabel(options.imageStatus?.(effectiveImage.resource)) : presentation.text
     const filter = geometry.sheet.autoFilter
     const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
       : filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol ? SHEET_FILTER_ICON_SIZE * z : 0

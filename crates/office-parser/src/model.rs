@@ -73,6 +73,10 @@ pub struct DocumentPayload {
     pub native_bookmarks: Vec<office_io_common::document_bookmarks::NativeDocumentBookmark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_bookmark_source: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dormant_story_owners: Vec<DocumentDormantStoryOwnerPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_story_owner_source: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +87,8 @@ pub struct DocumentDefaultStylePayload {
     pub paragraph: Option<duke_pages::ParagraphStyle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub word_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,6 +262,15 @@ pub struct DocumentStoryReferencePayload {
     pub reference_type: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_fields: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentDormantStoryOwnerPayload {
+    pub section_index: usize,
+    pub story: String,
+    pub reference: DocumentStoryReferencePayload,
+    pub source: office_io_common::document_story_owners::StoryOwner,
 }
 
 #[derive(Debug, Serialize)]

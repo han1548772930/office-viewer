@@ -6,6 +6,11 @@ import type { CheckboxCellsOutput, CheckboxCellsTask } from './checkbox-cell-pro
 import type { ValidationListQueryOutput, ValidationListQueryTask } from './validation-list-query-protocol.ts'
 import type { FormulaNumericOutput, FormulaNumericTask } from './formula-numeric-protocol.ts'
 import type { FormulaRecalculationOutput, FormulaRecalculationTask } from './formula-workbook-protocol.ts'
+import type { DocumentBidiOutput, DocumentBidiTask } from './document-bidi-protocol.ts'
+import type { DocumentShapingOutput, DocumentShapingTask } from './document-shaping-protocol.ts'
+import type { FormulaCustomCallPacket, FormulaCustomResultPacket, FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
+export type { DocumentBidiOutput, DocumentBidiParams, DocumentBidiTask } from './document-bidi-protocol.ts'
+export type { DocumentShapingOutput, DocumentShapingParams, DocumentShapingTask, DocumentShapingVariation } from './document-shaping-protocol.ts'
 export type { FormulaRecalculationOutput, FormulaRecalculationTask, FormulaRecalculationParams, FormulaWorkbookSnapshot } from './formula-workbook-protocol.ts'
 export type { FormulaNumericOutput, FormulaNumericTask, FormulaNumericParams, FormulaNumericOperation } from './formula-numeric-protocol.ts'
 export type { ValidationListQueryOutput, ValidationListQueryParams, ValidationListQueryTask } from './validation-list-query-protocol.ts'
@@ -39,7 +44,7 @@ export interface FilterTask extends NumericColumn {
   kind: 'filter'; rowCount: number; operators: Uint8Array
   lower: Float64Array; upper: Float64Array; match: 'all' | 'any'
 }
-export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask
+export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | DocumentBidiTask | DocumentShapingTask
 export type ComputeErrorCode =
   | 'COMPUTE_INVALID_INPUT' | 'COMPUTE_MEMORY_LIMIT' | 'COMPUTE_UNSUPPORTED_TYPE'
   | 'COMPUTE_WASM_LOAD_FAILED' | 'COMPUTE_WASM_API_MISSING' | 'COMPUTE_PROTOCOL_MISMATCH'
@@ -64,13 +69,15 @@ export interface NumericStatistics {
 }
 export interface AggregateOutput { kind: 'aggregate'; statistics: NumericStatistics }
 export interface IndexOutput { kind: 'sort' | 'filter'; indices: Uint32Array }
-export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput
+export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | DocumentBidiOutput | DocumentShapingOutput
 export interface ComputeMetrics {
   elapsedMs: number; inputBytes: number; estimatedPeakBytes: number
   boundary: BoundaryCopyStats; transport: WorkerTransportStats
   /** Copy/ownership preparation and scheduling are added by the client. */
   preparedInputCopies?: number; preparedInputBytes?: number; ownershipTransfers?: number
   queueMs?: number; totalMs?: number
+  /** Host callback traffic is separate from JS/Rust copies and final output. */
+  formulaFunctions?: FormulaCustomTransportMetrics
 }
 export interface ComputeResult extends ComputeContext {
   type: 'result'; context: WasmTaskControl; engineVersion: string; output: ComputeOutput; metrics: ComputeMetrics
@@ -80,12 +87,15 @@ export type ComputeWorkerRequest =
   | { type: 'init'; protocolVersion: number; moduleUrl: string }
   | { type: 'run'; context: WasmTaskControl; task: ComputeTask }
   | { type: 'cancel'; context: WasmTaskControl }
+  | { type: 'formula-function-result'; context: WasmTaskControl; callId: number; result: FormulaCustomResultPacket }
+  | { type: 'formula-function-error'; context: WasmTaskControl; callId: number; error: ComputeErrorData }
 export type ComputeWorkerEvent =
   | { type: 'ready'; protocolVersion: number; engineVersion: string }
   | { type: 'init-error'; error: ComputeErrorData }
   | ComputeWorkerProgress | ComputeWorkerResult
   | { type: 'cancelled'; context: WasmTaskControl }
   | { type: 'error'; context: WasmTaskControl; error: ComputeErrorData }
+  | { type: 'formula-function'; context: WasmTaskControl; callId: number; call: FormulaCustomCallPacket }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

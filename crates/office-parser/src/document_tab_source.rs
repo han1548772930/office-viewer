@@ -38,7 +38,7 @@ impl Styles {
         let part=part_for_type(archive,".styles+xml","word/styles.xml")?;
         read_xml(archive,&part)?.map(|xml|Self::from_xml(&xml)).transpose().map(Option::unwrap_or_default)
     }
-    fn from_xml(xml:&str)->Result<Self,String>{
+    pub(super) fn from_xml(xml:&str)->Result<Self,String>{
         let root=chart_xml::parse(xml)?;
         if !word(&root,"styles"){return Err("DOCX_PARAGRAPH_TABS_STYLES: invalid styles root".into());}
         let defaults=properties(child(&root,"docDefaults").and_then(|node|child(node,"pPrDefault")).and_then(|node|child(node,"pPr")))?;
@@ -60,6 +60,11 @@ impl Styles {
         }
         chain.reverse();Ok(chain)
     }
+    pub(super) fn direction(&self,id:Option<&str>)->Result<Option<bool>,String>{
+        let mut result=self.defaults.bidi;
+        for properties in self.chain(id)? { if properties.bidi.is_some() { result=properties.bidi; } }
+        Ok(result)
+    }
 }
 
 pub(super) fn read(paragraph:&Element,xml:&str,inherited:&BTreeMap<String,String>,styles:&Styles,fallback_style:Option<&str>,fallback_tabs:Option<&[duke_pages::ParagraphTabStop]>)->Result<Option<Value>,String>{
@@ -71,21 +76,21 @@ pub(super) fn read(paragraph:&Element,xml:&str,inherited:&BTreeMap<String,String
     }).map(|(node,ns)|complete_fragment(xml,node,&ns).and_then(|xml|chart_xml::parse(&xml))).transpose()?;
     let ppr=native.as_ref();let style=ppr.and_then(|node|child(node,"pStyle")).and_then(|node|word_attribute(node,"val")).or(fallback_style);
     let direct=properties(ppr)?;let chain=styles.chain(style)?;
-    let mut bidi=false;let mut tabs=BTreeMap::<i64,Value>::new();
+    let mut bidi=false;let mut direction_specified=false;let mut tabs=BTreeMap::<i64,Value>::new();
     // Duke contributes already resolved numbering/table-style tabs. Raw native
     // paragraph/style values then restore unsupported enum values at the same positions.
     for tab in fallback_tabs.unwrap_or_default(){
         if let Some(position)=tab.position_twips{let value=serde_json::to_value(tab).map_err(|cause|cause.to_string())?;tabs.insert(position,value);}
     }
     for properties in std::iter::once(&styles.defaults).chain(chain).chain(std::iter::once(&direct)){
-        if let Some(value)=properties.bidi{bidi=value;}
+        if let Some(value)=properties.bidi{bidi=value;direction_specified=true;}
         for tab in &properties.tabs{
             let position=tab["positionTwips"].as_i64().ok_or("DOCX_PARAGRAPH_TABS_INVALID: resolved position is missing")?;
             if tab["alignment"]=="clear"{tabs.remove(&position);}else{tabs.insert(position,tab.clone());}
         }
     }
-    if tabs.is_empty()&&!bidi{return Ok(None);}
-    Ok(Some(json!({"version":1,"direction":if bidi{"rtl"}else{"ltr"},"stops":tabs.into_values().collect::<Vec<_>>()})))
+    if tabs.is_empty()&&!direction_specified{return Ok(None);}
+    Ok(Some(json!({"version":1,"direction":if bidi{"rtl"}else{"ltr"},"directionSpecified":direction_specified,"stops":tabs.into_values().collect::<Vec<_>>()})))
 }
 
 #[cfg(test)]

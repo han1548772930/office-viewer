@@ -7,6 +7,10 @@ import { getSheetOutlineHiddenSpans } from '../features/sheet-outline/sheet-outl
 import { inferSheetCellValueType, normalizeSheetCellValueType, parseSheetCellText } from '../domain/sheet-cell-value.ts'
 import type { SheetAxisSpan } from '../domain/sheet-axis.ts'
 import { cloneModel } from '../domain/serialization.ts'
+import { FORMULA_DERIVED_METADATA_KEYS, formulaCellCacheMatches, formulaCellCacheSource, formulaDerivedMetadata,
+  type FormulaCellCacheSource } from '../features/formula/formula-cache-provenance.ts'
+import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
+import { readFormulaSpillOwner } from '../features/formula/formula-spill.ts'
 import type { SheetCellStylePatch, SheetCellStyleProperty, SheetStyleSource } from '../domain/model.ts'
 import type { SheetRangeThemeRule, SheetRangeThemeStyle } from '../domain/model.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage } from '../domain/sheet-images.ts'
@@ -60,6 +64,8 @@ export interface ExcelCellView {
   styleMetadata?: Record<string, unknown> | null
   /** Preserved cell extensions also follow content when a merge moves its first non-empty cell. */
   metadata?: Record<string, unknown> | null
+  /** Proves which formula/value generated a detached view's calculated extensions. */
+  formulaCacheSource?: FormulaCellCacheSource
 }
 export interface ExcelSheetView {
   /** Workbook author watermark, distinct from worksheet background images. */
@@ -160,6 +166,7 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   richText: cell.richText ? structuredClone(cell.richText) : undefined,
   styleMetadata: cell.style.metadata ? structuredClone(cell.style.metadata) : undefined,
   metadata: cell.metadata ? structuredClone(cell.metadata) : undefined,
+  formulaCacheSource: formulaCellCacheSource(cell),
 })
 export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
   const shapes = workbookShapesFromInput(workbook.sheets)
@@ -277,8 +284,16 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
     : formatSheetValue(value, numberFormat, date1904, numberFormatLocale)
       ?? cell.displayValue ?? (formula ? cell.cachedValue ?? formula : sameContent ? previous?.display ?? cell.value : cell.value))
   const metadata = cell.metadata === null ? undefined : cell.metadata ? structuredClone(cell.metadata) : previous?.metadata ? { ...previous.metadata } : undefined
-  if (metadata && (!sameContent || cell.richText === null)) delete metadata.formulaError
-  if (metadata && (!sameContent || cell.image === null)) { delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId }
+  const cacheMatches = formulaCellCacheMatches(cell.formulaCacheSource, { formula, value, dataType, cachedDataType }, metadata)
+  const suppliedCalculation = !!cell.metadata && cell.rawValue !== undefined && !!(formula || readFormulaSpillOwner({ metadata: cell.metadata }))
+    && !equivalentModelData(formulaDerivedMetadata(cell.metadata), formulaDerivedMetadata(previous?.metadata))
+  if (metadata && !sameContent && !cacheMatches && !suppliedCalculation) {
+    for (const key of FORMULA_DERIVED_METADATA_KEYS) delete metadata[key]
+  }
+  if (metadata && cell.richText === null && !cacheMatches && !suppliedCalculation) delete metadata.formulaError
+  if (metadata && (!sameContent && !cacheMatches && !suppliedCalculation || cell.image === null)) {
+    delete metadata.publicBody; delete metadata.sheetImagePublicDrawingId
+  }
   const rotationVertical = cell.rotationVertical ?? (cell.rotation === 255 ? true : previous?.style.rotationVertical)
   const rotation = cell.rotation === 255 ? 0 : cell.rotation ?? previous?.style.rotation
   const result: SpreadsheetCell = {

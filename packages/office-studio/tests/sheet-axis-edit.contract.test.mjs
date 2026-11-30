@@ -242,17 +242,17 @@ test('a subscriber workbook switch prevents every axis controller from applying 
   }
 })
 
-test('same-sheet observer multiple selections are projected once and a nested content edit stops stale host notifications', t => {
+test('same-sheet observer multiple selections are projected once and a nested content edit stops stale host notifications', async t => {
   const { studio, api, first } = runtime(t), target = host(studio)
   api.addEvent(api.Event.SheetStructureChanged, () => first.setActiveRangeList([first.getRange('E5:F6'), first.getRange('B8')],
     { activeRangeIndex: 0, primary: { row: 4, column: 4 } }))
-  assert.equal(structureUi.useSheetAxisStructure(target.context).runAxisStructureCommand('sheet.command.insert-row-before'), true)
+  assert.equal((await structureUi.useSheetAxisStructure(target.context).runAxisStructureCommand('sheet.command.insert-row-before')), true)
   assert.deepEqual(target.calls.projection, studio.getSelectionState()); assert.equal(target.calls.projection.ranges.length, 2)
   assert.equal(target.calls.selections, 0); assert.equal(target.calls.changed, 1); assert.equal(target.calls.options.syncSelection, false)
   assert.equal(target.calls.options.current(), true)
   const nested = host(studio), apply = nested.context.applyView
   nested.context.applyView = next => { apply(next); first.getRange('H12').setInputText('nested content') }
-  assert.equal(visibilityUi.useSheetAxisVisibility(nested.context).runAxisVisibilityCommand('sheet.command.set-rows-hidden', { index: 1, count: 1 }), true)
+  assert.equal((await visibilityUi.useSheetAxisVisibility(nested.context).runAxisVisibilityCommand('sheet.command.set-rows-hidden', { index: 1, count: 1 })), true)
   assert.equal(first.getRange('H12').getValue(), 'nested content'); assert.equal(nested.calls.changed, 0)
   assert.equal(target.calls.options.current(), false)
 })
@@ -308,30 +308,30 @@ test('dimension observers receive independent ranges and cannot invalidate a com
   book.redo(); assert.equal(dimensions.sheetRowHeight(studio.getWorkbookModel(book.getId()).sheets[0], 1), 38)
 })
 
-test('dimension projection retains subscriber multi-selection and refuses a stale size dialog', t => {
+test('dimension projection retains subscriber multi-selection and refuses a stale size dialog', async t => {
   const { studio, api, book, first } = runtime(t), target = host(studio), ui = dimensionUi.useSheetAxisDimensions(target.context)
   api.addEvent(api.Event.SheetDimensionsChanged, () => first.setActiveRangeList([first.getRange('C4:D5'), first.getRange('F7')],
     { activeRangeIndex: 1, primary: { row: 6, column: 5 } }))
-  assert.equal(ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 38 }), true)
+  assert.equal((await ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 38 })), true)
   assert.deepEqual(target.calls.projection, studio.getSelectionState())
   assert.equal(target.calls.selections, 0); assert.equal(target.calls.options.syncSelection, false)
   ui.openAxisSizeDialog('row')
   first.getRange('H12').setInputText('newer content')
   const depth = history(studio)
-  ui.confirmAxisSize(50)
+  (await ui.confirmAxisSize(50))
   assert.match(ui.axisSizeError.value, /已更改/); assert.ok(ui.pending.value)
   assert.deepEqual(history(studio), depth)
   assert.equal(dimensions.sheetRowHeight(studio.getWorkbookModel(book.getId()).sheets[0], 1), 38)
 })
 
-test('a studio host with no workbook ID uses standalone identity and still guards pending size edits', t => {
+test('a studio host with no workbook ID uses standalone identity and still guards pending size edits', async t => {
   const { studio } = runtime(t), target = host(undefined), context = { ...target.context, studio: () => studio }
   const ui = dimensionUi.useSheetAxisDimensions(context)
   ui.openAxisSizeDialog('column')
   target.view().name = 'newer detached host'
-  ui.confirmAxisSize(80)
+  (await ui.confirmAxisSize(80))
   assert.match(ui.axisSizeError.value, /已更改/); assert.equal(target.calls.applied, 0)
   ui.cancelAxisSize()
-  assert.equal(ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 40 }), true)
+  assert.equal((await ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 40 })), true)
   assert.equal(target.view().id, undefined); assert.equal(target.calls.changed, 1)
 })

@@ -21,6 +21,8 @@ export interface DocumentPoint extends TextTarget {
   offset: number
   /** Derived view affinity for repeated table headers; never a document coordinate. */
   pageAffinity?: number
+  /** A source boundary can have two visual positions in mixed-direction text. */
+  bidiAffinity?: 'leading' | 'trailing'
 }
 export interface DocumentTableViewSelection {
   tableId: string
@@ -381,7 +383,9 @@ export function clampPoint(model: DocumentModel, point: DocumentPoint): Document
     ?? targets.find((candidate) => candidate.blockId === point.blockId)
     ?? targets[0]
   return target ? { ...target, offset: Math.max(0, Math.min(runText(runsForTarget(model, target)).length, point.offset)),
-    ...(Number.isInteger(point.pageAffinity) && point.pageAffinity! >= 0 && sameTarget(target, point) ? { pageAffinity: point.pageAffinity } : {}) }
+    ...(Number.isInteger(point.pageAffinity) && point.pageAffinity! >= 0 && sameTarget(target, point) ? { pageAffinity: point.pageAffinity } : {}),
+    ...((point.bidiAffinity === 'leading' || point.bidiAffinity === 'trailing') && sameTarget(target, point)
+      && point.offset >= 0 && point.offset <= runText(runsForTarget(model, target)).length ? { bidiAffinity: point.bidiAffinity } : {}) }
     : { blockId: model.blocks[0]?.id ?? '', offset: 0 }
 }
 

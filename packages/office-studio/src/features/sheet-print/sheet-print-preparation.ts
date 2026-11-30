@@ -9,7 +9,8 @@ import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress } from '../../rende
 import { sheetCellTextFont } from '../sheet-workbench/sheet-cell-text-layout.ts'
 import { sheetCellRichTextRunView } from '../sheet-workbench/sheet-cell-rich-text-style.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
-import { prepareSheetImageResources, decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
+import { readSheetImageResources, decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
+import { sheetImageRenderResourceKey } from '../sheet-images/sheet-image-render-cache.ts'
 import { sheetImageGeometryRange } from '../sheet-images/sheet-image-layout.ts'
 import { chartRenderCommands } from '../charts/chart-engine.ts'
 import { ChartStatisticsService, assertChartReadPermission } from '../charts/services/chart-statistics-service.ts'
@@ -43,7 +44,7 @@ export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
 }
 export interface PreparedSheetPrint extends SheetPrintSceneResources { readonly estimatedWorkingBytes: number; dispose(): void }
 const intersects = (a: CellRange, b: CellRange) => a.startRow <= b.endRow && a.endRow >= b.startRow && a.startCol <= b.endCol && a.endCol >= b.startCol
-const resourceKey = (resource: SheetImageResource) => `${resource.id}\0${resource.source}`
+const resourceKey = sheetImageRenderResourceKey
 export async function prepareSheetPrint(workbook: WorkbookModel, settings: SheetPrintSettings, options: SheetPrintPreparationOptions = {}): Promise<PreparedSheetPrint> {
   assertSheetPrintTask(options)
   const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
@@ -55,8 +56,11 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     pageTiles = new Map<string, SheetWatermarkRasterTile>(), overlays = new Map<string, DrawCommand[]>(), media = new Map<string, SheetImageResource>(), fonts = new Set<string>(['13px Arial']), shapeCanvases = new Set<HTMLCanvasElement>(),
     shapes: Array<{ sheetId: string; shape: NonNullable<WorkbookModel['sheets'][number]['shapes']>[number] }> = []
   let disposed = false, residentBytes = 0, localClient: OfficeComputeClient | undefined, localCharts: ChartStatisticsService | undefined, localSlicers: SlicerMemberQueryService | undefined
+  const mediaController = new AbortController(), abortMedia = () => mediaController.abort()
+  options.signal?.addEventListener('abort', abortMedia, { once: true })
+  if (options.signal?.aborted) abortMedia()
   const current = () => !disposed && !options.signal?.aborted && (!options.current || options.current())
-  const task = { ...options, current }, assertCurrent = () => assertSheetPrintTask(task)
+  const task = { ...options, signal: mediaController.signal, current }, assertCurrent = () => assertSheetPrintTask(task)
   const canRead = (sheetId: string, ranges: CellRange[]) => {
     const sheet = workbook.sheets.find(sheet => sheet.id === sheetId)
     return !!sheet && canViewWorksheetProtection(sheet, userId) && canViewProtectedRanges(sheet, ranges, userId)
@@ -76,6 +80,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   const slicers = () => options.slicerMemberQueryService ?? (localSlicers ??= new SlicerMemberQueryService({ computeClient: client(), memoryBudgetBytes: maximum }))
   const dispose = () => {
     if (disposed) return
+    abortMedia(); options.signal?.removeEventListener('abort', abortMedia)
     disposed = true; for (const image of ownedImages) image.src = ''; ownedImages.clear(); sources.clear()
     for (const tile of tiles.values()) tile.canvas.width = tile.canvas.height = 1; tiles.clear(); pageTiles.clear(); overlays.clear()
     for (const canvas of shapeCanvases) canvas.width = canvas.height = 1; shapeCanvases.clear()
@@ -128,9 +133,14 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const font of fonts) { await wait(document.fonts.load(font), task); assertCurrent() }
     let completed = 0
     for (const [key, resource] of media) {
-      const actual = (await prepareSheetImageResources([resource], { signal: options.signal, current }))[0]!
+      const actual = (await wait(readSheetImageResources([resource], { signal: mediaController.signal, current }), task))[0]!
       budget(actual.width * actual.height * 4)
-      const image = await decodeSheetImageSource(actual.source, options.signal); ownedImages.add(image)
+      const decoding = decodeSheetImageSource(actual.source, mediaController.signal).then(image => {
+        if (!current()) { image.src = ''; throw new SheetPrintError('SHEET_PRINT_STALE', '打印图片来源已经改变。') }
+        ownedImages.add(image); return image
+      })
+      const image = await wait(decoding, task)
+      assertCurrent()
       const bytes = image.naturalWidth * image.naturalHeight * 4; budget(bytes); residentBytes += bytes; sources.set(key, image)
       options.onProgress?.('media', ++completed, media.size); await yieldSheetPrint(task)
     }

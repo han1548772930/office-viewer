@@ -65,6 +65,7 @@ export async function outputDocumentPrint(prepared: PreparedDocumentPrint): Prom
       await rasters.preparePage(prepared, page, Math.floor((maximum - reservedBytes) / 2))
       if (reservedBytes + rasters.estimatedBytes * 2 > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印图形、页面与输出缓存超过工作内存预算。')
       const scene = rasters.scene(prepared, page)
+      if (reservedBytes + rasters.estimatedBytes * 2 > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印字形、图形与页面超过工作内存预算。')
       surface.resize(page.width, page.height, dpr); surface.render(scene); await yieldDocumentPrint(options)
       let source = surface.canvas
       if (prepared.settings.color === 'grayscale') {

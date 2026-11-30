@@ -60,6 +60,7 @@ import { reconcileDocumentBookmarkStructures } from '../services/document-bookma
 import { executeDocumentBookmarkCommand, isDocumentBookmarkCommand, type DocumentBookmarkCommand } from '../services/document-bookmarks'
 import { takeDocumentPasteBookmarks, publishDocumentPasteBookmarks } from '../services/document-bookmark-paste'
 import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocumentWatermarks, type DocumentWatermarkCommand } from '../watermark/document-watermark'
+import { executeDocumentFontCommand, isDocumentFontCommand, type DocumentFontCommand } from './document-font-commands'
 export { blockAtPoint } from '../model/document-model'
 import {
   DOCUMENT_NAMED_PARAGRAPH_STYLES, applyNamedParagraphStyle, applyRunPatch, blockAtPoint, clampPoint, collapsedSelection, compactRuns, createParagraph, createRun, documentId, documentRunFormatPatch,
@@ -79,6 +80,7 @@ export type DocumentBodyCommand =
   | DocumentHyperlinkCommand
   | DocumentBookmarkCommand
   | DocumentWatermarkCommand
+  | DocumentFontCommand
   | { id: 'doc.command.insert-text'; text: string; marks?: RunPatch }
   | { id: 'doc.command.delete'; direction: -1 | 1 }
   | { id: 'doc.command.format-text'; patch: RunPatch; clearFields?: Array<'color' | 'highlight'>; story?: DocumentStoryRange }
@@ -125,6 +127,7 @@ export type DocumentCommand = DocumentBodyCommand & {
 
 export function documentCommandSupportsBlockHost(command: Pick<DocumentCommand, 'id'>): boolean {
   return !['doc.command.set-document-permission-rules', 'doc.command.set-section-header-footer', 'doc.command.set-section-setup', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND,
+    'doc.command.set-font-asset', 'doc.command.remove-font-asset',
     'doc.command.insert-section-break', 'doc.command.insert-column-break', 'doc.command.insert-page-break',
     'doc.command.refresh-header-footer-fields', 'doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents', 'doc.command.delete-table-of-contents',
     'doc.command.set-heading-collapsed', 'doc.command.add-bookmark', 'doc.command.update-bookmark', 'doc.command.remove-bookmark'].includes(command.id)
@@ -392,6 +395,10 @@ export function executeDocumentCommand(
   permissionContext?: DocumentPermissionContext,
   sourceModel: DocumentModel = model,
 ): DocumentSelection {
+  if (isDocumentFontCommand(command)) {
+    if (command.host) throw new RangeError('字体资源作用于完整文档。')
+    return executeDocumentFontCommand(model, selection, command, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
+  }
   if (isDocumentBookmarkCommand(command)) {
     if (command.host) throw new RangeError('书签命令使用 rangeHost 指定目标内容区。')
     return executeDocumentBookmarkCommand(model, selection, command, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })

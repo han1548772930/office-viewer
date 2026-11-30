@@ -65,7 +65,7 @@ test('a date popup reads the authoritative serial/calendar/rule even when the pr
 test('one date confirmation refreshes once and restores focus only after its own popup has closed', async () => {
   const h = host()
   try {
-    const owner = h.open(), result = owner.submitDate(changedDate)
+    const owner = h.open(), result = (await owner.submitDate(changedDate))
     assert.equal(result.accepted, true); assert.equal(result.changed, true); assert.equal(owner.visible, false)
     assert.equal(h.count(), 1); assert.deepEqual(h.refreshed, ['validation-cell-host']); assert.deepEqual(h.focused, [])
     assert.equal(h.current().sheets[0].cells['0:0'].value, 61.125)
@@ -84,7 +84,7 @@ test('an untouched date confirmation preserves the exact model/history and cance
     const before = cloneModel(h.current()), owner = h.open()
     owner.setOpen(false); owner.afterOpenChange(false); await nextTick()
     assert.equal(h.state.inputSession, session); assert.deepEqual(h.ended, []); assert.deepEqual(h.focused, [session.sessionId])
-    const next = h.open(), result = next.submitDate({ kind: 'unchanged' })
+    const next = h.open(), result = (await next.submitDate({ kind: 'unchanged' }))
     assert.equal(result.accepted, true); assert.equal(result.changed, false); assert.equal(h.count(), 0); assert.deepEqual(h.current(), before)
     assert.deepEqual(h.ended, [session.sessionId]); assert.equal(h.state.inputSession, null); assert.equal(next.visible, false)
     next.afterOpenChange(false); await nextTick(); assert.equal(h.focused.at(-1), 'validation-cell-host')
@@ -96,24 +96,24 @@ test('multiple choices commit immediately in candidate order, rebase one owner a
   try {
     h.state.key = 'B1'; const entry = h.controller.entry.value, owner = h.open()
     assert.deepEqual(owner.selected, ['Red']); assert.equal(owner.multiple, true)
-    assert.equal(owner.chooseList(['Green, dark', 'Red']).accepted, true); assert.equal(owner.visible, true)
+    assert.equal((await owner.chooseList(['Green, dark', 'Red'])).accepted, true); assert.equal(owner.visible, true)
     assert.equal(h.controller.popup.value, owner); assert.deepEqual(owner.selected, ['Red', 'Green, dark']); assert.equal(h.count(), 1)
-    assert.equal(owner.chooseList(['Green, dark']).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, '"Green, dark"')
+    assert.equal((await owner.chooseList(['Green, dark'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, '"Green, dark"')
     assert.deepEqual(owner.selected, ['Green, dark']); assert.equal(h.count(), 2); assert.equal(owner.visible, true); assert.equal(entry.open(), false)
     owner.setOpen(false); owner.afterOpenChange(false); await nextTick(); assert.equal(h.focused.length, 1)
     const reopened = h.open(); assert.deepEqual(reopened.selected, ['Green, dark']); assert.equal(h.count(), 2)
   } finally { h.dispose() }
 })
 
-test('STOP rejection and normal command cancellation retain the date draft owner and permit a later retry', () => {
+test('STOP rejection and normal command cancellation retain the date draft owner and permit a later retry', async () => {
   const h = host(false, (_model, sheet) => { sheet.dataValidations[0].operator = 'equal'; sheet.dataValidations[0].formula1 = '60.125' })
   try {
-    const owner = h.open(), before = cloneModel(h.current()), result = owner.submitDate(changedDate)
+    const owner = h.open(), before = cloneModel(h.current()), result = (await owner.submitDate(changedDate))
     assert.equal(result.accepted, false); assert.equal(result.reason, 'validation'); assert.equal(owner.visible, true); assert.match(owner.message, /日期/)
     assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
     const canceled = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === COMMIT_SHEET_DATE_INPUT_COMMAND) event.cancel = true })
-    assert.equal(owner.submitDate({ kind: 'unchanged' }).accepted, false); assert.match(owner.message, /取消/); canceled.dispose()
-    assert.equal(owner.submitDate({ kind: 'unchanged' }).accepted, true); assert.equal(owner.visible, false); assert.equal(h.count(), 0)
+    assert.equal((await owner.submitDate({ kind: 'unchanged' })).accepted, false); assert.match(owner.message, /取消/); canceled.dispose()
+    assert.equal((await owner.submitDate({ kind: 'unchanged' })).accepted, true); assert.equal(owner.visible, false); assert.equal(h.count(), 0)
   } finally { h.dispose() }
 })
 
@@ -122,7 +122,7 @@ test('old submit, clear, close and after-close callbacks cannot affect a new pop
   try {
     const old = h.open(); old.setOpen(false); old.afterOpenChange(false)
     h.state.key = 'B1'; const next = h.open(), before = cloneModel(h.current())
-    assert.equal(old.submitDate(changedDate).accepted, false); assert.equal(old.chooseList([]).accepted, false)
+    assert.equal((await old.submitDate(changedDate)).accepted, false); assert.equal((await old.chooseList([])).accepted, false)
     old.setOpen(false); old.afterOpenChange(false); await nextTick()
     assert.equal(h.controller.popup.value, next); assert.equal(next.visible, true); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
     assert.deepEqual(h.focused, [])
@@ -140,7 +140,7 @@ test.each(['cell', 'sheet', 'document', 'user', 'region', 'session', 'activation
     else if (kind === 'region') { h.state.region = 'de-DE'; h.state.region = 'en-US' }
     else if (kind === 'session') { h.state.inputSession = { sessionId: 'competing' }; h.state.inputSession = null }
     else { h.state.active = false; h.state.active = true }
-    assert.equal(h.controller.popup.value, undefined); assert.equal(owner.submitDate(changedDate).accepted, false)
+    assert.equal(h.controller.popup.value, undefined); assert.equal((await owner.submitDate(changedDate)).accepted, false)
     owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
 })
@@ -151,36 +151,36 @@ test.each(['clear-history', 'same-id-replacement'])('%s invalidates a popup with
     const owner = h.open(), before = cloneModel(h.current())
     if (change === 'clear-history') h.studio.editor.history.clear('validation-cell-host')
     else h.studio.editor.workbook.replace(cloneModel(h.current()))
-    assert.equal(h.controller.popup.value, undefined); assert.equal(owner.submitDate(changedDate).accepted, false)
+    assert.equal(h.controller.popup.value, undefined); assert.equal((await owner.submitDate(changedDate)).accepted, false)
     owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.current().sheets[0].cells, before.sheets[0].cells); assert.equal(h.count(), 0); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
 })
 
-test('an unrelated content edit can advance the owner, while a changed target keeps the original date draft blocked', () => {
+test('an unrelated content edit can advance the owner, while a changed target keeps the original date draft blocked', async () => {
   const h = host()
   try {
     const owner = h.open(); h.book.getActiveSheet().getRange('F10').setValue('unrelated')
-    assert.equal(h.controller.popup.value, owner); assert.equal(owner.disabled, false); assert.equal(owner.submitDate(changedDate).accepted, true); assert.equal(h.count(), 2)
+    assert.equal(h.controller.popup.value, owner); assert.equal(owner.disabled, false); assert.equal((await owner.submitDate(changedDate)).accepted, true); assert.equal(h.count(), 2)
     owner.afterOpenChange(false); const next = h.open(); h.book.getActiveSheet().getRange('A1').setValue(62.125)
     const before = cloneModel(h.current()), count = h.count()
     assert.equal(next.visible, true); assert.equal(next.date.originalSerial, 61.125); assert.equal(next.disabled, true)
-    assert.equal(next.submitDate(changedDate).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), count); assert.match(next.message, /更改/)
+    assert.equal((await next.submitDate(changedDate)).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), count); assert.match(next.message, /更改/)
   } finally { h.dispose() }
 })
 
-test('live reference candidates, casing and source permissions update a multiple popup without writing the cell', () => {
+test('live reference candidates, casing and source permissions update a multiple popup without writing the cell', async () => {
   const h = host(false, (_model, sheet) => { sheet.dataValidations[1].formula1 = '=$D$1:$D$2' })
   try {
     h.state.key = 'B1'; const owner = h.open(); assert.deepEqual(owner.options.map(option => option.label), ['Red', 'Green, dark'])
     h.book.getActiveSheet().getRange('D2').setValue('Approved'); const count = h.count()
     assert.deepEqual(owner.options.map(option => option.label), ['Red', 'Approved']); assert.deepEqual(owner.selected, ['Red']); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red')
-    assert.equal(owner.chooseList(['approved', 'RED']).accepted, true); assert.equal(h.count(), count + 1); assert.deepEqual(owner.selected, ['Red', 'Approved'])
+    assert.equal((await owner.chooseList(['approved', 'RED'])).accepted, true); assert.equal(h.count(), count + 1); assert.deepEqual(owner.selected, ['Red', 'Approved'])
     h.current().sheets[0].rangeProtectionRules = [{ id: 'private-source', ranges: [area(0, 3, 1, 3)], ownerUserId: 'owner', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'onlyMe' }]
-    assert.deepEqual(owner.options, []); assert.equal(owner.chooseList(['Approved']).accepted, false)
+    assert.deepEqual(owner.options, []); assert.equal((await owner.chooseList(['Approved'])).accepted, false)
   } finally { h.dispose() }
 })
 
-test('dynamic branch changes update one popup through the shared reference engine and the subsequent choice records one history item', () => {
+test('dynamic branch changes update one popup through the shared reference engine and the subsequent choice records one history item', async () => {
   const h = host(false, (_model, sheet) => {
     sheet.cells['0:4'] = createCell(0, 4, true); sheet.cells['2:3'] = createCell(2, 3, 'Blue'); sheet.cells['3:3'] = createCell(3, 3, 'Approved')
     sheet.dataValidations[1].formula1 = '=IF($E$1,$D$1:$D$2,$D$3:$D$4)'
@@ -190,7 +190,7 @@ test('dynamic branch changes update one popup through the shared reference engin
     h.book.getActiveSheet().getRange('E1').setValue(false)
     assert.equal(h.controller.popup.value, owner); assert.deepEqual(owner.options.map(option => option.label), ['Blue', 'Approved'])
     assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red'); assert.equal(h.count(), 1)
-    assert.equal(owner.chooseList(['Approved']).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Approved')
+    assert.equal((await owner.chooseList(['Approved'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Approved')
     assert.equal(h.count(), 2); assert.equal(h.controller.popup.value, owner); assert.equal(owner.visible, true)
     owner.setOpen(false); owner.afterOpenChange(false)
     h.book.undo(); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red')
@@ -199,25 +199,25 @@ test('dynamic branch changes update one popup through the shared reference engin
   } finally { h.dispose() }
 })
 
-test('rule changes and protection changes block the original owner; editing a rule requires every covered range', () => {
+test('rule changes and protection changes block the original owner; editing a rule requires every covered range', async () => {
   const h = host(false, (_model, sheet) => {
     sheet.dataValidations[0].ranges.push(area(0, 13)); sheet.rangeProtectionRules = [{ id: 'remote-lock', ranges: [area(0, 13)], ownerUserId: 'owner', allowedUserIds: [], viewState: 'othersCanView', editState: 'onlyMe' }]
   })
   try {
     const owner = h.open(); assert.equal(owner.disabled, false); assert.equal(owner.canEditRule, false); owner.editRule(); assert.deepEqual(h.openedRules, [])
     h.current().sheets[0].dataValidations[0].metadata.showTime = false
-    assert.equal(owner.disabled, true); assert.match(owner.message, /规则/); assert.equal(owner.submitDate(changedDate).accepted, false); assert.equal(h.count(), 0)
+    assert.equal(owner.disabled, true); assert.match(owner.message, /规则/); assert.equal((await owner.submitDate(changedDate)).accepted, false); assert.equal(h.count(), 0)
   } finally { h.dispose() }
 })
 
-test('a view-denied cell has no entry, and blocked input cannot open or submit a widget', () => {
+test('a view-denied cell has no entry, and blocked input cannot open or submit a widget', async () => {
   const h = host(false, (_model, sheet) => { sheet.rangeProtectionRules = [{ id: 'private-cell', ranges: [area(0, 0)], ownerUserId: 'owner', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'othersCanEdit' }] })
   try { assert.equal(h.controller.entry.value, undefined); assert.equal(h.count(), 0) } finally { h.dispose() }
   const next = host()
   try {
     next.state.blocked = true; assert.equal(next.controller.entry.value.disabled, true); assert.equal(next.controller.entry.value.open(), false)
     next.state.blocked = false; const owner = next.open(), before = cloneModel(next.current()); next.state.blocked = true
-    assert.equal(owner.disabled, true); assert.equal(owner.submitDate(changedDate).accepted, false); assert.deepEqual(next.current(), before); assert.equal(next.count(), 0)
+    assert.equal(owner.disabled, true); assert.equal((await owner.submitDate(changedDate)).accepted, false); assert.deepEqual(next.current(), before); assert.equal(next.count(), 0)
   } finally { next.dispose() }
 })
 
@@ -228,7 +228,7 @@ test('an owned successful edit can end its cell input session, while a host leav
       cell: h.state.model.sheets[0].cells.A1 }, { region: 'en-US', currentYear: 2026 })
     const id = h.state.inputSession.sessionId, owner = h.open()
     h.options.refresh = () => { h.state.active = false; h.state.active = true }
-    assert.equal(owner.submitDate(changedDate).accepted, true); assert.deepEqual(h.ended, [id]); assert.equal(h.state.inputSession, null)
+    assert.equal((await owner.submitDate(changedDate)).accepted, true); assert.deepEqual(h.ended, [id]); assert.equal(h.state.inputSession, null)
     assert.equal(h.controller.popup.value, undefined); assert.equal(h.count(), 1); owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
 })
@@ -237,7 +237,7 @@ test('an observer edit after widget publication cannot count as the popup commit
   const h = host()
   try {
     const subscription = h.studio.events.addEvent('CommandExecuted', event => { if (event.id === COMMIT_SHEET_DATE_INPUT_COMMAND) h.book.getActiveSheet().getRange('F10').setValue('listener edit') })
-    const owner = h.open(); assert.equal(owner.submitDate(changedDate).accepted, true); subscription.dispose()
+    const owner = h.open(); assert.equal((await owner.submitDate(changedDate)).accepted, true); subscription.dispose()
     assert.equal(h.count(), 2); assert.equal(h.controller.popup.value, undefined); assert.deepEqual(h.refreshed, [])
     assert.equal(h.current().sheets[0].cells['9:5'].value, 'listener edit'); owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
@@ -247,20 +247,20 @@ test('standalone multiple choices accept one exact emitted model echo, while equ
   const h = host(true)
   try {
     h.state.key = 'B1'; const owner = h.open()
-    assert.equal(owner.chooseList(['Red', 'Green, dark']).accepted, true); assert.equal(owner.visible, true); assert.equal(h.count(), 1)
+    assert.equal((await owner.chooseList(['Red', 'Green, dark'])).accepted, true); assert.equal(owner.visible, true); assert.equal(h.count(), 1)
     const snapshot = h.echoes[0]
     h.controller.receiveView(snapshot, () => { h.state.model = cloneModel(snapshot) })
     assert.equal(h.controller.popup.value, owner); assert.equal(owner.disabled, false)
-    assert.equal(owner.chooseList(['Green, dark']).accepted, true); assert.equal(h.count(), 2)
+    assert.equal((await owner.chooseList(['Green, dark'])).accepted, true); assert.equal(h.count(), 2)
     const old = owner, equalReplacement = cloneModel(h.state.model)
     h.controller.receiveView(equalReplacement, () => { h.state.model = equalReplacement })
-    assert.equal(h.controller.popup.value, undefined); assert.equal(old.chooseList(['Red']).accepted, false)
+    assert.equal(h.controller.popup.value, undefined); assert.equal((await old.chooseList(['Red'])).accepted, false)
     old.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
     const next = h.open(); assert.deepEqual(next.selected, ['Green, dark'])
   } finally { h.dispose() }
 })
 
-test('inline candidates keep immutable identity across unrelated revisions while query context follows the current owner revision', () => {
+test('inline candidates keep immutable identity across unrelated revisions while query context follows the current owner revision', async () => {
   const h = host()
   try {
     h.state.key = 'B1'; const owner = h.open(), candidates = owner.options
@@ -268,7 +268,7 @@ test('inline candidates keep immutable identity across unrelated revisions while
     assert.deepEqual(owner.queryContext(), { unitId: 'validation-cell-host', baseRevision: 0 })
     h.book.getActiveSheet().getRange('F10').setValue('unrelated')
     assert.equal(owner.options, candidates); assert.equal(owner.current(), true); assert.equal(owner.queryContext().baseRevision, 1)
-    assert.equal(owner.chooseList(['Red', 'Green, dark']).accepted, true)
+    assert.equal((await owner.chooseList(['Red', 'Green, dark'])).accepted, true)
     assert.equal(owner.options, candidates); assert.equal(owner.queryContext().baseRevision, 2)
     assert.deepEqual(owner.selected, ['Red', 'Green, dark']); assert.equal(h.count(), 2)
   } finally { h.dispose() }
@@ -282,7 +282,7 @@ test.each([false, true])('standalone=%s: a region change after close permanently
     h.state.region = 'de-DE'; h.state.region = 'en-US'; await nextTick()
     assert.deepEqual(h.focused, []); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
     assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal(entry.open(), false)
-    assert.equal(owner.chooseList(['Green, dark']).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
+    assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
     const next = h.open(); assert.equal(next.region, 'en-US'); assert.equal(next.current(), true); assert.notEqual(next.ownerKey, owner.ownerKey)
   } finally { h.dispose() }
 })
@@ -305,14 +305,14 @@ test.each([[false, 'assignment'], [false, 'receiveView'], [true, 'assignment'], 
       assert.equal(h.state.model, originalView); assert.deepEqual(h.focused, [])
       assert.equal(h.controller.popup.value, undefined); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
       assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal(entry.open(), false)
-      assert.equal(owner.chooseList(['Green, dark']).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
+      assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
       owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
       const next = h.open(); assert.equal(next.current(), true); assert.notEqual(next.ownerKey, owner.ownerKey)
       assert.deepEqual(next.selected, ['Red']); assert.equal(h.count(), 0)
     } finally { h.dispose() }
   })
 
-test('revoked target View ends the popup lease and never exposes inline labels or saved selection through an old owner', () => {
+test('revoked target View ends the popup lease and never exposes inline labels or saved selection through an old owner', async () => {
   const h = host()
   try {
     h.state.key = 'B1'; const owner = h.open(); assert.deepEqual(owner.selected, ['Red']); assert.equal(owner.options.length, 3)
@@ -320,7 +320,7 @@ test('revoked target View ends the popup lease and never exposes inline labels o
       ownerUserId: 'peer', allowedUserIds: [], viewState: 'noOneElseCanView', editState: 'onlyMe' }] })
     const before = cloneModel(h.current()), deniedCount = h.count()
     assert.equal(h.controller.popup.value, undefined); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
-    assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal(owner.chooseList(['Green, dark']).accepted, false)
+    assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal((await owner.chooseList(['Green, dark'])).accepted, false)
     assert.deepEqual(h.current(), before); assert.equal(h.count(), deniedCount)
     h.studio.commitWorkbook(h.state.model.id, 'Restore target View', model => { model.sheets[0].rangeProtectionRules = [] })
     const restoredCount = h.count()

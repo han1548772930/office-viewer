@@ -6,7 +6,11 @@
     "./dist/office-studio.css",
     "./src/features/document/code-blocks/document-code-prism-config.ts"
   ],
-  "files": ["dist", "src", "README.md"],
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
   "main": "./dist/office-studio.js",
   "module": "./dist/office-studio.js",
   "types": "./dist/types/index.d.ts",
@@ -22,6 +26,7 @@
     "build": "vue-tsc -p tsconfig.json --declaration --emitDeclarationOnly --outDir dist/types && vite build"
   },
   "dependencies": {
+    "@mathjax/src": "4.1.3",
     "dayjs": "1.11.23",
     "echarts": "6.1.0",
     "prismjs": "1.30.0"

@@ -20,3 +20,9 @@ export interface UnitHistory {
   savedRevision: number
   generation: number
 }
+
+/** Prepared updates to snapshot owners participate in the content publication. */
+export interface HistorySnapshotPublication {
+  commit(): void
+  rollback(): void
+}

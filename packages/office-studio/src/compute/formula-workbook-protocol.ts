@@ -20,6 +20,7 @@ export interface FormulaRecalculationParams {
   now: number
   randomSeed: number
   numberFormatLocale?: string
+  customFunctions?: FormulaCustomFunctionDescriptor[]
 }
 export interface FormulaRecalculationTask {
   kind: 'formulaRecalculation'
@@ -44,3 +45,4 @@ export function formulaWorkbookViews(snapshot: FormulaWorkbookSnapshot) {
 export function formulaWorkbookByteLength(snapshot: FormulaWorkbookSnapshot): number {
   return formulaWorkbookViews(snapshot).reduce((total, view) => total + view.byteLength, 0)
 }
+import type { FormulaCustomFunctionDescriptor } from '../features/formula/formula-custom-runtime.ts'

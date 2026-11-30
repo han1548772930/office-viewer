@@ -7,6 +7,7 @@ import { documentHeadingVisibility } from '../headings/heading-collapse'
 import { paragraphListMarkers } from '../model/document-lists'
 import { intersectTableRect } from './document-table-measurement'
 import type { DocumentLayout, LayoutLine, LayoutMeasurer, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import { documentVisualCaretForPoint, documentVisualCaretStops, documentVisualHit, documentVisualPoint } from './document-visual-caret'
 
 export type { DocumentLayout, LayoutCell, LayoutColumn, LayoutDivider, LayoutFlowLocation, LayoutGlyph, LayoutImage, LayoutLine, LayoutMeasurer, LayoutPage, LayoutPageContent, LayoutPageHeaderFooter, LayoutRect, LayoutRightTabStop, LayoutSection, LayoutStoryLine, LayoutTableFragment, LayoutTableRowMetric, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
 export { PAGE_GAP, PAGE_INSET, STORY_LINE_HEIGHT } from './document-layout-types'
@@ -44,7 +45,8 @@ export function documentPhysicalLineNavigation(layout: DocumentLayout, point: Do
   const fragments = documentPhysicalLineFragments(layout, line)
   if (direction === 'home' || direction === 'end') {
     const edge = direction === 'home' ? fragments[0]! : fragments.at(-1)!
-    return { ...edge.target, offset: direction === 'home' ? edge.start : edge.end, pageAffinity: edge.page }
+    const stops = documentVisualCaretStops(edge), right = (direction === 'home') === (edge.direction === 'rtl')
+    return documentVisualPoint(edge, right ? stops.at(-1)! : stops[0]!)
   }
   const indices = fragments.map(fragment => layout.lines.indexOf(fragment)), step = direction === 'up' ? -1 : 1
   const adjacent = layout.lines[(step < 0 ? Math.min(...indices) : Math.max(...indices)) + step]
@@ -55,6 +57,26 @@ export function documentPhysicalLineNavigation(layout: DocumentLayout, point: Do
     : x > candidate.x + candidate.width ? x - candidate.x - candidate.width : 0
   const next = nextFragments.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best)
   return hitTestDocumentLine(next, x)
+}
+
+export function documentVisualHorizontalNavigation(layout: DocumentLayout, point: DocumentPoint, direction: 'left' | 'right',
+  wordBoundaries?: ReadonlySet<number>): DocumentPoint | undefined {
+  const line = lineForPoint(layout, point)
+  if (!line) return undefined
+  const fragments = documentPhysicalLineFragments(layout, line), stops = fragments.flatMap(fragment => documentVisualCaretStops(fragment)
+    .map(stop => ({ ...stop, line: fragment }))).sort((a, b) => a.x - b.x || a.offset - b.offset)
+  const caret = documentVisualCaretForPoint(line, point), index = stops.findIndex(stop => stop.offset === point.offset && Math.abs(stop.x - caret.x) < 1e-6)
+  const step = direction === 'left' ? -1 : 1
+  if (index >= 0) for (let next = index + step; next >= 0 && next < stops.length; next += step) {
+    const stop = stops[next]!
+    if (stop.offset === point.offset && Math.abs(stop.x - caret.x) < 1e-6 || wordBoundaries && !wordBoundaries.has(stop.offset)) continue
+    return documentVisualPoint(stop.line, stop)
+  }
+  const indices = fragments.map(fragment => layout.lines.indexOf(fragment)), sourceStep = direction === 'right' ? line.direction === 'rtl' ? -1 : 1 : line.direction === 'rtl' ? 1 : -1
+  const adjacent = layout.lines[(sourceStep < 0 ? Math.min(...indices) : Math.max(...indices)) + sourceStep]
+  if (!adjacent) return undefined
+  const candidates = documentVisualCaretStops(adjacent), enterRight = sourceStep > 0 ? adjacent.direction === 'rtl' : adjacent.direction !== 'rtl'
+  return documentVisualPoint(adjacent, enterRight ? candidates.at(-1)! : candidates[0]!)
 }
 
 export function documentStoryLayoutLines(layout: DocumentLayout, location: { page: number; area: 'header' | 'footer' }): LayoutStoryLine[] {
@@ -69,43 +91,30 @@ export function documentStoryCaretRect(lines: readonly LayoutStoryLine[], offset
   // the last glyph, rather than stopping at the first wrapped fragment.
   for (const line of lines) {
     const next = line.glyphs.find(glyph => glyph.offset === offset)
-    if (next) return { x: next.x, y: line.y, width: 1, height: line.height }
+    if (next) return { x: documentVisualCaretForPoint(line, { offset }).x, y: line.y, width: 1, height: line.height }
     if (!line.glyphs.length && offset === line.start) return { x: line.x, y: line.y, width: 1, height: line.height }
   }
   for (const line of [...lines].reverse()) {
     const last = [...line.glyphs].reverse().find(glyph => glyph.end === offset)
-    if (last) return { x: last.x + last.width, y: line.y, width: 1, height: line.height }
+    if (last) return { x: documentVisualCaretForPoint(line, { offset, bidiAffinity: 'trailing' }).x, y: line.y, width: 1, height: line.height }
     if (!line.glyphs.length && offset === line.end) return { x: line.x, y: line.y, width: 1, height: line.height }
   }
   const line = lines.find((line, index) => offset >= line.start && (offset < line.end || index === lines.length - 1 || offset === line.end && line.end !== lines[index + 1]?.start)) ?? lines.at(-1)
   if (!line) return undefined
-  const next = line.glyphs.find(glyph => glyph.offset >= offset)
-  const last = line.glyphs.at(-1)
-  return { x: next?.x ?? (last ? last.x + last.width : line.x), y: line.y, width: 1, height: line.height }
+  return { x: documentVisualCaretForPoint(line, { offset }).x, y: line.y, width: 1, height: line.height }
 }
 
 export function hitTestDocumentStory(lines: readonly LayoutStoryLine[], x: number, y: number): number {
   const line = lines.find(line => y >= line.y && y < line.y + line.height)
     ?? [...lines].sort((a, b) => Math.abs(y - a.y - a.height / 2) - Math.abs(y - b.y - b.height / 2))[0]
   if (!line) return 0
-  for (let index = 0; index < line.glyphs.length;) {
-    const first = line.glyphs[index]!
-    let last = first
-    while (index + 1 < line.glyphs.length && line.glyphs[index + 1]!.offset === first.offset && line.glyphs[index + 1]!.end === first.end) last = line.glyphs[++index]!
-    if (x < first.x + (last.x + last.width - first.x) / 2) return first.offset
-    if (x < last.x + last.width) return first.end
-    index++
-  }
-  return line.end
+  return documentVisualHit(line, x).offset
 }
 
 export function caretRect(layout: DocumentLayout, point: DocumentPoint): LayoutRect | undefined {
   const line = lineForPoint(layout, point)
   if (!line) return undefined
-  const sourceGlyphs = line.glyphs.filter(glyph => glyph.note?.role !== 'bodyLabel')
-  const glyph = sourceGlyphs.find((candidate) => point.offset <= candidate.offset)
-  const last = sourceGlyphs.at(-1), label = line.glyphs.find(glyph => glyph.note?.role === 'bodyLabel')
-  const rawX = glyph?.x ?? (last ? last.x + last.width : label ? label.x + label.width : line.x)
+  const rawX = documentVisualCaretForPoint(line, point).x
   const image = line.pictureInputAnchorImageId ? layout.images.find(image => image.blockId === line.pictureInputAnchorImageId
     && image.page === line.page && image.tableCellId === line.tableCellId && !!image.repeatedHeader === !!line.repeatedHeader) : undefined
   const clip = image ? line.clip ? intersectTableRect(image, line.clip) : image : line.clip
@@ -165,8 +174,7 @@ export function hitTestDocument(layout: DocumentLayout, x: number, y: number): D
 /** Resolve a known visual line without re-entering page/cell hit routing. */
 export function hitTestDocumentLine(line: LayoutLine, x: number): DocumentPoint {
   const visibleX = line.clip ? Math.max(line.clip.x, Math.min(x, line.clip.x + line.clip.width)) : x
-  const glyph = line.glyphs.find(candidate => candidate.note?.role !== 'bodyLabel' && visibleX < candidate.x + candidate.width / 2)
-  return { ...line.target, offset: glyph?.offset ?? line.end, pageAffinity: line.page }
+  return documentVisualPoint(line, documentVisualHit(line, visibleX))
 }
 
 export function hitTestChecklist(layout: DocumentLayout, x: number, y: number): string | undefined {

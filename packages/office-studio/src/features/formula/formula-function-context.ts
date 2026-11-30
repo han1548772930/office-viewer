@@ -2,6 +2,7 @@ import type { CellRange, SpreadsheetSheet, WorkbookModel } from '../../domain/mo
 import { formulaError, isFormulaError, type FormulaArrayResult, type FormulaValue } from './formula-types.ts'
 import type { FormulaMatrix } from './formula-array-runtime.ts'
 import type { FormulaNumericExecutor } from './formula-numeric-runtime.ts'
+import type { FormulaRegexExecutor } from './formula-regex-runtime.ts'
 
 export type FormulaFunctionResult = FormulaValue | FormulaArrayResult | undefined
 export class FormulaFunctionFailure extends Error {
@@ -10,6 +11,7 @@ export class FormulaFunctionFailure extends Error {
 export function failFormula(code: string): never { throw new FormulaFunctionFailure(code) }
 export interface FormulaFunctionContext {
   numericKernel?: FormulaNumericExecutor
+  regexKernel?: FormulaRegexExecutor
   random?: () => number
   count: number
   workbook: WorkbookModel

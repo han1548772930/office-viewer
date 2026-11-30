@@ -12,6 +12,8 @@ import { readValidationListQueryOutput } from './validation-list-query-results.t
 import { prepareSlicerTextRanks } from './slicer-member.worker.ts'
 import { calculateFormulaNumeric } from './formula-numeric.worker.ts'
 import { calculateFormulaRecalculation } from './formula-recalculation.worker.ts'
+import { calculateDocumentText } from './document-text.worker.ts'
+import { documentTextOutputBytes } from './document-text-results.ts'
 import { formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
 import {
   matchesWasmTaskControl, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult,
@@ -73,6 +75,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   // Large creation/copy steps remain cancellable by the client's kill/recreate.
   await module.compute_yield()
   checkCancellation(context)
+  if (task.kind === 'documentBidi' || task.kind === 'documentShaping') return calculateDocumentText(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'formulaRecalculation') return calculateFormulaRecalculation(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'formulaNumeric') return calculateFormulaNumeric(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'validationListQuery') {
@@ -245,7 +248,8 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     const memory = estimateTaskMemory(request.task)
     const { output, boundary, buffers } = await calculate(wasm, request.task, context)
     checkCancellation(context)
-    const outputBytes = output.kind === 'aggregate' ? 0 : output.kind === 'formulaRecalculation'
+    const outputBytes = output.kind === 'documentBidi' || output.kind === 'documentShaping' ? documentTextOutputBytes(output)
+      : output.kind === 'aggregate' ? 0 : output.kind === 'formulaRecalculation'
       ? formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
       : output.kind === 'formulaNumeric' ? output.values.byteLength : output.kind === 'checkboxCells' ? output.runs.byteLength : output.kind === 'chartStatistics'
       ? output.values.byteLength + output.indices.byteLength : output.kind === 'slicerMembers'
@@ -255,7 +259,8 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
       transport: { inputTransfers: taskViews(request.task).length, inputBytes: memory.inputBytes,
         outputTransfers: buffers.length, outputBytes,
         structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
-          || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' ? 1 : 0 },
+          || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation'
+          || output.kind === 'documentBidi' || output.kind === 'documentShaping' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)
@@ -275,7 +280,8 @@ scope.addEventListener('message', (event) => {
     if (data.type !== 'run' && data.type !== 'cancel') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须使用协议 2')
     if (!isRecord(data.context) || (data.context.kind !== 'aggregate' && data.context.kind !== 'sort' && data.context.kind !== 'filter'
       && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
-      && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation')) {
+      && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation'
+      && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }
     context = requireWasmTaskControl(data.context, data.context.kind)

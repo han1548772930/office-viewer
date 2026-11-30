@@ -3,7 +3,7 @@ import type { WorkbookModel } from '../../domain/model.ts'
 import { applyExcelWorkbookView, cellKey, parseCellKey, toExcelCellView } from '../../services/excelViewAdapter.ts'
 import type { ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { recalculateWorkbookFormulas } from '../formula/formula-engine.ts'
-import type { FormulaEngineDiagnostic, FormulaEvaluationOptions } from '../formula/formula-types.ts'
+import type { FormulaEngineDiagnostic, FormulaEvaluationOptions, FormulaRecalculationResult } from '../formula/formula-types.ts'
 import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 
 export interface SheetViewRecalculationResult {
@@ -37,9 +37,15 @@ function seedRawValues(workbook: WorkbookModel, view: ExcelWorkbookView): Workbo
  * formats and resources remain those of the view; stale children are cleared.
  */
 export function recalculateSheetViewFormulas(view: ExcelWorkbookView, original?: WorkbookModel, options: FormulaEvaluationOptions = {}): SheetViewRecalculationResult {
-  const baseline = original ?? seedRawValues(applyExcelWorkbookView(createBlankWorkbook(), view, options.numberFormatLocale), view)
-  const converted = original ? applyExcelWorkbookView(original, view, options.numberFormatLocale) : baseline
-  const result = recalculateWorkbookFormulas(converted, baseline, options)
+  const { workbook, baseline } = prepareSheetViewFormulaModels(view, original, options.numberFormatLocale)
+  return projectSheetViewFormulaResult(view, recalculateWorkbookFormulas(workbook, baseline, options))
+}
+/** Shared author conversion for Studio candidates and detached controlled views. */
+export function prepareSheetViewFormulaModels(view: ExcelWorkbookView, original?: WorkbookModel, region?: string): { workbook: WorkbookModel; baseline: WorkbookModel } {
+  const baseline = original ?? seedRawValues(applyExcelWorkbookView(createBlankWorkbook(), view, region), view)
+  return { baseline, workbook: original ? applyExcelWorkbookView(original, view, region) : baseline }
+}
+export function projectSheetViewFormulaResult(view: ExcelWorkbookView, result: Pick<FormulaRecalculationResult, 'workbook' | 'diagnostics'>): SheetViewRecalculationResult {
   const preservedCaches = new Set(result.diagnostics
     .filter(diagnostic => diagnostic.code === 'FORMULA_UNSUPPORTED_CACHE_PRESERVED')
     .map(diagnostic => `${diagnostic.cell.sheetId}!${diagnostic.cell.row}:${diagnostic.cell.column}`))

@@ -109,6 +109,10 @@ export function documentRunStyleToBody(run: InlineRun): UniverBodyRecord {
 
 export function documentParagraphStyleFromBody(value: unknown, defaults: DocumentDefaultStyle): DocumentParagraphStyle {
   const raw = bodyRecord(value), style = { ...defaults.paragraph }
+  if (raw.direction !== undefined && raw.direction !== null) {
+    if (raw.direction !== 0 && raw.direction !== 1 && raw.direction !== 2) throw new RangeError('段落文字方向无效。')
+    style.direction = raw.direction === 1 ? 'ltr' : raw.direction === 2 ? 'rtl' : 'auto'
+  }
   const align = bodyNumber(raw.horizontalAlign)
   if (align !== undefined && align !== 0) {
     if (![1, 2, 3, 4, 5, 6].includes(align)) throw new RangeError('段落对齐方式无效。')
@@ -135,6 +139,8 @@ export function documentParagraphStyleFromBody(value: unknown, defaults: Documen
 
 export function documentParagraphStyleToBody(style: DocumentParagraphStyle, source?: unknown, resolution?: unknown): UniverBodyRecord {
   const raw = cloneModel(bodyRecord(source)), px = (v: number) => ({ v, u: 3 })
+  if (style.direction === undefined) delete raw.direction
+  else raw.direction = style.direction === 'ltr' ? 1 : style.direction === 'rtl' ? 2 : 0
   const provenance = bodyRecord(resolution), baseline = bodyRecord(provenance.baseline)
   for (const key of ['keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'] as const) {
     if (provenance.version === 1 && style[key] === baseline[key]

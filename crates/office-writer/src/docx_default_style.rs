@@ -66,6 +66,7 @@ pub(super) fn validate(defaults: &Value) -> Result<(), ExportError> {
         || !nonnegative(get(paragraph, "spaceBefore")) || !nonnegative(get(paragraph, "spaceAfter"))
         || ["indentStart", "indentEnd", "indentFirstLine", "hanging"].iter().any(|field| paragraph.get(*field).is_some_and(|value| !finite(value)))
         || paragraph.get("spacingRule").is_some_and(|value| !matches!(value.as_str(), Some("auto" | "exact" | "atLeast")))
+        || paragraph.get("direction").is_some_and(|value| !matches!(value.as_str(), Some("auto" | "ltr" | "rtl")))
         || ["wordWrap", "snapToGrid"].iter().any(|field| paragraph.get(*field).is_some_and(|value| !value.is_boolean()))
     {
         return Err(ExportError::invalid("文档默认段落格式无效。"));
@@ -88,6 +89,9 @@ pub(super) fn paragraph_properties(paragraph: &Value) -> String {
     let mut result = format!("<w:spacing w:before=\"{before}\" w:after=\"{after}\" w:line=\"{line}\" w:lineRule=\"{rule}\"/><w:ind w:left=\"{}\" w:right=\"{}\" w:{first_property}=\"{first_value}\"/><w:jc w:val=\"{align}\"/>", signed_twips(left), signed_twips(right));
     for field in ["wordWrap", "snapToGrid"] {
         if let Some(value) = get(paragraph, field).as_bool() { result.push_str(&format!("<w:{field} w:val=\"{}\"/>", u8::from(value))); }
+    }
+    if let Some(direction) = get(paragraph, "direction").as_str().filter(|direction| *direction != "auto") {
+        result.push_str(if direction == "rtl" { "<w:bidi w:val=\"1\"/>" } else { "<w:bidi w:val=\"0\"/>" });
     }
     result
 }

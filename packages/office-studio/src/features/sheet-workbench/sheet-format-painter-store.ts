@@ -11,10 +11,11 @@ export const useSheetFormatPainterStore = defineStore('sheet-format-painter-sess
   const activate = (unitId: string, sheetId: string, capture: () => SheetFormatPainterSource | null, continuous = false, legacyToggle = false) => session.activate(unitId, sheetId, capture, continuous, legacyToggle)
   const setMode = (unitId: string, sheetId: string, capture: () => SheetFormatPainterSource | null, mode: SheetFormatPainterMode) => session.setMode(unitId, sheetId, capture, mode)
   const apply = (unitId: string, perform: (source: SheetFormatPainterSource, current: SheetFormatPainterState) => boolean, sessionId?: string) => session.apply(unitId, perform, sessionId)
+  const applyAsync = (unitId: string, perform: (source: SheetFormatPainterSource, current: SheetFormatPainterState) => boolean | Promise<boolean>, sessionId?: string) => session.applyAsync(unitId, perform, sessionId)
   const cancel = () => session.cancel()
   const cancelConfirmation = (requestId?: string) => session.cancelConfirmation(requestId)
   const requestConfirmation = (request: SheetFormatPainterConfirmationRequest) => session.requestConfirmation(request)
   const getSource = () => session.getSource()
   const getConfirmation = () => session.getConfirmation()
-  return { state, activate, setMode, apply, cancel, cancelConfirmation, requestConfirmation, getSource, getConfirmation }
+  return { state, activate, setMode, apply, applyAsync, cancel, cancelConfirmation, requestConfirmation, getSource, getConfirmation }
 })

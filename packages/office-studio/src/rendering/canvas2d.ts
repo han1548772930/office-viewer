@@ -39,7 +39,7 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
             for (const point of command.points.slice(1)) context.lineTo(point.x, point.y)
             context.closePath(); context.fill(); break
           case 'text': {
-            context.font = command.font; context.fillStyle = command.color; context.textAlign = command.align ?? 'left'; context.textBaseline = command.baseline ?? 'alphabetic'
+            context.font = command.font; context.direction = command.direction ?? 'ltr'; context.fillStyle = command.color; context.textAlign = command.align ?? 'left'; context.textBaseline = command.baseline ?? 'alphabetic'
             if (command.maxWidth !== undefined && !command.rotation) {
               const left = command.x - (command.align === 'center' ? command.maxWidth / 2 : command.align === 'right' ? command.maxWidth : 0)
               context.beginPath(); context.rect(left, -1e7, command.maxWidth, 2e7); context.clip()

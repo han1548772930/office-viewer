@@ -10,6 +10,7 @@ import type { DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layou
 import { measureDocumentParagraphLines, paragraphGeometry } from './document-paragraph-layout'
 import { wrapRuns } from './document-text-layout'
 import { documentDecoratedBlockInsets, documentColumnMetrics } from './document-structural-layout'
+import { documentParagraphDirection } from './document-bidi-line'
 
 export interface DocumentTableIntrinsicWidth { minimum: number; preferred: number }
 
@@ -45,7 +46,7 @@ function paragraphWidth(block: DocumentBlock, markers: Map<string, ParagraphList
   const { geometry, lines } = effectiveCode ? measureDocumentParagraphLines(block, markers.get(block.id), Number.MAX_SAFE_INTEGER, measurer, display, { ...effectiveCode, wrap: false })
     : { geometry: paragraphGeometry(block, markers.get(block.id), 1_000_000, measurer),
       lines: wrapRuns(block.runs as DocumentRun[], Number.POSITIVE_INFINITY, measurer, block.style.wordWrap === true, undefined, undefined,
-        { ...display, leading: display?.leadingLabels?.get(block.id) }) }
+        { ...display, leading: display?.leadingLabels?.get(block.id) }, { direction: documentParagraphDirection(block) }) }
   let minimum = 1, preferred = 1
   for (const [index, line] of lines.entries()) {
     const indent = Math.max(0, index === 0 ? geometry.firstIndent : geometry.indent) + Math.max(0, geometry.rightIndent)

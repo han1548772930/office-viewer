@@ -31,7 +31,7 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
         const first = (style.indentFirstLine ?? 0) - (style.hanging ?? 0)
         const available = (index: number) => Math.max(1, page.content.width - left - right - (index === 0 ? first : 0))
         cursor += style.spaceBefore
-        const wrapped = wrapRuns(runs, available, measurer, style.wordWrap === true, 12, undefined, noteDisplay)
+        const wrapped = wrapRuns(runs, available, measurer, style.wordWrap === true, 12, undefined, noteDisplay, { direction: style.direction ?? 'auto' })
         wrapped.forEach((raw, index) => {
           const height = paragraphLineHeight(raw.fontHeight, style)
           const line = positionLine(raw, { blockId: '' }, page.content.x + left + (index === 0 ? first : 0), cursor,

@@ -12,12 +12,14 @@ import { documentLayoutCharts } from '../layout/document-chart-layout'
 import { documentDrawingEffectiveProperties } from '../shapes/document-drawing-state'
 import { assertDocumentPrintPages } from './document-print-permissions'
 import { prepareDocumentOutputFontSamples } from '../services/document-output-fonts'
+import { DocumentGlyphRasterOwner } from '../rendering/document-glyph-raster'
 
 /** Two versioned layer identities are reused across physical pages. */
 export class DocumentPrintPageRasterOwner {
   private behind: HTMLCanvasElement; private front: HTMLCanvasElement; private scratch: HTMLCanvasElement; private version = 0
   private shapes?: DocumentShapeRasterOwner
   private charts?: DocumentChartRenderOwner
+  private glyphs?: DocumentGlyphRasterOwner
   private prepared?: PreparedDocumentPrint
   private page?: number
   private disposed = false
@@ -59,6 +61,8 @@ export class DocumentPrintPageRasterOwner {
       assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission); assertDocumentPrintTask(options)
       if (this.disposed) throw new DocumentPrintError('CANCELLED', '文档打印图形宿主已释放。')
       this.prepared = prepared; this.page = page.index
+      this.glyphs = new DocumentGlyphRasterOwner(this.host,
+        Math.max(0, maximumBytes - owner.estimatedBytes - (this.charts?.estimatedBytes ?? 0)), prepared.settings.dpr)
     } catch (error) { this.clear(); throw error }
   }
   scene(prepared: PreparedDocumentPrint, page: LayoutPage): RenderScene {
@@ -89,12 +93,13 @@ export class DocumentPrintPageRasterOwner {
     const point = { blockId: prepared.model.blocks[0]?.id ?? '', offset: 0 }
     const scene = sceneFromDocument(prepared.model, prepared.layout, { width: page.width, height: page.height, scrollLeft: page.x, scrollTop: page.y, zoom: 100 },
       { printing: true, selection: { anchor: point, focus: point }, focused: false, caretVisible: false, composing: false, images: prepared.images, authorWatermarks: sources,
-        shapes: this.shapes?.sources(), charts: this.charts?.sources() ?? new Map(), permission: prepared.options.permission })
+        shapes: this.shapes?.sources(), charts: this.charts?.sources() ?? new Map(), glyphRaster: this.glyphs, permission: prepared.options.permission })
     return { ...scene, background: '#ffffff' }
   }
-  get estimatedBytes(): number { return (this.shapes?.estimatedBytes ?? 0) + (this.charts?.estimatedBytes ?? 0) }
+  get estimatedBytes(): number { return (this.shapes?.estimatedBytes ?? 0) + (this.charts?.estimatedBytes ?? 0) + (this.glyphs?.estimatedBytes ?? 0) }
   clear(): void {
     this.prepared = undefined; this.page = undefined; this.shapes?.dispose(); this.charts?.dispose(); this.shapes = undefined; this.charts = undefined
+    this.glyphs?.dispose(); this.glyphs = undefined
     this.behind.width = this.behind.height = this.front.width = this.front.height = this.scratch.width = this.scratch.height = 1
   }
   dispose(): void { this.disposed = true; this.clear() }

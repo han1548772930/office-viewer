@@ -40,7 +40,10 @@ interface ExportResult {
 export interface WorkspaceFileServices<Model, FileInput extends { name: string }> {
   importFile: (file: FileInput) => Promise<boolean>
   cancelImport: () => void
-  capture: (kind?: WorkspaceKind) => FileSnapshot<Model>
+  capture: (kind?: WorkspaceKind, options?: {
+    signal: AbortSignal
+    onProgress: (progress: { message: string; fileName?: string }) => void
+  }) => FileSnapshot<Model> | Promise<FileSnapshot<Model>>
   isCurrent: (snapshot: FileSnapshot<Model>) => boolean
   write: (snapshot: FileSnapshot<Model>, options: {
     signal: AbortSignal
@@ -85,7 +88,12 @@ export function createWorkspaceFileOperations<Model, FileInput extends { name: s
     const controller = new AbortController()
     exportController = controller
     try {
-      const snapshot = services.capture(kind)
+      const snapshot = await services.capture(kind, { signal: controller.signal, onProgress: progress => {
+        if (!disposed && !controller.signal.aborted && generation === exportGeneration) {
+          services.onExportTask({ action, fileName: progress.fileName ?? '', message: progress.message })
+        }
+      } })
+      if (disposed || controller.signal.aborted || generation !== exportGeneration) return false
       services.onExportTask({ action, fileName: snapshot.fileName, message: '正在准备文件' })
       if (!services.isCurrent(snapshot)) throw new Error('文档版本已变化，请重新导出')
       const result = await services.write(snapshot, {

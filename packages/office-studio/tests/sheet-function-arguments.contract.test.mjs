@@ -15,7 +15,8 @@ test('all 520 actual registrations have a single source descriptor with concrete
   for (const value of SHEET_FUNCTION_CATALOG) {
     const registration = FORMULA_FUNCTION_REGISTRATIONS.find(candidate => candidate.name === value.name)
     assert.equal(value.minimum, registration.minimum)
-    assert.equal(value.maximum, registration.maximum)
+    assert.equal(value.sourceMaximum ?? value.maximum, registration.maximum)
+    if (value.sourceMaximum !== undefined) assert.ok(value.arityDifference && value.officeExtensionSource)
     assert.ok(value.description && value.source && value.descriptionSource)
   }
   assert.equal(entry('BETAINV').source, entry('BETA.INV').source)

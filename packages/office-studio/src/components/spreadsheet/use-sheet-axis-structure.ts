@@ -18,7 +18,7 @@ interface SheetAxisStructureUiContext {
   region(): string
   active(): boolean
   finishEdit(): boolean
-  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   selection(range: CellRange): void
   changed(options?: SheetAxisHostChangeOptions): void
@@ -26,7 +26,7 @@ interface SheetAxisStructureUiContext {
 
 /** Both hosts use the same transaction planner; the studio owns document history. */
 export function useSheetAxisStructure(context: SheetAxisStructureUiContext) {
-  function runAxisStructureCommand(commandId: string, params?: unknown): boolean {
+  async function runAxisStructureCommand(commandId: string, params?: unknown): Promise<boolean> {
     const action = sheetAxisStructureActionForCommand(commandId)
     if (!action || !context.active()) return false
     const input = sheetAxisStructureCommandInput(params)
@@ -64,7 +64,7 @@ export function useSheetAxisStructure(context: SheetAxisStructureUiContext) {
     const after = input.direction === 'after' || input.direction === 'down' || input.direction === 'right'
       || input.direction === 1 || input.direction === 2 || input.direction === undefined && action.position === 'after'
     const plan = planWorkbookAxisStructureCommand(model, sheetId, edits, context.userId(), after ? 'after' : 'before')
-    const next = context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
+    const next = await context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
     if (!host.sourceCurrent() || JSON.stringify(context.workbook()) !== sourceSignature) return false
     // A detached standalone host has no studio unit ID; conversion must keep that identity.
     if (view.id === undefined) delete next.id

@@ -14,7 +14,7 @@ import { sheetValidationCellValue, sheetValidationFormulaValue, sheetValidationS
 
 export interface SheetCheckboxCellEntry {
   hostKey: string; key: string; row: number; column: number; ruleId: string; checked: boolean; disabled: boolean; inputOwner: string
-  activate(checked?: boolean): SheetCellInputCommandResult
+  activate(checked?: boolean): Promise<SheetCellInputCommandResult>
 }
 interface SheetValidationCheckboxState {
   studio?: OfficeStudio; model: ExcelWorkbookView; sheetId: string; userId: string; active: boolean; blocked: boolean
@@ -24,15 +24,15 @@ interface SheetValidationCheckboxOptions {
   state(): SheetValidationCheckboxState
   refresh(studio: OfficeStudio, unitId: string, current: () => boolean): void
   applyStandalone(plan: SheetCellInputPlan, workbook: WorkbookModel, current: () => boolean,
-    published: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult
+    published: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult | Promise<SheetCellInputCommandResult>
   focus(): void
   canRestoreFocus(): boolean
 }
 
 /** Visible controls capture their cell and rule. A stale pointer or keyboard callback cannot toggle a newer value. */
 export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptions) {
-  const error = ref('')
-  let stopped = false, submitting = false, sequence = 0
+  const error = ref(''), submitting = ref(false)
+  let stopped = false, sequence = 0
   const sourceModel = computed(() => {
     const state = options.state()
     return state.studio && state.model.id ? state.studio.getWorkbookModel(state.model.id)
@@ -79,18 +79,18 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
         { documentId: model.id, sheetId: target.id, key, date1904: resolveSheetDate1904(undefined, model),
           cell: sheetModelCellViewAt(model, target, row, column) })
     }
-    const disabled = state.blocked || submitting || !canEditWorksheetProtection(sheet, state.userId)
+    const disabled = state.blocked || submitting.value || !canEditWorksheetProtection(sheet, state.userId)
       || !canEditProtectedRanges(sheet, [range], state.userId)
     return { hostKey: JSON.stringify([unitId, sheet.id, key, rule.id, state.userId]),
       key, row, column, ruleId: rule.id, checked: checkbox.checked, disabled, inputOwner: state.inputOwner,
-      activate: checked => {
+      activate: async checked => {
         const reject = (message: string): SheetCellInputCommandResult => ({ accepted: false, changed: false, issues: [], message })
-        if (submitting || disabled || !baselineCurrent()) return reject('复选框目标、内容、权限或输入会话已更改，请重新操作。')
+        if (submitting.value || disabled || !baselineCurrent()) return reject('复选框目标、内容、权限或输入会话已更改，请重新操作。')
         const action = ++sequence
         const input: SheetCheckboxInput = { unitId: unitId ?? 'standalone-input', sheetId: sheet.id, row, column, ruleId: rule.id,
           checked, session, host: 'workbench', expectedRevision: revision, expectedHistoryGeneration: historyGeneration,
           expectedUserId: state.userId, expectedRuleSignature: ruleSignature }
-        submitting = true
+        submitting.value = true
         try {
           let result: SheetCellInputCommandResult, afterModel: WorkbookModel | undefined, afterRevision = revision
           let publishedView: object | undefined
@@ -100,7 +100,7 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
             afterRevision = (revision ?? 0) + (result.changed ? 1 : 0)
           } else {
             const defaults: SheetCellInputDefaults = { region: state.region, currentYear: state.currentYear, userId: state.userId }
-            result = options.applyStandalone(planSheetCheckboxInput(workbook, input, defaults), workbook, baselineCurrent,
+            result = await options.applyStandalone(planSheetCheckboxInput(workbook, input, defaults), workbook, baselineCurrent,
               snapshot => { publishedView = toRaw(snapshot) })
           }
           const afterCurrent = (): boolean => sequence === action && hostCurrent() && (studio && unitId
@@ -117,7 +117,7 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
           const message = cause instanceof Error ? cause.message : '复选框未能保存。'
           if (hostCurrent() && sequence === action) error.value = message.startsWith('Command was canceled:') ? '复选框操作已取消，原值已保留。' : message
           return reject(error.value || message)
-        } finally { submitting = false }
+        } finally { submitting.value = false }
       } }
   }
   watch(() => { const state = options.state(); return [state.studio, state.model, state.model.id, state.sheetId, state.userId, state.active,

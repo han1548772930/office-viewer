@@ -20,7 +20,7 @@ interface SheetCellShiftUiContext {
   region(): string
   active(): boolean
   finishEdit(): boolean
-  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   selection(range: CellRange): void
   changed(options?: SheetAxisHostChangeOptions): void
@@ -66,7 +66,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     const current = closeCurrent; closeCurrent = undefined
     void nextTick(() => { if (!pending.value && current?.()) context.focus() })
   }
-  function runCellShiftCommand(commandId: string, params?: unknown): boolean {
+  async function runCellShiftCommand(commandId: string, params?: unknown): Promise<boolean> {
     const direction = sheetCellShiftDirectionForCommand(commandId)
     if (!direction || !context.active()) return false
     const input = sheetCellShiftCommandInput(params)
@@ -110,7 +110,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
       closeCurrent = undefined; cellShiftError.value = ''; return false
     }
     if (JSON.stringify(model) === JSON.stringify(plan.workbook)) return false
-    const next = context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
+    const next = await context.prepareView(toExcelWorkbookView(plan.workbook), cloneModel(view))
     if (!sameHost() || !host.sourceCurrent() || JSON.stringify(context.workbook()) !== signature) return false
     if (view.id === undefined) delete next.id; else next.id = view.id
     const published = JSON.stringify(next)
@@ -121,7 +121,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
     if (current()) context.changed({ current })
     return true
   }
-  function confirmCellShift(): void {
+  async function confirmCellShift(): Promise<void> {
     const state = pending.value
     if (!state || !context.active()) return
     try {
@@ -129,7 +129,7 @@ export function useSheetCellShift(context: SheetCellShiftUiContext) {
       if (state.model && state.host.studio?.getWorkbookModel(state.request.workbookId) !== state.model) throw new Error('工作簿实例已更改，请重新选择移位范围。')
       if (state.signature !== undefined && !state.host.sourceCurrent()) throw new Error('移位工作簿宿主已更改，请重新选择范围。')
       if (state.signature !== undefined && state.signature !== JSON.stringify(context.workbook())) throw new Error('工作簿已更改，请重新选择移位范围。')
-      const changed = runCellShiftCommand(state.request.commandId, { ...state.request.input, dismantlePartialMerges: true })
+      const changed = await runCellShiftCommand(state.request.commandId, { ...state.request.input, dismantlePartialMerges: true })
       if (changed && pending.value === state) cancelCellShift()
     } catch (error: unknown) { if (pending.value === state) cellShiftError.value = error instanceof Error ? error.message : '单元格移位未能提交。' }
   }

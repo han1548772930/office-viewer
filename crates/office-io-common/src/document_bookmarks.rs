@@ -58,6 +58,18 @@ pub fn valid_native_name(value: &str) -> bool {
         && value.chars().all(|value| value.is_alphanumeric() || value == '_')
 }
 
+/// Native numeric identities are strings, never JavaScript numbers. Normalize
+/// decimal spelling without rounding large IDs or narrowing signed sources.
+pub fn normalize_native_id(value: &str) -> Option<String> {
+    if value.len() > 128 { return None; }
+    let (negative, digits) = value.strip_prefix('-').map(|value|(true,value))
+        .or_else(||value.strip_prefix('+').map(|value|(false,value))).unwrap_or((false,value));
+    if digits.is_empty() || !digits.bytes().all(|byte|byte.is_ascii_digit()) { return None; }
+    let digits=digits.trim_start_matches('0');
+    if digits.is_empty() { return Some("0".into()); }
+    Some(if negative {format!("-{digits}")}else{digits.into()})
+}
+
 pub fn validate_source_entries(entries: &[BookmarkSourceEntry]) -> Result<(), String> {
     if entries.len() > MAX_BOOKMARK_COUNT { return Err("DOCX_BOOKMARK_RESOURCE_LIMIT: more than 100000 bookmarks".into()); }
     let mut ids = BTreeSet::new(); let mut names = BTreeSet::new(); let mut bytes = 0usize;
@@ -74,6 +86,9 @@ pub fn validate_source_entries(entries: &[BookmarkSourceEntry]) -> Result<(), St
 }
 
 pub fn read_source_xml(xml: &str) -> Result<Vec<BookmarkSourceEntry>, String> {
+    if xml.len() > MAX_BOOKMARK_SOURCE_BYTES {
+        return Err("DOCX_BOOKMARK_RESOURCE_LIMIT: source XML exceeds 16 MiB".into());
+    }
     let root = chart_xml::parse(xml)?;
     if root.name != "bookmarks" || root.namespace.as_deref() != Some(BOOKMARK_SOURCE_NAMESPACE)
         || root.attrs.get("version").map(String::as_str) != Some("1") {
@@ -98,7 +113,11 @@ pub fn write_source_xml(entries: &[BookmarkSourceEntry]) -> Result<String, Strin
         body.push_str(&quick_xml::escape::escape(&crate::xml_json::text(entry).map_err(|error| error.to_string())?));
         body.push_str("</bookmark>");
     }
-    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><bookmarks xmlns=\"{BOOKMARK_SOURCE_NAMESPACE}\" version=\"1\">{body}</bookmarks>"))
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><bookmarks xmlns=\"{BOOKMARK_SOURCE_NAMESPACE}\" version=\"1\">{body}</bookmarks>");
+    if xml.len() > MAX_BOOKMARK_SOURCE_BYTES {
+        return Err("DOCX_BOOKMARK_RESOURCE_LIMIT: escaped source XML exceeds 16 MiB".into());
+    }
+    Ok(xml)
 }
 
 #[cfg(test)]
@@ -112,7 +131,9 @@ mod tests {
         assert_eq!(read[0].id, entries[0].id); assert_eq!(read[0].name, entries[0].name);
         assert!(!xml.contains("startOffset")); assert!(!xml.contains("blockId"));
         assert!(read_source_xml(&xml.replace(BOOKMARK_SOURCE_NAMESPACE, "urn:other")).is_err());
-        assert!(read_source_xml(&xml.replace("\"metadata\":", "\"start\":{},\"metadata\":")).is_err());
+        let invalid = serde_json::json!({"id":"id", "name":"alias", "nativeName":"Bookmark", "start":{"blockId":"stale","offset":0}});
+        let invalid = format!("<bookmarks xmlns=\"{BOOKMARK_SOURCE_NAMESPACE}\" version=\"1\"><bookmark>{}</bookmark></bookmarks>", quick_xml::escape::escape(&invalid.to_string()));
+        assert!(read_source_xml(&invalid).is_err());
     }
     #[test]
     fn native_names_are_unique_even_when_public_aliases_are_repeated() {

@@ -52,7 +52,7 @@ import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection.ts'
 import type { DocumentStoryRange } from '../features/document/model/document-story.ts'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
-import { documentModelForBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
+import { documentModelForBlockHost, documentModelForStoredBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { useDocumentInputStore } from '../features/document/stores/document-input-store.ts'
 import { useDocumentCharacterPreferencesStore, type DocumentCharacterPreferencesStore } from '../features/document/stores/document-character-preferences-store'
 import { ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION, CLEAR_DOCUMENT_INPUT_MARKS_OPERATION, SET_DOCUMENT_INPUT_SELECTION_OPERATION,
@@ -205,13 +205,19 @@ import { normalizeSlicerCaches, planSlicerConnections, SlicerConnectionError } f
 import { SlicerMemberQueryService, type SlicerMemberQueryOptions } from '../features/slicer/slicer-member-query.ts'
 import { reconcileSlicerConnectionResources } from '../features/slicer/slicer-connections-lifecycle.ts'
 import { assertSlicerFilterPermission, assertSlicerViewPermission } from '../features/slicer/slicer-permissions.ts'
-import { recalculateWorkbookFormulas } from '../features/formula/index.ts'
-import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
+import { FormulaRecalculationService, type FormulaRecalculationCandidate, type FormulaRecalculationServiceOptions } from '../features/formula/formula-recalculation-service.ts'
+import type { FormulaDependencyGraph } from '../features/formula/formula-types.ts'
+import { useFormulaTaskStore } from '../features/formula/formula-task-store.ts'
+import { WorkbookFormulaCoordinator, type FormulaRecalculationPort, type WorkbookFormulaContext, type WaitForWorkbookFormulaOptions } from '../features/formula/workbook-formula-coordinator.ts'
+import { createWorkbookSnapshotHistory, prepareWorkbookSnapshotHistoryAmend, prepareWorkbookFormulaHistoryRebase,
+  rebaseWorkbookFormulaAdapterSnapshot } from '../features/formula/workbook-formula-history.ts'
+import { captureFormulaCalculationResult } from './formula-results.ts'
+import type { ComputeProgress } from '../compute/protocol.ts'
 import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { clearFilter, refreshAutoFilter, setAutoFilter, setFilterCriteria, sortRange, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type ConfigureSheetFilterInput } from '../features/sheet-sort-filter/sheet-data-panel-state'
 import { OfficeComputeClient } from '../compute/client.ts'
-import { ComputeError } from '../compute/errors.ts'
+import { ComputeError, normalizeComputeError } from '../compute/errors.ts'
 import { NumericIndexService } from '../features/sheet-compute/numeric-index-service.ts'
 import { assertChartReadPermission, ChartStatisticsService, type ChartAuthoringPlan, type ChartStatisticsServiceOptions } from '../features/charts/services/chart-statistics-service.ts'
 import { translateFormulaReferences } from '../features/formula/formula-references.ts'
@@ -256,6 +262,9 @@ export interface OfficeStudioOptions {
   permissionAdminUserId?: string
   /** Inject font measurement for deterministic/headless axis layout. Browser defaults to shared Canvas metrics. */
   sheetTextMeasure?: SheetTextMeasure
+  formulaRecalculationOptions?: FormulaRecalculationServiceOptions
+  /** Injectable runtime boundary; both purposes use the same evaluator protocol. */
+  formulaServiceFactory?: (purpose: 'live' | 'candidate') => FormulaRecalculationPort
 }
 export interface DocumentOutputPermissions { print: boolean; export: boolean }
 
@@ -280,10 +289,29 @@ export interface WorkbookCommitOptions {
 }
 
 interface PreparedWorkbookChange {
-  candidate: WorkbookModel
+  readonly candidate: WorkbookModel
   baseRevision: number
   assertCurrent(): void
+  calculate(): Promise<void>
+  cancelCalculation(error?: unknown): void
   publish(): boolean
+}
+
+export interface WorkbookCandidatePreparationOptions extends WaitForWorkbookFormulaOptions {
+  previous?: WorkbookModel
+  recalculate?: boolean
+  expectedRevision?: number
+  expectedHistoryGeneration?: number
+  assertCurrent?: () => void
+  onProgress?: (progress: ComputeProgress) => void
+}
+export interface PreparedWorkbookCandidate {
+  workbook: WorkbookModel
+  baseRevision: number
+  graph?: FormulaDependencyGraph
+  /** Present only when an actual Worker calculation was performed. */
+  calculation?: FormulaRecalculationCandidate
+  assertCurrent(): void
 }
 
 export class OfficeStudio {
@@ -299,6 +327,7 @@ export class OfficeStudio {
   readonly sheetFill: ReturnType<typeof useSheetFillStore>
   readonly documentInput: ReturnType<typeof useDocumentInputStore>
   readonly documentCharacterPreferences: DocumentCharacterPreferencesStore
+  readonly formulaTasks: ReturnType<typeof useFormulaTaskStore>
   readonly events = new EventHub<ApiEventMap>()
   readonly numericIndexService: NumericIndexService
   readonly chartStatisticsService: ChartStatisticsService
@@ -322,6 +351,10 @@ export class OfficeStudio {
   private readonly borderFormatStates = new Map<string, Map<string, SheetBorderFormatState>>()
   private readonly computeClient: OfficeComputeClient
   private readonly ownsComputeClient: boolean
+  private readonly formulaCandidateService: FormulaRecalculationPort
+  private readonly formulaCoordinator: WorkbookFormulaCoordinator
+  private readonly formulaGraphs = new Map<string, { context: WorkbookFormulaContext; graph: FormulaDependencyGraph }>()
+  private readonly formulaCachePublications = new Set<string>()
   private readonly stopModelSync: Array<() => void> = []
   private workbookSelectionPublicationDepth = 0
   private selectionPublication = 0
@@ -349,6 +382,7 @@ export class OfficeStudio {
     this.sheetFill = useSheetFillStore(this.pinia)
     this.documentInput = useDocumentInputStore(this.pinia)
     this.documentCharacterPreferences = useDocumentCharacterPreferencesStore(this.pinia)
+    this.formulaTasks = useFormulaTaskStore(this.pinia)
     const workbook = workbookFromInput(options.workbook ?? this.editor.workbook.model)
     const document = documentFromInput(options.document ?? this.editor.document.model)
     if (document.customXmlParts !== undefined) document.customXmlParts = validateDocumentCustomXmlParts(document.customXmlParts)
@@ -369,6 +403,25 @@ export class OfficeStudio {
     this.chartStatisticsService = new ChartStatisticsService(this.computeClient, options.chartStatisticsOptions)
     this.slicerMemberQueryService = new SlicerMemberQueryService({ ...options.slicerOptions,
       computeClient: options.slicerOptions?.computeClient ?? this.computeClient })
+    const liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions)
+    this.formulaCandidateService = options.formulaServiceFactory?.('candidate') ?? new FormulaRecalculationService(options.formulaRecalculationOptions)
+    this.formulaCoordinator = new WorkbookFormulaCoordinator(liveFormulaService, {
+      read: id => this.getWorkbookModel(id), capture: id => this.captureWorkbookFormulaContext(id),
+      current: context => this.workbookFormulaContextCurrent(context),
+      publish: (source, candidate, context) => this.publishWorkbookFormulaCaches(source, candidate, context),
+      state: (id, state) => { if (!this.disposed && this.getWorkbookModel(id)) this.formulaTasks.set(id, state) },
+      started: (context, generation, forceCalculation) => this.publishObserverEvent('FormulaCalculationStarted',
+        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, forceCalculation })),
+      progress: (context, generation, progress) => this.publishObserverEvent('FormulaCalculationProgress',
+        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, progress: cloneModel(progress) })),
+      applied: (context, generation, modelRevision, candidate, source) => this.publishObserverEvent('FormulaCalculationResultApplied',
+        () => ({ unitId: context.documentId, baseRevision: context.modelRevision, modelRevision, historyGeneration: context.history.generation,
+          generation, requestId: candidate.requestId, recalculatedCells: cloneModel(candidate.recalculatedCells),
+          diagnostics: cloneModel(candidate.diagnostics), metrics: { ...candidate.metrics },
+          ...captureFormulaCalculationResult(candidate.workbook, candidate.recalculatedCells, source) })),
+      ended: (context, generation, status, error) => this.publishObserverEvent('FormulaCalculationEnded',
+        () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, status, ...(error ? { error: error.toJSON() } : {}) })),
+    })
     this.numericIndexService.setDocumentRevision(workbook.id!, 0)
     this.chartStatisticsService.setDocumentRevision(workbook.id!, 0)
     this.documents.set(document.id!, document)
@@ -413,6 +466,8 @@ export class OfficeStudio {
           if (previous.id === id && !equivalentModelData(next, previous, ['modified', 'activeSheetId'])) this.advanceWorkbookRevision(id)
         }
         this.reconcileWorkbookSelections(id, next)
+        if (!this.editor.history.isApplying && !this.formulaCachePublications.has(id)
+          && (previous.id !== id || !equivalentModelData(next, previous, ['modified', 'activeSheetId']))) this.scheduleWorkbookFormulas(id, previous.id === id ? previous : undefined)
         if (!this.workbookSelectionPublicationDepth) this.publishSheetSelection(id, next.activeSheetId)
       }, { flush: 'sync' }),
       watch(() => this.editor.document.model, (next, previous) => {
@@ -434,7 +489,19 @@ export class OfficeStudio {
       watch(() => this.editor.state.activeKind, (kind, previous) => {
         if (kind !== previous && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
       }, { flush: 'sync' }),
+      watch(() => this.regionalSettings.region.value, () => {
+        for (const id of this.workbooks.keys()) {
+          this.formulaCoordinator.invalidate(id, this.getWorkbookRevision(id))
+          this.formulaCandidateService.cancel(id)
+          this.scheduleWorkbookFormulas(id)
+        }
+      }, { flush: 'sync' }),
+      this.editor.history.onSettled(event => {
+        if (this.disposed || !this.getWorkbookModel(event.unitId)) return
+        if (event.action === 'undo' || event.action === 'redo' || event.action === 'clear') this.scheduleWorkbookFormulas(event.unitId)
+      }, error => this.reportObserverError('FormulaCalculationEnded', error)),
     )
+    this.scheduleWorkbookFormulas(workbook.id!)
     this.events.emit('LifeCycleChanged', { stage: 'ready' })
   }
 
@@ -479,6 +546,143 @@ export class OfficeStudio {
   getWorkbookRevision(id: string): number {
     if (!this.getWorkbookModel(id)) throw new Error(`Workbook not found: ${id}`)
     return this.workbookRevisions.get(id) ?? 0
+  }
+
+  getWorkbookIds(): string[] { this.assertAlive(); return [...this.workbooks.keys()] }
+
+  /** Public query data is detached from the engine and bound to its exact
+   * author/history/permission context. Map and Set never pass through JSON. */
+  readWorkbookFormulaGraph(unitId: string): FormulaDependencyGraph | undefined {
+    this.assertAlive()
+    const value = this.formulaGraphs.get(unitId)
+    if (!value || !this.workbookFormulaContextCurrent(value.context)) return undefined
+    return this.cloneFormulaGraph(value.graph)
+  }
+
+  private cloneFormulaGraph(graph: FormulaDependencyGraph): FormulaDependencyGraph {
+    return { dependencies: new Map([...graph.dependencies].map(([key, references]) => [key, cloneModel(references)])),
+      dependents: new Map([...graph.dependents].map(([key, dependents]) => [key, new Set(dependents)])),
+      diagnostics: cloneModel(graph.diagnostics) }
+  }
+
+  private cacheWorkbookFormulaGraph(context: WorkbookFormulaContext, graph: FormulaDependencyGraph): void {
+    if (this.workbookFormulaContextCurrent(context)) this.formulaGraphs.set(context.documentId, { context, graph: this.cloneFormulaGraph(graph) })
+  }
+
+  private captureWorkbookFormulaContext(id: string): WorkbookFormulaContext {
+    this.assertAlive(); this.assertContentUnitIdentity('workbook', id)
+    const modelRevision = this.getWorkbookRevision(id), history = this.editor.history.captureSavepoint(id)
+    return { documentId: id, modelRevision, history, historyOwner: this.editor.history.units[id]!,
+      userId: this.currentUserId, region: this.regionalSettings.region.value }
+  }
+
+  private workbookFormulaContextCurrent(context: WorkbookFormulaContext): boolean {
+    const history = this.editor.history.units[context.documentId]
+    return !this.disposed && !!history && !!this.getWorkbookModel(context.documentId)
+      && this.workbookRevisions.get(context.documentId) === context.modelRevision
+      && history === context.historyOwner && history.generation === context.history.generation && history.revision === context.history.revision
+      && this.currentUserId === context.userId && this.regionalSettings.region.value === context.region
+  }
+
+  private scheduleWorkbookFormulas(id: string, previous?: WorkbookModel, forceCalculation = false): void {
+    const model = this.getWorkbookModel(id)
+    if (!model || model.calculationMode === 'manual' && !forceCalculation) return
+    if (!forceCalculation && !model.sheets.some(sheet => Object.values(sheet.cells).some(cell => cell.formula || cell.metadata?.formulaSpillOwner))) return
+    void this.formulaCoordinator.request(id, { previous, forceCalculation }).catch(error => {
+      if (!this.disposed) this.reportObserverError('FormulaCalculationEnded', error)
+    })
+  }
+
+  /** Fixed Facade mutations remain synchronous; calculation is a derived task. */
+  executeFormulaCalculation(unitId?: string): void {
+    this.assertAlive()
+    for (const id of unitId === undefined ? this.getWorkbookIds() : [unitId]) {
+      this.assertContentUnitIdentity('workbook', id); this.getWorkbookRevision(id)
+      this.scheduleWorkbookFormulas(id, undefined, true)
+    }
+  }
+
+  stopFormulaCalculation(unitId?: string): void {
+    this.assertAlive(); this.formulaCoordinator.stop(unitId); this.formulaCandidateService.cancel(unitId)
+  }
+
+  async waitForWorkbookFormulas(unitId: string, options: WaitForWorkbookFormulaOptions = {}): Promise<void> {
+    this.assertAlive(); await this.formulaCoordinator.wait(unitId, options)
+  }
+
+  /** Read-only preparation used by validation, charts and workbench previews.
+   * A manual cache path has no fabricated calculation envelope or metrics. */
+  async prepareWorkbookCandidate(workbook: WorkbookModel, options: WorkbookCandidatePreparationOptions = {}): Promise<PreparedWorkbookCandidate> {
+    const id = workbook.id
+    if (!id) throw new TypeError('工作簿候选缺少标识。')
+    const context = this.captureWorkbookFormulaContext(id)
+    if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision) || options.expectedRevision !== context.modelRevision)
+      || options.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(options.expectedHistoryGeneration)
+        || options.expectedHistoryGeneration !== context.history.generation)) throw new ComputeError('COMPUTE_STALE_RESULT', '工作簿候选的模型或历史版本已失效')
+    const assertCurrent = () => {
+      this.assertAlive(); options.assertCurrent?.()
+      if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '工作簿候选已取消')
+      if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '候选准备期间工作簿、历史宿主、用户或区域已变化')
+    }
+    assertCurrent()
+    const candidate = cloneModel(workbook)
+    if (options.recalculate === false || options.recalculate === undefined && candidate.calculationMode === 'manual') {
+      return { workbook: candidate, baseRevision: context.modelRevision, assertCurrent }
+    }
+    const calculation = await this.formulaCandidateService.recalculate(candidate, { documentId: id, modelRevision: context.modelRevision,
+      previous: options.previous, userId: context.userId, numberFormatLocale: context.region, signal: options.signal,
+      timeoutMs: options.timeoutMs, onProgress: options.onProgress })
+    assertCurrent()
+    if (calculation.documentId !== id || calculation.modelRevision !== context.modelRevision || !this.formulaCandidateService.isCurrent(calculation)) {
+      throw new ComputeError('COMPUTE_STALE_RESULT', '工作簿候选不属于当前公式请求')
+    }
+    return { workbook: calculation.workbook, graph: calculation.graph, calculation, baseRevision: context.modelRevision,
+      assertCurrent: () => { assertCurrent(); if (!this.formulaCandidateService.isCurrent(calculation)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式候选已被新请求取代') } }
+  }
+
+  private refreshWorkbookDerivedState(after: WorkbookModel, before: WorkbookModel): void {
+    for (const sheet of after.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, after)
+    const now = Date.now(), sheets = new Map(after.sheets.map(sheet => [sheet.id, sheet]))
+    for (const table of after.tables ?? []) if (table.autoFilter) {
+      const sheet = sheets.get(table.sheetId)
+      if (!sheet) throw new TypeError('表格筛选没有对应的工作表。')
+      refreshSheetTableFilter(sheet, table, after, now)
+    }
+    refreshWorkbookAutoRowHeights(after, before, { measure: this.sheetTextMeasure, region: this.regionalSettings.region.value })
+    reconcileWorkbookDrawingStates(before, after)
+  }
+
+  private publishWorkbookFormulaCaches(source: WorkbookModel, candidate: FormulaRecalculationCandidate, context: WorkbookFormulaContext): number {
+    if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式缓存的发布宿主已失效')
+    const id = context.documentId, current = this.getWorkbookModel(id)!, result = cloneModel(candidate.workbook)
+    if (result.id !== id) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式缓存的工作簿标识无效')
+    this.refreshWorkbookDerivedState(result, source)
+    result.activeSheetId = current.activeSheetId; result.modified = current.modified
+    this.assertContentWriteAllowed(id, result)
+    const history = this.editor.history.units[id]!
+    const rebaseCallbacks = prepareWorkbookFormulaHistoryRebase([...history.undo, ...history.redo], source, result, context.history.revision)
+    const rebaseAdapters = this.editor.history.prepareDerivedCacheRebase(id, (snapshot, revision) =>
+      revision === context.history.revision ? rebaseWorkbookFormulaAdapterSnapshot(snapshot, source, result) : snapshot)
+    if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式缓存准备期间内容已变化')
+    let publishedRevision = context.modelRevision
+    this.editor.history.publishDerived(id, () => {
+      this.formulaCachePublications.add(id)
+      try {
+        rebaseAdapters.commit(); rebaseCallbacks.commit()
+        if (!equivalentModelData(current, result, ['modified', 'activeSheetId'])) this.replaceWorkbookModel(id, result, false)
+        publishedRevision = this.getWorkbookRevision(id)
+      } catch (error) {
+        rebaseCallbacks.rollback(); rebaseAdapters.rollback()
+        const live = this.getWorkbookModel(id)
+        if (live && this.editor.history.units[id] === context.historyOwner
+          && equivalentModelData(live, result, ['modified', 'activeSheetId']) && !equivalentModelData(live, current, ['modified', 'activeSheetId'])) {
+          this.replaceWorkbookModel(id, current, false)
+        }
+        throw error
+      } finally { this.formulaCachePublications.delete(id) }
+    })
+    this.cacheWorkbookFormulaGraph({ ...context, modelRevision: publishedRevision }, candidate.graph)
+    return publishedRevision
   }
 
   getDocumentRevision(id: string): number {
@@ -630,8 +834,8 @@ export class OfficeStudio {
     return adapter
   }
 
-  setDocumentInputSelection(unitId: string, selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): boolean {
-    return this.executeCommandSync<DocumentInputSelectionRequest, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, { unitId, selection, story, host })
+  setDocumentInputSelection(unitId: string, selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
+    return this.executeCommandSync<DocumentInputSelectionRequest, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, { unitId, selection, story, host, ...(stored ? { stored } : {}) })
   }
 
   clearDocumentInputMarks(unitId: string): boolean {
@@ -763,9 +967,11 @@ export class OfficeStudio {
     const configuredOutput = this.configuredWorkbookOutputPermissions.get(model.id!)
     if (configuredOutput) this.workbookOutputPermissions.set(model.id!, configuredOutput)
     this.workbookRevisions.set(model.id!, 0)
+    this.formulaCandidateService.setRevision(model.id!, 0)
     this.numericIndexService.setDocumentRevision(model.id!, 0)
     this.chartStatisticsService.setDocumentRevision(model.id!, 0)
     if (makeCurrent) this.activateWorkbook(model.id!)
+    this.scheduleWorkbookFormulas(model.id!)
     this.events.emit('WorkbookCreated', { workbookId: model.id! })
     return model
   }
@@ -1044,6 +1250,8 @@ export class OfficeStudio {
     // first. No chart source arrays are allocated by this synchronous mutator.
     const plan = this.prepareWorkbookChange(id, label, update, options)
     if (!plan) return false
+    try {
+    await plan.calculate()
     const seed = requireChart(plan.candidate, chartId)
     const assertCurrent = (): void => {
       this.assertAlive()
@@ -1077,6 +1285,8 @@ export class OfficeStudio {
     publishChartImageResourceCandidate(plan.candidate, seed)
     assertHostCurrent?.()
     return plan.publish()
+    } catch (error) { plan.cancelCalculation(error); throw error }
+    finally { plan.cancelCalculation() }
   }
 
   async commitWorkbookWithValidation(id: string, label: string, update: (draft: WorkbookModel) => void,
@@ -1084,10 +1294,14 @@ export class OfficeStudio {
     options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
     const plan = this.prepareWorkbookChange(id, label, update, options)
     if (!plan) return false
+    try {
+    await plan.calculate()
     const candidateSignature = JSON.stringify(plan.candidate)
     await validate(plan.candidate, { baseRevision: plan.baseRevision, assertCurrent: () => plan.assertCurrent() })
     if (JSON.stringify(plan.candidate) !== candidateSignature) throw new Error('异步校验修改了工作簿候选，请重新准备编辑。')
     return plan.publish()
+    } catch (error) { plan.cancelCalculation(error); throw error }
+    finally { plan.cancelCalculation() }
   }
 
   private prepareWorkbookChange(id: string, label: string, update: (draft: WorkbookModel) => void,
@@ -1097,7 +1311,8 @@ export class OfficeStudio {
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
     if (!current) throw new Error(`Workbook not found: ${id}`)
-    const baseRevision = this.getWorkbookRevision(id), baseSavepoint = this.editor.history.captureSavepoint(id)
+    const baseRevision = this.getWorkbookRevision(id), baseSavepoint = this.editor.history.captureSavepoint(id),
+      historyOwner = this.editor.history.units[id], userId = this.currentUserId, region = this.regionalSettings.region.value
     if (typeof options !== 'boolean') {
       options.assertCurrent?.()
       if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision) || options.expectedRevision < 0)) throw new TypeError('工作簿版本无效。')
@@ -1134,21 +1349,29 @@ export class OfficeStudio {
     assertWorksheetProtectionChanges(before, after, this.currentUserId)
     this.assertChartHostChanges(before, after)
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
-    if (!explicitRecalculate && JSON.stringify(before) === JSON.stringify(after)) return undefined
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
+      return undefined
+    }
     const automatic = before.calculationMode !== 'manual' || after.calculationMode !== 'manual'
     const shouldRecalculate = typeof options === 'boolean' ? options || automatic : options.recalculate ?? automatic
-    const recalculated = shouldRecalculate
-      ? recalculateWorkbookFormulas(after, before, { numberFormatLocale: this.regionalSettings.region.value, ...sheetFormulaHostPolicy(this.currentUserId) }).workbook
-      : after
-    for (const sheet of recalculated.sheets) if (sheet.autoFilter) refreshAutoFilter(sheet, recalculated)
-    const tableFilterTime = Date.now(), tableFilterSheets = new Map(recalculated.sheets.map(sheet => [sheet.id, sheet]))
-    for (const table of recalculated.tables ?? []) if (table.autoFilter) {
-      const sheet = tableFilterSheets.get(table.sheetId)
-      if (!sheet) throw new TypeError('表格筛选没有对应的工作表。')
-      refreshSheetTableFilter(sheet, table, recalculated, tableFilterTime)
+    let recalculated = after
+    let preparedCalculation: FormulaRecalculationCandidate | undefined
+    let preparedCalculationCurrent: (() => void) | undefined
+    let preparedLifecycle: { context: WorkbookFormulaContext; generation: number; ended: boolean } | undefined
+    const finishPreparedCalculation = (status: 'applied' | 'cancelled' | 'failed', error?: ComputeError): void => {
+      if (!preparedLifecycle || preparedLifecycle.ended || this.disposed) return
+      preparedLifecycle.ended = true
+      const { context, generation } = preparedLifecycle
+      this.publishObserverEvent('FormulaCalculationEnded', () => ({ unitId: id, modelRevision: context.modelRevision,
+        generation, status, ...(error ? { error: error.toJSON() } : {}) }))
     }
-    refreshWorkbookAutoRowHeights(recalculated, before, { measure: this.sheetTextMeasure, region: this.regionalSettings.region.value })
-    reconcileWorkbookDrawingStates(before, recalculated)
+    const cancelCalculation = (error?: unknown): void => {
+      const failure = error === undefined ? undefined : normalizeComputeError(error)
+      const cancelled = !failure || failure.code === 'COMPUTE_CANCELLED' || failure.code === 'COMPUTE_STALE_RESULT' || failure.code === 'COMPUTE_DISPOSED'
+      finishPreparedCalculation(cancelled ? 'cancelled' : 'failed', cancelled ? undefined : failure)
+    }
+    this.refreshWorkbookDerivedState(recalculated, before)
     recalculated.id = id
     this.assertContentWriteAllowed(id, recalculated)
     if (JSON.stringify(before) === JSON.stringify(recalculated)) return undefined
@@ -1188,40 +1411,82 @@ export class OfficeStudio {
       }
       if (id === this._activeWorkbookId && model) this.publishSheetSelection(id, model.activeSheetId)
     }
-    if (typeof options !== 'boolean' && options.prepareView) options.prepareView(cloneModel(recalculated))
     const assertCurrent = (): void => {
       this.assertAlive()
       if (typeof options !== 'boolean') options.assertCurrent?.()
       const latest = this.getWorkbookModel(id)
       const latestSavepoint = this.editor.history.captureSavepoint(id)
       if (!latest || !equivalentModelData(before, latest, ['modified', 'activeSheetId']) || this.getWorkbookRevision(id) !== baseRevision
-        || latestSavepoint.revision !== baseSavepoint.revision || latestSavepoint.generation !== baseSavepoint.generation) {
+        || latestSavepoint.revision !== baseSavepoint.revision || latestSavepoint.generation !== baseSavepoint.generation
+        || this.editor.history.units[id] !== historyOwner || this.currentUserId !== userId || this.regionalSettings.region.value !== region) {
         throw new Error('准备编辑期间工作簿内容已更改，请重新执行。')
       }
     }
-    return { candidate: recalculated, baseRevision, assertCurrent, publish: () => {
+    return { get candidate() { return recalculated }, baseRevision, assertCurrent, cancelCalculation, calculate: async () => {
+      assertCurrent()
+      if (!shouldRecalculate || preparedCalculation) return
+      const context = this.captureWorkbookFormulaContext(id), generation = this.formulaCoordinator.nextGeneration(id)
+      preparedLifecycle = { context, generation, ended: false }
+      this.publishObserverEvent('FormulaCalculationStarted', () => ({ unitId: id, modelRevision: context.modelRevision, generation,
+        forceCalculation: explicitRecalculate }))
+      try {
+      const prepared = await this.prepareWorkbookCandidate(recalculated, { previous: before, recalculate: true,
+        expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, assertCurrent,
+        onProgress: progress => {
+          if (preparedLifecycle?.ended || !this.workbookFormulaContextCurrent(context)) return
+          this.publishObserverEvent('FormulaCalculationProgress', () => ({ unitId: id, modelRevision: context.modelRevision,
+            generation, progress: cloneModel(progress) }))
+        } })
+      prepared.assertCurrent()
+      recalculated = prepared.workbook
+      this.refreshWorkbookDerivedState(recalculated, before)
+      recalculated.modified = true
+      this.assertContentWriteAllowed(id, recalculated)
+      preparedCalculation = prepared.calculation; preparedCalculationCurrent = prepared.assertCurrent
+      } catch (error) { cancelCalculation(error); throw error }
+    }, publish: () => {
+      assertCurrent()
+      preparedCalculationCurrent?.()
+      if (typeof options !== 'boolean' && options.prepareView) {
+        const viewPreparation: unknown = options.prepareView(cloneModel(recalculated))
+        if (viewPreparation && (typeof viewPreparation === 'object' || typeof viewPreparation === 'function')
+          && typeof Reflect.get(viewPreparation, 'then') === 'function') {
+          void Promise.resolve(viewPreparation).catch(() => undefined)
+          throw new TypeError('prepareView 必须同步完成；异步视图准备请使用提交校验接口。')
+        }
+      }
       assertCurrent()
       const latest = this.getWorkbookModel(id)!
       if (recalculated.activeSheetId === before.activeSheetId) recalculated.activeSheetId = latest.activeSheetId
       let initial = true
-      const redo = (): void => {
-        if (initial) {
+      let publishedRevision = -1
+      const redo = (snapshot: WorkbookModel = recalculated, first = initial): void => {
+        if (first) {
           assertCurrent()
           const latest = this.getWorkbookModel(id)
           if (!latest) throw new Error(`Workbook not found: ${id}`)
-          this.assertChartHostChanges(latest, recalculated)
-          this.replaceWorkbookModel(id, cloneModel(recalculated), !selectionSnapshot); initial = false
+          this.assertChartHostChanges(latest, snapshot)
+          this.replaceWorkbookModel(id, cloneModel(snapshot), !selectionSnapshot); initial = false
+          publishedRevision = this.getWorkbookRevision(id)
         }
-        else this.replaceWorkbookHistorySnapshot(id, recalculated, !selectionSnapshot)
+        else this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot)
         if (selectionSnapshot) restoreSelection(selectionSnapshot.after)
       }
-      const undo = (): void => {
-        this.replaceWorkbookHistorySnapshot(id, before, !selectionSnapshot)
+      const undo = (snapshot: WorkbookModel = before): void => {
+        this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot)
         if (selectionSnapshot) restoreSelection(selectionSnapshot.before)
       }
       const amendment = typeof options === 'boolean' ? undefined : options.amend
-      const committed = amendment ? this.editor.history.amendWithReceipt(id, amendment, label, redo)
-        : this.editor.history.execute(id, label, redo, undo)
+      let committed: HistorySavepoint | undefined
+      if (amendment) {
+        const callbacks = prepareWorkbookSnapshotHistoryAmend(this.editor.history.units[id]!.undo.at(-1)!, recalculated, redo)
+        committed = this.editor.history.amendWithReceipt(id, amendment, label, callbacks.redo, callbacks)
+      } else {
+        const callbacks = createWorkbookSnapshotHistory(before, recalculated, (snapshot, direction) => {
+          if (direction === 'undo') undo(snapshot); else redo(snapshot, direction === 'initial')
+        })
+        committed = this.editor.history.execute(id, label, callbacks.redo, callbacks.undo)
+      }
       if (!committed) return false
       publishWorkbookSparklineChanges(this, before, recalculated)
       if (typeof options !== 'boolean' && options.onHistoryCommitted) {
@@ -1232,6 +1497,21 @@ export class OfficeStudio {
           this.publishObserverEvent('EventListenerError', () => ({ ...failure }))
           if (this.eventListenerErrors.length > 50) this.eventListenerErrors.splice(0, this.eventListenerErrors.length - 50)
         }
+      }
+      if (shouldRecalculate) {
+        if (preparedCalculation && this.getWorkbookRevision(id) === publishedRevision) {
+          const generation = preparedLifecycle?.generation ?? this.formulaCoordinator.nextGeneration(id)
+          this.formulaTasks.set(id, { generation, modelRevision: publishedRevision, status: 'applied',
+            forceCalculation: explicitRecalculate, requestId: preparedCalculation.requestId })
+          const calculation = preparedCalculation
+          this.cacheWorkbookFormulaGraph({ documentId: id, modelRevision: publishedRevision, history: committed,
+            historyOwner: historyOwner!, userId, region }, calculation.graph)
+          this.publishObserverEvent('FormulaCalculationResultApplied', () => ({ unitId: id, baseRevision, modelRevision: publishedRevision,
+            historyGeneration: committed!.generation, generation, requestId: calculation.requestId,
+            recalculatedCells: cloneModel(calculation.recalculatedCells), diagnostics: cloneModel(calculation.diagnostics), metrics: { ...calculation.metrics },
+            ...captureFormulaCalculationResult(calculation.workbook, calculation.recalculatedCells, before) }))
+          finishPreparedCalculation('applied')
+        } else this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
       }
       return true
     } }
@@ -1622,6 +1902,8 @@ export class OfficeStudio {
       this.chartStatisticsService.forgetDocument(id)
       this.slicerMemberQueryService.forgetDocument(id)
       this.computeClient.forgetDocument(id)
+      this.formulaCoordinator.forgetDocument(id); this.formulaCandidateService.forgetDocument(id); this.formulaTasks.remove(id)
+      this.formulaGraphs.delete(id)
       this.workbookRevisions.delete(id)
       this.borderFormatStates.delete(id)
       this.workbooks.delete(id)
@@ -1688,6 +1970,9 @@ export class OfficeStudio {
     this.editor.parser.cancel()
     this.chartStatisticsService.dispose()
     this.slicerMemberQueryService.dispose()
+    this.formulaCoordinator.dispose(); this.formulaCandidateService.dispose()
+    this.formulaGraphs.clear()
+    this.formulaTasks.clear(); this.formulaTasks.$dispose()
     if (this.ownsComputeClient) this.computeClient.dispose()
     this.events.emit('LifeCycleChanged', { stage: 'disposed' })
     this.events.clear()
@@ -1792,6 +2077,9 @@ export class OfficeStudio {
   private advanceWorkbookRevision(id: string): void {
     const revision = (this.workbookRevisions.get(id) ?? 0) + 1
     this.workbookRevisions.set(id, revision)
+    this.formulaGraphs.delete(id)
+    if (!this.formulaCachePublications.has(id)) this.formulaCoordinator.invalidate(id, revision)
+    this.formulaCandidateService.setRevision(id, revision)
     this.sheetFill.clearSession(id)
     this.numericIndexService.setDocumentRevision(id, revision)
     this.chartStatisticsService.setDocumentRevision(id, revision)
@@ -1901,18 +2189,22 @@ export class OfficeStudio {
     }
     const globalCommand = request.command.id === 'doc.command.set-section-header-footer' || request.command.id === 'doc.command.set-section-setup'
       || request.command.id === 'docs.command.page-setup' || request.command.id === 'doc.command.set-document-watermarks'
+      || request.command.id === 'doc.command.set-font-asset' || request.command.id === 'doc.command.remove-font-asset'
       || request.command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND || isDocumentBookmarkCommand(request.command) || !!fieldRefresh || tocRefresh
     // Global commands still operate on the full model. Their view selection
     // retains its independent block host instead of being resolved as body text.
     const selectionHost = request.selectionHost !== undefined ? request.selectionHost ?? undefined
       : request.command.host ?? (globalCommand && sourceCurrent && session?.valid && session.modelRevision === revision
         && session.location.kind === 'body' ? session.location.host : undefined)
-    const sourceModel = selectionHost ? documentModelForBlockHost(current, selectionHost) : current
+    const sourceStored = globalCommand && sourceCurrent && session?.valid === true && session.modelRevision === revision
+      && session.location.kind === 'body' && session.location.stored === true && sameDocumentBlockHost(session.location.host, selectionHost)
+    const selectionModel = sourceStored ? documentModelForStoredBlockHost : documentModelForBlockHost
+    const sourceModel = selectionHost ? selectionModel(current, selectionHost) : current
     const sourceSelectionUsable = sourceModel.blocks.length > 0
     const sourceSelection = request.command.id === DOCUMENT_PAGE_SETUP_COMMAND && !textTargets(sourceModel).length
       ? sourceSelectionUsable ? { anchor: clampPoint(sourceModel, request.selection.anchor), focus: clampPoint(sourceModel, request.selection.focus) }
         : cloneDocumentSelection(request.selection)
-      : resolveDocumentEditorSelection(current, request.selection, selectionHost)
+      : resolveDocumentEditorSelection(sourceModel, request.selection)
     const sessionStory = globalCommand && request.selectionHost === undefined && sourceCurrent && session?.valid
       && session.modelRevision === revision && session.location.kind === 'story' ? session.location.range : undefined
     const story = request.command.id === 'doc.command.set-section-header-footer' ? request.command.input?.range ?? sessionStory
@@ -1922,7 +2214,7 @@ export class OfficeStudio {
       || (request.command.id === DOCUMENT_TOC_UPDATE_COMMAND || request.command.id === DOCUMENT_TOC_DELETE_COMMAND)
         && request.command.preserveInputSelection === true) && sourceCurrent && session?.valid === true
       && (session.location.kind === 'story' || !!session.location.host)
-    const sourceLocation = preserveTocAuxiliaryInput ? cloneDocumentInputSession(session!).location : documentInputLocation(sourceSelection, story, selectionHost)
+    const sourceLocation = preserveTocAuxiliaryInput ? cloneDocumentInputSession(session!).location : documentInputLocation(sourceSelection, story, selectionHost, sourceStored)
     const tracksSelection = sourceSelectionUsable && sourceCurrent && (!session?.valid || sameDocumentInputLocation(session.location, sourceLocation))
     let input: RunPatch | undefined
     let command = request.command
@@ -1946,10 +2238,11 @@ export class OfficeStudio {
     // must not discard the authoritative session's typing preferences.
     const cacheSession = fieldRequest?.onOpen && session?.valid && session.modelRevision === revision ? session : undefined
     const fieldRefreshPlan = fieldRequest ? prepareDocumentStoryFieldRefresh(current, fieldRequest, context, sourceSelection,
-      cacheSession?.location.kind === 'body' ? [{ selection: cacheSession.location.selection, host: cacheSession.location.host }] : undefined, selectionHost) : undefined
+      cacheSession?.location.kind === 'body' ? [{ selection: cacheSession.location.selection, host: cacheSession.location.host, stored: cacheSession.location.stored === true }] : undefined,
+      selectionHost, sourceStored) : undefined
     const cacheInputLocation = cacheSession && (cacheSession.location.kind === 'body'
       ? documentInputLocation(fieldRefreshPlan?.mappedAdditionalBodySelections?.[0] ?? cacheSession.location.selection, undefined,
-        fieldRefreshPlan?.mappedAdditionalBodySelectionHosts?.[0] ?? cacheSession.location.host)
+        fieldRefreshPlan?.mappedAdditionalBodySelectionHosts?.[0] ?? cacheSession.location.host, cacheSession.location.stored === true)
       : cacheSession.location)
     // Read-only/unsupported/no-selection refreshes succeed without entering a content mutation.
     if (fieldRefreshPlan) selection = fieldRefreshPlan.selection ?? sourceSelection
@@ -1974,7 +2267,7 @@ export class OfficeStudio {
         return
       }
       const appliedSelection = applyDocumentEditorCommand(model, effective, context)
-      const scoped = selectionHost && !command.host ? documentModelForBlockHost(model, selectionHost) : undefined
+      const scoped = selectionHost && !command.host ? selectionModel(model, selectionHost) : undefined
       selection = scoped?.blocks.length ? sanitizeDocumentInputSelection(scoped, sourceSelection, true)
         : scoped ? cloneDocumentSelection(sourceSelection) : appliedSelection
       if (request.command.id === 'doc.command.set-section-header-footer' && request.command.input) {
@@ -2002,7 +2295,7 @@ export class OfficeStudio {
       } else if (changed && globalCommand && tracksSelection && session?.valid) {
         fieldInputPreserved = this.documentInput.completeUnchangedSelection(request.unitId, session, modelRevision,
           preserveTocAuxiliaryInput ? sourceLocation : sourceLocation.kind === 'body'
-            ? documentInputLocation(selection, undefined, fieldRefreshPlan?.host ?? selectionHost) : sourceLocation, sourceLocation.kind === 'body')
+            ? documentInputLocation(selection, undefined, fieldRefreshPlan?.host ?? selectionHost, sourceLocation.stored === true) : sourceLocation, sourceLocation.kind === 'body')
         if (!fieldInputPreserved) this.documentInput.clearMarks(request.unitId)
         expectedGeneration = (generation ?? 0) + 1
         this.publishDocumentInputState(request.unitId)
@@ -2018,8 +2311,8 @@ export class OfficeStudio {
         this.documentInput.clearMarks(request.unitId)
         expectedGeneration = generation === undefined ? undefined : generation + 1
         this.publishDocumentInputState(request.unitId)
-      } else if (tracksSelection && sourceLocation.kind === 'body' && !sameDocumentInputLocation(sourceLocation, documentInputLocation(selection, undefined, selectionHost))) {
-        this.documentInput.select(request.unitId, documentInputLocation(selection, undefined, selectionHost), revision)
+      } else if (tracksSelection && sourceLocation.kind === 'body' && !sameDocumentInputLocation(sourceLocation, documentInputLocation(selection, undefined, selectionHost, sourceLocation.stored === true))) {
+        this.documentInput.select(request.unitId, documentInputLocation(selection, undefined, selectionHost, sourceLocation.stored === true), revision)
         expectedGeneration = (generation ?? 0) + 1
         this.publishDocumentInputState(request.unitId)
       }
@@ -2027,7 +2320,7 @@ export class OfficeStudio {
     const selectionCurrent = tracksSelection && fieldInputPreserved && !!this.getDocumentModel(request.unitId) && hostCurrent()
       && this.getDocumentRevision(request.unitId) === modelRevision && this.documentInput.get(request.unitId)?.generation === expectedGeneration
     const resultHost = fieldRefreshPlan?.host ?? selectionHost
-    return { changed, selection, selectionCurrent, modelRevision, ...(resultHost ? { host: { ...resultHost } } : {}),
+    return { changed, selection, selectionCurrent, modelRevision, ...(resultHost ? { host: { ...resultHost } } : {}), ...(sourceStored ? { stored: true as const } : {}),
       ...(cachePublication ? { fieldCache: { ...cachePublication.state, inputGeneration: expectedGeneration } } : {}) }
   }
 
@@ -2078,12 +2371,12 @@ export class OfficeStudio {
       const request = parseDocumentInputSelectionRequest(params), model = this.getDocumentModel(request.unitId)
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
       const context = { documentId: request.unitId, userId: this.currentUserId }
-      resolveDocumentInputLocation(model, request.selection, request.story, context, undefined, request.host)
+      resolveDocumentInputLocation(model, request.selection, request.story, context, undefined, request.host, request.stored)
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') this.activateDocument(request.unitId)
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
       const current = this.getDocumentModel(request.unitId)
       if (!current) return false
-      const { location } = resolveDocumentInputLocation(current, request.selection, request.story, context, undefined, request.host)
+      const { location } = resolveDocumentInputLocation(current, request.selection, request.story, context, undefined, request.host, request.stored)
       const changed = this.documentInput.select(request.unitId, location, this.getDocumentRevision(request.unitId))
       this.publishDocumentInputState(request.unitId)
       return changed
@@ -2100,7 +2393,7 @@ export class OfficeStudio {
       if (!model) throw new Error(`Document not found: ${request.unitId}`)
       if (this._activeDocumentId !== request.unitId || this.editor.state.activeKind !== 'document') return false
       const { location } = resolveDocumentInputLocation(model, request.selection, request.story,
-        { documentId: request.unitId, userId: this.currentUserId }, 'edit', request.host)
+        { documentId: request.unitId, userId: this.currentUserId }, 'edit', request.host, request.stored)
       const changed = this.documentInput.advance(request.unitId, location, this.getDocumentRevision(request.unitId))
       if (changed) this.publishDocumentInputState(request.unitId)
       return changed
@@ -2306,9 +2599,11 @@ export class OfficeStudio {
       if (mode !== 'automatic' && mode !== 'manual') throw new TypeError('Calculation mode must be automatic or manual')
       return this.commitWorkbook(unitId, 'Set calculation mode', (model) => { model.calculationMode = mode })
     })
-    this.registerCommand<{ unitId: string }, boolean>('sheet.command.recalculate-workbook', ({ unitId }) =>
-      this.commitWorkbook(unitId, 'Recalculate workbook', () => {}, true),
-    )
+    this.registerCommand<{ unitId: string }, boolean>('sheet.command.recalculate-workbook', ({ unitId }) => {
+      this.executeFormulaCalculation(unitId); return true
+    })
+    this.registerCommand<{ unitId?: string } | undefined, void>('formula.command.calculate', input => this.executeFormulaCalculation(input?.unitId))
+    this.registerCommand<{ unitId?: string } | undefined, void>('formula.command.stop-calculation', input => this.stopFormulaCalculation(input?.unitId))
     this.registerCommand<ConfigureSheetFilterInput, boolean>(CONFIGURE_SHEET_FILTER_COMMAND, (input) => {
       const context = sheetFilterCommandContext(this, input, input.range)
       return this.commitWorkbook(input.unitId, '配置工作表筛选', (model) => configureFilterFromPanel(model, input),

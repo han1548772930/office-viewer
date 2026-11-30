@@ -2,6 +2,12 @@ import type { SpreadsheetCell } from '../../domain/model.ts'
 import type { SheetCellImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { FormulaPresentation } from './formula-types.ts'
+import type { SheetImageRenderStatus } from '../sheet-images/sheet-image-render-cache.ts'
+
+/** URL failures belong to the render owner. The formula result and authored cache remain unchanged. */
+export function formulaImageRenderLabel(status?: SheetImageRenderStatus): string {
+  return status?.phase === 'ready' ? '' : status?.phase === 'error' ? status.formulaError ?? '#VALUE!' : '#BUSY!'
+}
 
 /** Serializable calculated presentation is separate from author hyperlinks/media and render cache handles. */
 export function readFormulaPresentation(cell: { metadata?: Record<string, unknown> | null } | undefined): FormulaPresentation | undefined {

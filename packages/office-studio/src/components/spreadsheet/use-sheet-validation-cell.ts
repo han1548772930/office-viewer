@@ -1,4 +1,4 @@
-import { computed, nextTick, onScopeDispose, shallowReactive, shallowRef, toRaw, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowReactive, shallowRef, toRaw, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { Disposable } from '../../api/events.ts'
 import { createBlankWorkbook, type CellRange, type SheetDataValidationRule, type WorkbookModel } from '../../domain/model.ts'
@@ -29,8 +29,8 @@ export interface SheetValidationCellPopup {
   readonly composing: boolean
   current(): boolean
   queryContext(): { unitId: string; baseRevision: number } | undefined
-  submitDate(change: SheetDateInputChange): SheetCellInputCommandResult
-  chooseList(values: readonly string[]): SheetCellInputCommandResult
+  submitDate(change: SheetDateInputChange): Promise<SheetCellInputCommandResult>
+  chooseList(values: readonly string[]): Promise<SheetCellInputCommandResult>
   setOpen(open: boolean): void; afterOpenChange(open: boolean): void; editRule(): void
   setComposing(value: boolean): void
   detach(): void
@@ -43,7 +43,7 @@ interface ValidationCellOptions {
   state(): ValidationCellState
   refresh(studio: OfficeStudio, unitId: string, current: () => boolean): void
   applyStandalone(plan: SheetCellInputPlan, workbook: WorkbookModel, current: () => boolean,
-    expectEcho: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult
+    expectEcho: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult | Promise<SheetCellInputCommandResult>
   endEditing(sessionId: string): void
   openRule(ruleId: string): void
   focus(session?: SheetCellEditSession): void
@@ -63,7 +63,8 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
   const listCache = new SheetValidationListReadCache()
   const noListOptions: readonly SheetValidationListOption[] = Object.freeze([])
   const noSelection: readonly string[] = Object.freeze([])
-  let sequence = 0, stopped = false, submitting = false, endingInput = false
+  const submitting = ref(false)
+  let sequence = 0, stopped = false, endingInput = false
   const sourceTokens = new WeakMap<object, number>()
   let sourceSequence = 0
   const sourceModel = computed(() => {
@@ -145,7 +146,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
   function invalidate(): void { sequence++; context.value = undefined }
   function inspect(): void {
     const owner = context.value
-    if (!owner || submitting) return
+    if (!owner || submitting.value) return
     if (!hostCurrent(owner)) { invalidate(); return }
     const readable = ownerCanView(owner)
     if (context.value !== owner) return
@@ -159,11 +160,11 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     } else if (!ownerCurrent(owner)) { invalidate(); return }
   }
   function setOpen(owner: ValidationCellOwner, value: boolean): void {
-    if (context.value !== owner || value || submitting || owner.composing) return
+    if (context.value !== owner || value || submitting.value || owner.composing) return
     owner.visible = false
   }
   function requestClose(owner: ValidationCellOwner, value: boolean): void {
-    if (context.value !== owner || value || submitting || owner.composing || !hostCurrent(owner)) return
+    if (context.value !== owner || value || submitting.value || owner.composing || !hostCurrent(owner)) return
     if (!owner.studio) { setOpen(owner, value); return }
     try { owner.studio.executeCommandSync(SHEET_VALIDATION_DROPDOWN_OPERATIONS.hide, { unitId: owner.unitId, subUnitId: owner.sheetId }) }
     catch (cause) { owner.error = cause instanceof Error ? cause.message : '关闭选择控件失败。' }
@@ -182,17 +183,17 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       date1904: resolveSheetDate1904(undefined, workbook), cell: sheetModelCellViewAt(workbook, sheet, position.row, position.col) },
     { region: owner.session.region, currentYear: owner.session.currentYear })
   }
-  function submit(owner: ValidationCellOwner, command: string, values: { change: SheetDateInputChange } | { values: readonly string[] }): SheetCellInputCommandResult {
+  async function submit(owner: ValidationCellOwner, command: string, values: { change: SheetDateInputChange } | { values: readonly string[] }): Promise<SheetCellInputCommandResult> {
     inspect()
     const reject = (message: string): SheetCellInputCommandResult => ({ accepted: false, changed: false, issues: [], message })
-    if (context.value !== owner || !owner.visible || owner.composing || options.state().blocked || !ownerCurrent(owner)) return reject('选择控件的目标已更改或正在输入组合文字，请重新操作。')
+    if (context.value !== owner || !owner.visible || submitting.value || owner.composing || options.state().blocked || !ownerCurrent(owner)) return reject('选择控件的目标已更改或正在输入组合文字，请重新操作。')
     const conflict = ownerConflict(owner)
     if (conflict) { owner.error = conflict; return reject(conflict) }
     const target: SheetValidationWidgetTargetInput = { unitId: owner.unitId ?? 'standalone-input', sheetId: owner.sheetId,
       row: parseCellKey(owner.key)!.row, column: parseCellKey(owner.key)!.col, ruleId: owner.ruleId, session: owner.session,
       host: 'workbench', expectedRevision: owner.revision, expectedHistoryGeneration: owner.historyGeneration,
       expectedUserId: owner.userId, expectedRuleSignature: owner.ruleSignature }
-    submitting = true
+    submitting.value = true
     try {
       const studio = owner.studio, unitId = owner.unitId, baseRevision = owner.revision
       let result: SheetCellInputCommandResult
@@ -210,7 +211,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
         const model = sourceModel.value!
         const plan = 'change' in values ? planSheetDateInput(model, sheetDateInputCommandInput({ ...target, ...values }), defaults)
           : planSheetValidationListInput(model, sheetValidationListInput({ ...target, ...values }), defaults)
-        result = options.applyStandalone(plan, model, () => context.value === owner && hostCurrent(owner), snapshot => {
+        result = await options.applyStandalone(plan, model, () => context.value === owner && hostCurrent(owner), snapshot => {
           if (context.value !== owner || !hostCurrent(owner)) return
           owner.standaloneEcho = toRaw(snapshot); owner.standaloneEchoSnapshot = JSON.stringify(snapshot)
           owner.viewSource = toRaw(options.state().model); owner.standaloneSnapshot = JSON.stringify(options.state().model)
@@ -238,7 +239,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       owner.error = cause instanceof Error ? cause.message : '输入未能保存，草稿已保留。'
       if (owner.error.startsWith('Command was canceled:')) owner.error = '选择操作已取消，草稿已保留。'
       return reject(owner.error)
-    } finally { submitting = false; inspect() }
+    } finally { submitting.value = false; inspect() }
   }
   function openEntry(expectedToken: string, requestedKey?: string, request?: SheetValidationDropdownRequest): boolean {
     inspect()
@@ -286,7 +287,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
         const unitId = owner.unitId ?? 'standalone-input', baseRevision = owner.revision ?? 0
         return popupCurrent(owner) && unitId === (owner.unitId ?? 'standalone-input') && baseRevision === (owner.revision ?? 0)
           ? { unitId, baseRevision } : undefined },
-      get disabled() { return submitting || !ownerCurrent(owner) || options.state().blocked || !!ownerConflict(owner) },
+      get disabled() { return submitting.value || !ownerCurrent(owner) || options.state().blocked || !!ownerConflict(owner) },
       get message() { return ownerConflict(owner) ?? owner.error },
       get canEditRule() { const currentSheet = sourceModel.value?.sheets.find(candidate => candidate.id === owner.sheetId)
         return !!owner.studio && !!currentSheet && !owner.disabled && canViewProtectedRanges(currentSheet, rule.ranges, owner.userId)
@@ -339,14 +340,14 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     if (!owner || owner.studio) { apply(); return }
     if (owner.standaloneEcho !== toRaw(value) || JSON.stringify(value) !== owner.standaloneEchoSnapshot || !hostCurrent(owner)) { invalidate(); apply(); return }
     owner.standaloneEcho = undefined
-    const previous = submitting
-    submitting = true
+    const previous = submitting.value
+    submitting.value = true
     try {
       apply()
       if (context.value === owner && hostCurrent(owner) && JSON.stringify(options.state().model) === owner.standaloneEchoSnapshot) {
         owner.viewSource = toRaw(options.state().model); owner.standaloneSnapshot = JSON.stringify(options.state().model)
       } else if (context.value === owner) invalidate()
-    } finally { submitting = previous; inspect() }
+    } finally { submitting.value = previous; inspect() }
   }
   watch(() => options.state().studio, (studio, _previous, cleanup) => {
     const subscriptions: Disposable[] = studio ? (['CommandExecuted', 'Undo', 'Redo', 'WorkbookCreated', 'WorkbookDisposed', 'SelectionsChanged', 'LifeCycleChanged'] as const)

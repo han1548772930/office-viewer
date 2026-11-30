@@ -2232,7 +2232,9 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
       </Dropdown>
       <Tooltip v-if="!imageCanvas.isCropping.value" :title="translate('sheet.image.delete', '删除图片')"><Button size="small" danger :disabled="!imageCanvas.selectedEditable.value" @click="emit('image-command', SHEET_IMAGE_COMMANDS.remove, { sheetId: sheet.id, imageIds: imageSelectionIds, expectedRevision: workbookRevision })">{{ translate('sheet.image.delete', '删除图片') }}</Button></Tooltip>
     </div>
-    <Alert v-if="imageCanvas.imageError.value" class="sheet-image-error" type="error" :title="imageCanvas.imageError.value" show-icon closable @close="imageCanvas.imageError.value = ''" @pointerdown.stop />
+    <Alert v-if="imageCanvas.imageError.value" class="sheet-image-error" type="error" :title="imageCanvas.imageError.value" show-icon closable @close="imageCanvas.imageError.value = ''" @pointerdown.stop>
+      <template #action><Button size="small" @click="imageCanvas.retryImages()">重试图片</Button></template>
+    </Alert>
     <Alert v-if="watermarkCanvas.error.value" class="sheet-watermark-error" type="error" :title="watermarkCanvas.error.value" show-icon closable @close="watermarkCanvas.error.value = ''" @pointerdown.stop />
     <Alert v-if="screenshotError" class="sheet-watermark-error" type="error" :title="screenshotError" show-icon closable @close="screenshotError = ''" @pointerdown.stop />
     <SheetFillOptions v-if="fillOptionsStyle && fillOptions" :options="fillOptions" :position="fillOptionsStyle"

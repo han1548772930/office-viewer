@@ -156,7 +156,10 @@ test('loading rejects protocol-2 artifacts that omit the new typed member bindin
     compute_version: () => 'fixture', compute_yield: async () => {}, create_numeric_aggregate() {},
     create_numeric_sort() {}, create_numeric_filter() {}, create_chart_statistics() {},
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
-    create_validation_list_query() { throw new Error('Unused list-query fixture entry') } }
+    create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
+    create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
+    create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(module), error => error.code === 'COMPUTE_WASM_API_MISSING')
   assert.equal((await initializeComputeWasm({ ...module, create_slicer_members() {} })).module.compute_protocol_version(), 2)
 })

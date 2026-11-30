@@ -61,6 +61,8 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   nativeContentControls?: NativeDocumentContentControlDto[]
   nativeBookmarks?: NativeDocumentBookmarkDto[]
   nativeBookmarkSource?: { version: 1; unmapped: Record<string, unknown>[] }
+  dormantStoryOwners?: DocumentDormantStoryOwnerDto[]
+  nativeStoryOwnerSource?: { version: 1; unmapped: DocumentNativeStoryOwnerSourceDto[] }
   formulaCalendarSource?: FormulaCalendarSourceDto | null
   sectionLayout?: DocumentSectionLayoutDto[]
   defaultFont?: Partial<FontStyle>
@@ -82,6 +84,21 @@ export interface NativeDocumentBookmarkDto {
   startXml: string
   endXml: string
   metadata?: Record<string, unknown>
+}
+
+export interface DocumentNativeStoryOwnerSourceDto {
+  sectionId: string
+  boundaryParagraphId?: string
+  story: 'header' | 'footer' | 'firstPageHeader' | 'firstPageFooter' | 'evenPageHeader' | 'evenPageFooter'
+  partName: string
+  relationshipId: string
+}
+
+export interface DocumentDormantStoryOwnerDto {
+  sectionIndex: number
+  story: DocumentNativeStoryOwnerSourceDto['story']
+  reference: { partName: string; referenceType?: string | null; storyText?: unknown; pageFields?: string[] }
+  source: DocumentNativeStoryOwnerSourceDto
 }
 
 /** Native cell source, admitted against the real worksheet f element. */

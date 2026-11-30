@@ -1,0 +1,168 @@
+import { OfficeComputeClient } from '../../../compute/client'
+import type { ComputeResult } from '../../../compute/protocol'
+import { DOCUMENT_BIDI_UNICODE_VERSION } from '../../../compute/document-bidi-protocol'
+import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bidi-line'
+import type { LayoutMeasurer } from './document-layout-types'
+import type { DocumentModel } from '../../../domain/model'
+import { layoutDocument } from './document-layout'
+import type { DocumentLayout } from './document-layout-types'
+import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
+import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
+
+export interface DocumentTextPreparationOptions {
+  documentId: string
+  modelRevision: number
+  signal?: AbortSignal
+  isCurrent?(): boolean
+  deadline?: number
+  onMetrics?(result: ComputeResult): void
+  fonts?: DocumentLoadedFontSet
+}
+export class DocumentTextPreparationError extends Error {
+  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentTextPreparationError' }
+}
+interface BidiRequest { key: string; text: string; direction: DocumentTextDirection }
+interface ShapingRequest { key: string; text: string; font: string; direction: 'ltr' | 'rtl'; context: DocumentShapingContext; loaded: DocumentLoadedFont }
+const directionCode = (value: DocumentTextDirection) => value === 'ltr' ? 1 : value === 'rtl' ? 2 : 0
+const bidiKey = (text: string, direction: DocumentTextDirection) => `${direction}\0${text}`
+const utf16 = (text: string) => { const data = new Uint16Array(text.length); for (let index = 0; index < text.length; index++) data[index] = text.charCodeAt(index); return data }
+
+/** Owns bounded reusable results, not a second paragraph engine. Provisional
+ * layouts only discover missing inputs and are discarded before publication. */
+export class DocumentTextPreparation {
+  private readonly client: OfficeComputeClient
+  private readonly ownsClient: boolean
+  private readonly bidi = new Map<string, DocumentBidiParagraph>()
+  private readonly pending = new Map<string, BidiRequest>()
+  private readonly activeKeys = new Set<string>()
+  private readonly shapes = new Map<string, DocumentShapedText | null>()
+  private readonly pendingShapes = new Map<string, ShapingRequest>()
+  private readonly activeShapeKeys = new Set<string>()
+  private fonts?: DocumentLoadedFontSet
+  private residentBytes = 0
+  private disposed = false
+  constructor(client?: OfficeComputeClient, private readonly maximumCacheBytes = 64 * 1024 * 1024) {
+    this.client = client ?? new OfficeComputeClient()
+    this.ownsClient = !client
+  }
+  measurer(base: LayoutMeasurer): LayoutMeasurer {
+    return { ...base, font: font => this.fonts?.resolveFont(font) ?? base.font?.(font) ?? font,
+      measure: (text, font, direction) => base.measure(text, this.fonts?.resolveFont(font) ?? font, direction),
+      bidi: (text, direction = 'auto') => this.paragraph(text, direction),
+      shape: (text, font, direction, context = { before: '', after: '' }) => this.shape(text, font, direction, context) }
+  }
+  private shape(text: string, font: string, direction: 'ltr' | 'rtl', context: DocumentShapingContext): DocumentShapedText | undefined {
+    const loaded = this.fonts?.find(font)
+    if (!loaded || !text.length) return undefined
+    const asset = loaded.asset, key = `${asset.id}\0${asset.sha256}\0${JSON.stringify([asset.features, asset.variations, asset.language])}\0${font}\0${direction}\0${context.before}\0${text}\0${context.after}`
+    this.activeShapeKeys.add(key)
+    if (this.shapes.has(key)) return this.shapes.get(key) ?? undefined
+    this.pendingShapes.set(key, { key, text, font, direction, context, loaded })
+    return undefined
+  }
+  private paragraph(text: string, direction: DocumentTextDirection): DocumentBidiParagraph | undefined {
+    if (this.disposed) throw new DocumentTextPreparationError('DOC_TEXT_DISPOSED', '文档文本准备已释放。')
+    const key = bidiKey(text, direction), ready = this.bidi.get(key)
+    this.activeKeys.add(key)
+    if (ready) return ready
+    if (!text.length) return { text, levels: new Uint8Array(), baseLevels: new Uint8Array(), paragraphLevel: direction === 'rtl' ? 1 : 0 }
+    if (!this.pending.has(key)) this.pending.set(key, { key, text, direction })
+    return undefined
+  }
+  private assertCurrent(options: DocumentTextPreparationOptions): void {
+    if (this.disposed || options.signal?.aborted) throw new DocumentTextPreparationError('DOC_TEXT_CANCELLED', '文档文本准备已取消。')
+    if (options.isCurrent?.() === false) throw new DocumentTextPreparationError('DOC_TEXT_STALE', '文档或输入会话已改变，旧排版结果已失效。')
+    if (options.deadline !== undefined && performance.now() >= options.deadline) throw new DocumentTextPreparationError('DOC_TEXT_TIMEOUT', '文档文本准备超时。')
+  }
+  private reserve(bytes: number): void {
+    for (const [key, cached] of this.bidi) {
+      if (this.residentBytes + bytes <= this.maximumCacheBytes) break
+      if (this.activeKeys.has(key)) continue
+      this.bidi.delete(key); this.residentBytes -= cached.text.length * 4 + key.length * 2 + 64
+    }
+    for (const [key, cached] of this.shapes) {
+      if (this.residentBytes + bytes <= this.maximumCacheBytes) break
+      if (this.activeShapeKeys.has(key)) continue
+      this.shapes.delete(key); this.residentBytes -= (cached?.byteLength ?? 16) + key.length * 2
+    }
+    if (this.residentBytes + bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '当前文档文本与字体塑形超过布局缓存预算。')
+  }
+  async layout<T>(create: (measurer: LayoutMeasurer) => T, base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<T> {
+    this.assertCurrent(options)
+    this.activeKeys.clear()
+    this.activeShapeKeys.clear(); this.fonts = options.fonts
+    const measurer = this.measurer(base)
+    // Generated fields/notes can discover new display paragraphs after pagination.
+    for (let pass = 0; pass < 32; pass++) {
+      this.pending.clear()
+      this.pendingShapes.clear()
+      const candidate = create(measurer)
+      this.assertCurrent(options)
+      if (!this.pending.size && !this.pendingShapes.size) return candidate
+      const requests = [...this.pending.values()]
+      for (let start = 0; start < requests.length;) {
+        this.assertCurrent(options)
+        let end = start, units = 0
+        while (end < requests.length && end - start < 4096 && (units === 0 || units + requests[end]!.text.length <= 262_144)) units += requests[end++]!.text.length
+        const batch = requests.slice(start, end), text = new Uint16Array(units), paragraphs = new Uint32Array(batch.length * 2), directions = new Uint8Array(batch.length)
+        let offset = 0
+        for (const [index, request] of batch.entries()) {
+          text.set(utf16(request.text), offset); paragraphs.set([offset, request.text.length], index * 2); directions[index] = directionCode(request.direction); offset += request.text.length
+        }
+        const result = await this.client.submit({ kind: 'documentBidi', text, paragraphs, directions,
+          params: { unicodeVersion: DOCUMENT_BIDI_UNICODE_VERSION, textUnits: units, paragraphCount: batch.length } },
+        { documentId: options.documentId, modelRevision: options.modelRevision, ownership: 'transfer', priority: 'interactive', signal: options.signal,
+          timeoutMs: options.deadline === undefined ? 30_000 : Math.max(1, options.deadline - performance.now()) }).promise
+        this.assertCurrent(options)
+        if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision || result.output.kind !== 'documentBidi') throw new DocumentTextPreparationError('DOC_TEXT_PROTOCOL', '双向文本结果上下文不匹配。')
+        options.onMetrics?.(result)
+        offset = 0
+        for (const [index, request] of batch.entries()) {
+          const length = request.text.length, entry: DocumentBidiParagraph = { text: request.text, levels: result.output.levels.slice(offset, offset + length),
+            baseLevels: result.output.baseLevels.slice(offset, offset + length), paragraphLevel: result.output.paragraphLevels[index]! }
+          const bytes = length * 4 + request.key.length * 2 + 64
+          if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段双向文本超过布局缓存预算。')
+          // Active inputs are pinned, so eviction cannot cycle this layout.
+          this.reserve(bytes)
+          this.bidi.set(request.key, entry); this.residentBytes += bytes; offset += length
+        }
+        start = end
+        await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
+      }
+      for (const request of this.pendingShapes.values()) {
+        this.assertCurrent(options)
+        const fontSize = Number(/([\d.]+)px/u.exec(request.font)?.[1]), source = request.context.before + request.text + request.context.after,
+          text = utf16(source), segments = new Uint32Array([request.context.before.length, request.text.length, request.direction === 'rtl' ? 1 : 0]),
+          fontBytes = request.loaded.bytes.slice(), asset = request.loaded.asset
+        const result = await this.client.submit({ kind: 'documentShaping', text, segments, fontBytes,
+          params: { textUnits: source.length, segmentCount: 1, fontBytesLength: fontBytes.length, faceIndex: 0, fontSizePx: fontSize,
+            ...(asset.language ? { language: asset.language } : {}), ...(asset.features ? { features: asset.features } : {}),
+            ...(asset.variations ? { variations: asset.variations } : {}) } },
+        { documentId: options.documentId, modelRevision: options.modelRevision, ownership: 'transfer', priority: 'interactive', signal: options.signal,
+          timeoutMs: options.deadline === undefined ? 30_000 : Math.max(1, options.deadline - performance.now()) }).promise
+        this.assertCurrent(options)
+        if (result.documentId !== options.documentId || result.modelRevision !== options.modelRevision || result.output.kind !== 'documentShaping') throw new DocumentTextPreparationError('DOC_TEXT_PROTOCOL', '字体塑形结果上下文不匹配。')
+        options.onMetrics?.(result)
+        // A font without the requested glyph or an outline is rendered by the
+        // browser as a complete directional run, including native color fonts.
+        const shaped = result.output.missingGlyphs || result.output.missingOutlines ? null
+          : documentShapedText(result.output, request.text, request.context.before.length, request.font, request.direction, base)
+        const bytes = (shaped?.byteLength ?? 16) + request.key.length * 2
+        if (bytes > this.maximumCacheBytes) throw new DocumentTextPreparationError('DOC_TEXT_MEMORY_LIMIT', '单段字体塑形超过布局缓存预算。')
+        this.reserve(bytes)
+        this.shapes.set(request.key, shaped); this.residentBytes += bytes
+        await new Promise<void>(resolve => setTimeout(resolve, 0)); this.assertCurrent(options)
+      }
+    }
+    throw new DocumentTextPreparationError('DOC_TEXT_LAYOUT_UNSTABLE', '动态字段与双向排版未在32轮内收敛。')
+  }
+  clear(): void { this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); if (this.ownsClient) this.client.dispose() }
+}
+
+export async function prepareDocumentTextLayout(model: DocumentModel, base: LayoutMeasurer,
+  options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
+  const preparation = new DocumentTextPreparation()
+  try { return await preparation.layout(measurer => layoutDocument(model, measurer), base, options) }
+  finally { preparation.dispose() }
+}

@@ -278,7 +278,7 @@ fn odt_defaults_from_model(model: &DocModel) -> Result<DocumentDefaultStylePaylo
         ..Default::default()
     };
     Ok(DocumentDefaultStylePayload {
-        version: 1, text: definition.run_style.clone(), paragraph: Some(paragraph), word_wrap: None,
+        version: 1, text: definition.run_style.clone(), paragraph: Some(paragraph), word_wrap: None, direction: None,
     })
 }
 

@@ -28,7 +28,8 @@ import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRan
 export interface SheetClipboardUiContext extends SheetClipboardHostContext {
   userId(): string
   finishEdit(): boolean
-  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
+  prepareObjectView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
   applyView(view: ExcelWorkbookView): void
   selection(ranges: CellRange[]): void
   changed(options: { prepared: true; syncSelection?: boolean; current: () => boolean }): void
@@ -272,7 +273,9 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     for (const range of ranges) assertUiPermission(host, commandId, undefined, undefined, { unitId: host.unitId, sheetId: host.sheetId, range })
   }
   function publishStandaloneObjects(host: SheetClipboardHost, model: SheetClipboardHost['model'], task: number): boolean {
-    const next = context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
+    // Floating image containers do not change cell formulas. Keep native copy/cut
+    // event publication synchronous; cell paste waits for the full candidate below.
+    const view = toExcelWorkbookView(model), next = context.prepareObjectView?.(view, cloneModel(host.view)) ?? view
     if (!host.current() || task !== requestNumber) return false
     if (host.view.id === undefined) delete next.id
     else next.id = host.view.id
@@ -349,8 +352,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         && JSON.stringify(context.range()) === selection, task)
     }
   }
-  function pasteStandalone(host: SheetClipboardHost, snapshot: SheetClipboardSnapshot | undefined, mode: SheetPasteMode,
-    task: number, recent?: StandaloneRecentPaste): SheetClipboardPasteResult {
+  async function pasteStandalone(host: SheetClipboardHost, snapshot: SheetClipboardSnapshot | undefined, mode: SheetPasteMode,
+    task: number, recent?: StandaloneRecentPaste): Promise<SheetClipboardPasteResult> {
     if (!snapshot) return { accepted: false, changed: false, ranges: [], issues: [], reason: 'empty-clipboard' }
     if (task !== requestNumber || !host.current()) return stalePaste()
     const model = cloneModel(host.model)
@@ -388,7 +391,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (sameRange(context.range(), result.ranges.at(-1))) focusWhenCurrent(host, () => host.current() && host.selectionUnchanged(), task)
       return result
     }
-    const next = context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
+    const next = await context.prepareView(toExcelWorkbookView(model), cloneModel(host.view))
     if (!host.current() || task !== requestNumber) return stalePaste()
     if (host.view.id === undefined) delete next.id
     else next.id = host.view.id
@@ -414,9 +417,9 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     }
     return result
   }
-  function paste(host: SheetClipboardHost, commandId: string, mode: SheetPasteMode, task: number,
+  async function paste(host: SheetClipboardHost, commandId: string, mode: SheetPasteMode, task: number,
     content?: SheetSystemClipboardContent, clipboardId?: string, value?: string, explicitClipboardId?: string,
-    type?: SheetClipboardCommandInput['type']): SheetClipboardPasteResult {
+    type?: SheetClipboardCommandInput['type']): Promise<SheetClipboardPasteResult> {
     if (!host.current() || task !== requestNumber) return stalePaste()
     const objectClipboard = imageSource(content, content === undefined ? clipboardId : explicitClipboardId)
     if (objectClipboard) {
@@ -549,7 +552,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
           const standalone = standaloneRecent.value
           result = standalone && standalone.view === host.view && standalone.signature === JSON.stringify(host.view)
             && (input.clipboardId === undefined || input.clipboardId === standalone.clipboard.id)
-            ? pasteStandalone(host, standalone.clipboard, mode, task, standalone)
+            ? await pasteStandalone(host, standalone.clipboard, mode, task, standalone)
             : { accepted: false, changed: false, ranges: [], issues: [], reason: 'stale-paste' }
         }
         if (host.sameTarget()) report(result)
@@ -568,7 +571,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (content?.files?.length && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return pasteFiles(host, content.files, task)
       if (content?.html && /<img\b/i.test(content.html)) content = await prepareContent(host, content, task)
       if (!host.current() || task !== requestNumber) return stalePaste()
-      const result = paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)
+      const result = await paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)
       if (host.sameTarget()) report(result)
       return result
     } catch (error) {
@@ -609,13 +612,13 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     try {
       const content: SheetSystemClipboardContent | undefined = event.clipboardData ? { text: event.clipboardData.getData('text/plain'), html: event.clipboardData.getData('text/html'),
         files: Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/')) } : undefined
-      const apply = (prepared: SheetSystemClipboardContent | undefined) => {
-        const result = paste(host, 'sheet.command.paste', mode, task, prepared, clipboardStore().imageClipboard?.id ?? clipboardStore().clipboard?.id)
+      const apply = async (prepared: SheetSystemClipboardContent | undefined): Promise<void> => {
+        const result = await paste(host, 'sheet.command.paste', mode, task, prepared, clipboardStore().imageClipboard?.id ?? clipboardStore().clipboard?.id)
         if (host.sameTarget() && task === requestNumber) report(result)
       }
       if (content?.files?.length && !imageSource(content) && (mode === 'all' || mode === 'exceptBorders')) void pasteFiles(host, content.files, task).catch(failed)
       else if (content?.html && /<img\b/i.test(content.html)) void prepareContent(host, content, task).then(apply).catch(failed)
-      else apply(content)
+      else void apply(content).catch(failed)
     } catch (error) { failed(error) }
   }
   function handleClipboardKeydown(event: KeyboardEvent): boolean {

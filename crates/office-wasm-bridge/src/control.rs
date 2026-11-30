@@ -61,6 +61,8 @@ pub enum TaskKind {
     ValidationListQuery,
     Layout,
     DocumentSearch,
+    DocumentBidi,
+    DocumentShaping,
     FormulaNumeric,
     FormulaRecalculation,
 }

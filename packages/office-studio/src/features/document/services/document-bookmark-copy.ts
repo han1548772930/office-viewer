@@ -23,7 +23,12 @@ export function copyDocumentBookmarkContent(metadata: Record<string, unknown> | 
   if (!bookmarks.length) return metadata ? cloneModel(metadata) : undefined
   const names = new Map<string, string>(), copiedNames = new Map<string, string>(), ids = new Map<string, string>()
   for (const bookmark of bookmarks) {
-    const id = identityMap?.get(bookmark.id) ?? documentId('bookmark')
+    let id = identityMap?.get(bookmark.id)
+    if (id === undefined) {
+      let attempts = 0
+      do { if (++attempts > 100_000) throw new RangeError('复制书签身份超过分配预算。'); id = documentId('bookmark') } while (claimed.has(id))
+    }
+    claimed.add(id)
     ids.set(bookmark.id, id); identityMap?.set(bookmark.id, id)
     const publicAlias = bookmark.metadata?.nameContract === 'univer', limit = publicAlias ? 256 : 40
     const normalized = publicAlias ? bookmark.name : bookmark.name.normalize('NFC').replace(/[^\p{L}\p{N}_]/gu, '_')

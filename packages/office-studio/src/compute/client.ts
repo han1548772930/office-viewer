@@ -5,6 +5,9 @@ import type { ComputeContext, ComputeProgress, ComputeResult, ComputeTask } from
 import { cloneTask, estimateTaskMemory, taskViews, transferTaskBuffers, validateTask } from './tasks.ts'
 import { createWasmTaskControl, matchesWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../platform/wasm/task-protocol.ts'
+import type { FormulaCustomCallPacket, FormulaCustomResultPacket } from './formula-custom-protocol.ts'
+import { customResultViews } from './formula-custom-codec.ts'
+import { readFormulaValueBuffer } from './formula-value-buffer.ts'
 
 export type ComputeWorkerPort = Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror'> & Partial<Pick<Worker, 'onmessageerror'>>
 export interface ComputeClientOptions {
@@ -26,6 +29,7 @@ export interface SubmitComputeOptions {
   signal?: AbortSignal
   timeoutMs?: number
   onProgress?: (progress: ComputeProgress) => void
+  onFormulaFunction?: (call: FormulaCustomCallPacket, context: ComputeContext & { signal: AbortSignal }) => Promise<FormulaCustomResultPacket>
 }
 export interface ComputeJob { requestId: string; promise: Promise<ComputeResult>; cancel(): void }
 interface PendingJob extends ComputeContext {
@@ -37,6 +41,8 @@ interface PendingJob extends ComputeContext {
   resolve(value: ComputeResult): void; reject(error: ComputeError): void
   settled: boolean; deadline?: ReturnType<typeof setTimeout>
   removeAbort?: () => void
+  functionController: AbortController
+  functionCalls: Set<number>
 }
 
 function validDuration(value: number): boolean { return Number.isFinite(value) && value > 0 && value <= 2_147_483_647 }
@@ -125,10 +131,11 @@ export class OfficeComputeClient {
         maxInputBytes: this.memoryBudget, maxOutputBytes: this.memoryBudget, maxWorkingBytes: this.memoryBudget,
       })
       const job: PendingJob = { requestId, documentId: options.documentId, modelRevision: options.modelRevision, control, task: ownedTask,
-        options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
+        options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'documentBidi' || ownedTask.kind === 'documentShaping' ? ownedTask.params.textUnits
+          : ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaRecalculation' ? ownedTask.params.sourceCells
           : ownedTask.kind === 'formulaNumeric' ? ownedTask.left.length : ownedTask.values.length,
-        progressUnits: progressUnits(ownedTask), submittedAt }
+        progressUnits: progressUnits(ownedTask), submittedAt, functionController: new AbortController(), functionCalls: new Set() }
       this.setDocumentRevision(options.documentId, options.modelRevision)
       if (options.signal) {
         const signal = options.signal
@@ -201,6 +208,30 @@ export class OfficeComputeClient {
     // Late events from an already completed request cannot complete the active job.
     if (isRecord(data.context) && typeof data.context.requestId === 'string' && data.context.requestId !== job.requestId) return
     if (!matchesWasmTaskControl(data.context, job.control)) { protocolFailure(); return }
+    if (data.type === 'formula-function') {
+      if ((job.control.kind !== 'formulaRecalculation' && job.control.kind !== 'formulaBatch')
+        || !Number.isSafeInteger(data.callId) || Number(data.callId) < 1 || job.functionCalls.has(Number(data.callId))
+        || !isRecord(data.call) || !readFormulaValueBuffer(data.call.data, this.memoryBudget)
+        || !(data.call.statePositions instanceof Uint32Array) || !job.options.onFormulaFunction) { protocolFailure(); return }
+      if (job.settled || !this.isCurrent(job)) return
+      const callId = Number(data.callId), worker = this.worker
+      job.functionCalls.add(callId)
+      const current = () => this.worker === worker && this.active === job && !job.settled && this.isCurrent(job)
+      void (async () => {
+        try {
+          // The feature callback validates the full bound AST and typed slices.
+          const result = await job.options.onFormulaFunction!(data.call as unknown as FormulaCustomCallPacket,
+            { requestId: job.requestId, documentId: job.documentId, modelRevision: job.modelRevision, signal: job.functionController.signal })
+          if (!current()) return
+          if (!readFormulaValueBuffer(result.data, this.memoryBudget)) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '自定义函数返回缓冲区无效')
+          worker?.postMessage({ type: 'formula-function-result', context: job.control, callId, result },
+            customResultViews(result).map(view => view.buffer as ArrayBuffer))
+        } catch (error) {
+          if (current()) worker?.postMessage({ type: 'formula-function-error', context: job.control, callId, error: normalizeComputeError(error).toJSON() })
+        } finally { job.functionCalls.delete(callId) }
+      })()
+      return
+    }
     if (data.type === 'progress') {
       const progress = readProgress(data, job, job.progressUnits)
       if (!progress) { protocolFailure(); return }
@@ -252,7 +283,7 @@ export class OfficeComputeClient {
   private finishActive(): void {
     clearTimeout(this.cancellationTimer); this.active = null; this.dispatch()
   }
-  private cleanupJob(job: PendingJob): void { clearTimeout(job.deadline); job.removeAbort?.() }
+  private cleanupJob(job: PendingJob): void { clearTimeout(job.deadline); job.removeAbort?.(); job.functionController.abort(); job.functionCalls.clear() }
   private rejectJob(job: PendingJob, error: ComputeError): void {
     if (!job.settled) { job.settled = true; this.cleanupJob(job); job.reject(error) }
   }

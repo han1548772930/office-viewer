@@ -15,6 +15,8 @@ mod default_style;
 use default_style::RunDefaultEffects;
 #[path = "docx_story.rs"]
 mod story_writer;
+#[path = "docx_story_owners.rs"]
+mod story_owners;
 #[path = "docx_watermark.rs"]
 mod watermark_writer;
 #[path = "docx_shapes.rs"]
@@ -28,6 +30,8 @@ mod section_geometry;
 #[path = "docx_text_fields.rs"]
 mod text_fields;
 use text_fields::TextFieldPlan;
+#[path = "docx_bookmarks.rs"]
+mod bookmark_writer;
 #[path = "docx_table.rs"]
 mod table_writer;
 #[path = "docx_block_hosts.rs"]
@@ -248,9 +252,11 @@ struct WriteContext<'a> {
     current_section: String,
     run_defaults: RunDefaultEffects,
     story_defaults: Value,
+    story_owners: story_owners::Plan,
     next_story_control: u32,
     source_styles: source_styles::SourceStyles,
     text_fields: TextFieldPlan,
+    bookmarks: bookmark_writer::Plan,
     tables: table_writer::TableWriteState,
     custom_xml_stores: BTreeSet<String>,
     table_host_widths: HashMap<String,i64>,
@@ -380,9 +386,10 @@ impl<'a> WriteContext<'a> {
             let href = run_link(run);
             if let Some(href) = href {
                 if let Some(bookmark) = href.strip_prefix('#') {
+                    let bookmark = self.bookmarks.names.hyperlink_anchor(bookmark)?;
                     result.push_str(&format!(
                         "<w:hyperlink w:anchor=\"{}\" w:history=\"1\">{fragments}</w:hyperlink>",
-                        xml_attribute(bookmark)
+                        xml_attribute(&bookmark)
                     ));
                 } else if href.starts_with("https://")
                     || href.starts_with("http://")
@@ -471,6 +478,11 @@ impl<'a> WriteContext<'a> {
             if control.start_boundary() > control.end_boundary() { return Err(ExportError::invalid("内容控件的注释引用端点顺序相反。")); }
         }
         let mut events = Vec::<(usize, usize, u8, std::cmp::Reverse<(u8, usize, usize)>, i64, String, EventScope)>::new();
+        for event in self.bookmarks.take_boundaries(&block_id, &self.relationship_owner)? {
+            let rank = boundary_rank(event.offset, Some(event.rank))?;
+            events.push((event.offset, rank, event.priority, std::cmp::Reverse(event.containing),
+                event.order, event.xml, EventScope::Marker));
+        }
         for (order, event) in self.physical_watermarks.remove(&block_id).unwrap_or_default().into_iter().enumerate() {
             if event.owner != self.relationship_owner { return Err(ExportError::invalid("Physical page watermark paragraph has a different native owner.")); }
             let offset = prefix_length.checked_add(event.offset).ok_or_else(|| ExportError::invalid("Physical page watermark offset overflow."))?;
@@ -785,7 +797,8 @@ impl<'a> WriteContext<'a> {
                 let refs = self.section_header_footer_refs.get(&section);
                 let properties = section_properties_with_headers(self.page, (value!="unspecified").then_some(value.as_str()), refs);
                 self.current_section = string(get(block, "id")).unwrap_or_default();
-                Ok(format!("<w:p><w:pPr>{properties}</w:pPr></w:p>"))
+                let paragraph_id = self.story_owners.paragraph_id(&self.current_section).map(|id|format!(" w14:paraId=\"{id}\"")).unwrap_or_default();
+                Ok(format!("<w:p{paragraph_id}><w:pPr>{properties}</w:pPr></w:p>"))
             }
             _ => self.paragraph(block, false),
         }
@@ -865,6 +878,14 @@ impl<'a> WriteContext<'a> {
         for (field, tag) in [("wordWrap", "wordWrap"), ("snapToGrid", "snapToGrid")] {
             if let Some(value) = get(style, field).as_bool() {
                 properties.push_str(&format!("<w:{tag} w:val=\"{}\"/>", u8::from(value)));
+            }
+        }
+        if let Some(direction) = get(style, "direction").as_str() {
+            match direction {
+                "rtl" => properties.push_str("<w:bidi w:val=\"1\"/>"),
+                "ltr" => properties.push_str("<w:bidi w:val=\"0\"/>"),
+                "auto" => {},
+                _ => return Err(ExportError::invalid("DOCX_PARAGRAPH_DIRECTION_INVALID: unknown paragraph direction.")),
             }
         }
         let align = match string(get(style, "align")).unwrap_or_default().as_str() {
@@ -1535,6 +1556,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         let unmapped = get(native_controls, "unmapped").as_array().ok_or_else(|| ExportError::invalid("DOCX native content-control provenance has an invalid retained range list"))?;
         if !unmapped.is_empty() { return Err(ExportError::invalid("DOCX_SDT_UNMAPPED: native content-control structure is retained; complete its editable range mapping before DOCX export")); }
     }
+    let native_story_owners = get(get(&model, "metadata"), "nativeStoryOwnerSource");
+    if !native_story_owners.is_null() {
+        let unmapped = get(native_story_owners, "unmapped").as_array().ok_or_else(|| ExportError::invalid("DOCX native story owner provenance has an invalid retained association list"))?;
+        if !unmapped.is_empty() { return Err(ExportError::invalid("DOCX_STORY_OWNER_UNMAPPED: retained native story associations have no proven current editable owner")); }
+    }
     let legacy_source = legacy_source::prepare(&model)?;
     let custom_xml = custom_xml::prepare(&model)?;
     let generated_styles = default_style::styles_xml(&model, styles_xml())?;
@@ -1614,9 +1640,11 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         current_section: "first".to_owned(),
         run_defaults,
         story_defaults: story_writer::default_style(&model),
+        story_owners: story_owners::Plan::new(blocks)?,
         next_story_control: 1_073_741_824,
         source_styles: source_styles::SourceStyles::new(&model, generated_styles)?,
         text_fields: TextFieldPlan::default(),
+        bookmarks: bookmark_writer::Plan::default(),
         tables: table_writer::TableWriteState::default(),
         custom_xml_stores: custom_xml.stores.clone(),
         table_host_widths: prepared.table_host_widths,
@@ -1641,7 +1669,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     context.warnings.append(&mut context.preserved_markers.warnings);
     context.sequences = prepare_sequence_groups(&block_groups, &context.list_ids, &context.numbering, &numbering_xml, &context.preserved_markers)?;
     context.warnings.append(&mut context.sequences.warnings);
+    context.bookmarks = bookmark_writer::Plan::prepare(&model, blocks, &auxiliary, &notes)?;
     context.text_fields = TextFieldPlan::prepare_groups(&mut context, &block_groups)?;
+    context.bookmarks.allocate(&mut context.sequences.next_bookmark)?;
     let has_text_fields = context.text_fields.has_fields;
     let has_different_odd_even =
         prepare_section_header_footers(&mut context, section_header_footers, get(&model, "sectionSetup"), get(&model, "noteSettings"), blocks, &geometry, &mut watermarks)?;
@@ -1708,6 +1738,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     control_writer::write_sources(&mut context)?;
     let fields = std::mem::take(&mut context.text_fields);
     fields.write_identities(&mut context)?;
+    let bookmarks = std::mem::take(&mut context.bookmarks);
+    bookmarks.write_sources(&mut context)?;
+    let story_owners = std::mem::take(&mut context.story_owners);
+    story_owners.write(&mut context)?;
     let declared_control_ids = get(&model, "contentControls").as_array().into_iter().flatten()
         .filter_map(|control| get(control, "id").as_str()).collect::<BTreeSet<_>>();
     let written_controls = context.used_controls.iter().filter(|id| declared_control_ids.contains(id.as_str())).count();
@@ -1886,6 +1920,17 @@ fn prepare_section_header_footers(
             ("footer", "even", "evenPageFooter", REL_FOOTER, FOOTER_CONTENT_TYPE),
         ] {
             let linked = section_index > 0 && get(story_links, field_name).as_bool().unwrap_or(legacy_linked);
+            if linked {
+                let text = string(get(value, field_name)).unwrap_or_default();
+                let fields = page_fields_for_story(value, field_name);
+                let content = get(get(value, "storyContent"), field_name);
+                if !content.is_null() || !text.is_empty() || !fields.is_empty() {
+                    let path = context.story_owners.part_name(story)?;
+                    story_writer::write_story(context, &path, content_type, story, &text, &fields, content)?;
+                    let relationship = context.relationship(relationship_type, path.strip_prefix("word/").unwrap_or(&path), false)?;
+                    context.story_owners.record(section_id, field_name, path, relationship)?;
+                }
+            }
             if story == "header" && materialize_headers {
                 let part_number = next_part;
                 let path = format!("word/header{part_number}.xml");

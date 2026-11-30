@@ -7,7 +7,7 @@ import { cloneDocumentInputLocation, cloneDocumentInputMarks, cloneDocumentInput
   type DocumentInputLocation, type DocumentInputSession } from '../model/document-input-session.ts'
 import { rebaseDocumentTableViewSelection } from '../model/document-table-selection.ts'
 import { sameDocumentBlockHost } from '../model/document-block-host.ts'
-import { documentModelForBlockHost } from '../services/document-block-host.ts'
+import { documentModelForBlockHost, documentModelForStoredBlockHost } from '../services/document-block-host.ts'
 import { normalizeDocumentHeadingSelection } from '../headings/heading-collapse'
 
 /** Typing preferences belong to a document session and never enter its content snapshot or undo stack. */
@@ -60,8 +60,9 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     let currentScope = model, previousScope = previousModel
     if (host) {
       try {
-        currentScope = documentModelForBlockHost(model, host)
-        previousScope = previousModel ? documentModelForBlockHost(previousModel, host) : undefined
+        const scoped = previous.location.stored ? documentModelForStoredBlockHost : documentModelForBlockHost
+        currentScope = scoped(model, host)
+        previousScope = previousModel ? scoped(previousModel, host) : undefined
       } catch (error) {
         if (error instanceof RangeError || error instanceof TypeError) return invalidate(unitId)
         throw error
@@ -79,7 +80,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     const sanitized = sanitizeDocumentInputSelection(currentScope, {
       anchor: { ...selection.anchor }, focus: { ...selection.focus }, ...(view ? { tableSelection: view } : {}),
     })
-    const location: DocumentInputLocation = { kind: 'body', ...(host ? { host: { ...host } } : {}),
+    const location: DocumentInputLocation = { kind: 'body', ...(host ? { host: { ...host } } : {}), ...(previous.location.stored ? { stored: true as const } : {}),
       selection: host ? sanitized : normalizeDocumentHeadingSelection(currentScope, sanitized) }
     if (sameDocumentInputLocation(previous.location, location)) return false
     const source = revalidatedSources.get(unitId)
@@ -96,7 +97,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     if (!previous || previous.generation !== generation
       || (previous.valid ? modelRevision !== previous.modelRevision || documentInputLocationCollapsed(previous.location) : modelRevision !== previous.modelRevision + 1)
       || !documentInputLocationCollapsed(location) || previous.location.kind !== location.kind
-      || location.kind === 'body' && (previous.location.kind !== 'body' || !sameDocumentBlockHost(previous.location.host, location.host))
+      || location.kind === 'body' && (previous.location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))
       || location.kind === 'story' && (previous.location.kind !== 'story' || previous.location.range.sectionId !== location.range.sectionId
         || previous.location.range.story !== location.range.story)) return false
     advances.set(unitId, { location: cloneDocumentInputLocation(location), modelRevision, generation,
@@ -119,7 +120,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
     const previous = read(unitId)
     if (previous?.generation !== generation || previous && (previous.valid || previous.modelRevision >= modelRevision)
       || !documentInputLocationCollapsed(location)
-      || previous?.location.kind === 'body' && (location.kind !== 'body' || !sameDocumentBlockHost(previous.location.host, location.host))) return false
+      || previous?.location.kind === 'body' && (location.kind !== 'body' || previous.location.stored !== location.stored || !sameDocumentBlockHost(previous.location.host, location.host))) return false
     const preparedMarks = mergeDocumentInputMarks({}, marks)
     advances.delete(unitId)
     revalidatedSources.delete(unitId)
@@ -138,7 +139,7 @@ export const useDocumentInputStore = defineStore('document-input', () => {
       || location.kind !== source.location.kind
       || !sourceLocation || !sameDocumentInputLocation(sourceLocation, source.location) || !sameDocumentInputMarks(previous.marks, source.marks)) return false
     if (location.kind === 'story' && source.location.kind === 'story' && !sameDocumentInputLocation(location, source.location)) return false
-    if (location.kind === 'body' && source.location.kind === 'body' && !sameDocumentBlockHost(location.host, source.location.host)) return false
+    if (location.kind === 'body' && source.location.kind === 'body' && (location.stored !== source.location.stored || !sameDocumentBlockHost(location.host, source.location.host))) return false
     if (!allowBodyTargetRelocation && location.kind === 'body' && source.location.kind === 'body'
       && (!sameTarget(location.selection.anchor, source.location.selection.anchor) || !sameTarget(location.selection.focus, source.location.selection.focus))) return false
     advances.delete(unitId)

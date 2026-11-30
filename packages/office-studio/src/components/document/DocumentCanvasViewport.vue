@@ -6,7 +6,7 @@ import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
-import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocument, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
+import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocument, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
@@ -40,7 +40,7 @@ import { assertDocumentTextSelectionEditable } from '../../features/document/ser
 import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import DocumentTableOverlay from './DocumentTableOverlay.vue'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
-import { documentModelForBlockHost } from '../../features/document/services/document-block-host'
+import { documentModelForBlockHost, documentModelForStoredBlockHost } from '../../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../../features/document/layout/document-auxiliary-layout'
 import { layoutDocumentBlockHostInspection } from '../../features/document/layout/document-block-host-inspection'
 import DocumentContentControlOverlay from './DocumentContentControlOverlay.vue'
@@ -84,9 +84,12 @@ import {documentShapeCanvasHandles} from '../../features/document/controllers/do
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
+import { DocumentTextPreparation } from '../../features/document/layout/document-text-preparation'
+import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
+import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 
 const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo }>()
-const readOnly = computed(() => props.permissionContext?.readOnly === true)
+const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
   'clipboard-copy': [transfer: DataTransfer, cut: boolean]
@@ -348,12 +351,18 @@ let viewportRestoreVersion = 0
 let pendingContentControlFocus: DocumentContentControlFocusToken | undefined
 let measurer = createTextMeasurer()
 let layoutGeneration = 0
+const textPreparation = new DocumentTextPreparation()
+let layoutController: AbortController | undefined
+let layoutSource: DocumentModel | undefined
+let resourceDocumentId: string | undefined
+let fontRegistry: DocumentFontRegistry | undefined
+let glyphRaster: DocumentGlyphRasterOwner | undefined
 let fontVersion = 0
 let fontSet: FontFaceSet | undefined
 let fontsReady = false
 function publishLayoutState(complete = false) {
   emit('layout-state', { source: displayModel.value, layoutGeneration, fontVersion,
-    complete: complete && active && !disposed && !preview.value && !composing.value && !storyComposing.value
+    complete: complete && layoutSource === displayModel.value && active && !disposed && !preview.value && !composing.value && !storyComposing.value
       && !inspectionActive.value && fontsReady && fontSet?.status !== 'loading',
     layout: sourceLayout.value, engine: 'main-thread' })
 }
@@ -361,6 +370,7 @@ function fontsLoading() { fontVersion++; fontsReady = false; publishLayoutState(
 function fontsChanged() {
   fontVersion++; fontsReady = fontSet?.status !== 'loading'
   // Widths cached for fallback fonts cannot serve a new font generation.
+  measurer.dispose?.()
   measurer = createTextMeasurer(hostRef.value?.ownerDocument)
   if (!disposed && active) { shapeRaster.invalidate(); chartRender.invalidate(); relayout() }
 }
@@ -384,8 +394,8 @@ function storyFocusChanged(event: FocusEvent) {
   else requestDraw()
 }
 const displayModel = computed(() => preview.value ?? props.model)
-const editingModel = computed(() => props.host ? documentModelForBlockHost(props.model, props.host) : props.model)
-const displayEditingModel = computed(() => props.host ? documentModelForBlockHost(displayModel.value, props.host) : displayModel.value)
+const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
+const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(layout.value, props.host))
 const sourceEditingLayout = computed(() => documentLayoutForBlockHost(sourceLayout.value, props.host))
 const selectedImageIds = computed(() => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []))
@@ -712,6 +722,7 @@ onActivated(() => { active = true; contentControlActive.value = true; void nextT
 onDeactivated(() => {
   clearHyperlinkHover()
   active = false
+  layoutController?.abort(); layoutController = undefined
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
   nextPasteMode = 'source'
@@ -742,7 +753,10 @@ onDeactivated(() => {
 onMounted(async () => {
   if (!hostRef.value || !scrollRef.value) return
   fontSet = hostRef.value.ownerDocument.fonts
-  measurer = createTextMeasurer(hostRef.value.ownerDocument)
+  fontRegistry = new DocumentFontRegistry(hostRef.value.ownerDocument)
+  glyphRaster = new DocumentGlyphRasterOwner(hostRef.value.ownerDocument)
+  resourceDocumentId = props.model.id
+  measurer.dispose?.(); measurer = createTextMeasurer(hostRef.value.ownerDocument)
   fontsReady = !fontSet
   fontSet?.addEventListener('loading', fontsLoading)
   fontSet?.addEventListener('loadingdone', fontsChanged)
@@ -766,6 +780,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  layoutController?.abort(); layoutController = undefined; textPreparation.dispose()
+  fontRegistry?.dispose(); glyphRaster?.dispose(); fontRegistry = undefined; glyphRaster = undefined
+  measurer.dispose?.()
   clearHyperlinkHover()
   cancelDrawingGesture();cancelShapeGesture()
   publishLayoutState()
@@ -820,11 +837,44 @@ function onViewportResize() {
 }
 
 function relayout() {
-  if (disposed) return
+  if (disposed || !active || !hostRef.value) return
   layoutGeneration++
+  layoutController?.abort()
+  const controller = new AbortController(), generation = layoutGeneration, source = displayModel.value,
+    sourceModel = props.model, inspection = inspectionActive.value ? props.inspectionHost : undefined, fontGeneration = fontVersion
+  layoutController = controller
+  if (resourceDocumentId !== sourceModel.id) {
+    fontRegistry?.dispose(); glyphRaster?.dispose(); textPreparation.clear()
+    fontRegistry = new DocumentFontRegistry(hostRef.value.ownerDocument)
+    glyphRaster = new DocumentGlyphRasterOwner(hostRef.value.ownerDocument)
+    resourceDocumentId = sourceModel.id; layoutSource = undefined; sourceLayout.value = emptyLayout()
+    for (const image of images.values()) { image.onload = null; image.onerror = null; image.src = '' }
+    images.clear()
+    surface?.render({ width: viewport.value.width, height: viewport.value.height, background: token.value.colorBgLayout, commands: [] })
+  }
+  const registry = fontRegistry ??= new DocumentFontRegistry(hostRef.value.ownerDocument)
   publishLayoutState()
-  sourceLayout.value = inspectionActive.value ? layoutDocumentBlockHostInspection(displayModel.value, props.inspectionHost!, measurer)
-    : layoutDocument(displayModel.value, measurer)
+  const current = () => !disposed && active && !controller.signal.aborted && generation === layoutGeneration && source === displayModel.value
+    && sourceModel === props.model && fontGeneration === fontVersion
+  void registry.prepare(source, { signal: controller.signal, isCurrent: current }).then(fonts => {
+    if (!current()) return undefined
+    // This compute revision identifies the display-layout generation, including
+    // composition previews; it is not the persisted content revision.
+    return textPreparation.layout(prepared => inspection ? layoutDocumentBlockHostInspection(source, inspection, prepared)
+      : layoutDocument(source, prepared), measurer, { documentId: sourceModel.id ?? 'docs-layout', modelRevision: generation,
+        signal: controller.signal, isCurrent: current, fonts })
+  }).then(prepared => {
+    if (!prepared || !current()) return
+    layoutController = undefined; layoutSource = source; sourceLayout.value = prepared
+    publishPreparedLayout(source, generation)
+  }).catch(cause => {
+    if (!current()) return
+    layoutController = undefined; publishLayoutState()
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  })
+}
+
+function publishPreparedLayout(source: DocumentModel, generation: number) {
   codeScrollOffsets.value = clampDocumentCodeScrollOffsets(sourceLayout.value, codeScrollOffsets.value)
   const layoutImages = [...layout.value.images, ...(layout.value.auxiliaryContent ?? []).flatMap(content => content.images),
     ...(layout.value.noteDecorations ?? []).flatMap(content => content.images)]
@@ -845,10 +895,10 @@ function relayout() {
     images.set(image.src, source)
     source.src = image.src
   }
-  emit('layout', sourceLayout.value, displayModel.value)
+  emit('layout', sourceLayout.value, source)
   publishLayoutState(true)
   publishViewport('layout')
-  void nextTick(() => { if (!disposed) syncViewport('layout') })
+  void nextTick(() => { if (!disposed && active && layoutSource === displayModel.value && generation === layoutGeneration) syncViewport('layout') })
   requestDraw()
 }
 
@@ -856,7 +906,9 @@ function requestDraw() {
   if (frame || disposed || !active) return
   frame = requestAnimationFrame(() => {
     frame = 0
+    if (layoutSource !== displayModel.value) return
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
+      glyphRaster,
       authorWatermarks: authorWatermarkCanvas.sources.value,
       shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
       charts: chartRender.sources.value,
@@ -1589,6 +1641,8 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
   } else if (direction === 'left' || direction === 'right') {
     const text = runText(runsForTarget(model, point))
     const offsets = byWord ? [...Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text), (part) => part.index), text.length] : graphemeOffsets(text)
+    const visual = documentVisualHorizontalNavigation(editingLayout.value, point, direction, byWord ? new Set(offsets) : undefined)
+    if (visual) { select({ anchor: extend ? props.selection.anchor : visual, focus: visual }); return }
     const offset = direction === 'left' ? offsets.filter((value) => value < point.offset).at(-1) : offsets.find((value) => value > point.offset)
     if (offset != null) point.offset = offset
     else {

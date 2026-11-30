@@ -10,6 +10,9 @@ import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, L
 import type { DocumentTextLayoutDisplay } from './document-layout-types'
 import { documentShapeGlyph, documentShapeInlinePrimary } from './document-shape-layout'
 import {documentChartGlyph} from './document-chart-layout'
+import { documentBidiInvisible, documentBidiVisualOrder, type DocumentTextDirection } from './document-bidi-line'
+import { documentShapingContext } from './document-shaped-text'
+import { DocumentNativeShaping } from './document-native-shaping'
 
 export function paragraphLineHeight(fontHeight: number, style: DocumentBlock['style']): number {
   if (style.spacingRule === 'exact') return Math.max(1, style.lineHeight)
@@ -27,11 +30,13 @@ export function createTextMeasurer(hostDocument: Document = document, requireCon
   const context = canvas.getContext('2d')
   if (!context && requireContext) throw new Error('EXPORT_CANVAS_UNAVAILABLE: 无法获取真实 Canvas2D 字体度量。')
   const cache = new Map<string, number>()
-  return { measure(text, font) {
-    const key = `${font}\u0000${text}`
+  const native = new DocumentNativeShaping(hostDocument, context)
+  return { nativeShape: (text, font, direction) => native.shape(text, font, direction), dispose: () => { cache.clear(); native.dispose() },
+    measure(text, font, direction = 'ltr') {
+    const key = `${direction}\u0000${font}\u0000${text}`
     const cached = cache.get(key)
     if (cached != null) return cached
-    if (context) context.font = font
+    if (context) { context.font = font; context.direction = direction; context.textAlign = 'left' }
     const width = context?.measureText(text).width ?? text.length * 8
     if (cache.size > 40000) cache.clear()
     cache.set(key, width)
@@ -40,11 +45,16 @@ export function createTextMeasurer(hostDocument: Document = document, requireCon
 }
 
 export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'>
-export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number }
+export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number; bidiBaseLevel?: number }
 export interface TextWrappingOptions {
   softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
   codeTabGrid?: DocumentCodeTabGrid
   tabOriginPx?: (line: number) => number
+  direction?: DocumentTextDirection
+  /** Continuations use the entire paragraph's embeddings, including text
+   * before the current physical page/column/wrap band. */
+  paragraphRuns?: readonly DocumentRun[]
+  sourceOffset?: number
 }
 
 /** Leader text is measured decoration; the original tab remains one UTF-16 glyph. */
@@ -80,7 +90,8 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
   display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> & { leading?: LayoutNoteGlyphDisplay },
   options: TextWrappingOptions = {}): RawLine[] {
-  const tokens: RawGlyph[] = []
+  let tokens: RawGlyph[] = []
+  const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family); return measurer.font?.(font) ?? font }
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   let offset = 0
   if (display?.leading) {
@@ -92,7 +103,7 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       fontSize: source?.fontSize ?? 10, color: source?.color ?? defaults.color,
       bold: source?.bold ?? false, italic: source?.italic ?? false, underline: source?.underline ?? false, strike: source?.strike ?? false,
       verticalAlign: 'superscript', ...label.textStyle }
-    const font = runFont(run), gap = label.label ? measurer.measure(' ', font) : 0
+    const font = resolvedFont(run), gap = label.label ? measurer.measure(' ', font) : 0
     tokens.push({ text: label.label, offset: 0, end: 0, width: measurer.measure(label.label, font) + gap, run, font,
       note: { noteKind: label.noteKind, noteId: label.noteId, role: 'bodyLabel' } })
   }
@@ -117,14 +128,14 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     }
     const reference = display?.references?.get(run.id)
     if (reference) {
-      const visualRun = { ...run, ...reference.textStyle }, font = runFont(visualRun)
+      const visualRun = { ...run, ...reference.textStyle }, font = resolvedFont(visualRun)
       tokens.push({ text: reference.label, offset, end: offset + run.text.length, width: measurer.measure(reference.label, font), run: visualRun, font,
         note: { noteKind: reference.noteKind, noteId: reference.noteId, role: 'reference' } })
       offset += run.text.length
       continue
     }
-    const latinFont = runFont(run)
-    const eastAsianFont = run.eastAsiaFontFamily && runFont(run, 1, run.eastAsiaFontFamily)
+    const latinFont = resolvedFont(run)
+    const eastAsianFont = run.eastAsiaFontFamily && resolvedFont(run, run.eastAsiaFontFamily)
     for (const part of segmenter.segment(run.text)) {
       const text = part.segment
       const font = eastAsianFont && hasEastAsianLetters(text) ? eastAsianFont : latinFont
@@ -147,13 +158,80 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     }
     offset += run.text.length
   }
+  const fullRuns = options.paragraphRuns ?? runs, projection: Array<{ source: number; length: number; display: number; displayLength: number; replaced: boolean }> = []
+  let sourceLength = 0, displayLength = 0
+  const fullText = fullRuns.map(run => {
+    const reference = display?.references?.get(run.id), value = reference?.label ?? run.text
+    projection.push({ source: sourceLength, length: run.text.length, display: displayLength, displayLength: value.length, replaced: !!reference })
+    sourceLength += run.text.length; displayLength += value.length; return value
+  }).join('')
+  const bidi = measurer.bidi?.(fullText, options.direction ?? 'auto'), fallbackBase = options.direction === 'rtl' ? 1 : 0
+  const projectedOffset = (source: number) => {
+    let low = 0, high = projection.length
+    while (low < high) { const middle = (low + high) >>> 1; if (projection[middle]!.source + projection[middle]!.length <= source) low = middle + 1; else high = middle }
+    const span = projection[low]
+    return span ? span.display + (span.replaced ? 0 : Math.min(span.displayLength, Math.max(0, source - span.source))) : fullText.length
+  }
+  for (const token of tokens) {
+    const projected = projectedOffset((options.sourceOffset ?? 0) + token.offset), index = Math.min(projected, Math.max(0, fullText.length - 1))
+    token.bidiLevel = bidi?.levels[index] ?? bidi?.paragraphLevel ?? fallbackBase
+    token.bidiBaseLevel = bidi?.baseLevels[index] ?? bidi?.paragraphLevel ?? fallbackBase
+    token.direction = token.bidiLevel % 2 ? 'rtl' : 'ltr'
+    if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && documentBidiInvisible(token.text)) token.width = 0
+    else if (!token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex && token.text !== '\t' && token.text !== '\n' && token.text !== '\u2028') token.width = measurer.measure(token.text, token.font, token.direction)
+  }
+  const prepareGlyphs = (input: readonly RawGlyph[], merge: boolean, physicalLine: boolean): RawGlyph[] => {
+    const prepared: RawGlyph[] = [], plain = (token: RawGlyph) => !token.note && !token.imageAtom && !token.shapeAtom && !token.chartAtom && !token.latex
+      && !['\t', '\n', '\u2028'].includes(token.text) && !documentBidiInvisible(token.text)
+    const physicalText = physicalLine ? input.map(token => token.text).join('') : undefined
+    let displayOffset = 0
+    for (let start = 0; start < input.length;) {
+      const first = input[start]!
+      if (!plain(first)) { prepared.push(first); displayOffset += first.text.length; start++; continue }
+      let end = start + 1
+      while (end < input.length && plain(input[end]!) && input[end]!.font === first.font && input[end]!.run.id === first.run.id
+        && input[end]!.direction === first.direction && input[end]!.offset === input[end - 1]!.end) end++
+      const group = input.slice(start, end), sample = group.map(token => token.text).join(''), projected = projectedOffset((options.sourceOffset ?? 0) + first.offset),
+        contextText = physicalText ?? fullText, contextStart = physicalLine ? displayOffset : projected,
+        shaped = (bidi ? measurer.shape?.(sample, first.font, first.direction!, documentShapingContext(contextText, contextStart, contextStart + sample.length)) : undefined)
+          ?? measurer.nativeShape?.(sample, first.font, first.direction!)
+      if (!shaped) prepared.push(...group)
+      else if (merge) for (const cluster of shaped.clusters) prepared.push({ ...first, text: sample.slice(cluster.start, cluster.end), offset: first.offset + cluster.start,
+        end: first.offset + cluster.end, width: cluster.width, shaped: cluster })
+      else {
+        let clusterIndex = 0
+        for (const token of group) {
+          const from = token.offset - first.offset, to = token.end - first.offset
+          while (clusterIndex + 1 < shaped.clusters.length && shaped.clusters[clusterIndex]!.end <= from) clusterIndex++
+          const cluster = shaped.clusters[clusterIndex], caret = (offset: number) => cluster?.carets.find(caret => caret.offset === offset - cluster.start)?.x
+          const leading = caret(from), trailing = caret(to)
+          prepared.push({ ...token, width: leading === undefined || trailing === undefined ? token.width : Math.abs(trailing - leading), shaped: undefined })
+        }
+      }
+      displayOffset += sample.length
+      start = end
+    }
+    return prepared
+  }
+  // Wrapping keeps graphemes editable even when a font combines several of
+  // them into a ligature. The completed physical line is reshaped below.
+  tokens = prepareGlyphs(tokens, false, false)
   const lines: RawLine[] = []
   let glyphs: RawGlyph[] = []
   let lineStart = 0
   let lineWidth = 0
   const implicit = options.codeTabGrid?.implicitDecimal && options.codeTabGrid.decimal && options.codeTabGrid.nativeStops?.find(stop => stop.alignment === 'decimal')
   const availableWidth = () => Math.max(1, typeof width === 'number' ? width : width(lines.length))
-  const commit = (end: number) => {
+  const commit = (end: number, force = false) => {
+    const requestedEnd = end
+    do {
+    const source = glyphs
+    let cut = source.length, painted = prepareGlyphs(source, true, true), paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
+    if (options.softWrap !== false) while (paintedWidth > availableWidth() && cut > 1 && source.slice(0, cut - 1).some(glyph => glyph.note?.role !== 'bodyLabel')) {
+      painted = prepareGlyphs(source.slice(0, --cut), true, true); paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
+    }
+    const overflow = source.slice(cut), lineEnd = overflow[0]?.offset ?? requestedEnd
+    glyphs = painted; lineWidth = paintedWidth
     let leadingAdvance: number | undefined
     if (implicit && options.codeTabGrid?.decimal && glyphs.length) {
       // An automatic cell tab owns no source character. Finish the actual
@@ -166,7 +244,8 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     const textHeight = Math.max(minimumFontHeight, ...(glyphs.length ? glyphs.map(glyph => glyph.run.fontSize * 4 / 3)
       : [runs[0]?.fontSize ? runs[0].fontSize * 4 / 3 : minimumFontHeight]))
     let ascent = textHeight * 0.82, descent = textHeight * 0.18
-    const hasObject = glyphs.some(glyph => glyph.latex || glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0 || glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) || glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
+    for (const glyph of glyphs) if (glyph.shaped) { ascent = Math.max(ascent, glyph.shaped.ascender); descent = Math.max(descent, glyph.shaped.descender) }
+    const hasObject = glyphs.some(glyph => glyph.shaped || glyph.latex || glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0 || glyph.shapeAtom && documentShapeInlinePrimary(glyph.shapeAtom) || glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline')
     if (hasObject) for (const glyph of glyphs) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       const inlineImage = glyph.imageAtom && glyph.width>0 && (glyph.imageAtom.image.wrappingStyle ?? 'inline') === 'inline' ? glyph.imageAtom : undefined
@@ -175,10 +254,12 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       ascent = Math.max(ascent,inlineChart?inlineChart.box.height: inlineShape ? inlineShape.box.height : inlineImage ? inlineImage.box.height : (glyph.latex?.baseline ?? glyph.run.fontSize * 4 / 3 * 0.82) - offset)
       descent = Math.max(descent,inlineChart|| inlineShape || inlineImage ? 0 : (glyph.latex ? glyph.latex.height - glyph.latex.baseline : glyph.run.fontSize * 4 / 3 * 0.18) + offset)
     }
-    lines.push({ glyphs, start: lineStart, end, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
+    lines.push({ glyphs, start: lineStart, end: lineEnd, width: lineWidth + (leadingAdvance ?? 0), fontHeight: hasObject ? ascent + descent : textHeight,
+      bidiBaseLevel: glyphs.find(glyph => glyph.note?.role !== 'bodyLabel')?.bidiBaseLevel ?? bidi?.paragraphLevel ?? fallbackBase,
       ...(hasObject ? { ascent } : {}), ...(options.codeTabGrid?.barsPx?.length ? {
         tabBars: options.codeTabGrid.barsPx.map(position => position - (options.tabOriginPx?.(lines.length) ?? 0)) } : {}), ...(leadingAdvance !== undefined ? { leadingAdvance } : {}) })
-    glyphs = []; lineWidth = 0; lineStart = end
+    glyphs = overflow; lineWidth = overflow.reduce((sum, glyph) => sum + glyph.width, 0); lineStart = lineEnd
+    } while (force && glyphs.length)
   }
   const currentRightTab = (offset: number): LayoutRightTabStop | undefined => {
     const stops = (typeof rightTabs === 'function' ? rightTabs(lines.length) : rightTabs ?? [])
@@ -189,7 +270,7 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
   const joinsWord = (token: RawGlyph) => !token.note && /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text)
   for (let index = 0; index < tokens.length;) {
     const token = tokens[index]!
-    if (token.text === '\n' || token.text === '\u2028') { commit(token.offset); lineStart = token.end; index++; continue }
+    if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true); lineStart = token.end; index++; continue }
     if (token.text === '\t' && options.tabSize !== undefined) {
       const grid: DocumentCodeTabGrid = options.codeTabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize), runFont(runs[0] ?? token.run)) * 15)) / 15 }
       let followingWidth = 0
@@ -244,7 +325,7 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
     }
     index = end
   }
-  commit(offset)
+  commit(offset, true)
   return lines
 }
 
@@ -256,8 +337,11 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   const gap = !tabbed && align === 'justify' && justify && spaces ? spare / spaces : 0
   const baseline = y + (lineHeight - raw.fontHeight) / 2 + (raw.ascent ?? raw.fontHeight * 0.82)
   let cursor = x + shift + (raw.leadingAdvance ?? 0)
-  const glyphs = raw.glyphs.map(glyph => {
-    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, width: glyph.width + (glyph.text === ' ' ? gap : 0) }
+  const positions = new Map<number, LayoutGlyph>()
+  const visual = documentBidiVisualOrder(raw.glyphs.map((glyph, sourceIndex) => ({ ...glyph, sourceIndex })), raw.bidiBaseLevel ?? 0)
+  for (const glyph of visual) {
+    const value: LayoutGlyph = { ...glyph, x: cursor, y, height: lineHeight, naturalWidth: glyph.width, width: glyph.width + (glyph.text === ' ' ? gap : 0) }
+    value.direction = glyph.bidiLevel! % 2 ? 'rtl' : 'ltr'
     if (glyph.latex) {
       const offset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       value.y = baseline + offset - glyph.latex.baseline; value.height = glyph.latex.height
@@ -270,8 +354,12 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
     }
     if(glyph.chartAtom?.chart.placement.wrappingStyle==='inline'&&glyph.width>0){value.y=baseline-glyph.chartAtom.box.height;value.height=glyph.chartAtom.box.height}
     cursor += value.width
-    return value
-  })
+    positions.set(glyph.sourceIndex, value)
+  }
+  // Existing source transformations consume logical order. Only x/direction
+  // reflect the visual permutation; no source run or text string is reversed.
+  const glyphs = raw.glyphs.map((_, index) => positions.get(index)!)
   return { x: x + shift, y, width: Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker,
+    direction: (raw.bidiBaseLevel ?? 0) % 2 ? 'rtl' : 'ltr',
     ...(raw.tabBars?.length ? { tabBars: raw.tabBars.map(position => x + position) } : {}) }
 }

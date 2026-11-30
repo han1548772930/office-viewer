@@ -90,7 +90,10 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const compute = { default: async () => ({ memory: memory() }), compute_protocol_version: () => 1, compute_version: () => '1.0.0',
     compute_yield: async () => {}, create_numeric_aggregate() {}, create_numeric_sort() {}, create_numeric_filter() {}, create_chart_statistics() {}, create_slicer_members() {},
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
-    create_validation_list_query() { throw new Error('Unused list-query fixture entry') } }
+    create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
+    create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
+    create_document_bidi() { throw new Error('Unused document-bidi fixture entry') },
+    create_document_shaping() { throw new Error('Unused document-shaping fixture entry') } }
   await assert.rejects(() => initializeComputeWasm(compute), error => error.code === 'COMPUTE_PROTOCOL_MISMATCH')
   const { create_chart_statistics: _chart, ...incompleteCompute } = compute
   await assert.rejects(() => initializeComputeWasm({ ...incompleteCompute, compute_protocol_version: () => 2 }),
@@ -98,6 +101,10 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
+  for (const binding of ['create_formula_numeric', 'create_document_bidi', 'create_document_shaping']) {
+    const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
+    await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')
+  }
   await assert.rejects(() => initializeParserWasm({ ...parser, parser_protocol_version: () => 2, default: async () => ({ memory: new ArrayBuffer(8) }) }), error => error.code === 'WASM_API_MISSING')
 })
 

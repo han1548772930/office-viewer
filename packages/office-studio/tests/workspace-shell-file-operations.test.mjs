@@ -36,6 +36,37 @@ function fixture(overrides = {}) {
   return { files: createWorkspaceFileOperations(services), calls, setCurrent: (value) => { current = { ...current, ...value } } }
 }
 
+test('asynchronous formula preparation completes before the writer captures its latest cache', async () => {
+  const preparation = deferred()
+  let captureOptions
+  const app = fixture({ capture: (_kind, options) => { captureOptions = options; return preparation.promise } })
+  const pending = app.files.exportFile('save', 'workbook')
+  assert.equal(app.calls.writes.length, 0)
+  assert.equal(captureOptions.signal.aborted, false)
+  captureOptions.onProgress({ message: 'waiting for latest formulas', fileName: 'Calculated.xlsx' })
+  preparation.resolve({ kind: 'workbook', model: { cachedValue: 42 }, modelRevision: 9, fileName: 'Calculated.xlsx',
+    savepoint: { kind: 'workbook', unitId: 'book-1', revision: 4, generation: 1 } })
+  assert.equal(await pending, true)
+  assert.equal(app.calls.writes[0].snapshot.model.cachedValue, 42)
+  assert.equal(app.calls.downloads[0].snapshot.modelRevision, 9)
+  assert.equal(app.calls.savepoints[0].revision, 4)
+})
+
+test('canceling or superseding formula preparation never starts a stale Office writer', async () => {
+  for (const action of ['cancel', 'dispose']) {
+    const preparation = deferred()
+    const app = fixture({ capture: () => preparation.promise })
+    const pending = app.files.exportFile('export')
+    if (action === 'cancel') app.files.cancelExport()
+    else app.files.dispose()
+    preparation.resolve({ kind: 'workbook', model: {}, modelRevision: 1, fileName: 'Stale.xlsx',
+      savepoint: { kind: 'workbook', unitId: 'book-1', revision: 1, generation: 1 } })
+    assert.equal(await pending, false)
+    assert.equal(app.calls.writes.length, 0)
+    assert.equal(app.calls.downloads.length, 0)
+  }
+})
+
 test('file rename accepts Office names and rejects empty, reserved and unsafe download names', () => {
   assert.equal(workspaceFileNameError('  季度预算 2026.xlsx  '), undefined)
   assert.equal(workspaceFileNameError('项目说明（最终）.docx'), undefined)

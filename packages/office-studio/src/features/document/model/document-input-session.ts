@@ -10,7 +10,10 @@ export const SET_DOCUMENT_INPUT_SELECTION_OPERATION = 'doc.operation.set-input-s
 export const CLEAR_DOCUMENT_INPUT_MARKS_OPERATION = 'doc.operation.clear-input-marks'
 export const ADVANCE_DOCUMENT_INPUT_MARKS_OPERATION = 'doc.operation.advance-input-marks'
 
-export type DocumentInputLocation = { kind: 'body'; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost } | { kind: 'story'; range: DocumentStoryRange }
+export type DocumentInputLocation = { kind: 'body'; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost;
+  /** Explicit inspection of the real stored owner, including a dormant linked
+   * story. This session flag never becomes a persisted block-host address. */
+  stored?: true } | { kind: 'story'; range: DocumentStoryRange }
 export interface DocumentInputSession {
   location: DocumentInputLocation
   marks: RunPatch
@@ -27,15 +30,16 @@ export interface DocumentStoryInputCommit {
   generation: number
 }
 
-export function documentInputLocation(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): DocumentInputLocation {
+export function documentInputLocation(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost, stored = false): DocumentInputLocation {
+  if (typeof stored !== 'boolean' || stored && (!host || story)) throw new RangeError('存储内容区输入必须使用明确的块内容区地址。')
   if (story && host) throw new RangeError('输入选区不能同时使用旧文字范围和块内容区地址。')
   return story ? { kind: 'story', range: { ...story, start: Math.min(story.start, story.end), end: Math.max(story.start, story.end) } }
-    : { kind: 'body', selection: cloneDocumentSelection(selection), ...(host ? { host: { ...host } } : {}) }
+    : { kind: 'body', selection: cloneDocumentSelection(selection), ...(host ? { host: { ...host } } : {}), ...(stored ? { stored: true as const } : {}) }
 }
 
 export function cloneDocumentInputLocation(location: DocumentInputLocation): DocumentInputLocation {
   return location.kind === 'story' ? { kind: 'story', range: { ...location.range } }
-    : { kind: 'body', selection: cloneDocumentSelection(location.selection), ...(location.host ? { host: { ...location.host } } : {}) }
+    : { kind: 'body', selection: cloneDocumentSelection(location.selection), ...(location.host ? { host: { ...location.host } } : {}), ...(location.stored ? { stored: true as const } : {}) }
 }
 
 /** Revalidate a view after model replacement; its text fallbacks never create content. */
@@ -63,9 +67,10 @@ export function documentInputLocationCollapsed(location: DocumentInputLocation):
 export function sameDocumentInputLocation(left: DocumentInputLocation, right: DocumentInputLocation): boolean {
   if (left.kind === 'story') return right.kind === 'story' && left.range.sectionId === right.range.sectionId && left.range.story === right.range.story
     && left.range.start === right.range.start && left.range.end === right.range.end
-  return right.kind === 'body' && sameDocumentBlockHost(left.host, right.host) && sameTarget(left.selection.anchor, right.selection.anchor) && sameTarget(left.selection.focus, right.selection.focus)
+  return right.kind === 'body' && left.stored === right.stored && sameDocumentBlockHost(left.host, right.host) && sameTarget(left.selection.anchor, right.selection.anchor) && sameTarget(left.selection.focus, right.selection.focus)
     && left.selection.anchor.offset === right.selection.anchor.offset && left.selection.focus.offset === right.selection.focus.offset
     && left.selection.anchor.pageAffinity === right.selection.anchor.pageAffinity && left.selection.focus.pageAffinity === right.selection.focus.pageAffinity
+    && left.selection.anchor.bidiAffinity === right.selection.anchor.bidiAffinity && left.selection.focus.bidiAffinity === right.selection.focus.bidiAffinity
     && sameDocumentTableViewSelection(left.selection.tableSelection, right.selection.tableSelection)
 }
 

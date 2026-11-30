@@ -1,7 +1,8 @@
 import { parseFormula } from '../formula/formula-parser.ts'
 import { SHEET_FUNCTION_METADATA, type SheetFunctionMetadata } from './sheet-function-metadata.ts'
+import { extendSheetFunctionParameters, type SheetFunctionOfficeExtension } from './sheet-function-office-extensions.ts'
 
-export interface SheetFunctionEntry extends SheetFunctionMetadata { example: string }
+export interface SheetFunctionEntry extends SheetFunctionMetadata, SheetFunctionOfficeExtension { example: string }
 
 /** Existing concise labels and concrete examples remain stable as the source
  * parameter descriptions are completed. Coverage is distinct from acceptance. */
@@ -227,8 +228,8 @@ const examplesByName = new Map(SHEET_FUNCTION_EXAMPLES.map(entry => [entry.name,
 const metadataByName = new Map(SHEET_FUNCTION_METADATA.map(entry => [entry.name, entry]))
 const concreteExamples: Readonly<Record<string, string>> = { LAMBDA: 'x,y,x+y' }
 export const SHEET_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
-  ...SHEET_FUNCTION_EXAMPLES.map(entry => ({ ...metadataByName.get(entry.name)!, ...entry })),
-  ...SHEET_FUNCTION_METADATA.filter(entry => !examplesByName.has(entry.name)).map(entry => ({ ...entry,
+  ...SHEET_FUNCTION_EXAMPLES.map(entry => extendSheetFunctionParameters({ ...metadataByName.get(entry.name)!, ...entry })),
+  ...SHEET_FUNCTION_METADATA.filter(entry => !examplesByName.has(entry.name)).map(entry => extendSheetFunctionParameters({ ...entry,
     example: concreteExamples[entry.name] ?? entry.parameters.map(parameter => parameter.example).join(',') })),
 ]
 

@@ -2,7 +2,10 @@ import './style.css'
 export { OfficeFontListKey, type OfficeFontList } from './platform/ribbon/ribbon-fonts'
 export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
 
-export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions } from './api/office-studio'
+export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions,
+  type PreparedWorkbookCandidate, type WorkbookCandidatePreparationOptions } from './api/office-studio'
+export { FFormula, FormulaExecutedStateType, type FormulaCalculationProcessingInfo } from './api/formula-facade.ts'
+export type { FormulaRecalculationPort, WaitForWorkbookFormulaOptions } from './features/formula/workbook-formula-coordinator.ts'
 export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
@@ -676,3 +679,6 @@ export type { PublicSheetPrintLayoutConfig, PublicSheetPrintLayoutInput as IShee
 export type { DocumentWatermarkModel, DocumentWatermarkRule, DocumentWatermarkScope } from './domain/document-watermark.ts'
 export type { SheetWatermarkInstanceOptions, SheetWatermarkInstanceOptions as IUniverWatermarkConfig } from './features/sheet-watermark/sheet-watermark-instance.ts'
 export { normalizeSheetWatermark, createSheetWatermark } from './features/sheet-watermark/sheet-watermark-model.ts'
+export { captureFormulaCalculationResult } from './api/formula-results.ts'
+export type { FormulaCalculationCellData, FormulaResultMatrix, FormulaSourceDataItem, IRuntimeUnitDataPrimitiveType,
+  IRuntimeOtherUnitDataType, ISetFormulaCalculationResultMutation } from './api/formula-results.ts'

@@ -404,6 +404,7 @@ import { bindDocumentPrintEditor, type DocumentPrintEditor, type DocumentPrintEd
 import { DOCUMENT_PRINT_COMMAND, type DocumentPrintSettings } from '../features/document/printing/document-print-task'
 import { assertDocumentPrintCommandParams } from './document-print-commands'
 import type { DocumentOutputPermissions } from './office-studio'
+import { FFormula } from './formula-facade.ts'
 import { bindDocumentWatermarkEditor, type DocumentWatermarkEditor, type DocumentWatermarkEditorHandle } from './document-watermark-editors.ts'
 import { SHEET_PRINT_AREAS, SHEET_PRINT_DIRECTIONS, SHEET_PRINT_SCALES, SHEET_PRINT_ALIGNS, SHEET_PRINT_MARGINS,
   SHEET_PRINT_FREEZE, SHEET_PRINT_HEADER_FOOTER, SHEET_PRINT_HEADER_FOOTER_SYMBOLS, type SheetPrintRenderConfig } from '../domain/sheet-print.ts'
@@ -504,6 +505,7 @@ export class FOffice {
   setDirection(direction: OfficeDirection): void { this.studio.regionalSettings.setDirection(direction) }
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
   getCurrentRegion(): string { return this.studio.regionalSettings.region.value.replace('-', '') }
+  getFormula(): FFormula { return new FFormula(this.studio) }
 
   createWorkbook(data: WorkbookInput = {}, options: CreateUnitOptions = {}): FWorkbook {
     const model = this.studio.createWorkbook(data, options.makeCurrent ?? true)
@@ -665,6 +667,7 @@ export class FWorkbook {
     this.api.executeCommandSync('sheet.command.recalculate-workbook', { unitId: this.id })
     return this
   }
+  async waitForCalculation(timeoutMs?: number): Promise<void> { await this.api.waitForWorkbookFormulas(this.id, { timeoutMs }) }
   setName(name: string): this {
     this.api.executeCommandSync('sheet.command.set-workbook-name', { unitId: this.id, name })
     return this
@@ -3356,7 +3359,9 @@ export class FDocument {
   onInputStateChanged(listener: (event: ApiEventMap['DocumentInputStateChanged']) => void): Disposable {
     return this.api.events.addEvent('DocumentInputStateChanged', event => { if (event.unitId === this.id) listener(event) })
   }
-  setInputSelection(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): boolean { return this.api.setDocumentInputSelection(this.id, selection, story, host) }
+  setInputSelection(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
+    return this.api.setDocumentInputSelection(this.id, selection, story, host, stored)
+  }
   clearInputMarks(): boolean { return this.api.clearDocumentInputMarks(this.id) }
   advanceInputMarks(selection: DocumentSelection, story?: DocumentStoryRange, host?: DocumentAuxiliaryBlockHost): boolean { return this.api.advanceDocumentInputMarks(this.id, selection, story, host) }
   clearFormatting(selection: DocumentSelection, story?: DocumentStoryRange): DocumentEditorCommandResult {

@@ -31,7 +31,11 @@ function encodeJson(value: unknown, budget: number): Uint8Array {
 export async function encodeFormulaWorkbook(workbook: WorkbookModel, budget: number,
   check: () => void = () => {}, yieldHost: () => Promise<void> = yieldFormulaHost): Promise<FormulaWorkbookSnapshot> {
   if (!workbook || workbook.kind !== 'workbook' || !Array.isArray(workbook.sheets) || !Number.isSafeInteger(budget) || budget <= 0) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式工作簿或快照预算无效')
-  const count = workbook.sheets.reduce((sum, sheet) => sum + Object.keys(sheet.cells).length, 0)
+  let count = 0
+  for (const sheet of workbook.sheets) for (const key in sheet.cells) if (Object.hasOwn(sheet.cells, key)) {
+    count++
+    if (count % 4096 === 0) { await yieldHost(); check() }
+  }
   if (count > 16_000_000 || count * 41 > budget) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '公式源单元格超过快照预算')
   const positions = new Uint32Array(count * FORMULA_CELL_STRIDE), values = new Float64Array(count), states = new Uint8Array(count)
   const styles: CellStyle[] = [], details: Array<Record<string, unknown>> = [], strings: string[] = []
@@ -79,7 +83,10 @@ export async function encodeFormulaWorkbook(workbook: WorkbookModel, budget: num
     if (index % 512 === 0) { await yieldHost(); check() }
   }
   const stringBytes = new Uint8Array(textLength)
-  chunks.forEach((bytes, index) => stringBytes.set(bytes, stringOffsets[index]!))
+  for (let index = 0; index < chunks.length; index++) {
+    stringBytes.set(chunks[index]!, stringOffsets[index]!)
+    if (index % 512 === 0) { await yieldHost(); check() }
+  }
   const header = { ...workbook, sheets: workbook.sheets.map(sheet => ({ ...sheet, cells: undefined })) }
   const metadataBytes = encodeJson({ workbook: header, styles, details }, budget - count * 41 - textLength - stringOffsets.byteLength)
   const snapshot = { version: FORMULA_WORKBOOK_VERSION, positions, values, states, stringOffsets, stringBytes, metadataBytes }
@@ -90,8 +97,10 @@ export async function encodeFormulaWorkbook(workbook: WorkbookModel, budget: num
 export async function decodeFormulaWorkbook(snapshot: FormulaWorkbookSnapshot, budget: number,
   check: () => void = () => {}, yieldHost: () => Promise<void> = yieldFormulaHost): Promise<WorkbookModel> {
   validateFormulaSnapshot(snapshot)
+  check()
   if (formulaWorkbookByteLength(snapshot) > budget) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '公式入站快照超过预算')
   const decoder = new TextDecoder('utf-8', { fatal: true }), metadata: unknown = JSON.parse(decoder.decode(snapshot.metadataBytes))
+  check()
   if (!isRecord(metadata) || !isRecord(metadata.workbook) || metadata.workbook.kind !== 'workbook' || !Array.isArray(metadata.workbook.sheets)
     || !Array.isArray(metadata.styles) || !Array.isArray(metadata.details)) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式快照结构元数据无效')
   const workbook = metadata.workbook as unknown as WorkbookModel

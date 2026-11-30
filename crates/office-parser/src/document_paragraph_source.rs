@@ -16,6 +16,10 @@ mod heading_source;
 #[path = "document_tab_source.rs"]
 mod tab_source;
 
+pub(crate) fn default_direction(xml: &str) -> Result<Option<String>, String> {
+    Ok(tab_source::Styles::from_xml(xml)?.direction(None)?.map(|rtl| if rtl { "rtl" } else { "ltr" }.to_owned()))
+}
+
 fn scope(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut result = inherited.clone();
     result.extend(node.namespaces.iter().map(|(prefix, namespace)| (prefix.clone(), namespace.clone())));
@@ -78,7 +82,12 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                 }
                                 details["sourceFormat"] = property(properties, "pPr", xml, style_id, &namespaces);
                                 match tab_source::read(&root,xml,&inherited,tab_styles,source.style.as_ref().and_then(|style|style.style_id.as_deref()),source.style.as_ref().and_then(|style|style.tab_stops.as_deref())){
-                                    Ok(Some(value))=>details["officeParagraphTabs"]=value,Ok(None)=>{},
+                                    Ok(Some(value))=>{
+                                        if value["directionSpecified"].as_bool()==Some(true) {
+                                            details["style"]["direction"]=value["direction"].clone();
+                                        }
+                                        details["officeParagraphTabs"]=value;
+                                    },Ok(None)=>{},
                                     Err(error)=>warnings.push(format!("DOCX tab/direction source for {} could not be resolved: {error}; complete paragraph source was retained.",block.id)),
                                 }
                                 let mark_scope = properties.map(|properties| scope(properties, &namespaces)).unwrap_or_else(|| namespaces.clone());

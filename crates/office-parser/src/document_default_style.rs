@@ -85,7 +85,9 @@ pub(crate) fn read_document_style_sheet(source: Option<&DocumentOfficeSourcePayl
 
 pub(crate) fn read_document_default_style(source: Option<&DocumentOfficeSourcePayload>, wrap: &ParagraphWordWrap) -> Result<DocumentDefaultStylePayload, String> {
     let sheet = read_document_style_sheet(source)?;
-    Ok(DocumentDefaultStylePayload { version: 1, text: sheet.default_run_style, paragraph: sheet.default_paragraph_style, word_wrap: wrap.resolve("") })
+    let direction = source.and_then(|source| source.styles.as_ref())
+        .map(|part| crate::document_paragraph_source::default_direction(&part.xml)).transpose()?.flatten();
+    Ok(DocumentDefaultStylePayload { version: 1, text: sheet.default_run_style, paragraph: sheet.default_paragraph_style, word_wrap: wrap.resolve(""), direction })
 }
 
 #[cfg(test)]

@@ -40,6 +40,8 @@ export interface DocumentEditorCommandResult {
   modelRevision?: number
   /** Selection coordinates belong to this host when present. */
   host?: DocumentAuxiliaryBlockHost
+  /** The returned caret belongs to the exact stored owner of this host. */
+  stored?: true
   /** The committed on-open cache, captured before observers can close or replace
    * the document. Hosts use selectionCurrent before applying it to a view. */
   fieldCache?: DocumentFieldCacheState
@@ -99,6 +101,8 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.set-section-header-footer': '设置页眉页脚',
   'doc.command.set-section-setup': '设置节格式',
   'doc.command.set-document-watermarks': '设置文档作者水印',
+  'doc.command.set-font-asset': '设置文档字体资源',
+  'doc.command.remove-font-asset': '删除文档字体资源',
   'doc.command.insert-shape': '插入形状',
   'doc.command.update-shape-data': '设置形状',
   'doc.command.update-shape-placement': '设置形状位置与环绕',
@@ -190,7 +194,15 @@ function assertPoint(point: DocumentPoint): void {
     || point.row !== undefined && (!Number.isSafeInteger(point.row) || point.row < 0)
     || point.col !== undefined && (!Number.isSafeInteger(point.col) || point.col < 0 || point.row === undefined)
     || point.cellBlockId !== undefined && typeof point.cellBlockId !== 'string'
-    || point.pageAffinity !== undefined && (!Number.isSafeInteger(point.pageAffinity) || point.pageAffinity < 0)) throw new TypeError('文档选区坐标无效。')
+    || point.pageAffinity !== undefined && (!Number.isSafeInteger(point.pageAffinity) || point.pageAffinity < 0)
+    || point.bidiAffinity !== undefined && point.bidiAffinity !== 'leading' && point.bidiAffinity !== 'trailing') throw new TypeError('文档选区坐标无效。')
+}
+
+export function assertDocumentSelectionCoordinates(selection: DocumentSelection): void {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw new TypeError('文档选区无效。')
+  assertPoint(selection.anchor)
+  assertPoint(selection.focus)
+  if (selection.tableSelection !== undefined) assertDocumentTableViewSelectionShape(selection.tableSelection)
 }
 
 function modelPoint(model: DocumentModel, point: DocumentPoint): DocumentPoint {

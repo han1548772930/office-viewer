@@ -2,6 +2,7 @@ import { formulaError, isFormulaError, type FormulaValue } from './formula-types
 import { failFormula, formulaArity, formulaFinite, formulaInteger, formulaNumber, type FormulaFunctionContext, type FormulaFunctionResult } from './formula-function-context.ts'
 import { financialDate, financialDateArgument, financialBasis, financialFrequency, financialCouponPeriod, financialYearFraction, financialAddMonths,
   financialCouponFraction, financialFirstDepreciationFraction, financialDays } from './formula-financial-calendar.ts'
+import { financialAccruedCouponFraction, financialCouponBounds, financialCouponScheduleAligned } from './formula-financial-calendar.ts'
 
 const names = new Set(['ACCRINT', 'ACCRINTM', 'AMORDEGRC', 'AMORLINC', 'COUPDAYBS', 'COUPDAYS', 'COUPDAYSNC', 'COUPNCD', 'COUPNUM', 'COUPPCD',
   'CUMIPMT', 'CUMPRINC', 'DISC', 'DURATION', 'MDURATION', 'EFFECT', 'NOMINAL', 'INTRATE', 'ISPMT', 'MIRR', 'ODDFPRICE', 'ODDFYIELD', 'ODDLPRICE', 'ODDLYIELD',
@@ -44,28 +45,36 @@ function findRoot(calculate: (rate: number) => number, guess = 0.1, minimum = -0
   }
   return formulaError('#NUM!')
 }
+function couponSeries(rate: number, count: number): { sum: number; weighted: number } {
+  if (!rate) return { sum: count, weighted: count * (count - 1) / 2 }
+  const log = Math.log1p(rate), sum = Math.expm1(-count * log) / Math.expm1(-log)
+  const mean = Math.abs(count * log) < 1e-3 ? (count - 1) / 2 + (1 - count ** 2) * log / 12
+    + (count ** 4 - 1) * log ** 3 / 720 + (1 - count ** 6) * log ** 5 / 30240
+    : 1 / Math.expm1(log) - count / Math.expm1(count * log)
+  return { sum, weighted: sum * mean }
+}
 function couponPrice(settlement: number, maturity: number, couponRate: number, yieldRate: number, redemption: number, frequency: number, basis: number, date1904: boolean): number {
   const period = financialCouponPeriod(settlement, maturity, frequency, basis, date1904), coupon = 100 * couponRate / frequency, fraction = period.remaining / period.days
   if (yieldRate <= -frequency) return NaN
   if (period.count === 1) return (redemption + coupon) / (1 + yieldRate / frequency * fraction) - coupon * period.accrued / period.days
-  const base = 1 + yieldRate / frequency
-  let value = redemption / base ** (period.count - 1 + fraction)
-  for (let payment = 0; payment < period.count; payment++) value += coupon / base ** (payment + fraction)
+  const periodic = yieldRate / frequency, log = Math.log1p(periodic)
+  const value = redemption * Math.exp(-(period.count - 1 + fraction) * log) + coupon * Math.exp(-fraction * log) * couponSeries(periodic, period.count).sum
   return value - coupon * period.accrued / period.days
 }
-function oddFirstPrice(settlement: number, maturity: number, issue: number, first: number, rate: number, yieldRate: number, redemption: number,
-  frequency: number, basis: number, date1904: boolean): number {
-  if (yieldRate <= -frequency) return NaN
-  const coupon = 100 * rate / frequency, base = 1 + yieldRate / frequency, firstAmount = coupon * financialCouponFraction(issue, first, first, frequency, basis, date1904)
-  let payment = first, result = 0, work = 0
-  while (payment <= maturity) {
-    const fraction = financialCouponFraction(settlement, payment, first, frequency, basis, date1904)
-    result += (payment === first ? firstAmount : coupon) / base ** fraction
-    if (payment === maturity) { result += redemption / base ** fraction; break }
-    payment = financialAddMonths(payment, 12 / frequency, date1904, first)
-    if (++work > 40_000 || payment > maturity) failFormula('#NUM!')
+function oddFirstPriceSchedule(settlement: number, maturity: number, issue: number, first: number, rate: number, redemption: number,
+  frequency: number, basis: number, date1904: boolean): (yieldRate: number) => number {
+  const coupon = 100 * rate / frequency, period = financialCouponPeriod(settlement, first, frequency, basis, date1904), DFC = financialDays(issue, first, basis, date1904)
+  const short = DFC < period.days, regular = financialCouponBounds(first, maturity, frequency, date1904), payments = -regular.index
+  const firstFraction = short ? financialDays(settlement, first, basis, date1904) / period.days : period.count - 1
+    + (basis === 2 || basis === 3 ? financialDays(settlement, period.next, basis, date1904) : period.days - period.accrued) / period.days
+  const firstAmount = coupon * (short ? DFC / period.days : financialCouponFraction(issue, first, first, frequency, basis, date1904))
+  const accrued = coupon * (short ? financialDays(issue, settlement, basis, date1904) / period.days : financialCouponFraction(issue, settlement, first, frequency, basis, date1904))
+  return yieldRate => {
+    if (yieldRate <= -frequency) return NaN
+    const periodic = yieldRate / frequency, log = Math.log1p(periodic), discount = Math.exp(-firstFraction * log)
+    const regularValue = coupon * Math.exp(-log) * couponSeries(periodic, payments).sum
+    return discount * (firstAmount + regularValue + redemption * Math.exp(-payments * log)) - accrued
   }
-  return result - coupon * financialCouponFraction(issue, settlement, first, frequency, basis, date1904)
 }
 export function evaluateFinancialFunctions(name: string, context: FormulaFunctionContext): FormulaFunctionResult {
   if (!names.has(name)) return undefined
@@ -177,10 +186,7 @@ export function evaluateFinancialFunctions(name: string, context: FormulaFunctio
     if (issue >= settlement || !date1904 && issue === 0) failFormula('#NUM!')
     if (name === 'ACCRINTM') return formulaFinite(par * rate * financialYearFraction(issue, settlement, basis, date1904))
     const first = financialDateArgument(context, 1), frequency = financialFrequency(context, 5), method = context.truth(context.scalar(7, true))
-    const initial = financialAddMonths(first, -12 / frequency, date1904, first)
-    if (!date1904 && initial <= 0 && initial >= issue) return 0
-    const start = !method && settlement > first ? Math.max(issue, financialCouponPeriod(settlement, financialAddMonths(settlement, 12 / frequency, date1904, first), frequency, basis, date1904).previous) : issue
-    return formulaFinite(par * rate / frequency * financialCouponFraction(start, settlement, first, frequency, basis, date1904))
+    return formulaFinite(par * rate / frequency * financialAccruedCouponFraction(issue, first, settlement, frequency, basis, date1904, method))
   }
   if (name === 'TBILLPRICE' || name === 'TBILLYIELD' || name === 'TBILLEQ') {
     formulaArity(context, 3)
@@ -220,17 +226,19 @@ export function evaluateFinancialFunctions(name: string, context: FormulaFunctio
     if (name === 'PRICE') return formulaFinite(couponPrice(settlement, maturity, rate, input, redemption, frequency, basis, date1904))
     if (name === 'YIELD') { positive(input); return findRoot(yieldRate => couponPrice(settlement, maturity, rate, yieldRate, redemption, frequency, basis, date1904) - input, 0.1, -frequency + 1e-9) }
     const fraction = period.remaining / period.days, base = 1 + input / frequency, coupon = 100 * rate / frequency
-    let value = 0, weighted = 0
-    for (let payment = 0; payment < period.count; payment++) { const time = payment + fraction, amount = (coupon + (payment === period.count - 1 ? 100 : 0)) / base ** time; value += amount; weighted += time * amount }
+    const series = couponSeries(input / frequency, period.count), discount = Math.exp(-fraction * Math.log1p(input / frequency))
+    const principal = 100 / base ** (period.count - 1 + fraction)
+    const value = coupon * discount * series.sum + principal, weighted = coupon * discount * (fraction * series.sum + series.weighted) + (period.count - 1 + fraction) * principal
     const macaulay = weighted / value / frequency
     return formulaFinite(name === 'MDURATION' ? macaulay / base : macaulay)
   }
   if (name === 'ODDFPRICE' || name === 'ODDFYIELD') {
     formulaArity(context, 8, 9)
     const settlement = financialDateArgument(context, 0), maturity = financialDateArgument(context, 1), issue = financialDateArgument(context, 2), first = financialDateArgument(context, 3), rate = nonnegative(formulaNumber(context, 4)), input = nonnegative(formulaNumber(context, 5)), redemption = positive(formulaNumber(context, 6)), frequency = financialFrequency(context, 7), basis = financialBasis(context, 8)
-    if (issue > settlement || settlement >= first || first > maturity) failFormula('#NUM!')
-    return name === 'ODDFPRICE' ? formulaFinite(oddFirstPrice(settlement, maturity, issue, first, rate, input, redemption, frequency, basis, date1904))
-      : findRoot(yieldRate => oddFirstPrice(settlement, maturity, issue, first, rate, yieldRate, redemption, frequency, basis, date1904) - positive(input), 0.1, -frequency + 1e-9)
+    if (issue >= settlement || settlement >= first || !financialCouponScheduleAligned(first, maturity, frequency, date1904)
+      || financialCouponBounds(issue, maturity, frequency, date1904).previous < 0) failFormula('#NUM!')
+    const price = oddFirstPriceSchedule(settlement, maturity, issue, first, rate, redemption, frequency, basis, date1904)
+    return name === 'ODDFPRICE' ? formulaFinite(price(input)) : findRoot(yieldRate => price(yieldRate) - positive(input), 0.1, -frequency + 1e-9)
   }
   formulaArity(context, 7, 8)
   const settlement = financialDateArgument(context, 0), maturity = financialDateArgument(context, 1), lastInterest = financialDateArgument(context, 2), rate = nonnegative(formulaNumber(context, 3)), input = nonnegative(formulaNumber(context, 4)), redemption = positive(formulaNumber(context, 5)), frequency = financialFrequency(context, 6), basis = financialBasis(context, 7)

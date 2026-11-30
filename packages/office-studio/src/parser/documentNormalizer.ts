@@ -19,7 +19,8 @@ import { projectDocumentStoryBlocks } from '../features/document/model/document-
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { normalizeNativeDocumentContentControls } from './documentContentControls'
 import { normalizeDocumentStructures } from './documentStructures'
-import { assertHydratedDocumentBookmarks, normalizeNativeDocumentBookmarks } from './documentBookmarks'
+import { assertHydratedDocumentBookmarks, nativeBookmarkRetainedSource, normalizeNativeDocumentBookmarks } from './documentBookmarks'
+import { cloneModel } from '../domain/serialization'
 import { normalizeParsedDocumentSectionGeometry } from './documentSectionGeometry'
 import { parsedDocumentTextProjection, projectParsedDocumentFieldRanges } from './documentTextProjection'
 import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectParsedDocumentNoteStories } from './documentNotes'
@@ -31,6 +32,9 @@ const pointToPixel = (value: number): number => value * 96 / 72
 const optionalNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagraphStyle {
+  if (style.direction !== undefined && style.direction !== null && style.direction !== 'auto' && style.direction !== 'ltr' && style.direction !== 'rtl') {
+    throw new TypeError('原生段落文字方向无效。')
+  }
   const indent = record(style.indent), spacing = record(style.spacing)
   const indentPixels = (twips: string, points: string, legacy: string): number | undefined => {
     const raw = optionalNumber(indent[twips])
@@ -48,6 +52,7 @@ function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagr
   const lineTwips = optionalNumber(spacing.lineTwips)
   return {
     align: style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left',
+    ...(style.direction === 'auto' || style.direction === 'ltr' || style.direction === 'rtl' ? { direction: style.direction } : {}),
     indent: 0,
     ...(left === undefined ? {} : { indentStart: left }),
     ...(right === undefined ? {} : { indentEnd: right }),
@@ -135,6 +140,7 @@ function normalizeDefaultStyle(value: unknown): DocumentDefaultStyle | undefined
       ...paragraph,
       spacing: { beforePt: 0, afterPt: 0, lineMultiplier: 1, ...record(paragraph.spacing) },
       ...(typeof raw.wordWrap === 'boolean' ? { wordWrap: raw.wordWrap } : {}),
+      ...(raw.direction === 'auto' || raw.direction === 'ltr' || raw.direction === 'rtl' ? { direction: raw.direction } : {}),
     }),
   }
 }
@@ -325,6 +331,30 @@ function normalizeSectionHeaderFooters(data: Record<string, unknown>, blocks: Do
     value.storyLinkToPrevious = Object.fromEntries(DOCUMENT_STORY_KEYS.map(story => [story, index > 0 && !defined.has(story)]))
     value.linkToPrevious = index > 0 && DOCUMENT_STORY_KEYS.every(story => value.storyLinkToPrevious![story])
     result[sectionId] = value
+  }
+  if (data.dormantStoryOwners !== undefined) {
+    if (!Array.isArray(data.dormantStoryOwners) || data.dormantStoryOwners.length > 100_000) throw new RangeError('休眠故事区数量超过协议预算。')
+    const hosts = new Set<string>()
+    for (const raw of data.dormantStoryOwners) {
+      const owner = record(raw), reference = record(owner.reference), source = record(owner.source)
+      const index = owner.sectionIndex, story = owner.story
+      if (!Number.isSafeInteger(index) || Number(index) <= 0 || Number(index) >= layout.length
+        || !DOCUMENT_STORY_KEYS.includes(story as DocumentPageField['story'])
+        || typeof reference.partName !== 'string' || !reference.partName || source.partName !== reference.partName || source.story !== story) {
+        throw new TypeError('休眠故事区的当前节、部件或类型无效。')
+      }
+      const sectionId = sectionBreaks[Number(index) - 1]?.id
+      const section = sectionId ? result[sectionId] : undefined
+      if (!sectionId || !section || section.storyLinkToPrevious?.[story as DocumentPageField['story']] !== true
+        || hosts.has(sectionId + ':' + String(story))) throw new RangeError('休眠故事区不对应唯一的实际关联内容区。')
+      hosts.add(sectionId + ':' + String(story))
+      const kind = String(story).endsWith('Footer') || story === 'footer' ? 'footer' : 'header'
+      const block = sourceStory(reference.partName, kind)
+      if (!block) throw new RangeError('休眠故事区没有从当前原生部件提取的块树。')
+      readStory(section, story as DocumentPageField['story'], reference, block, model, lists, claimed, sectionId)
+      const content = section.storyContent?.[story as DocumentPageField['story']]
+      if (content) content.metadata = { ...content.metadata, officeStoredStoryOwner: { version: 1, ...source } }
+    }
   }
   return result
 }
@@ -591,7 +621,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
   const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, nativeBookmarks: _nativeBookmarks,
-    nativeBookmarkSource: _nativeBookmarkSource, documentWatermark: _documentWatermark,
+    nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
     documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
@@ -606,10 +636,16 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   }
   const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls)
   if (nativeControls) result.metadata.nativeContentControlSource = nativeControls
+  if (data.nativeStoryOwnerSource !== undefined) {
+    const retained = record(data.nativeStoryOwnerSource)
+    if (retained.version !== 1 || !Array.isArray(retained.unmapped) || retained.unmapped.length > 100_000
+      || new TextEncoder().encode(JSON.stringify(retained)).byteLength > 4 * 1024 * 1024) throw new TypeError('原生故事区关联来源无效或超过预算。')
+    result.metadata.nativeStoryOwnerSource = cloneModel(retained)
+  }
   const nativeBookmarks = normalizeNativeDocumentBookmarks(result, data.nativeBookmarks)
   if (nativeBookmarks || data.nativeBookmarkSource) result.metadata.nativeBookmarkSource = {
     version: 1, hydratedCount: nativeBookmarks?.hydratedCount ?? 0,
-    unmapped: [...(data.nativeBookmarkSource?.unmapped ?? []), ...(nativeBookmarks?.unmapped ?? [])],
+    unmapped: [...nativeBookmarkRetainedSource(data.nativeBookmarkSource), ...(nativeBookmarks?.unmapped ?? [])],
   }
   const structures = normalizeDocumentStructures(result)
   if (structures) result.metadata.nativeStructureSource = structures

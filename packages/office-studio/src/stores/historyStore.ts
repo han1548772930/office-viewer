@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, markRaw, reactive, ref } from 'vue'
-import type { HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
+import type { HistorySavepoint, HistorySnapshotPublication, UnitHistory } from '../platform/history/history-types.ts'
 
 export type { HistoryEntry, HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
 export interface HistorySettledEvent { unitId: string; action: 'execute' | 'amend' | 'undo' | 'redo' | 'derived' | 'clear' }
@@ -71,6 +71,30 @@ export const useHistoryStore = defineStore('content-history', () => {
     begin(id)
     try { publish() } finally { end(id, 'derived') }
   }
+  /** Prepare adapter-owned derived caches before the live publication. Neither
+   * content revisions nor the adapter's author validation are changed. */
+  function prepareDerivedCacheRebase(id: string, refresh: (snapshot: unknown, revision: number) => unknown): HistorySnapshotPublication {
+    const target = units[id]
+    const prepared: Array<{ entry: object; source: NonNullable<ReturnType<typeof adaptedEntries.get>>;
+      before: unknown; after: unknown; originalBefore: unknown; originalAfter: unknown }> = []
+    for (const entry of [...(target?.undo ?? []), ...(target?.redo ?? [])]) {
+      const source = adaptedEntries.get(entry)
+      if (source) prepared.push({ entry, source, originalBefore: source.before, originalAfter: source.after,
+        before: refresh(source.before, entry.before), after: refresh(source.after, entry.after) })
+    }
+    let committed = false
+    return { commit: () => {
+      if (units[id] !== target) throw new Error('派生缓存对应的内容历史宿主已更换。')
+      for (const value of prepared) if (adaptedEntries.get(value.entry) !== value.source
+        || value.source.before !== value.originalBefore || value.source.after !== value.originalAfter) throw new Error('派生缓存准备期间历史快照已更换。')
+      for (const { source, before, after } of prepared) { source.before = before; source.after = after }
+      committed = true
+    }, rollback: () => {
+      if (!committed) return
+      for (const { source, originalBefore, originalAfter } of prepared) { source.before = originalBefore; source.after = originalAfter }
+      committed = false
+    } }
+  }
   /** Only the exact, applied top entry can be changed by a recent-paste option. */
   function canAmend(id: string, savepoint: HistorySavepoint): boolean {
     const target = units[id], entry = target?.undo.at(-1)
@@ -80,7 +104,8 @@ export const useHistoryStore = defineStore('content-history', () => {
       && savepoint.revision === target.revision && entry.after === target.revision)
   }
   /** Replace the redo and after revision atomically, retaining the original undo and before revision. */
-  function amendWithReceipt(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): HistorySavepoint | undefined {
+  function amendWithReceipt(id: string, savepoint: HistorySavepoint, label: string, redo: () => void,
+    snapshots?: HistorySnapshotPublication): HistorySavepoint | undefined {
     for (const guard of writeGuards.get(id) ?? []) guard()
     if (!canAmend(id, savepoint)) return undefined
     const target = units[id]!, index = target.undo.length - 1, entry = target.undo[index]!
@@ -93,12 +118,14 @@ export const useHistoryStore = defineStore('content-history', () => {
       const replacement = markRaw({ ...entry, label, redo, after })
       if (adapted) {
         try { const content = adapted.adapter.capture(); adapted.adapter.validate?.(previous, content); adaptedEntries.set(replacement, { ...adapted, after: content }) }
-        catch (error) { adapted.adapter.restore(adapted.adapter.capture(), previous, entry.after); throw error }
+        catch (error) { snapshots?.rollback(); adapted.adapter.restore(adapted.adapter.capture(), previous, entry.after); throw error }
       }
+      snapshots?.commit()
       target.undo[index] = replacement
       target.revision = after
       return { unitId: id, revision: after, generation: target.generation }
-    } finally { end(id, 'amend') }
+    } catch (error) { snapshots?.rollback(); throw error }
+    finally { end(id, 'amend') }
   }
   function amend(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): boolean {
     return amendWithReceipt(id, savepoint, label, redo) !== undefined
@@ -179,5 +206,5 @@ export const useHistoryStore = defineStore('content-history', () => {
     const guards = writeGuards.get(id) ?? new Set<() => void>(); guards.add(guard); writeGuards.set(id, guards)
     return () => { guards.delete(guard); if (!guards.size && writeGuards.get(id) === guards) writeGuards.delete(id) }
   }
-  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
+  return { units, activeUnit, applyingDepth, canUndo, canRedo, isApplying, activate, execute, publishDerived, prepareDerivedCacheRebase, canAmend, amend, amendWithReceipt, undo, redo, clear, captureSavepoint, markSaved, isDirty, onSettled, bindContentAdapter, registerWriteGuard }
 })

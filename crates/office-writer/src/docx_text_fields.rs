@@ -94,12 +94,48 @@ fn boolean(value: &Value, name: &str) -> Result<bool, ExportError> {
     }
 }
 
+fn native_instruction_text(root: &source_xml::Element) -> String {
+    if root.is_word("instrText") { return root.text(); }
+    root.children().map(native_instruction_text).collect()
+}
+
+fn remap_native_instruction(root: &mut source_xml::Element, names: &super::bookmark_writer::Names) -> Result<(), ExportError> {
+    let original = native_instruction_text(root);
+    let Some((start, end, replacement)) = names.instruction_edit(&original) else { return Ok(()); };
+    fn visit(root: &mut source_xml::Element, start: usize, end: usize, replacement: &str, cursor: &mut usize, inserted: &mut bool) -> Result<(), ExportError> {
+        let instruction = root.is_word("instrText");
+        for content in &mut root.content {
+            match content {
+                source_xml::Content::Element(child) => visit(child, start, end, replacement, cursor, inserted)?,
+                source_xml::Content::Text(text) if instruction => {
+                    let from = *cursor; let to = from.checked_add(text.len()).ok_or_else(|| ExportError::invalid("字段指令字节范围溢出。"))?;
+                    *cursor = to;
+                    if start < to && end > from {
+                        let before = start.saturating_sub(from).min(text.len()); let after = end.saturating_sub(from).min(text.len());
+                        if !text.is_char_boundary(before) || !text.is_char_boundary(after) { return Err(ExportError::invalid("字段指令来源范围拆分了 Unicode 字符。")); }
+                        let mut current = text[..before].to_owned();
+                        if !*inserted { current.push_str(replacement); *inserted = true; }
+                        current.push_str(&text[after..]); *text = current;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    visit(root, start, end, &replacement, &mut 0, &mut false)?;
+    if native_instruction_text(root) != names.instruction(&original) { return Err(ExportError::invalid("字段指令来源文本与书签映射不一致。")); }
+    Ok(())
+}
+
 fn instruction(context: &mut WriteContext<'_>, block: &Value, field: &Value) -> Result<String, ExportError> {
     let name = get(field, "field").as_str().unwrap_or_default();
-    let current = get(field, "instruction").as_str().filter(|value| !value.trim().is_empty()).unwrap_or(name).trim();
+    let original = get(field, "instruction").as_str().filter(|value| !value.trim().is_empty()).unwrap_or(name).trim();
+    let mapped = context.bookmarks.names.instruction(original);
+    let current = mapped.as_str();
     let source = get(get(field, "metadata"), "source");
     let preserved = get(source, "instructionXml").as_str().filter(|value| !value.is_empty());
-    if let Some(preserved) = preserved.filter(|_| get(source, "instruction").as_str().is_some_and(|value| value.trim() == current)) {
+    if let Some(preserved) = preserved.filter(|_| get(source, "instruction").as_str().is_some_and(|value| value.trim() == original)) {
         let namespaces = get(source, "instructionNamespaces").as_object().into_iter().flatten().map(|(prefix, namespace)| {
             let namespace = namespace.as_str().ok_or_else(|| ExportError::invalid("字段指令命名空间无效。"))?;
             if prefix.is_empty() || prefix == "w" || prefix == "r" { return Ok(String::new()); }
@@ -107,6 +143,10 @@ fn instruction(context: &mut WriteContext<'_>, block: &Value, field: &Value) -> 
             Ok(format!(" xmlns:{prefix}=\"{}\"", xml_attribute(namespace)))
         }).collect::<Result<String, ExportError>>()?;
         let mut root = source_xml::parse_xml(&format!("<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"{namespaces}>{preserved}</w:p>"), true).map_err(ExportError::invalid)?;
+        if native_instruction_text(&root).trim() != original {
+            return Err(ExportError::invalid("字段指令原生来源与当前指令文本不一致。"));
+        }
+        remap_native_instruction(&mut root, &context.bookmarks.names)?;
         context.source_styles.restore_story(&mut root).map_err(ExportError::invalid)?;
         // Original code run styles are resolved through the same source-style
         // adapter as story fields, including language and theme references.

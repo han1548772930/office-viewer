@@ -177,6 +177,7 @@ mod tests {
 }
 pub mod document_custom_xml;
 pub mod document_content_controls;
+pub mod document_story_owners;
 pub mod document_section_migration;
 pub mod sheet_watermark;
 pub mod sheet_print;

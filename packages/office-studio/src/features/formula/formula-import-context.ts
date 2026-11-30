@@ -139,6 +139,11 @@ export function formulaImportEnvironment(workbook: WorkbookModel, sheet: Spreads
   mappedResolve.calculatedRanges = resolve.calculatedRanges
   mappedResolve.presentationAt = resolve.presentationAt
   mappedResolve.numericKernel = resolve.numericKernel
+  mappedResolve.regexKernel = resolve.regexKernel
+  mappedResolve.customFunctions = resolve.customFunctions
+  mappedResolve.customKernel = resolve.customKernel
+  mappedResolve.customCallKey = resolve.customCallKey
+  mappedResolve.customState = resolve.customState
   mappedResolve.random = resolve.random
   return { workbook: source.date1904 === workbook.date1904 ? workbook : { ...workbook, date1904: source.date1904 }, source,
     aliases: aliasOwner ? readFormulaImportAliases(aliasOwner) : { sheets: {}, names: {}, tables: {} }, resolve: mappedResolve }

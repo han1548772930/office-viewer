@@ -37,7 +37,7 @@ interface SheetImageUiContext {
   region?(): string
   active(): boolean
   finishEdit(): boolean
-  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
   changed(options?: SheetAxisHostChangeOptions): void
   notify(message: string): void
@@ -167,7 +167,7 @@ export function useSheetImages(context: SheetImageUiContext) {
     applySheetImagePlan(sheet, plan)
     if (plan.cell) assertSheetRangeChangedValuesValid(before.sheets.find(item => item.id === sheet.id)!, candidate, sheet.id,
       { userId: state.userId, region })
-    const detached = toExcelWorkbookView(candidate), next = context.prepareView?.(detached, cloneModel(view)) ?? detached
+    const detached = toExcelWorkbookView(candidate), next = await (context.prepareView?.(detached, cloneModel(view)) ?? detached)
     if (view.id === undefined) delete next.id
     else next.id = view.id
     assertCurrent(state)

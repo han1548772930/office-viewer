@@ -23,6 +23,7 @@ import { documentImageToDrawing } from './document-image-body'
 import { documentImageAtom } from '../features/document/images/document-image-atom'
 import { documentBookmarkMetadata } from '../features/document/model/document-bookmark-anchors'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
+import { documentClipboardBoundaryTokenSource } from '../features/document/services/document-clipboard-token-source'
 import { DOCUMENT_BODY_TOKENS as T, documentBodyLocalOffset, type DocumentBodyEncodeOptions, type DocumentBodyParagraphPosition, type DocumentBodyTextSpan,
   type UniverDocumentBody, type UniverDocumentBodyData, type UniverDocumentCustomBlock, type UniverDocumentCustomRange,
   type DocumentBodyStructureIndex, type UniverDocumentCustomTable, type UniverDocumentParagraph, type UniverDocumentTextRun,
@@ -30,7 +31,8 @@ import { DOCUMENT_BODY_TOKENS as T, documentBodyLocalOffset, type DocumentBodyEn
 
 interface ParagraphMap { block: DocumentBlock; start: number; end: number; spans: DocumentBodyTextSpan[] }
 interface PendingRange { id: string; type: number; startBlockId: string; endBlockId: string; start: number; end: number; startNoteReferenceCount?: number; endNoteReferenceCount?: number; properties: UniverBodyRecord; source?: UniverBodyRecord; atomic?: boolean; absolute?: { start: number; end: number } }
-interface RangeMarker { offset: number; end: number; text: string; order: number; sourceIndex?: number }
+interface RangeMarker { offset: number; end: number; text: string; order: number; sourceIndex?: number; sourceOwner?: string }
+interface SourceTokenAddress { index: number; owner?: string }
 
 /** Rebase an imported, unmodeled annotation through the changed paragraph text. */
 function rebasedOffset(before: string, after: string, offset: number, affinity: 'start' | 'end'): number {
@@ -89,8 +91,8 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   const listInstanceIds = documentBodyListInstanceIds(content.blocks!)
   const sourceModeledRangeIds = new Set(Array.isArray(provenance.modeledRangeIds) ? provenance.modeledRangeIds.filter((id): id is string => typeof id === 'string') : [])
   const retainedSourceRangeIds = new Set<string>()
-  const sourceCustomTokens = new Map<UniverDocumentCustomBlock, number>()
-  const sourceRangeTokens = new Map<UniverDocumentCustomRange, number>()
+  const sourceCustomTokens = new Map<UniverDocumentCustomBlock, SourceTokenAddress>()
+  const sourceRangeTokens = new Map<UniverDocumentCustomRange, SourceTokenAddress>()
   const renderedPageBreaks: number[] = []
   let offset = 0
   let currentSection = documentSectionSetupToBody(options.initialSection?.setup, content.metadata?.univerBodyFirstSectionSource)
@@ -332,26 +334,38 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
       const token = bodyRecord(value)
       if (typeof token.offset !== 'number' || typeof token.text !== 'string' || token.text.length !== 1
         || token.text !== '\uFFFC' && !Object.values(T).includes(token.text as typeof T[keyof typeof T]) || typeof token.sourceIndex !== 'number') throw new TypeError('文档保留的结构标记无效。')
-      if (typeof token.sourceRangeId === 'string' && sourceModeledRangeIds.has(token.sourceRangeId)) {
+      if (typeof token.sourceRangeId === 'string' && (sourceModeledRangeIds.has(token.sourceRangeId) || generatedIds.has(token.sourceRangeId))) {
         if (bodyRecord(map.block.metadata.noteSeparator).version !== 1) continue
         retainedSourceRangeIds.add(token.sourceRangeId)
       }
       const position = atLocal(map.block.id, rebasedOffset(before, runText(map.block.runs), token.offset, 'start'))
-      markers.push({ offset: position, end: position, text: token.text, order: -1, sourceIndex: token.sourceIndex })
+      const clipboardSource = documentClipboardBoundaryTokenSource(map.block, token.sourceIndex)
+      const address: SourceTokenAddress = { index: token.sourceIndex, ...(clipboardSource ? { owner: map.block.id } : {}) }
+      markers.push({ offset: position, end: position, text: token.text, order: -1, sourceIndex: token.sourceIndex, sourceOwner: address.owner })
       if (token.text === '\uFFFC') {
-        const raw = documentArray(sourceBody.customRanges).find(raw => raw.rangeId === token.sourceRangeId && raw.startIndex === token.sourceIndex)
+        const raw = clipboardSource?.customRange ?? documentArray(sourceBody.customRanges).find(raw => raw.rangeId === token.sourceRangeId && raw.startIndex === token.sourceIndex)
         if (!raw) throw new RangeError('文档生成标记缺少来源范围。')
         const field = bodyRecord(raw.properties).fieldType
         hasSeparator ||= field === 'FOOTNOTE_SEPARATOR' || field === 'FOOTNOTE_CONTINUATION_SEPARATOR'
+        if (clipboardSource?.customRange) {
+          if (typeof raw.rangeId !== 'string' || typeof raw.rangeType !== 'number' || generatedIds.has(raw.rangeId)) throw new TypeError('粘贴保留范围的身份或类型无效。')
+          const range: UniverDocumentCustomRange = { ...raw, rangeId: raw.rangeId, rangeType: raw.rangeType, startIndex: position, endIndex: position }
+          generatedIds.add(raw.rangeId); customRanges.push(range); sourceRangeTokens.set(range, address)
+        }
       }
       if (token.text === T.customBlock) {
-        const raw = [...(Array.isArray(sourceBody.customBlocks) ? sourceBody.customBlocks : []),
+        const raw = clipboardSource?.customBlock ?? [...(Array.isArray(sourceBody.customBlocks) ? sourceBody.customBlocks : []),
           ...(Array.isArray(sourceBody.docxRawCustomBlocks) ? sourceBody.docxRawCustomBlocks : [])].map(bodyRecord).find(raw => raw.startIndex === token.sourceIndex)
         if (!raw || typeof raw.blockId !== 'string') throw new RangeError('文档保留的 customBlock 缺少来源定义。')
         hasSeparator ||= raw.noteType === 'separator' || raw.noteType === 'continuationSeparator'
         const descriptor = { ...raw, startIndex: position, blockId: raw.blockId,
           ...(options.note && raw.noteType === options.note.kind ? { noteId: options.note.id } : {}) }
-        customBlocks.push(descriptor); sourceCustomTokens.set(descriptor, token.sourceIndex)
+        const output = clipboardSource?.rawCustomBlock ? rawCustomBlocks : customBlocks
+        output.push(descriptor); sourceCustomTokens.set(descriptor, address)
+        if (clipboardSource?.drawing) {
+          if (drawings[raw.blockId] !== undefined && JSON.stringify(drawings[raw.blockId]) !== JSON.stringify(clipboardSource.drawing)) throw new TypeError('粘贴保留标记的绘图资源身份冲突。')
+          drawings[raw.blockId] = cloneModel(clipboardSource.drawing)
+        }
         if (drawings[raw.blockId]) writtenDrawingIds.add(raw.blockId)
       }
     }
@@ -364,7 +378,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
       markers.push({ offset: at, end: at, text: '\uFFFC', order: -1, sourceIndex: tokenId })
       const range: UniverDocumentCustomRange = { ...raw, rangeId: id, rangeType: 1, startIndex: at, endIndex: at, wholeEntity: true,
         properties: { ...bodyRecord(raw.properties), fieldType: separator.widthFraction === 1 ? 'FOOTNOTE_CONTINUATION_SEPARATOR' : 'FOOTNOTE_SEPARATOR' } }
-      customRanges.push(range); sourceRangeTokens.set(range, tokenId)
+      customRanges.push(range); sourceRangeTokens.set(range, { index: tokenId })
     }
   }
   for (const raw of Array.isArray(sourceBody.customRanges) ? sourceBody.customRanges : []) {
@@ -378,7 +392,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         startIndex: sourceToken.offset, endIndex: sourceToken.offset,
         ...(options.note && (range.rangeType === 8 || range.rangeType === 9)
           ? { properties: { ...bodyRecord(range.properties), noteId: options.note.id } } : {}) }
-      customRanges.push(publicRange); sourceRangeTokens.set(publicRange, range.startIndex); continue
+      customRanges.push(publicRange); sourceRangeTokens.set(publicRange, { index: range.startIndex }); continue
     }
     const start = atSource(range.startIndex, 'start'), end = atSource(range.endIndex + 1, 'end')
     const index = customRanges.length
@@ -411,8 +425,8 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   }
   const beforeMarker = (position: number) => position + markerCount(position, false)
   const afterMarker = (position: number) => position + markerCount(position, true)
-  const sourceTokenPosition = (sourceIndex: number) => {
-    const index = markers.findIndex(marker => marker.sourceIndex === sourceIndex)
+  const sourceTokenPosition = (sourceIndex: number, sourceOwner?: string) => {
+    const index = markers.findIndex(marker => marker.sourceIndex === sourceIndex && marker.sourceOwner === sourceOwner)
     return index < 0 ? undefined : markers[index]!.offset + index
   }
   const inserted: string[] = []; let consumed = 0
@@ -420,14 +434,17 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   inserted.push(baseStream.slice(consumed))
   for (const item of textRuns) { item.st = afterMarker(item.st); item.ed = beforeMarker(item.ed) }
   for (const item of paragraphs) item.startIndex = afterMarker(item.startIndex)
-  for (const item of [...customBlocks, ...rawCustomBlocks]) item.startIndex = sourceCustomTokens.has(item) ? sourceTokenPosition(sourceCustomTokens.get(item)!)! : afterMarker(item.startIndex)
+  for (const item of [...customBlocks, ...rawCustomBlocks]) {
+    const source = sourceCustomTokens.get(item)
+    item.startIndex = source ? sourceTokenPosition(source.index, source.owner)! : afterMarker(item.startIndex)
+  }
   for (const item of tables) { item.startIndex = afterMarker(item.startIndex); item.endIndex = beforeMarker(item.endIndex) }
   for (const item of [...blockRanges, ...columnGroups]) { item.startIndex = afterMarker(item.startIndex); item.endIndex = beforeMarker(item.endIndex + 1) - 1 }
   for (const section of sections) section.startIndex = afterMarker(Number(section.startIndex))
   for (const [index, position] of renderedPageBreaks.entries()) renderedPageBreaks[index] = afterMarker(position)
   for (const [index, range] of customRanges.entries()) {
     const token = sourceRangeTokens.get(range)
-    if (token !== undefined) { range.startIndex = sourceTokenPosition(token)!; range.endIndex = range.startIndex; continue }
+    if (token !== undefined) { range.startIndex = sourceTokenPosition(token.index, token.owner)!; range.endIndex = range.startIndex; continue }
     const beginMarker = markers.findIndex(marker => marker.order === index && marker.text === T.rangeStart), endMarker = markers.findIndex(marker => marker.order === index && marker.text === T.rangeEnd)
     range.startIndex = beginMarker >= 0 ? range.startIndex + beginMarker : afterMarker(range.startIndex)
     range.endIndex = endMarker >= 0 ? range.endIndex + endMarker : beforeMarker(range.endIndex + 1) - 1

@@ -1,5 +1,7 @@
 import type { CellRange, CellScalar, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { FormulaNumericExecutor } from './formula-numeric-runtime.ts'
+import type { FormulaRegexExecutor } from './formula-regex-runtime.ts'
+import type { FormulaCustomEvaluationOptions, FormulaCustomEvaluationState } from './formula-custom-runtime.ts'
 
 export interface FormulaReference {
   kind: 'cell'
@@ -51,9 +53,10 @@ export interface FormulaRecalculationResult {
   diagnostics: FormulaEngineDiagnostic[]
 }
 
-export interface FormulaEvaluationOptions {
+export interface FormulaEvaluationOptions extends FormulaCustomEvaluationOptions {
   /** Host calculation service supplies a resumable Rust numeric boundary. */
   numericKernel?: FormulaNumericExecutor
+  regexKernel?: FormulaRegexExecutor
   /** Cumulative workbook output budget, independent of each array's shape. */
   maxCalculatedCells?: number
   randomSeed?: number
@@ -74,6 +77,11 @@ export interface FormulaEvaluationOptions {
 export interface FormulaResolvedReference { kind: 'reference'; sheetId: string; sheetName: string; range: CellRange }
 export type FormulaValueResolver = ((sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue) & {
   numericKernel?: FormulaNumericExecutor
+  regexKernel?: FormulaRegexExecutor
+  customFunctions?: FormulaCustomEvaluationOptions['customFunctions']
+  customKernel?: FormulaCustomEvaluationOptions['customKernel']
+  customCallKey?: (name: string) => string
+  customState?: () => FormulaCustomEvaluationState[]
   random?: () => number
   canReadRange?: (sheet: SpreadsheetSheet, range: CellRange) => boolean
   arrayAt?: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaArrayResult | undefined

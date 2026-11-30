@@ -12,12 +12,12 @@ import { assertSheetAxisHasVisiblePosition, planSheetAxisVisibilityCommand, shee
 interface SheetAxisVisibilityUiContext {
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; ranges(): CellRange[]
   userId(): string; region(): string; active(): boolean; finishEdit(): boolean
-  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView
+  prepareView(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void; selection(ranges: CellRange[], primary?: SheetSelectionCell): void
   changed(options?: SheetAxisHostChangeOptions): void
 }
 export function useSheetAxisVisibility(context: SheetAxisVisibilityUiContext) {
-  function runAxisVisibilityCommand(id: string, params?: unknown): boolean {
+  async function runAxisVisibilityCommand(id: string, params?: unknown): Promise<boolean> {
     const action = sheetAxisVisibilityActionForCommand(id)
     if (!action || !context.active()) return false
     const input = sheetAxisVisibilityCommandInput(params)
@@ -51,7 +51,7 @@ export function useSheetAxisVisibility(context: SheetAxisVisibilityUiContext) {
     const plan = planSheetAxisVisibilityCommand(sheet, ranges, action, request, context.userId(), filtered)
     if (!plan.changed) return false
     Object.assign(sheet, plan.changes)
-    const next = context.prepareView(toExcelWorkbookView(model), cloneModel(view))
+    const next = await context.prepareView(toExcelWorkbookView(model), cloneModel(view))
     if (!host.sourceCurrent() || JSON.stringify(context.workbook()) !== sourceSignature) return false
     if (!action.visible) {
       const target = next.sheets.find(item => item.id === sheetId)

@@ -10,6 +10,8 @@ import type { DocumentDrawingShapeDTO } from '../../../domain/document-shapes'
 import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
 import type {DocumentChartGlyph} from './document-chart-layout'
 import type { DocumentShapeGlyph, DocumentShapeLayoutGroup } from './document-shape-layout'
+import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bidi-line'
+import type { DocumentShapedCluster, DocumentShapedText, DocumentShapingContext } from './document-shaped-text'
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
 export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
@@ -28,11 +30,12 @@ export interface DocumentTextLayoutDisplay {
   references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
 }
-export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
+export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
   target: TextTarget; start: number; end: number; baseline: number; glyphLineHeight?: number; glyphs: LayoutGlyph[]; page: number
+  direction?: 'ltr' | 'rtl'
   clip?: LayoutRect; tableCellId?: string; repeatedHeader?: boolean
   /** Absolute Canvas x positions of native paragraph bar stops; derived decoration only. */
   tabBars?: number[]
@@ -119,6 +122,13 @@ export interface DocumentLayout {
   /** Explicit independent editing pages; never a replacement for the document's physical pagination. */
   inspectionHost?: DocumentAuxiliaryBlockHost
 }
-export interface LayoutMeasurer { measure(text: string, font: string): number }
+export interface LayoutMeasurer {
+  font?(font: string): string
+  nativeShape?(text: string, font: string, direction: 'ltr' | 'rtl'): DocumentShapedText
+  dispose?(): void
+  measure(text: string, font: string, direction?: 'ltr' | 'rtl'): number
+  bidi?(text: string, direction?: DocumentTextDirection): DocumentBidiParagraph | undefined
+  shape?(text: string, font: string, direction: 'ltr' | 'rtl', context?: DocumentShapingContext): DocumentShapedText | undefined
+}
 export const PAGE_GAP = 24
 export const PAGE_INSET = 28

@@ -64,7 +64,7 @@ test('detaching a composing popup retires only its UI lease, retaining the input
     owner.setComposing(true); assert.equal(h.hide({}), false)
     owner.detach(); assert.equal(h.controller.popup.value, undefined); assert.equal(h.active(), undefined)
     assert.equal(h.state.inputSession, session); assert.equal(owner.visible, false)
-    assert.equal(owner.submitDate({ kind: 'date', year: 1900, month: 3, day: 1 }).accepted, false)
+    assert.equal((await owner.submitDate({ kind: 'date', year: 1900, month: 3, day: 1 })).accepted, false)
     owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
     assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
     assert.equal(h.show(), true); assert.notEqual(h.controller.popup.value, owner)

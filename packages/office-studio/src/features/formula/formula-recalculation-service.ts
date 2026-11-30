@@ -2,12 +2,12 @@ import type { WorkbookModel } from '../../domain/model.ts'
 import { OfficeComputeClient, type ComputeClientOptions, type ComputeJob } from '../../compute/client.ts'
 import { ComputeError } from '../../compute/errors.ts'
 import type { ComputeMetrics, ComputeProgress } from '../../compute/protocol.ts'
-import { isRecord } from '../../compute/protocol.ts'
-import { decodeFormulaWorkbook, encodeFormulaWorkbook } from '../../compute/formula-workbook-codec.ts'
+import { decodeFormulaWorkbook, encodeFormulaWorkbook, yieldFormulaHost } from '../../compute/formula-workbook-codec.ts'
+import { readFormulaCandidateDetails } from '../../compute/formula-candidate-details.ts'
 import { formulaWorkbookByteLength } from '../../compute/formula-workbook-protocol.ts'
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
 import { DEFAULT_WASM_TASK_BUDGET } from '../../platform/wasm/task-protocol.ts'
-import type { FormulaCellAddress, FormulaDependencyGraph, FormulaEngineDiagnostic, FormulaRecalculationResult, FormulaReference, FormulaRangeReference } from './formula-types.ts'
+import type { FormulaCellAddress, FormulaRecalculationResult } from './formula-types.ts'
 
 export interface FormulaRecalculationServiceOptions extends ComputeClientOptions { maxCalculatedCells?: number }
 export interface SubmitFormulaRecalculationOptions {
@@ -48,6 +48,7 @@ export class FormulaRecalculationService {
     this.compute = new OfficeComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
   }
   setRevision(documentId: string, revision: number): void {
+    if (typeof documentId !== 'string' || !documentId.trim() || !Number.isSafeInteger(revision) || revision < 0) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式文档标识或版本无效')
     this.compute.setDocumentRevision(documentId, revision)
     const current = this.preparations.get(documentId)
     if (current && current.revision !== revision) { current.controller.abort(); current.job?.cancel() }
@@ -102,22 +103,22 @@ export class FormulaRecalculationService {
       const output = result.output, candidateWorkbook = await decodeFormulaWorkbook(output.snapshot, this.memoryBudget, check)
       if (candidateWorkbook.id !== options.documentId) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式候选工作簿标识不匹配')
       const details: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(output.detailsBytes))
-      if (!isRecord(details) || !Array.isArray(details.dependencies) || !Array.isArray(details.dependents)
-        || !Array.isArray(details.diagnostics) || !Array.isArray(details.graphDiagnostics)) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式依赖图或诊断结构无效')
-      for (const entry of details.dependencies) if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式依赖条目无效')
-      for (const entry of details.dependents) if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !Array.isArray(entry[1]) || entry[1].some(value => typeof value !== 'string')) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式依赖者条目无效')
+      check()
+      const parsed = await readFormulaCandidateDetails(details, candidateWorkbook, check)
       const recalculatedCells: FormulaCellAddress[] = []
+      const seen = new Set<string>()
       for (let index = 0; index < output.calculatedPositions.length; index += 3) {
         const sheet = candidateWorkbook.sheets[output.calculatedPositions[index]!], row = output.calculatedPositions[index + 1]!, column = output.calculatedPositions[index + 2]!
-        if (!sheet || row >= 1_048_576 || column >= 16_384) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式结果位置无效')
+        if (!sheet || row >= 1_048_576 || column >= 16_384 || !sheet.cells[`${row}:${column}`]) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式结果位置无效')
+        const key = `${sheet.id}!${row}:${column}`
+        if (seen.has(key)) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式结果包含重复位置')
+        seen.add(key)
         recalculatedCells.push({ sheetId: sheet.id, row, column })
+        if (index % 1536 === 0) { await yieldFormulaHost(); check() }
       }
       check()
-      const graph: FormulaDependencyGraph = { dependencies: new Map(details.dependencies as Array<[string, Array<FormulaReference | FormulaRangeReference>]>),
-        dependents: new Map((details.dependents as Array<[string, string[]]>).map(([key, values]) => [key, new Set(values)])),
-        diagnostics: details.graphDiagnostics as FormulaEngineDiagnostic[] }
       return { control: result.context, requestId: result.requestId, documentId: result.documentId, modelRevision: result.modelRevision,
-        engineVersion: result.engineVersion, workbook: candidateWorkbook, graph, recalculatedCells, diagnostics: details.diagnostics as FormulaEngineDiagnostic[],
+        engineVersion: result.engineVersion, workbook: candidateWorkbook, graph: parsed.graph, recalculatedCells, diagnostics: parsed.diagnostics,
         metrics: { ...result.metrics, totalMs: performance.now() - started, kernelCount: output.kernelCount,
           envelopeJsonConversions: output.envelopeJsonConversions + (previous ? 4 : 3), codecEncodedBytes,
           codecDecodedBytes: formulaWorkbookByteLength(output.snapshot) + output.detailsBytes.byteLength } }

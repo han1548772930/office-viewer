@@ -81,6 +81,9 @@ import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } fro
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
 import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
+import { isDocumentFontCommand } from '../features/document/commands/document-font-commands'
+import { documentFontAssets, type DocumentFontAsset } from '../features/document/fonts/document-font-assets'
+import DocumentFontsPanel from './document/DocumentFontsPanel.vue'
 import { emptyLayout, lineForPoint, type DocumentLayout } from '../features/document/layout/document-layout'
 import { findDocumentStoryPage } from '../features/document/layout/document-story-navigation'
 import { createDocumentNumericPageField } from '../features/document/model/document-page-field-result'
@@ -153,7 +156,7 @@ import type { DocumentInputSession, DocumentStoryInputCommit } from '../features
 import { sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import { cloneDocumentSelection, documentTableSelectedTextTargets, sameDocumentTableViewSelection } from '../features/document/model/document-table-selection'
 import { documentBlockHostForId, documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
-import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../features/document/layout/document-auxiliary-layout'
 import { assertDocumentStoryLocksPreserved } from '../features/document/services/document-story-locks'
 import { permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
@@ -208,7 +211,7 @@ const layoutSource = shallowRef<DocumentModel>()
 const editingHost = shallowRef<DocumentAuxiliaryBlockHost>()
 const returnBodySelection = shallowRef<DocumentSelection>()
 interface DocumentBlockHostInspectionState {
-  host: DocumentAuxiliaryBlockHost; documentId: string | undefined; scroll?: DocumentScrollOffset; zoom: number
+  host: DocumentAuxiliaryBlockHost; documentId: string | undefined; scroll?: DocumentScrollOffset; zoom: number; stored?: true
 }
 const blockHostInspection = shallowRef<DocumentBlockHostInspectionState>()
 const inspectionLayout = shallowRef<DocumentLayout>(emptyLayout())
@@ -220,7 +223,7 @@ const inspectionCaption = computed(() => {
   const kind = host.noteKind === 'footnote' ? '脚注' : '尾注'
   return host.kind === 'note' ? `${kind}内容` : `${kind}${({ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' })[host.decoration]}`
 })
-const editingModel = computed(() => editingHost.value ? documentModelForBlockHost(model.value, editingHost.value) : model.value)
+const editingModel = computed(() => editingHost.value ? (blockHostInspection.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(model.value, editingHost.value) : model.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(blockHostInspection.value ? inspectionLayout.value : layout.value, editingHost.value))
 const editingLayoutSource = computed(() => blockHostInspection.value ? inspectionLayoutSource.value : layoutSource.value)
 const canvasRef = ref<InstanceType<typeof DocumentCanvasViewport> | null>(null)
@@ -460,6 +463,9 @@ const latexReadOnly = computed(() => !latexTargetCurrent.value || !!props.docume
   || !documentLatexSelectionState(editingModel.value, selection.value, permissionContext.value).available)
 let latexClosingTarget: StructureDialogTarget | undefined
 const notesPanelOpen = ref(false)
+const fontsPanelOpen = ref(false)
+const fontAssetsDisabled = computed(() => !inputStateActive || documentInputComposing.value
+  || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const notesError = ref('')
 const noteSettings = shallowRef<{ open: boolean; kind: DocumentNoteKind; source: DocumentModel; selection: DocumentSelection; sectionId: string }>()
 const noteNavigationMemory = new DocumentNoteNavigationMemory()
@@ -794,6 +800,18 @@ const ribbonShortcuts = computed(() => [
   ] : []),
 ])
 const officeFonts = inject(OfficeFontListKey, undefined)
+const documentFontList = computed(() => {
+  let assets: DocumentFontAsset[] = []
+  try { assets = documentFontAssets(model.value) } catch { /* The font dialog/layout reports invalid resource metadata. */ }
+  return { ...officeFonts?.value, families: [...officeFonts?.value.families ?? [], ...new Set(assets.map(asset => asset.family))].map(value =>
+    typeof value === 'string' ? { value, label: value } : value) }
+})
+function applyFontAsset(asset: DocumentFontAsset) { execute({ id: 'doc.command.set-font-asset', asset }, false) }
+function removeFontAsset(fontId: string) { execute({ id: 'doc.command.remove-font-asset', fontId }, false) }
+function onFontsPanelClosed() {
+  const source = model.value, api = props.documentApi
+  scheduleInputFocus(() => { if (!fontsPanelOpen.value && source === model.value && api === props.documentApi) canvasRef.value?.focus() })
+}
 const painter = shallowRef<{ format: DocumentPainterFormat; continuous: boolean }>()
 const modalTitle = computed(() => modalKind.value === 'link'
   ? hyperlinkDialog.value?.link ? t('document.hyperlink.edit', '编辑链接') : t('document.hyperlink.insert', '插入链接')
@@ -834,7 +852,8 @@ const ribbonTabs = computed(() => {
       settings: documentNoteSettingsState(model.value, { permission: permissionContext.value, disabled: !inputStateActive || documentInputComposing.value }),
       adjacent: noteAdjacent.value, disabled: !inputStateActive || documentInputComposing.value },
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
-    fontList: officeFonts?.value,
+    fontList: documentFontList.value,
+    fontsDisabled: fontAssetsDisabled.value,
     watermarkDisabled: watermarkEditorDisabled.value,
     characterPreferences: characterPreferences.value,
     lastTextColor: colorMemory.value.color, lastHighlightColor: colorMemory.value.highlight,
@@ -1141,13 +1160,14 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
       const range = state.location.selection, host = state.location.host
       if (!sameDocumentBlockHost(host, editingHost.value) || legacyStoryActive.value || JSON.stringify(selection.value) !== JSON.stringify(range)) canvasRef.value?.cancelInput(false)
       if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, selection.value)
-      updateBlockHostInspection(next, host)
+      updateBlockHostInspection(next, host, state.location.stored === true, state.location.stored === true)
       editingHost.value = host ? { ...host } : undefined
       if (host?.kind === 'story') {
         const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
         const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: storyLocation.value?.page })
         if (!storyLocation.value) { previousStoryTab.value = activeTab.value; headerFooterRibbonVisible.value = true }
-        if (page !== undefined) storyLocation.value = { page, area }
+        if (state.location.stored) storyLocation.value = undefined
+        else if (page !== undefined) storyLocation.value = { page, area }
       } else {
         storyLocation.value = undefined
         headerFooterRibbonVisible.value = false
@@ -1301,6 +1321,7 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
   return true
 }
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string }, sourceCommandId?: 'doc.command.insert-special-character') {
+  if (isDocumentFontCommand(command) && fontAssetsDisabled.value) return false
   if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
   if ((editingHost.value || legacyStoryActive.value)
     && (command.id === 'doc.command.insert-page-break'
@@ -1328,7 +1349,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   const derivedFieldRefresh = (command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields') && command.onOpen === true
   if (documentApi && documentApi.id !== model.value.id) { notify('文档切换尚未完成，请稍后重试。'); return false }
   if ((command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && !command.story && currentStoryRange.value) command = { ...command, story: currentStoryRange.value }
-  const targets = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND ? []
+  const targets = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentFontCommand(command) ? []
     : (command.id === 'doc.command.clear-formatting' || command.id === 'doc.command.format-text') && command.story ? [{ scope: 'section' as const, id: command.story.sectionId }]
     : command.host ? permissionTargetsForSelection(editingModel.value, selection.value)
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
@@ -1360,7 +1381,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     }
     const nextCommand = !documentApi && (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') ? { ...command, marks: { ...pendingMarks.value, ...command.marks } } : command
     if (documentApi) {
-      const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command)
+      const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command) || isDocumentFontCommand(command)
       const pageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
       const result = documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
@@ -1375,9 +1396,14 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
         syncCurrentInput(documentApi)
         return true
       }
+      const next = documentApi.getModel()
+      if (result.stored === true || blockHostInspection.value?.stored === true) {
+        updateBlockHostInspection(next, result.host, result.stored === true, result.stored === true)
+        editingHost.value = result.host ? { ...result.host } : undefined
+        storyLocation.value = undefined
+      }
       selection.value = result.selection
       if (result.changed) {
-        const next = documentApi.getModel()
         model.value = next
         documentTitle.value = next.name
         emit('update:modelValue', next)
@@ -1386,8 +1412,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       }
     } else {
       const next = cloneDocument(model.value)
-      selection.value = applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: selection.value, command: nextCommand }, permissionContext.value)
-      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command))
+      selection.value = isDocumentFontCommand(nextCommand) ? executeDocumentCommand(next, selection.value, nextCommand, permissionContext.value)
+        : applyDocumentEditorCommand(next, { unitId: next.id ?? '', selection: selection.value, command: nextCommand }, permissionContext.value)
+      if (JSON.stringify(next) !== JSON.stringify(model.value)) publish(next, command.id === 'doc.command.insert-text' || command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command) || isDocumentFontCommand(command))
     }
     if (textInput) {
       const control = editingModel.value.contentControls?.find(control => control.id === command.activeContentControlId)
@@ -1724,13 +1751,13 @@ function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean) 
     activateNotePosition(position)
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
-function updateBlockHostInspection(source: DocumentModel, host?: DocumentAuxiliaryBlockHost, force = false) {
-  const required = !!host && (force || blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value.host, host) || host.kind === 'noteDecoration'
+function updateBlockHostInspection(source: DocumentModel, host?: DocumentAuxiliaryBlockHost, force = false, stored = false) {
+  const required = !!host && (force || stored || blockHostInspection.value?.stored !== true && blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value.host, host) || host.kind === 'noteDecoration'
     || host.kind === 'note' && !documentNoteReferenceLocation(source, host.noteKind, host.noteId))
   if (!required || !host) { blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined; return }
-  if (blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value.host, host)) return
+  if (blockHostInspection.value?.documentId === source.id && blockHostInspection.value.stored === (stored ? true : undefined) && sameDocumentBlockHost(blockHostInspection.value.host, host)) return
   blockHostInspection.value = { host: { ...host }, documentId: source.id,
-    scroll: blockHostInspection.value?.scroll ?? canvasRef.value?.captureScrollOffset(), zoom: blockHostInspection.value?.zoom ?? zoom.value }
+    scroll: blockHostInspection.value?.scroll ?? canvasRef.value?.captureScrollOffset(), zoom: blockHostInspection.value?.zoom ?? zoom.value, ...(stored ? { stored: true as const } : {}) }
   inspectionLayout.value = emptyLayout(); inspectionLayoutSource.value = undefined
 }
 function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryBlockHost) {
@@ -1813,7 +1840,7 @@ function onSelection(value: DocumentSelection) {
   selection.value = value
   visibleBlockId.value = value.focus.cellBlockId ?? value.focus.blockId
   if (outlineNavigationTarget.value !== (value.focus.cellBlockId ?? value.focus.blockId)) outlineNavigationTarget.value = undefined
-  props.documentApi?.setInputSelection(value, undefined, editingHost.value)
+  props.documentApi?.setInputSelection(value, undefined, editingHost.value, blockHostInspection.value?.stored === true)
 }
 function contentControlRequestCurrent(request: DocumentContentControlSelectionRequest, requireSession = false): boolean {
   return documentContentControlInteractionCurrent(request, {
@@ -2616,7 +2643,7 @@ function onBookmarkAction(action: DocumentBookmarkDialogAction) {
   try {
     if (action.type === 'navigate') {
       const location = documentBookmarkLocation(model.value, action.id, permissionContext.value)
-      if (!location || !activateSearchSelection(location.selection, location.host)) return
+      if (!location || !activateSearchSelection(location.selection, location.host, location.stored === true)) return
       bookmarkClosingTarget = captureStructureTarget(false); bookmarkPanelOpen.value = false
       return
     }
@@ -2834,10 +2861,10 @@ watch([model, () => props.documentApi, showFind, searchText, searchCaseSensitive
 function currentSearchMatchIndex() {
   return documentSearchMatchIndex(searchMatches.value, selection.value, editingHost.value)
 }
-function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost): boolean {
+function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
   if (searchDisabled.value || searchInputComposing.value) return false
   const source = model.value, api = props.documentApi
-  const scoped = host ? documentModelForBlockHost(source, host) : source
+  const scoped = host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(source, host) : source
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(scoped, range)).allowed) return false
   canvasRef.value?.cancelInput(false)
   if (api) {
@@ -2845,23 +2872,24 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
     const owner = api.getModel(), revision = api.getModelRevision()
     // The operation returns whether input state changed. An already selected
     // range is still a successful navigation after its actual state is checked.
-    api.setInputSelection(range, undefined, host)
+    api.setInputSelection(range, undefined, host, stored)
     const state = api.getInputState()
     if (api !== props.documentApi || source !== model.value || api.getModel() !== owner || api.getModelRevision() !== revision
-      || !state?.valid || state.location.kind !== 'body' || !sameDocumentBlockHost(state.location.host, host)
+      || !state?.valid || state.location.kind !== 'body' || state.location.stored !== (stored ? true : undefined) || !sameDocumentBlockHost(state.location.host, host)
       || JSON.stringify(state.location.selection) !== JSON.stringify(range)) return false
     syncCurrentInput(api)
   } else {
     if (source !== model.value || !inputStateActive) return false
     if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(source, selection.value)
-    updateBlockHostInspection(source, host)
+    updateBlockHostInspection(source, host, stored, stored)
     editingHost.value = host ? { ...host } : undefined
     if (host?.kind === 'story') {
       const area = host.story.toLowerCase().includes('header') ? 'header' : 'footer'
       const page = findDocumentStoryPage(layout.value, { area, sectionId: host.sectionId, story: host.story, preferredPage: storyLocation.value?.page })
       if (!storyLocation.value) previousStoryTab.value = activeTab.value
       headerFooterRibbonVisible.value = true
-      if (page !== undefined) storyLocation.value = { page, area }
+      if (stored) storyLocation.value = undefined
+      else if (page !== undefined) storyLocation.value = { page, area }
     } else {
       storyLocation.value = undefined; headerFooterRibbonVisible.value = false
       if (activeTab.value === 'header-footer') activeTab.value = previousStoryTab.value
@@ -2888,7 +2916,7 @@ function selectSearchMatch(match: DocumentContentSearchMatch) {
 }
 function navigateSearch(direction: -1 | 1) {
   if (searchDisabled.value || searchBusy.value || searchInputComposing.value) return
-  const match = adjacentDocumentSearchMatch(model.value, searchMatches.value, selection.value, editingHost.value, direction)
+  const match = adjacentDocumentSearchMatch(model.value, searchMatches.value, selection.value, editingHost.value, direction, blockHostInspection.value?.stored === true)
   if (match) selectSearchMatch(match)
 }
 function findNext() { navigateSearch(1) }
@@ -3544,6 +3572,7 @@ function applyPainter(format?: DocumentPainterFormat) {
   if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if (id === 'doc.operation.open-font-assets') { if (!fontAssetsDisabled.value) fontsPanelOpen.value = true; return }
   if(id==='doc.operation.open-chart-editor'){chartEditor.show(params&&typeof params==='object'&&'chartId'in params&&typeof params.chartId==='string'?params.chartId:undefined);return}
   if(Object.values(DOCUMENT_SHAPE_UI_COMMANDS).some(value=>value===id)||isDocumentShapeCommand({id})){shapeEditor.dispatch(id,params);return}
   if (isDocumentHeaderFooterCommand(id)) { requestHeaderFooterOperation(id, params); return }
@@ -3938,6 +3967,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       @update:open="closeLatexPanel" @apply="applyLatexFormula" @template-request="templateId => requestLatexTemplate({ templateId })"
       @composition-change="value => latexComposing = value" @draft-change="latexError = ''" @closed="onLatexPanelClosed" />
     <DocumentNotesPanel :open="notesPanelOpen" :model="model" :labels="layoutSource === model ? layout.noteLabels : undefined" :permission="permissionContext" :disabled="documentInputComposing" :error="notesError" @update:open="setNotesPanelOpen" @closed="onNotesPanelClosed" @apply="applyNotes" @remove="removeNote" @navigate="navigateToNote" @edit="openNoteCanvas" />
+    <DocumentFontsPanel v-model:open="fontsPanelOpen" :model="model" :disabled="fontAssetsDisabled" @apply="applyFontAsset" @remove="removeFontAsset" @closed="onFontsPanelClosed" />
     <DocumentNoteSettingsDialog v-if="noteSettings" :open="noteSettings.open" :model="model" :kind="noteSettings.kind" :section-id="noteSettings.sectionId" :selection="noteSettings.selection"
       :permission="permissionContext" :disabled="documentInputComposing" :insert-disabled="!!editingHost || legacyStoryActive" :error="notesError"
       @update:open="setNoteSettingsOpen" @submit="applyNoteSettings" @inspect="openBlockHostInspection" @closed="onNoteSettingsClosed" />

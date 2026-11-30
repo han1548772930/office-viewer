@@ -12,6 +12,7 @@ import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { documentImageAtom } from '../images/document-image-atom'
 import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
+import { documentParagraphDirection } from './document-bidi-line'
 
 export interface ParagraphGeometry {
   indent: number
@@ -108,7 +109,8 @@ export function measureDocumentParagraphLines(block: DocumentBlock, list: Paragr
     measurer.measure(' '.repeat(code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(block)))), undefined, nativeTable) : undefined
   const wrapping = { ...(code ? { softWrap: code.wrap, tabSize: code.tabSize,
     codeTabGrid,
-    tabOriginPx: (index: number) => index + lineIndex === 0 ? geometry.firstIndent : geometry.indent } : {}), maximumImageHeight }
+    tabOriginPx: (index: number) => index + lineIndex === 0 ? geometry.firstIndent : geometry.indent } : {}), maximumImageHeight,
+    direction: documentParagraphDirection(block), paragraphRuns: block.runs, sourceOffset: baseOffset }
   const pageTab = documentTocPageTab(block)
   const rightTabs = (index: number) => !pageTab || pageTab.offset < baseOffset ? [] : pageTab.stops.map(stop => ({ ...stop,
     offset: pageTab.offset - baseOffset,

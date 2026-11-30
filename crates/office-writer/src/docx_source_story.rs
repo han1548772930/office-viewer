@@ -237,6 +237,7 @@ impl SourceStyles {
         let baseline = metadata.get("officeStoryParagraphStyleBaseline").unwrap_or_else(|| get(metadata, "officeParagraphStyleBaseline"));
         for (fields, properties) in [
             (&["align"][..], &["jc"][..]),
+            (&["direction"][..], &["bidi"][..]),
             (&["indent", "indentStart", "indentEnd", "indentFirstLine", "hanging"][..], &["ind"][..]),
             (&["spacingRule", "lineHeight", "spaceBefore", "spaceAfter"][..], &["spacing"][..]),
             (&["wordWrap"][..], &["wordWrap"][..]), (&["snapToGrid"][..], &["snapToGrid"][..]),

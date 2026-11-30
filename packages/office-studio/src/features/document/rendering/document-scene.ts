@@ -29,17 +29,21 @@ import type {DocumentCanvasDrawing} from '../controllers/document-drawing-canvas
 import type {DocumentDrawingRef} from '../../../domain/document-shapes'
 import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} from '../../drawing-groups/drawing-group-model'
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
+import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
+import { DocumentTextScenePainter } from './document-text-scene'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
+export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
 export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
+  options.glyphRaster?.beginFrame()
   const drawingProperties=documentDrawingEffectiveProperties(model)
   const drawingLayers=new Map<DrawCommand,{page:number;front:boolean}>(),pushDrawing=(command:DrawCommand,page:number,front:boolean)=>{commands.push(command);drawingLayers.set(command,{page,front})}
   const scale = viewport.zoom / 100
@@ -113,26 +117,18 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         for (const line of lines) {
           if (!visibleTextLine(line)) continue
           appendTabBars(line, rect(page))
-          let group: { text: string; x: number; y: number; font: string; color: string; runId: string } | undefined
-          const flush = () => { if (group) { const { runId: _runId, ...text } = group; commands.push({ kind: 'text', ...text, clip: rect(page) }); group = undefined } }
+          const textCommands: DrawCommand[] = [], decorationCommands: DrawCommand[] = [],
+            painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip: rect(page), raster: options.glyphRaster })
           for (const glyph of line.glyphs) {
             const color = documentTextColor(glyph.run.color)
             const baseline = line.baseline + (glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0)
             if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip: rect(page) })
             if (active && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: options.focused ? '#bdd8ff' : '#dde6f2', clip: rect(page) })
-            const font = glyph.font.replace(/([\d.]+)px/, (_whole, size: string) => `${Number(size) * scale}px`)
-            if (glyph.tab) {
-              flush()
-              if (glyph.tab.leaderText) commands.push({ kind: 'text', x: x(glyph.x), y: y(baseline), text: glyph.tab.leaderText, font, color, maxWidth: glyph.width * scale, clip: rect(page) })
-            } else {
-              if (group && (group.runId !== glyph.run.id || group.font !== font || group.color !== color || group.y !== y(baseline))) flush()
-              if (group) group.text += glyph.text === '\t' ? '    ' : glyph.text
-              else group = { text: glyph.text === '\t' ? '    ' : glyph.text, x: x(glyph.x), y: y(baseline), font, color, runId: glyph.run.id }
-            }
-            if (glyph.run.underline) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
-            if (glyph.run.strike) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
+            painter.append(glyph, baseline, color)
+            if (glyph.run.underline) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
+            if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
           }
-          flush()
+          painter.flush(); commands.push(...textCommands, ...decorationCommands)
         }
         if (active && options.focused && options.caretVisible && selectedStart === selectedEnd) {
           const caret = documentStoryCaretRect(lines, selectedStart)
@@ -257,6 +253,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         color: line.markerStyle ? documentTextColor(line.markerStyle.color) : '#445166', align: line.markerStyle ? 'left' : 'right', baseline: 'alphabetic', clip })
     }
     appendTabBars(line, clip)
+    const textCommands: DrawCommand[] = [], decorationCommands: DrawCommand[] = [],
+      painter = new DocumentTextScenePainter(textCommands, { x, y, scale, clip, raster: options.glyphRaster })
     for (const glyph of line.glyphs) {
       const textColor = documentTextColor(glyph.run.color)
       const hyperlink = glyph.run.metadata?.link as { textStyleMode?: string; textColorMode?: string } | undefined
@@ -268,6 +266,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (overlapsSearchMatch(lineMatches, glyph.offset, glyph.end)) commands.push({ kind: 'rect', ...rect(glyph), fill: '#ffe58f', clip })
       if (hasSelection && glyph.end > start && glyph.offset < end) commands.push({ kind: 'rect', ...rect(glyph), fill: options.focused ? '#bdd8ff' : '#dde6f2', clip })
       if (glyph.latex) {
+        painter.flush()
         const formulaColor = glyph.latexError ? options.formulaErrorColor ?? '#ff4d4f' : textColor
         if (glyph.latexError) commands.push({ kind: 'rect', ...rect(glyph), fill: 'rgba(0,0,0,0)', stroke: formulaColor, strokeWidth: Math.max(1, scale), clip })
         for (const primitive of glyph.latex.primitives) {
@@ -282,17 +281,15 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         if (glyph.run.strike) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: formulaColor, width: Math.max(0.7, scale), clip })
         continue
       }
-      const font = glyph.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`)
       const codeOffset = glyph.offset + (line.codeBlock?.sourceOffset ?? 0)
       const token = codeData && codeTokens.get(codeKey)?.find((candidate) => codeOffset >= candidate.start && codeOffset < candidate.end)
+      painter.append(glyph, baseline, token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor)
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
-      const text = glyph.tab ? glyph.tab.leaderText : glyph.text === '\t' ? '    ' : glyph.text
-      if (text) commands.push({ kind: 'text', x: x(glyph.x), y: y(baseline), text, font, color: token && glyph.run.metadata?.codeSyntaxHighlight !== false ? codeTokenColor(token.kind) : hyperlinkColor,
-        ...(glyph.tab ? { maxWidth: glyph.width * scale } : {}), clip })
-      if (glyph.run.underline || hyperlinkStyle) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
-      if (glyph.run.strike) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
-      if (options.composing && sameTarget(line.target, options.selection.focus) && glyph.end <= options.selection.focus.offset) commands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: '#3478df', width: 1, clip })
+      if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
+      if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
+      if (options.composing && sameTarget(line.target, options.selection.focus) && glyph.end <= options.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: '#3478df', width: 1, clip })
     }
+    painter.flush(); commands.push(...textCommands, ...decorationCommands)
     if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: '#bdd8ff', clip })
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),
