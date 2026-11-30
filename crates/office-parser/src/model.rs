@@ -443,6 +443,8 @@ impl ParseFailure {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub print_settings: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -904,6 +906,7 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            native_embedding_anchors: std::collections::BTreeMap::new(),
             print_settings: None,
             watermark: None,
             default_font: None,

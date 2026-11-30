@@ -51,6 +51,8 @@ mod shapes;
 mod images;
 #[path = "xlsx_rich_links.rs"]
 mod rich_links;
+#[path = "xlsx_embeds.rs"]
+mod embedded_snapshots;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -1011,6 +1013,7 @@ fn border_xml(value: &str) -> String {
 
 fn worksheet_xml(
     sheet: &SheetInput,
+    workbook: &WorkbookInput,
     sheet_index: usize,
     sheet_ids: &[String],
     sheet_names: &[String],
@@ -1046,7 +1049,7 @@ fn worksheet_xml(
     if limited_borders > 0 {
         warnings.push(ExportWarning::new("LIMITED_DIAGONAL_BORDER", format!("{}: {limited_borders} cell(s) have compound diagonals or different diagonal pens that standard XLSX cell borders cannot fully represent", sheet.name)));
     }
-    let (hyperlinks, rich_link_extension) = rich_links::prepare(&cells, &sheet.name, sheet_ids, sheet_names, warnings)?;
+    let (hyperlinks, rich_link_extension) = rich_links::prepare(&cells, workbook, sheet_index, sheet_names, warnings)?;
     let mut max_row = sheet.row_count.unwrap_or(0).saturating_sub(1);
     let mut max_col = sheet.column_count.unwrap_or(0).saturating_sub(1);
     for cell in &cells {
@@ -2054,7 +2057,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         });
         let drawing_rel_id = (!sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
         let (mut content, hyperlinks) =
-            worksheet_xml(sheet, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
+            worksheet_xml(sheet, &workbook, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
         let sheet_pivots = pivot_exports.iter().enumerate().filter(|(_, item)| item.3 == index).collect::<Vec<_>>();
         if !sheet_pivots.is_empty() {
             let mut pivot_parts = format!("<pivotTableParts count=\"{}\">", sheet_pivots.len());
@@ -2212,6 +2215,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         package.add_xml("xl/theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml", theme)?;
         package.add_relationship(Some("xl/workbook.xml"), "rIdTheme", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", "theme/theme1.xml", false)?;
     }
+    embedded_snapshots::write(&workbook, &sheet_names, package)?;
     Ok(warnings)
 }
 

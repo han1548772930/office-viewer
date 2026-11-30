@@ -8,7 +8,7 @@ import { codeBlockData } from '../code-blocks/code-blocks'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { documentTextFieldParagraphs } from '../model/document-text-fields'
 import { documentQuoteLineColor } from '../model/document-structured-appearance'
-import { appendListMarker, measureDocumentImageTextRow, measureDocumentParagraphLines, paragraphGeometry } from './document-paragraph-layout'
+import { appendListMarker, measureDocumentImageTextRowSteps, measureDocumentParagraphSteps, paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, positionLine } from './document-text-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, documentImageWrapBands, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
@@ -16,7 +16,9 @@ import { documentImageAtom } from '../images/document-image-atom'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentColumnMetrics, documentColumnWidths, documentDecoratedBlockInsets } from './document-structural-layout'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutContainerDecoration, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
-import type { measureDocumentTable, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
+import type { measureDocumentTable, measureDocumentTableSteps, MeasuredDocumentTable, TableVerticalInterval } from './document-table-measurement'
+import type { DocumentBlockSourceContinuation } from './document-block-continuation'
+import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 
 export interface DocumentBlockContentMeasurement {
   height: number
@@ -28,6 +30,7 @@ export interface DocumentBlockMeasurementOptions {
   markers: Map<string, ParagraphListMarker>
   measurer: LayoutMeasurer
   measureTable: typeof measureDocumentTable
+  measureTableSteps?: typeof measureDocumentTableSteps
   target?: (blockId: string) => TextTarget
   tableCellId?: string
   tableDepth?: number
@@ -36,6 +39,7 @@ export interface DocumentBlockMeasurementOptions {
   maximumImageHeight?: number
   display?: DocumentTextLayoutDisplay
   code?: DocumentCodeConfig
+  continuation?: DocumentBlockSourceContinuation
 }
 
 export function intersectDocumentRect(a: LayoutRect, b: LayoutRect): LayoutRect {
@@ -63,6 +67,12 @@ const assertSpace = (value: number): number => {
 
 /** Tables and auxiliary hosts share relative block geometry; host addressing is supplied by the caller. */
 export function measureDocumentBlockCollections(collections: readonly (readonly DocumentBlock[])[], options: DocumentBlockMeasurementOptions): DocumentBlockContentMeasurement {
+  return completeDocumentLayout(measureDocumentBlockCollectionSteps(collections, options))
+}
+
+/** Share the same source/layout engine while allowing a long cell or nested container to yield. */
+export function* measureDocumentBlockCollectionSteps(collections: readonly (readonly DocumentBlock[])[],
+  options: DocumentBlockMeasurementOptions): Generator<DocumentPaginationProgress, DocumentBlockContentMeasurement> {
   const { markers, measurer, display } = options, target = options.target ?? ((blockId: string): TextTarget => ({ blockId }))
   const maximumObjectHeight = options.maximumObjectHeight ?? Number.POSITIVE_INFINITY
   const maximumImageHeight = options.maximumImageHeight ?? maximumObjectHeight
@@ -70,14 +80,17 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
   const containerDepth = options.tableDepth === undefined ? {} : { tableDepth: options.tableDepth }
   let cursor = 0
   const rootObstacles: DocumentImageObstacle[] = []
-  const appendBlocks = (blocks: readonly DocumentBlock[], left: number, contentWidth: number, nesting = 0, parentCode?: DocumentCodeConfig,
-    obstacles: DocumentImageObstacle[] = []): void => {
+  const appendBlocks = function* (blocks: readonly DocumentBlock[], left: number, contentWidth: number, nesting = 0, parentCode?: DocumentCodeConfig,
+    obstacles: DocumentImageObstacle[] = []): Generator<DocumentPaginationProgress, void> {
     if (nesting > 64) throw new RangeError('文档高级块嵌套超过预算。')
     const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
     for (const paragraph of blocks) {
+      if (options.continuation?.complete.has(paragraph.id)) continue
       if (anchorIds.has(paragraph.id)) continue
       const inputAnchor = pictureAnchors.get(paragraph.id), style = inputAnchor?.style ?? paragraph.style
-      cursor += assertSpace(style.spaceBefore)
+      const resumed = options.continuation?.paragraphs.get(paragraph.id)
+      const started = options.continuation?.started.has(paragraph.id) || resumed !== undefined
+      if (!started) cursor += assertSpace(style.spaceBefore)
       if (isDocumentStructuredBlock(paragraph)) {
         const top = cursor, firstLine = output.lines.length
         if (paragraph.type === 'columns') {
@@ -87,7 +100,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
             if (!dimensions.stacked) cursor = top
             else if (index) cursor += dimensions.gap
             const begin = cursor, width = dimensions.widths[index]!, inset = Math.min(metrics.horizontalPadding, Math.max(0, width - 1) / 2)
-            appendBlocks(column.blocks, (dimensions.stacked ? left : x) + inset, Math.max(1, width - inset * 2), nesting + 1, parentCode)
+            yield* appendBlocks(column.blocks, (dimensions.stacked ? left : x) + inset, Math.max(1, width - inset * 2), nesting + 1, parentCode)
             cursor = Math.max(cursor, begin + metrics.minHeight); endings.push(cursor)
             if (!dimensions.stacked) x += width + dimensions.gap
           }
@@ -98,11 +111,11 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
         } else {
           const config = paragraph.callout, { left: paddingLeft, right: paddingRight, top: paddingTop, bottom: paddingBottom } = documentDecoratedBlockInsets(paragraph)
           const sum = paddingLeft + paddingRight, scale = sum > contentWidth - 1 ? Math.max(0, contentWidth - 1) / Math.max(1, sum) : 1
-          cursor += paddingTop
-          appendBlocks(paragraph.children!, left + paddingLeft * scale, Math.max(1, contentWidth - sum * scale), nesting + 1, paragraph.code ?? parentCode)
+          if (!started) cursor += paddingTop
+          yield* appendBlocks(paragraph.children!, left + paddingLeft * scale, Math.max(1, contentWidth - sum * scale), nesting + 1, paragraph.code ?? parentCode)
           cursor += paddingBottom
           output.containers.push({ blockId: paragraph.id, kind: paragraph.type as 'quote' | 'callout' | 'code', x: left, y: top, width: contentWidth,
-            height: Math.max(1, cursor - top), page: 0, first: true, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
+            height: Math.max(1, cursor - top), page: 0, first: !started, last: true, ...containerDepth, ...(config ? { callout: { ...config } } : {}),
             ...(paragraph.code ? { codeWrap: paragraph.code.wrap } : {}),
             ...(paragraph.type === 'quote' ? { quoteLineColor: documentQuoteLineColor(paragraph) } : {}) })
           if (paragraph.type === 'code') {
@@ -120,10 +133,14 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           }
         }
       } else if (paragraph.type === 'table') {
-        const nested = options.measureTable(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0, maximumObjectHeight, display, parentCode)
+        const nested = options.measureTableSteps
+          ? yield* options.measureTableSteps(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0,
+            maximumObjectHeight, display, parentCode, options.continuation?.tables.get(paragraph.id))
+          : options.measureTable(paragraph, contentWidth, markers, measurer, options.nextTableDepth ?? 0, maximumObjectHeight,
+            display, parentCode, options.continuation?.tables.get(paragraph.id))
         const table = tableForBlock(paragraph)!, dx = left + documentTableHorizontalOffset(table, nested.width, contentWidth), offsetY = table.style?.offsetY ?? 0
         if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
-        cursor += Math.max(0, offsetY)
+        if (!started) cursor += Math.max(0, offsetY)
         output.lines.push(...nested.lines.map(line => translateDocumentLine(line, dx, cursor)))
         const shifted = <T extends LayoutRect & { clip?: LayoutRect }>(item: T): T => ({ ...translateDocumentRect(item, dx, cursor),
           ...(item.clip ? { clip: translateDocumentRect(item.clip, dx, cursor) } : {}) })
@@ -163,6 +180,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
         const floatingShapes: DocumentFloatingShape[] = []
         let sourceOffset = 0
         for (const run of paragraph.runs) {
+          if (resumed && sourceOffset < resumed.offset) { sourceOffset += run.text.length; continue }
           const chart=documentChartGlyph(run,display,contentWidth,maximumImageHeight)
           if(chart&&chart.chart.placement.wrappingStyle!=='inline'&&(!chart.group||chart.group.primaryRef.kind==='chart'&&chart.group.primaryId===chart.chartId)){const area={x:left,y:0,width:contentWidth,height:Number.isFinite(maximumObjectHeight)?maximumObjectHeight:cursor+chart.box.height},rectangle={...positionDocumentImage(chart.chart.placement,{...area,content:area,pageNumber:1},area,cursor,chart.box),width:chart.box.width,height:chart.box.height},obstacle=documentImageObstacle(rectangle,chart.chart.placement)
             floatingShapes.push({shapeId:'chart:'+chart.chartId,rectangle,pageX:left,paragraphY:cursor});if(obstacle)obstacles.push(obstacle)}
@@ -190,8 +208,10 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
           sourceOffset += run.text.length
         }
         const nativeTable = parentCode !== undefined || options.tableCellId !== undefined
-        let available = contentWidth, measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, 0, 0, maximumImageHeight, nativeTable)
-        let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = 0, baseOffset = 0, heightFloor = 0
+        let available = contentWidth, measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode,
+          resumed?.lineIndex ?? 0, resumed?.offset ?? 0, maximumImageHeight, nativeTable)
+        let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = resumed?.lineIndex ?? 0,
+          baseOffset = resumed?.offset ?? 0, heightFloor = 0
         while (rawIndex < rawLines.length) {
           const raw = rawLines[rawIndex]!
           const wholeGeometry = paragraphGeometry(paragraph, list, contentWidth, measurer), wholeIndent = lineIndex === 0 ? wholeGeometry.firstIndent : wholeGeometry.indent
@@ -201,7 +221,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
             width: Math.max(1, contentWidth - wholeIndent - wholeGeometry.rightIndent), height: 0 }, cursor, Math.max(minimumHeight, heightFloor), obstacles)
           cursor = bands[0]!.y
           if (bands.length > 1) {
-            const rowStart = baseOffset + raw.start, row = measureDocumentImageTextRow(paragraph, list, contentWidth, bands,
+            const rowStart = baseOffset + raw.start, row = yield* measureDocumentImageTextRowSteps(paragraph, list, contentWidth, bands,
               measurer, display, parentCode, lineIndex, rowStart, maximumImageHeight, nativeTable)
             if (row.height > Math.max(minimumHeight, heightFloor) + 1e-6) { heightFloor = row.height; continue }
             const rowKey = `${paragraph.id}:relative:${cursor}:${rowStart}`
@@ -223,7 +243,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
             }
             cursor += row.height; baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; heightFloor = 0
             available = contentWidth
-            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
+            measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
             geometry = measured.geometry; rawLines = row.complete ? [] : measured.lines
             continue
           }
@@ -238,7 +258,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
             // Rewrap only the unplaced suffix, retaining original UTF-16 offsets
             // for selection, note references, fields and nested-cell commands.
             baseOffset += raw.start; available = measurementWidth
-            measured = measureDocumentParagraphLines(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
+            measured = yield* measureDocumentParagraphSteps(paragraph, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable)
             geometry = measured.geometry; rawLines = measured.lines; rawIndex = 0
             continue
           }
@@ -260,7 +280,7 @@ export function measureDocumentBlockCollections(collections: readonly (readonly 
       cursor += assertSpace(style.spaceAfter)
     }
   }
-  for (const blocks of collections) appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles)
+  for (const blocks of collections) yield* appendBlocks(blocks, 0, Math.max(1, options.width), 0, options.code, rootObstacles)
   output.height = output.images.reduce((height, image) => image.objectImage ? Math.max(height, image.y + image.height) : height, cursor)
   return output
 }

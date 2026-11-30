@@ -15,8 +15,7 @@ import { applySheetFontFormatCommand, assertSheetFontFormatRanges, fontFormatAct
 import { applySheetNumberFormatCommand, numberFormatActionForCommand, SHEET_NUMBER_FORMAT_ALIASES, SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCommandInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
 import { applySheetLayoutFormatCommand, assertSheetLayoutFormatRanges, layoutFormatActionForCommand, SHEET_LAYOUT_FORMAT_COMMAND_IDS, sheetLayoutFormatInputRanges, type SheetLayoutFormatCommandInput } from '../features/sheet-workbench/sheet-layout-format-command.ts'
 import { applySheetBorderFormatCommand, borderFormatActionForCommand, createSheetBorderFormatState, SHEET_BORDER_FORMAT_COMMAND_IDS, sheetBorderFormatCommandInput, sheetBorderFormatInputRanges, type SheetBorderFormatCommandInput, type SheetBorderFormatState } from '../features/sheet-workbench/sheet-border-format-command.ts'
-import { SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, setSheetCellHyperlink, removeSheetCellHyperlink, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
-import type { SheetHyperlinkSpan } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
+import { SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, setSheetCellHyperlink, removeSheetCellHyperlink, type SheetHyperlinkDraft, type RemoveSheetHyperlinkInput } from '../features/sheet-workbench/sheet-hyperlink.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, type WorkbenchUiHost, type WorkbenchUiOperationHandler } from '../platform/ribbon/workbench-operations'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
@@ -2780,14 +2779,18 @@ export class OfficeStudio {
     this.registerCommand<{ unitId: string; sheetId: string; row: number; col: number; draft: SheetHyperlinkDraft }, boolean>(SET_SHEET_HYPERLINK_COMMAND, ({ unitId, sheetId, row, col, draft }) => this.commitWorkbook(unitId, '设置单元格超链接', (model) => {
       this.assertCanEditWorksheet(unitId, sheetId)
       this.assertCanEditRange(unitId, sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
-      setSheetCellHyperlink(model, requireSheet(model, sheetId), row, col, draft)
+      setSheetCellHyperlink(model, requireSheet(model, sheetId), row, col, draft, id => this.getWorkbookModel(id))
       const validation = validateSheetDataValidationChanges(model, sheetId, [{ row, column: col }], sheetValidationSourceReader(this.currentUserId), this.regionalSettings.region.value)
       if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '超链接显示文字未通过数据验证。')
     }))
-    this.registerCommand<{ unitId: string; sheetId: string; row: number; col: number; span?: SheetHyperlinkSpan }, boolean>(REMOVE_SHEET_HYPERLINK_COMMAND, ({ unitId, sheetId, row, col, span }) => this.commitWorkbook(unitId, '移除单元格超链接', (model) => {
+    this.registerCommand<RemoveSheetHyperlinkInput, boolean>(REMOVE_SHEET_HYPERLINK_COMMAND, input => this.commitWorkbook(input.unitId, '移除单元格超链接', (model) => {
+      const { unitId, sheetId } = input, targets = 'targets' in input ? input.targets : [input]
       this.assertCanEditWorksheet(unitId, sheetId)
-      this.assertCanEditRange(unitId, sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
-      removeSheetCellHyperlink(requireSheet(model, sheetId), row, col, span)
+      const sheet = requireSheet(model, sheetId)
+      for (const { row, col, span } of targets) {
+        this.assertCanEditRange(unitId, sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
+        removeSheetCellHyperlink(sheet, row, col, span)
+      }
     }))
     this.registerCommand<{ unitId: string; mode: 'automatic' | 'manual' }, boolean>('sheet.command.set-calculation-mode', ({ unitId, mode }) => {
       if (mode !== 'automatic' && mode !== 'manual') throw new TypeError('Calculation mode must be automatic or manual')

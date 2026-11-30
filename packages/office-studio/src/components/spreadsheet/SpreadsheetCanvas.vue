@@ -14,6 +14,7 @@ import { createSpreadsheetScene, displayCell, sheetNumberFormatPreviewPatternAt 
 import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
+import SheetHyperlinkPopup from './SheetHyperlinkPopup.vue'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
 import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
 import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-screenshot.ts'
@@ -126,6 +127,7 @@ const forwardEvent = defineEmits<{
   (event: 'resize-axis', axis: 'row' | 'column', index: number, size: number): void
   (event: 'context-command', commandId: string, params?: unknown): void
   (event: 'open-hyperlink', key: string, offset?: number): void
+  (event: 'edit-hyperlink', key: string, offset?: number): void
   (event: 'backend-change', backend: RenderBackend, reason?: string): void
   (event: 'select-slicer', slicerId: string): void
   (event: 'slicer-item', payload: { slicerId: string; value: string; index: number; anchorIndex?: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; multiSelect: boolean; expectedRevision?: number }): void
@@ -921,8 +923,20 @@ function restoreViewport() {
 }
 function point(event: MouseEvent) { const rect = root.value!.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top } }
 
-interface CellLinkHit { key: string; offset?: number; tooltip?: string; x: number; y: number }
+interface CellLinkHit { key: string; offset?: number; tooltip?: string; target: string; display: string; x: number; y: number }
 const hyperlinkHover = ref<CellLinkHit>()
+let hyperlinkHideTimer: ReturnType<typeof setTimeout> | undefined
+function keepHyperlinkPopup(): void { clearTimeout(hyperlinkHideTimer); hyperlinkHideTimer = undefined }
+function hideHyperlinkPopupSoon(): void {
+  keepHyperlinkPopup()
+  hyperlinkHideTimer = setTimeout(() => { hyperlinkHover.value = undefined; hyperlinkHideTimer = undefined }, 160)
+}
+const hyperlinkHoverEditable = computed(() => {
+  const link = hyperlinkHover.value, position = link && parseAddress(link.key), userId = props.currentUserId ?? 'local-user'
+  return Boolean(position && !props.readOnly && canEditWorksheetProtection(props.sheet, userId)
+    && !props.sheet.cells[link!.key]?.formula
+    && canEditProtectedRanges(props.sheet, [{ startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }], userId))
+})
 watch(() => [props.sheet, props.workbookRevision, props.currentUserId, props.editingKey, viewport.value], () => { hyperlinkHover.value = undefined })
 
 function canReadCellLink(hit: { row: number; column: number }): boolean {
@@ -940,16 +954,22 @@ function cellHasUnambiguousLink(key: string): boolean {
 function cellLinkAt(position: { x: number; y: number }, hit: GridHit): CellLinkHit | undefined {
   if (hit.kind !== 'cell' || props.editingKey || props.formatPainter) return undefined
   const fragment = scene.value.hyperlinkHits.findLast(item => hitsSheetCellTextHyperlink(item, position.x, position.y))
-  if (fragment) return { key: fragment.key, offset: fragment.offset, tooltip: fragment.tooltip,
-    x: Math.max(fragment.clip.x, fragment.x), y: Math.max(fragment.clip.y, fragment.y) }
+  const fragmentPosition = fragment && parseAddress(fragment.key)
+  if (fragment && fragmentPosition && canReadCellLink(fragmentPosition)) {
+    const cell = props.sheet.cells[fragment.key], text = String(cell?.rawValue ?? cell?.value ?? '')
+    const link = sheetRichTextHyperlinks(cell?.richText, text).find(link => link.start <= fragment.offset && fragment.offset < link.end)
+    if (link) return { key: fragment.key, offset: fragment.offset, tooltip: link.tooltip, target: link.target, display: link.display,
+      x: Math.max(fragment.clip.x, fragment.x), y: Math.max(fragment.clip.y, fragment.y) }
+  }
   const cell = props.sheet.cells[hit.key]
   if (!effectiveFormulaHyperlink(cell) || !canReadCellLink(hit)) return undefined
   const rect = geometry.value.cellRect(hit.row, hit.column, viewport.value)
-  return { key: hit.key, tooltip: readSheetHyperlinkTooltip(cell), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+  return { key: hit.key, target: effectiveFormulaHyperlink(cell)!, display: cell?.displayValue ?? cell?.value ?? '',
+    tooltip: readSheetHyperlinkTooltip(cell), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
 }
 
 function onCanvasPointerLeave(): void {
-  hyperlinkHover.value = undefined
+  hideHyperlinkPopupSoon()
   clearValidationHover()
 }
 type DrawingHit = NonNullable<ReturnType<typeof drawingCanvas.pick>>
@@ -1511,8 +1531,11 @@ function onPointerMove(event: PointerEvent) {
     scheduleValidationHover(!props.editingKey && !fillHandle && hover?.kind === 'cell' ? hover.key : undefined)
     const link = !fillHandle && hover ? cellLinkAt(position, hover) : undefined
     const previous = hyperlinkHover.value
-    if (!link?.tooltip) hyperlinkHover.value = undefined
-    else if (!previous || previous.key !== link.key || previous.offset !== link.offset || previous.tooltip !== link.tooltip) hyperlinkHover.value = link
+    if (!link) hideHyperlinkPopupSoon()
+    else {
+      keepHyperlinkPopup()
+      if (!previous || previous.key !== link.key || previous.offset !== link.offset || previous.tooltip !== link.tooltip) hyperlinkHover.value = link
+    }
     const hasHyperlink = Boolean(link)
     root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeDrag?.axis === 'column' || hover?.kind === 'resize-column' ? 'col-resize' : resizeDrag?.axis === 'row' || hover?.kind === 'resize-row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
@@ -2197,6 +2220,8 @@ onMounted(async () => {
 })
 onActivated(() => { active = true; void nextTick(restoreViewport) })
 onDeactivated(() => {
+  keepHyperlinkPopup()
+  hyperlinkHover.value = undefined
   clearValidationHover()
   pasteOptionsOpen.value = false
   drawingContextOpen.value = false
@@ -2207,7 +2232,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', queueRender); surface?.dispose() })
+onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', queueRender); surface?.dispose() })
 </script>
 
 <template>
@@ -2225,9 +2250,10 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
     <div ref="canvasHost" class="canvas-surface" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
-    <Tooltip v-if="hyperlinkHover?.tooltip" :title="hyperlinkHover.tooltip" :open="true">
-      <span aria-hidden="true" class="canvas-hyperlink-tip-anchor" :style="{ left: `${hyperlinkHover.x}px`, top: `${hyperlinkHover.y}px` }" />
-    </Tooltip>
+    <SheetHyperlinkPopup v-if="hyperlinkHover" :link="hyperlinkHover" :editable="hyperlinkHoverEditable"
+      @enter="keepHyperlinkPopup" @leave="hideHyperlinkPopupSoon"
+      @open="emit('open-hyperlink', hyperlinkHover.key, hyperlinkHover.offset)"
+      @edit="emit('edit-hyperlink', hyperlinkHover.key, hyperlinkHover.offset); hyperlinkHover = undefined" />
     <span v-if="shapeHandles.focusedLabel.value" class="shape-handle-announcement" role="status" aria-live="polite">{{ shapeHandles.focusedLabel.value }}；方向键调整，Shift 加快，Escape 取消；Tab 切换调整点。</span>
     <SlicerControlOverlay v-for="pane in slicerControlPanes" :key="pane.key" :pane="pane" :panes="slicerControlPanes"
       :profile="slicerProfile(pane.layout)" :colors="slicerProfile(pane.layout).palette" :disabled="!slicerControlEditable(pane.layout)"

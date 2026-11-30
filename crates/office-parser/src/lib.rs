@@ -7,6 +7,8 @@ mod sheet_filter_import;
 mod sheet_filter_color;
 mod sheet_formula_source;
 mod sheet_rich_links;
+#[cfg(test)]
+mod sheet_rich_link_roundtrip_tests;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;

@@ -8,7 +8,8 @@ import { appendDocumentBlocks } from '../src/features/document/layout/document-b
 import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
 import { documentTableFragmentRows, hitTestDocumentTable } from '../src/features/document/layout/document-table-interaction.ts'
 import { columnBalanceReplay } from '../src/features/document/layout/document-column-balance-coverage.ts'
-import { documentTableReflowRows } from '../src/features/document/layout/document-table-reflow.ts'
+import { documentTableReflowRows, documentTableSourceContinuation } from '../src/features/document/layout/document-table-reflow.ts'
+import { measureDocumentTable } from '../src/features/document/layout/document-table-measurement.ts'
 
 const measurer = { measure: text => [...text].length * 8 }
 function paragraph(id, text = '') {
@@ -97,16 +98,16 @@ test('an unstarted nested table and its cell targets use the remeasured outer-ro
   assert.equal(hit.fragment.tableId, 'inner'); assert.deepEqual(model, before)
 })
 
-test('a split row completes its old source grid before the next whole row adopts the current width', () => {
+test('a split row remeasures every unplaced source suffix at the current column width', () => {
   const block = tableBlock(2), table = tableForBlock(block); table.rows[0].allowSplit = true; table.rows[0].cells[0].blocks[0].runs[0].text = 'A'.repeat(60)
   const result = run(fixture(block)), tail = result.cells.find(cell => cell.cellId === 'table-cell-1')
   assert.equal(tail.column, 1); assert.equal(tail.width, 200)
-  assert.ok(result.tableFragments.some(fragment => fragment.column === 1 && fragment.width === 80))
+  assert.ok(result.tableFragments.filter(fragment => fragment.column === 1).every(fragment => fragment.width === 200))
   assert.ok(result.tableFragments.some(fragment => fragment.column === 1 && fragment.width === 200))
   assertSource(result, block)
 })
 
-test('crossing merged owners close before a source-row restart without losing their compact stored cells', () => {
+test('crossing merged owners remeasure without losing their compact stored cells or identities', () => {
   const block = tableBlock(3), table = tableForBlock(block), owner = table.rows[0].cells[0]
   owner.rowSpan = 2; owner.blocks[0].runs[0].text = 'A'.repeat(60); table.rows[0].allowSplit = true; table.rows[1].allowSplit = true; table.rows[1].cells = []
   assert.deepEqual(documentTableReflowRows(block), [0, 2, 3])
@@ -142,12 +143,14 @@ test('a table begun on earlier physical pages can balance its final complete-row
   assertSource(result, block)
 })
 
-test('an already split final source row remains ordinary layout until cell-level continuation exists', () => {
+test('an already split final source row supplies exact source cursors for final-page balancing', () => {
   const block = tableBlock(1), table = tableForBlock(block); table.rows[0].allowSplit = true; table.rows[0].cells[0].blocks[0].runs[0].text = 'A'.repeat(180)
   const model = fixture(block, [80, 200], true), before = run(model, false), result = run(model)
-  assert.deepEqual(result, before); assertSource(result, block)
+  assertSource(result, block); assert.ok(result.tableFragments.every(fragment => fragment.width === (fragment.column === 0 ? 80 : 200)))
   const last = before.pages[before.tableFragments.filter(table => table.tableId === block.id).at(-1).page], section = last.sections[0]
-  assert.equal(columnBalanceReplay(before, [block], item => item.page === last.index && item.sectionFragment === section.fragment && item.sectionId === section.sectionId), undefined)
+  const replay = columnBalanceReplay(before, [block], item => item.page === last.index && item.sectionFragment === section.fragment && item.sectionId === section.sectionId)
+  assert.ok(replay?.tableContinuation?.content)
+  assert.ok(replay.tableContinuation.content.paragraphs.has('table-p-0'))
 })
 
 test('a retained reference-page floor remains effective after complete rows remeasure', () => {
@@ -167,4 +170,45 @@ test('reflowed cell text keeps source UTF-16 caret and hit addresses without a p
     assert.ok(![2].includes(glyph.offset))
   }
   assert.equal(text(result, p.id), '中😀文ABC'); assert.deepEqual(model, before)
+})
+
+test('a partially consumed row rewraps each cell from its own original Unicode offset', () => {
+  const block = tableBlock(1), table = tableForBlock(block)
+  table.rows[0].allowSplit = true
+  const p = table.rows[0].cells[0].blocks[0]; p.runs[0].text = '中😀文ABCD'.repeat(15)
+  const before = structuredClone(block), old = measureDocumentTable(block, 80, new Map(), measurer)
+  const offset = old.lines[4].y + old.lines[4].height
+  const cursor = documentTableSourceContinuation(block, old, offset)
+  const first = old.lines.find(line => line.y + line.height > offset + 1e-6)
+  assert.equal(cursor.content.paragraphs.get(p.id).offset, first.start)
+  const next = measureDocumentTable(block, 200, new Map(), measurer, 0, 100, undefined, undefined, cursor)
+  const source = next.lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('')
+  assert.equal(source, p.runs[0].text.slice(first.start))
+  assert.ok(next.lines.length < old.lines.filter(line => line.y >= offset - 1e-6).length)
+  assert.ok(next.cells[0].continuedBefore)
+  assert.deepEqual(block, before)
+})
+
+test('source continuation skips completed sibling paragraphs and retains later paragraph spacing', () => {
+  const block = tableBlock(1), table = tableForBlock(block), cell = table.rows[0].cells[0]
+  table.rows[0].allowSplit = true
+  cell.blocks = [paragraph('completed', 'A'), paragraph('remaining', 'B'.repeat(40))]
+  cell.blocks[1].style.spaceBefore = 9
+  const old = measureDocumentTable(block, 80, new Map(), measurer), cut = old.lines[0].y + old.lines[0].height
+  const cursor = documentTableSourceContinuation(block, old, cut)
+  assert.ok(cursor.content.complete.has('completed'))
+  const next = measureDocumentTable(block, 200, new Map(), measurer, 0, 100, undefined, undefined, cursor)
+  assert.equal(next.lines.some(line => line.target.cellBlockId === 'completed'), false)
+  assert.equal(next.lines.filter(line => line.target.cellBlockId === 'remaining').flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), 'B'.repeat(40))
+  assert.equal(next.lines[0].y, 9)
+})
+
+test.each([[80, 200], [200, 80]])('split merged-cell suffixes follow current %s/%s geometry and preserve source text', (first, second) => {
+  const block = tableBlock(3), table = tableForBlock(block), owner = table.rows[0].cells[0]
+  owner.rowSpan = 2; owner.blocks[0].runs[0].text = 'Merge 中😀 '.repeat(25)
+  table.rows[0].allowSplit = true; table.rows[1].allowSplit = true; table.rows[1].cells = []
+  const before = structuredClone(block), result = run(fixture(block, [first, second]))
+  assert.ok(result.tableFragments.filter(fragment => fragment.depth === 0).every(fragment => fragment.width === (fragment.column === 0 ? first : second)))
+  assertSource(result, block); assert.deepEqual(block, before)
+  assert.ok(result.cells.filter(cell => cell.cellId === owner.id).every(cell => cell.row === 0 && cell.rowSpan === 2))
 })

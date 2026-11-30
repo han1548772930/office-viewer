@@ -7,6 +7,7 @@ import { documentNoteReferenceRunMatches } from '../model/document-note-referenc
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentTableDescendantIds } from '../model/document-table-selection'
 import { documentFieldLocked, documentTextFieldRanges, documentTextFields, setDocumentTextFields } from '../model/document-text-fields'
+import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../model/document-field-instruction-packet'
 import { migrateDocumentStoryBlocks, projectDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentStoryParagraphs, isDocumentTextBoundary } from '../model/document-story'
 import { copyDocumentBlocksForPaste } from './document-block-paste'
@@ -73,6 +74,12 @@ export function documentRepeatingContentControlInlineCopySource(block: DocumentB
     const { startNoteReferenceCount: startRank, endNoteReferenceCount: endRank, ...definition } = cloneModel(field)
     const from = remapDocumentNoteReferenceBoundary(references, targetReferences, field.startOffset, field.startOffset - start, startRank)
     const to = remapDocumentNoteReferenceBoundary(references, targetReferences, field.endOffset, field.endOffset - start, endRank)
+    const packet = documentFieldInstructionPacket(definition.metadata)
+    if (packet) {
+      const position = { blockId: block.id, offset: from.offset,
+        noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(targetReferences, from.offset, from.rank) }
+      definition.metadata = withDocumentFieldInstructionPacket(definition.metadata, mapDocumentFieldInstructionPacket(packet, () => position))
+    }
     return { ...definition, startOffset: from.offset, endOffset: to.offset,
       ...(from.rank === undefined ? {} : { startNoteReferenceCount: from.rank }), ...(to.rank === undefined ? {} : { endNoteReferenceCount: to.rank }) }
   })

@@ -14,6 +14,26 @@ beforeAll(async () => {
 
 afterAll(async () => { await server?.close() })
 
+test('binary-only clipboard data becomes a real image paste and remains an empty plain-text projection', () => {
+  const image = models.createParagraph(); image.type = 'image'; image.runs = []
+  image.metadata.image = { src: 'data:image/png;base64,AA==', width: 20, height: 10, alt: '' }
+  assert.deepEqual(clipboard.documentPasteCommand({ text: '', imageBlocks: [image] }),
+    { id: 'doc.command.paste-blocks', blocks: [image] })
+  assert.deepEqual(clipboard.documentPasteSpecialCommand({ text: '', imageBlocks: [image] }, 'text'),
+    { id: 'doc.command.paste-blocks', blocks: [] })
+})
+
+test('clipboard image formats are bounded to the supported binary readers', () => {
+  for (const type of ['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/x-ms-bmp']) assert.equal(clipboard.isDocumentClipboardImageType(type), true)
+  for (const type of ['image/svg+xml', 'image/tiff', 'text/html', 'application/octet-stream']) assert.equal(clipboard.isDocumentClipboardImageType(type), false)
+})
+
+test('plain-text clipboard reads do not decode alternate binary representations', async () => {
+  let reads = 0
+  const result = await clipboard.readDocumentClipboard({ readText: async () => 'Text', read: async () => { reads++; throw Error('unused') } }, true)
+  assert.deepEqual(result, { text: 'Text' }); assert.equal(reads, 0)
+})
+
 function paragraph(id, text, patch = {}) {
   const block = models.createParagraph(text)
   block.id = id

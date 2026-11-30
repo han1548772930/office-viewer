@@ -172,10 +172,10 @@ pub fn write(shape: &Shape, native_id: u32, ids: &BTreeMap<String,u32>) -> Resul
     let description = xml::escape(shape.description.as_deref().unwrap_or(""));
     let embed = shape.metadata.as_ref()
         .map(|metadata| EmbeddedAnchor::from_metadata(metadata, SHEET_DRAWING_KEY))
-        .transpose()?.flatten().map(|anchor| {
-            let element = anchor.element(None);
-            format!("<a:extLst><a:ext uri=\"{EMBED_NAMESPACE}\">{element}</a:ext></a:extLst>")
-        }).unwrap_or_default();
+        .transpose()?.flatten().map(|anchor| -> Result<String, String> {
+            let element = anchor.element(None)?;
+            Ok(format!("<a:extLst><a:ext uri=\"{EMBED_NAMESPACE}\">{element}</a:ext></a:extLst>"))
+        }).transpose()?.unwrap_or_default();
     let hidden = if shape.visible == Some(false) { " hidden=\"1\"" } else { "" };
     let lock = if shape.selectable == Some(false) { format!("<a:{locks} noSelect=\"1\"/>") } else { String::new() };
     let textbox = if flag(data,"isTextBox",false) && connector.is_none() { " txBox=\"1\"" } else { "" };

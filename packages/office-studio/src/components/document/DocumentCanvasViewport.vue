@@ -10,7 +10,7 @@ import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, layoutDocumentCooperatively, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
-import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
+import { isDocumentClipboardImageType, type DocumentClipboardData, type DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import { documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
@@ -1864,6 +1864,7 @@ function paste(event: ClipboardEvent) {
   if (!composing.value && event.clipboardData) emit('clipboard-paste', {
     html: event.clipboardData.getData('text/html'),
     text: event.clipboardData.getData('text/plain'),
+    files: Array.from(event.clipboardData.files).filter(file => isDocumentClipboardImageType(file.type)),
   }, mode)
 }
 

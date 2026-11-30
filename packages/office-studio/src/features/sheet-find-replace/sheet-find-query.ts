@@ -6,6 +6,7 @@ import type { ValidationListQueryTask } from '../../compute/validation-list-quer
 import { readValidationListQueryOutput } from '../../compute/validation-list-query-results.ts'
 import {
   compareSheetFindMatches, findCandidateMatch, foldSheetFindText, readSheetFindCandidates, sheetFindMatch,
+  iterateSheetReplacePatches, type SheetFindReplacePatch,
   type OrderedSheetFindMatch, type SheetFindCandidate, type SheetFindMatch, type SheetFindRequest,
 } from './sheet-find-replace.ts'
 
@@ -174,4 +175,32 @@ export function querySheetFindMatches(request: SheetFindRequest, context: SheetF
     return match ? [match] : []
   })
   return matches.sort((a, b) => compareSheetFindMatches(a, b, request.query.direction)).map(match => match.target)
+}
+
+export async function prepareSheetFindReplacements(request: SheetFindRequest, matches: readonly SheetFindMatch[], replaceAll: boolean,
+  selectedIndex: number, context: Pick<SheetFindComputeContext, 'signal' | 'assertCurrent'> & {
+    onProgress?(examined: number, replacements: number): void
+  }): Promise<SheetFindReplacePatch[]> {
+  const current = (): void => {
+    if (context.signal.aborted) throw new ComputeError('COMPUTE_CANCELLED', '替换已取消')
+    context.assertCurrent?.()
+  }
+  const patches: SheetFindReplacePatch[] = []
+  let examined = 0, deadline = performance.now() + 8
+  for (const patch of iterateSheetReplacePatches(request.sheets, matches, request.query, replaceAll, selectedIndex)) {
+    if (patch) patches.push(patch)
+    examined++
+    if (examined % 32 === 0) {
+      current()
+      if (examined % chunkCells === 0 || performance.now() >= deadline) {
+        context.onProgress?.(examined, patches.length)
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        current()
+        deadline = performance.now() + 8
+      }
+    }
+  }
+  current()
+  context.onProgress?.(examined, patches.length)
+  return patches
 }

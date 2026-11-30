@@ -8,9 +8,10 @@ import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage,
 import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
 import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
-import { measureDocumentBlockCollections, intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
+import { measureDocumentBlockCollectionSteps, intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
   translateDocumentRect as translateTableRect, type DocumentBlockContentMeasurement } from './document-block-measurement'
 import type { LayoutContainerDecoration } from './document-layout-types'
+import type { DocumentTableSourceContinuation } from './document-block-continuation'
 
 export { intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine, translateDocumentRect as translateTableRect } from './document-block-measurement'
 
@@ -18,6 +19,7 @@ export interface TableVerticalInterval { start: number; end: number; kind: 'line
 export interface MeasuredDocumentTable extends LayoutRect {
   tableId: string; depth: number; columnWidths: number[]; rows: LayoutTableRowMetric[]
   clip?: LayoutRect
+  continuedBefore?: boolean
 }
 export interface DocumentTableMeasurement {
   width: number; height: number; rowHeights: number[]; rowStarts: number[]; headerHeight: number; headerRowCount: number
@@ -39,39 +41,49 @@ function prefix(values: readonly number[]): number[] {
 }
 /** Relative measurement is shared by pagination and table resize controls, without mutating the model. */
 export function measureDocumentTable(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY,
-  display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): DocumentTableMeasurement {
-  return completeDocumentLayout(measureDocumentTableSteps(block, available, markers, measurer, depth, maximumObjectHeight, display, code))
+  display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig, continuation?: DocumentTableSourceContinuation): DocumentTableMeasurement {
+  return completeDocumentLayout(measureDocumentTableSteps(block, available, markers, measurer, depth, maximumObjectHeight, display, code, continuation))
 }
 
 export function* measureDocumentTableSteps(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer,
-  depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): Generator<DocumentPaginationProgress, DocumentTableMeasurement> {
+  depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig,
+  continuation?: DocumentTableSourceContinuation): Generator<DocumentPaginationProgress, DocumentTableMeasurement> {
   const table = tableForBlock(block)
   if (!table) throw new RangeError('表格模型不存在')
   const grid = documentTableGrid(table)
+  const firstRow = continuation?.row ?? 0, consumed = continuation?.consumedHeight ?? 0
+  if (continuation && (table.rows[firstRow]?.id !== continuation.rowId || !Number.isFinite(consumed) || consumed < 0)) throw new RangeError('表格续排来源或高度无效。')
   const widths = yield* measureDocumentTableColumnSteps(block, available, markers, measurer, display, code)
   const columns = prefix(widths), contents: CellContent[] = []
   const tracked = grid.anchors.length >= 32, total = grid.anchors.length * 2
   if (tracked) yield { phase: 'table-cells', completed: 0, total }
   for (const owner of grid.anchors) {
     const margin = documentTableCellMargin(table, owner.cell), width = columns[owner.column + owner.colSpan]! - columns[owner.column]!
+    const resumed = !!continuation?.content && (consumed > EPSILON || owner.row < firstRow) && owner.row <= firstRow && owner.row + owner.rowSpan > firstRow
+    const top = resumed ? 0 : margin.top
     const contentWidth = Math.max(1, width - margin.left - margin.right)
-    const content = measureDocumentBlockCollections(documentTableCellContentContainers(owner.cell), { width: contentWidth, markers, measurer,
-      measureTable: measureDocumentTable, target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
+    const content = yield* measureDocumentBlockCollectionSteps(documentTableCellContentContainers(owner.cell), { width: contentWidth, markers, measurer,
+      measureTable: measureDocumentTable, measureTableSteps: measureDocumentTableSteps,
+      target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
       tableDepth: depth + 1, nextTableDepth: depth + 1, maximumObjectHeight,
-      maximumImageHeight: maximumObjectHeight - margin.top - margin.bottom, display, code })
-    contents.push({ ...content, owner, width, x: columns[owner.column]!, height: content.height + margin.top + margin.bottom })
+      maximumImageHeight: maximumObjectHeight - top - margin.bottom, display, code,
+      ...(resumed ? { continuation: continuation?.content } : {}) })
+    contents.push({ ...content, owner, width, x: columns[owner.column]!, height: content.height + top + margin.bottom })
     if (tracked) yield { phase: 'table-cells', completed: contents.length, total }
   }
   const properties = table.rows.map((_row, index) => documentTableRowProperties(table, index))
   const heights = properties.map(row => row.heightRule === 'exact' ? row.height ?? DOCUMENT_TABLE_MIN_ROW_HEIGHT
     : Math.max(DOCUMENT_TABLE_MIN_ROW_HEIGHT, row.heightRule === 'auto' ? 0 : row.height ?? 0))
+  if (consumed > 0) heights[firstRow] = Math.max(0, heights[firstRow]! - consumed)
   for (const content of contents) if (content.owner.rowSpan === 1 && properties[content.owner.row]!.heightRule !== 'exact') {
     heights[content.owner.row] = Math.max(heights[content.owner.row]!, content.height)
   }
   // A rowSpan imposes a constraint on the sum of covered rows. Exact rows keep
   // their physical size; distribute any deficit only over adjustable rows.
   for (const content of contents.filter(content => content.owner.rowSpan > 1).sort((a, b) => a.owner.rowSpan - b.owner.rowSpan)) {
-    const indices = Array.from({ length: content.owner.rowSpan }, (_, i) => content.owner.row + i)
+    const first = continuation?.content && (consumed > EPSILON || content.owner.row < firstRow) && content.owner.row <= firstRow && content.owner.row + content.owner.rowSpan > firstRow
+      ? firstRow : content.owner.row
+    const indices = Array.from({ length: content.owner.row + content.owner.rowSpan - first }, (_, i) => first + i)
     const deficit = content.height - indices.reduce((sum, row) => sum + heights[row]!, 0)
     const adjustable = indices.filter(row => properties[row]!.heightRule !== 'exact')
     if (deficit > EPSILON && adjustable.length) for (const row of adjustable) heights[row] = heights[row]! + deficit / adjustable.length
@@ -85,16 +97,18 @@ export function* measureDocumentTableSteps(block: DocumentBlock, available: numb
   const starts = prefix(heights), result: DocumentTableMeasurement = { width: columns.at(-1)!, height: starts.at(-1)!,
     rowHeights: heights, rowStarts: starts, headerRowCount,
     headerHeight: starts[headerRowCount]!, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
-  result.tables.push({ tableId: block.id, depth, x: 0, y: 0, width: result.width, height: result.height,
+  result.tables.push({ tableId: block.id, depth, x: 0, y: 0, width: result.width, height: result.height, continuedBefore: consumed > 0,
     columnWidths: widths, rows: table.rows.map((row, index) => ({ row: index, id: row.id, y: starts[index]!, height: heights[index]!, contentHeight: heights[index]! })) })
   for (const [index, content] of contents.entries()) {
-    const owner = content.owner, margin = documentTableCellMargin(table, owner.cell), y = starts[owner.row]!, height = starts[owner.row + owner.rowSpan]! - y
+    const owner = content.owner, margin = documentTableCellMargin(table, owner.cell)
+    const resumed = !!continuation?.content && (consumed > EPSILON || owner.row < firstRow) && owner.row <= firstRow && owner.row + owner.rowSpan > firstRow
+    const top = resumed ? 0 : margin.top, y = starts[resumed ? firstRow : owner.row]!, height = starts[owner.row + owner.rowSpan]! - y
     const extra = Math.max(0, height - content.height), align = owner.cell.style.verticalAlign ?? 'top'
-    const dy = y + margin.top + (align === 'center' ? extra / 2 : align === 'bottom' ? extra : 0), dx = content.x + margin.left
-    const clip = { x: dx, y: y + margin.top, width: Math.max(0, content.width - margin.left - margin.right), height: Math.max(0, height - margin.top - margin.bottom) }
+    const dy = y + top + (resumed ? 0 : align === 'center' ? extra / 2 : align === 'bottom' ? extra : 0), dx = content.x + margin.left
+    const clip = { x: dx, y: y + top, width: Math.max(0, content.width - margin.left - margin.right), height: Math.max(0, height - top - margin.bottom) }
     result.cells.push({ x: content.x, y, width: content.width, height, target: documentTableCellTarget(block.id, owner), page: 0,
       fill: documentTableCellFill(table, owner.cell), borders: documentTableCellBorders(grid, owner), tableId: block.id, cellId: owner.cell.id,
-      row: owner.row, columnIndex: owner.column, rowSpan: owner.rowSpan, colSpan: owner.colSpan, depth })
+      row: owner.row, columnIndex: owner.column, rowSpan: owner.rowSpan, colSpan: owner.colSpan, depth, continuedBefore: resumed })
     for (const source of content.lines) {
       const line = translateTableLine(source, dx, dy)
       line.clip = line.clip ? intersectTableRect(line.clip, clip) : { ...clip }

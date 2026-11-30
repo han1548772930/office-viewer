@@ -934,6 +934,10 @@ impl<'a> WriteContext<'a> {
             self.runs_with_comments(block, runs, preserved.as_ref())?
         );
         let embed = embedded_anchors::bookmark(self, block)?;
+        let embedded_object = embedded_anchors::object(self, block)?;
+        let paragraph = if embedded_object.is_empty() { paragraph } else {
+            paragraph.replacen("</w:p>", &format!("{embedded_object}</w:p>"), 1)
+        };
         if !is_code_block && embed.is_none() {
             return Ok(paragraph);
         }

@@ -129,3 +129,33 @@ test('workbook hyperlink navigation activates the target sheet and selects the l
     studio.dispose()
   }
 })
+
+test('range hyperlink Facade applies address targets, independent span edits and one undoable bulk removal', async () => {
+  const studio = new apiModule.OfficeStudio()
+  const api = apiModule.FOffice.newAPI(studio)
+  try {
+    const workbook = api.createWorkbook({ sheets: [{ id: 'links', name: 'Links' }] })
+    const sheet = workbook.getActiveSheet(), first = sheet.getRange('A1'), second = sheet.getRange('A2')
+    first.setValue('one; two')
+    await first.setRichTextHyperLink({ start: 0, end: 3 }, second.getUrl(), undefined, 'jump')
+    await first.setRichTextHyperLink({ start: 5, end: 8 }, 'https://example.test/two')
+    await second.setHyperLink('https://example.test/full', 'Full')
+    const original = first.getRichTextHyperLinks()
+    assert.deepEqual(original.map(link => link.display), ['one', 'two'])
+    assert.equal(first.getHyperLinks()[0].url, '#gid=links&range=A2')
+    await first.updateHyperLink('https://example.test/one', 'One updated')
+    assert.equal(first.getRichTextHyperLinks()[0].tooltip, 'jump')
+    assert.equal(first.getRichTextHyperLinks()[0].id, original[0].id)
+    assert.equal(first.getRichTextHyperLinks()[1].id, original[1].id)
+    workbook.undo()
+    assert.deepEqual(first.getRichTextHyperLinks(), original)
+    assert.equal(sheet.getRange('A1:A2').cancelHyperLink(), true)
+    assert.deepEqual(first.getRichTextHyperLinks(), [original[1]])
+    assert.deepEqual(second.getHyperLinks(), [])
+    workbook.undo()
+    assert.deepEqual(first.getRichTextHyperLinks(), original)
+    assert.equal(second.getHyperLinks()[0].label, 'Full')
+    const reopened = api.createWorkbook({ ...structuredClone(studio.getWorkbookModel(workbook.getId())), id: 'rich-links-reopen' })
+    assert.deepEqual(reopened.getActiveSheet().getRange('A1').getRichTextHyperLinks(), original)
+  } finally { studio.dispose() }
+})

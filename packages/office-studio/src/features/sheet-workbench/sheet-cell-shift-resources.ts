@@ -90,7 +90,7 @@ function validationRules(rules: readonly SheetDataValidationRule[], local: boole
 }
 function internalHyperlink(value: string, original: WorkbookModel, targetId: string, targetName: string, edit: SheetCellShiftEdit): string {
   const link = parseSheetHyperlinkTarget(value, original)
-  if (link?.type !== 'internal' || link.sheetId !== targetId) return value
+  if (link?.type !== 'internal' || link.definedNameId || link.unitId && link.unitId !== original.id || link.sheetId !== targetId) return value
   const next = referenceRange(link.range, edit, targetName), address = next ? formatProtectionRange(next) : '#REF!'
   if (value.slice(1).includes('=')) { const params = new URLSearchParams(value.slice(1)); params.set('range', address); return `#${params}` }
   return `${value.slice(0, value.lastIndexOf('!') + 1)}${address}`

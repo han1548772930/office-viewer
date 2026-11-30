@@ -2,11 +2,64 @@ import type { DocumentBlock } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import type { DocumentTableMeasurement } from './document-table-measurement'
+import { documentBlockChildContainers, isDocumentTextBlock } from '../model/document-structural-blocks'
+import { documentTableCellContentContainers } from '../model/document-table-continuations'
+import type { DocumentTableSourceContinuation } from './document-block-continuation'
 
 const EPSILON = 1e-6
 
 /** Internal source cursor, independent of the CSS height of a measured table. */
-export interface DocumentTableContinuation { row: number; rowId: string }
+export type DocumentTableContinuation = DocumentTableSourceContinuation
+
+/** Capture unplaced source positions instead of retaining the old column's line widths. */
+export function documentTableSourceContinuation(block: DocumentBlock, measurement: DocumentTableMeasurement,
+  offset: number, previous?: DocumentTableContinuation): DocumentTableContinuation | undefined {
+  const table = tableForBlock(block), root = measurement.tables.find(item => item.tableId === block.id)
+  if (!table || !root) throw new RangeError('表格续排缺少当前测量来源。')
+  const row = root.rows.find(row => row.y + row.height > offset + EPSILON)
+  if (!row || table.rows[row.row]?.id !== row.id) return undefined
+  const complete = new Set(previous?.content?.complete), started = new Set(previous?.content?.started)
+  const paragraphs = new Map(previous?.content?.paragraphs), tables = new Map(previous?.content?.tables)
+  const before = (item: { y: number; height: number }) => item.y + item.height <= offset + EPSILON
+  const visit = (blocks: readonly DocumentBlock[]): void => {
+    for (const child of blocks) {
+      if (complete.has(child.id)) continue
+      if (child.type === 'table') {
+        const native = measurement.tables.find(item => item.tableId === child.id)
+        if (native && before(native)) { complete.add(child.id); continue }
+        if (native && native.y < offset - EPSILON) {
+          const cursor = documentTableSourceContinuation(child, measurement, offset, tables.get(child.id))
+          if (cursor) { tables.set(child.id, cursor); started.add(child.id) }
+        }
+        continue
+      }
+      if (isDocumentTextBlock(child)) {
+        const lines = measurement.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === child.id)
+        const remaining = lines.filter(line => !before(line))
+        if (lines.length && !remaining.length) { complete.add(child.id); paragraphs.delete(child.id); continue }
+        const consumed = lines.filter(before)
+        if (remaining.length && consumed.length) {
+          const base = previous?.content?.paragraphs.get(child.id)?.lineIndex ?? 0
+          paragraphs.set(child.id, { offset: Math.min(...remaining.map(line => line.start)),
+            lineIndex: base + new Set(consumed.map(line => line.rowKey ?? line)).size })
+          started.add(child.id)
+        }
+      } else {
+        const objects = [...measurement.images.filter(item => item.blockId === child.id),
+          ...measurement.dividers.filter(item => item.blockId === child.id),
+          ...measurement.containers.filter(item => item.blockId === child.id)]
+        if (objects.length && objects.every(before)) { complete.add(child.id); continue }
+        if (objects.some(item => item.y < offset - EPSILON)) started.add(child.id)
+      }
+      for (const children of documentBlockChildContainers(child)) visit(children)
+    }
+  }
+  for (const owner of documentTableGrid(table).anchors) if (owner.row <= row.row && owner.row + owner.rowSpan > row.row) {
+    for (const children of documentTableCellContentContainers(owner.cell)) visit(children)
+  }
+  const consumedHeight = Math.max(0, offset - row.y) + (previous?.row === row.row ? previous.consumedHeight ?? 0 : 0)
+  return { row: row.row, rowId: row.id, consumedHeight, content: { complete, paragraphs, started, tables } }
+}
 
 /** A row boundary can restart from source only after all spanning owners end. */
 export function documentTableReflowRows(block: DocumentBlock): readonly number[] {
@@ -51,6 +104,6 @@ export function documentTableContinuationOffset(block: DocumentBlock, rows: read
   continuation: DocumentTableContinuation): number {
   const table = tableForBlock(block)
   if (!Number.isInteger(continuation.row) || continuation.row < 0 || !table || table.rows[continuation.row]?.id !== continuation.rowId
-    || !rows.includes(continuation.row)) throw new RangeError('表格续排行来源不匹配或跨越合并单元格。')
+    || !continuation.content && !rows.includes(continuation.row)) throw new RangeError('表格续排行来源不匹配或跨越合并单元格。')
   return measurement.rowStarts[continuation.row]!
 }

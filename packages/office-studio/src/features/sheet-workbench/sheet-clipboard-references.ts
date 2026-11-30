@@ -45,7 +45,7 @@ export function moveSheetClipboardFormulaReferences(formula: string, beforeOwner
 
 export function moveSheetClipboardHyperlink(value: string, original: WorkbookModel, move: SheetClipboardMove): string {
   const target = parseSheetHyperlinkTarget(value, original)
-  if (target?.type !== 'internal' || target.sheetId !== move.sourceSheetId
+  if (target?.type !== 'internal' || target.definedNameId || target.unitId && target.unitId !== original.id || target.sheetId !== move.sourceSheetId
     || !sheetRangeContainsCell(move.sourceRange, target.range.startRow, target.range.startCol)
     || !sheetRangeContainsCell(move.sourceRange, target.range.endRow, target.range.endCol)) return value
   const rowDelta = move.targetRange.startRow - move.sourceRange.startRow, columnDelta = move.targetRange.startCol - move.sourceRange.startCol

@@ -23,6 +23,7 @@ import type { SheetShapePlacement } from '../../domain/sheet-shapes'
 import { collapsedSelection, selectionCollapsed } from '../document/model/document-model'
 import { documentPointAtClampedBodyOffset } from '../document/services/document-block-insertion'
 import { canViewWorksheetProtection } from '../sheet-protection/range-protection'
+import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
 
 export interface OfficeServerPluginOptions extends OfficeServerClientOptions {
   journal?: SyncJournal
@@ -360,13 +361,22 @@ export class OfficeServerPlugin implements Disposable {
   }
 
   private async embeddingAttachment(unitId: string, embeddingId: string, target?: OfficeEmbeddedSheetTarget): Promise<{
-    record: OfficeServerEmbedding; displayTarget?: OfficeEmbeddedSheetTarget
+    record: OfficeServerEmbedding; displayTarget?: OfficeEmbeddedSheetTarget; snapshot?: OfficeEmbeddedSnapshot
   }> {
     const { embedding: record, worksheets } = await this.client.embeddingTargets(unitId, embeddingId)
-    if (!target) return { record }
-    const subUnitId = syncIdentity(target.subUnitId, '嵌入工作表')
-    if (!worksheets.some(sheet => sheet.value === subUnitId)) throw new OfficeServerError('EMBED_TARGET_MISSING', '选定的嵌入工作表不存在或不可查看。')
-    return { record, displayTarget: { subUnitId } }
+    let displayTarget: OfficeEmbeddedSheetTarget | undefined
+    if (target) {
+      const subUnitId = syncIdentity(target.subUnitId, '嵌入工作表')
+      if (!worksheets.some(sheet => sheet.value === subUnitId)) throw new OfficeServerError('EMBED_TARGET_MISSING', '选定的嵌入工作表不存在或不可查看。')
+      displayTarget = { subUnitId }
+    }
+    if (record.mode === 'reference') return { record, displayTarget }
+    const pinned = await this.client.embedding(unitId, embeddingId)
+    const snapshot = readOfficeEmbeddedSnapshot({ revision: pinned.childRevision, model: pinned.snapshot }, record.childId)
+    if (pinned.mode !== 'snapshot' || pinned.childRevision !== record.childRevision || !snapshot) {
+      throw new OfficeServerError('EMBED_SOURCE_CHANGED', '嵌入快照的确认版本已改变。')
+    }
+    return { record, displayTarget, snapshot }
   }
 
   async attachEmbeddingSheetTab(unitId: string, embeddingId: string, target?: OfficeEmbeddedSheetTarget): Promise<string> {
@@ -375,7 +385,7 @@ export class OfficeServerPlugin implements Disposable {
     if (!workbook) throw new OfficeServerError('EMBED_HOST_MISMATCH', '工作表标签需要以工作簿为宿主。')
     const expectedRevision = this.studio.getWorkbookRevision(unitId)
     const expectedHistoryGeneration = this.studio.editor.history.captureSavepoint(unitId).generation
-    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
+    const { record, displayTarget, snapshot } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent) throw new OfficeServerError('SYNC_OWNER_CHANGED', '父工作簿的连接已改变。')
     const existing = this.studio.getWorkbookModel(unitId)?.sheets.find(sheet => {
       const tab = readOfficeEmbeddedSheetTab(sheet.metadata)
@@ -392,6 +402,7 @@ export class OfficeServerPlugin implements Disposable {
       sheet: { id, name: '嵌入文档', metadata: { [OFFICE_EMBEDDED_SHEET_TAB]: {
         version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
         ...(displayTarget ? { displayTarget } : {}),
+        ...(snapshot ? { snapshot } : {}),
       } } },
     })
     if (!inserted) throw new OfficeServerError('EMBED_HOST_CHANGED', '工作表标签插入已取消。')
@@ -416,12 +427,13 @@ export class OfficeServerPlugin implements Disposable {
     const row = sameSelection ? selection.startRow : 0, column = sameSelection ? selection.startColumn : 0
     const expectedRevision = this.studio.getWorkbookRevision(unitId)
     const expectedHistoryGeneration = this.studio.editor.history.captureSavepoint(unitId).generation
-    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
+    const { record, displayTarget, snapshot } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent || this.studio.getWorkbookModel(unitId)?.activeSheetId !== sheet.id) {
       throw new OfficeServerError('SYNC_OWNER_CHANGED', '嵌入对象的目标工作表已改变。')
     }
     const axes = sheetClipboardObjectAxes(workbook, sheet)
     const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
+      ...(snapshot ? { snapshot } : {}),
       ...(displayTarget ? { displayTarget } : {}) }
     const shape = createSheetShape(sheet.id, {
       preset: 'roundRect', name: '嵌入文档', description: '打开嵌入文档',
@@ -449,7 +461,7 @@ export class OfficeServerPlugin implements Disposable {
       : collapsedSelection(documentPointAtClampedBodyOffset(document, startIndex ?? Number.MAX_SAFE_INTEGER))
     const revision = this.studio.getDocumentRevision(unitId)
     const history = this.studio.editor.history.captureSavepoint(unitId).generation
-    const { record, displayTarget } = await this.embeddingAttachment(unitId, embeddingId, target)
+    const { record, displayTarget, snapshot } = await this.embeddingAttachment(unitId, embeddingId, target)
     if (this.embeddingParent(unitId, 'edit') !== parent || this.studio.getDocumentRevision(unitId) !== revision
       || this.studio.editor.history.captureSavepoint(unitId).generation !== history
       || this.studio.getDocumentInputState(unitId)?.generation !== input?.generation) {
@@ -457,6 +469,7 @@ export class OfficeServerPlugin implements Disposable {
     }
     const blockId = crypto.randomUUID()
     const anchor: OfficeEmbeddedAnchor = { version: 1, embeddingId: record.embeddingId, childId: record.childId, parentUnitId: unitId,
+      ...(snapshot ? { snapshot } : {}),
       ...(displayTarget ? { displayTarget } : {}) }
     const result = this.studio.executeDocumentEditorCommand(unitId, { id: 'doc.command.insert-embedded-unit', blockId, anchor }, selection)
     if (!result.changed) throw new OfficeServerError('EMBED_HOST_CHANGED', '嵌入块插入已取消。')

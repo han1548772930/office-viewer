@@ -9,16 +9,100 @@ fn reopen(model: Value) -> Value {
     serde_json::to_value(result).unwrap()["payload"]["data"].clone()
 }
 
+// Drafts for the unified verification stage: no execution in this batch.
+fn instruction_packet_model() -> Value {
+    json!({ "kind": "document", "blocks": [
+        { "id": "before", "type": "paragraph", "runs": [{ "text": "Before " }] },
+        { "id": "code", "type": "paragraph", "runs": [] },
+        { "id": "result", "type": "paragraph", "runs": [{ "text": "yes after" }], "metadata": {
+            "documentTextFields": { "version": 1, "fields": [{ "id": "if-native", "field": "IF",
+                "instruction": "IF 1 = 1 \"yes\" \"no\"", "startOffset": 0, "endOffset": 3,
+                "containsNestedFields": true, "locked": true, "metadata": { "source": {
+                    "parentFieldId": null, "hasInstructionText": true,
+                    "instructionPacket": { "version": 1, "hasSeparator": true,
+                        "begin": { "blockId": "before", "offset": 7, "noteReferenceCount": 0 },
+                        "parts": [
+                            { "blockId": "before", "offset": 7, "noteReferenceCount": 0,
+                                "xml": "<w:r><w:instrText xml:space=\"preserve\">IF 1 = 1 </w:instrText></w:r>" },
+                            { "blockId": "code", "offset": 0, "noteReferenceCount": 0,
+                                "xml": "<w:r><w:instrText>\"yes\" \"no\"</w:instrText></w:r>" }
+                        ] }
+                } } }] }
+        } }
+    ] })
+}
+
+#[test]
+fn cross_paragraph_literal_instruction_reopens_without_leaking_code_into_visible_text() {
+    let result = reopen(instruction_packet_model());
+    let blocks = paragraphs(&result);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["content"], "Before ");
+    assert_eq!(blocks[1]["content"], "");
+    assert_eq!(blocks[2]["content"], "yes after");
+    let field = &blocks[2]["details"]["documentTextFields"]["fields"][0];
+    assert_eq!(field["id"], "if-native");
+    assert_eq!(field["cachedResult"], "yes");
+    assert_eq!(field["locked"], true);
+    assert_eq!(
+        field["metadata"]["source"]["instructionPacket"]["begin"]["blockId"],
+        blocks[0]["id"]
+    );
+}
+
+#[test]
+fn literal_nested_instruction_cache_stays_hidden_in_the_native_packet() {
+    let mut model = instruction_packet_model();
+    let field = &mut model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0];
+    field["instruction"] = json!("IF  = 1 \"yes\" \"no\"");
+    field["metadata"]["source"]["instructionPacket"]["parts"][0]["xml"] = json!(concat!(
+        "<w:r><w:instrText xml:space=\"preserve\">IF </w:instrText></w:r>",
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/><w:instrText>PAGE</w:instrText>",
+        "<w:fldChar w:fldCharType=\"separate\"/><w:t>1</w:t><w:fldChar w:fldCharType=\"end\"/>",
+        "<w:instrText xml:space=\"preserve\"> = 1 </w:instrText></w:r>"
+    ));
+    let result = reopen(model);
+    let blocks = paragraphs(&result);
+    assert_eq!(blocks[0]["content"], "Before ");
+    assert_eq!(blocks[2]["content"], "yes after");
+    let fields = blocks[2]["details"]["documentTextFields"]["fields"]
+        .as_array()
+        .unwrap();
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["containsNestedFields"], true);
+    assert_eq!(fields[0]["cachedResult"], "yes");
+}
+
+#[test]
+fn invalid_literal_instruction_coordinates_fail_before_writing_a_package() {
+    for offset in [0, 6, 8] {
+        let mut model = instruction_packet_model();
+        model["blocks"][2]["metadata"]["documentTextFields"]["fields"][0]["metadata"]["source"]["instructionPacket"]
+            ["begin"]["offset"] = json!(offset);
+        assert!(
+            office_writer::export_docx_bytes(&model.to_string()).is_err(),
+            "Code offset {offset} must not consume visible source text."
+        );
+    }
+}
+
 fn paragraphs(data: &Value) -> Vec<&Value> {
-    data["blocks"].as_array().unwrap().iter().filter(|block| block["details"]["kind"] == "paragraph").collect()
+    data["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["details"]["kind"] == "paragraph")
+        .collect()
 }
 
 #[test]
 fn edited_cache_uses_current_runs_and_preserves_lock_instruction_and_identity() {
-    let result = reopen(json!({ "kind": "document", "name": "fields", "blocks": [{ "id": "p", "type": "paragraph",
+    let result = reopen(
+        json!({ "kind": "document", "name": "fields", "blocks": [{ "id": "p", "type": "paragraph",
         "runs": [{ "text": "A😀" }, { "text": "2026/11/23", "metadata": { "officeTextFieldStyleOutsideResult": true } }, { "text": " tail" }],
         "metadata": { "documentTextFields": { "version": 1, "fields": [{ "id": "日期字段-稳定标识", "field": "DATE", "instruction": " DATE \\@ \"yyyy/MM/dd\" ",
-            "cachedResult": "obsolete", "startOffset": 3, "endOffset": 13, "locked": true, "language": "fr-FR" }] } } }] }));
+            "cachedResult": "obsolete", "startOffset": 3, "endOffset": 13, "locked": true, "language": "fr-FR" }] } } }] }),
+    );
     let blocks = paragraphs(&result);
     let field = &blocks[0]["details"]["documentTextFields"]["fields"][0];
     assert_eq!(blocks[0]["content"], "A😀2026/11/23 tail");
@@ -33,12 +117,14 @@ fn edited_cache_uses_current_runs_and_preserves_lock_instruction_and_identity() 
 
 #[test]
 fn cross_paragraph_native_field_end_uses_the_reopened_paragraph_identity() {
-    let result = reopen(json!({ "kind": "document", "name": "cross-field", "blocks": [
+    let result = reopen(
+        json!({ "kind": "document", "name": "cross-field", "blocks": [
         { "id": "first", "type": "paragraph", "runs": [{ "text": "before 20" }], "metadata": { "documentTextFields": { "version": 1, "fields": [
             { "id": "cross-field", "field": "DATE", "instruction": "DATE", "startOffset": 7, "endOffset": 2, "endBlockId": "last" }
         ] } } },
         { "id": "last", "type": "paragraph", "runs": [{ "text": "26 after" }] }
-    ] }));
+    ] }),
+    );
     let blocks = paragraphs(&result);
     assert_eq!(blocks.len(), 2);
     let field = &blocks[0]["details"]["documentTextFields"]["fields"][0];
@@ -50,13 +136,17 @@ fn cross_paragraph_native_field_end_uses_the_reopened_paragraph_identity() {
 
 #[test]
 fn nested_result_fields_remain_definitions_and_block_automatic_outer_refresh() {
-    let result = reopen(json!({ "kind": "document", "name": "nested", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": "abcdef" }],
+    let result = reopen(
+        json!({ "kind": "document", "name": "nested", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": "abcdef" }],
         "metadata": { "documentTextFields": { "version": 1, "fields": [
             { "id": "outer", "field": "REF", "instruction": "REF Example", "startOffset": 0, "endOffset": 6, "containsNestedFields": true },
             { "id": "inner", "field": "DATE", "instruction": "DATE", "startOffset": 1, "endOffset": 4, "locked": true }
-        ] } } }] }));
+        ] } } }] }),
+    );
     let blocks = paragraphs(&result);
-    let fields = blocks[0]["details"]["documentTextFields"]["fields"].as_array().unwrap();
+    let fields = blocks[0]["details"]["documentTextFields"]["fields"]
+        .as_array()
+        .unwrap();
     let outer = fields.iter().find(|field| field["id"] == "outer").unwrap();
     let inner = fields.iter().find(|field| field["id"] == "inner").unwrap();
     assert_eq!(outer["containsNestedFields"], true);
@@ -84,8 +174,11 @@ fn an_unbookmarked_empty_native_field_remains_an_addressable_empty_paragraph() {
         </w:p><w:sectPr/></w:body></w:document>"#;
     let package = duke_pages::create_minimal_docx_package(Some(xml));
     let bytes = duke_pages::package_to_bytes(&package).unwrap();
-    let envelope = serde_json::to_value(parse_office_bytes(&bytes, "empty-native-field.docx").unwrap()).unwrap();
-    let data = &envelope["payload"]["data"]; let blocks = paragraphs(data);
+    let envelope =
+        serde_json::to_value(parse_office_bytes(&bytes, "empty-native-field.docx").unwrap())
+            .unwrap();
+    let data = &envelope["payload"]["data"];
+    let blocks = paragraphs(data);
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0]["content"], "");
     let field = &blocks[0]["details"]["documentTextFields"]["fields"][0];
@@ -94,18 +187,24 @@ fn an_unbookmarked_empty_native_field_remains_an_addressable_empty_paragraph() {
     assert_eq!(field["startOffset"], 0);
     assert_eq!(field["endOffset"], 0);
     assert!(data.get("nativeFieldSource").is_none());
-    assert!(!envelope.to_string().contains("office_studio_internal_keep_"));
+    assert!(
+        !envelope
+            .to_string()
+            .contains("office_studio_internal_keep_")
+    );
 }
 
 #[test]
 fn a_native_result_crossing_an_empty_paragraph_keeps_both_newline_boundaries_after_reopen() {
-    let result = reopen(json!({ "kind": "document", "name": "empty-cross-field", "blocks": [
+    let result = reopen(
+        json!({ "kind": "document", "name": "empty-cross-field", "blocks": [
         { "id": "first", "type": "paragraph", "runs": [{ "text": "A" }], "metadata": { "documentTextFields": { "version": 1, "fields": [
             { "id": "cross-empty", "field": "REF", "instruction": "REF Example", "startOffset": 0, "endOffset": 1, "endBlockId": "last" }
         ] } } },
         { "id": "empty", "type": "paragraph", "runs": [] },
         { "id": "last", "type": "paragraph", "runs": [{ "text": "B after" }] }
-    ] }));
+    ] }),
+    );
     let blocks = paragraphs(&result);
     assert_eq!(blocks.len(), 3);
     assert_eq!(blocks[1]["content"], "");
@@ -118,23 +217,34 @@ fn a_native_result_crossing_an_empty_paragraph_keeps_both_newline_boundaries_aft
 #[test]
 fn native_empty_and_equal_range_children_keep_their_explicit_parent_after_export_and_reopen() {
     for (text, start, end) in [("", 0, 0), ("a😀b", 1, 3)] {
-        let result = reopen(json!({ "kind": "document", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": text }],
+        let result = reopen(
+            json!({ "kind": "document", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": text }],
             "metadata": { "documentTextFields": { "version": 1, "fields": [
                 { "id": "inner", "field": "DATE", "instruction": "DATE", "startOffset": start, "endOffset": end,
                     "metadata": { "source": { "parentFieldId": "outer" } } },
                 { "id": "outer", "field": "REF", "instruction": "REF Example", "startOffset": start, "endOffset": end,
                     "metadata": { "source": { "parentFieldId": null } } }
-            ] } } }] }));
+            ] } } }] }),
+        );
         let blocks = paragraphs(&result);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["content"], text);
-        let fields = blocks[0]["details"]["documentTextFields"]["fields"].as_array().unwrap();
+        let fields = blocks[0]["details"]["documentTextFields"]["fields"]
+            .as_array()
+            .unwrap();
         let inner = fields.iter().find(|field| field["id"] == "inner").unwrap();
         let outer = fields.iter().find(|field| field["id"] == "outer").unwrap();
         assert_eq!(inner["metadata"]["source"]["parentFieldId"], "outer");
         assert!(outer["metadata"]["source"]["parentFieldId"].is_null());
         assert_eq!(outer["containsNestedFields"], true);
-        assert!(outer["metadata"]["source"]["beginSequence"].as_u64().unwrap() < inner["metadata"]["source"]["beginSequence"].as_u64().unwrap());
+        assert!(
+            outer["metadata"]["source"]["beginSequence"]
+                .as_u64()
+                .unwrap()
+                < inner["metadata"]["source"]["beginSequence"]
+                    .as_u64()
+                    .unwrap()
+        );
         assert_eq!(inner["startOffset"], start);
         assert_eq!(inner["endOffset"], end);
     }
@@ -142,7 +252,8 @@ fn native_empty_and_equal_range_children_keep_their_explicit_parent_after_export
 
 #[test]
 fn native_empty_children_at_result_edges_and_adjacent_empty_roots_preserve_nesting() {
-    let result = reopen(json!({ "kind": "document", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": "AB" }],
+    let result = reopen(
+        json!({ "kind": "document", "blocks": [{ "id": "p", "type": "paragraph", "runs": [{ "text": "AB" }],
         "metadata": { "documentTextFields": { "version": 1, "fields": [
             { "id": "outer", "field": "REF", "instruction": "REF Example", "startOffset": 0, "endOffset": 2,
                 "metadata": { "source": { "parentFieldId": null } } },
@@ -154,10 +265,13 @@ fn native_empty_children_at_result_edges_and_adjacent_empty_roots_preserve_nesti
                 "metadata": { "source": { "parentFieldId": null } } },
             { "id": "after", "field": "NUMPAGES", "startOffset": 2, "endOffset": 2,
                 "metadata": { "source": { "parentFieldId": null } } }
-        ] } } }] }));
+        ] } } }] }),
+    );
     let blocks = paragraphs(&result);
     assert_eq!(blocks[0]["content"], "AB");
-    let fields = blocks[0]["details"]["documentTextFields"]["fields"].as_array().unwrap();
+    let fields = blocks[0]["details"]["documentTextFields"]["fields"]
+        .as_array()
+        .unwrap();
     assert_eq!(fields.len(), 5);
     for id in ["first", "last"] {
         let field = fields.iter().find(|field| field["id"] == id).unwrap();

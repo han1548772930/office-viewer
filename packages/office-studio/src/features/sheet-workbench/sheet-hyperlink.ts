@@ -1,7 +1,9 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
-import { editSheetRichTextHyperlink, withoutSheetRichTextHyperlink, type SheetHyperlinkSpan } from './sheet-cell-rich-text-hyperlinks.ts'
+import { editSheetRichTextHyperlink, sheetRichTextHyperlinks, withoutSheetRichTextHyperlink, type SheetHyperlinkSpan } from './sheet-cell-rich-text-hyperlinks.ts'
 import { sheetCellRichTextMatches, spliceSheetCellRichText } from './sheet-cell-rich-text-edit.ts'
+import { readFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { parseFormula } from '../formula/formula-parser.ts'
 
 export const SET_SHEET_HYPERLINK_COMMAND = 'sheet.command.set-cell-hyperlink'
 export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperlink'
@@ -13,13 +15,20 @@ export interface SheetHyperlinkDraft {
   span?: SheetHyperlinkSpan
 }
 
+export interface SheetHyperlinkAddress { row: number; col: number; span?: SheetHyperlinkSpan }
+export type RemoveSheetHyperlinkInput = { unitId: string; sheetId: string } & (SheetHyperlinkAddress | { targets: readonly SheetHyperlinkAddress[] })
+
 export type SheetHyperlinkTarget =
   | { type: 'external'; url: string }
-  | { type: 'internal'; sheetId: string; sheetName: string; range: CellRange }
+  | { type: 'internal'; sheetId: string; sheetName: string; range: CellRange; unitId?: string; definedNameId?: string; definedNameScopeId?: string }
 
 export interface SheetHyperlinkWorkbook {
-  sheets: ReadonlyArray<Pick<SpreadsheetSheet, 'id' | 'name' | 'rowCount' | 'columnCount'>>
+  id?: string
+  activeSheetId?: string
+  metadata?: Record<string, unknown>
+  sheets: ReadonlyArray<Pick<SpreadsheetSheet, 'id' | 'name' | 'rowCount' | 'columnCount' | 'metadata'>>
 }
+export type SheetHyperlinkWorkbookResolver = (unitId: string) => SheetHyperlinkWorkbook | undefined
 
 export function normalizeExternalSheetHyperlink(value: string): string | undefined {
   const input = value.trim()
@@ -42,17 +51,19 @@ export function normalizeExternalSheetHyperlink(value: string): string | undefin
   return undefined
 }
 
-export function normalizeSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook): string | undefined {
+export function normalizeSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook, resolveWorkbook?: SheetHyperlinkWorkbookResolver): string | undefined {
   const external = normalizeExternalSheetHyperlink(value)
   if (external) return external
-  const internal = parseSheetHyperlinkTarget(value, workbook)
+  const internal = parseSheetHyperlinkTarget(value, workbook, resolveWorkbook)
   if (!internal || internal.type !== 'internal') return undefined
+  const unit = internal.unitId && internal.unitId !== workbook.id ? `&unitid=${encodeURIComponent(internal.unitId)}` : ''
+  if (internal.definedNameId) return `#rangeid=${encodeURIComponent(internal.definedNameId)}${internal.definedNameScopeId ? `&gid=${encodeURIComponent(internal.definedNameScopeId)}` : ''}${unit}`
   const range = internal.range
   const address = `${columnLabel(range.startCol)}${range.startRow + 1}${range.startRow === range.endRow && range.startCol === range.endCol ? '' : `:${columnLabel(range.endCol)}${range.endRow + 1}`}`
-  return `#gid=${encodeURIComponent(internal.sheetId)}&range=${encodeURIComponent(address)}`
+  return `#gid=${encodeURIComponent(internal.sheetId)}&range=${encodeURIComponent(address)}${unit}`
 }
 
-export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook): SheetHyperlinkTarget | undefined {
+export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlinkWorkbook, resolveWorkbook?: SheetHyperlinkWorkbookResolver): SheetHyperlinkTarget | undefined {
   const external = normalizeExternalSheetHyperlink(value)
   if (external) return { type: 'external', url: external }
   if (!value.startsWith('#')) return undefined
@@ -60,21 +71,80 @@ export function parseSheetHyperlinkTarget(value: string, workbook: SheetHyperlin
   const query = value.slice(1)
   if (query.includes('=')) {
     const params = new URLSearchParams(query)
+    const unitId = params.get('unitid') || undefined
+    if (unitId && unitId !== workbook.id) {
+      const destination = resolveWorkbook?.(unitId)
+      if (!destination) return undefined
+      workbook = destination
+    }
     const sheetId = params.get('gid')
-    const sheet = workbook.sheets.find(candidate => candidate.id === sheetId)
+    const sheet = workbook.sheets.find(candidate => candidate.id === (sheetId || workbook.activeSheetId)) ?? (!sheetId ? workbook.sheets[0] : undefined)
+    const definedNameId = params.get('rangeid')
+    if (!params.get('range') && definedNameId) {
+      const target = resolveSheetHyperlinkDefinedName(workbook, definedNameId, sheet?.id)
+      return target ? { ...target, definedNameId, ...(unitId ? { unitId } : {}) } : undefined
+    }
     if (!sheet) return undefined
     const range = params.get('range') ? parseHyperlinkRange(params.get('range')!) : { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }
     if (!range || !isRangeInsideSheet(range, sheet)) return undefined
-    return { type: 'internal', sheetId: sheet.id, sheetName: sheet.name, range }
+    return { type: 'internal', sheetId: sheet.id, sheetName: sheet.name, range, ...(unitId ? { unitId } : {}) }
   }
 
   const match = /^#(?:(?:'((?:[^']|'')+)')|([^!]+))!(.+)$/.exec(value)
-  if (!match) return undefined
+  if (!match) {
+    const named = resolveSheetHyperlinkDefinedName(workbook, query, workbook.activeSheetId)
+    return named ? { ...named, definedNameId: query } : undefined
+  }
   const sheetName = (match[1]?.replace(/''/g, "'") ?? match[2] ?? '').trim()
   const sheet = workbook.sheets.find(candidate => candidate.name.toLocaleLowerCase() === sheetName.toLocaleLowerCase())
   const range = parseHyperlinkRange(match[3]!)
-  if (!sheet || !range || !isRangeInsideSheet(range, sheet)) return undefined
+  if (!sheet) return undefined
+  if (!range) {
+    const named = resolveSheetHyperlinkDefinedName(workbook, match[3]!, sheet.id)
+    return named ? { ...named, definedNameId: match[3]! } : undefined
+  }
+  if (!isRangeInsideSheet(range, sheet)) return undefined
   return { type: 'internal', sheetId: sheet.id, sheetName: sheet.name, range }
+}
+
+/** Resolve stable name IDs through the same name catalog and reference parser as formulas. */
+function resolveSheetHyperlinkDefinedName(workbook: SheetHyperlinkWorkbook, id: string, sheetId?: string): Extract<SheetHyperlinkTarget, { type: 'internal' }> | undefined {
+  const names = readFormulaDefinedNames(workbook), visited = new Set<string>()
+  let name = names.find(candidate => candidate.record.id === id)
+    ?? names.find(candidate => candidate.name.toLowerCase() === id.toLowerCase() && candidate.owner === sheetId)
+    ?? names.find(candidate => candidate.name.toLowerCase() === id.toLowerCase() && !candidate.owner)
+  while (name?.expression && !visited.has(name.identity)) {
+    visited.add(name.identity)
+    let node: ReturnType<typeof parseFormula>
+    try { node = parseFormula(name.expression) } catch { return undefined }
+    const owner = workbook.sheets.find(sheet => sheet.id === name!.defaultOwner)
+    if (node.kind === 'name') {
+      const scope = node.sheetName ? workbook.sheets.find(sheet => sheet.name.toLowerCase() === node.sheetName!.toLowerCase())?.id : owner?.id
+      name = names.find(candidate => candidate.name.toLowerCase() === node.name.toLowerCase() && candidate.owner === scope)
+        ?? names.find(candidate => candidate.name.toLowerCase() === node.name.toLowerCase() && !candidate.owner)
+      continue
+    }
+    if (node.kind !== 'reference' && node.kind !== 'range') return undefined
+    const reference = node.reference
+    const sheet = reference.sheetName ? workbook.sheets.find(candidate => candidate.name.toLowerCase() === reference.sheetName!.toLowerCase()) : owner
+    const start = node.kind === 'reference' ? node.reference : node.reference.start
+    const end = node.kind === 'reference' ? node.reference : node.reference.end
+    const range = { startRow: Math.min(start.row, end.row), endRow: Math.max(start.row, end.row),
+      startCol: Math.min(start.column, end.column), endCol: Math.max(start.column, end.column) }
+    if (!sheet || !isRangeInsideSheet(range, sheet)) return undefined
+    return { type: 'internal', sheetId: sheet.id, sheetName: sheet.name, range,
+      ...(name.owner ? { definedNameScopeId: name.owner } : {}) }
+  }
+  return undefined
+}
+
+export function sheetDefinedNameHyperlink(workbook: SheetHyperlinkWorkbook, name: string): string | undefined {
+  const names = readFormulaDefinedNames(workbook), local = workbook.activeSheetId
+  const target = names.find(candidate => candidate.name === name && candidate.owner === local)
+    ?? names.find(candidate => candidate.name === name && !candidate.owner)
+  if (!target) return undefined
+  const id = typeof target.record.id === 'string' ? target.record.id : target.name
+  return normalizeSheetHyperlinkTarget(`#rangeid=${encodeURIComponent(id)}`, workbook)
 }
 
 export function canSetSheetHyperlink(sheet: Pick<SpreadsheetSheet, 'dataValidations'>, row: number, col: number, formula?: string | null): boolean {
@@ -83,13 +153,14 @@ export function canSetSheetHyperlink(sheet: Pick<SpreadsheetSheet, 'dataValidati
     && rule.ranges.some(range => row >= range.startRow && row <= range.endRow && col >= range.startCol && col <= range.endCol))
 }
 
-export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: SpreadsheetSheet, row: number, col: number, draft: SheetHyperlinkDraft): void {
+export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: SpreadsheetSheet, row: number, col: number, draft: SheetHyperlinkDraft,
+  resolveWorkbook?: SheetHyperlinkWorkbookResolver): void {
   assertHyperlinkPosition(sheet, row, col)
   const cell = sheet.cells[`${row}:${col}`] ?? createCell(row, col)
   if (!canSetSheetHyperlink(sheet, row, col, cell.formula)) throw new Error('公式、复选框和下拉验证单元格不支持插入此类超链接。')
-  const hyperlink = normalizeSheetHyperlinkTarget(draft.target, workbook)
+  const hyperlink = normalizeSheetHyperlinkTarget(draft.target, workbook, resolveWorkbook)
   if (!hyperlink) throw new Error('请输入有效的外部链接，或指向当前工作簿中有效工作表和单元格的内部链接。')
-  const tooltip = draft.tooltip?.trim() || undefined
+  const tooltip = draft.tooltip?.trim()
   if (tooltip && tooltip.length > 255) throw new Error('超链接提示不能超过 255 个字符。')
   const previousText = String(cell.value ?? '')
   const metadata = { ...cell.metadata }
@@ -107,7 +178,8 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
   const richText = plain && sheetCellRichTextMatches(plain, previousText)
     ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText, { start: 0, end: previousText.length, text: value })
     : undefined
-  if (tooltip) metadata.hyperlinkTooltip = tooltip
+  const wholeTooltip = tooltip ?? (cell.hyperlink ? readSheetHyperlinkTooltip(cell) : undefined)
+  if (wholeTooltip) metadata.hyperlinkTooltip = wholeTooltip
   sheet.cells[`${row}:${col}`] = { ...cell, value, display: value, dataType: 'text', cachedDataType: null, hyperlink, richText,
     metadata: Object.keys(metadata).length ? metadata : undefined }
 }
@@ -153,6 +225,7 @@ export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, c
   delete metadata.hyperlinkTooltip
   if (span) {
     if (typeof cell.value !== 'string') throw new Error('局部超链接只能应用于单元格文字。')
+    if (!cell.hyperlink && !sheetRichTextHyperlinks(cell.richText, cell.value).some(link => link.start < span.end && span.start < link.end)) return
     const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
       cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
     sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }

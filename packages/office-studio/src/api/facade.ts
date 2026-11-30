@@ -292,7 +292,10 @@ import { sparklineCellAddress } from '../features/sparkline/sparkline-reference.
 import { SHEET_SPARKLINE_PLUGIN, serializeWorkbookSparklineResource } from '../features/sparkline/sparkline-resources.ts'
 import { getSheetDimensionOutlines, serializeWorkbookOutlineResource, sheetOutlinePublicAddRange, sheetOutlineScope } from '../features/sheet-outline/sheet-outline-resources.ts'
 import { DimensionOutlineAxis, SHEET_OUTLINE_PLUGIN, isIgnoredOutlineAddError, type IDimensionOutline } from '../features/sheet-outline/sheet-outline-types.ts'
-import { parseSheetHyperlinkTarget } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { parseSheetHyperlinkTarget, sheetDefinedNameHyperlink, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { readFormulaDefinedNames } from '../features/formula/formula-defined-names.ts'
+import { formatProtectionRange } from '../features/sheet-protection/range-protection.ts'
+import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCellInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
 import { SHEET_FONT_FORMAT_COMMANDS } from '../features/sheet-workbench/sheet-font-format-command.ts'
 import { SHEET_DEFAULT_STYLE_COMMANDS } from './sheet-default-style-commands.ts'
@@ -427,6 +430,7 @@ import { requestSheetPrintScreenshot, requestSheetPrintClipboardScreenshot } fro
  * come from the Facade host and cannot be replaced by caller options. */
 export type ChartComputationReadOptions = Omit<ChartStatisticsRequestContext, 'documentId' | 'modelRevision' | 'userId' | 'assertCurrent'>
 export interface FRangeCoordinates { startRow: number; startColumn: number; endRow: number; endColumn: number; rangeType?: 0 | 1 | 2 | 3 }
+export interface SheetRangeHyperlink { id: string; row: number; column: number; url: string; label: string; tooltip?: string }
 export interface FSelectionCell extends FRangeCoordinates { actualRow: number; actualColumn: number; isMerged: boolean; isMergedMainCell: boolean }
 export type PivotTableSourceInfo = PivotTableSourceInput
 export type PivotTableAnchorInfo = PivotTableAnchorInput & { sheetName?: string }
@@ -747,18 +751,39 @@ export class FWorkbook {
     return new FWorksheet(this.api, this.id, id)
   }
   navigateToSheetHyperlink(hyperlink: string): this {
-    const target = parseSheetHyperlinkTarget(hyperlink, this.model())
+    const target = parseSheetHyperlinkTarget(hyperlink, this.model(), id => this.api.getWorkbookModel(id))
     if (!target || target.type !== 'internal') throw new Error('Invalid internal worksheet hyperlink')
-    const sheet = this.model().sheets.find((candidate) => candidate.id === target.sheetId)
+    const destinationId = target.unitId ?? this.id
+    const destination = destinationId === this.id ? this : new FWorkbook(this.api, destinationId)
+    const sheet = destination.model().sheets.find((candidate) => candidate.id === target.sheetId)
     if (!sheet || sheet.visible === false) throw new Error('Worksheet hyperlink target is unavailable')
-    this.setActiveSheet(sheet.id)
-    this.api.setSelection(this.id, sheet.id, {
+    this.api.assertCanViewRange(destinationId, sheet.id, target.range)
+    destination.setActiveSheet(sheet.id)
+    this.api.setSelection(destinationId, sheet.id, {
       startRow: target.range.startRow,
       startColumn: target.range.startCol,
       endRow: target.range.endRow,
       endColumn: target.range.endCol,
     })
     return this
+  }
+  getUrlOfDefineName(name: string): string {
+    const url = sheetDefinedNameHyperlink(this.model(), name)
+    if (!url) throw new Error(`Defined name not found or not a worksheet range: ${name}`)
+    return url
+  }
+  parseSheetHyperlink(hyperlink: string): { type: 'gid' | 'range' | 'rangeid' | 'url' | 'invalid'; name: string; url: string;
+    searchObj: { gid: string; range: string; rangeid: string; unitid: string } | null } {
+    const target = parseSheetHyperlinkTarget(hyperlink, this.model(), id => this.api.getWorkbookModel(id))
+    if (!hyperlink.startsWith('#')) return { type: target?.type === 'external' ? 'url' : 'invalid', name: hyperlink, url: hyperlink, searchObj: null }
+    const params = new URLSearchParams(hyperlink.slice(1))
+    const searchObj = { gid: params.get('gid') ?? '', range: params.get('range') ?? '', rangeid: params.get('rangeid') ?? '', unitid: params.get('unitid') ?? '' }
+    if (!target || target.type !== 'internal') return { type: 'invalid', name: '#REF!', url: hyperlink, searchObj }
+    return { type: target.definedNameId ? 'rangeid' : searchObj.range || !hyperlink.includes('=') ? 'range' : 'gid',
+      name: target.definedNameId ? readFormulaDefinedNames(this.api.getWorkbookModel(target.unitId ?? this.id)!)
+        .find(name => name.record.id === target.definedNameId || name.name === target.definedNameId)?.expression ?? '#REF!'
+        : searchObj.range || !hyperlink.includes('=') ? `'${target.sheetName.replace(/'/g, "''")}'!${formatProtectionRange(target.range)}` : target.sheetName,
+      url: hyperlink, searchObj }
   }
   insertSheet(sheetName?: string, options: { index?: number; sheet?: Partial<SpreadsheetSheet> } = {}): FWorksheet {
     const sheet = { ...(options.sheet ?? {}), id: options.sheet?.id ?? randomId('sheet') }
@@ -880,6 +905,7 @@ export class FWorksheet {
 
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.id }
+  getUrl(): string { return `#gid=${encodeURIComponent(this.id)}` }
   getSheetName(): string { return this.sheet().name }
   insertShape(input: SheetShapePublicCreateInput): FSheetShape | FConnectorShape | null {
     return insertWorksheetShape(this.api, this.unitId, this.id, input)
@@ -2288,6 +2314,60 @@ export class FRange {
   getDisplayValues(): string[][] { return this.mapCells(cell => this.formattedCell(cell)) }
   getFormula(): string { return this.cellAt(this.range.startRow, this.range.startColumn)?.formula ?? '' }
   getFormulas(): string[][] { return this.mapCells((cell) => cell?.formula ?? '') }
+  getUrl(): string {
+    const first = cellAddress(this.range.startRow, this.range.startColumn), last = cellAddress(this.range.endRow, this.range.endColumn)
+    return `#gid=${encodeURIComponent(this.sheetId)}&range=${encodeURIComponent(first === last ? first : `${first}:${last}`)}`
+  }
+  getHyperLinks(): SheetRangeHyperlink[] {
+    const bounds = toCellRange(this.range)
+    this.api.assertCanViewRange(this.unitId, this.sheetId, bounds)
+    const result: SheetRangeHyperlink[] = []
+    for (const cell of Object.values(this.sheet().cells)) {
+      if (cell.row < bounds.startRow || cell.row > bounds.endRow || cell.col < bounds.startCol || cell.col > bounds.endCol || cell.formula) continue
+      const text = String(cell.value ?? '')
+      const first = cell.hyperlink ? { id: cell.id, target: cell.hyperlink, display: text, tooltip: readSheetHyperlinkTooltip(cell) }
+        : sheetRichTextHyperlinks(cell.richText, text)[0]
+      if (first) result.push({ id: first.id ?? `${cell.id}:0`, row: cell.row, column: cell.col, url: first.target,
+        label: first.display, tooltip: first.tooltip })
+    }
+    return result.sort((left, right) => left.row - right.row || left.column - right.column)
+  }
+  setHyperLink(url: string, label?: string, tooltip?: string): Promise<boolean> {
+    return this.setHyperlinkAtTopLeft({ target: url, display: label ?? '', tooltip })
+  }
+  async updateHyperLink(url: string, label?: string, tooltip?: string): Promise<boolean> {
+    const { startRow: row, startColumn: column } = this.range
+    this.api.assertCanViewRange(this.unitId, this.sheetId, { startRow: row, endRow: row, startCol: column, endCol: column })
+    const cell = this.sheet().cells[`${row}:${column}`], text = String(cell?.value ?? '')
+    const link = cell?.hyperlink ? undefined : sheetRichTextHyperlinks(cell?.richText, text)[0]
+    if (!cell?.hyperlink && !link || cell?.formula) throw new Error('No hyperlink found in the top left cell of the range')
+    return this.setHyperlinkAtTopLeft({ target: url, display: label ?? link?.display ?? text, tooltip,
+      span: link ? { start: link.start, end: link.end, expectedText: text, linkId: link.id } : undefined })
+  }
+  cancelHyperLink(hyperlink?: SheetRangeHyperlink): boolean {
+    const links = this.getHyperLinks(), sheet = this.sheet()
+    const selected = hyperlink ? links.filter(link => link.id === hyperlink.id && link.row === hyperlink.row && link.column === hyperlink.column) : links
+    if (!selected.length) return hyperlink === undefined
+    const targets = selected.map(({ row, column }) => {
+      const cell = sheet.cells[`${row}:${column}`]!, text = String(cell.value ?? '')
+      const link = cell.hyperlink ? undefined : sheetRichTextHyperlinks(cell.richText, text)[0]
+      return { row, col: column, span: link ? { start: link.start, end: link.end, expectedText: text, linkId: link.id } : undefined }
+    })
+    return this.api.executeCommandSync(REMOVE_SHEET_HYPERLINK_COMMAND, { unitId: this.unitId, sheetId: this.sheetId, targets })
+  }
+  getRichTextHyperLinks(): SheetRichTextHyperlink[] {
+    const { startRow: row, startColumn: col } = this.range
+    this.api.assertCanViewRange(this.unitId, this.sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
+    const cell = this.sheet().cells[`${row}:${col}`]
+    return cell?.formula ? [] : sheetRichTextHyperlinks(cell?.richText, String(cell?.value ?? ''))
+  }
+  setRichTextHyperLink(span: SheetHyperlinkSpan, url: string, label?: string, tooltip?: string): Promise<boolean> {
+    return this.setHyperlinkAtTopLeft({ target: url, display: label ?? '', tooltip, span })
+  }
+  cancelRichTextHyperLink(span: SheetHyperlinkSpan): boolean {
+    return this.api.executeCommandSync(REMOVE_SHEET_HYPERLINK_COMMAND, { unitId: this.unitId, sheetId: this.sheetId,
+      row: this.range.startRow, col: this.range.startColumn, span })
+  }
   autoFill(targetRange: FRange, applyType?: SheetFillApplyType): Promise<boolean> {
     if (!(targetRange instanceof FRange) || targetRange.api !== this.api || targetRange.unitId !== this.unitId || targetRange.sheetId !== this.sheetId) {
       throw new TypeError('自动填充的源范围和目标范围必须属于同一工作簿及工作表。')
@@ -2516,6 +2596,10 @@ export class FRange {
   private cellAt(row: number, column: number): SpreadsheetCell | undefined {
     const cell = this.sheet().cells[`${row}:${column}`]
     return cell ? { ...cell, style: this.styleAt(row, column) } : undefined
+  }
+  private setHyperlinkAtTopLeft(draft: SheetHyperlinkDraft): Promise<boolean> {
+    return this.api.executeCommand(SET_SHEET_HYPERLINK_COMMAND, { unitId: this.unitId, sheetId: this.sheetId,
+      row: this.range.startRow, col: this.range.startColumn, draft })
   }
   private sheet(model = this.api.getWorkbookModel(this.unitId)): SpreadsheetSheet {
     if (!model) throw new Error(`Workbook not found: ${this.unitId}`)

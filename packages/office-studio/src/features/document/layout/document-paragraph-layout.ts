@@ -78,12 +78,20 @@ export interface DocumentImageTextRow {
 export function measureDocumentImageTextRow(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
   lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentImageTextRow {
+  return completeDocumentLayout(measureDocumentImageTextRowSteps(block, list, available, bands, measurer, display,
+    parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable))
+}
+
+export function* measureDocumentImageTextRowSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
+  bands: readonly LayoutRect[], measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
+  lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER,
+  nativeTable = parentCode !== undefined): Generator<DocumentPaginationProgress, DocumentImageTextRow> {
   const geometry = paragraphGeometry(block, list, available, measurer), indent = lineIndex === 0 ? geometry.firstIndent : geometry.indent
   const fragments: DocumentImageTextRow['fragments'] = []
   let nextOffset = baseOffset, complete = false
   for (const band of bands) {
     const fragmentDisplay = fragments.length && display ? { ...display, leadingLabels: undefined } : display
-    const measured = measureDocumentParagraphLines(block, list, band.width + indent + geometry.rightIndent,
+    const measured = yield* measureDocumentParagraphSteps(block, list, band.width + indent + geometry.rightIndent,
       measurer, fragmentDisplay, parentCode, lineIndex, nextOffset, maximumImageHeight, nativeTable), first = measured.lines[0]!, following = measured.lines[1]
     fragments.push({ band, raw: { ...first, start: nextOffset + first.start, end: nextOffset + first.end,
       glyphs: first.glyphs.map(glyph => ({ ...glyph, offset: nextOffset + glyph.offset, end: nextOffset + glyph.end })) } })
@@ -215,7 +223,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
     retainBlockedFloatingAnchor(currentKey, beforeWrapCursor, Math.max(minimumHeight, imageBandHeightFloor))
     if (currentKey !== flowKey()) { fragmentEnd = -1; continue }
     if (readingBands.length > 1) {
-      const rowStart = baseOffset + raw.start, row = measureDocumentImageTextRow(block, list, flow.column.width, readingBands,
+      const rowStart = baseOffset + raw.start, row = yield* measureDocumentImageTextRowSteps(block, list, flow.column.width, readingBands,
         measurer, display, parentCode, lineIndex, rowStart, flow.fullPageContentHeight)
       if (row.height > Math.max(minimumHeight, imageBandHeightFloor) + 1e-6) { imageBandHeightFloor = row.height; continue }
       const beforeFrame = flowKey(), referenceFloor = flow.referencePageFloor(row.fragments.flatMap(fragment =>
@@ -226,7 +234,7 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
       if (!row.complete && flow.paginationEnabled && pagination.widowControl) {
         const nextGeometry = paragraphGeometry(block, list, flow.column.width, measurer)
         const nextY = flow.cursor + row.height, nextBands = flow.imageWrapBandsAt(nextY, row.height, nextGeometry.indent, nextGeometry.rightIndent)
-        const following = measureDocumentImageTextRow(block, list, flow.column.width, nextBands, measurer, display, parentCode,
+        const following = yield* measureDocumentImageTextRowSteps(block, list, flow.column.width, nextBands, measurer, display, parentCode,
           lineIndex + 1, row.nextOffset, flow.fullPageContentHeight)
         requiredHeight += nextBands[0]!.y - nextY + following.height + (following.complete ? trailingHeight : 0)
         const nextFloor = flow.referencePageFloor(following.fragments.flatMap(fragment => fragment.raw.glyphs

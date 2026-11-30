@@ -5,6 +5,7 @@ import { documentEditingBlockHost, sameDocumentBlockHost } from '../model/docume
 import { documentTextFieldParagraphs, documentTextFieldRanges, setDocumentTextFields, type DocumentTextField } from '../model/document-text-fields'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, remapDocumentNoteReferenceBoundary } from '../model/document-note-boundary'
 import { compareDocumentNoteBoundaries } from '../model/document-note-boundary-edit'
+import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../model/document-field-instruction-packet'
 
 export interface DocumentClipboardTextSlice { source: DocumentBlock; copy: DocumentBlock; start: number; end: number; startNoteReferenceCount?: number; endNoteReferenceCount?: number }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -37,6 +38,17 @@ export function projectDocumentClipboardTextRanges(model: DocumentModel, slices:
     const to = boundary(range.endParagraph.block.id, range.field.endOffset, range.field.endNoteReferenceCount)
     const field = cloneModel(range.field), source = field.metadata?.source
     if (record(source) && typeof source.parentFieldId === 'string' && !fieldIds.has(source.parentFieldId)) delete source.parentFieldId
+    const packet = documentFieldInstructionPacket(field.metadata)
+    if (packet) {
+      const hasInstructionParagraphs = contained(packet.begin.blockId, packet.begin.offset, range.startParagraph.block.id, range.field.startOffset,
+        packet.begin.noteReferenceCount, range.startNoteReferenceCount)
+      const mapped = mapDocumentFieldInstructionPacket(packet, anchor => {
+        const point = hasInstructionParagraphs ? boundary(anchor.blockId, anchor.offset, anchor.noteReferenceCount) : from
+        const destination = hasInstructionParagraphs ? selected.get(anchor.blockId)!.copy : selected.get(range.startParagraph.block.id)!.copy
+        return { ...point, noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(destination.runs), point.offset, point.noteReferenceCount) }
+      })
+      field.metadata = withDocumentFieldInstructionPacket(field.metadata, mapped)
+    }
     field.startOffset = from.offset; field.endOffset = to.offset
     field.startNoteReferenceCount = from.noteReferenceCount; field.endNoteReferenceCount = to.noteReferenceCount
     if (from.blockId === to.blockId) delete field.endBlockId

@@ -6,6 +6,7 @@ import type { OfficeEmbeddedSheetTab } from '../office-server-embedding'
 import { officeServerPluginForUnit, type OfficeEmbeddedView } from '../office-server-plugin'
 import { useOfficeServerStore } from '../office-server-store'
 import type { OfficeHistoryLocation } from '../../history/office-history-diff'
+import { canViewStoredOfficeEmbedding, openStoredOfficeEmbedding } from '../office-embedded-snapshot'
 
 const OfficeEmbeddedReference = defineAsyncComponent(() => import('./OfficeEmbeddedReference.vue'))
 const OfficeHistoryCanvas = defineAsyncComponent(() => import('../../history/views/OfficeHistoryCanvas.vue'))
@@ -18,6 +19,9 @@ const canConnect = computed(() => props.active && policy.value?.capabilities.vie
   && store.value.blockedViews[props.unitId] !== true
   && ![401, 403].includes(store.value.connections[props.unitId]?.error?.status ?? 0))
 const changes = computed(() => store.value.embeddingChanges[props.unitId])
+const canViewSnapshot = computed(() => props.active && !!props.tab.snapshot
+  && canViewStoredOfficeEmbedding(props.studio, props.unitId) && store.value.blockedViews[props.unitId] !== true
+  && (policy.value === undefined || policy.value.capabilities.view === true))
 const snapshotLocation = computed<OfficeHistoryLocation | undefined>(() => {
   const snapshot = view.value, id = props.tab.displayTarget?.subUnitId
   if (snapshot?.mode !== 'snapshot' || snapshot.model.kind !== 'workbook' || !id) return
@@ -38,13 +42,17 @@ async function open(): Promise<void> {
   error.value = ''
   if (!props.active) return
   const plugin = officeServerPluginForUnit(props.studio, props.unitId)
-  if (!plugin || !canConnect.value) { error.value = '请连接宿主文档以加载嵌入文档。'; return }
+  if (props.tab.snapshot ? !canViewSnapshot.value : !plugin || !canConnect.value) {
+    error.value = props.tab.snapshot ? '当前无法查看嵌入快照。' : '请连接宿主文档以加载嵌入文档。'
+    return
+  }
   const owner = new AbortController()
   request = owner
   const { unitId, tab } = props
   loading.value = true
   try {
-    const result = await plugin.openEmbedding(unitId, tab.embeddingId, owner.signal, tab.parentUnitId ?? unitId, tab.displayTarget)
+    const result = tab.snapshot ? await openStoredOfficeEmbedding(props.studio, unitId, tab, owner.signal)
+      : await plugin!.openEmbedding(unitId, tab.embeddingId, owner.signal, tab.parentUnitId ?? unitId, tab.displayTarget)
     if (request !== owner || owner.signal.aborted) { result.dispose(); return }
     if (result.embedding.childId !== tab.childId) { result.dispose(); throw new Error('嵌入来源已变更。') }
     view.value = result
@@ -56,7 +64,7 @@ watch([
   () => props.studio, () => props.active, () => props.unitId, () => props.tab.embeddingId, () => props.tab.childId,
   () => props.tab.parentUnitId,
   () => props.tab.displayTarget?.subUnitId,
-  canConnect, () => changes.value?.reset, () => changes.value?.revisions.get(props.tab.embeddingId),
+  () => props.tab.snapshot, canViewSnapshot, canConnect, () => changes.value?.reset, () => changes.value?.revisions.get(props.tab.embeddingId),
 ], () => { void open() }, { immediate: true })
 watch(() => view.value?.active.value, active => {
   if (active === false) {
@@ -71,7 +79,8 @@ onBeforeUnmount(close)
   <section class="office-embedded-tab" data-office-embedded-editor aria-label="嵌入文档">
     <OfficeEmbeddedReference v-if="view?.mode === 'reference' && view.active.value" :key="view.embedding.embeddingId" :view="view" />
     <OfficeHistoryCanvas v-else-if="view?.mode === 'snapshot' && view.active.value" :key="view.embedding.embeddingId" :model="view.model"
-      :revision="view.revision" :user-id="studio.currentUserId" :zoom="100" :location="snapshotLocation" :can-copy="policy?.capabilities.copy === true" />
+      :revision="view.revision" :user-id="studio.currentUserId" :zoom="100" :location="snapshotLocation"
+      :can-copy="policy ? policy.capabilities.copy === true : true" />
     <Result v-else-if="loading" title="正在打开嵌入文档"><template #icon><Spin /></template></Result>
     <Alert v-else-if="error" type="warning" show-icon :message="error">
       <template v-if="canConnect" #action><Button size="small" @click="open">重试</Button></template>

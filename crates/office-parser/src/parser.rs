@@ -1169,6 +1169,12 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        native_embedding_anchors: if format == "xlsx" {
+            crate::document_embeds::read_workbook(bytes).map_err(|details| ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve workbook embed snapshots", Some(details),
+            ))?
+        } else { std::collections::BTreeMap::new() },
         print_settings: None,
         watermark: None,
         default_font: table_sidecar.default_font,

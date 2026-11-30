@@ -1,6 +1,8 @@
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { presentSheetCellNumber } from '../sheet-workbench/sheet-number-presentation.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
+import { editSheetCellRichText } from '../sheet-workbench/sheet-cell-rich-text-edit.ts'
+import type { SheetCellTextEditOperation } from '../sheet-workbench/sheet-cell-input-trace.ts'
 
 export type SheetFindBy = 'value' | 'formula'
 export type SheetFindDirection = 'row' | 'column'
@@ -196,46 +198,70 @@ export function createSheetReplacePatches(
   replaceAll: boolean,
   selectedIndex: number,
 ): SheetFindReplacePatch[] {
-  const targets = replaceAll
-    ? matches.filter(match => match.replaceable)
-    : selectedIndex >= 0 && matches[selectedIndex]?.replaceable ? [matches[selectedIndex]!] : []
   const patches: SheetFindReplacePatch[] = []
-  const text = query.caseSensitive ? query.text : query.text.toLocaleLowerCase()
-  if (!text) return patches
-  for (const match of targets) {
-    const cell = sheets.find(sheet => sheet.id === match.sheetId)?.cells[match.key]
-    if (!cell) continue
-    if (query.findBy === 'formula') {
-      const original = cell.formula ?? ''
-      if (!matchesText(original, text, query.caseSensitive, query.wholeCell)) continue
-      const formula = replaceText(original, query)
-      if (formula === original) continue
-      patches.push({ ...match, cell: { ...cell, formula, value: '', cachedValue: undefined, rawValue: undefined, displayValue: undefined } })
-      continue
-    }
-    const source = rawCellValue(cell)
-    if (cell.formula || !matchesText(source, text, query.caseSensitive, query.wholeCell)) continue
-    const replaced = replaceText(source, query)
-    if (replaced === source) continue
-    patches.push({ ...match, cell: { ...cell, value: replaced, rawValue: replaced, displayValue: undefined } })
-  }
+  for (const patch of iterateSheetReplacePatches(sheets, matches, query, replaceAll, selectedIndex)) if (patch) patches.push(patch)
   return patches
 }
 
-function replaceText(value: string, query: SheetFindQuery): string {
-  if (query.wholeCell) return query.replacement
+/** A detached replacement plan never publishes partial edits and can yield between cells. */
+export function* iterateSheetReplacePatches(sheets: readonly ExcelSheetView[], matches: readonly SheetFindMatch[], query: SheetFindQuery,
+  replaceAll: boolean, selectedIndex: number): Generator<SheetFindReplacePatch | undefined> {
+  const targets = replaceAll ? matches : selectedIndex >= 0 ? [matches[selectedIndex]!] : []
+  const sheetById = new Map(sheets.map(sheet => [sheet.id, sheet]))
+  const text = query.caseSensitive ? query.text : query.text.toLocaleLowerCase()
+  if (!text) return
+  for (const match of targets) {
+    if (!match?.replaceable) { yield undefined; continue }
+    const cell = sheetById.get(match.sheetId)?.cells[match.key]
+    if (!cell) { yield undefined; continue }
+    if (query.findBy === 'formula') {
+      const original = cell.formula ?? ''
+      if (!matchesText(original, text, query.caseSensitive, query.wholeCell)) { yield undefined; continue }
+      const formula = replaceSheetFindText(original, query).value
+      if (formula === original) { yield undefined; continue }
+      yield { ...match, cell: { ...cell, formula, value: '', cachedValue: undefined, rawValue: undefined, displayValue: undefined } }
+      continue
+    }
+    const source = rawCellValue(cell)
+    if (cell.formula || !matchesText(source, text, query.caseSensitive, query.wholeCell)) { yield undefined; continue }
+    const replacement = replaceSheetFindText(source, query), replaced = replacement.value
+    if (replaced === source) { yield undefined; continue }
+    const richText = cell.richText?.length ? editSheetCellRichText(cell.richText, source, replaced, replacement.operations) : undefined
+    yield { ...match, cell: { ...cell, value: replaced, rawValue: replaced, displayValue: undefined,
+      ...(cell.richText?.length ? { richText } : {}) } }
+  }
+}
+
+function replaceSheetFindText(value: string, query: SheetFindQuery): { value: string; operations: SheetCellTextEditOperation[] } {
+  if (query.wholeCell) return { value: query.replacement, operations: [{ start: 0, end: value.length, text: query.replacement }] }
   const source = query.caseSensitive ? value : value.toLocaleLowerCase()
   const needle = query.caseSensitive ? query.text : query.text.toLocaleLowerCase()
-  const pieces: string[] = []
+  if (!needle) return { value, operations: [] }
+  // Case folding can expand one source character (for example U+0130). Keep
+  // original UTF-16 positions so edits never consume the following character.
+  const starts: number[] = [], ends: number[] = []
+  if (source.length !== value.length) {
+    let originalOffset = 0
+    for (const character of value) {
+      const width = (query.caseSensitive ? character : character.toLocaleLowerCase()).length
+      for (let index = 0; index < width; index++) { starts.push(originalOffset); ends.push(originalOffset + character.length) }
+      originalOffset += character.length
+    }
+  }
+  const operations: SheetCellTextEditOperation[] = []
   let cursor = 0
-  while (cursor < value.length) {
+  while (cursor < source.length) {
     const index = source.indexOf(needle, cursor)
     if (index < 0) break
-    pieces.push(value.slice(cursor, index), query.replacement)
-    cursor = index + query.text.length
+    const start = starts.length ? starts[index]! : index
+    const end = ends.length ? ends[index + needle.length - 1]! : index + needle.length
+    if (!operations.length || start >= operations.at(-1)!.end) operations.push({ start, end, text: query.replacement })
+    cursor = index + needle.length
   }
-  pieces.push(value.slice(cursor))
-  return pieces.join('')
+  let result = value
+  operations.reverse()
+  for (const operation of operations) result = result.slice(0, operation.start) + operation.text + result.slice(operation.end)
+  return { value: result, operations }
 }
 
 function rawCellValue(cell: ExcelCellView): string {

@@ -491,7 +491,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const id = crypto.randomUUID()
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
-  const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames))
+  const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames), data.nativeEmbeddingAnchors)
   assertWorkbookConditionalFormatBudget(sheets)
   const pivotTables = normalizePivotTables(data.pivotTables, sheets, id)
   const chartImport = normalizeWorkbookCharts(data.sheets, sheets, pivotTables, (source, native) => {

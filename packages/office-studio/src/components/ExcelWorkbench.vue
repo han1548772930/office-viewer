@@ -170,7 +170,8 @@ import SheetOutlineActionDialog from '../features/sheet-outline/SheetOutlineActi
 import SheetOutlineSettingsDialog from '../features/sheet-outline/SheetOutlineSettingsDialog.vue'
 import { useSheetOutlineWorkbench, sheetOutlineCommandForShortcut, OPEN_SHEET_OUTLINE_SETTINGS_OPERATION } from './spreadsheet/use-sheet-outline-workbench.ts'
 import { createOfficeTranslator, createRibbonTranslator, provideWorkbenchRegionalSettings } from '../i18n/office-i18n.ts'
-import { createSheetReplacePatches, nextSheetMatchIndex, sheetFindIndexReader, type SheetFindBy, type SheetFindDirection, type SheetFindMatch, type SheetFindScope } from '../features/sheet-find-replace/sheet-find-replace.ts'
+import { nextSheetMatchIndex, sheetFindIndexReader, type SheetFindBy, type SheetFindDirection, type SheetFindMatch, type SheetFindScope } from '../features/sheet-find-replace/sheet-find-replace.ts'
+import { prepareSheetFindReplacements } from '../features/sheet-find-replace/sheet-find-query.ts'
 import { useSheetFindResults, type SheetFindHostRequest } from './spreadsheet/use-sheet-find-results.ts'
 import SheetFindResults from './spreadsheet/SheetFindResults.vue'
 import { convertTextToNumber } from '../features/sheet-workbench/text-to-number.ts'
@@ -300,7 +301,7 @@ const detachedFormulaDocumentId = `sheet-formulas-${useId()}`
 let detachedFormulaRevision = 0
 let standaloneFormulaOwner: object = {}
 let publishingStandaloneDerived = false
-onUnmounted(() => { detachedFormulaService.dispose(); standaloneFormulas.dispose() })
+onUnmounted(() => { cancelReplacement(); detachedFormulaService.dispose(); standaloneFormulas.dispose() })
 const watermarkUser = computed(() => ({ name: userId.value, uid: userId.value, ...props.watermarkUser }))
 const availableSheets = computed(() => workbook.value.sheets.filter(sheet => canViewWorksheetProtection(sheet, userId.value)))
 const activeSheetId = ref(availableSheets.value.find(sheet => sheet.id === workbook.value.activeSheetId && sheet.visible !== false)?.id ?? availableSheets.value.find(sheet => sheet.visible !== false)?.id ?? '')
@@ -358,6 +359,9 @@ const searchOpen = ref(false)
 const showFindResults = ref(false)
 const findWorkbookRevision = ref(0)
 const findResults = ref<InstanceType<typeof SheetFindResults>>()
+const replacePending = ref(false), replaceExamined = ref(0)
+let replacementController: AbortController | undefined
+function cancelReplacement(): void { replacementController?.abort(); replacementController = undefined; replacePending.value = false }
 const searchInput = ref<{ focus: () => void } | null>(null)
 const replaceInput = ref<{ focus: () => void } | null>(null)
 const renameSheetId = ref<string | null>(null)
@@ -469,7 +473,7 @@ function closeDrawingEmbedding(): void {
   if (workbenchActive.value) void nextTick(() => spreadsheetCanvas.value?.focus())
 }
 watch(activeSheetId, () => { openEmbeddingShapeId.value = undefined })
-onDeactivated(() => { openEmbeddingShapeId.value = undefined })
+onDeactivated(() => { cancelReplacement(); openEmbeddingShapeId.value = undefined })
 const { context: outlineContext, actionRequest: outlineActionRequest, settingsRequest: outlineSettingsRequest,
   actionOpen: outlineActionOpen, settingsOpen: outlineSettingsOpen, uiOpen: outlineUiOpen, openSettings: openOutlineSettings, run: runOutlineAlias } = useSheetOutlineWorkbench({
   state: () => ({ studio: props.studio, unitId: workbook.value.id ?? 'standalone-workbook', sheetId: activeSheetId.value, sheet: activeSheet.value,
@@ -1747,7 +1751,9 @@ const tableInputConfirmation = useSheetTableInputConfirmation({
 })
 
 function navigateSheetHyperlink(target: string): void {
-  const resolved = parseSheetHyperlinkTarget(target, workbook.value)
+  const studio = props.studio
+  const source = studio?.getWorkbookModel(workbook.value.id ?? '') ?? workbook.value
+  const resolved = parseSheetHyperlinkTarget(target, source, id => studio?.getWorkbookModel(id))
   if (!resolved) {
     emit('notify', { type: 'warning', message: '此超链接目标不存在或无效。' })
     return
@@ -1755,6 +1761,11 @@ function navigateSheetHyperlink(target: string): void {
   if (resolved.type === 'external') {
     const safeUrl = normalizeExternalSheetHyperlink(resolved.url)
     if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer')
+    return
+  }
+  if (resolved.unitId && resolved.unitId !== workbook.value.id) {
+    try { FOffice.newAPI(studio!).getWorkbook(source.id!)?.navigateToSheetHyperlink(target) }
+    catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '无法打开目标工作簿。' }) }
     return
   }
   const sheet = workbook.value.sheets.find(candidate => candidate.id === resolved.sheetId)
@@ -1774,6 +1785,20 @@ function navigateSheetHyperlink(target: string): void {
   selectedRanges.value = [{ startRow, endRow, startColumn: startCol, endColumn: endCol }]
   syncApiSelection()
   void nextTick(() => spreadsheetCanvas.value?.ensureVisible(selectedKey.value))
+}
+
+function editHoveredHyperlink(key: string, offset?: number): void {
+  const sheet = activeSheet.value, position = parseCellKey(key)
+  if (!sheet || !position || editingKey.value || editComposing.value || hyperlinkDialogOpen.value || !workbenchActive.value) return
+  selectedKey.value = key
+  selectionAnchor.value = key
+  activeSelectionIndex.value = 0
+  selectedRanges.value = [{ startRow: position.row, endRow: position.row, startColumn: position.col, endColumn: position.col }]
+  syncApiSelection()
+  openHyperlinkDialog()
+  const text = String(sheet.cells[key]?.rawValue ?? sheet.cells[key]?.value ?? '')
+  const link = offset === undefined ? undefined : hyperlinkLinks.value.find(item => item.start <= offset && offset < item.end)
+  if (hyperlinkDialogOpen.value && link) loadRichHyperlink(link, text)
 }
 
 function hyperlinkSelectionKey(): string {
@@ -3092,13 +3117,23 @@ function findNext() { moveFindMatch(1) }
 function findPrevious() { moveFindMatch(-1) }
 async function applyFindReplace(replaceAll: boolean): Promise<void> {
   const request = findRequest.value, replacement = replaceText.value
-  if (!request || searchStatus.value !== 'ready') return
+  if (!request || searchStatus.value !== 'ready' || replacePending.value) return
   const source = workbook.value, generation = standaloneInputGeneration, navigation = inputNavigationState()
   const matches = searchMatches.value
+  const controller = new AbortController()
+  replacementController = controller
+  replacePending.value = true
+  replaceExamined.value = 0
+  const current = (): boolean => !controller.signal.aborted && replacementController === controller && workbenchActive.value
+    && workbook.value === source && standaloneInputGeneration === generation && inputNavigationState() === navigation
+    && findRequest.value === request && replaceText.value === replacement && searchMatches.value === matches
+  const assertCurrent = (): void => { if (!current()) throw new Error('替换目标已更改，请重新执行。') }
+  try {
   const selectedIndex = activeFindIndex.value?.(selectedKey.value) ?? -1
   const targetIndex = replaceAll ? -1 : selectedIndex >= 0 ? selectedIndex
     : nextSheetMatchIndex(matches, activeSheetId.value, selectedKey.value, 1, request.query.direction, findSheetOrder.value)
-  const patches = createSheetReplacePatches(source.sheets, matches, { ...request.query, replacement }, replaceAll, targetIndex)
+  const patches = await prepareSheetFindReplacements({ ...request, query: { ...request.query, replacement } }, matches, replaceAll, targetIndex,
+    { signal: controller.signal, assertCurrent, onProgress: examined => { if (current()) replaceExamined.value = examined } })
   if (!patches.length) return
 
   try {
@@ -3116,6 +3151,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
 
   const candidate = cloneWorkbook(workbook.value)
   const grouped = new Map<string, typeof patches>()
+  let prepared = 0
   for (const patch of patches) {
     const sheet = candidate.sheets.find(item => item.id === patch.sheetId)
     if (!sheet) continue
@@ -3123,6 +3159,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     const entries = grouped.get(patch.sheetId) ?? []
     entries.push(patch)
     grouped.set(patch.sheetId, entries)
+    if (++prepared % 512 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); assertCurrent() }
   }
 
   const liveModel = props.studio?.getWorkbookModel(workbook.value.id ?? '')
@@ -3148,8 +3185,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
   const previous = source
   try {
     const next = await prepareAxisWorkbookView(candidate, previous)
-    if (workbook.value !== previous || standaloneInputGeneration !== generation || inputNavigationState() !== navigation
-      || findRequest.value !== request || replaceText.value !== replacement || searchMatches.value !== matches) return
+    if (!current()) return
     applyExternalWorkbook(next)
   } catch (error) {
     emit('notify', { type: 'error', message: error instanceof Error ? error.message : t('find.replace-error', 'Replace failed') })
@@ -3163,8 +3199,13 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     ? t('find.replaced-all', `Replaced ${replaced} matches`).replace('{count}', String(replaced))
     : t('find.replaced-one', 'Replaced 1 match') })
   if (replaceAll) moveFindMatch(1)
+  } catch (error) {
+    if (!controller.signal.aborted) emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法替换。' })
+  } finally {
+    if (replacementController === controller) { replacementController = undefined; replacePending.value = false }
+  }
 }
-function closeSearch() { searchOpen.value = false; showFindResults.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
+function closeSearch() { cancelReplacement(); searchOpen.value = false; showFindResults.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
 function syncFullscreen() { isFullscreen.value = document.fullscreenElement === workbenchRef.value }
 async function toggleFullscreen() {
   const workbench = workbenchRef.value
@@ -3558,7 +3599,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.operation.find-next': findNext,
     'sheet.operation.find-previous': findPrevious,
     'sheet.operation.find-all': browseFindResults,
-    'sheet.operation.find-cancel': cancelFind,
+    'sheet.operation.find-cancel': () => { cancelReplacement(); cancelFind() },
     'sheet.operation.replace': () => applyFindReplace(false),
     'sheet.operation.replace-all': () => applyFindReplace(true),
   }
@@ -3709,10 +3750,10 @@ onActivated(() => { workbenchActive.value = true })
         <FormItem no-style>
           <Input ref="searchInput" v-model:value="searchText" size="small" :placeholder="t('find.find-placeholder', 'Find')" :aria-label="t('find.find', 'Find')" @press-enter="executeRibbon('sheet.operation.find-next')" />
         </FormItem>
-        <span class="search-count" role="status">{{ findCount }}</span>
+        <span class="search-count" role="status">{{ replacePending ? `正在准备替换 · 已检查 ${replaceExamined} 个单元格` : findCount }}</span>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.previous-match', 'Previous match')" :aria-label="t('find.previous-match', 'Previous match')" @click="executeRibbon('sheet.operation.find-previous')"><ArrowUp :size="14" /></Button>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.next-match', 'Next match')" :aria-label="t('find.next-match', 'Next match')" @click="executeRibbon('sheet.operation.find-next')"><ArrowDown :size="14" /></Button>
-        <Button v-if="searchStatus === 'searching'" size="small" @click="executeRibbon('sheet.operation.find-cancel')">{{ t('find.cancel-search', 'Cancel find') }}</Button>
+        <Button v-if="searchStatus === 'searching' || replacePending" size="small" @click="executeRibbon('sheet.operation.find-cancel')">{{ t('find.cancel-search', 'Cancel find') }}</Button>
         <Button v-else size="small" :disabled="!searchText" @click="executeRibbon('sheet.operation.find-all')">{{ t('find.all', 'Find All') }}</Button>
         <Button type="text" size="small" :aria-label="t('find.close', 'Close find and replace')" @click="closeSearch"><X :size="15" /></Button>
       </div>
@@ -3720,8 +3761,8 @@ onActivated(() => { workbenchActive.value = true })
         <FormItem no-style>
           <Input ref="replaceInput" v-model:value="replaceText" size="small" :placeholder="t('find.replace-placeholder', 'Replace with')" :aria-label="t('find.replace', 'Replace')" @press-enter="executeRibbon('sheet.operation.replace')" />
         </FormItem>
-        <Button size="small" :disabled="!hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
-        <Button size="small" :disabled="!hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
+        <Button size="small" :disabled="replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
+        <Button size="small" :disabled="replacePending || !hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
         <FormItem no-style>
           <Select v-model:value="findScope" size="small" :aria-label="t('find.scope', 'Find range')" :options="[{ value: 'sheet', label: t('find.current-sheet', 'Current Sheet') }, { value: 'workbook', label: t('find.workbook', 'Workbook') }]" />
         </FormItem>
@@ -3772,7 +3813,7 @@ onActivated(() => { workbenchActive.value = true })
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
       @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste" @resize-axis="resizeAxis"
-      @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @select-slicer="selectSlicer"
+      @context-command="executeSheetContextCommand" @open-hyperlink="openCellHyperlink" @edit-hyperlink="editHoveredHyperlink" @select-slicer="selectSlicer"
       @slicer-item="handleSlicerItem" @slicer-clear="clearSlicer" @slicer-range="setSlicerTimelineRange" @slicer-scroll-to="scrollSlicerTo"
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"

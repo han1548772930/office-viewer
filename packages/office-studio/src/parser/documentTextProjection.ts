@@ -5,6 +5,7 @@ import { documentTableCellContentContainers } from '../features/document/model/d
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from '../features/document/model/document-note-boundary'
 import { setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource, type DocumentNoteBodyMarkerCollection } from '../features/document/model/document-note-body-marker'
+import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, withDocumentFieldInstructionPacket } from '../features/document/model/document-field-instruction-packet'
 import { array, record, text } from './validation'
 
 interface AtomProjection { sourceStart: number; sourceEnd: number; targetStart: number; targetEnd: number; noteOrdinal?: number }
@@ -200,6 +201,7 @@ export function projectParsedDocumentFieldRanges(blocks: readonly DocumentBlock[
     const id = text(record(block.metadata.source).id)
     if (id) sourceIds.set(id, sourceIds.has(id) ? undefined : block.id)
   }
+  const blockId = (id: string) => paragraphs.has(id) ? id : sourceIds.get(id)
   for (const block of paragraphs.values()) {
     const markerCollection = record(record(record(block.metadata.source).details).noteBodyMarkers)
     if (Object.keys(markerCollection).length) {
@@ -235,7 +237,7 @@ export function projectParsedDocumentFieldRanges(blocks: readonly DocumentBlock[
       const field = record(cloneModel(value)), sourceId = text(field.id)
       const current = currentFields.find(candidate => record(record(candidate.metadata).officeParsedFieldSource).id === sourceId || candidate.id === sourceId)
       const sourceEndId = typeof field.endBlockId === 'string' ? field.endBlockId : block.id
-      const endId = paragraphs.has(sourceEndId) ? sourceEndId : sourceIds.get(sourceEndId)
+      const endId = blockId(sourceEndId)
       const first = projections.get(block.id)!, last = endId === undefined ? undefined : projections.get(endId)
       if (!last || typeof field.startOffset !== 'number' || typeof field.endOffset !== 'number') throw new RangeError('原生字段文字投影的宿主或偏移无效。')
       const count = (value: unknown): number | undefined => {
@@ -248,9 +250,19 @@ export function projectParsedDocumentFieldRanges(blocks: readonly DocumentBlock[
       const startRank = assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(block.runs), startOffset, count(field.startNoteReferenceCount))
       const endRank = assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(paragraphs.get(endId!)!.runs), endOffset, count(field.endNoteReferenceCount))
       if (block.id === endId && (startOffset > endOffset || startOffset === endOffset && startRank > endRank)) throw new RangeError('原生字段投影后的注释引用端点顺序相反。')
+      const packet = documentFieldInstructionPacket(record(field.metadata))
+      const metadata = { ...record(field.metadata), ...record(current?.metadata), officeParsedFieldSource: { version: 1, id: sourceId } }
+      const mapped = packet && mapDocumentFieldInstructionPacket(packet, anchor => {
+        const id = blockId(anchor.blockId), target = id === undefined ? undefined : paragraphs.get(id)
+        const offset = id === undefined ? undefined : projections.get(id)?.mapBoundary(anchor.offset, anchor.noteReferenceCount)
+        if (!target || offset === undefined) throw new RangeError('原生字段指令缺少有效的文字与注释引用来源映射。')
+        return { blockId: target.id, offset,
+          noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(target.runs), offset, anchor.noteReferenceCount) }
+      })
       return { ...field, ...(typeof current?.id === 'string' ? { id: current.id } : {}), startOffset, endOffset,
+        startNoteReferenceCount: startRank, endNoteReferenceCount: endRank,
         ...(field.endBlockId !== undefined ? { endBlockId: endId } : {}),
-        metadata: { ...record(field.metadata), ...record(current?.metadata), officeParsedFieldSource: { version: 1, id: sourceId } } }
+        metadata: mapped ? withDocumentFieldInstructionPacket(metadata, mapped) : metadata }
     })
     block.metadata.documentTextFields = collection
   }

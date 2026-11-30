@@ -42,11 +42,12 @@ export function columnBalanceReplay(layout: Fragment, source: readonly DocumentB
   for (const item of current) { const index = owner(item); if (index === undefined) return undefined; start = Math.min(start, index) }
   const blocks = source.slice(start), first = blocks[0]
   if (!first || blocks.some(block => ['pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))) return undefined
-  // A table may resume at a complete source row. Split rows and crossing
-  // merged owners need finer cell cursors before earlier fragments can move.
+  // A source cursor carries each cell's unplaced suffix, including a final
+  // split row or merged owner begun on earlier physical pages.
   if (!isDocumentTextBlock(first) && items(layout).some(item => owner(item) === start && !belongs(item))) {
     if (first.type !== 'table') return undefined
     const fragment = layout.tableFragments?.find(table => belongs(table) && table.tableId === first.id && table.depth === 0 && !table.repeatedHeader)
+    if (fragment?.sourceContinuation) return { blocks, tableContinuation: fragment.sourceContinuation }
     const row = fragment?.rows.find(row => Math.abs(row.y - fragment.y) <= 1e-6)
     const table = tableForBlock(first)
     if (!row || table?.rows[row.row]?.id !== row.id || !documentTableReflowRows(first).includes(row.row)) return undefined

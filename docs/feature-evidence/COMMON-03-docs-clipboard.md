@@ -25,7 +25,7 @@
 
 追加了 4 条 [模型和权限契约草稿](../../packages/office-studio/tests/document-paste-special.contract.test.mjs)，覆盖反向部分选择、Unicode、尾段与代码边界、权限和直接文本粘贴。补了 2 条 [浏览器草稿](../../tests/browser/docs-toolbar-table.spec.ts)，覆盖 Ctrl+Shift+V 后下一次普通粘贴、匹配目标格式，并修订了现有剪切、Rich/text 模式、过期读取草稿及 [菜单接线草稿](../../packages/office-studio/tests/document-settings.contract.test.mjs)。按统一验证安排，未执行测试、类型检查、构建、浏览器、WASM、文件重开或基准。
 
-当前 HTML 与文本剪贴板支持有限，原生图片文件、固定版自有剪贴板片段与内存回退、正文跨结构块选择的完整资源与编号、legacy 页眉页脚原生桥、形状文字及移动端行为均未验收。还需验证真实系统剪贴板/IME、权限与内容锁组合、明暗与 RTL、焦点恢复、内部快照和独立 Office 文件重开，以及大文件选区的内存和响应时间。
+当前 HTML 与文本剪贴板支持有限，固定版自有剪贴板片段与内存回退、正文跨结构块选择的完整资源与编号、legacy 页眉页脚原生桥、形状文字及移动端行为均未验收。还需验证真实系统剪贴板/IME、权限与内容锁组合、明暗与 RTL、焦点恢复、内部快照和独立 Office 文件重开，以及大文件选区的内存和响应时间。
 
 ## 最近粘贴的模式切换
 
@@ -34,3 +34,5 @@
 初次粘贴取得精确历史凭据。切换模式复用同一剪贴板数据、原编辑选区和专属撤销快照，重新检查目标权限和控件锁，再原子改写该操作的重做内容。一次撤销恢复粘贴前内容，重做使用最后选择的模式。具备工作台历史的 Facade 可执行同一命令。使用外部历史的独立组件需要接入该 Facade 才能改写宿主历史。[命令](../../packages/office-studio/src/api/document-paste-command.ts) · [历史快照](../../packages/office-studio/src/features/document/services/document-history-cache.ts)
 
 新增两条命令草稿和一条真实工作台合成剪贴板交互草稿，覆盖一次撤销、最新模式重做及拒绝过期选区。系统剪贴板、移动端菜单、协作确认日志、主题和辅助内容区组合仍待统一验证。[命令草稿](../../packages/office-studio/tests/document-paste-identity.contract.test.mjs) · [浏览器草稿](../../tests/browser/document-workbench.spec.ts)
+
+Canvas 粘贴和工作区读取均可取得 PNG、JPEG、BMP 和 WebP 的剪贴板二进制。复用工作台图片的字节与解码校验，按原逻辑选区生成可保存的内嵌资源。选区切换、失活与关闭可取消读取，解码结果发布前再次检查目标。补二进制 PNG、撤销和重做的浏览器草稿，操作系统桥、文件重开和其他格式组合仍待验证。[媒体准备](../../packages/office-studio/src/features/document/services/document-clipboard-media.ts) · [浏览器草稿](../../tests/browser/document-workbench.spec.ts)

@@ -90,6 +90,8 @@ export interface LayoutContainerDecoration extends LayoutRect, Partial<LayoutFlo
 export interface LayoutTableRowMetric { row: number; id: string; y: number; height: number; contentHeight?: number }
 /** A table can have several fragments on pages/columns; repeated headers share model IDs. */
 export interface LayoutTableFragment extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** Transient source cursor for a repeated pagination pass; never serialized into a document. */
+  sourceContinuation?: import('./document-block-continuation').DocumentTableSourceContinuation
   host?: DocumentAuxiliaryBlockHost
   tableId: string; page: number; depth: number; sourceStart: number; sourceEnd: number
   columnWidths: number[]; rows: LayoutTableRowMetric[]; repeatedHeader: boolean; continuedBefore: boolean; continuedAfter: boolean

@@ -118,6 +118,35 @@ fn document_presence_follows_a_utf16_offset_then_clears_after_its_author_is_remo
 }
 
 #[test]
+fn document_presence_preserves_the_stored_note_owner_when_the_note_text_moves() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let note = [key("footnotes"), key("note")];
+    store.commit(
+        "doc", "owner", request("add-note", 0, vec![Mutation::Set {
+            path: vec![key("footnotes")],
+            value: json!({"note": {"content":{"blocks":[{"id":"paragraph","runs":[{"id":"run","text":"Note"}]}]}}}),
+        }]),
+    ).expect("the confirmed document contains a stored note");
+    let host = json!({"kind":"note","noteKind":"footnote","noteId":"note"});
+    let point = json!({"blockId":"paragraph","offset":2});
+    store.set_presence("doc", "owner", "owner-tab", json!({
+        "version":1, "revision":1, "position":{"kind":"document","location":{
+            "kind":"body","host":host,"stored":true,"selection":{"anchor":point,"focus":point}
+        }}
+    })).expect("presence targets the note's own author");
+    let path = [note.as_slice(), &[key("content"), key("blocks"), id("paragraph"), key("runs"), id("run"), key("text")]].concat();
+    store.commit("doc", "owner", request("update-note", 1, vec![Mutation::Text {
+        path, offset: 0, delete: 0, insert: "A ".into(),
+    }])).expect("a change in the note advances the position");
+    let members = store.presence("doc", "owner").expect("the stored note's cursor is live");
+    let position = &members[0].value["position"]["location"];
+    assert_eq!(position["host"], host);
+    assert_eq!(position["stored"], true);
+    assert_eq!(position["selection"]["anchor"]["offset"], 4);
+}
+
+#[test]
 fn policy_commit_acknowledges_the_generation_when_a_manager_withdraws_access() {
     let fixture = Fixture::new();
     let store = fixture.store();

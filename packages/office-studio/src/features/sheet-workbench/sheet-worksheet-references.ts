@@ -129,7 +129,7 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
   const rewrite = (formula: string) => invalidateRemovedTableReferences(rewriteWorksheetFormulaReferences(formula, original, change), removedTableNames)
   const rewriteLink = (link: string): string | undefined => {
     const target = parseSheetHyperlinkTarget(link, original)
-    if (target?.type !== 'internal' || target.sheetId !== change.sheetId) return link
+    if (target?.type !== 'internal' || target.definedNameId || target.unitId && target.unitId !== original.id || target.sheetId !== change.sheetId) return link
     if (change.newName === undefined) return undefined
     return normalizeSheetHyperlinkTarget(link, original) ?? link
   }

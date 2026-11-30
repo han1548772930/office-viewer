@@ -1,3 +1,5 @@
+import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from './office-embedded-snapshot'
+
 /** The serializable author position is owned by the host, independently of
  * the service session currently displaying the embedded child. */
 export const OFFICE_EMBEDDED_SHEET_TAB = 'officeEmbeddedSheetTab'
@@ -12,6 +14,7 @@ export interface OfficeEmbeddedAnchor {
   childId: string
   parentUnitId?: string
   displayTarget?: OfficeEmbeddedSheetTarget
+  snapshot?: OfficeEmbeddedSnapshot
 }
 export type OfficeEmbeddedSheetTab = OfficeEmbeddedAnchor
 
@@ -22,12 +25,15 @@ function validIdentity(value: unknown): value is string {
 
 export function readOfficeEmbeddedAnchor(value: unknown): OfficeEmbeddedAnchor | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { version, embeddingId, childId, parentUnitId, displayTarget } = value as Partial<OfficeEmbeddedAnchor>
+  const { version, embeddingId, childId, parentUnitId, displayTarget, snapshot: rawSnapshot } = value as Partial<OfficeEmbeddedAnchor>
   if (version !== 1 || !validIdentity(embeddingId) || !validIdentity(childId)
     || parentUnitId !== undefined && !validIdentity(parentUnitId)
     || displayTarget !== undefined && !validIdentity(displayTarget?.subUnitId)) return undefined
+  const snapshot = rawSnapshot === undefined ? undefined : readOfficeEmbeddedSnapshot(rawSnapshot, childId)
+  if (rawSnapshot !== undefined && !snapshot) return undefined
   return { version, embeddingId, childId,
     ...(parentUnitId === undefined ? {} : { parentUnitId }),
+    ...(snapshot === undefined ? {} : { snapshot }),
     ...(displayTarget === undefined ? {} : { displayTarget: { subUnitId: displayTarget.subUnitId } }) }
 }
 

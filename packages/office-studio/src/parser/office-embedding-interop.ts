@@ -29,7 +29,7 @@ const nativeSheetTabName = /^_OfficeStudio_EmbeddedTab_V1_(\d{2})_(\d{2})$/i
 
 /** Reads only complete per-sheet sets. Imported private transport names are
  * consumed by the projection so they are neither user formulas nor stale refs. */
-export function restoreNativeSheetEmbedTabs(sheets: readonly SpreadsheetSheet[], localNames: readonly unknown[]): unknown[] {
+export function restoreNativeSheetEmbedTabs(sheets: readonly SpreadsheetSheet[], localNames: readonly unknown[], rawRegistry?: unknown): unknown[] {
   const ordinaryNames: unknown[] = []
   const candidates = new Map<string, { count: number; chunks: Map<number, string>; invalid: boolean }>()
   for (const value of localNames) {
@@ -52,7 +52,10 @@ export function restoreNativeSheetEmbedTabs(sheets: readonly SpreadsheetSheet[],
     const payload = Array.from({ length: bucket.count }, (_, index) => bucket.chunks.get(index + 1)).join('')
     try {
       const data = Uint8Array.from(atob(payload), character => character.charCodeAt(0))
-      const anchor = readOfficeEmbeddedAnchor(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
+      let anchor = readOfficeEmbeddedAnchor(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)))
+      const stored = readOfficeEmbeddedAnchor(object(rawRegistry)?.[sheet.name])
+      if (stored && anchor && stored.embeddingId === anchor.embeddingId && stored.childId === anchor.childId
+        && stored.parentUnitId === anchor.parentUnitId && stored.displayTarget?.subUnitId === anchor.displayTarget?.subUnitId) anchor = stored
       if (anchor) sheet.metadata[OFFICE_EMBEDDED_SHEET_TAB] = anchor
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof DOMException)) throw error

@@ -249,7 +249,8 @@ export async function readDocumentClipboard(clipboard: DocumentClipboardReader, 
         const imageType = item.types.find(isDocumentClipboardImageType)
         if (imageType) {
           const blob = await item.getType(imageType)
-          ;(data.files ??= []).push(new File([blob], `pasted_image.${imageType.split('/')[1]}`, { type: imageType }))
+          const files = data.files ??= []
+          files.push(new File([blob], `pasted_image.${imageType.split('/')[1]}`, { type: imageType }))
         }
       }
       if (data.html || data.text || data.files?.length) return data

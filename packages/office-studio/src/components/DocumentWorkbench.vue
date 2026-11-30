@@ -100,6 +100,7 @@ import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColor
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
 import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
 import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
+import { prepareDocumentClipboardMedia } from '../features/document/services/document-clipboard-media'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionIdForBlock, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../features/document/services/section-header-footer'
 import { editStoryBuffer, replaceStoryRange, storyBuffer, storyDateField, type StoryLocation } from '../features/document/services/story-editor'
 import { canRefreshDocumentStoryFields, canRefreshSelectedDocumentBodyFields, documentBodySelectionHasField, documentStoryRangeHasField } from '../features/document/services/document-story-fields'
@@ -989,6 +990,7 @@ let imageRequest = 0
 let pictureImageAbort: AbortController | undefined
 function abortPictureImageRead() { imageRequest++; pictureImageAbort?.abort(); pictureImageAbort = undefined; pictureImageBusy.value = false }
 let clipboardRequest = 0
+let clipboardMediaAbort: AbortController | undefined
 onMounted(() => {
   fullscreenDocument.value = workbenchRef.value?.ownerDocument
   fullscreenDocument.value?.addEventListener('fullscreenchange', syncFullscreen)
@@ -1015,10 +1017,11 @@ onActivated(() => {
   refreshDocumentFieldsOnOpen()
   refreshContentSearch()
 })
-onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
+onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive = false
   recentPaste.value = undefined
+  clipboardMediaAbort?.abort()
   openEmbeddingBlockId.value = undefined
   bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
   hideHyperlinkInfo(true)
@@ -1880,6 +1883,7 @@ function leaveCodeBlock(blockId: string) {
   execute({ id: 'doc.command.exit-structured-block', blockId })
 }
 function onSelection(value: DocumentSelection) {
+  if (!sameDocumentInputLocation({ kind: 'body', selection: value }, { kind: 'body', selection: selection.value })) clipboardMediaAbort?.abort()
   if (!editingHost.value && !legacyStoryActive.value) value = normalizeDocumentHeadingSelection(model.value, value)
   activeContentControlId.value = undefined
   activeContentControlPopupMode.value = 'value'
@@ -3089,6 +3093,7 @@ const clipboardRibbonState = computed(() => {
 })
 
 function captureClipboardTarget() {
+  clipboardMediaAbort?.abort()
   const request = ++clipboardRequest, scope = storyActionVersion.value, epoch = inputStateEpoch
   const api = props.documentApi, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
   const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value
@@ -3231,12 +3236,30 @@ async function pasteSelection(mode: DocumentPasteMode = 'source') {
       throw new Error('无法读取剪贴板，请在文档中使用 Ctrl+V 或 Ctrl+Shift+V 粘贴。')
     })
     if (!current()) { if (inputStateActive) notify('文档或选区已变化，请重新粘贴。'); return }
-    applyClipboardPaste(data, mode)
+    await publishClipboardData(data, mode, current)
   } catch (error) { if (inputStateActive) notify(error instanceof Error ? error.message : String(error)) }
 }
 function pasteFromCanvas(data: DocumentClipboardData, mode: DocumentPasteMode) {
-  clipboardRequest++
-  applyClipboardPaste(data, mode)
+  if (!inputStateActive || !canStartPaste.value) return
+  void publishClipboardData(data, mode, captureClipboardTarget())
+}
+async function publishClipboardData(data: DocumentClipboardData, mode: DocumentPasteMode, current: () => boolean): Promise<void> {
+  if (!data.files?.length || activeCodeBlockData.value || mode === 'text') {
+    const { files: _files, ...payload } = data
+    if (current()) applyClipboardPaste(payload, mode)
+    return
+  }
+  recentPaste.value = undefined
+  const controller = new AbortController()
+  clipboardMediaAbort = controller
+  try {
+    const prepared = await prepareDocumentClipboardMedia(data, controller.signal, current)
+    if (!controller.signal.aborted && current()) applyClipboardPaste(prepared, mode)
+  } catch (error) {
+    if (!controller.signal.aborted && current()) notify(error instanceof Error ? error.message : String(error))
+  } finally {
+    if (clipboardMediaAbort === controller) clipboardMediaAbort = undefined
+  }
 }
 function savePermissionRules(rules: DocumentPermissionRule[]) {
   if (!canManagePermissionRules.value) return

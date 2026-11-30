@@ -6,7 +6,7 @@ import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisp
 import type { DocumentSectionFlow } from './document-section-flow'
 import { insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
-import { documentTableContinuationOffset, documentTableNextReflowOffset, documentTableReflowRow, documentTableReflowRows,
+import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
 
 const EPSILON = 1e-6
@@ -17,7 +17,7 @@ function visiblePart(item: LayoutRect & { clip?: LayoutRect }): LayoutRect {
 
 /** Map one measured source strip to a physical page/column, retaining cell owners. */
 function appendSlice(measurement: DocumentTableMeasurement, start: number, end: number, flow: DocumentSectionFlow,
-  result: DocumentLayout, left: number, repeatedHeader: boolean): void {
+  result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation): void {
   const top = flow.cursor, dx = left, dy = top - start
   const band = { x: left, y: top, width: measurement.width, height: end - start }
   const location = { ...flow.location, page: flow.page.index }
@@ -25,7 +25,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     const from = Math.max(start, cell.y), to = Math.min(end, cell.y + cell.height)
     if (to <= from + EPSILON) continue
     const rectangle = { ...cell, x: left + cell.x, y: top + from - start, height: to - from, ...location,
-      continuedBefore: from > cell.y + EPSILON, continuedAfter: to < cell.y + cell.height - EPSILON, repeatedHeader }
+      continuedBefore: cell.continuedBefore || from > cell.y + EPSILON, continuedAfter: to < cell.y + cell.height - EPSILON, repeatedHeader }
     if (cell.clip) rectangle.clip = intersectTableRect(translateTableRect(cell.clip, dx, dy), band)
     result.cells.push(rectangle)
   }
@@ -65,8 +65,9 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
     result.tableFragments.push({ tableId: source.tableId, depth: source.depth, x: left + source.x, y: top + from - start,
       width: source.width, height: to - from, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,
       columnWidths: [...source.columnWidths], rows: source.rows.map(row => ({ ...row, y: top + row.y - start })), repeatedHeader,
+      ...(source.depth === 0 && sourceContinuation ? { sourceContinuation } : {}),
       ...(source.clip ? { clip: intersectTableRect(translateTableRect(source.clip, dx, dy), band) } : {}),
-      continuedBefore: from > source.y + EPSILON, continuedAfter: to < source.y + source.height - EPSILON })
+      continuedBefore: source.continuedBefore || from > source.y + EPSILON, continuedAfter: to < source.y + source.height - EPSILON })
   }
   flow.consume(end - start)
 }
@@ -113,8 +114,9 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
   const reflowRows = documentTableReflowRows(block), firstRow = continuation?.row ?? 0
   let available = flow.column.width
   let maximum = flow.fullPageContentHeight
-  let measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
-  const sourceStart = () => continuation ? documentTableContinuationOffset(block, reflowRows, measurement, continuation) : 0
+  let activeContinuation = continuation
+  let measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code, activeContinuation)
+  const sourceStart = () => activeContinuation ? documentTableContinuationOffset(block, reflowRows, measurement, activeContinuation) : 0
   // Before publishing the first fragment, remeasure if a continuous section
   // sends the beginning of the table to a column with different margins.
   while (true) {
@@ -123,25 +125,25 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
       && (maximum === flow.fullPageContentHeight || Math.abs(maximum - flow.fullPageContentHeight) <= EPSILON)) break
     available = flow.column.width
     maximum = flow.fullPageContentHeight
-    measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
+    measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code, activeContinuation)
   }
   let start = sourceStart(), continued = !!continuation, publishedFrame = ''
   const frameKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
   const geometryChanged = () => Math.abs(available - flow.column.width) > EPSILON
     || Math.abs(maximum - flow.fullPageContentHeight) > EPSILON
   while (start < measurement.height - EPSILON) {
-    // Completed rows have stable source identities even when their physical
-    // heights change. A split row / crossing merge finishes in its old grid;
-    // only the next complete source boundary can adopt another column width.
+    // Every cell retains its exact unplaced source suffix. Remeasure that
+    // suffix in the new column, including split rows and merged owners.
     if (geometryChanged()) {
-      const row = documentTableReflowRow(reflowRows, measurement, start)
-      if (row !== undefined) {
+      const next = documentTableSourceContinuation(block, measurement, start, activeContinuation)
+      if (next) {
+        activeContinuation = next
         available = flow.column.width; maximum = flow.fullPageContentHeight
-        measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
-        start = measurement.rowStarts[row]!
+        measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code, activeContinuation)
+        start = sourceStart()
       }
     }
-    const switchAt = geometryChanged() ? documentTableNextReflowOffset(reflowRows, measurement, start) : measurement.height
+    const switchAt = measurement.height
     let room = flow.column.y + flow.column.height - flow.cursor
     if (room <= EPSILON) { flow.nextColumn(); continued = true; continue }
     const futureReferences = measurement.lines.flatMap(line => {
@@ -180,7 +182,9 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
     const left = flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
     // A header is published only after the body cut is known to make progress.
     if (repeat) appendSlice(measurement, 0, header, flow, result, left, true)
-    appendSlice(measurement, start, end, flow, result, left, false)
+    const sourceContinuation = start > EPSILON || activeContinuation
+      ? documentTableSourceContinuation(block, measurement, start, activeContinuation) : undefined
+    appendSlice(measurement, start, end, flow, result, left, false, sourceContinuation)
     publishedFrame = frameKey()
     start = end
     if (start < measurement.height - EPSILON) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createSheetReplacePatches, findSheetMatches, nextSheetMatchIndex, sheetFindIndexReader } from '../src/features/sheet-find-replace/sheet-find-replace.ts'
-import { querySheetFindMatches } from '../src/features/sheet-find-replace/sheet-find-query.ts'
+import { querySheetFindMatches, prepareSheetFindReplacements } from '../src/features/sheet-find-replace/sheet-find-query.ts'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 
@@ -196,5 +196,45 @@ test('cancelled and stale worksheet queries reject without producing retained ma
     })
     await assert.rejects(input, stale ? /stale marker/ : { code: 'COMPUTE_CANCELLED' })
     assert.ok(submitted)
+  }
+})
+
+test('replace all preserves styled and linked text runs and maps expanding case folds to original character bounds', () => {
+  const source = sheet('active', { A1: { value: 'Alpha plain ALPHA', richText: [
+    { id: 'bold', text: 'Alpha', font: { bold: true }, hyperlink: 'https://example.test', hyperlinkId: 'link' },
+    { id: 'plain', text: ' plain ', font: { italic: true } }, { id: 'last', text: 'ALPHA', font: { size: 18 } },
+  ] }, A2: { value: 'İi İx' } })
+  const original = structuredClone(source)
+  const q = query(), matches = findSheetMatches([source], source.id, q)
+  const patched = createSheetReplacePatches([source], matches, q, true, -1)[0].cell
+  assert.equal(patched.value, 'beta plain beta')
+  assert.deepEqual(patched.richText.map(run => [run.text, run.id, run.font]), [
+    ['beta', 'bold', { bold: true }], [' plain ', 'plain', { italic: true }], ['beta', 'last', { size: 18 }],
+  ])
+  assert.equal(patched.richText[0].hyperlinkId, 'link')
+  const folded = query({ text: 'i', replacement: 'Q' })
+  const p = createSheetReplacePatches([source], findSheetMatches([source], source.id, folded), folded, true, -1)
+  assert.equal(p.find(patch => patch.key === 'A2').cell.value, 'QQ Qx')
+  assert.deepEqual(source, original)
+})
+
+test('replace all preparation yields and rejects cancellation and stale plans without modifying any source', async () => {
+  const source = sheet('active', Object.fromEntries(Array.from({ length: 5000 }, (_, index) => [`A${index + 1}`, { value: 'alpha' }])))
+  const request = { sheets: [source], activeSheetId: source.id, query: query() }
+  const matches = findSheetMatches([source], source.id, request.query)
+  const progress = []
+  const patches = await prepareSheetFindReplacements(request, matches, true, -1,
+    { signal: new AbortController().signal, onProgress: count => progress.push(count) })
+  assert.equal(patches.length, 5000)
+  assert.ok(progress.length > 1)
+  assert.equal(source.cells.A1.value, 'alpha')
+  for (const stale of [false, true]) {
+    const controller = new AbortController()
+    let yielded = false
+    await assert.rejects(prepareSheetFindReplacements(request, matches, true, -1, {
+      signal: controller.signal, assertCurrent: () => { if (stale && yielded) throw new Error('stale replace plan') },
+      onProgress: () => { yielded = true; if (!stale) controller.abort() },
+    }), stale ? /stale replace plan/ : { code: 'COMPUTE_CANCELLED' })
+    assert.equal(source.cells.A5000.value, 'alpha')
   }
 })

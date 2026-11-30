@@ -4,6 +4,7 @@ type WorkbenchSnapshot = {
   text: string
   fontFamilies: string[]
   blocks: string[]
+  hasPng: boolean
   controls: Array<{ type: string; startOffset: number; endOffset: number }>
 }
 
@@ -19,6 +20,7 @@ async function snapshot(page: import('@playwright/test').Page): Promise<Workbenc
       text: runs.map((run) => run.text).join(''),
       fontFamilies: runs.map((run) => run.fontFamily),
       blocks: model?.blocks?.map((block) => block.type) ?? [],
+      hasPng: model !== undefined && JSON.stringify(model).includes('data:image/png;base64,'),
       controls: model?.contentControls?.map(({ type, startOffset, endOffset }) => ({ type, startOffset, endOffset })) ?? [],
     }
   })
@@ -79,6 +81,26 @@ test('recent paste choices replace formatting in the same Canvas undo entry', as
   await page.getByTestId('workbench-ribbon').getByRole('button', { name: '重做', exact: true }).click()
   await expect.poll(async () => (await snapshot(page)).text).toBe('粘贴样式📋')
   expect((await snapshot(page)).fontFamilies).not.toContain('Georgia')
+})
+
+test('Canvas clipboard accepts a binary image and the image is part of content history', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入')
+  await bridge.focus()
+  await bridge.evaluate(async element => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 4; canvas.height = 3
+    const context = canvas.getContext('2d')!
+    context.fillStyle = 'red'; context.fillRect(0, 0, 4, 3)
+    const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('render fixture')), 'image/png'))
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([png], 'picture.png', { type: 'image/png' }))
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect.poll(async () => (await snapshot(page)).hasPng).toBe(true)
+  await bridge.press('Control+Z')
+  await expect.poll(async () => (await snapshot(page)).hasPng).toBe(false)
+  await page.getByTestId('workbench-ribbon').getByRole('button', { name: '重做', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).hasPng).toBe(true)
 })
 
 test('table insertion modal applies dimensions and Ctrl+Z removes the inserted table', async ({ page }) => {

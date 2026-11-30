@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::comment_anchors::{self, CommentAnchor};
+use crate::document_presence_author;
 use crate::protocol::{Changeset, Mutation, Path, Segment};
 use crate::sheet_axis_identity;
 
@@ -60,18 +61,16 @@ fn map_sheet_position(before: &Value, after: &Value, position: &Value) -> Option
 
 fn map_document_point(
     point: &Value,
+    root: &[Segment],
     before: &Value,
     after: &Value,
     mutations: &[Mutation],
 ) -> Option<Value> {
-    let block = point.get("blockId")?.as_str()?;
     let offset = usize::try_from(point.get("offset")?.as_u64()?).ok()?;
+    let paragraph = document_presence_author::resolve(before, root, point)?;
+    let owner = point.get("cellBlockId").or_else(|| point.get("blockId"))?.as_str()?;
     let mut anchor = CommentAnchor {
-        path: vec![
-            Segment::Key("blocks".into()),
-            Segment::Id(block.into()),
-            Segment::Key("runs".into()),
-        ],
+        path: paragraph.path,
         start: Some(offset),
         end: Some(offset),
         additional_ranges: Vec::new(),
@@ -80,46 +79,64 @@ fn map_document_point(
     };
     comment_anchors::validate(before, &anchor).ok()?;
     comment_anchors::transform(&mut anchor, before, after, mutations);
-    if anchor.orphaned
-        || anchor.path.len() != 3
-        || !matches!(anchor.path.first(), Some(Segment::Key(root)) if root == "blocks")
-    {
+    if anchor.orphaned || !anchor.path.starts_with(root) {
         return None;
     }
-    let mut mapped = point.as_object()?.clone();
+    let current = document_presence_author::find(after, root, owner)?;
+    if current.path != anchor.path {
+        return None;
+    }
+    let mut mapped = current.point.as_object()?.clone();
+    if let Some(affinity) = point.get("bidiAffinity") {
+        mapped.insert("bidiAffinity".into(), affinity.clone());
+    }
     mapped.insert("offset".into(), anchor.start?.into());
     Some(Value::Object(mapped))
 }
 
 fn map_document_position(
     location: &Value,
+    root: &[Segment],
     before: &Value,
     after: &Value,
     mutations: &[Mutation],
 ) -> Option<Value> {
     let selection = location.get("selection")?;
-    let anchor = map_document_point(selection.get("anchor")?, before, after, mutations)?;
-    let focus = map_document_point(selection.get("focus")?, before, after, mutations)?;
-    Some(json!({"kind": "document", "location": {
-        "kind": "body", "selection": {"anchor": anchor, "focus": focus}
-    }}))
+    let anchor = map_document_point(selection.get("anchor")?, root, before, after, mutations)?;
+    let focus = map_document_point(selection.get("focus")?, root, before, after, mutations)?;
+    let mut location = location.as_object()?.clone();
+    location.insert("selection".into(), json!({"anchor": anchor, "focus": focus}));
+    Some(json!({"kind": "document", "location": location}))
 }
 
-fn document_body(position: &Value) -> Option<&Value> {
+fn document_block_root(location: &Value) -> Option<Path> {
+    let Some(host) = location.get("host") else {
+        return Some(vec![Segment::Key("blocks".into())]);
+    };
+    let fields = match host.get("kind")?.as_str()? {
+        "story" => vec!["sectionHeaderFooters", host.get("sectionId")?.as_str()?, "storyContent", host.get("story")?.as_str()?, "blocks"],
+        "note" => {
+            let notes = match host.get("noteKind")?.as_str()? {
+                "footnote" => "footnotes",
+                "endnote" => "endnotes",
+                _ => return None,
+            };
+            vec![notes, host.get("noteId")?.as_str()?, "content", "blocks"]
+        }
+        "noteDecoration" if host.get("dormantIndex").is_none() => {
+            vec!["noteSettings", host.get("noteKind")?.as_str()?, host.get("decoration")?.as_str()?, "blocks"]
+        }
+        _ => return None,
+    };
+    Some(fields.into_iter().map(|field| Segment::Key(field.into())).collect())
+}
+
+fn document_body(position: &Value) -> Option<(&Value, Path)> {
     let location = position.get("location")?;
-    if location.get("kind")?.as_str()? != "body" || location.get("host").is_some() {
+    if location.get("kind")?.as_str()? != "body" {
         return None;
     }
-    let selection = location.get("selection")?;
-    for point in [selection.get("anchor")?, selection.get("focus")?] {
-        if ["row", "col", "cellBlockId"]
-            .iter()
-            .any(|key| point.get(*key).is_some())
-        {
-            return None;
-        }
-    }
-    Some(location)
+    Some((location, document_block_root(location)?))
 }
 
 /// Advance supported transient ranges without extending the member's lease.
@@ -138,10 +155,10 @@ pub(crate) fn advance(value: &mut Value, change: &Changeset, before: &Value, aft
     let translated = match position.get("kind").and_then(Value::as_str) {
         Some("sheet") => map_sheet_position(before, after, position),
         Some("document") => {
-            let Some(location) = document_body(position) else {
+            let Some((location, root)) = document_body(position) else {
                 return;
             };
-            map_document_position(location, before, after, &change.mutations)
+            map_document_position(location, &root, before, after, &change.mutations)
         }
         _ => return,
     };
@@ -152,3 +169,7 @@ pub(crate) fn advance(value: &mut Value, change: &Changeset, before: &Value, aft
         value.remove("position");
     }
 }
+
+#[cfg(test)]
+#[path = "presence_rebase_tests.rs"]
+mod tests;

@@ -3,6 +3,8 @@ import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, normalizeSheetHyperlinkTarget, parseSheetHyperlinkTarget, removeSheetCellHyperlink, setSheetCellHyperlink } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetRichTextHyperlinks } from '../src/features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
+import { createSheetCellTextCommands, hitsSheetCellTextHyperlink } from '../src/rendering/spreadsheet/cell-text.ts'
 
 test('external hyperlinks accept web and mail targets and reject unsafe protocols or credentials', () => {
   assert.equal(normalizeExternalSheetHyperlink(' https://example.com/path '), 'https://example.com/path')
@@ -103,4 +105,44 @@ test('internal links validate sheet ids and cell ranges, and normalize to Univer
   assert.equal(normalizeSheetHyperlinkTarget('#gid=missing&range=A1', model), undefined)
   assert.equal(normalizeSheetHyperlinkTarget('#gid=target-sheet&range=XFE1', model), undefined)
   assert.equal(normalizeSheetHyperlinkTarget('#gid=target-sheet&range=B2:A1', model), undefined)
+})
+
+test('independent text-range hyperlinks split at graphemes, preserve styling, and edit or delete one link at a time', () => {
+  const model = createBlankWorkbook(), sheet = model.sheets[0]
+  const text = 'One 👩‍💻 two'
+  sheet.cells['0:0'] = { ...createCell(0, 0, text), richText: [{ id: 'original-style', text, font: { bold: true }, vendor: 23 }] }
+  const add = (start, end, target, display = '', tooltip) => setSheetCellHyperlink(model, sheet, 0, 0,
+    { target, display, tooltip, span: { start, end, expectedText: sheet.cells['0:0'].value } })
+  assert.throws(() => add(5, 7, 'https://example.test'), /选区/)
+  add(0, 3, 'https://example.test/one', '', 'first tooltip')
+  add(10, 13, 'https://example.test/two')
+  const cell = () => sheet.cells['0:0']
+  const links = () => sheetRichTextHyperlinks(cell().richText, cell().value)
+  assert.deepEqual(links().map(link => link.display), ['One', 'two'])
+  const [first, second] = links()
+  add(0, 3, 'https://example.test/renamed', 'First section')
+  assert.equal(links()[0].id, first.id)
+  assert.equal(links()[0].tooltip, 'first tooltip')
+  assert.equal(links()[1].id, second.id)
+  assert.equal(cell().richText.filter(run => run.id === 'original-style').length, 1)
+  assert.ok(cell().richText.every(run => run.font.bold && run.vendor === 23))
+  removeSheetCellHyperlink(sheet, 0, 0, { ...links()[0], linkId: first.id })
+  assert.equal(cell().value, 'First section 👩‍💻 two')
+  assert.deepEqual(links().map(link => link.id), [second.id])
+})
+
+test('cell hyperlink hit testing follows rendered fragments and honors rotation and clip', () => {
+  const hits = [], view = { value: 'a bc', rotation: 30,
+    richText: [{ text: 'a', hyperlink: 'https://one.test' }, { text: ' ' }, { text: 'bc', hyperlink: 'https://two.test' }] }
+  const rect = { x: 10, y: 10, width: 180, height: 100 }
+  createSheetCellTextCommands({ cell: view, presentation: { text: view.value }, rect, clip: rect, zoom: 1,
+    measure: value => value.length * 12, hyperlinkHit: hit => hits.push(hit) })
+  assert.deepEqual(hits.map(hit => hit.offset), [0, 2])
+  for (const hit of hits) {
+    const x = hit.x + hit.cosine * 6, y = hit.y + hit.sine * 6
+    assert.ok(hitsSheetCellTextHyperlink(hit, x, y))
+    assert.equal(hitsSheetCellTextHyperlink({ ...hit, clip: { ...rect, width: 1 } }, x, y), false)
+  }
+  const gap = { x: hits[0].x + hits[0].cosine * 18, y: hits[0].y + hits[0].sine * 18 }
+  assert.ok(hits.every(hit => !hitsSheetCellTextHyperlink(hit, gap.x, gap.y)))
 })

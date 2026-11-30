@@ -1,4 +1,4 @@
-import type { WorkbookModel } from '../../domain/model'
+import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 
 export type FormulaDefinedNameKey = 'definedNames' | 'localDefinedNames'
 export interface FormulaDefinedName {
@@ -15,7 +15,9 @@ export const formulaDefinedNameIdentity = (owner: string | undefined, name: stri
 
 /** Native OOXML uses a zero-based localSheetId; Univer's public service uses
  * a sheet ID string and formulaOrRefString. Both resolve through sheet IDs. */
-export function readFormulaDefinedNames(workbook: WorkbookModel, maximum = 8192): FormulaDefinedName[] {
+export function readFormulaDefinedNames(workbook: Pick<WorkbookModel, 'metadata'> & {
+  activeSheetId?: string; sheets: readonly Pick<SpreadsheetSheet, 'id' | 'name' | 'metadata'>[]
+}, maximum = 8192): FormulaDefinedName[] {
   const result: FormulaDefinedName[] = []
   const sheetByName = new Map(workbook.sheets.map(sheet => [sheet.name.toLowerCase(), sheet.id]))
   const sheetIds = new Set(workbook.sheets.map(sheet => sheet.id))
@@ -43,7 +45,7 @@ export function readFormulaDefinedNames(workbook: WorkbookModel, maximum = 8192)
       }
     }
   }
-  read(workbook.metadata, workbook.activeSheetId, false)
+  read(workbook.metadata, workbook.activeSheetId ?? workbook.sheets[0]?.id ?? '', false)
   for (const sheet of workbook.sheets) read(sheet.metadata, sheet.id, true)
   return result
 }

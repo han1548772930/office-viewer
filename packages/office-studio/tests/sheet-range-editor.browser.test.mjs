@@ -16,6 +16,7 @@ import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbenc
 import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
 import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
+import { createSpreadsheetScene } from '/packages/office-studio/src/rendering/spreadsheet/scene'
 const copy = value => JSON.parse(JSON.stringify(value))
 const initial = createBlankWorkbook()
 initial.id = 'range-edit-fixture'; initial.name = '范围编辑'; initial.calculationMode = 'manual'
@@ -60,6 +61,10 @@ window.rangeEditorFixture = {
     if (mode === 'hyperlink-selection') {
       sheet.cells['0:2'].hyperlink = null
     }
+    if (mode === 'rich-hyperlinks') {
+      sheet.defaultColumnWidth = 270
+      sheet.cells = { '0:0': createCell(0, 0, 'First  /  Second') }
+    }
     if (mode === 'find-column') {
       sheet.cells = { '1:0': createCell(1, 0, 'alpha'), '1:1': createCell(1, 1, 'alpha') }
     }
@@ -82,6 +87,15 @@ window.rangeEditorFixture = {
     const bounds = element.getBoundingClientRect(), geometry = new SpreadsheetGeometry(view.value.sheets[0])
     const rect = geometry.cellRect(position.row, position.col, { width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1 })
     return { x: bounds.left + rect.x + Math.min(12, rect.width / 2), y: bounds.top + rect.y + rect.height / 2 }
+  },
+  hyperlinkPoint: (key, offset) => {
+    const element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll'), bounds = element.getBoundingClientRect()
+    const scene = createSpreadsheetScene(new SpreadsheetGeometry(view.value.sheets[0]), {
+      width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1,
+    }, { activeCell: key, selectedCells: [] })
+    const hit = scene.hyperlinkHits.find(item => item.key === key && item.offset === offset)
+    if (!hit) throw new Error('No drawable hyperlink at the requested text offset')
+    return { x: bounds.left + hit.x + hit.width / 2, y: bounds.top + hit.y }
   },
 }
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
@@ -592,6 +606,42 @@ test('Find All lists workbook hits and jumps across sheets without editing conte
   assert.equal((await history()).undo, 0)
   await query.fill('no longer a match')
   await expect(results).toBeHidden()
+})
+
+test('cell input selects two independent hyperlink spans and Canvas opens the intended target', async () => {
+  await page.evaluate(() => {
+    window.rangeEditorFixture.seed('rich-hyperlinks')
+    window.openedCellLinks = []
+    window.open = url => { window.openedCellLinks.push(url); return null }
+  })
+  await select('A1')
+  for (const [from, arrow, length, label, target] of [
+    ['Home', 'ArrowRight', 5, 'First', 'https://example.test/first'],
+    ['End', 'ArrowLeft', 6, 'Second', 'https://example.test/second'],
+  ]) {
+    await grid().press('F2')
+    const editor = page.locator('.canvas-cell-input textarea')
+    await expect(editor).toBeFocused(); await editor.press(from)
+    for (let index = 0; index < length; index++) await editor.press(`Shift+${arrow}`)
+    await editor.press('Control+k')
+    const dialog = page.getByRole('dialog', { name: '插入超链接' })
+    await expect(dialog.getByRole('textbox', { name: '显示文字' })).toHaveValue(label)
+    await dialog.getByRole('textbox', { name: '链接地址' }).fill(target)
+    await dialog.getByRole('textbox', { name: '屏幕提示' }).fill(`${label} tooltip`)
+    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(dialog).toBeHidden()
+  }
+  const current = (await snapshot()).sheets[0].cells['0:0']
+  assert.deepEqual(current.richText.map(run => [run.text, run.hyperlink]), [
+    ['First', 'https://example.test/first'], ['  /  ', undefined], ['Second', 'https://example.test/second'],
+  ])
+  for (const offset of [10, 0]) {
+    const location = await page.evaluate(value => window.rangeEditorFixture.hyperlinkPoint('A1', value), offset)
+    await page.mouse.move(location.x, location.y)
+    await expect(page.getByRole('tooltip')).toHaveText(offset === 10 ? 'Second tooltip' : 'First tooltip')
+    await page.keyboard.down('Control'); await page.mouse.click(location.x, location.y); await page.keyboard.up('Control')
+  }
+  assert.deepEqual(await page.evaluate(() => window.openedCellLinks), ['https://example.test/second', 'https://example.test/first'])
 })
 
 test.each(['classic', 'grid'])('%s hyperlinks use the active range for restrictions and labels through history and internal reopen', async variant => {

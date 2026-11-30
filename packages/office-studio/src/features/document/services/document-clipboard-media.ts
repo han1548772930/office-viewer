@@ -1,10 +1,12 @@
 import { prepareSheetImageFiles } from '../../sheet-images/sheet-image-io'
-import { createParagraph, type DocumentImage } from '../model/document-model'
+import { blocksFromHtml, createParagraph, type DocumentImage } from '../model/document-model'
 import type { DocumentClipboardData } from './document-clipboard'
 
 export async function prepareDocumentClipboardMedia(data: DocumentClipboardData, signal: AbortSignal, current: () => boolean): Promise<DocumentClipboardData> {
   const { files, ...payload } = data
-  if (!files?.length || payload.text && !payload.html) return payload
+  // Clipboard MIME entries are alternative representations of one selection.
+  // Rich HTML already containing that selection must not gain a second raster copy.
+  if (!files?.length || payload.text && !payload.html || payload.html && blocksFromHtml(payload.html).length) return payload
   const resources = await prepareSheetImageFiles(files, { signal, current })
   const imageBlocks = resources.map(resource => {
     const block = createParagraph()

@@ -47,6 +47,7 @@ export function editSheetRichTextHyperlink(text: string, runs: ReadonlyArray<Rec
   const value = text.slice(0, start) + label + text.slice(end)
   const sourceRuns = label === text.slice(start, end) ? source : spliceSheetCellRichText(source, text, { start, end, text: label })!
   const id = details ? details.id ?? matching?.id ?? crypto.randomUUID() : undefined
+  const tooltip = details?.tooltip ?? matching?.tooltip
   const result: Record<string, unknown>[] = []
   let offset = 0
   for (const run of sourceRuns) {
@@ -60,7 +61,7 @@ export function editSheetRichTextHyperlink(text: string, runs: ReadonlyArray<Rec
       delete selected.id
     }
     result.push(details ? { ...selected, hyperlink: details.target, hyperlinkId: id,
-      ...(details.tooltip ? { hyperlinkTooltip: details.tooltip } : {}) } : selected)
+      ...(tooltip ? { hyperlinkTooltip: tooltip } : {}) } : selected)
     if (to < content.length) {
       const suffix: Record<string, unknown> = { ...run, text: content.slice(to) }
       delete suffix.id

@@ -7,6 +7,8 @@ import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, 
 import { assertDocumentNoteReferenceOffsets, compareDocumentNoteBoundaries, remapDocumentNoteBoundaryParagraph, type DocumentNoteEditRanks } from './document-note-boundary-edit'
 import { documentTextFieldTopologyParents } from './document-text-field-topology'
 import { documentFieldNativeFlag as nativeFlag, documentFieldRetainsNestedFields } from './document-field-refresh'
+import { documentFieldInstructionPacket, mapDocumentFieldInstructionPacket, validateDocumentFieldInstructionRange,
+  withDocumentFieldInstructionPacket, type DocumentFieldInstructionAnchor, type DocumentFieldInstructionPacket } from './document-field-instruction-packet'
 import { documentBookmarkMetadata, prepareDocumentBookmarkRangeEdit, setDocumentBookmarks } from './document-bookmark-anchors'
 import { assertDocumentNoteReferenceParagraphIds, documentNoteEmptyReplacementBoundary, documentNoteInsertionBoundary,
   documentNoteReferenceEmptyRemovalRange, documentNoteReferenceEmptyReplacementAffinity, documentNoteReferenceInsertionAffinity } from './document-note-insertion-affinity'
@@ -175,6 +177,9 @@ function rangesForParagraphs(paragraphs: readonly DocumentTextFieldParagraph[], 
       if (compareDocumentNoteBoundaries(paragraph.absoluteStart + field.startOffset, startNoteReferenceCount, end.absoluteStart + field.endOffset, endNoteReferenceCount) > 0) {
         throw new RangeError(`正文字段 ${field.id} 的跨段注释引用端点顺序相反。`)
       }
+      const packet = documentFieldInstructionPacket(field.metadata)
+      if (packet) validateDocumentFieldInstructionRange(packet, { blockId: paragraph.block.id, offset: field.startOffset,
+        noteReferenceCount: startNoteReferenceCount }, byId, paragraphs)
       ranges.push({ block: paragraph.block, field, startParagraph: paragraph, endParagraph: end,
         absoluteStart: paragraph.absoluteStart + field.startOffset, absoluteEnd: end.absoluteStart + field.endOffset, startNoteReferenceCount, endNoteReferenceCount })
     }
@@ -281,7 +286,12 @@ function sameFieldEndpoints(before: readonly DocumentTextField[], after: readonl
     const next = after[index]!
     return field.id === next.id && field.startOffset === next.startOffset && field.endOffset === next.endOffset && field.endBlockId === next.endBlockId
       && field.startNoteReferenceCount === next.startNoteReferenceCount && field.endNoteReferenceCount === next.endNoteReferenceCount
+      && field.metadata === next.metadata
   })
+}
+
+function sameInstructionAnchor(left: DocumentFieldInstructionAnchor, right: DocumentFieldInstructionAnchor): boolean {
+  return left.blockId === right.blockId && left.offset === right.offset && left.noteReferenceCount === right.noteReferenceCount
 }
 
 /**
@@ -340,6 +350,8 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
   })), ...source.slice(last + 1)])
   const plans = new Map(projected.map(paragraph => [paragraph.block.id, [] as DocumentTextField[]]))
   const targets = projected.map(paragraph => ({ ...paragraph, id: paragraph.block.id }))
+  const sourceById = new Map(source.map(paragraph => [paragraph.block.id, paragraph]))
+  const targetsById = new Map(targets.map(paragraph => [paragraph.id, paragraph]))
   assertDocumentNoteReferenceParagraphIds(targets)
   let editStartRank = sourceStartRank
   let editEndRank = sourceEndRank
@@ -393,8 +405,45 @@ export function transformDocumentTextFieldsForBlockRangeEdit(
     if (endParagraph.block.id === firstParagraph.block.id) mappedEnd = documentNoteEmptyReplacementBoundary(replacementAffinity,
       field.endOffset, endNoteReferenceCount, 'end') ?? (pointBefore ? insertionAffinity?.before
       : documentNoteInsertionBoundary(insertionAffinity, field.endOffset, endNoteReferenceCount, 'end', point, field.id === preserveFieldId)) ?? mappedEnd
+    let metadata = field.metadata
+    const packet = documentFieldInstructionPacket(metadata)
+    if (packet) {
+      const result = { blockId: mappedStart.paragraph.id, offset: mappedStart.offset,
+        noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(mappedStart.paragraph.noteReferences, mappedStart.offset, mappedStart.rank) }
+      const sourceResult = { blockId: startParagraph.block.id, offset: field.startOffset, noteReferenceCount: startNoteReferenceCount }
+      const mapInstructionAnchor = (anchor: DocumentFieldInstructionAnchor): DocumentFieldInstructionAnchor => {
+        if (sameInstructionAnchor(anchor, sourceResult)) return result
+        const paragraph = sourceById.get(anchor.blockId)!
+        const position = paragraph.absoluteStart + anchor.offset
+        if (compareDocumentNoteBoundaries(position, anchor.noteReferenceCount, start, editStartRank) < 0 && targetsById.has(anchor.blockId)
+          && targetsById.get(anchor.blockId)!.text === paragraph.text) return anchor
+        const relation = compareDocumentNoteBoundaries(position, anchor.noteReferenceCount, end, editEndRank)
+        const at = relation >= 0 ? position + text.length - (end - start)
+          : compareDocumentNoteBoundaries(position, anchor.noteReferenceCount, start, editStartRank) <= 0 ? position : undefined
+        const fallback = at === undefined ? undefined : targets.find(target => target.absoluteStart <= at && at <= target.absoluteEnd)
+        if (!fallback || at === undefined) return result
+        const moved = remapDocumentNoteBoundaryParagraph(paragraph.noteReferences, anchor.offset, anchor.noteReferenceCount, targets,
+          { paragraph: fallback, offset: at - fallback.absoluteStart })
+        return { blockId: moved.paragraph.id, offset: moved.offset,
+          noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(moved.paragraph.noteReferences, moved.offset, moved.rank) }
+      }
+      let next: DocumentFieldInstructionPacket
+      try {
+        next = mapDocumentFieldInstructionPacket(packet, mapInstructionAnchor)
+        validateDocumentFieldInstructionRange(next, result, targetsById, targets)
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error
+        // An edit in an instruction-only paragraph can add visible text. Move
+        // the literal code to the result boundary so that text remains visible.
+        next = mapDocumentFieldInstructionPacket(packet, () => result)
+      }
+      if (!sameInstructionAnchor(packet.begin, next.begin) || packet.parts.some((part, index) => !sameInstructionAnchor(part, next.parts[index]!))) {
+        metadata = withDocumentFieldInstructionPacket(metadata, next)
+      }
+    }
     const { endBlockId: _endBlockId, startNoteReferenceCount: _startRank, endNoteReferenceCount: _endRank, ...definition } = field
     plans.get(mappedStart.paragraph.block.id)!.push({ ...definition,
+      ...(metadata === undefined ? {} : { metadata }),
       startOffset: mappedStart.offset, endOffset: mappedEnd.offset,
       ...(mappedStart.rank === undefined ? {} : { startNoteReferenceCount: mappedStart.rank }),
       ...(mappedEnd.rank === undefined ? {} : { endNoteReferenceCount: mappedEnd.rank }),
@@ -434,7 +483,14 @@ export function remapDocumentTextFieldIds(block: DocumentBlock, blockIds?: Reado
       metadata.officeTextFieldCopySource = { version: 1, fieldId: field.id, parentFieldId: source.parentFieldId }
       source.parentFieldId = parent
     }
-    return { ...definition, id, metadata, ...(end === undefined || end === block.id ? {} : { endBlockId: end }) }
+    const packet = documentFieldInstructionPacket(metadata)
+    const mapped = packet && blockIds && mapDocumentFieldInstructionPacket(packet, anchor => {
+      const blockId = blockIds.get(anchor.blockId)
+      if (!blockId) throw new RangeError(`复制范围不包含字段 ${field.id} 的指令段落。`)
+      return { ...anchor, blockId }
+    })
+    return { ...definition, id, metadata: mapped ? withDocumentFieldInstructionPacket(metadata, mapped) : metadata,
+      ...(end === undefined || end === block.id ? {} : { endBlockId: end }) }
   }))
 }
 
@@ -448,6 +504,16 @@ export function insertDocumentTextFields(block: DocumentBlock, fields: readonly 
     const localEnd = field.endBlockId === undefined || field.endBlockId === block.id
     const end = localEnd ? remapDocumentNoteReferenceBoundary(sourceNoteReferences, references, field.endOffset, offset + field.endOffset, endNoteReferenceCount)
       : { offset: field.endOffset, rank: endNoteReferenceCount }
+    const packet = documentFieldInstructionPacket(definition.metadata)
+    if (packet) {
+      const mapped = mapDocumentFieldInstructionPacket(packet, anchor => {
+        if (anchor.blockId !== packet.begin.blockId) throw new RangeError('跨段原生字段指令需要按完整文档块粘贴。')
+        const point = remapDocumentNoteReferenceBoundary(sourceNoteReferences, references, anchor.offset, offset + anchor.offset, anchor.noteReferenceCount)
+        return { blockId: block.id, offset: point.offset,
+          noteReferenceCount: assertDocumentNoteReferenceBoundaryRank(references, point.offset, point.rank) }
+      })
+      definition.metadata = withDocumentFieldInstructionPacket(definition.metadata, mapped)
+    }
     return { ...definition, startOffset: start.offset, endOffset: end.offset,
       ...(start.rank === undefined ? {} : { startNoteReferenceCount: start.rank }),
       ...(end.rank === undefined ? {} : { endNoteReferenceCount: end.rank }) }

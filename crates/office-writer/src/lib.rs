@@ -1,5 +1,6 @@
 mod docx;
 mod error;
+mod embedded_office_package;
 mod opc;
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;

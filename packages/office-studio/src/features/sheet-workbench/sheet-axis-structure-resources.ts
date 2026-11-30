@@ -185,7 +185,7 @@ function chartForEdit(chart: ChartModel, edit: SheetAxisEdit): ChartModel | unde
 export { tableForEdit as transformSheetTableForAxisEdit, chartForEdit as transformSheetChartForAxisEdit }
 function internalHyperlink(value: string, original: WorkbookModel, targetId: string, edit: SheetAxisEdit): string {
   const target = parseSheetHyperlinkTarget(value, original)
-  if (target?.type !== 'internal' || target.sheetId !== targetId) return value
+  if (target?.type !== 'internal' || target.definedNameId || target.unitId && target.unitId !== original.id || target.sheetId !== targetId) return value
   const interval = transformSheetAxisReferenceInterval(sheetRangeAxisInterval(target.range, edit.axis), edit)
   const address = interval ? formatProtectionRange(sheetRangeWithAxisInterval(target.range, edit.axis, interval)) : '#REF!'
   if (value.slice(1).includes('=')) { const params = new URLSearchParams(value.slice(1)); params.set('range', address); return `#${params}` }
