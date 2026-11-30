@@ -68,7 +68,7 @@ Workbench 的渲染模型经过 `normalizeDocument` 克隆，不能拿它与 API
 
 全部可替换控件使用 `antdv-next`，复用统一 ConfigProvider / token。Canvas 继续负责内容、命中和选择；source 输入沿用 Ant Input.TextArea 及最小原生 selection 桥。
 
-菜单采用受控 Dropdown / Menu，移动菜单采用 Drawer，浮动动作使用 Button / Tooltip；既有代码控件继续使用 Popover / Ant Form。此前已通过 Context7 `/antdv-next/antdv-next`，请求版本 1.8.2 核对 controlled open、popup container 和 destroyOnHidden 接口，本批没有安装 UI 依赖或修改锁文件。
+菜单采用受控 Dropdown / Menu，移动菜单采用 Drawer，浮动动作使用 Button / Tooltip；既有代码控件继续使用 Popover / Ant Form。此前已通过 Context7 `/antdv-next/antdv-next`，请求版本 1.8.3 核对 controlled open、popup container 和 destroyOnHidden 接口，本批没有安装 UI 依赖或修改锁文件。
 
 移动公式动作、结构 toolbar 和段落按钮放进同一 flex 停靠布局，按实际行高排列，避免三处都固定在 bottom 8px。公式 Modal 使用窄屏宽度、可滚动 body、大尺寸页脚按钮和 maskClosable=false；与前批一致保留非阻塞 Modal，让顶部 11 类模板仍可点击。小屏模板排两列，目录保持同一 71 项。
 

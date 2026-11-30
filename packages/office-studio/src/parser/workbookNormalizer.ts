@@ -4,6 +4,7 @@ import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } fr
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
 import { NATIVE_CELL_STYLE_PROPERTIES, type ParseEnvelope } from './contracts.ts'
 import { cloneModel } from '../domain/serialization.ts'
+import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { array, finite, positive, record, text } from './validation.ts'
 import { normalizeWorkbookAxisDimensions } from './workbookAxisDimensions.ts'
 import { normalizeWorkbookAutoFilter } from './workbookAutoFilter.ts'
@@ -447,6 +448,8 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     id, kind: 'workbook', name: envelope.fileName, sheets,
     activeSheetId: sheets[finite(data.activeSheet)]?.id ?? sheets[0]!.id,
     date1904: data.date1904 === true, modified: false,
+    calculationMode: data.calculationMode === 'manual' ? 'manual' : 'automatic',
+    calculationSettings: normalizeWorkbookCalculationSettings(data.calculationSettings),
     ...(data.watermark === undefined ? {} : { watermark: normalizeSheetWatermark(data.watermark) }),
     ...(data.defaultFont !== undefined ? { defaultStyle: normalizeSheetStyleInput({ font: record(data.defaultFont) }) } : {}),
     pivotTables,
@@ -457,6 +460,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
       format: envelope.format, parserVersion: envelope.parserVersion,
       definedNames: array(data.definedNames), localDefinedNames: array(data.localDefinedNames),
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,
+      ...(data.calculationSource ? { nativeCalculationSource: cloneModel(data.calculationSource) } : {}),
       ...(chartImport.unresolved.length ? { unresolvedOfficeCharts: chartImport.unresolved } : {}),
     },
   }

@@ -993,7 +993,7 @@ function select(selection: DocumentSelection) {
 function focus() {
   if (!active || disposed) return
   if (legacyStoryActive.value) { focusStory(); return }
-  // antdv-next 1.8.2 TextArea.focus() does not forward focus options. Keep the
+  // antdv-next 1.8.3 TextArea.focus() does not forward focus options. Keep the
   // library bridge, but focus its native textarea so returning to a story does
   // not scroll the document before its captured viewport is restored.
   inputElement()?.focus({ preventScroll: true })

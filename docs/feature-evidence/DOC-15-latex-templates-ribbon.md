@@ -166,7 +166,7 @@ template operation 的作用域是当前 unit 的临时 editor；header/note/表
 
 新增及修改交互控件均为 `antdv-next`：Modal、Form/FormItem、Select、Input.TextArea、Button、Tooltip、Alert。Canvas 只绘制公式预览和编辑内容，不替代 Form 或文本输入。gallery 的 Form 与 source Form 是 sibling，避免 nested forms。
 
-Input.TextArea 使用实际 v1.8.2 的 `TextAreaRef.nativeElement` 找到它自己的 textarea，读取 selectionStart/End 并调用 setSelectionRange。该公开 ref 可 focus/blur，但没有公开 source-range setter，因此保留这段最小原生 selection 桥；没有新增原生 textarea 或自行管理控件树。source/ref 只属于当前临时 editor。compositionEnd 延后到 nextTick，并检查 composition generation，避免旧结束事件清掉新 composition；打开动画焦点恢复同样避开 composing。
+Input.TextArea 使用实际 v1.8.3 的 `TextAreaRef.nativeElement` 找到它自己的 textarea，读取 selectionStart/End 并调用 setSelectionRange。该公开 ref 可 focus/blur，但没有公开 source-range setter，因此保留这段最小原生 selection 桥；没有新增原生 textarea 或自行管理控件树。source/ref 只属于当前临时 editor。compositionEnd 延后到 nextTick，并检查 composition generation，避免旧结束事件清掉新 composition；打开动画焦点恢复同样避开 composing。
 
 为允许编辑期间使用顶部上下文 Ribbon，Modal 设置 mask=false、scrollLock=false、focus trap=false，wrap pointer-events none / dialog auto；source draft 与内容目标 guards 仍保留。此选择与上游 range-attached popup 有布局差异，**尚未验证实际弹层点击、键盘、关闭和焦点恢复**。
 

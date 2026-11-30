@@ -1,7 +1,7 @@
 import { ComputeError, normalizeComputeError } from './errors.ts'
 import { isNumericStatistics, progressUnits } from './guards.ts'
 import { COMPUTE_PROTOCOL_VERSION, isRecord } from './protocol.ts'
-import type { ComputeOutput, ComputeTask, ComputeWorkerEvent, ComputeWorkerRequest } from './protocol.ts'
+import type { ComputeOutput, ComputeTask, ComputeWorkerEvent, ComputeWorkerRequest, FormulaCalculationProgress } from './protocol.ts'
 import { estimateTaskMemory, taskViews, validateTask } from './tasks.ts'
 import { loadComputeWasm } from './wasm.worker.ts'
 import type { LoadedComputeWasm, WasmAggregate, WasmChartResult, WasmIndexResult, WasmSlicerMemberResult, WasmCheckboxCellsResult, WasmStepper } from './wasm.worker.ts'
@@ -15,6 +15,10 @@ import { calculateFormulaRecalculation } from './formula-recalculation.worker.ts
 import { calculateDocumentText } from './document-text.worker.ts'
 import { documentTextOutputBytes } from './document-text-results.ts'
 import { formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
+import { calculateFormulaBatch } from './formula-batch.worker.ts'
+import { formulaValueBufferBytes } from './formula-value-buffer.ts'
+import { FormulaFunctionBroker } from './formula-function-broker.worker.ts'
+import type { FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
 import {
   matchesWasmTaskControl, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult,
   requireWasmTaskControl, WasmProtocolError,
@@ -33,6 +37,7 @@ let wasm: LoadedComputeWasm | null = null
 let initializing = false
 let active: WasmTaskControl | null = null
 const cancelled = new Set<string>()
+let formulaFunctionBroker: FormulaFunctionBroker | undefined
 
 function checkCancellation(context: WasmTaskControl): void {
   if (cancelled.has(context.requestId)) throw new ComputeError('COMPUTE_CANCELLED', '计算已取消')
@@ -55,7 +60,7 @@ function isSlicerMemberResult(value: unknown): value is WasmSlicerMemberResult {
 function isCheckboxCellsResult(value: unknown): value is WasmCheckboxCellsResult {
   return isRecord(value) && ['copy_runs', 'metadata', 'free'].every(key => typeof value[key] === 'function')
 }
-interface Calculated { output: ComputeOutput; boundary: BoundaryCopyStats; buffers: ArrayBuffer[] }
+interface Calculated { output: ComputeOutput; boundary: BoundaryCopyStats; buffers: ArrayBuffer[]; formulaFunctions?: FormulaCustomTransportMetrics }
 
 async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: WasmTaskControl): Promise<Calculated> {
   const module = loaded.module
@@ -76,7 +81,25 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   await module.compute_yield()
   checkCancellation(context)
   if (task.kind === 'documentBidi' || task.kind === 'documentShaping') return calculateDocumentText(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
-  if (task.kind === 'formulaRecalculation') return calculateFormulaRecalculation(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
+  if (task.kind === 'formulaRecalculation' || task.kind === 'formulaBatch') {
+    const check = () => checkCancellation(context)
+    const broker = new FormulaFunctionBroker(context, check, (message, transfer) => scope.postMessage(message, transfer))
+    formulaFunctionBroker = broker
+    let lastFormulaProgress = -Infinity
+    const formulaProgress = (ratio: number, formula?: FormulaCalculationProgress) => {
+      const now = performance.now()
+      if (formula && (now - lastFormulaProgress >= 32 || formula.stage === 2 || formula.stage === 8)) {
+        scope.postMessage({ type: 'progress', context, phase: formula.stage === 8 ? 'completed' : 'computing',
+          ratio, total, unit, processed: Math.round(total * ratio), formula })
+        lastFormulaProgress = now
+      } else if (!formula) progress(ratio)
+    }
+    try {
+      return task.kind === 'formulaRecalculation'
+        ? await calculateFormulaRecalculation(loaded, task, context, check, formulaProgress, broker.invoke)
+        : await calculateFormulaBatch(loaded, task, context, check, ratio => progress(ratio), broker.invoke)
+    } finally { broker.dispose(); if (formulaFunctionBroker === broker) formulaFunctionBroker = undefined }
+  }
   if (task.kind === 'formulaNumeric') return calculateFormulaNumeric(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'validationListQuery') {
     const candidate: unknown = module.create_validation_list_query(task.offsets, task.textBytes, task.queryBytes, { context, params: task.params })
@@ -232,9 +255,10 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     return
   }
   if (request.type === 'cancel') {
-    if (active && matchesWasmTaskControl(request.context, active)) cancelled.add(active.requestId)
+    if (active && matchesWasmTaskControl(request.context, active)) { cancelled.add(active.requestId); formulaFunctionBroker?.dispose() }
     return
   }
+  if (request.type === 'formula-function-result' || request.type === 'formula-function-error') return
   const context = request.context
   if (active) {
     scope.postMessage({ type: 'error', context, error: { code: 'COMPUTE_NOT_READY', message: '计算 Worker 正在执行其他任务' } })
@@ -246,20 +270,20 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     if (!wasm) throw new ComputeError('COMPUTE_NOT_READY', '计算 Worker 尚未就绪')
     validateTask(request.task, context.budget.maxWorkingBytes)
     const memory = estimateTaskMemory(request.task)
-    const { output, boundary, buffers } = await calculate(wasm, request.task, context)
+    const { output, boundary, buffers, formulaFunctions } = await calculate(wasm, request.task, context)
     checkCancellation(context)
     const outputBytes = output.kind === 'documentBidi' || output.kind === 'documentShaping' ? documentTextOutputBytes(output)
-      : output.kind === 'aggregate' ? 0 : output.kind === 'formulaRecalculation'
+      : output.kind === 'aggregate' ? 0 : output.kind === 'formulaBatch' ? output.positions.byteLength + formulaValueBufferBytes(output.data) : output.kind === 'formulaRecalculation'
       ? formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
       : output.kind === 'formulaNumeric' ? output.values.byteLength : output.kind === 'checkboxCells' ? output.runs.byteLength : output.kind === 'chartStatistics'
       ? output.values.byteLength + output.indices.byteLength : output.kind === 'slicerMembers'
       ? output.indices.byteLength + output.hasData.byteLength : output.indices.byteLength
     scope.postMessage({ type: 'result', context, engineVersion: wasm.module.compute_version(), output, metrics: {
-      elapsedMs: performance.now() - started, ...memory, boundary,
+      elapsedMs: performance.now() - started, ...memory, boundary, ...(formulaFunctions ? { formulaFunctions } : {}),
       transport: { inputTransfers: taskViews(request.task).length, inputBytes: memory.inputBytes,
         outputTransfers: buffers.length, outputBytes,
         structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
-          || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation'
+          || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' || output.kind === 'formulaBatch'
           || output.kind === 'documentBidi' || output.kind === 'documentShaping' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
@@ -274,13 +298,14 @@ scope.addEventListener('message', (event) => {
   let context: WasmTaskControl | undefined
   try {
     if (!isRecord(data)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须是结构化对象')
+    if (data.type === 'formula-function-result' || data.type === 'formula-function-error') { formulaFunctionBroker?.receive(data); return }
     if (data.type === 'init' && typeof data.moduleUrl === 'string' && data.moduleUrl.trim() && typeof data.protocolVersion === 'number') {
       void handle({ type: 'init', moduleUrl: data.moduleUrl, protocolVersion: data.protocolVersion }); return
     }
     if (data.type !== 'run' && data.type !== 'cancel') throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求必须使用协议 2')
     if (!isRecord(data.context) || (data.context.kind !== 'aggregate' && data.context.kind !== 'sort' && data.context.kind !== 'filter'
       && data.context.kind !== 'chartStatistics' && data.context.kind !== 'slicerMembers' && data.context.kind !== 'checkboxCells'
-      && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation'
+      && data.context.kind !== 'validationListQuery' && data.context.kind !== 'formulaNumeric' && data.context.kind !== 'formulaRecalculation' && data.context.kind !== 'formulaBatch'
       && data.context.kind !== 'documentBidi' && data.context.kind !== 'documentShaping')) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '计算请求的计算域无效')
     }

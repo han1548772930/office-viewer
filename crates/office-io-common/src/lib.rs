@@ -33,6 +33,7 @@ mod xml_namespaces;
 pub mod excel_date;
 pub mod formula_references;
 pub mod sheet_formula_calendar_source;
+pub mod workbook_calculation;
 pub mod sheet_table_source;
 pub mod table_view;
 pub mod table_totals_source;

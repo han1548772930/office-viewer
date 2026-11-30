@@ -19,7 +19,7 @@
 
 ## 静态问题与改动
 
-- `antdv-next 1.8.2` 的 FormItem 在内部 `.ant-form-item-row` 承载标签和输入区。旧样式把两列 grid 放在 FormItem 外壳，内部仍采用 vertical 布局；数字输入区还保留普通表单的最小高度，无法按 Ribbon 的两行约束排列。
+- `antdv-next 1.8.3` 的 FormItem 在内部 `.ant-form-item-row` 承载标签和输入区。旧样式把两列 grid 放在 FormItem 外壳，内部仍采用 vertical 布局；数字输入区还保留普通表单的最小高度，无法按 Ribbon 的两行约束排列。
 - [DocumentHeaderFooterRibbonControl.vue](../../packages/office-studio/src/components/document/DocumentHeaderFooterRibbonControl.vue) 改用 horizontal / small / 无 colon 的 Form，在真实 row 上设置标签与 92px 输入两列；行、标签和数字输入高 24px，grid 两行间距 4px，classic 在一行中排列。同步调整输入区最小高度及输入文字高度。
 - 页码与日期按钮的图标、文字和箭头使用同一个 inline-flex caption，SVG 按块显示；导航改为 text 按钮。按钮与 Checkbox 采用对应行高、字号和行高，hover、禁用与 focus-visible 使用共享 Ribbon token。
 - 后续焦点小修为“转到页眉”“转到页脚”两个现有 Ant Button 补 `@mousedown.prevent`，对齐固定来源的按下事件，阻止浏览器先将焦点移到导航按钮。点击仍转发原 navigate action、目标 area 和 requestScope；既有只读可导航能力与当前区域按钮禁用规则保留。
@@ -126,7 +126,7 @@
 
 ## Docs 自定义控件的边框与弹层状态续核
 
-2026-11-27 继续按固定版来源与实际安装的 `antdv-next 1.8.2` 审阅五个组件。库的 `dist/button/style/variant.js` 在启用按钮 hover/active 时重新写入完整 border，优先级高于本地部分 scoped `border: 0`；`dist/button/Button.js` 将 `styles.root` 合入原生按钮 inline style。[本地组件文档](../llm.md) 的 Button styles 与 Popover open API 和安装源码一致。这是源码确认的样式冲突，未执行浏览器测量，不把旧边框描述为已实测的像素偏移。
+2026-11-27 继续按固定版来源与实际安装的 `antdv-next 1.8.3` 审阅五个组件。库的 `dist/button/style/variant.js` 在启用按钮 hover/active 时重新写入完整 border，优先级高于本地部分 scoped `border: 0`；`dist/button/Button.js` 将 `styles.root` 合入原生按钮 inline style。[本地组件文档](../llm.md) 的 Button styles 与 Popover open API 和安装源码一致。这是源码确认的样式冲突，未执行浏览器测量，不把旧边框描述为已实测的像素偏移。
 
 - [DocumentHeaderFooterRibbonControl.vue](../../packages/office-studio/src/components/document/DocumentHeaderFooterRibbonControl.vue) 的四个 text 按钮、[DocumentHeaderFooterRibbonGroup.vue](../../packages/office-studio/src/components/document/DocumentHeaderFooterRibbonGroup.vue) 的紧凑触发器及 [DocumentColorControl.vue](../../packages/office-studio/src/components/document/DocumentColorControl.vue) 的主按钮/箭头通过 `styles.root` 固定零边框，删除对应冗余 scoped border。尺寸、padding、caption、逻辑边缘分隔线及共享主题 token 保留，色块按钮仍使用库的正常边框。
 - Group 同步监视 `requestScope`、`visible`、对应控件能力与 `compact`，目标或呈现失效时关闭外层弹层。原先 open 只在转发时清空，权限变化不会让受控 Popover 自动关闭，目标切换会让旧位置弹层读取新 state，紧凑/完整切换还会保留 open。复用 `headerFooterControlDisabled`，导航继续按读取操作允许只读使用。
@@ -152,7 +152,7 @@
 
 固定版 [DocHeaderFooterPanel.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/header-footer/panel/DocHeaderFooterPanel.tsx) 按编辑区域展示选项，[DocHeaderFooterOptions.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/header-footer/panel/DocHeaderFooterOptions.tsx) 提供节关联、首页/奇偶页及 0–200、精度一位的距页边输入；上游以侧栏呈现，本地另有 560px Modal、六类 story 内容和字段操作，不声称两者布局相同。
 
-安装的 `antdv-next 1.8.2` 在 `dist/form/FormItem/ItemHolder.js` 第 55 行将 label/control 放入内部 `.ant-form-item-row`。本地旧样式把 100px + 1fr 网格放在 Form.Item 外壳，其唯一 row 被分配到第一列，不能形成预期标签/输入两列。[组件文档](../llm.md) 的 Form layout、labelAlign 和 colon API 与安装源码一致。本轮仅把 Form 改为 horizontal/start/无 colon，并把两列网格及 ≤560px 单列规则移到实际 row；保持原列宽、间距、控件、只读/关联条件及事件。
+安装的 `antdv-next 1.8.3` 在 `dist/form/FormItem/ItemHolder.js` 第 55 行将 label/control 放入内部 `.ant-form-item-row`。本地旧样式把 100px + 1fr 网格放在 Form.Item 外壳，其唯一 row 被分配到第一列，不能形成预期标签/输入两列。[组件文档](../llm.md) 的 Form layout、labelAlign 和 colon API 与安装源码一致。本轮仅把 Form 改为 horizontal/start/无 colon，并把两列网格及 ≤560px 单列规则移到实际 row；保持原列宽、间距、控件、只读/关联条件及事件。
 
 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 中 `headerFooterPanelOpen` 仅声明为 false、读取并绑定到面板，当前没有设为 true 的路径；顶部 `doc.operation.open-header-footer` 打开的是既有 story 编辑区。本次面板布局修正不代表顶部面板入口完成，未新增入口、命令或页面设置事务。真实面板打开路径尚未接入，对应浏览器布局验证尚未编写。
 

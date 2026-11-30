@@ -12,6 +12,9 @@ import { formulaNumericLengths } from './formula-numeric-protocol.ts'
 import { readFormulaRecalculationOutput } from './formula-recalculation-tasks.ts'
 import { formulaWorkbookViews, formulaWorkbookByteLength } from './formula-workbook-protocol.ts'
 import { documentTextOutputBytes, documentTextOutputViews, readDocumentBidiOutput, readDocumentShapingOutput } from './document-text-results.ts'
+import { readFormulaBatchOutput } from './formula-batch-tasks.ts'
+import { formulaValueBufferBytes, formulaValueBufferViews } from './formula-value-buffer.ts'
+import type { FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -28,6 +31,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'formulaBatch') return { total: task.params.expressionCount, unit: 'jobs' }
   if (task.kind === 'documentBidi') return { total: task.params.textUnits + task.params.paragraphCount, unit: 'values' }
   if (task.kind === 'documentShaping') return { total: task.params.segmentCount, unit: 'jobs' }
   if (task.kind === 'formulaRecalculation') return { total: task.params.sourceCells, unit: 'cells' }
@@ -44,7 +48,23 @@ export function readProgress(data: Record<string, unknown>, context: ComputeCont
   if (data.type !== 'progress' || typeof data.ratio !== 'number' || !Number.isFinite(data.ratio) || data.ratio < 0 || data.ratio > 1
     || !isUnsignedCount(data.processed) || data.total !== expected.total || data.unit !== expected.unit
     || data.processed > expected.total || (data.phase !== 'initializing' && data.phase !== 'computing' && data.phase !== 'completed')) return null
-  return { type: 'progress', ...context, phase: data.phase, ratio: data.ratio, processed: data.processed, ...expected }
+  let formula: ComputeProgress['formula']
+  if (data.formula !== undefined) {
+    const value = data.formula
+    if (!isRecord(value) || !['totalFormulasToCalculate', 'completedFormulasCount', 'totalArrayFormulasToCalculate',
+      'completedArrayFormulasCount', 'formulaCycleIndex', 'stage'].every(key => isUnsignedCount(value[key]))
+      || Number(value.stage) > 8 || Number(value.completedFormulasCount) > Number(value.totalFormulasToCalculate)
+      || Number(value.completedArrayFormulasCount) > Number(value.totalArrayFormulasToCalculate)
+      || Number(value.totalArrayFormulasToCalculate) > Number(value.totalFormulasToCalculate)) return null
+    formula = { totalFormulasToCalculate: Number(value.totalFormulasToCalculate), completedFormulasCount: Number(value.completedFormulasCount),
+      totalArrayFormulasToCalculate: Number(value.totalArrayFormulasToCalculate), completedArrayFormulasCount: Number(value.completedArrayFormulasCount),
+      formulaCycleIndex: Number(value.formulaCycleIndex), stage: Number(value.stage) }
+  }
+  return { type: 'progress', ...context, phase: data.phase, ratio: data.ratio, processed: data.processed, ...expected, ...(formula ? { formula } : {}) }
+}
+function isFormulaFunctionMetrics(value: unknown): value is FormulaCustomTransportMetrics {
+  return isRecord(value) && ['calls', 'inputBytes', 'outputBytes', 'inputTransfers', 'outputTransfers', 'stateCells'].every(key => isUnsignedCount(value[key]))
+    && value.inputTransfers === Number(value.calls) * 5 && value.outputTransfers === Number(value.calls) * 4
 }
 export function readResult(data: Record<string, unknown>, context: ComputeContext, control: WasmTaskControl, task: ComputeTask,
   memory: Pick<ComputeMetrics, 'inputBytes' | 'estimatedPeakBytes'>, inputLength: number): ComputeResult | null {
@@ -53,6 +73,17 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if ((task.kind === 'formulaBatch' || task.kind === 'formulaRecalculation')
+    && data.metrics.formulaFunctions !== undefined && !isFormulaFunctionMetrics(data.metrics.formulaFunctions)) return null
+  if (task.kind === 'formulaBatch') {
+    const output = readFormulaBatchOutput(data.output, task)
+    if (!output) return null
+    const outputBytes = output.positions.byteLength + formulaValueBufferBytes(output.data)
+    if (boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== output.kernelCount * 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== taskViews(task).length || transport.outputBytes !== outputBytes
+      || transport.outputTransfers !== formulaValueBufferViews(output.data).length + 1 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'documentBidi' || task.kind === 'documentShaping') {
     const output = task.kind === 'documentBidi' ? readDocumentBidiOutput(data.output, task.params) : readDocumentShapingOutput(data.output, task.params)
     if (!output) return null

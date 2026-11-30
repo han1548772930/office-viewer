@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Empty, Form, FormItem, List, ListItem, Modal, Pagination, Progress, Select, Slider, Space, Spin, Tag, theme } from 'antdv-next'
+import { Alert, Button, Empty, Form, FormItem, Listy, Modal, Pagination, Progress, Select, Slider, Space, Spin, Tag, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { DocumentModel, WorkbookModel } from '../../../domain/model'
 import { workbookFromInput, documentFromInput, type WorkbookInput } from '../../../api/model-utils'
@@ -128,9 +128,9 @@ onBeforeUnmount(() => { disposed = true; cancel(); session.dispose(); releaseDoc
         <Form layout="vertical"><FormItem label="变更分类"><Select v-model:value="kind" :options="kindOptions" /></FormItem></Form>
         <Space wrap><Tag v-for="changeKind in OFFICE_HISTORY_CHANGE_KINDS" :key="changeKind">{{ kindLabels[changeKind] }} {{ difference.counts[changeKind] }}</Tag></Space>
         <Space class="history-change-navigation"><Button :disabled="!rows.length || selectedIndex === rows[0]?.index" @click="step(-1)">上一处</Button><Button :disabled="!rows.length || selectedIndex === rows.at(-1)?.index" @click="step(1)">下一处</Button></Space>
-        <List size="small" :data-source="visibleRows" class="history-change-rows">
-          <template #renderItem="{ item }"><ListItem><Button type="text" class="history-change-button" :aria-pressed="selectedIndex === item.index" :style="{ background: selectedIndex === item.index ? token.colorPrimaryBg : undefined }" @click="selectRow(item.index)"><span>{{ changeLabel(item.change) }}</span><span :style="{ color: token.colorTextSecondary }">{{ rowLocation(item.change) }}</span></Button></ListItem></template>
-        </List>
+        <Listy :items="visibleRows" row-key="index" :row-hoverable="false" class="history-change-rows">
+          <template #itemRender="item"><Button type="text" class="history-change-button" :aria-pressed="selectedIndex === item.index" :style="{ background: selectedIndex === item.index ? token.colorPrimaryBg : undefined }" @click="selectRow(item.index)"><span>{{ changeLabel(item.change) }}</span><span :style="{ color: token.colorTextSecondary }">{{ rowLocation(item.change) }}</span></Button></template>
+        </Listy>
         <Empty v-if="!rows.length" description="所选分类没有差异" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
         <Pagination v-if="rows.length > 30" v-model:current="page" :page-size="30" :total="rows.length" :show-size-changer="false" size="small" />
       </aside>

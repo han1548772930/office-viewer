@@ -4,7 +4,7 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { collapsedSelection, createParagraph } from '../src/features/document/model/document-model.ts'
 import {
   createLatexFormulaRun, getLatexFormula, getLatexFormulas, insertLatexFormula,
-  latexFormulaDrawCommands, layoutLatexFormula, LatexFormulaError, parseLatexFormula, updateLatexFormula,
+  layoutLatexFormula, LatexFormulaError, parseLatexFormula, updateLatexFormula,
 } from '../src/features/document/latex/latex-formula.ts'
 
 test('LaTeX parser supports grouped fractions, roots, scripts, and common symbols', () => {
@@ -19,14 +19,13 @@ test('unclosed matrices and missing scripts report source errors instead of sile
   assert.throws(() => parseLatexFormula('x^'), /缺少内容/)
 })
 
-test('formula renderer produces measurable text and line primitives for nested expressions', () => {
+test('formula renderer produces mathematical metrics and retained glyph outlines for nested expressions', () => {
   const rendered = layoutLatexFormula('\\frac{a+b}{x_2} + \\sqrt{n}', { fontSize: 18, measure: (text, font) => text.length * Number(/([\d.]+)px/.exec(font)?.[1] ?? 18) / 2 })
   assert.ok(rendered.width > 0)
   assert.ok(rendered.height > 18)
-  assert.ok(rendered.primitives.some((primitive) => primitive.kind === 'line'))
-  assert.ok(rendered.primitives.some((primitive) => primitive.kind === 'text' && primitive.text === '√'))
-  const drawing = latexFormulaDrawCommands('a^2', 12, 30, { color: '#223344' })
-  assert.ok(drawing.commands.every((command) => command.kind === 'text' && command.color === '#223344'))
+  assert.ok(rendered.math.vector.paints.some((primitive) => primitive.kind === 'path'))
+  assert.ok(rendered.math.vector.mathml.includes('<msqrt>'))
+  assert.ok(rendered.math.vector.mathml.includes('<mfrac>'))
 })
 
 test('inline formula insertion is a serializable document run and can be updated', () => {
@@ -61,5 +60,5 @@ test('formula run validates source before entering document data', () => {
   const run = createLatexFormulaRun('\\sum_{i=1}^{n} i')
   assert.equal(run.text, '\uFFFC')
   assert.equal(getLatexFormula(run).latex, '\\sum_{i=1}^{n} i')
-  assert.throws(() => createLatexFormulaRun('\\badcommand'), /暂不支持/)
+  assert.throws(() => createLatexFormulaRun('\\badcommand'), /Undefined|undefined|未定义/)
 })

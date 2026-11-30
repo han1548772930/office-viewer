@@ -56,7 +56,11 @@ export async function readFormulaCandidateDetails(value: unknown, workbook: Work
     const result: FormulaEngineDiagnostic[] = []
     for (const value of values) {
       if (!isRecord(value) || typeof value.code !== 'string' || typeof value.message !== 'string' || typeof value.formula !== 'string') failure('公式诊断的类型无效')
-      result.push({ code: value.code, message: value.message, formula: value.formula, cell: address(value.cell, true) }); await checkpoint()
+      if (value.iterations !== undefined && (!Number.isSafeInteger(value.iterations) || Number(value.iterations) < 0 || Number(value.iterations) > 32767)
+        || value.converged !== undefined && typeof value.converged !== 'boolean' || value.groupId !== undefined && typeof value.groupId !== 'string') failure('公式迭代诊断无效')
+      result.push({ code: value.code, message: value.message, formula: value.formula, cell: address(value.cell, true),
+        ...(typeof value.iterations === 'number' ? { iterations: value.iterations } : {}),
+        ...(typeof value.converged === 'boolean' ? { converged: value.converged } : {}), ...(typeof value.groupId === 'string' ? { groupId: value.groupId } : {}) }); await checkpoint()
     }
     return result
   }

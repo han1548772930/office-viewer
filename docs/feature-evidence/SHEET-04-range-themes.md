@@ -88,10 +88,10 @@
 
 | 本地来源 | 核实结果 |
 | --- | --- |
-| `node_modules/antdv-next/package.json:4` | 安装版本 1.8.2。 |
+| `node_modules/antdv-next/package.json:4` | 安装版本 1.8.3。 |
 | `node_modules/antdv-next/dist/modal/interface.d.ts:68`、`Modal.js:286/525` | `afterClose?: () => void`，运行时声明为函数 prop；emits 仅 ok、cancel、update:open。 |
 | `node_modules/.pnpm/@v-c+dialog@1.2.3_vue@3.5.45_typescript@6.0.3_/node_modules/@v-c/dialog/dist/DialogWrap.js:31`、`Dialog/index.js:43` | 关闭完成调用传入的 afterClose 函数，未发送同名事件。 |
-| [docs/llm.md](../llm.md) 第 34405/34441 行 | Modal 属性表列 afterClose 函数，事件表仅列 ok/cancel。Context7 没有 1.8.2 索引，其当前文档只作补充，结论以已安装源码为准。 |
+| [docs/llm.md](../llm.md) 第 34405/34441 行 | Modal 属性表列 afterClose 函数，事件表仅列 ok/cancel。Context7 没有 1.8.3 索引，其当前文档只作补充，结论以已安装源码为准。 |
 
 [SheetRangeThemeDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetRangeThemeDialog.vue) 改为 `:after-close="() => emit('closed')"`。关闭链为 Modal 真实回调 → Dialog closed → ExcelWorkbench afterRangeThemeClose → 原 hook 当前宿主检查 → Canvas focus；本批没有重写焦点或生命周期实现。
 

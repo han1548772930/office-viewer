@@ -37,7 +37,7 @@
 <a id="find-form-review"></a>
 ## 查找 Form 与主题续修
 
-本续批只将原两行查找面板的根改为 antdv-next Form，七个现有控件（2 个 Input、3 个 Select、2 个 Checkbox）各使用 FormItem noStyle；复用已安装 1.8.2 的 API，保持原 DOM 布局、ARIA 名称、keydown、Enter 导航/替换和 Escape 关闭。不增加字段校验、模型包装、按钮或业务接口；Form 的 submit.prevent 阻止原生提交。
+本续批只将原两行查找面板的根改为 antdv-next Form，七个现有控件（2 个 Input、3 个 Select、2 个 Checkbox）各使用 FormItem noStyle；复用已安装 1.8.3 的 API，保持原 DOM 布局、ARIA 名称、keydown、Enter 导航/替换和 Escape 关闭。不增加字段校验、模型包装、按钮或业务接口；Form 的 submit.prevent 阻止原生提交。
 
 面板背景、文本与分隔线复用已有 sheetThemeToken 的 colorBgContainer / colorTextSecondary / colorBorderSecondary，输入、选择、勾选和按钮继续通过原 ConfigProvider 管理主题及交互状态。原按列草稿增加实际 Ant Form 根和明暗背景差异断言；这些断言没有运行，不能称为主题或焦点已经验收。
 

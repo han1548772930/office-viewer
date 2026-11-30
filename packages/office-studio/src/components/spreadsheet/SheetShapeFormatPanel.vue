@@ -30,7 +30,7 @@ function picture(file: File) { emit('picture', [file]); return false }
 function shadow(enabled: boolean) { const effects = { ...data.value.effects }; if (enabled) effects.shadow = effects.shadow ?? { color: '#000000', opacity: .35, blur: 4, distance: 4, angle: 45 }; else delete effects.shadow; update({ effects }) }
 </script>
 <template>
-  <Drawer :open="open" title="设置形状格式" :width="370" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
+  <Drawer :open="open" title="设置形状格式" :size="370" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
     <Alert v-if="error" type="error" :message="error" show-icon class="shape-error" />
     <Form v-if="shape" layout="vertical" :disabled="disabled || busy" class="shape-format-form">
       <Button v-if="data.smartArt" block @click="emit('smart-art')">编辑 SmartArt</Button>

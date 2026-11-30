@@ -8,6 +8,8 @@ import { formulaWorkbookByteLength } from '../../compute/formula-workbook-protoc
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
 import { DEFAULT_WASM_TASK_BUDGET } from '../../platform/wasm/task-protocol.ts'
 import type { FormulaCellAddress, FormulaRecalculationResult } from './formula-types.ts'
+import type { FormulaCustomFunctionSnapshot } from './formula-custom-functions.ts'
+import { defaultFormulaCalculatedCellBudget } from '../../compute/formula-memory-budget.ts'
 
 export interface FormulaRecalculationServiceOptions extends ComputeClientOptions { maxCalculatedCells?: number }
 export interface SubmitFormulaRecalculationOptions {
@@ -22,6 +24,8 @@ export interface SubmitFormulaRecalculationOptions {
   signal?: AbortSignal
   timeoutMs?: number
   onProgress?: (progress: ComputeProgress) => void
+  customFunctions?: FormulaCustomFunctionSnapshot
+  initialCalculation?: 'forced' | 'whenEmpty'
 }
 export interface FormulaRecalculationCandidate extends FormulaRecalculationResult {
   control: WasmTaskControl
@@ -37,14 +41,14 @@ interface Preparation { controller: AbortController; job?: ComputeJob; revision:
 export class FormulaRecalculationService {
   private readonly compute: OfficeComputeClient
   private readonly memoryBudget: number
-  private readonly maxCalculatedCells: number
+  private readonly maxCalculatedCells?: number
   private readonly preparations = new Map<string, Preparation>()
   private readonly revisions = new Map<string, number>()
   private readonly latestRequests = new Map<string, string>()
   private disposed = false
   constructor(options: FormulaRecalculationServiceOptions = {}) {
     this.memoryBudget = options.memoryBudgetBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes
-    this.maxCalculatedCells = options.maxCalculatedCells ?? 1_000_000
+    this.maxCalculatedCells = options.maxCalculatedCells
     this.compute = new OfficeComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
   }
   setRevision(documentId: string, revision: number): void {
@@ -77,9 +81,11 @@ export class FormulaRecalculationService {
     const preparation: Preparation = { controller: new AbortController(), revision: options.modelRevision }
     this.preparations.set(options.documentId, preparation)
     const abort = () => { preparation.controller.abort(); preparation.job?.cancel() }
+    const registration = options.customFunctions?.onInvalidated(abort)
     if (options.signal?.aborted) abort()
     options.signal?.addEventListener('abort', abort, { once: true })
     const check = () => {
+      options.customFunctions?.assertCurrent()
       if (!this.isCurrent({ documentId: options.documentId, modelRevision: options.modelRevision })) throw new ComputeError('COMPUTE_STALE_RESULT', '公式候选对应的工作簿版本已失效')
       if (preparation.controller.signal.aborted || this.preparations.get(options.documentId) !== preparation) throw new ComputeError('COMPUTE_CANCELLED', '公式计算已取消')
     }
@@ -91,11 +97,17 @@ export class FormulaRecalculationService {
       const codecEncodedBytes = formulaWorkbookByteLength(snapshot) + (previous ? formulaWorkbookByteLength(previous) : 0)
       const sourceCells = snapshot.values.length, previousCells = previous?.values.length ?? 0
       const now = options.now ?? new Date(), randomSeed = options.randomSeed ?? (Date.now() ^ Math.floor(Math.random() * 0x1_0000_0000)) >>> 0
+      const maxCalculatedCells = options.maxCalculatedCells ?? this.maxCalculatedCells ?? defaultFormulaCalculatedCellBudget(snapshot, previous, this.memoryBudget)
+      const customHost = options.customFunctions?.createHost(workbook, { userId: options.userId, now, randomSeed,
+        numberFormatLocale: options.numberFormatLocale, maxCalculatedCells, maxBytes: this.memoryBudget, checkCurrent: check })
       preparation.job = this.compute.submit({ kind: 'formulaRecalculation', snapshot, ...(previous ? { previous } : {}), params: {
-        sourceCells, previousCells, maxCalculatedCells: options.maxCalculatedCells ?? this.maxCalculatedCells, userId: options.userId ?? 'local-user',
+        sourceCells, previousCells, maxCalculatedCells, userId: options.userId ?? 'local-user',
         now: now.getTime(), randomSeed, ...(options.numberFormatLocale ? { numberFormatLocale: options.numberFormatLocale } : {}),
+        ...(options.customFunctions ? { customFunctions: options.customFunctions.descriptors.map(entry => ({ ...entry })) } : {}),
+        ...(options.initialCalculation ? { initialCalculation: options.initialCalculation } : {}),
       } }, { documentId: options.documentId, modelRevision: options.modelRevision, ownership: 'transfer', priority: 'interactive',
-        signal: preparation.controller.signal, timeoutMs: options.timeoutMs ?? 120_000, onProgress: options.onProgress })
+        signal: preparation.controller.signal, timeoutMs: options.timeoutMs ?? 120_000, onProgress: options.onProgress,
+        ...(customHost ? { onFormulaFunction: (call, context) => customHost.invoke(call, context.signal) } : {}) })
       this.latestRequests.set(options.documentId, preparation.job.requestId)
       const result = await preparation.job.promise
       check()
@@ -123,6 +135,7 @@ export class FormulaRecalculationService {
           envelopeJsonConversions: output.envelopeJsonConversions + (previous ? 4 : 3), codecEncodedBytes,
           codecDecodedBytes: formulaWorkbookByteLength(output.snapshot) + output.detailsBytes.byteLength } }
     } finally {
+      registration?.dispose()
       options.signal?.removeEventListener('abort', abort)
       if (this.preparations.get(options.documentId) === preparation) this.preparations.delete(options.documentId)
     }

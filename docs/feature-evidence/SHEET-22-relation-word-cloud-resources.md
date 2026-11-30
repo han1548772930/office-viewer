@@ -37,7 +37,7 @@
 - Upload 的 `beforeUpload` 返回 false，读取只更新 detached draft；图片引用和载荷一起交给现有 Apply。读取期间 Apply 禁用；关闭、切换 session、草稿替换、disabled 或组件卸载会取消 FileReader，迟到结果不能更新其他草稿。Upload 与其 Button 同时禁用，文件读取同步失败也释放监听与回调。
 - [ChartEditorPanel.vue](../../packages/office-studio/src/components/spreadsheet/ChartEditorPanel.vue) / [ChartInsertDialog.vue](../../packages/office-studio/src/features/charts/views/ChartInsertDialog.vue) 传递 active/session 与资源 loading；组件不承担文件解析、Office 写出或布局求解。
 - [facade.ts](../../packages/office-studio/src/api/facade.ts) 的 Builder / FChart 增加本地 `setMaskImageResource`；`setMaskImage` / `clearMaskImage` 切换时清候选载荷，继续复用同一图表命令、权限和文档历史。
-- Context7 的 `/antdv-next/antdv-next` Upload 文档作为 `beforeUpload=false` / disabled 行为参考，查询传入本地版本 1.8.2，返回 main 文档；不是固定 1.8.2 的运行验证。主题、焦点恢复、选择文件后的焦点和 IME 均仍需浏览器验收。
+- Context7 的 `/antdv-next/antdv-next` Upload 文档作为 `beforeUpload=false` / disabled 行为参考，查询传入本地版本 1.8.3，返回 main 文档；不是固定 1.8.3 的运行验证。主题、焦点恢复、选择文件后的焦点和 IME 均仍需浏览器验收。
 
 ## 契约草稿与剩余验收
 

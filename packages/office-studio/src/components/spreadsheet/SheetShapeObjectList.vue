@@ -12,7 +12,7 @@ function patch(entry:SheetDrawingObjectEntry,value:SheetDrawingPropertiesPatch){
 function arrange(entry:SheetDrawingObjectEntry,value:'forward'|'backward'){if(props.objects)emit('object-arrange',entry.ref,value);else emit('arrange',entry.ref.id,value)}
 </script>
 <template>
-  <Drawer :open="open" title="对象列表" :width="360" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
+  <Drawer :open="open" title="对象列表" :size="360" :mask="false" :after-open-change="(shown: boolean) => { if (!shown) emit('closed') }" @close="emit('close')">
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Form layout="vertical" :disabled="disabled">
       <FormItem label="查找对象"><Input v-model:value="query" allow-clear placeholder="搜索名称或替代文字" /></FormItem>

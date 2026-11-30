@@ -5,6 +5,15 @@ export { WORKBENCH_CONTROL_THEME } from './platform/workbench-theme'
 export { OfficeStudio, type OfficeStudioOptions, type OfficeCommandHandler, type WorkbookCommitOptions,
   type PreparedWorkbookCandidate, type WorkbookCandidatePreparationOptions } from './api/office-studio'
 export { FFormula, FormulaExecutedStateType, type FormulaCalculationProcessingInfo } from './api/formula-facade.ts'
+export { CalculationMode, FormulaDependencyTreeType, sequenceNodeType } from './api/formula-public-contract.ts'
+export { normalizeWorkbookCalculationSettings, DEFAULT_WORKBOOK_CALCULATION_SETTINGS, MAX_ITERATION_COUNT,
+  type IWorkbookCalculationSettings } from './domain/workbook-calculation.ts'
+export type { FormulaPublicScalar, IFormulaStringMap, IFormulaExecuteResultMap, IFormulaExecuteResultItem, FormulaUnitRange,
+  IFormulaDependencyTreeJsonBase, IFormulaDependencyTreeJson, IFormulaDependencyTreeFullJson, IFormulaDependentsAndInRangeResults,
+  IExprTreeNode, ISequenceNode, SequenceNodeType } from './api/formula-public-contract.ts'
+export type { IRegisterFunction, IRegisterAsyncFunction, FormulaCustomFunctionDescription, FormulaCustomFunctionInfo,
+  FormulaCustomFunctionRegistrationOptions, FormulaFunctionPrimitive, FormulaFunctionResultValueType, FormulaFunctionValueType,
+  FormulaCustomLambdaValue, FormulaCustomValueObject, FormulaCustomAsyncObject } from './features/formula/formula-custom-functions.ts'
 export type { FormulaRecalculationPort, WaitForWorkbookFormulaOptions } from './features/formula/workbook-formula-coordinator.ts'
 export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'

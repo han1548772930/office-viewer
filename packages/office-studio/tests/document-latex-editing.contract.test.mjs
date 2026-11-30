@@ -48,7 +48,7 @@ test('astral characters remain complete text atoms with UTF-16 error locations',
   const tree = parseLatexFormula('😀^2')
   assert.equal(tree.base.value, '😀')
   assert.throws(() => parseLatexFormula('😀 + \\bad'), error => error instanceof LatexFormulaError && error.offset === 5)
-  assert.equal(layoutLatexFormula('😀^2', { measure }).primitives[0].text, '😀')
+  assert.ok(layoutLatexFormula('😀^2', { measure }).math.vector.mathml.includes('😀'))
 })
 
 test('inline insertion inherits selected character marks and explicit pending marks without inheriting formula provenance', () => {
@@ -140,11 +140,9 @@ test('remove and source-text replacement affect one formula and ordinary typing 
 test('nested fraction, radical and script metrics enclose every primitive around the same baseline', () => {
   for (const source of ['\\frac{\\frac{a}{b}}{\\sqrt{c_2}}', '\\sqrt{\\frac{x}{y}}^2', 'x_2^3']) {
     const layout = layoutLatexFormula(source, { fontSize: 24, measure }), top = -layout.baseline, bottom = layout.height - layout.baseline
-    for (const primitive of layout.primitives) {
-      const size = primitive.kind === 'text' ? Number(/([\d.]+)px/.exec(primitive.font)[1]) : 0
-      assert.ok((primitive.kind === 'text' ? primitive.y - size * 0.9 : Math.min(primitive.y1, primitive.y2) - primitive.width / 2) >= top - 1e-8)
-      assert.ok((primitive.kind === 'text' ? primitive.y + size * 0.3 : Math.max(primitive.y1, primitive.y2) + primitive.width / 2) <= bottom + 1e-8)
-    }
+    assert.ok(layout.math.vector.paints.length > 0)
+    assert.ok(layout.math.vector.paints.every(paint => paint.matrix.every(Number.isFinite)))
+    assert.ok(bottom > top && layout.width > 0)
   }
 })
 

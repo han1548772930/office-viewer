@@ -219,12 +219,12 @@ pnpm --filter @office-studio/office-studio check:types
 
 ### 2026-11-26–27 顶部控件尺寸与悬浮区域（待统一验证）
 
-本批对应 COMMON-01/02/03/04、SHEET-04/06/14/25 与 DOC-02/03。先回读固定版 `ToolbarItem.tsx`、`RibbonGrid.tsx`、`design/src/components/color-picker/ColorPresets.tsx` 和本地全部 inline/popup 注册，再检查实际 `antdv-next 1.8.2` 的 Button、Select、AutoComplete、Form 与主题结构。Ant reset 已提供全局 border-box；尺寸问题分别根据 SVG、padding、行高、最小宽度和实际内层 DOM 确认，没有仅凭缺少局部 box-sizing 判断越界。
+本批对应 COMMON-01/02/03/04、SHEET-04/06/14/25 与 DOC-02/03。先回读固定版 `ToolbarItem.tsx`、`RibbonGrid.tsx`、`design/src/components/color-picker/ColorPresets.tsx` 和本地全部 inline/popup 注册，再检查实际 `antdv-next 1.8.3` 的 Button、Select、AutoComplete、Form 与主题结构。Ant reset 已提供全局 border-box；尺寸问题分别根据 SVG、padding、行高、最小宽度和实际内层 DOM 确认，没有仅凭缺少局部 box-sizing 判断越界。
 
 | 实际文件/区域 | 已落盘的修正与差异 |
 | --- | --- |
 | `platform/ribbon/RibbonItem.vue` | 主图标尺寸限定在图标容器的直接 SVG 子节点，不覆盖边框预览内部 SVG；下拉箭头固定 12px，caption 把可见标题和箭头放在同一 flex 行。大 split 改为主按钮与右侧全高箭头并排，箭头在自己的按钮中居中；固定版上游为底部全宽 16px 箭头，此为保留两项动作的本地布局差异。More 的标题/箭头两端对齐仅作用于普通菜单，split 的独立箭头继续居中。按钮内容、长标题、实际行高和悬浮范围同步约束；单行 grid 标题/Select 横排。自定义 popup 根使用 dialog 语义，与 trigger 的 aria-haspopup 对应。 |
-| `RibbonEditableSelect.vue` / Select | 控件根清除垂直 padding 并垂直居中；AutoComplete 内层 Ant 根填满实际宿主内容区、继承字号和行高。沿用 1.8.2 的 `.ant-select-content` / `.ant-select-suffix` 结构，suffix 箭头固定 12px。共享 Ribbon 根同步 disabled/measurement 状态，悬停背景只在可用时绘制，避免 AutoComplete 外层仍显示禁用 hover。 |
+| `RibbonEditableSelect.vue` / Select | 控件根清除垂直 padding 并垂直居中；AutoComplete 内层 Ant 根填满实际宿主内容区、继承字号和行高。沿用 1.8.3 的 `.ant-select-content` / `.ant-select-suffix` 结构，suffix 箭头固定 12px。共享 Ribbon 根同步 disabled/measurement 状态，悬停背景只在可用时绘制，避免 AutoComplete 外层仍显示禁用 hover。 |
 | 两产品颜色控件、`SheetNumberFormatControl.vue` | grid 颜色控件适配压缩列，主按钮与 16px 箭头分配宽度；溢出颜色与数字格式触发器明确 28px 行高，长标题允许截断，完整可访问名称保留。两产品各 45 个预设保留 32px 按钮，按 Ant Button 的 1px 透明边框使用 3px padding，正常色块为 24px；窄弹层内按内容区等比缩小。数字格式箭头固定 12px，标题和触发器在窄行内收缩；classic 字号/行高为 14/20px，grid 保留 12/16px。数字格式追加 `styles.root.border = 0`，打开态使用现有激活背景/主色并覆盖 hover/active，禁用态读取主题文字色，Tooltip 支持 hover/focus。 |
 | `SheetFormulaBar.vue` | 展开按钮由固定 27px 改为随公式栏内容区填满高度，28/80px 两种栏高下箭头均在实际 Button 内居中；保留原输入会话与焦点回调。草稿补展开高度、箭头中心及按钮底部点击折叠，尚未运行。 |
 | `RibbonGridToolbar.vue` / `WorkbenchRibbon.vue` | More 的标题允许截断，标题/箭头同一行且垂直居中；Tab、More 明确实际尺寸和 padding，清除透明边框，SVG 按块显示。hover 使用现有 ConfigProvider 主题 token；More 打开后使用当前主题的激活背景和主色，hover 保持打开态；弹层打开时隐藏 Tooltip，提示支持 hover/focus。 |
@@ -245,7 +245,7 @@ Docs 表格覆盖层的 handle hover 与 resize hover/focus-visible 同样排除
 
 本轮共享 More 小修依据固定版 `packages/ui/src/views/components/ribbon/TooltipButtonWrapper.tsx:ToolbarTooltip` 的受控提示与 `RibbonOverflow.tsx` 的打开态样式：classic/grid 的提示在弹层打开及关闭时重置，打开期间不显示提示；按钮以 `aria-expanded` 读取真实状态，并继续使用现有主题 token。既有长标题/窄屏草稿的四组 classic/grid、LTR/RTL、明暗用例增加提示关闭、打开态 hover 与按钮矩形不变断言，未执行；实际几何、焦点和弹层行为仍未验收。没有改变入口、模型、内容历史或 Worker/WASM 协议。
 
-继续读取实际 `antdv-next 1.8.2` 的 `dist/button/style/variant.js`，其普通、hover 与 active 状态都赋完整 `border`，因此不能用本地普通状态的 scoped `border: 0` 保证其他状态也为零。`dist/button/Button.js` 将 `styles.root` 合并为根元素的内联样式，[本地组件文档](llm.md)也公开该语义接口。共享 `RibbonItem.vue` 的三个按钮分支、Classic 的 Tab/分类触发器/More 和 Grid More 共七处模板改用 `styles.root.border = 0`，删除对应重复边框声明。保留分隔线的绝对定位、实际命中尺寸与既有主题 token；没有引入另一套 UI 控件。
+继续读取实际 `antdv-next 1.8.3` 的 `dist/button/style/variant.js`，其普通、hover 与 active 状态都赋完整 `border`，因此不能用本地普通状态的 scoped `border: 0` 保证其他状态也为零。`dist/button/Button.js` 将 `styles.root` 合并为根元素的内联样式，[本地组件文档](llm.md)也公开该语义接口。共享 `RibbonItem.vue` 的三个按钮分支、Classic 的 Tab/分类触发器/More 和 Grid More 共七处模板改用 `styles.root.border = 0`，删除对应重复边框声明。保留分隔线的绝对定位、实际命中尺寸与既有主题 token；没有引入另一套 UI 控件。
 
 固定版 `ToolbarButton.tsx:toolbarButtonVariants` 使 activated 背景覆盖 hover；本地原 `.is-active` 和 More 打开态选择器弱于库状态规则。共享按钮现在分别保留 activated 与真实 `aria-expanded` 的背景/主色，明确覆盖 hover/active；选中的 Classic Tab 同样保留其状态，Grid Tab 继续由已有内联透明背景与下划线呈现。共享 Tooltip 补 hover/focus 触发，继续沿用现有弹层状态重置。既有浏览器草稿扩展 Classic 选中 Tab、四组拆分箭头及四组窄屏 More 的零边框、hover/按下前后矩形、箭头中心和打开态颜色；颜色断言等待实际 CSS transition 完成，全部未执行。库规则冲突已经静态确认，旧布局变化的具体像素、真实明暗主题/焦点/IME 和 Office 文件行为仍未验收；本批所有入口口径增量均为 0。
 

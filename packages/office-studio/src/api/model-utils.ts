@@ -16,6 +16,7 @@ import {
   type WorkbookModel,
 } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
@@ -95,6 +96,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
   next.calculationMode ??= 'automatic'
+  next.calculationSettings = normalizeWorkbookCalculationSettings(model.calculationSettings)
   next.pivotTables ??= []
   const styles = importSlicerStyleResources(next)
   delete next.slicerStyles
@@ -132,6 +134,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   base.name = typeof input.name === 'string' ? input.name : typeof input.title === 'string' ? input.title : base.name
   base.date1904 = input.date1904 === true
   base.calculationMode = input.calculationMode === 'manual' ? 'manual' : 'automatic'
+  base.calculationSettings = normalizeWorkbookCalculationSettings(input.calculationSettings)
   if (input.watermark !== undefined) base.watermark = normalizeSheetWatermark(input.watermark)
   if (input.printSettings !== undefined) base.printSettings = normalizeSheetPrintSettings(input.printSettings)
   if (input.metadata) base.metadata = clone(input.metadata) as WorkbookModel['metadata']

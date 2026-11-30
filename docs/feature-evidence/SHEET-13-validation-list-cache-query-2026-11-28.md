@@ -10,7 +10,7 @@
 | [dv-list-cache.service.ts][list-cache] 的 getOrCompute/markRuleDirty | unit→sheet→rule 候选/颜色缓存；规则更新、移除与公式结果事件失效 | 仅内联列表持续缓存并隔离用户/地域；动态引用继续唯一公式读取链，没有完整依赖 epoch |
 | [dropdown-manager.service.ts][dropdown-manager] 的 handleSave | 候选 label/value 关系及真实提交 | 选择继续既有 typed 命令、候选顺序和内容历史；CSV、多选保持打开等差异沿前批记录 |
 | [shape/layout.ts][tag-layout] 的 layoutDropdowns | 当前单元格宽度下 item 换行，自动宽取最大布局行宽 | 本批未改变标签自动尺寸算法，不把全部标签宽度相加 |
-| 本地 [Listy 类型](../../node_modules/antdv-next/dist/listy/interface.d.ts)/[实现](../../node_modules/antdv-next/dist/listy/index.js) | antdv-next 1.8.2 的 items/itemRender/rowKey/virtual/scrollTo 与动态测量 | 本地已安装源码为准；Context7 当前文档用于交叉参照，该版本没有独立索引文档 |
+| 本地 [Listy 类型](../../node_modules/antdv-next/dist/listy/interface.d.ts)/[实现](../../node_modules/antdv-next/dist/listy/index.js) | antdv-next 1.8.3 的 items/itemRender/rowKey/virtual/scrollTo 与动态测量 | 本地已安装源码为准；Context7 当前文档用于交叉参照，该版本没有独立索引文档 |
 
 本批没有顶部工作区修改。常驻、扩展、More 溢出、上下文根的**入口增量分别为 0**；没有商业 SDK。缓存、索引、控件与草稿数均不作为功能完成数。
 

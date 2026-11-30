@@ -10,8 +10,11 @@ import { estimateFormulaRecalculationMemory, validateFormulaRecalculationTask } 
 import { formulaWorkbookViews } from './formula-workbook-protocol.ts'
 import { cloneFormulaSnapshot } from './formula-workbook-codec.ts'
 import { estimateDocumentBidiMemory, estimateDocumentShapingMemory, validateDocumentBidiTask, validateDocumentShapingTask } from './document-text-tasks.ts'
+import { estimateFormulaBatchMemory, validateFormulaBatchTask } from './formula-batch-tasks.ts'
+import { formulaValueBufferViews } from './formula-value-buffer.ts'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'formulaBatch') return [...formulaWorkbookViews(task.snapshot), ...formulaValueBufferViews(task.formulas), task.positions]
   if (task.kind === 'documentBidi') return [task.text, task.paragraphs, task.directions]
   if (task.kind === 'documentShaping') return [task.text, task.segments, task.fontBytes]
   if (task.kind === 'formulaRecalculation') return [...formulaWorkbookViews(task.snapshot), ...(task.previous ? formulaWorkbookViews(task.previous) : [])]
@@ -26,6 +29,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'formulaBatch') return estimateFormulaBatchMemory(task)
   if (task.kind === 'documentBidi') return estimateDocumentBidiMemory(task.params)
   if (task.kind === 'documentShaping') return estimateDocumentShapingMemory(task.params)
   if (task.kind === 'formulaRecalculation') return estimateFormulaRecalculationMemory(task)
@@ -55,6 +59,15 @@ export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; est
 }
 
 export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_LIMITS.defaultMemoryBudget): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'formulaBatch') {
+    validateFormulaBatchTask(task)
+    const memory = estimateFormulaBatchMemory(task)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes <= 0 || memoryBudgetBytes > 0xffff_ffff
+      || !Number.isSafeInteger(memory.estimatedPeakBytes) || memory.estimatedPeakBytes > memoryBudgetBytes) {
+      throw new ComputeError('COMPUTE_MEMORY_LIMIT', '公式字符串批次预计内存超过配置预算')
+    }
+    return
+  }
   if (isRecord(task) && (task.kind === 'documentBidi' || task.kind === 'documentShaping')) {
     if (task.kind === 'documentBidi') validateDocumentBidiTask(task)
     else validateDocumentShapingTask(task)
@@ -175,13 +188,18 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'formulaBatch') return { kind: 'formulaBatch', snapshot: cloneFormulaSnapshot(task.snapshot),
+    positions: task.positions.slice(), formulas: { values: task.formulas.values.slice(), states: task.formulas.states.slice(),
+      stringOffsets: task.formulas.stringOffsets.slice(), stringBytes: task.formulas.stringBytes.slice() },
+    params: { ...task.params, ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}) } }
   if (task.kind === 'documentBidi') return { kind: 'documentBidi', text: task.text.slice(), paragraphs: task.paragraphs.slice(),
     directions: task.directions.slice(), params: { ...task.params } }
   if (task.kind === 'documentShaping') return { kind: 'documentShaping', text: task.text.slice(), segments: task.segments.slice(),
     fontBytes: task.fontBytes.slice(), params: { ...task.params, ...(task.params.features ? { features: [...task.params.features] } : {}),
       ...(task.params.variations ? { variations: task.params.variations.map(variation => ({ ...variation })) } : {}) } }
   if (task.kind === 'formulaRecalculation') return { kind: 'formulaRecalculation', snapshot: cloneFormulaSnapshot(task.snapshot),
-    ...(task.previous ? { previous: cloneFormulaSnapshot(task.previous) } : {}), params: { ...task.params } }
+    ...(task.previous ? { previous: cloneFormulaSnapshot(task.previous) } : {}), params: { ...task.params,
+      ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}) } }
   if (task.kind === 'formulaNumeric') return { kind: 'formulaNumeric', left: task.left.slice(), right: task.right.slice(), params: { ...task.params } }
   if (task.kind === 'validationListQuery') return { kind: 'validationListQuery', offsets: task.offsets.slice(),
     textBytes: task.textBytes.slice(), queryBytes: task.queryBytes.slice(), params: { ...task.params } }

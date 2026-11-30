@@ -213,6 +213,11 @@ import { createWorkbookSnapshotHistory, prepareWorkbookSnapshotHistoryAmend, pre
   rebaseWorkbookFormulaAdapterSnapshot } from '../features/formula/workbook-formula-history.ts'
 import { captureFormulaCalculationResult } from './formula-results.ts'
 import type { ComputeProgress } from '../compute/protocol.ts'
+import { FormulaCustomFunctionRegistry, type FormulaCustomFunctionSnapshot, type FormulaCustomFunctionDescription,
+  type IRegisterFunction, type IRegisterAsyncFunction } from '../features/formula/formula-custom-functions.ts'
+import { CalculationMode } from './formula-public-contract.ts'
+import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
+import { FormulaPublicQueryService } from './formula-public-queries.ts'
 import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { clearFilter, refreshAutoFilter, setAutoFilter, setFilterCriteria, sortRange, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type ConfigureSheetFilterInput } from '../features/sheet-sort-filter/sheet-data-panel-state'
@@ -263,6 +268,8 @@ export interface OfficeStudioOptions {
   /** Inject font measurement for deterministic/headless axis layout. Browser defaults to shared Canvas metrics. */
   sheetTextMeasure?: SheetTextMeasure
   formulaRecalculationOptions?: FormulaRecalculationServiceOptions
+  /** Fixed initialization policy; later edits use the workbook's own calculation mode. */
+  initialFormulaComputing?: CalculationMode
   /** Injectable runtime boundary; both purposes use the same evaluator protocol. */
   formulaServiceFactory?: (purpose: 'live' | 'candidate') => FormulaRecalculationPort
 }
@@ -353,6 +360,10 @@ export class OfficeStudio {
   private readonly ownsComputeClient: boolean
   private readonly formulaCandidateService: FormulaRecalculationPort
   private readonly formulaCoordinator: WorkbookFormulaCoordinator
+  private readonly formulaFunctions = new FormulaCustomFunctionRegistry()
+  private initialFormulaComputing: CalculationMode = CalculationMode.WHEN_EMPTY
+  private formulaReturnDependencyTree = false
+  private formulaDependencySettingsGeneration = 0
   private readonly formulaGraphs = new Map<string, { context: WorkbookFormulaContext; graph: FormulaDependencyGraph }>()
   private readonly formulaCachePublications = new Set<string>()
   private readonly stopModelSync: Array<() => void> = []
@@ -368,6 +379,7 @@ export class OfficeStudio {
   private readonly eventListenerErrors: ApiEventMap['EventListenerError'][] = []
 
   constructor(options: OfficeStudioOptions = {}) {
+    this.setInitialFormulaComputing(options.initialFormulaComputing ?? CalculationMode.WHEN_EMPTY)
     this.regionalSettings = new OfficeRegionalSettings(options.locale, options.region)
     this.pinia = createPinia()
     this.editor = useEditorStore(this.pinia)
@@ -408,17 +420,21 @@ export class OfficeStudio {
     this.formulaCoordinator = new WorkbookFormulaCoordinator(liveFormulaService, {
       read: id => this.getWorkbookModel(id), capture: id => this.captureWorkbookFormulaContext(id),
       current: context => this.workbookFormulaContextCurrent(context),
+      customFunctions: () => this.formulaFunctions.capture(),
       publish: (source, candidate, context) => this.publishWorkbookFormulaCaches(source, candidate, context),
       state: (id, state) => { if (!this.disposed && this.getWorkbookModel(id)) this.formulaTasks.set(id, state) },
       started: (context, generation, forceCalculation) => this.publishObserverEvent('FormulaCalculationStarted',
         () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, forceCalculation })),
       progress: (context, generation, progress) => this.publishObserverEvent('FormulaCalculationProgress',
         () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, progress: cloneModel(progress) })),
-      applied: (context, generation, modelRevision, candidate, source) => this.publishObserverEvent('FormulaCalculationResultApplied',
-        () => ({ unitId: context.documentId, baseRevision: context.modelRevision, modelRevision, historyGeneration: context.history.generation,
-          generation, requestId: candidate.requestId, recalculatedCells: cloneModel(candidate.recalculatedCells),
-          diagnostics: cloneModel(candidate.diagnostics), metrics: { ...candidate.metrics },
-          ...captureFormulaCalculationResult(candidate.workbook, candidate.recalculatedCells, source) })),
+      applied: (context, generation, modelRevision, candidate, source) => {
+        this.publishObserverEvent('FormulaCalculationResultApplied',
+          () => ({ unitId: context.documentId, baseRevision: context.modelRevision, modelRevision, historyGeneration: context.history.generation,
+            generation, requestId: candidate.requestId, recalculatedCells: cloneModel(candidate.recalculatedCells),
+            diagnostics: cloneModel(candidate.diagnostics), metrics: { ...candidate.metrics },
+            ...captureFormulaCalculationResult(candidate.workbook, candidate.recalculatedCells, source) }))
+        this.publishWorkbookFormulaDependencyTrees(context.documentId, modelRevision, generation)
+      },
       ended: (context, generation, status, error) => this.publishObserverEvent('FormulaCalculationEnded',
         () => ({ unitId: context.documentId, modelRevision: context.modelRevision, generation, status, ...(error ? { error: error.toJSON() } : {}) })),
     })
@@ -437,6 +453,16 @@ export class OfficeStudio {
           normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], initialSheet)))
     }
     this.registerBuiltinCommands()
+    const functionSubscription = this.formulaFunctions.onChanged(() => {
+      for (const id of [...this.workbooks.keys()]) {
+        if (this.disposed) break
+        this.formulaGraphs.delete(id)
+        this.formulaCoordinator.invalidate(id, this.getWorkbookRevision(id))
+        this.formulaCandidateService.cancel(id)
+        if (!this.disposed && this.getWorkbookModel(id)) this.scheduleWorkbookFormulas(id)
+      }
+    })
+    this.stopModelSync.push(() => functionSubscription.dispose())
     this.stopModelSync.push(
       watch(() => this.editor.history.isApplying, applying => {
         if (applying || this.disposed) return
@@ -501,7 +527,7 @@ export class OfficeStudio {
         if (event.action === 'undo' || event.action === 'redo' || event.action === 'clear') this.scheduleWorkbookFormulas(event.unitId)
       }, error => this.reportObserverError('FormulaCalculationEnded', error)),
     )
-    this.scheduleWorkbookFormulas(workbook.id!)
+    this.initializeWorkbookFormulas(workbook.id!)
     this.events.emit('LifeCycleChanged', { stage: 'ready' })
   }
 
@@ -550,6 +576,49 @@ export class OfficeStudio {
 
   getWorkbookIds(): string[] { this.assertAlive(); return [...this.workbooks.keys()] }
 
+  registerFormulaFunction(name: string, callback: IRegisterFunction, description?: FormulaCustomFunctionDescription): Disposable {
+    this.assertAlive(); return this.formulaFunctions.register(name, callback, description)
+  }
+  registerAsyncFormulaFunction(name: string, callback: IRegisterAsyncFunction, description?: FormulaCustomFunctionDescription): Disposable {
+    this.assertAlive(); return this.formulaFunctions.registerAsync(name, callback, description)
+  }
+  getFormulaCustomFunctions(): FormulaCustomFunctionSnapshot { this.assertAlive(); return this.formulaFunctions.capture() }
+  setInitialFormulaComputing(mode: CalculationMode): void {
+    this.assertAlive()
+    if (mode !== CalculationMode.FORCED && mode !== CalculationMode.WHEN_EMPTY && mode !== CalculationMode.NO_CALCULATION) {
+      throw new ComputeError('COMPUTE_INVALID_INPUT', '初始化公式计算模式无效。')
+    }
+    this.initialFormulaComputing = mode
+  }
+  setFormulaReturnDependencyTree(value: boolean): void {
+    this.assertAlive()
+    if (typeof value !== 'boolean') throw new ComputeError('COMPUTE_INVALID_INPUT', '公式依赖树回传设置必须为布尔值。')
+    if (this.formulaReturnDependencyTree !== value) {
+      this.formulaReturnDependencyTree = value
+      this.formulaDependencySettingsGeneration++
+    }
+  }
+
+  private publishWorkbookFormulaDependencyTrees(unitId: string, modelRevision: number, generation: number): void {
+    if (this.disposed || !this.formulaReturnDependencyTree || !this.getWorkbookModel(unitId)
+      || this.getWorkbookRevision(unitId) !== modelRevision || !this.readWorkbookFormulaGraph(unitId)) return
+    const context = this.captureWorkbookFormulaContext(unitId), settings = this.formulaDependencySettingsGeneration
+    const current = () => !this.disposed && this.formulaReturnDependencyTree && this.formulaDependencySettingsGeneration === settings
+      && this.workbookFormulaContextCurrent(context) && this.formulaTasks.units[unitId]?.generation === generation
+    // The calculation's own promise must settle before a query waits for it.
+    queueMicrotask(() => {
+      if (!current()) return
+      void new FormulaPublicQueryService(this).unit(unitId).then(result => {
+        if (!current()) return
+        this.publishObserverEvent('FormulaDependencyCalculationResultApplied',
+          () => ({ unitId, modelRevision, generation, result: cloneModel(result) }), current)
+        if (current()) this.publishObserverEvent('CommandExecuted', () => ({
+          id: 'formula.mutation.set-formula-dependency-calculation-result', unitId, kind: 'workbook', params: { result: cloneModel(result) },
+        }), current)
+      }).catch(error => { if (current()) this.reportObserverError('FormulaDependencyCalculationResultApplied', error) })
+    })
+  }
+
   /** Public query data is detached from the engine and bound to its exact
    * author/history/permission context. Map and Set never pass through JSON. */
   readWorkbookFormulaGraph(unitId: string): FormulaDependencyGraph | undefined {
@@ -573,7 +642,7 @@ export class OfficeStudio {
     this.assertAlive(); this.assertContentUnitIdentity('workbook', id)
     const modelRevision = this.getWorkbookRevision(id), history = this.editor.history.captureSavepoint(id)
     return { documentId: id, modelRevision, history, historyOwner: this.editor.history.units[id]!,
-      userId: this.currentUserId, region: this.regionalSettings.region.value }
+      userId: this.currentUserId, region: this.regionalSettings.region.value, customFunctionGeneration: this.formulaFunctions.generation }
   }
 
   private workbookFormulaContextCurrent(context: WorkbookFormulaContext): boolean {
@@ -582,13 +651,21 @@ export class OfficeStudio {
       && this.workbookRevisions.get(context.documentId) === context.modelRevision
       && history === context.historyOwner && history.generation === context.history.generation && history.revision === context.history.revision
       && this.currentUserId === context.userId && this.regionalSettings.region.value === context.region
+      && (context.customFunctionGeneration === undefined || context.customFunctionGeneration === this.formulaFunctions.generation)
   }
 
-  private scheduleWorkbookFormulas(id: string, previous?: WorkbookModel, forceCalculation = false): void {
+  private initializeWorkbookFormulas(id: string): void {
+    if (this.initialFormulaComputing === CalculationMode.NO_CALCULATION) return
+    const forced = this.initialFormulaComputing === CalculationMode.FORCED
+    this.scheduleWorkbookFormulas(id, undefined, forced, forced ? 'forced' : 'whenEmpty')
+  }
+
+  private scheduleWorkbookFormulas(id: string, previous?: WorkbookModel, forceCalculation = false,
+    initialCalculation?: 'forced' | 'whenEmpty'): void {
     const model = this.getWorkbookModel(id)
-    if (!model || model.calculationMode === 'manual' && !forceCalculation) return
+    if (!model || initialCalculation === undefined && model.calculationMode === 'manual' && !forceCalculation) return
     if (!forceCalculation && !model.sheets.some(sheet => Object.values(sheet.cells).some(cell => cell.formula || cell.metadata?.formulaSpillOwner))) return
-    void this.formulaCoordinator.request(id, { previous, forceCalculation }).catch(error => {
+    void this.formulaCoordinator.request(id, { previous, forceCalculation, initialCalculation }).catch(error => {
       if (!this.disposed) this.reportObserverError('FormulaCalculationEnded', error)
     })
   }
@@ -616,6 +693,7 @@ export class OfficeStudio {
     const id = workbook.id
     if (!id) throw new TypeError('工作簿候选缺少标识。')
     const context = this.captureWorkbookFormulaContext(id)
+    const customFunctions = this.formulaFunctions.capture()
     if (options.expectedRevision !== undefined && (!Number.isSafeInteger(options.expectedRevision) || options.expectedRevision !== context.modelRevision)
       || options.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(options.expectedHistoryGeneration)
         || options.expectedHistoryGeneration !== context.history.generation)) throw new ComputeError('COMPUTE_STALE_RESULT', '工作簿候选的模型或历史版本已失效')
@@ -623,6 +701,7 @@ export class OfficeStudio {
       this.assertAlive(); options.assertCurrent?.()
       if (options.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '工作簿候选已取消')
       if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '候选准备期间工作簿、历史宿主、用户或区域已变化')
+      customFunctions.assertCurrent()
     }
     assertCurrent()
     const candidate = cloneModel(workbook)
@@ -631,7 +710,7 @@ export class OfficeStudio {
     }
     const calculation = await this.formulaCandidateService.recalculate(candidate, { documentId: id, modelRevision: context.modelRevision,
       previous: options.previous, userId: context.userId, numberFormatLocale: context.region, signal: options.signal,
-      timeoutMs: options.timeoutMs, onProgress: options.onProgress })
+      timeoutMs: options.timeoutMs, onProgress: options.onProgress, customFunctions })
     assertCurrent()
     if (calculation.documentId !== id || calculation.modelRevision !== context.modelRevision || !this.formulaCandidateService.isCurrent(calculation)) {
       throw new ComputeError('COMPUTE_STALE_RESULT', '工作簿候选不属于当前公式请求')
@@ -971,7 +1050,7 @@ export class OfficeStudio {
     this.numericIndexService.setDocumentRevision(model.id!, 0)
     this.chartStatisticsService.setDocumentRevision(model.id!, 0)
     if (makeCurrent) this.activateWorkbook(model.id!)
-    this.scheduleWorkbookFormulas(model.id!)
+    this.initializeWorkbookFormulas(model.id!)
     this.events.emit('WorkbookCreated', { workbookId: model.id! })
     return model
   }
@@ -1505,11 +1584,12 @@ export class OfficeStudio {
             forceCalculation: explicitRecalculate, requestId: preparedCalculation.requestId })
           const calculation = preparedCalculation
           this.cacheWorkbookFormulaGraph({ documentId: id, modelRevision: publishedRevision, history: committed,
-            historyOwner: historyOwner!, userId, region }, calculation.graph)
+            historyOwner: historyOwner!, userId, region, customFunctionGeneration: this.formulaFunctions.generation }, calculation.graph)
           this.publishObserverEvent('FormulaCalculationResultApplied', () => ({ unitId: id, baseRevision, modelRevision: publishedRevision,
             historyGeneration: committed!.generation, generation, requestId: calculation.requestId,
             recalculatedCells: cloneModel(calculation.recalculatedCells), diagnostics: cloneModel(calculation.diagnostics), metrics: { ...calculation.metrics },
             ...captureFormulaCalculationResult(calculation.workbook, calculation.recalculatedCells, before) }))
+          this.publishWorkbookFormulaDependencyTrees(id, publishedRevision, generation)
           finishPreparedCalculation('applied')
         } else this.scheduleWorkbookFormulas(id, this.getWorkbookRevision(id) === publishedRevision ? before : undefined, explicitRecalculate)
       }
@@ -1971,6 +2051,7 @@ export class OfficeStudio {
     this.chartStatisticsService.dispose()
     this.slicerMemberQueryService.dispose()
     this.formulaCoordinator.dispose(); this.formulaCandidateService.dispose()
+    this.formulaFunctions.dispose()
     this.formulaGraphs.clear()
     this.formulaTasks.clear(); this.formulaTasks.$dispose()
     if (this.ownsComputeClient) this.computeClient.dispose()
@@ -2598,6 +2679,14 @@ export class OfficeStudio {
     this.registerCommand<{ unitId: string; mode: 'automatic' | 'manual' }, boolean>('sheet.command.set-calculation-mode', ({ unitId, mode }) => {
       if (mode !== 'automatic' && mode !== 'manual') throw new TypeError('Calculation mode must be automatic or manual')
       return this.commitWorkbook(unitId, 'Set calculation mode', (model) => { model.calculationMode = mode })
+    })
+    this.registerCommand<{ unitId: string; settings: IWorkbookCalculationSettings }, boolean>('sheet.command.set-workbook-calculation-settings', input => {
+      if (!input || !this.getWorkbookModel(input.unitId)) return false
+      const model = this.getWorkbookModel(input.unitId)!
+      try { for (const sheet of model.sheets) this.assertCanEditWorksheet(input.unitId, sheet.id) } catch { return false }
+      const settings = normalizeWorkbookCalculationSettings(input.settings)
+      if (equivalentModelData(normalizeWorkbookCalculationSettings(model.calculationSettings), settings)) return true
+      return this.commitWorkbook(input.unitId, '设置工作簿迭代计算', candidate => { candidate.calculationSettings = settings })
     })
     this.registerCommand<{ unitId: string }, boolean>('sheet.command.recalculate-workbook', ({ unitId }) => {
       this.executeFormulaCalculation(unitId); return true

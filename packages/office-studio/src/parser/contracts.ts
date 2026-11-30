@@ -51,6 +51,9 @@ export interface DocumentOfficeSourceDto {
 }
 
 export interface RawParserPayloadData extends Record<string, unknown> {
+  calculationMode?: 'automatic' | 'manual'
+  calculationSettings?: import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings
+  calculationSource?: { version: 1; xml: string }
   documentShapes?: import('../domain/document-shapes.ts').DocumentDrawingShapeDTO[]
   documentDrawingState?: import('../domain/document-shapes.ts').DocumentDrawingState
   documentWatermark?: DocumentWatermarkImportPayload

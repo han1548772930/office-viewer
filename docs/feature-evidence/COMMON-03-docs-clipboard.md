@@ -17,7 +17,7 @@
 - 工具栏、右键和原生 Ctrl/Cmd+C/X 共用选区序列化，系统剪贴板同时写入 `text/plain` 与 `text/html`。复用矩形表格的 TSV/HTML 和多图片序列化。末尾正好落在下一段起点时保留换行，避免带出下一段格式或 legacy 代码正文。部分代码复制只写选定源文本。复制要求可查看和可复制，剪切另需可编辑，并由文本、表格或图片命令判断实际锁及目标。
 - 纯文本写入降级或系统写入失败时保留待剪切内容。成功剪切通过现有 `doc.command.insert-text`、`doc.command.remove-image` 或 `doc.command.batch-images` 进入文档内容事务。原生回调在同一事件内写 DataTransfer，菜单使用异步 Clipboard API。异步结果校验文档、选区、活动宿主、历史世代、权限和选中对象，请求过期后不会覆盖新内容或恢复旧焦点。
 - 功能区、右键和原生事件共用粘贴入口。普通粘贴与原生 Ctrl/Cmd+V 默认保留源格式，Ctrl/Cmd+Shift+V 对下一次原生事件选择纯文本。各模式继续使用原有 `doc.command.paste-blocks`、`doc.command.insert-text` 与表格范围命令，代码源始终接收文本，富文本保留源强调与目标字符格式的行为沿用现有 planner。三种模式均通过内容提交写入模型和历史，快照保存读取提交后的文档模型。
-- 可替换控件沿用 `antdv-next` Ribbon、Menu 和 Input.TextArea，主题和弹层继续取统一 ConfigProvider。根据 [Antdv Next Menu 本地文档](../llm.md) 并对照安装中的 1.8.2，菜单使用已有 items、disabled 和 click 约定，画布 TextArea 只转发系统剪贴板事件。
+- 可替换控件沿用 `antdv-next` Ribbon、Menu 和 Input.TextArea，主题和弹层继续取统一 ConfigProvider。根据 [Antdv Next Menu 本地文档](../llm.md) 并对照安装中的 1.8.3，菜单使用已有 items、disabled 和 click 约定，画布 TextArea 只转发系统剪贴板事件。
 
 实现文件为 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue)、[DocumentCanvasViewport.vue](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue)、[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 和 [document-clipboard.ts](../../packages/office-studio/src/features/document/services/document-clipboard.ts)。本批新增 Workbench 与 Canvas 私有剪贴板事件，无公开 Facade 或文件格式改动。
 

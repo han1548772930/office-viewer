@@ -55,6 +55,6 @@
 - `sheet-smart-art-style-program.ts`将当前style label中的fillRef/lnRef/effectRef/fontRef解析到同一主题矩阵，支持phClr、有序color transforms、none/solid/gradient/pattern、线宽/虚线/端点/连接、effects/scene/sp3d字段。字体按latin/eastAsian/complex-script及真实脚本选择，已有作者文字覆盖仍优先。复杂主题图片关系、clrMap覆盖和全部物理effects仍须继续；存在数据字段或适配分支不作为最终等价证据。
 - 同步`applySheetSmartArtOperation`、`layoutSheetSmartArt`、matching cache、程序presentation、无native cache导入、Facade单次/update/async、UI/standalone及Canvas候选都显式传同一主题。主线`api/sheet-shape-commands.ts`同步取原作者主题，Docs命令由Docs子任务接同一helper；未新增domain作者字段。
 - 专用SmartArt Worker协议提升到2，request显式携带可克隆theme，context增加themeSignature；input序列化字节和估计工作预算包含主题。prepared结果校验作者、操作及主题三项签名，宿主/revision/user/selection仍复验；不兼容旧Worker1。必要structured-clone复制仍计量，不宣称零拷贝或达标。
-- 共享`SheetSmartArtPanel.vue`纠正Ant Tabs内容slot为`contentRender`/`item`。依据`docs/llm.md`和Context7返回的[官方Tabs文档](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/tabs/index.en-US.md)；Context7没有1.8.2独立索引，服务返回现行文档，未据此声称实际UI已运行。
+- 共享`SheetSmartArtPanel.vue`纠正Ant Tabs内容slot为`contentRender`/`item`。依据`docs/llm.md`和Context7返回的[官方Tabs文档](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/tabs/index.en-US.md)；Context7没有1.8.3独立索引，服务返回现行文档，未据此声称实际UI已运行。
 
 本主题续接限定23份SmartArt相关脚本只读语法及165处引用通过，productExecutions=0，diff通过。新增测试0，所有类型/构建/Worker/WASM/浏览器/Office/性能验证后置；原目录和根数量保持，所有65组仍未验收。后续程序/主题资源增量另列，不能用本快照覆盖它们。

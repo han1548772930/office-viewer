@@ -54,6 +54,7 @@ export interface UniverWorksheetData extends Record<string, unknown> {
   backgroundImage?: UniverWorksheetBackgroundImage
 }
 export interface UniverWorkbookData extends Record<string, unknown> {
+  calculationSettings?: import('../../domain/workbook-calculation.ts').IWorkbookCalculationSettings
   printSettings?: import('../../domain/sheet-print.ts').SheetPrintSettings
   watermark?: import('../../domain/sheet-watermark.ts').SheetWatermarkModel
   id: string

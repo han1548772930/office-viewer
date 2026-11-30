@@ -1199,6 +1199,7 @@ export interface WorkbookModel {
   /** Current native custom styles that have no verified editable catalog definition. */
   nativeTableThemes?: Record<string, SheetTableNativeStyleSource>
   calculationMode?: 'automatic' | 'manual'
+  calculationSettings?: import('./workbook-calculation.ts').IWorkbookCalculationSettings
   sheets: SpreadsheetSheet[]
   activeSheetId: string
   date1904: boolean

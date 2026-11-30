@@ -70,7 +70,7 @@ Rust parser 按 `sqref` 第一项恢复非默认基准，并读取视觉阈值�
 
 API 在提交前检查版本、查看权限、工作表编辑权限和旧/新范围权限，通过一次 `commitWorkbook(..., { recalculate: false })` 写入。no-op 返回 false，保留版本和历史；成功的规则编辑只有一个工作簿内容事务，不重算值缓存、不触发值验证或 `SheetValueChanged`。standalone 复用同一规划、验证和权限，开面板时捕获工作簿视图快照，拒绝过期提交。
 
-面板的 `submit` 回调返回 `SheetConditionalFormatSubmitResult`：接受时提供 changed；拒绝时提供 error。失败保持完整本地规则草稿并显示 Alert，解除命令取消后可重新提交。接受后才关闭；Drawer 使用安装版 `antdv-next 1.8.2` 的 `afterOpenChange` 回调 **prop**，不是同名 emit。关闭动画结束触发 `closed`，工作台在文档、编辑会话及其他弹窗状态允许时归还 Canvas 焦点。工作簿/工作表切换清理旧上下文。
+面板的 `submit` 回调返回 `SheetConditionalFormatSubmitResult`：接受时提供 changed；拒绝时提供 error。失败保持完整本地规则草稿并显示 Alert，解除命令取消后可重新提交。接受后才关闭；Drawer 使用安装版 `antdv-next 1.8.3` 的 `afterOpenChange` 回调 **prop**，不是同名 emit。关闭动画结束触发 `closed`，工作台在文档、编辑会话及其他弹窗状态允许时归还 Canvas 焦点。工作簿/工作表切换清理旧上下文。
 
 `conditional-format-rule-editor.ts` 深克隆未知根、style、config、threshold、icon 和 metadata 扩展；面板保留未编辑公式的原始文本与同语义 type / subType，支持 `highlightCell / formula` 和 `formula1=''`、公式保存在 value 的已有模型。未修改的导入公式可以保留当前 parser 尚不支持的语法，不能据此宣称该语法已可求值。新建或改写的公式必须通过共享 validator。归一化拒绝非法/部分非法规则 ranges；视图省略规则字段时，adapter 回退的模型规则也深克隆，避免输入与输出共享嵌套数组。
 
@@ -158,7 +158,7 @@ OfficeStudio 根注册、公共 index 导出及功能总清单由主任务维护
 
 `executeRibbon` 先前在分派格式刷前调用 `finishEdit`，会提交输入草稿，使后续 UI 判断失去当前输入状态。本批仅让原格式刷命令表绕过这个自动提交，其他命令沿原路径；成功后的 Canvas 焦点恢复复用 `editingKey/editComposing`，输入期间不会强制切回网格。程序化 OfficeStudio 激活/应用保留原行为；原“输入中程序化激活、composition Esc 保留草稿，取消编辑后再 Esc 取消刷子”浏览器草稿保留。
 
-[SheetMergeConfirmationDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetMergeConfirmationDialog.vue) 新增可选 UI 属性 `disabled?: boolean`，只传给 `Modal.okButtonProps.disabled`。全部调用方是 ExcelWorkbench 的普通 merge 与格式刷确认两个实例：仅格式刷传 `Boolean(editingKey) || editComposing`，普通 merge 省略属性，取消按钮沿原行为。`afterPainterClose` 在原 `nextTick` 中直接复用 `context.editing()`，取消关闭期间仍在输入或组字就不恢复 Canvas 焦点。本地已安装 `antdv-next` 1.8.2 的 `dist/modal/interface.d.ts:83` 确认 `okButtonProps?: ButtonProps`；[官方 Modal 文档][U18] 经 Context7 返回当前版，1.8.2 尚未索引，不能将当前文档视为固定版证据。
+[SheetMergeConfirmationDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetMergeConfirmationDialog.vue) 新增可选 UI 属性 `disabled?: boolean`，只传给 `Modal.okButtonProps.disabled`。全部调用方是 ExcelWorkbench 的普通 merge 与格式刷确认两个实例：仅格式刷传 `Boolean(editingKey) || editComposing`，普通 merge 省略属性，取消按钮沿原行为。`afterPainterClose` 在原 `nextTick` 中直接复用 `context.editing()`，取消关闭期间仍在输入或组字就不恢复 Canvas 焦点。本地已安装 `antdv-next` 1.8.3 的 `dist/modal/interface.d.ts:83` 确认 `okButtonProps?: ButtonProps`；[官方 Modal 文档][U18] 经 Context7 返回当前版，1.8.3 尚未索引，不能将当前文档视为固定版证据。
 
 [sheet-format-painter-commands.ts](../../packages/office-studio/src/api/sheet-format-painter-commands.ts) 的 cancel-confirmation 复用 cancel / set-OFF 的显式 unitId 归属语义：指定其他工作簿时返回 false，不清确认、源或内容历史；省略 unitId 的原全局取消确认用法保留。standalone UI 同样判断取消确认的源工作簿。正确取消只释放当前确认请求，ONCE / continuous 样本仍可用于下一目标；版本、源/目标权限、合并值验证、候选事务、selection undo/redo 和 FWorkbook.save / 内部重开均复用既有实现，没有改写模型或历史协议。
 

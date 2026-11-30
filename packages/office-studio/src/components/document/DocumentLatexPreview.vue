@@ -3,6 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { theme } from 'antdv-next'
 import { useI18n } from 'vue-i18n'
 import { layoutLatexFormula } from '../../features/document/latex/latex-layout'
+import { paintDocumentMath } from '../../features/document/latex/latex-math-raster'
 
 const props = withDefaults(defineProps<{ latex: string; label: string; width?: number; height?: number; fontSize?: number }>(), { width: 560, height: 112, fontSize: 20 })
 const { token } = theme.useToken(), { t } = useI18n({ useScope: 'global' })
@@ -21,6 +22,7 @@ function draw() {
     const margin = Math.min(12, height / 8), scale = Math.min(1, (width - 2 * margin) / Math.max(result.width, 1), (height - 2 * margin) / Math.max(result.height, 1))
     const x = (width / scale - result.width) / 2, baseline = (height / scale - result.height) / 2 + result.baseline
     context.scale(scale, scale); context.fillStyle = token.value.colorText; context.strokeStyle = token.value.colorText
+    if (result.math) paintDocumentMath(context, result.math.vector, token.value.colorText, x, baseline, result.math.fontSize)
     for (const primitive of result.primitives) {
       if (primitive.kind === 'text') { context.font = primitive.font; context.fillText(primitive.text, x + primitive.x, baseline + primitive.y) }
       else {

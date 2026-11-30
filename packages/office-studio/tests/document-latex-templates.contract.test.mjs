@@ -18,7 +18,7 @@ for (const entry of DOCUMENT_LATEX_TEMPLATES) {
     assert.ok(Number.isFinite(rendered.width) && rendered.width > 0)
     assert.ok(Number.isFinite(rendered.height) && rendered.height > 0)
     assert.ok(rendered.baseline > 0 && rendered.baseline < rendered.height)
-    assert.ok(rendered.primitives.length > 0)
+    assert.ok(rendered.math.vector.paints.length > 0)
     const result = insertDocumentLatexTemplate('', entry.id, 0, 0)
     assert.equal(result.value, entry.latex)
     assert.equal(result.selectionStart, entry.placeholderStart); assert.equal(result.selectionEnd, entry.placeholderEnd)

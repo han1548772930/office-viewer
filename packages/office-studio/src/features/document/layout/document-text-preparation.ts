@@ -8,6 +8,7 @@ import { layoutDocument } from './document-layout'
 import type { DocumentLayout } from './document-layout-types'
 import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
 import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
+import { DocumentMathPreparation } from '../latex/latex-math-preparation'
 
 export interface DocumentTextPreparationOptions {
   documentId: string
@@ -38,6 +39,7 @@ export class DocumentTextPreparation {
   private readonly shapes = new Map<string, DocumentShapedText | null>()
   private readonly pendingShapes = new Map<string, ShapingRequest>()
   private readonly activeShapeKeys = new Set<string>()
+  private readonly math = new DocumentMathPreparation()
   private fonts?: DocumentLoadedFontSet
   private residentBytes = 0
   private disposed = false
@@ -48,7 +50,7 @@ export class DocumentTextPreparation {
   measurer(base: LayoutMeasurer): LayoutMeasurer {
     return { ...base, font: font => this.fonts?.resolveFont(font) ?? base.font?.(font) ?? font,
       measure: (text, font, direction) => base.measure(text, this.fonts?.resolveFont(font) ?? font, direction),
-      bidi: (text, direction = 'auto') => this.paragraph(text, direction),
+      bidi: (text, direction = 'auto') => this.paragraph(text, direction), math: (source, display) => this.math.resolve(source, display),
       shape: (text, font, direction, context = { before: '', after: '' }) => this.shape(text, font, direction, context) }
   }
   private shape(text: string, font: string, direction: 'ltr' | 'rtl', context: DocumentShapingContext): DocumentShapedText | undefined {
@@ -96,9 +98,11 @@ export class DocumentTextPreparation {
     for (let pass = 0; pass < 32; pass++) {
       this.pending.clear()
       this.pendingShapes.clear()
+      this.math.begin()
       const candidate = create(measurer)
       this.assertCurrent(options)
-      if (!this.pending.size && !this.pendingShapes.size) return candidate
+      if (!this.pending.size && !this.pendingShapes.size && !this.math.hasPending) return candidate
+      if (this.math.hasPending) { await this.math.prepare(options); this.assertCurrent(options) }
       const requests = [...this.pending.values()]
       for (let start = 0; start < requests.length;) {
         this.assertCurrent(options)
@@ -156,7 +160,7 @@ export class DocumentTextPreparation {
     }
     throw new DocumentTextPreparationError('DOC_TEXT_LAYOUT_UNSTABLE', '动态字段与双向排版未在32轮内收敛。')
   }
-  clear(): void { this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
+  clear(): void { this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); if (this.ownsClient) this.client.dispose() }
 }
 

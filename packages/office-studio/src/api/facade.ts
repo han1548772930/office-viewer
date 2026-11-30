@@ -1,4 +1,5 @@
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
+import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { DocumentChartBuilder, FDocumentChart, insertDocumentChart, getDocumentCharts, getDocumentChart, type DocumentChartInfo } from './document-charts.ts'
 import { DOCUMENT_SEARCH_REPLACE_COMMAND, type DocumentSearchQuery, type DocumentSearchReplaceRequest, type DocumentSearchReplaceResult } from './document-search-commands.ts'
 import { findDocumentContentMatches, type DocumentContentSearchMatch, type DocumentContentSearchOptions } from '../features/document/services/document-content-search.ts'
@@ -659,6 +660,12 @@ export class FWorkbook {
     return this
   }
   getCalculationMode(): 'automatic' | 'manual' { return this.model().calculationMode ?? 'automatic' }
+  getCalculationSettings(): import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings {
+    return normalizeWorkbookCalculationSettings(this.model().calculationSettings)
+  }
+  setCalculationSettings(settings: import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings): boolean {
+    return this.api.executeCommandSync('sheet.command.set-workbook-calculation-settings', { unitId: this.id, settings })
+  }
   setCalculationMode(mode: 'automatic' | 'manual'): this {
     this.api.executeCommandSync('sheet.command.set-calculation-mode', { unitId: this.id, mode })
     return this

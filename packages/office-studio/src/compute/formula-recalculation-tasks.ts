@@ -23,8 +23,20 @@ export function validateFormulaRecalculationTask(value: unknown): asserts value 
     || typeof params.now !== 'number' || !Number.isFinite(params.now) || !Number.isFinite(new Date(params.now).getTime())
     || !Number.isSafeInteger(params.randomSeed) || Number(params.randomSeed) < 0 || Number(params.randomSeed) > 0xffff_ffff
     || params.numberFormatLocale !== undefined && (typeof params.numberFormatLocale !== 'string' || params.numberFormatLocale.length > 128)
-    || Object.keys(params).some(key => !['sourceCells', 'previousCells', 'maxCalculatedCells', 'userId', 'now', 'randomSeed', 'numberFormatLocale'].includes(key))) {
+    || params.initialCalculation !== undefined && params.initialCalculation !== 'forced' && params.initialCalculation !== 'whenEmpty'
+    || Object.keys(params).some(key => !['sourceCells', 'previousCells', 'maxCalculatedCells', 'userId', 'now', 'randomSeed', 'numberFormatLocale', 'customFunctions', 'initialCalculation'].includes(key))) {
     throw new ComputeError('COMPUTE_INVALID_INPUT', '公式上下文、时钟或快照计数无效')
+  }
+  if (params.customFunctions !== undefined) {
+    if (!Array.isArray(params.customFunctions) || params.customFunctions.length > 4096) throw new ComputeError('COMPUTE_INVALID_INPUT', '自定义公式目录无效')
+    const names = new Set<string>(), ids = new Set<number>()
+    for (const descriptor of params.customFunctions) {
+      if (!isRecord(descriptor) || typeof descriptor.name !== 'string' || !descriptor.name || descriptor.name.length > 255
+        || descriptor.name !== descriptor.name.toUpperCase() || !Number.isSafeInteger(descriptor.id) || Number(descriptor.id) < 1
+        || typeof descriptor.asynchronous !== 'boolean' || names.has(descriptor.name) || ids.has(Number(descriptor.id))
+        || Object.keys(descriptor).some(key => !['id', 'name', 'asynchronous'].includes(key))) throw new ComputeError('COMPUTE_INVALID_INPUT', '自定义公式标识、名称或异步类型无效')
+      names.add(descriptor.name); ids.add(Number(descriptor.id))
+    }
   }
 }
 export function readFormulaRecalculationOutput(value: unknown, task: FormulaRecalculationTask): FormulaRecalculationOutput | null {

@@ -109,6 +109,10 @@ export class FormulaPublicQueryService {
     return { trees, byAddress, check: () => { remaining(); for (const source of sources) source.check() } }
   }
   async all(timeout = 30_000): Promise<IFormulaDependencyTreeJson[]> { return (await this.snapshot(this.studio.getWorkbookIds(), timeout)).trees }
+  async unit(unitId: string, timeout = 30_000): Promise<IFormulaDependencyTreeJson[]> {
+    if (typeof unitId !== 'string' || !unitId.trim()) invalid('公式查询工作簿标识无效。')
+    return (await this.snapshot([unitId], timeout)).trees
+  }
   async cell(param: { unitId: string; sheetId: string; row: number; column: number }, timeout = 30_000): Promise<IFormulaDependencyTreeFullJson | undefined> {
     const query = ranges([{ unitId: param?.unitId, sheetId: param?.sheetId, range: { startRow: param?.row, endRow: param?.row, startColumn: param?.column, endColumn: param?.column } }])[0]!
     const snapshot = await this.snapshot([query.unitId], timeout), tree = snapshot.byAddress.get(addressKey(query.unitId, query.sheetId, param.row, param.column))

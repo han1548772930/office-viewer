@@ -21,6 +21,7 @@ export interface FormulaRecalculationParams {
   randomSeed: number
   numberFormatLocale?: string
   customFunctions?: FormulaCustomFunctionDescriptor[]
+  initialCalculation?: 'forced' | 'whenEmpty'
 }
 export interface FormulaRecalculationTask {
   kind: 'formulaRecalculation'

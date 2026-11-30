@@ -53,7 +53,7 @@ function picture(file: File) {
 onScopeDispose(() => imageTask?.abort())
 </script>
 <template>
-  <Drawer :open="open" title="SmartArt" :width="420" :mask="false" :keyboard="!composing" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="()=>{if(!composing)emit('close')}">
+  <Drawer :open="open" title="SmartArt" :size="420" :mask="false" :keyboard="!composing" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="()=>{if(!composing)emit('close')}">
     <Alert v-if="error||localError" type="error" :message="error||localError" show-icon />
     <Form layout="vertical" :disabled="disabled||imageBusy">
       <Tabs :items="[{key:'graphic',label:'创建图形'},{key:'layout',label:'布局'},{key:'style',label:'样式'},{key:'shape',label:'呈现对象'}]">

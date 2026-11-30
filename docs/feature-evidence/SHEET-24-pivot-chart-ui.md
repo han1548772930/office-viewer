@@ -78,7 +78,7 @@ OSS 参考：`E:\rust_test\univer`，v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3
 - 主 Modal 关闭的 Canvas 焦点由 session owner/current host 判断，嵌套标签 Modal 使用 Ant 的 trigger focus 恢复。已编写 Escape/重读/主题/输入草稿保留的浏览器场景，没有运行结果。
 - 本批新增和修改的可替换 UI 均使用 antdv-next：Modal、Tabs、Form/FormItem、Button、Select、Input、Checkbox、Alert；字段列表由布局容器组成。主题通过已有统一 ConfigProvider 与 `theme.useToken()` 适配。Canvas 内核和现有输入桥不在本批改动范围，不能据此声称全项目已迁移验收。
 
-Context7 已用于 Tabs items/content、forceRender、destroyOnHidden 与 Checkbox API 资料。后续精确版本查询遇到 `Monthly quota reached`，继续静态对照本地 antdv-next 1.8.2 的 [Tabs 类型](../../node_modules/.pnpm/antdv-next@1.8.2_vue@3.5.45_typescript@6.0.3_/node_modules/antdv-next/dist/tabs/index.d.ts)；没有因此引入其他组件库或原生可替换控件。
+Context7 已用于 Tabs items/content、forceRender、destroyOnHidden 与 Checkbox API 资料。后续精确版本查询遇到 `Monthly quota reached`，继续静态对照本地 antdv-next 1.8.3 的 [Tabs 类型](../../node_modules/.pnpm/antdv-next@1.8.3_vue@3.5.45_typescript@6.0.3_/node_modules/antdv-next/dist/tabs/index.d.ts)；没有因此引入其他组件库或原生可替换控件。
 
 ## 本批文件与接口
 

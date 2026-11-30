@@ -52,7 +52,7 @@
 | [SheetBorderSelector.vue](../../packages/office-studio/src/components/spreadsheet/SheetBorderSelector.vue)：`.border-preset / .border-color-field / .border-style-field` | 24×24px 预设在 grid 中居中；颜色字段读取同一 controlHeightSM，线型 Select 保持 small。选中背景与库 hover 分别控制，hover 时库状态规则优先 | 保持现有颜色与线型命令；明暗主题下 24/30px token 对应的实际字段矩形草稿未运行 |
 | [SlicerQuickStylePicker.vue](../../packages/office-studio/src/components/spreadsheet/SlicerQuickStylePicker.vue)：`.slicer-quick-styles / .slicer-quick-style / .slicer-quick-sample` | Button 高 66px、padding 8px；样例已有 border-box，100% 尺寸对应内容区；3px 列表 padding 容纳 2px outline+1px offset，完整样式名由 Tooltip 承载 | 本轮没有新的明确尺寸修项；default Button 的 hover/disabled 仍需实际主题测量，Pro 交互验收沿用 SHEET-25 |
 
-已静态核对安装的 antdv-next 1.8.2 `dist/button/buttonHelper.js`：文本节点会生成带 classes.content 的 span，普通预览 VNode 保持原节点。数字格式 caption/箭头、边框预览和切片器样例按真实子节点布局，不存在统一的 `.ant-btn-content` 包装。五个专用组件均从当前 ConfigProvider token 取得颜色；没有发现额外明暗主题选择器覆盖它们。按钮的自定义背景/颜色仍与库状态选择器参与同一 CSS 级联，实际 disabled/hover 结果未作浏览器验证。
+已静态核对安装的 antdv-next 1.8.3 `dist/button/buttonHelper.js`：文本节点会生成带 classes.content 的 span，普通预览 VNode 保持原节点。数字格式 caption/箭头、边框预览和切片器样例按真实子节点布局，不存在统一的 `.ant-btn-content` 包装。五个专用组件均从当前 ConfigProvider token 取得颜色；没有发现额外明暗主题选择器覆盖它们。按钮的自定义背景/颜色仍与库状态选择器参与同一 CSS 级联，实际 disabled/hover 结果未作浏览器验证。
 
 本项目用 `antdv-next Button/Form/Select/Tooltip` 和 Canvas 输入桥承载现有功能，预览为本地 CSS/SVG；不复制上游 React 控件或声称像素一致。切片器 Pro 的完整功能证据、模型/历史/保存协议沿用既有 SHEET-25 记录，本批未新增功能完成结论。
 
@@ -89,7 +89,7 @@
 
 库的 variant 样式对各侧应用 lineWidth / lineType，text 模式只将颜色改为 transparent；旧颜色箭头的分隔侧规则不等于其他各侧宽度为零。前述共享 Ribbon 在其自身 border:0 上增加单侧 1px 的静态中心差，不能直接当作颜色控件的实测结果。本次没有运行 CSS 或 DOM 测量，颜色箭头的实际中心仍由统一浏览器用例验收。
 
-快捷下拉的 disabled 原来作为未声明属性落在根 div 上，未到达内部 Button。[RibbonItem.vue](../../packages/office-studio/src/platform/ribbon/RibbonItem.vue) 继续统一传递 disabled、阻止不可用命令并关闭失效弹层；本轮只补专有组件的接收与控件状态，没有增加第二套权限判断。安装的 antdv-next 1.8.2 [Button](../../node_modules/antdv-next/dist/button/button.js) 与 [variant 样式](../../node_modules/antdv-next/dist/button/style/variant.js) 确认了 disabled 优先级及 colorTextDisabled 的使用。Context7 查询因月度配额不可用，未取得在线库文档，依据来自本地文档和安装源码。
+快捷下拉的 disabled 原来作为未声明属性落在根 div 上，未到达内部 Button。[RibbonItem.vue](../../packages/office-studio/src/platform/ribbon/RibbonItem.vue) 继续统一传递 disabled、阻止不可用命令并关闭失效弹层；本轮只补专有组件的接收与控件状态，没有增加第二套权限判断。安装的 antdv-next 1.8.3 [Button](../../node_modules/antdv-next/dist/button/button.js) 与 [variant 样式](../../node_modules/antdv-next/dist/button/style/variant.js) 确认了 disabled 优先级及 colorTextDisabled 的使用。Context7 查询因月度配额不可用，未取得在线库文档，依据来自本地文档和安装源码。
 
 既有弹层草稿新增 1 个真实 QuickDropdownPicker 用例，在明暗主题下检查全部 5 个原生 Button 的 disabled 属性，调用原生 click 时没有 insert，解除禁用后选择仍发布原 action。颜色箭头继续由既有 [Ribbon 组件草稿](../../packages/office-studio/tests/ribbon-component.browser.test.mjs) 检查 LTR/RTL、classic/grid、toolbar/More 的中心与命中；水平中心容差为 0.05px。两个草稿文件均未运行，颜色禁用态的实际样式仍未验收。
 

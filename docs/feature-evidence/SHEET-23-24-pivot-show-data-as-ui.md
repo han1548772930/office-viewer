@@ -59,7 +59,7 @@ UI 基准字段始终传 report-local ID；重名标签额外显示行/列和 ID
 - 输入、选择、按钮、反馈、Modal、Form/FormItem、RadioGroup 等可替换控件均使用 antdv-next；共享控件使用 Ant Select/Alert/Button。样式通过统一 ConfigProvider、theme token 与 CSS vars，未新增其他组件库或原生表单桥。
 - composition capture 期间禁用提交、导航和关闭；compositionend 等 nextTick 接收最后文字。测试草稿仅合成事件，不证明 Windows 原生 IME。
 - 夹具含真实 ExcelWorkbench/Canvas 背景。关闭面板的测试目标是恢复其 Ant 启动按钮，嵌套目标是 Ant 字段操作按钮；不能将夹具结果称为 production Ribbon/Canvas 焦点已验证。
-- 前批 Context7 查询已遇到 Monthly quota reached，继续静态对照已有 antdv-next 1.8.2 类型/实现；本批没有据此增加 SDK、组件库或额外原生交互控件。
+- 前批 Context7 查询已遇到 Monthly quota reached，继续静态对照已有 antdv-next 1.8.3 类型/实现；本批没有据此增加 SDK、组件库或额外原生交互控件。
 
 ## 本批文件与接口
 

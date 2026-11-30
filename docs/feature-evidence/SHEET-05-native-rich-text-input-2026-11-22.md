@@ -72,7 +72,7 @@ interface SheetCellTextEditOperation {
 
 `SpreadsheetCanvas.vue` 捕获 beforeinput / input / composition / selection / focus / keydown，AutoComplete 按会话 key，Input → TextArea 切换及延迟 blur / focus 有会话保护。`SheetFormulaBar.vue` 过滤名称框，空闲 focus 开始首个会话时保留原 textarea 与 pointer / IME 选区；结束或替换已有会话后才换 key，不在 begin 的 nextTick 中覆盖 pointer 后续选区。
 
-涉及的 AutoComplete、Input / TextArea、Button、Tooltip 和 Alert 都来自 `antdv-next`，保留统一 ConfigProvider / theme token。安装版为 1.8.2；组件与最小原生桥的事件依据来自安装版源码及 Context7 返回的 TextArea composition / nativeElement、Input 原生事件透传与 AutoComplete change / select 文档。Context7 可用的对应文档版本为 1.8.0，不能替代安装版或浏览器验证。未核验真实明暗主题、焦点恢复或系统输入法。
+涉及的 AutoComplete、Input / TextArea、Button、Tooltip 和 Alert 都来自 `antdv-next`，保留统一 ConfigProvider / theme token。安装版为 1.8.3；组件与最小原生桥的事件依据来自安装版源码及 Context7 返回的 TextArea composition / nativeElement、Input 原生事件透传与 AutoComplete change / select 文档。Context7 可用的对应文档版本为 1.8.0，不能替代安装版或浏览器验证。未核验真实明暗主题、焦点恢复或系统输入法。
 
 ## 5. 已落盘文件与测试草稿
 

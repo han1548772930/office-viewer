@@ -16,6 +16,7 @@ import type { PublicSheetPrintLayoutConfig } from './sheet-print-public.ts'
 import type { ComputeErrorData, ComputeProgress } from '../compute/protocol.ts'
 import type { FormulaRecalculationCandidate } from '../features/formula/formula-recalculation-service.ts'
 import type { ISetFormulaCalculationResultMutation } from './formula-results.ts'
+import type { IFormulaDependencyTreeJson } from './formula-public-contract.ts'
 
 export interface Disposable {
   dispose(): void
@@ -25,6 +26,7 @@ export interface ApiEventMap {
   FormulaCalculationStarted: { unitId: string; modelRevision: number; generation: number; forceCalculation: boolean }
   FormulaCalculationProgress: { unitId: string; modelRevision: number; generation: number; progress: ComputeProgress }
   FormulaCalculationEnded: { unitId: string; modelRevision: number; generation: number; status: 'applied' | 'cancelled' | 'failed'; error?: ComputeErrorData }
+  FormulaDependencyCalculationResultApplied: { unitId: string; modelRevision: number; generation: number; result: IFormulaDependencyTreeJson[] }
   FormulaCalculationResultApplied: { unitId: string; baseRevision: number; modelRevision: number; historyGeneration: number;
     generation: number; requestId: string; recalculatedCells: FormulaRecalculationCandidate['recalculatedCells'];
     diagnostics: FormulaRecalculationCandidate['diagnostics']; metrics: FormulaRecalculationCandidate['metrics'] } & ISetFormulaCalculationResultMutation
@@ -86,6 +88,7 @@ export class FEventName {
   readonly FormulaCalculationStarted = 'FormulaCalculationStarted'
   readonly FormulaCalculationProgress = 'FormulaCalculationProgress'
   readonly FormulaCalculationEnded = 'FormulaCalculationEnded'
+  readonly FormulaDependencyCalculationResultApplied = 'FormulaDependencyCalculationResultApplied'
   readonly FormulaCalculationResultApplied = 'FormulaCalculationResultApplied'
   readonly BeforeSheetPrintOpen = 'BeforeSheetPrintOpen'
   readonly SheetPrintOpen = 'SheetPrintOpen'

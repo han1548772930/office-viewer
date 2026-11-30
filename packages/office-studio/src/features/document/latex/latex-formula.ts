@@ -8,7 +8,7 @@ import { getDocumentContentControls, transformContentControlsForBlockEdit } from
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 
 import type { LatexFormula, LatexFormulaMode } from './latex-types'
-import { parseLatexFormula } from './latex-parser'
+import { compileDocumentMath } from './latex-mathjax'
 export type { LatexFormula, LatexFormulaMode, LatexNode, LatexTextStyle, LatexAccent, LatexMetrics, LatexPrimitive, LatexLayout } from './latex-types'
 export { assertLatexFormulaSource, LatexFormulaError, parseLatexFormula } from './latex-parser'
 export { layoutLatexFormula, latexFormulaDrawCommands, type LatexLayoutOptions } from './latex-layout'
@@ -28,19 +28,26 @@ export const DOCUMENT_LATEX_ATOM = '\uFFFC'
 export const DOCUMENT_LATEX_RANGE_KIND = 'univer-docs-latex-formula'
 export function createLatexFormulaRun(latex: string, mode: LatexFormulaMode = 'inline', style: Partial<DocumentRun> = {}): DocumentRun {
   validateLatexFormulaMode(mode)
-  parseLatexFormula(latex)
+  const mathml = documentLatexMathmlSource(latex, mode)
   const run = createRun(DOCUMENT_LATEX_ATOM, style)
-  run.metadata = { ...run.metadata, latexFormula: { latex, mode, version: 1 } satisfies LatexFormula }
+  run.metadata = { ...run.metadata, latexFormula: { latex, mode, version: 1, mathml } satisfies LatexFormula }
   return run
+}
+
+/** The exact source/mode proof allows Office export to reject stale MathML. */
+export function documentLatexMathmlSource(source: string, mode: LatexFormulaMode): NonNullable<LatexFormula['mathml']> {
+  validateLatexFormulaMode(mode)
+  return { version: 1, engine: 'mathjax', engineVersion: '4.1.3', source, mode, xml: compileDocumentMath(source, mode === 'block').mathml }
 }
 
 export function getLatexFormula(run: DocumentRun): LatexFormula | undefined {
   const value = run.metadata?.latexFormula
   if (run.text !== DOCUMENT_LATEX_ATOM || !value || typeof value !== 'object') return undefined
   const formula = value as Partial<LatexFormula>
-  return typeof formula.latex === 'string' && (formula.mode === 'inline' || formula.mode === 'block') && formula.version === 1
-    ? { latex: formula.latex, mode: formula.mode, version: 1 }
-    : undefined
+  if (typeof formula.latex !== 'string' || formula.mode !== 'inline' && formula.mode !== 'block' || formula.version !== 1) return undefined
+  const proof = formula.mathml, mathml = proof && proof.version === 1 && proof.engine === 'mathjax' && proof.engineVersion === '4.1.3'
+    && proof.source === formula.latex && proof.mode === formula.mode && typeof proof.xml === 'string' ? proof : undefined
+  return { latex: formula.latex, mode: formula.mode, version: 1, ...(mathml ? { mathml } : {}) }
 }
 
 /** Imported IDs survive edits/reopen. A copied run receives its own range ID. */
@@ -113,11 +120,11 @@ export function assertLatexFormulaSelectionEditable(model: DocumentModel, select
 }
 
 export function updateLatexFormula(model: DocumentModel, runId: string, latex: string): boolean {
-  parseLatexFormula(latex)
   const item = getLatexFormulas(model).find(item => item.runId === runId)
   if (!item) return false
   assertLatexFormulaSelectionEditable(model, { anchor: { ...item.target, offset: item.startOffset }, focus: { ...item.target, offset: item.endOffset } })
-  item.run.metadata = { ...item.run.metadata, latexFormula: { ...item.formula, latex } }
+  const mathml = documentLatexMathmlSource(latex, item.formula.mode)
+  item.run.metadata = { ...item.run.metadata, latexFormula: { ...item.formula, latex, mathml } }
   return true
 }
 
@@ -132,7 +139,7 @@ export function createLatexFormulaBlock(latex: string, style: Partial<DocumentRu
 export function insertLatexFormula(model: DocumentModel, selection: DocumentSelection, latex: string, mode: LatexFormulaMode = 'inline', marks: RunPatch = {}): DocumentPoint {
   validateLatexFormulaMode(mode)
   validateDocumentRunPatch(marks)
-  parseLatexFormula(latex)
+  compileDocumentMath(latex, mode === 'block')
   if (selection.tableSelection) throw new RangeError('公式需要单元格内的文字选区或插入位置')
   const { start, end } = orderedSelection(model, selection)
   if (!sameTarget(start, end)) throw new RangeError('公式插入暂时要求在同一段落内选择内容。')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Checkbox, Divider, Drawer, Empty, Form, FormItem, Input, List, ListItem, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
+import { Alert, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio'
 import { OfficeServerPlugin } from '../office-server-plugin'
@@ -152,7 +152,7 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
 </script>
 
 <template>
-  <Drawer :open="open" title="协作与版本" :width="460" :styles="{ body: { padding: token.paddingLG + 'px' } }" @update:open="emit('update:open', $event)">
+  <Drawer :open="open" title="协作与版本" :size="460" :styles="{ body: { padding: token.paddingLG + 'px' } }" @update:open="emit('update:open', $event)">
     <Alert v-if="error" type="error" :message="error" show-icon closable @close="error = ''" />
     <p><Tag :color="state?.status === 'ready' ? 'success' : state?.status === 'conflict' || state?.status === 'error' ? 'error' : 'default'">{{ statusLabel }}</Tag></p>
     <Form v-if="!state || state.status === 'closed'" :model="form" layout="vertical" @finish="run(connect)">
@@ -179,9 +179,18 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <Button :disabled="busy || !policy?.capabilities.edit" @click="conflictChoice = 'local'">以当前内容合并</Button>
       </Space>
       <Divider title-placement="start">历史版本</Divider>
-      <List size="small" :data-source="visibleVersions">
-        <template #renderItem="{ item }"><ListItem><span>{{ revisionLabel(item) }}</span><template #actions><Button size="small" :disabled="busy || !policy?.capabilities.view" @click="previewVersion(item.revision)">预览</Button><Button size="small" :disabled="busy || !policy?.capabilities.view" @click="run(() => compareVersion(item.revision))">对比</Button><Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="restoreTarget = { unitId, revision: item.revision }">恢复</Button></template></ListItem></template>
-      </List>
+      <Listy :items="visibleVersions" row-key="revision" :row-hoverable="false">
+        <template #itemRender="item">
+          <Flex align="center" justify="space-between" :gap="8" wrap>
+            <span>{{ revisionLabel(item) }}</span>
+            <Space wrap>
+              <Button size="small" :disabled="busy || !policy?.capabilities.view" @click="previewVersion(item.revision)">预览</Button>
+              <Button size="small" :disabled="busy || !policy?.capabilities.view" @click="run(() => compareVersion(item.revision))">对比</Button>
+              <Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="restoreTarget = { unitId, revision: item.revision }">恢复</Button>
+            </Space>
+          </Flex>
+        </template>
+      </Listy>
       <Pagination v-if="versions.length > 10" v-model:current="versionPage" :page-size="10" :total="versions.length" :show-size-changer="false" size="small" />
       <Button v-if="historyHasMore" :loading="historyLoading" :disabled="busy" @click="run(loadMoreHistory)">加载更早版本</Button>
       <Empty v-if="!versions.length" description="暂无历史版本" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
@@ -194,13 +203,31 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <FormItem label="与历史版本比较" name="comparisonRevision"><Select v-model:value="comparisonRevision" :disabled="busy" :options="versions.map(item => ({ value: item.revision, label: '版本 ' + item.revision }))" /></FormItem>
         <Button html-type="submit" :disabled="busy || comparisonRevision === undefined || !policy?.capabilities.view">查看版本差异</Button>
       </Form>
-      <List size="small" :data-source="jobs">
-        <template #renderItem="{ item }"><ListItem><div><span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobLabels[item.status] }}</span><Progress v-if="item.total" :percent="Math.min(100, Math.round(item.completed / item.total * 100))" size="small" /><p v-if="item.error">{{ item.error.message }}</p></div><template #actions><Button v-if="item.status === 'queued' || item.status === 'running'" size="small" :disabled="busy" @click="run(() => cancelJob(item))">取消</Button><Button v-if="item.status === 'succeeded' && item.kind.kind === 'revisionDiff'" size="small" :disabled="busy || !policy?.capabilities.view" @click="viewComparison(item)">查看</Button><Button v-if="item.status === 'succeeded'" size="small" :disabled="busy || !policy?.capabilities.export" @click="run(() => downloadResult(item))">下载结果</Button></template></ListItem></template>
-      </List>
+      <Listy :items="jobs" row-key="jobId" :row-hoverable="false">
+        <template #itemRender="item">
+          <Flex align="center" justify="space-between" :gap="8" wrap>
+            <div :style="{ minWidth: 0, flex: '1 1 160px' }">
+              <span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobLabels[item.status] }}</span>
+              <Progress v-if="item.total" :percent="Math.min(100, Math.round(item.completed / item.total * 100))" size="small" />
+              <p v-if="item.error">{{ item.error.message }}</p>
+            </div>
+            <Space wrap>
+              <Button v-if="item.status === 'queued' || item.status === 'running'" size="small" :disabled="busy" @click="run(() => cancelJob(item))">取消</Button>
+              <Button v-if="item.status === 'succeeded' && item.kind.kind === 'revisionDiff'" size="small" :disabled="busy || !policy?.capabilities.view" @click="viewComparison(item)">查看</Button>
+              <Button v-if="item.status === 'succeeded'" size="small" :disabled="busy || !policy?.capabilities.export" @click="run(() => downloadResult(item))">下载结果</Button>
+            </Space>
+          </Flex>
+        </template>
+      </Listy>
       <Divider title-placement="start">文档评论</Divider>
-      <List size="small" :data-source="comments">
-        <template #renderItem="{ item }"><ListItem><div><p>{{ item.body }}</p><span :style="{ color: token.colorTextSecondary }">{{ item.userId }} · {{ item.resolved ? '已解决' : '未解决' }}</span></div><template #actions><Button size="small" :disabled="busy || !canWriteComment" @click="run(() => resolveComment(item))">{{ item.resolved ? '重新打开' : '解决' }}</Button></template></ListItem></template>
-      </List>
+      <Listy :items="comments" row-key="commentId" :row-hoverable="false">
+        <template #itemRender="item">
+          <Flex align="center" justify="space-between" :gap="8" wrap>
+            <div :style="{ minWidth: 0, flex: '1 1 160px' }"><p>{{ item.body }}</p><span :style="{ color: token.colorTextSecondary }">{{ item.userId }} · {{ item.resolved ? '已解决' : '未解决' }}</span></div>
+            <Button size="small" :disabled="busy || !canWriteComment" @click="run(() => resolveComment(item))">{{ item.resolved ? '重新打开' : '解决' }}</Button>
+          </Flex>
+        </template>
+      </Listy>
       <Form :model="{ comment }" layout="vertical" @finish="run(postComment)"><FormItem label="添加文档评论" name="comment"><Input.TextArea v-model:value="comment" :disabled="busy || !canWriteComment" :maxlength="100000" :auto-size="{ minRows: 2, maxRows: 6 }" /></FormItem><Button html-type="submit" :disabled="busy || !canWriteComment || !comment.trim()">发送评论</Button></Form>
     </template>
     <Divider v-if="plugin" /><Button v-if="plugin" :disabled="busy" @click="disconnectAll">退出服务连接</Button>

@@ -10,7 +10,7 @@ const query=ref(''),filter=ref('all'),entries=computed(()=>[...props.shapes].rev
 function hostLabel(shape:DocumentDrawingShapeDTO){const host=shape.placement.host;return !host?'正文':host.kind==='story'?`${host.sectionId} · ${({header:'页眉',footer:'页脚',firstPageHeader:'首页页眉',firstPageFooter:'首页页脚',evenPageHeader:'偶数页页眉',evenPageFooter:'偶数页页脚'})[host.story]}`:host.kind==='note'?`${host.noteKind==='footnote'?'脚注':'尾注'} ${host.noteId}`:`${host.noteKind==='footnote'?'脚注':'尾注'} · 分隔内容`}
 </script>
 <template>
-  <Drawer :open="open" title="对象列表" :width="360" :mask="false" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="emit('close')">
+  <Drawer :open="open" title="对象列表" :size="360" :mask="false" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="emit('close')">
     <Form layout="vertical"><FormItem label="搜索对象"><Input v-model:value="query" allow-clear /></FormItem><FormItem label="筛选"><Select v-model:value="filter" :options="[{value:'all',label:'全部形状'},{value:'hidden',label:'隐藏形状'},{value:'locked',label:'不可选择形状'}]" /></FormItem></Form>
     <Empty v-if="!entries.length" description="没有匹配的形状" />
     <section v-for="shape in entries" :key="shape.id" class="doc-shape-object">

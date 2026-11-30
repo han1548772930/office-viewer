@@ -5,6 +5,7 @@ import type { ComputeProgress } from '../../compute/protocol.ts'
 import type { HistorySavepoint } from '../../platform/history/history-types.ts'
 import type { FormulaRecalculationCandidate, SubmitFormulaRecalculationOptions } from './formula-recalculation-service.ts'
 import type { WorkbookFormulaTaskState } from './formula-task-store.ts'
+import type { FormulaCustomFunctionSnapshot } from './formula-custom-functions.ts'
 
 export interface FormulaRecalculationPort {
   recalculate(workbook: WorkbookModel, options: SubmitFormulaRecalculationOptions): Promise<FormulaRecalculationCandidate>
@@ -21,11 +22,13 @@ export interface WorkbookFormulaContext {
   historyOwner: object
   userId: string
   region: string
+  customFunctionGeneration?: number
 }
 export interface WorkbookFormulaHost {
   read(documentId: string): WorkbookModel | undefined
   capture(documentId: string): WorkbookFormulaContext
   current(context: WorkbookFormulaContext): boolean
+  customFunctions?(): FormulaCustomFunctionSnapshot
   publish(source: WorkbookModel, candidate: FormulaRecalculationCandidate, context: WorkbookFormulaContext): number
   state(documentId: string, state: WorkbookFormulaTaskState): void
   started(context: WorkbookFormulaContext, generation: number, forceCalculation: boolean): void
@@ -54,11 +57,13 @@ export class WorkbookFormulaCoordinator {
   private disposed = false
   constructor(private readonly service: FormulaRecalculationPort, private readonly host: WorkbookFormulaHost) {}
 
-  request(documentId: string, options: { previous?: WorkbookModel; forceCalculation?: boolean } = {}): Promise<void> {
+  request(documentId: string, options: { previous?: WorkbookModel; forceCalculation?: boolean;
+    initialCalculation?: 'forced' | 'whenEmpty' } = {}): Promise<void> {
     if (this.disposed) return Promise.reject(new ComputeError('COMPUTE_DISPOSED', '公式计算宿主已释放'))
     const source = this.host.read(documentId)
     if (!source) return Promise.reject(new ComputeError('COMPUTE_STALE_RESULT', '工作簿已关闭'))
     const context = this.host.capture(documentId)
+    const customFunctions = this.host.customFunctions?.()
     const previous = this.tasks.get(documentId)
     if (previous && this.host.current(previous.context) && !options.forceCalculation) return previous.promise
     previous?.controller.abort()
@@ -77,6 +82,7 @@ export class WorkbookFormulaCoordinator {
       const check = () => {
         if (this.disposed || controller.signal.aborted || this.tasks.get(documentId) !== task) throw new ComputeError('COMPUTE_CANCELLED', '公式计算已取消')
         if (!this.host.current(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式计算的文档、历史、用户或区域设置已变化')
+        customFunctions?.assertCurrent()
       }
       try {
         check()
@@ -86,6 +92,7 @@ export class WorkbookFormulaCoordinator {
         check()
         const candidate = await this.service.recalculate(task.source, { documentId, modelRevision: context.modelRevision,
           userId: context.userId, numberFormatLocale: context.region, previous: previousWorkbook, signal: controller.signal,
+          customFunctions, initialCalculation: options.initialCalculation,
           onProgress: progress => {
             if (!this.host.current(context) || controller.signal.aborted || this.tasks.get(documentId) !== task) return
             this.host.state(documentId, { generation, modelRevision: context.modelRevision, status: 'calculating',

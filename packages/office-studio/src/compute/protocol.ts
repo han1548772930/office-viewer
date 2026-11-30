@@ -9,6 +9,7 @@ import type { FormulaRecalculationOutput, FormulaRecalculationTask } from './for
 import type { DocumentBidiOutput, DocumentBidiTask } from './document-bidi-protocol.ts'
 import type { DocumentShapingOutput, DocumentShapingTask } from './document-shaping-protocol.ts'
 import type { FormulaCustomCallPacket, FormulaCustomResultPacket, FormulaCustomTransportMetrics } from './formula-custom-protocol.ts'
+import type { FormulaBatchTask, FormulaBatchOutput } from './formula-batch-protocol.ts'
 export type { DocumentBidiOutput, DocumentBidiParams, DocumentBidiTask } from './document-bidi-protocol.ts'
 export type { DocumentShapingOutput, DocumentShapingParams, DocumentShapingTask, DocumentShapingVariation } from './document-shaping-protocol.ts'
 export type { FormulaRecalculationOutput, FormulaRecalculationTask, FormulaRecalculationParams, FormulaWorkbookSnapshot } from './formula-workbook-protocol.ts'
@@ -44,7 +45,7 @@ export interface FilterTask extends NumericColumn {
   kind: 'filter'; rowCount: number; operators: Uint8Array
   lower: Float64Array; upper: Float64Array; match: 'all' | 'any'
 }
-export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | DocumentBidiTask | DocumentShapingTask
+export type ComputeTask = AggregateTask | SortTask | FilterTask | ChartStatisticsTask | SlicerMembersTask | CheckboxCellsTask | ValidationListQueryTask | FormulaNumericTask | FormulaRecalculationTask | FormulaBatchTask | DocumentBidiTask | DocumentShapingTask
 export type ComputeErrorCode =
   | 'COMPUTE_INVALID_INPUT' | 'COMPUTE_MEMORY_LIMIT' | 'COMPUTE_UNSUPPORTED_TYPE'
   | 'COMPUTE_WASM_LOAD_FAILED' | 'COMPUTE_WASM_API_MISSING' | 'COMPUTE_PROTOCOL_MISMATCH'
@@ -54,10 +55,16 @@ export type ComputeErrorCode =
 
 export interface ComputeErrorData { code: ComputeErrorCode; message: string; details?: string }
 export interface ComputeContext { requestId: string; documentId: string; modelRevision: number }
+export interface FormulaCalculationProgress {
+  totalFormulasToCalculate: number; completedFormulasCount: number
+  totalArrayFormulasToCalculate: number; completedArrayFormulasCount: number
+  formulaCycleIndex: number; stage: number
+}
 export interface ComputeProgress extends ComputeContext {
   type: 'progress'; phase: 'initializing' | 'computing' | 'completed'
   ratio: number; processed: number; total: number
   unit: 'values' | 'rows' | 'merge-writes' | 'jobs' | 'cells'
+  formula?: FormulaCalculationProgress
 }
 export type ComputeWorkerProgress = Omit<ComputeProgress, keyof ComputeContext> & { context: WasmTaskControl }
 export interface NumericStatistics {
@@ -69,7 +76,7 @@ export interface NumericStatistics {
 }
 export interface AggregateOutput { kind: 'aggregate'; statistics: NumericStatistics }
 export interface IndexOutput { kind: 'sort' | 'filter'; indices: Uint32Array }
-export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | DocumentBidiOutput | DocumentShapingOutput
+export type ComputeOutput = AggregateOutput | IndexOutput | ChartStatisticsOutput | SlicerMembersOutput | CheckboxCellsOutput | ValidationListQueryOutput | FormulaNumericOutput | FormulaRecalculationOutput | FormulaBatchOutput | DocumentBidiOutput | DocumentShapingOutput
 export interface ComputeMetrics {
   elapsedMs: number; inputBytes: number; estimatedPeakBytes: number
   boundary: BoundaryCopyStats; transport: WorkerTransportStats

@@ -1,5 +1,8 @@
+import type { DocumentMathVector } from './latex-mathjax-types'
+
 export type LatexFormulaMode = 'inline' | 'block'
-export interface LatexFormula { latex: string; mode: LatexFormulaMode; version: 1 }
+export interface LatexMathmlSource { version: 1; engine: 'mathjax'; engineVersion: '4.1.3'; source: string; mode: LatexFormulaMode; xml: string }
+export interface LatexFormula { latex: string; mode: LatexFormulaMode; version: 1; mathml?: LatexMathmlSource }
 export type LatexTextStyle = 'roman' | 'bold' | 'italic' | 'sans' | 'monospace'
 export type LatexAccent = 'hat' | 'bar' | 'vec' | 'dot' | 'ddot' | 'overline' | 'underline' | 'overbrace'
 export type LatexNode =
@@ -18,4 +21,4 @@ export interface LatexMetrics { width: number; height: number; baseline: number 
 export type LatexPrimitive =
   | { kind: 'text'; x: number; y: number; text: string; font: string }
   | { kind: 'line'; x1: number; y1: number; x2: number; y2: number; width: number }
-export interface LatexLayout extends LatexMetrics { primitives: LatexPrimitive[] }
+export interface LatexLayout extends LatexMetrics { primitives: LatexPrimitive[]; math?: { vector: DocumentMathVector; fontSize: number } }

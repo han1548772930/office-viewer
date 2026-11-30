@@ -83,7 +83,7 @@ function draftInputs(): HTMLInputElement[] {
 }
 function refreshDraftFields(force = false) {
   if (!custom.value) return
-  // ColorPicker 1.8.2 exposes no raw channel-draft or input refs. These are its own
+  // ColorPicker 1.8.3 exposes no raw channel-draft or input refs. These are its own
   // Input/InputNumber controls; the narrow query supplies labels and validates partial edits.
   const inputs = draftInputs(), labels = format.value === 'hex' ? ['HEX'] : format.value === 'rgb' ? ['R', 'G', 'B'] : ['H', 'S', 'B']
   inputs.forEach((input, index) => {

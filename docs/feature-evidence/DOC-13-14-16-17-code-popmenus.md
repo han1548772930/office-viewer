@@ -131,7 +131,7 @@ Code 桌面浮动区为字体、语言、More 三个 Ant 触发控件，移动�
 
 状态：**未验收**。从 Insert 与结构上下文继续追踪后，本次只修改 CodePanel、StructuredBlockPanel、原浏览器草稿和本证据。相对第 7 节交接时的组件版本，生产新增 5 行、删除 2 行；常驻、扩展、溢出和上下文根增量均为 0。
 
-实际版本来自本项目 `node_modules/antdv-next/package.json:4` 的 `1.8.2`。已安装的 `dist/modal/interface.d.ts:68/70/112` 声明 afterClose、afterOpenChange 函数 props 和 focusTriggerAfterClose；`dist/modal/Modal.js:286/290/441` 声明对应 props，165–207 行的 restProps 将两个生命周期函数传给 Dialog，525 行的 emits 仅为 ok/cancel/update:open。上述路径都位于 `node_modules/antdv-next`。Context7 返回的 [Modal API](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/modal/index.en-US.md) 同样区分 props 与事件，但文档索引没有覆盖 1.8.2，返回 main 文档不能作为本项目安装版本验证。
+实际版本来自本项目 `node_modules/antdv-next/package.json:4` 的 `1.8.3`。已安装的 `dist/modal/interface.d.ts:68/70/112` 声明 afterClose、afterOpenChange 函数 props 和 focusTriggerAfterClose；`dist/modal/Modal.js:286/290/441` 声明对应 props，165–207 行的 restProps 将两个生命周期函数传给 Dialog，525 行的 emits 仅为 ok/cancel/update:open。上述路径都位于 `node_modules/antdv-next`。Context7 返回的 [Modal API](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/modal/index.en-US.md) 同样区分 props 与事件，但文档索引没有覆盖 1.8.3，返回 main 文档不能作为本项目安装版本验证。
 
 [DocumentCodeBlockPanel.vue](../../packages/office-studio/src/components/document/DocumentCodeBlockPanel.vue) 将原事件监听改为 `:after-close` / `:after-open-change`，让现有 closed 事件和字体/语言/缩进的初始焦点函数接到真实动画生命周期；[DocumentStructuredBlockPanel.vue](../../packages/office-studio/src/components/document/DocumentStructuredBlockPanel.vue) 同样使用 afterClose 函数 prop。两者关闭默认旧触发器焦点归还，由现有 Workbench 的 closeStructureDialog 核对目标后恢复 Canvas 输入。原 composition-change、命令、候选、权限、撤销重做和保存链路继续复用，Vue 事件签名、公开 API、领域模型与 Worker/WASM 协议没有增量。
 

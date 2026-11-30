@@ -1,19 +1,21 @@
-use crate::model::{
-    AnchorCellPayload, BorderPayload, CellPayload, ChartCachedPointPayload,
-    ChartDrawingPayload, ChartPayload, ChartSeriesCachePayload, ChartSeriesPayload,
-    ChartSeriesStylePayload, DataValidationPayload, DataValidationRangePayload, DimensionPayload,
-    DocumentCommentPayload, DocumentCommentTargetPayload, DocumentModel,
-    DocumentPayload, DocumentSectionLayoutPayload, DocumentStoryReferencePayload, DocumentDormantStoryOwnerPayload,
-    FontPayload, FreezePanePayload, HyperlinkPayload, LocalDefinedNamePayload,
-    ParseEnvelope, ParseFailure, ParserDiagnostics, ProtectionPayload, RangePayload,
-    RichTextRunPayload, SCHEMA_VERSION, SheetPayload, StyleLossPayload, StylePayload,
-    WorkbookPayload, WorkbookPropertiesPayload,
-};
-use crate::validation_sidecar::ValidationSidecar;
-use crate::sparkline_sidecar::SparklineSidecar;
-use crate::pivot_sidecar::PivotSidecar;
 use crate::conditional_format_sidecar::ConditionalFormatSidecar;
-use duke_pages::{BlockDetails, BlockType, DocNode, DocumentBlock, StructuredDocument, build_doc_model, extract_document_review, parse_doc, parse_document_model};
+use crate::model::{
+    AnchorCellPayload, BorderPayload, CellPayload, ChartCachedPointPayload, ChartDrawingPayload,
+    ChartPayload, ChartSeriesCachePayload, ChartSeriesPayload, ChartSeriesStylePayload,
+    DataValidationPayload, DataValidationRangePayload, DimensionPayload, DocumentCommentPayload,
+    DocumentCommentTargetPayload, DocumentDormantStoryOwnerPayload, DocumentModel, DocumentPayload,
+    DocumentSectionLayoutPayload, DocumentStoryReferencePayload, FontPayload, FreezePanePayload,
+    HyperlinkPayload, LocalDefinedNamePayload, ParseEnvelope, ParseFailure, ParserDiagnostics,
+    ProtectionPayload, RangePayload, RichTextRunPayload, SCHEMA_VERSION, SheetPayload,
+    StyleLossPayload, StylePayload, WorkbookPayload, WorkbookPropertiesPayload,
+};
+use crate::pivot_sidecar::PivotSidecar;
+use crate::sparkline_sidecar::SparklineSidecar;
+use crate::validation_sidecar::ValidationSidecar;
+use duke_pages::{
+    BlockDetails, BlockType, DocNode, DocumentBlock, StructuredDocument, build_doc_model,
+    extract_document_review, parse_doc, parse_document_model,
+};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 use rxls::{Cell, Workbook};
@@ -63,41 +65,79 @@ fn parse_document_impl(
 ) -> Result<ParseEnvelope, ParseFailure> {
     let is_docx = format == "docx";
     let mut watermark_restoration = if is_docx {
-        let mut original = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| ParseFailure::office_file(error.to_string()))?;
-        crate::document_watermark::restore(&mut original).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current DOCX author watermark", Some(details),
-        ))?
-    } else { crate::document_watermark::DocumentWatermarkRestoration::default() };
+        let mut original = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .map_err(|error| ParseFailure::office_file(error.to_string()))?;
+        crate::document_watermark::restore(&mut original).map_err(|details| {
+            ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve the current DOCX author watermark",
+                Some(details),
+            )
+        })?
+    } else {
+        crate::document_watermark::DocumentWatermarkRestoration::default()
+    };
     // Proven project drawings are removed once from a detached package before
     // the one Duke parse. Every later story reader sees exactly the same input.
-    let watermark_input = watermark_restoration.sanitized_package.as_deref().unwrap_or(bytes);
-    let mut shape_restoration = if is_docx { crate::document_shapes::prepare(watermark_input).map_err(ParseFailure::office_file)? }
-        else { crate::document_shapes::Restoration::default() };
-    let document_input = shape_restoration.sanitized_package.as_deref().unwrap_or(watermark_input);
+    let watermark_input = watermark_restoration
+        .sanitized_package
+        .as_deref()
+        .unwrap_or(bytes);
+    let mut shape_restoration = if is_docx {
+        crate::document_shapes::prepare(watermark_input).map_err(ParseFailure::office_file)?
+    } else {
+        crate::document_shapes::Restoration::default()
+    };
+    // The package owns bytes borrowed by Duke and the ZIP readers. Detach it
+    // from the restoration state, which later receives reconstructed text.
+    let shape_package = shape_restoration.sanitized_package.take();
+    let document_input = shape_package.as_deref().unwrap_or(watermark_input);
     // DOC defaults and content share one complete conversion. Reading defaults
     // must not call parse_doc/parse_document_model a second time.
     let doc_package = if format == "doc" {
         Some(parse_doc(bytes).map_err(ParseFailure::office_file)?)
-    } else { None };
+    } else {
+        None
+    };
     // Keep the one native DOCX package through SDT projection, so nested runs
     // resolve the owning story's links/media without parsing the file twice.
-    let docx_package = if is_docx { Some(duke_pages::parse_docx(document_input).map_err(ParseFailure::office_file)?) } else { None };
+    let docx_package = if is_docx {
+        Some(duke_pages::parse_docx(document_input).map_err(ParseFailure::office_file)?)
+    } else {
+        None
+    };
     let mut source_model = match doc_package.as_ref().or(docx_package.as_ref()) {
         Some(package) => build_doc_model(package),
         None => parse_document_model(bytes).map_err(ParseFailure::office_file)?,
     };
     let mut archive = if matches!(format.as_str(), "docx" | "odt") {
-        Some(zip::ZipArchive::new(std::io::Cursor::new(document_input)).map_err(|error| ParseFailure::office_file(error.to_string()))?)
-    } else { None };
+        Some(
+            zip::ZipArchive::new(std::io::Cursor::new(document_input))
+                .map_err(|error| ParseFailure::office_file(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
-    let custom_xml_parts = archive.as_mut().filter(|_| is_docx).map(crate::document_custom_xml::read).transpose()
-        .map_err(ParseFailure::office_file)?.flatten();
+    let custom_xml_parts = archive
+        .as_mut()
+        .filter(|_| is_docx)
+        .map(crate::document_custom_xml::read)
+        .transpose()
+        .map_err(ParseFailure::office_file)?
+        .flatten();
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         crate::document_format_sidecar::restore_numbering_with_extensions(&mut source_model, zip)
     } else {
         let mut restoration = crate::document_format_sidecar::NumberingRestoration::default();
-        restoration.definitions = source_model.metadata.numbering_definitions.as_ref().map(serde_json::to_value).transpose().map_err(|error| ParseFailure::office_file(error.to_string()))?;
+        restoration.definitions = source_model
+            .metadata
+            .numbering_definitions
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| ParseFailure::office_file(error.to_string()))?;
         restoration
     };
     format_warnings.append(&mut numbering_restoration.warnings);
@@ -105,30 +145,55 @@ fn parse_document_impl(
         match crate::document_format_sidecar::read_word_wrap(zip) {
             Ok(wrap) => wrap,
             Err(error) => {
-                format_warnings.push(format!("DOCX paragraph style properties could not be restored: {error}"));
+                format_warnings.push(format!(
+                    "DOCX paragraph style properties could not be restored: {error}"
+                ));
                 crate::document_format_sidecar::ParagraphWordWrap::default()
             }
         }
-    } else { crate::document_format_sidecar::ParagraphWordWrap::default() };
+    } else {
+        crate::document_format_sidecar::ParagraphWordWrap::default()
+    };
     let mut office_source = archive.as_mut().filter(|_| is_docx).and_then(|zip| {
         let (resources, warnings) = crate::document_format_sidecar::read_office_source(zip);
         format_warnings.extend(warnings);
         resources
     });
     if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        let legacy_origins = crate::document_format_sidecar::read_legacy_origins(zip)
-            .map_err(|error| ParseFailure::office_file(format!("DOCX declared legacy source could not be retained: {error}")))?;
+        let legacy_origins =
+            crate::document_format_sidecar::read_legacy_origins(zip).map_err(|error| {
+                ParseFailure::office_file(format!(
+                    "DOCX declared legacy source could not be retained: {error}"
+                ))
+            })?;
         for origin in &legacy_origins {
-            for error in &origin.resource_errors { format_warnings.push(format!("Historical {:?} source resource: {error}", origin.format)); }
+            for error in &origin.resource_errors {
+                format_warnings.push(format!(
+                    "Historical {:?} source resource: {error}",
+                    origin.format
+                ));
+            }
         }
-        if let Some(source) = &mut office_source { source.legacy_origins = legacy_origins; }
+        if let Some(source) = &mut office_source {
+            source.legacy_origins = legacy_origins;
+        }
     }
     let mut default_style = if is_docx {
-        match crate::document_format_sidecar::read_document_default_style(office_source.as_ref(), &paragraph_wrap) {
+        match crate::document_format_sidecar::read_document_default_style(
+            office_source.as_ref(),
+            &paragraph_wrap,
+        ) {
             Ok(style) => Some(style),
-            Err(error) => { format_warnings.push(format!("DOCX document defaults could not be resolved: {error}")); None },
+            Err(error) => {
+                format_warnings.push(format!(
+                    "DOCX document defaults could not be resolved: {error}"
+                ));
+                None
+            }
         }
-    } else { None };
+    } else {
+        None
+    };
     if let Some(package) = doc_package.as_ref() {
         let defaults = crate::document_format_sidecar::read_doc_default_style(bytes, &package);
         office_source = Some(defaults.source);
@@ -137,83 +202,196 @@ fn parse_document_impl(
         format_warnings.extend(defaults.warnings);
     } else if format == "odt" {
         if let Some(zip) = archive.as_mut() {
-            let defaults = crate::document_format_sidecar::read_odt_default_style(&source_model, zip);
+            let defaults =
+                crate::document_format_sidecar::read_odt_default_style(&source_model, zip);
             office_source = Some(defaults.source);
             default_style = defaults.default_style;
             format_warnings.extend(defaults.warnings);
         }
     }
-    if let Some(origin) = office_source.as_ref().and_then(|source| source.origin.as_ref()) {
-        office_io_common::document_legacy_source::validate_origin(origin)
-            .map_err(|error| ParseFailure::office_file(format!("Original Office source exceeds its contract: {error}")))?;
+    if let Some(origin) = office_source
+        .as_ref()
+        .and_then(|source| source.origin.as_ref())
+    {
+        office_io_common::document_legacy_source::validate_origin(origin).map_err(|error| {
+            ParseFailure::office_file(format!(
+                "Original Office source exceeds its contract: {error}"
+            ))
+        })?;
     }
     let story_style_sheet = if is_docx {
         match crate::document_format_sidecar::read_document_style_sheet(office_source.as_ref()) {
             Ok(sheet) => sheet,
-            Err(error) => { format_warnings.push(format!("DOCX story styles could not be resolved: {error}")); duke_pages::parse::ParsedStyleSheet::empty() },
+            Err(error) => {
+                format_warnings.push(format!("DOCX story styles could not be resolved: {error}"));
+                duke_pages::parse::ParsedStyleSheet::empty()
+            }
         }
-    } else { duke_pages::parse::ParsedStyleSheet::empty() };
-    let story_owners = if let (Some(package), Some(zip)) = (docx_package.as_ref(), archive.as_mut().filter(|_| is_docx)) {
-        crate::document_story_owners::restore(&mut source_model, package, zip, &story_style_sheet).map_err(ParseFailure::office_file)?
-    } else { crate::document_story_owners::Restoration::default() };
+    } else {
+        duke_pages::parse::ParsedStyleSheet::empty()
+    };
+    let story_owners = if let (Some(package), Some(zip)) =
+        (docx_package.as_ref(), archive.as_mut().filter(|_| is_docx))
+    {
+        crate::document_story_owners::restore(&mut source_model, package, zip, &story_style_sheet)
+            .map_err(ParseFailure::office_file)?
+    } else {
+        crate::document_story_owners::Restoration::default()
+    };
     format_warnings.extend(story_owners.warnings);
-    let native_story_owner_source = (!story_owners.retained.is_empty()).then(||serde_json::json!({"version":1,"unmapped":story_owners.retained}));
-    let mut native_notes = crate::document_notes::read(docx_package.as_ref().or(doc_package.as_ref()), &mut source_model, &story_style_sheet)
-        .map_err(|error| ParseFailure::office_file(format!("Native note settings and special stories could not be retained: {error}")))?;
-    let mut document = crate::document_block_extraction::extract_with_resources(&mut source_model, docx_package.as_ref().or(doc_package.as_ref()), &story_style_sheet);
-    if let Some(package)=docx_package.as_ref(){
-        crate::document_shapes::restore_text_documents(&mut shape_restoration,&mut source_model,package,&story_style_sheet).map_err(ParseFailure::office_file)?;
+    let native_story_owner_source = (!story_owners.retained.is_empty())
+        .then(|| serde_json::json!({"version":1,"unmapped":story_owners.retained}));
+    let mut native_notes = crate::document_notes::read(
+        docx_package.as_ref().or(doc_package.as_ref()),
+        &mut source_model,
+        &story_style_sheet,
+    )
+    .map_err(|error| {
+        ParseFailure::office_file(format!(
+            "Native note settings and special stories could not be retained: {error}"
+        ))
+    })?;
+    let mut document = crate::document_block_extraction::extract_with_resources(
+        &mut source_model,
+        docx_package.as_ref().or(doc_package.as_ref()),
+        &story_style_sheet,
+    );
+    if let Some(package) = docx_package.as_ref() {
+        crate::document_shapes::restore_text_documents(
+            &mut shape_restoration,
+            &mut source_model,
+            package,
+            &story_style_sheet,
+        )
+        .map_err(ParseFailure::office_file)?;
         format_warnings.append(&mut shape_restoration.warnings);
     }
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
-        let table_warnings = crate::document_table_sidecar::restore(&mut document, &source_model, archive.as_mut().filter(|_| is_docx))
-            .map_err(|error| ParseFailure::office_file(format!("Native document tables could not be retained: {error}")))?;
+        let table_warnings = crate::document_table_sidecar::restore(
+            &mut document,
+            &source_model,
+            archive.as_mut().filter(|_| is_docx),
+        )
+        .map_err(|error| {
+            ParseFailure::office_file(format!(
+                "Native document tables could not be retained: {error}"
+            ))
+        })?;
         document.warnings.extend(table_warnings);
     }
     let mut native_field_source = None;
     if is_docx || format == "doc" {
-        let warnings = crate::document_paragraph_source::restore(&mut document, &source_model, archive.as_mut().filter(|_| is_docx))
-            .map_err(|error| ParseFailure::office_file(format!("Native paragraph provenance could not be retained: {error}")))?;
+        let warnings = crate::document_paragraph_source::restore(
+            &mut document,
+            &source_model,
+            archive.as_mut().filter(|_| is_docx),
+        )
+        .map_err(|error| {
+            ParseFailure::office_file(format!(
+                "Native paragraph provenance could not be retained: {error}"
+            ))
+        })?;
         document.warnings.extend(warnings);
-        crate::document_format_sidecar::restore_paragraphs(&mut document, &source_model, &paragraph_wrap);
+        crate::document_format_sidecar::restore_paragraphs(
+            &mut document,
+            &source_model,
+            &paragraph_wrap,
+        );
     }
     if is_docx {
-        crate::document_format_sidecar::restore_numbering_details(&mut document, &numbering_restoration);
-        let field_identities = archive.as_mut().map(crate::document_text_fields::read_identities).transpose()
-            .map_err(|error| ParseFailure::office_file(format!("DOCX native field identities could not be retained: {error}")))?.unwrap_or_default();
-        let restoration = crate::document_text_fields::restore(&mut document, &source_model, &field_identities);
+        crate::document_format_sidecar::restore_numbering_details(
+            &mut document,
+            &numbering_restoration,
+        );
+        let field_identities = archive
+            .as_mut()
+            .map(crate::document_text_fields::read_identities)
+            .transpose()
+            .map_err(|error| {
+                ParseFailure::office_file(format!(
+                    "DOCX native field identities could not be retained: {error}"
+                ))
+            })?
+            .unwrap_or_default();
+        let restoration =
+            crate::document_text_fields::restore(&mut document, &source_model, &field_identities);
         document.warnings.extend(restoration.warnings);
         native_field_source = restoration.source;
     }
-    native_notes.restore_references(&mut document, &source_model, &story_style_sheet)
-        .map_err(|error| ParseFailure::office_file(format!("Native note references could not be retained: {error}")))?;
-    crate::document_shapes::restore_markers(&mut document,&source_model,&shape_restoration).map_err(ParseFailure::office_file)?;
+    native_notes
+        .restore_references(&mut document, &source_model, &story_style_sheet)
+        .map_err(|error| {
+            ParseFailure::office_file(format!(
+                "Native note references could not be retained: {error}"
+            ))
+        })?;
+    crate::document_shapes::restore_markers(&mut document, &source_model, &shape_restoration)
+        .map_err(ParseFailure::office_file)?;
     let bookmark_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        crate::document_bookmarks::restore(&document, &source_model, zip).map_err(ParseFailure::office_file)?
-    } else { crate::document_bookmarks::Restoration::default() };
+        crate::document_bookmarks::restore(&document, &source_model, zip)
+            .map_err(ParseFailure::office_file)?
+    } else {
+        crate::document_bookmarks::Restoration::default()
+    };
     document.warnings.extend(bookmark_restoration.warnings);
-    let native_bookmark_source = (!bookmark_restoration.unmapped.is_empty()).then(|| serde_json::json!({"version":1,"unmapped":bookmark_restoration.unmapped}));
+    let native_bookmark_source = (!bookmark_restoration.unmapped.is_empty())
+        .then(|| serde_json::json!({"version":1,"unmapped":bookmark_restoration.unmapped}));
     let native_content_controls = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         let restoration = crate::document_content_controls::restore(&document, &source_model, zip)
-            .map_err(|error| ParseFailure::office_file(format!("Native content controls could not be retained: {error}")))?;
+            .map_err(|error| {
+                ParseFailure::office_file(format!(
+                    "Native content controls could not be retained: {error}"
+                ))
+            })?;
         document.warnings.extend(restoration.warnings);
         (!restoration.controls.is_empty()).then_some(restoration.controls)
-    } else { None };
-    let note_scope = crate::document_paragraph_source::canonical_scope(&source_model).map_err(ParseFailure::office_file)?;
-    let body_part = source_model.metadata.source_part_names.as_ref().and_then(|names| names.get("document")).map(String::as_str).unwrap_or("word/document.xml");
-    let document_note_columns = native_notes.settings.footnote.as_ref().and_then(|settings| settings.properties.column_count);
-    let mut section_notes = source_model.metadata.sections.iter().flatten().map(|section|
-        crate::document_notes::read_section(section.section_properties_xml.as_deref(), &note_scope, body_part, document_note_columns)
-    ).collect::<Result<Vec<_>, _>>().map_err(ParseFailure::office_file)?;
-    for (_, _, warnings) in &mut section_notes { document.warnings.append(warnings); }
+    } else {
+        None
+    };
+    let note_scope = crate::document_paragraph_source::canonical_scope(&source_model)
+        .map_err(ParseFailure::office_file)?;
+    let body_part = source_model
+        .metadata
+        .source_part_names
+        .as_ref()
+        .and_then(|names| names.get("document"))
+        .map(String::as_str)
+        .unwrap_or("word/document.xml");
+    let document_note_columns = native_notes
+        .settings
+        .footnote
+        .as_ref()
+        .and_then(|settings| settings.properties.column_count);
+    let mut section_notes = source_model
+        .metadata
+        .sections
+        .iter()
+        .flatten()
+        .map(|section| {
+            crate::document_notes::read_section(
+                section.section_properties_xml.as_deref(),
+                &note_scope,
+                body_part,
+                document_note_columns,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ParseFailure::office_file)?;
+    for (_, _, warnings) in &mut section_notes {
+        document.warnings.append(warnings);
+    }
     document.warnings.append(&mut native_notes.warnings);
     document.warnings.extend(format_warnings);
     insert_section_breaks(&mut document, &source_model);
     insert_paragraph_breaks(&mut document, &source_model);
     let mut review = extract_document_review(&source_model);
-    let comment_warnings = crate::document_format_sidecar::restore_sdt_comment_targets(&source_model, &mut review.comments, &document);
+    let comment_warnings = crate::document_format_sidecar::restore_sdt_comment_targets(
+        &source_model,
+        &mut review.comments,
+        &document,
+    );
     document.warnings.extend(comment_warnings);
     let mut diagnostics = ParserDiagnostics::document(&document);
     diagnostics.capabilities.extend([
@@ -221,16 +399,31 @@ fn parse_document_impl(
         "columnBreaks".into(),
         "sectionBreaks".into(),
     ]);
-    if default_style.is_some() { diagnostics.capabilities.push("documentDefaultStyle".into()); }
+    if default_style.is_some() {
+        diagnostics.capabilities.push("documentDefaultStyle".into());
+    }
     let mut stories = std::collections::HashMap::new();
     let mut story_reference = |part: &str, kind: &Option<String>, header| {
-        let story = stories.entry(part.to_owned()).or_insert_with(|| archive.as_mut().filter(|_| is_docx).and_then(|zip| match crate::story_fields::read_story(zip, part, &story_style_sheet) {
-            Ok(story) => story,
-            Err(error) => { diagnostics.warnings.push(format!("DOCX story {part} could not be restored: {error}")); None },
-        }));
+        let story = stories.entry(part.to_owned()).or_insert_with(|| {
+            archive.as_mut().filter(|_| is_docx).and_then(|zip| {
+                match crate::story_fields::read_story(zip, part, &story_style_sheet) {
+                    Ok(story) => story,
+                    Err(error) => {
+                        diagnostics
+                            .warnings
+                            .push(format!("DOCX story {part} could not be restored: {error}"));
+                        None
+                    }
+                }
+            })
+        });
         DocumentStoryReferencePayload {
-            part_name: part.into(), reference_type: kind.clone(),
-            page_fields: story.as_ref().map(|s| s.fields.iter().map(|f| f.field.clone()).collect()).unwrap_or_else(|| page_fields_for_story_nodes(&source_model, part, header)),
+            part_name: part.into(),
+            reference_type: kind.clone(),
+            page_fields: story
+                .as_ref()
+                .map(|s| s.fields.iter().map(|f| f.field.clone()).collect())
+                .unwrap_or_else(|| page_fields_for_story_nodes(&source_model, part, header)),
             story_text: story.clone(),
         }
     };
@@ -242,61 +435,153 @@ fn parse_document_impl(
         .iter()
         .zip(section_notes)
         .map(|(section, (note_properties, suppress_endnotes, _))| {
-            let (margin_header, margin_footer) =
-                story_distances(section.section_properties_xml.as_deref().unwrap_or_default());
+            let (margin_header, margin_footer) = story_distances(
+                section
+                    .section_properties_xml
+                    .as_deref()
+                    .unwrap_or_default(),
+            );
             Ok(DocumentSectionLayoutPayload {
                 margin_header,
                 margin_footer,
                 start_node_index: section.start_node_index,
                 section_properties_xml: section.section_properties_xml.clone(),
-                header_sections: section.header_sections.iter().map(|r| story_reference(&r.part_name, &r.reference_type, true)).collect(),
-                footer_sections: section.footer_sections.iter().map(|r| story_reference(&r.part_name, &r.reference_type, false)).collect(),
+                header_sections: section
+                    .header_sections
+                    .iter()
+                    .map(|r| story_reference(&r.part_name, &r.reference_type, true))
+                    .collect(),
+                footer_sections: section
+                    .footer_sections
+                    .iter()
+                    .map(|r| story_reference(&r.part_name, &r.reference_type, false))
+                    .collect(),
                 note_properties,
                 suppress_endnotes,
-                geometry: section_geometry::read(section.section_properties_xml.as_deref(),&note_scope)?,
+                geometry: section_geometry::read(
+                    section.section_properties_xml.as_deref(),
+                    &note_scope,
+                )?,
             })
         })
-        .collect::<Result<Vec<_>,String>>().map_err(ParseFailure::office_file)?;
-    let dormant_story_owners = story_owners.owners.into_iter().map(|owner| {
-        let header = !(owner.source.story == "footer" || owner.source.story.ends_with("Footer"));
-        DocumentDormantStoryOwnerPayload { section_index: owner.section_index, story: owner.source.story.clone(),
-            reference: story_reference(&owner.source.part_name, &Some("default".into()), header), source: owner.source }
-    }).collect();
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(ParseFailure::office_file)?;
+    let dormant_story_owners = story_owners
+        .owners
+        .into_iter()
+        .map(|owner| {
+            let header =
+                !(owner.source.story == "footer" || owner.source.story.ends_with("Footer"));
+            DocumentDormantStoryOwnerPayload {
+                section_index: owner.section_index,
+                story: owner.source.story.clone(),
+                reference: story_reference(
+                    &owner.source.part_name,
+                    &Some("default".into()),
+                    header,
+                ),
+                source: owner.source,
+            }
+        })
+        .collect();
     let even_and_odd_headers = source_model
         .metadata
         .compatibility
         .as_ref()
         .and_then(|settings| settings.even_and_odd_headers)
         .unwrap_or(false);
-    let footnotes = source_model.metadata.footnotes.as_ref().map(|notes| notes.iter().filter(|note| !native_notes.is_decoration(office_io_common::document_note_source::DocumentNoteKind::Footnote, note.id))
-        .map(|note| native_notes.payload(office_io_common::document_note_source::DocumentNoteKind::Footnote, note)).collect());
-    let endnotes = source_model.metadata.endnotes.as_ref().map(|notes| notes.iter().filter(|note| !native_notes.is_decoration(office_io_common::document_note_source::DocumentNoteKind::Endnote, note.id))
-        .map(|note| native_notes.payload(office_io_common::document_note_source::DocumentNoteKind::Endnote, note)).collect());
+    let footnotes = source_model.metadata.footnotes.as_ref().map(|notes| {
+        notes
+            .iter()
+            .filter(|note| {
+                !native_notes.is_decoration(
+                    office_io_common::document_note_source::DocumentNoteKind::Footnote,
+                    note.id,
+                )
+            })
+            .map(|note| {
+                native_notes.payload(
+                    office_io_common::document_note_source::DocumentNoteKind::Footnote,
+                    note,
+                )
+            })
+            .collect()
+    });
+    let endnotes = source_model.metadata.endnotes.as_ref().map(|notes| {
+        notes
+            .iter()
+            .filter(|note| {
+                !native_notes.is_decoration(
+                    office_io_common::document_note_source::DocumentNoteKind::Endnote,
+                    note.id,
+                )
+            })
+            .map(|note| {
+                native_notes.payload(
+                    office_io_common::document_note_source::DocumentNoteKind::Endnote,
+                    note,
+                )
+            })
+            .collect()
+    });
     let note_settings = native_notes.into_settings();
-    let mut comments = review.comments.into_iter().map(|comment| {
-        let mut targets = comment.targets.into_iter().filter(|target| target.source.story == "body").map(|target| DocumentCommentTargetPayload {
-            node_id: target.source.node_id,
-            part_name: target.source.part_name,
-            story: target.source.story,
-            start: target.source.start,
-            end: target.source.end,
-            start_note_reference_count: None,
-            end_note_reference_count: None,
-            offset_encoding: target.source.offset_encoding,
-        }).collect::<Vec<_>>();
-        // A point comment has no text children for Duke to collect, but its
-        // reference still identifies the paragraph and exact UTF-16 position.
-        if targets.is_empty() {
-            if let Some(reference) = comment.reference.filter(|reference| reference.story == "body" && reference.start.is_some() && reference.start == reference.end) {
-                targets.push(DocumentCommentTargetPayload { node_id: reference.node_id, part_name: reference.part_name, story: reference.story,
-                    start: reference.start, end: reference.end, start_note_reference_count: None, end_note_reference_count: None, offset_encoding: reference.offset_encoding });
+    let mut comments = review
+        .comments
+        .into_iter()
+        .map(|comment| {
+            let mut targets = comment
+                .targets
+                .into_iter()
+                .filter(|target| target.source.story == "body")
+                .map(|target| DocumentCommentTargetPayload {
+                    node_id: target.source.node_id,
+                    part_name: target.source.part_name,
+                    story: target.source.story,
+                    start: target.source.start,
+                    end: target.source.end,
+                    start_note_reference_count: None,
+                    end_note_reference_count: None,
+                    offset_encoding: target.source.offset_encoding,
+                })
+                .collect::<Vec<_>>();
+            // A point comment has no text children for Duke to collect, but its
+            // reference still identifies the paragraph and exact UTF-16 position.
+            if targets.is_empty() {
+                if let Some(reference) = comment.reference.filter(|reference| {
+                    reference.story == "body"
+                        && reference.start.is_some()
+                        && reference.start == reference.end
+                }) {
+                    targets.push(DocumentCommentTargetPayload {
+                        node_id: reference.node_id,
+                        part_name: reference.part_name,
+                        story: reference.story,
+                        start: reference.start,
+                        end: reference.end,
+                        start_note_reference_count: None,
+                        end_note_reference_count: None,
+                        offset_encoding: reference.offset_encoding,
+                    });
+                }
             }
-        }
-        DocumentCommentPayload { id: comment.id.to_string(), author: comment.author, date: comment.date, text: comment.text,
-            parent_id: comment.parent_id.map(|id| id.to_string()), resolved: comment.resolved, targets }
-    }).collect::<Vec<_>>();
-    let comment_note_warnings = crate::document_comment_notes::restore(&source_model, &document, &mut comments, &note_scope)
-        .map_err(ParseFailure::office_file)?;
+            DocumentCommentPayload {
+                id: comment.id.to_string(),
+                author: comment.author,
+                date: comment.date,
+                text: comment.text,
+                parent_id: comment.parent_id.map(|id| id.to_string()),
+                resolved: comment.resolved,
+                targets,
+            }
+        })
+        .collect::<Vec<_>>();
+    let comment_note_warnings = crate::document_comment_notes::restore(
+        &source_model,
+        &document,
+        &mut comments,
+        &note_scope,
+    )
+    .map_err(ParseFailure::office_file)?;
     diagnostics.warnings.extend(comment_note_warnings);
     let comments = (!comments.is_empty()).then_some(comments);
     Ok(ParseEnvelope {
@@ -341,7 +626,11 @@ fn page_fields_for_story_nodes(
     header: bool,
 ) -> Vec<String> {
     let metadata = serde_json::to_value(&source_model.metadata).unwrap_or(Value::Null);
-    let story_key = if header { "headerSections" } else { "footerSections" };
+    let story_key = if header {
+        "headerSections"
+    } else {
+        "footerSections"
+    };
     let mut fields = Vec::new();
     let mut references = Vec::new();
     references.extend(metadata[story_key].as_array().into_iter().flatten());
@@ -370,8 +659,12 @@ fn collect_page_fields(value: &Value, output: &mut Vec<String>) {
                 }
             }
         }
-        Value::Array(values) => values.iter().for_each(|value| collect_page_fields(value, output)),
-        Value::Object(values) => values.values().for_each(|value| collect_page_fields(value, output)),
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| collect_page_fields(value, output)),
+        Value::Object(values) => values
+            .values()
+            .for_each(|value| collect_page_fields(value, output)),
         _ => {}
     }
 }
@@ -381,7 +674,9 @@ fn page_field_instructions(xml: &str) -> Vec<String> {
     let mut remaining = xml;
     while let Some(index) = remaining.find("w:fldSimple") {
         remaining = &remaining[index..];
-        let Some(tag_end) = remaining.find('>') else { break };
+        let Some(tag_end) = remaining.find('>') else {
+            break;
+        };
         let tag = &remaining[..tag_end];
         if let Some(attribute) = tag.find("w:instr=") {
             let value = remaining[attribute + "w:instr=".len()..].trim_start();
@@ -396,8 +691,12 @@ fn page_field_instructions(xml: &str) -> Vec<String> {
     remaining = xml;
     while let Some(index) = remaining.find("<w:instrText") {
         remaining = &remaining[index..];
-        let Some(start) = remaining.find('>').map(|offset| offset + 1) else { break };
-        let Some(end) = remaining[start..].find("</w:instrText>") else { break };
+        let Some(start) = remaining.find('>').map(|offset| offset + 1) else {
+            break;
+        };
+        let Some(end) = remaining[start..].find("</w:instrText>") else {
+            break;
+        };
         push_page_field(&remaining[start..start + end], &mut result);
         remaining = &remaining[start + end + "</w:instrText>".len()..];
     }
@@ -405,7 +704,11 @@ fn page_field_instructions(xml: &str) -> Vec<String> {
 }
 
 fn push_page_field(instruction: &str, output: &mut Vec<String>) {
-    let name = instruction.split_whitespace().next().unwrap_or_default().to_ascii_uppercase();
+    let name = instruction
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
     if matches!(name.as_str(), "PAGE" | "NUMPAGES") && !output.contains(&name) {
         output.push(name);
     }
@@ -416,10 +719,16 @@ fn story_distances(xml: &str) -> (Option<f64>, Option<f64>) {
     let mut depth = 0usize;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element)) if depth == 1 && local_name(element.name().as_ref().as_bytes()) == b"pgMar" => {
+            Ok(Event::Start(element) | Event::Empty(element))
+                if depth == 1 && local_name(element.name().as_ref().as_bytes()) == b"pgMar" =>
+            {
                 let (mut header, mut footer) = (None, None);
                 for attr in element.attributes().flatten() {
-                    let pixels = attr.normalized_value(XmlVersion::Implicit1_0).ok().and_then(|value| value.parse::<u32>().ok()).map(|twips| f64::from(twips) / 15.0);
+                    let pixels = attr
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .ok()
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .map(|twips| f64::from(twips) / 15.0);
                     match local_name(attr.key.as_ref().as_bytes()) {
                         b"header" => header = pixels,
                         b"footer" => footer = pixels,
@@ -665,10 +974,20 @@ fn parse_workbook(
         ValidationSidecar::default()
     };
     if let Some(details) = validation_sidecar.failure.as_deref() {
-        let resource_limit = details.starts_with("DV_SOURCE_MODEL_LIMIT") || details.starts_with("DV_SOURCE_FRAGMENT_LIMIT") || details.starts_with("DV_SOURCE_TOTAL_LIMIT");
+        let resource_limit = details.starts_with("DV_SOURCE_MODEL_LIMIT")
+            || details.starts_with("DV_SOURCE_FRAGMENT_LIMIT")
+            || details.starts_with("DV_SOURCE_TOTAL_LIMIT");
         return Err(ParseFailure::new(
-            if resource_limit { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-            if resource_limit { "Data validation exceeds the parser resource limit" } else { "Could not preserve data validation from the XLSX file" },
+            if resource_limit {
+                crate::model::ParseErrorCode::ParserFailure
+            } else {
+                crate::model::ParseErrorCode::InvalidOfficeFile
+            },
+            if resource_limit {
+                "Data validation exceeds the parser resource limit"
+            } else {
+                "Could not preserve data validation from the XLSX file"
+            },
             Some(details.to_owned()),
         ));
     }
@@ -680,8 +999,16 @@ fn parse_workbook(
     if let Some(details) = sparkline_sidecar.failure.as_deref() {
         let resource_limit = details.starts_with("SPARKLINE_SOURCE_LIMIT");
         return Err(ParseFailure::new(
-            if resource_limit { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-            if resource_limit { "Sparkline metadata exceeds the parser resource limit" } else { "Could not preserve sparklines from the XLSX file" },
+            if resource_limit {
+                crate::model::ParseErrorCode::ParserFailure
+            } else {
+                crate::model::ParseErrorCode::InvalidOfficeFile
+            },
+            if resource_limit {
+                "Sparkline metadata exceeds the parser resource limit"
+            } else {
+                "Could not preserve sparklines from the XLSX file"
+            },
             Some(details.to_owned()),
         ));
     }
@@ -697,8 +1024,13 @@ fn parse_workbook(
     };
     if let Some(details) = table_sidecar.failure.as_deref() {
         return Err(ParseFailure::new(
-            if details.contains("LIMIT") || details.contains("limit") { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-            "Could not preserve structured tables from the XLSX file", Some(details.to_owned()),
+            if details.contains("LIMIT") || details.contains("limit") {
+                crate::model::ParseErrorCode::ParserFailure
+            } else {
+                crate::model::ParseErrorCode::InvalidOfficeFile
+            },
+            "Could not preserve structured tables from the XLSX file",
+            Some(details.to_owned()),
         ));
     }
     let mut conditional_format_sidecar = if format == "xlsx" {
@@ -729,10 +1061,20 @@ fn parse_workbook(
         crate::sheet_dimension_sidecar::SheetDimensionSidecar::default()
     };
     let mut formula_source = if format == "xlsx" {
-        crate::sheet_formula_source::SheetFormulaSource::read(bytes).map_err(|details| ParseFailure::new(
-            if details.contains("LIMIT") { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-            "Could not preserve native array formulas from the XLSX file", Some(details)))?
-    } else { crate::sheet_formula_source::SheetFormulaSource::default() };
+        crate::sheet_formula_source::SheetFormulaSource::read(bytes).map_err(|details| {
+            ParseFailure::new(
+                if details.contains("LIMIT") {
+                    crate::model::ParseErrorCode::ParserFailure
+                } else {
+                    crate::model::ParseErrorCode::InvalidOfficeFile
+                },
+                "Could not preserve native array formulas from the XLSX file",
+                Some(details),
+            )
+        })?
+    } else {
+        crate::sheet_formula_source::SheetFormulaSource::default()
+    };
     let mut outline_sidecar = if format == "xlsx" {
         crate::sheet_outline_sidecar::SheetOutlineSidecar::read(bytes)
     } else {
@@ -745,9 +1087,20 @@ fn parse_workbook(
         .sheets
         .iter()
         .enumerate()
-        .map(|(index, sheet)| sheet_payload(sheet, index, &mut validation_sidecar, &mut sparkline_sidecar, &mut conditional_format_sidecar))
+        .map(|(index, sheet)| {
+            sheet_payload(
+                sheet,
+                index,
+                &mut validation_sidecar,
+                &mut sparkline_sidecar,
+                &mut conditional_format_sidecar,
+            )
+        })
         .collect::<Vec<_>>();
-    let native_filter_hidden_rows = sheets.iter().map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone())).collect::<std::collections::BTreeMap<_, _>>();
+    let native_filter_hidden_rows = sheets
+        .iter()
+        .map(|sheet| (sheet.name.clone(), sheet.hidden_rows.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
     for sheet in &mut sheets {
         validation_sidecar.restore(sheet);
         formula_source.restore(sheet);
@@ -759,8 +1112,17 @@ fn parse_workbook(
         if let Some(mut native_charts) = pivot_sidecar.native_charts.remove(&sheet.name) {
             let mut previous = std::mem::take(&mut sheet.charts);
             for native in &mut native_charts {
-                if let Some(previous) = previous.iter_mut().find(|previous| previous.index == native.index && previous.series.len() == native.series.len()
-                    && previous.series.iter().zip(&native.series).all(|(old, new)| old.values == new.values && old.categories == new.categories)) {
+                if let Some(previous) = previous.iter_mut().find(|previous| {
+                    previous.index == native.index
+                        && previous.series.len() == native.series.len()
+                        && previous
+                            .series
+                            .iter()
+                            .zip(&native.series)
+                            .all(|(old, new)| {
+                                old.values == new.values && old.categories == new.categories
+                            })
+                }) {
                     if let Some(mut old) = previous.drawing.take() {
                         // rxls contributes cache/style metadata, while the native
                         // drawing reader owns the actual anchor and offsets.
@@ -769,7 +1131,8 @@ fn parse_workbook(
                             old.to_cell = anchor.to_cell;
                             old.from_offset_emu = anchor.from_offset_emu;
                             old.to_offset_emu = anchor.to_offset_emu;
-                            old.absolute_size_emu = anchor.absolute_size_emu.or(old.absolute_size_emu);
+                            old.absolute_size_emu =
+                                anchor.absolute_size_emu.or(old.absolute_size_emu);
                             old.name = anchor.name.or(old.name);
                             old.alt_text = anchor.alt_text.or(old.alt_text);
                             old.behavior = anchor.behavior;
@@ -782,10 +1145,7 @@ fn parse_workbook(
         }
         for chart in &mut sheet.charts {
             let chart_key = (sheet.name.clone(), chart.index);
-            chart.pivot_table_id = pivot_sidecar
-                .chart_pivot_ids
-                .get(&chart_key)
-                .cloned();
+            chart.pivot_table_id = pivot_sidecar.chart_pivot_ids.get(&chart_key).cloned();
         }
     }
     validation_sidecar.warn_unmatched_rules();
@@ -842,28 +1202,71 @@ fn parse_workbook(
     warnings.extend(dimension_sidecar.warnings);
     warnings.extend(outline_sidecar.warnings);
     if format == "xlsx" {
-        crate::sheet_watermark_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX watermark", Some(details),
-        ))?;
-        warnings.extend(crate::formula_calendar_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            if details.contains("LIMIT") || details.contains("limit") { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-            "Could not preserve imported formula calendars from the XLSX file", Some(details),
-        ))?);
-        warnings.extend(crate::sheet_print_sidecar::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX print settings", Some(details),
-        ))?);
-        warnings.extend(crate::sheet_images::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX pictures", Some(details),
-        ))?);
-        warnings.extend(crate::sheet_shapes::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX shapes", Some(details),
-        ))?);
-        warnings.extend(crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX SmartArt", Some(details),
-        ))?);
-        warnings.extend(crate::sheet_chart_source::restore(bytes, &mut payload).map_err(|details| ParseFailure::new(
-            crate::model::ParseErrorCode::InvalidOfficeFile, "Could not preserve the current XLSX chart resources", Some(details),
-        ))?);
+        crate::sheet_watermark_sidecar::restore(bytes, &mut payload).map_err(|details| {
+            ParseFailure::new(
+                crate::model::ParseErrorCode::InvalidOfficeFile,
+                "Could not preserve the current XLSX watermark",
+                Some(details),
+            )
+        })?;
+        warnings.extend(
+            crate::formula_calendar_sidecar::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    if details.contains("LIMIT") || details.contains("limit") {
+                        crate::model::ParseErrorCode::ParserFailure
+                    } else {
+                        crate::model::ParseErrorCode::InvalidOfficeFile
+                    },
+                    "Could not preserve imported formula calendars from the XLSX file",
+                    Some(details),
+                )
+            })?,
+        );
+        warnings.extend(
+            crate::sheet_print_sidecar::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the current XLSX print settings",
+                    Some(details),
+                )
+            })?,
+        );
+        warnings.extend(
+            crate::sheet_images::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the current XLSX pictures",
+                    Some(details),
+                )
+            })?,
+        );
+        warnings.extend(
+            crate::sheet_shapes::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the current XLSX shapes",
+                    Some(details),
+                )
+            })?,
+        );
+        warnings.extend(
+            crate::sheet_smart_art::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the current XLSX SmartArt",
+                    Some(details),
+                )
+            })?,
+        );
+        warnings.extend(
+            crate::sheet_chart_source::restore(bytes, &mut payload).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the current XLSX chart resources",
+                    Some(details),
+                )
+            })?,
+        );
     }
     if workbook.text_truncated {
         warnings.push("Some text cells were omitted after the parser allocation limit".into());
@@ -884,13 +1287,27 @@ fn parse_workbook(
 fn outline_import_failure(details: &str) -> ParseFailure {
     let resource_limit = details.to_ascii_lowercase().contains("budget");
     ParseFailure::new(
-        if resource_limit { crate::model::ParseErrorCode::ParserFailure } else { crate::model::ParseErrorCode::InvalidOfficeFile },
-        if resource_limit { "Worksheet outlines exceed the parser resource limit" } else { "Could not preserve worksheet outlines from the XLSX file" },
+        if resource_limit {
+            crate::model::ParseErrorCode::ParserFailure
+        } else {
+            crate::model::ParseErrorCode::InvalidOfficeFile
+        },
+        if resource_limit {
+            "Worksheet outlines exceed the parser resource limit"
+        } else {
+            "Could not preserve worksheet outlines from the XLSX file"
+        },
         Some(details.to_owned()),
     )
 }
 
-fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut ValidationSidecar, sparkline_sidecar: &mut SparklineSidecar, conditional_format_sidecar: &mut ConditionalFormatSidecar) -> SheetPayload {
+fn sheet_payload(
+    sheet: &rxls::Sheet,
+    index: usize,
+    validation_sidecar: &mut ValidationSidecar,
+    sparkline_sidecar: &mut SparklineSidecar,
+    conditional_format_sidecar: &mut ConditionalFormatSidecar,
+) -> SheetPayload {
     let metadata = sheet.metadata();
     let mut cells: Vec<CellPayload> = sheet
         .display_cells()
@@ -926,18 +1343,37 @@ fn sheet_payload(sheet: &rxls::Sheet, index: usize, validation_sidecar: &mut Val
                     })
                     .unwrap_or_default(),
                 hyperlink: cell.hyperlink.map(str::to_owned),
-                sparkline: sparkline_sidecar.take(sheet.name.as_str(), &format!("{}{}", column_label(cell.col), cell.row + 1)),
+                sparkline: sparkline_sidecar.take(
+                    sheet.name.as_str(),
+                    &format!("{}{}", column_label(cell.col), cell.row + 1),
+                ),
             }
         })
         .collect();
-    let mut known = cells.iter().map(|cell: &CellPayload| (cell.row, cell.col)).collect::<std::collections::HashSet<_>>();
+    let mut known = cells
+        .iter()
+        .map(|cell: &CellPayload| (cell.row, cell.col))
+        .collect::<std::collections::HashSet<_>>();
     for (target, sparkline) in sparkline_sidecar.take_sheet(sheet.name.as_str()) {
-        let Some((row, col)) = parse_sparkline_target(&target) else { continue };
+        let Some((row, col)) = parse_sparkline_target(&target) else {
+            continue;
+        };
         if known.insert((row, col)) {
             cells.push(CellPayload {
-                row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
-                display: String::new(), formula: None, native_formula: None, style: None, rich_text: Vec::new(),
-                hyperlink: None, sparkline: Some(sparkline), direct_style_properties: None, authored_style: None,
+                row,
+                col,
+                value: Value::Null,
+                data_type: "blank".into(),
+                cached_data_type: None,
+                display: String::new(),
+                formula: None,
+                native_formula: None,
+                style: None,
+                rich_text: Vec::new(),
+                hyperlink: None,
+                sparkline: Some(sparkline),
+                direct_style_properties: None,
+                authored_style: None,
             });
         }
     }
@@ -1043,8 +1479,12 @@ fn parse_sparkline_target(value: &str) -> Option<(u32, u16)> {
     let (letters, digits) = value.split_at(split);
     let mut column = 0u32;
     for character in letters.bytes() {
-        if !character.is_ascii_alphabetic() { return None }
-        column = column.checked_mul(26)?.checked_add(u32::from(character.to_ascii_uppercase() - b'A' + 1))?;
+        if !character.is_ascii_alphabetic() {
+            return None;
+        }
+        column = column
+            .checked_mul(26)?
+            .checked_add(u32::from(character.to_ascii_uppercase() - b'A' + 1))?;
     }
     let row = digits.parse::<u32>().ok()?.checked_sub(1)?;
     Some((row, u16::try_from(column.checked_sub(1)?).ok()?))
@@ -1055,7 +1495,9 @@ fn column_label(index: u16) -> String {
     let mut label = String::new();
     loop {
         label.insert(0, char::from_u32(current % 26 + 65).unwrap());
-        if current < 26 { break }
+        if current < 26 {
+            break;
+        }
         current = current / 26 - 1;
     }
     label
@@ -1097,7 +1539,15 @@ fn data_validation_payload(
             end_row,
             end_col: u32::from(end_col),
         }],
-        formula_anchor: supplement.as_ref().and_then(|value| value.formula_anchor).map(|(row, col)| crate::model::DataValidationFormulaAnchorPayload { row, col: u32::from(col) }),
+        formula_anchor: supplement
+            .as_ref()
+            .and_then(|value| value.formula_anchor)
+            .map(
+                |(row, col)| crate::model::DataValidationFormulaAnchorPayload {
+                    row,
+                    col: u32::from(col),
+                },
+            ),
         operator: match validation.operator {
             rxls::DvOp::Between => "between",
             rxls::DvOp::NotBetween => "notBetween",
@@ -1629,7 +2079,9 @@ mod tests {
             .expect("writer output should parse through the DOCX parser");
         let value = serde_json::to_value(envelope).expect("parser envelope serializes");
         let data = &value["payload"]["data"];
-        let sections = data["sectionLayout"].as_array().expect("section layout is exposed");
+        let sections = data["sectionLayout"]
+            .as_array()
+            .expect("section layout is exposed");
         assert_eq!(sections.len(), 3);
         assert_eq!(sections[0]["marginHeader"].as_f64(), Some(383.0 / 15.0));
         assert_eq!(sections[0]["marginFooter"].as_f64(), Some(30.0));
@@ -1640,33 +2092,59 @@ mod tests {
         assert_eq!(sections[0]["headerSections"].as_array().unwrap().len(), 3);
         assert_eq!(sections[0]["footerSections"].as_array().unwrap().len(), 3);
         assert_eq!(sections[0]["headerSections"][1]["referenceType"], "first");
-        assert_eq!(sections[0]["headerSections"][1]["storyText"]["text"], "Dormant cover header");
+        assert_eq!(
+            sections[0]["headerSections"][1]["storyText"]["text"],
+            "Dormant cover header"
+        );
         assert_eq!(sections[0]["headerSections"][2]["referenceType"], "even");
-        assert_eq!(sections[0]["headerSections"][2]["storyText"]["text"], "Dormant even header");
-        assert!(!sections[0]["sectionPropertiesXml"].as_str().unwrap().contains("titlePg"));
+        assert_eq!(
+            sections[0]["headerSections"][2]["storyText"]["text"],
+            "Dormant even header"
+        );
+        assert!(
+            !sections[0]["sectionPropertiesXml"]
+                .as_str()
+                .unwrap()
+                .contains("titlePg")
+        );
         let header = &sections[0]["headerSections"][0]["storyText"];
         assert_eq!(header["text"], "Main & header");
         let date = &header["fields"][0];
-        assert_eq!(date["field"], "DATE"); assert_eq!(date["offset"], 4);
-        assert_eq!(date["instruction"], "DATE \\@ \"yyyy\""); assert_eq!(date["cachedResult"], "2026");
+        assert_eq!(date["field"], "DATE");
+        assert_eq!(date["offset"], 4);
+        assert_eq!(date["instruction"], "DATE \\@ \"yyyy\"");
+        assert_eq!(date["cachedResult"], "2026");
         assert_eq!(date["textStyle"]["fontSizePt"].as_f64(), Some(9.0));
         assert_eq!(header["fields"][1]["offset"], 4);
         assert_eq!(header["fields"][2]["field"], "PAGE");
-        assert_eq!(sections[0]["footerSections"][0]["pageFields"], serde_json::json!(["PAGE", "NUMPAGES"]));
+        assert_eq!(
+            sections[0]["footerSections"][0]["pageFields"],
+            serde_json::json!(["PAGE", "NUMPAGES"])
+        );
         assert_eq!(sections[1]["headerSections"][1]["referenceType"], "first");
         assert_eq!(sections[1]["headerSections"][2]["referenceType"], "even");
-        assert!(sections[1]["sectionPropertiesXml"].as_str().unwrap().contains("titlePg"));
+        assert!(
+            sections[1]["sectionPropertiesXml"]
+                .as_str()
+                .unwrap()
+                .contains("titlePg")
+        );
         assert!(sections[2]["headerSections"].as_array().unwrap().is_empty());
         assert!(sections[2]["footerSections"].as_array().unwrap().is_empty());
         assert_eq!(data["evenAndOddHeaders"], true);
 
         let stories = data["blocks"].as_array().unwrap();
         assert!(stories.iter().any(|block| {
-            block["type"] == "header" && block["content"].as_str().is_some_and(|text| text.contains("Main") && text.contains("& header"))
+            block["type"] == "header"
+                && block["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Main") && text.contains("& header"))
         }));
-        assert!(stories.iter().any(|block| {
-            block["type"] == "footer" && block["content"] == "Even footer"
-        }));
+        assert!(
+            stories
+                .iter()
+                .any(|block| { block["type"] == "footer" && block["content"] == "Even footer" })
+        );
     }
 
     #[test]
@@ -1701,7 +2179,8 @@ mod tests {
             "footnotes": { "12": { "id": "12", "text": "Footnote body" } },
             "endnotes": { "14": { "id": "14", "text": "Endnote body" } }
         });
-        let (bytes, warnings) = office_writer::export_docx_bytes(&model.to_string()).expect("writer emits note parts");
+        let (bytes, warnings) =
+            office_writer::export_docx_bytes(&model.to_string()).expect("writer emits note parts");
         assert!(warnings.is_empty(), "{warnings:?}");
 
         let envelope = parse_office_bytes(&bytes, "notes.docx").expect("DOCX with notes parses");
@@ -1710,9 +2189,21 @@ mod tests {
         assert_eq!(data["footnotes"][0]["id"], "1");
         assert_eq!(data["footnotes"][0]["text"], "Footnote body");
         assert_eq!(data["endnotes"][0]["id"], "1");
-        let inlines = data["blocks"][0]["details"]["inlines"].as_array().expect("inline runs");
-        assert!(inlines.iter().any(|inline| inline["noteReference"]["kind"] == "footnote" && inline["noteReference"]["id"] == 1));
-        assert!(inlines.iter().any(|inline| inline["noteReference"]["kind"] == "endnote" && inline["noteReference"]["id"] == 1));
+        let inlines = data["blocks"][0]["details"]["inlines"]
+            .as_array()
+            .expect("inline runs");
+        assert!(
+            inlines
+                .iter()
+                .any(|inline| inline["noteReference"]["kind"] == "footnote"
+                    && inline["noteReference"]["id"] == 1)
+        );
+        assert!(
+            inlines
+                .iter()
+                .any(|inline| inline["noteReference"]["kind"] == "endnote"
+                    && inline["noteReference"]["id"] == 1)
+        );
     }
 
     #[test]
@@ -1735,16 +2226,24 @@ mod tests {
                 }
             }
         });
-        let (bytes, warnings) = office_writer::export_docx_bytes(&model.to_string()).expect("writer exports DOCX comment parts");
+        let (bytes, warnings) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("writer exports DOCX comment parts");
         assert!(warnings.is_empty(), "{warnings:?}");
 
         let envelope = parse_office_bytes(&bytes, "comments.docx").expect("writer output parses");
         let value = serde_json::to_value(envelope).expect("parser envelope serializes");
-        let comments = value["payload"]["data"]["comments"].as_array().expect("comment payload is included");
+        let comments = value["payload"]["data"]["comments"]
+            .as_array()
+            .expect("comment payload is included");
         assert_eq!(comments.len(), 2);
         assert_eq!(comments[0]["text"], "Please review this word.");
         assert_eq!(comments[0]["resolved"], true);
-        assert!(!comments[0]["targets"][0]["nodeId"].as_str().unwrap_or_default().is_empty());
+        assert!(
+            !comments[0]["targets"][0]["nodeId"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty()
+        );
         assert_eq!(comments[0]["targets"][0]["start"], 6);
         assert_eq!(comments[0]["targets"][0]["end"], 11);
         assert_eq!(comments[1]["parentId"], comments[0]["id"]);
@@ -1884,10 +2383,16 @@ mod tests {
         let mut workbook = Workbook::new();
         workbook.add_sheet("Data");
         let bytes = add_xlsx_sparkline_extension(&workbook.to_xlsx());
-        let envelope = parse_office_bytes(&bytes, "sparkline-fixture.xlsx").expect("sparkline workbook parses");
+        let envelope = parse_office_bytes(&bytes, "sparkline-fixture.xlsx")
+            .expect("sparkline workbook parses");
         let payload = serde_json::to_value(envelope).expect("payload serializes");
         let cell = &payload["payload"]["data"]["sheets"][0]["cells"];
-        let sparkline = cell.as_array().unwrap().iter().find(|value| value["row"] == 0 && value["col"] == 5).expect("blank sparkline target is included as a cell");
+        let sparkline = cell
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["row"] == 0 && value["col"] == 5)
+            .expect("blank sparkline target is included as a cell");
         assert_eq!(sparkline["sparkline"]["type"], "column");
         assert_eq!(sparkline["sparkline"]["sourceRange"], "B1:E1");
         assert_eq!(sparkline["sparkline"]["color"], "#167A55");
@@ -1898,7 +2403,13 @@ mod tests {
         assert_eq!(sparkline["sparkline"]["axis"], "custom");
         assert_eq!(sparkline["sparkline"]["min"], -5.0);
         assert_eq!(sparkline["sparkline"]["max"], 20.0);
-        assert!(payload["diagnostics"]["capabilities"].as_array().unwrap().iter().any(|value| value == "sparklines"));
+        assert!(
+            payload["diagnostics"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "sparklines")
+        );
     }
 
     #[test]
@@ -1933,9 +2444,18 @@ mod tests {
         assert_eq!(rule["formula2"], "100");
         assert_eq!(rule["priority"], 1);
         assert_eq!(rule["stopIfTrue"], true);
-        assert_eq!(rule["style"], json!({ "fill": "#00AA55", "fontColor": "#FFFFFF", "bold": true }));
+        assert_eq!(
+            rule["style"],
+            json!({ "fill": "#00AA55", "fontColor": "#FFFFFF", "bold": true })
+        );
         assert_eq!(rule["ranges"].as_array().unwrap().len(), 2);
-        assert!(payload["diagnostics"]["capabilities"].as_array().unwrap().iter().any(|value| value == "conditionalFormatting"));
+        assert!(
+            payload["diagnostics"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "conditionalFormatting")
+        );
     }
 
     #[test]
@@ -1948,19 +2468,32 @@ mod tests {
                 } }
             } }]
         });
-        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string()).expect("writer produces XLSX");
+        let (bytes, warnings) =
+            office_writer::export_xlsx_bytes(&model.to_string()).expect("writer produces XLSX");
         assert!(warnings.is_empty(), "{warnings:?}");
-        let envelope = parse_office_bytes(&bytes, "writer-sparkline.xlsx").expect("writer XLSX reopens in parser");
+        let envelope = parse_office_bytes(&bytes, "writer-sparkline.xlsx")
+            .expect("writer XLSX reopens in parser");
         let payload = serde_json::to_value(envelope).expect("payload serializes");
-        let cells = payload["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
-        let target = cells.iter().find(|cell| cell["row"] == 0 && cell["col"] == 5).expect("target sparkline cell is retained");
+        let cells = payload["payload"]["data"]["sheets"][0]["cells"]
+            .as_array()
+            .unwrap();
+        let target = cells
+            .iter()
+            .find(|cell| cell["row"] == 0 && cell["col"] == 5)
+            .expect("target sparkline cell is retained");
         assert_eq!(target["sparkline"]["type"], "line");
         assert_eq!(target["sparkline"]["sourceRange"], "B1:E1");
         assert_eq!(target["sparkline"]["emptyCells"], "connect");
         assert_eq!(target["sparkline"]["axis"], "custom");
         assert_eq!(target["sparkline"]["min"], -5.0);
         assert_eq!(target["sparkline"]["max"], 20.0);
-        assert!(payload["diagnostics"]["capabilities"].as_array().unwrap().iter().any(|value| value == "sparklines"));
+        assert!(
+            payload["diagnostics"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "sparklines")
+        );
     }
 
     #[test]
@@ -1969,15 +2502,21 @@ mod tests {
             "kind":"workbook","name":"Tables","sheets":[{"id":"sheet-1","name":"Data","cells":{}}],
             "tables":[{"id":"table-stable-id","name":"Orders","sheetId":"sheet-1","range":{"startRow":0,"startCol":0,"endRow":4,"endCol":1},"columns":[{"id":"c1","name":"Product"},{"id":"c2","name":"Amount"}],"showHeaderRow":true,"showTotalsRow":true,"styleName":"TableStyleMedium4"}]
         });
-        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string()).expect("writer emits table XLSX");
+        let (bytes, warnings) =
+            office_writer::export_xlsx_bytes(&model.to_string()).expect("writer emits table XLSX");
         assert!(warnings.is_empty(), "{warnings:?}");
         let envelope = parse_office_bytes(&bytes, "tables.xlsx").expect("table XLSX parses");
         let payload = serde_json::to_value(envelope).expect("payload serializes");
-        let tables = payload["payload"]["data"]["tables"].as_array().expect("table definitions are present");
+        let tables = payload["payload"]["data"]["tables"]
+            .as_array()
+            .expect("table definitions are present");
         assert_eq!(tables.len(), 1);
         assert_eq!(tables[0]["name"], "Orders");
         assert_eq!(tables[0]["sheetName"], "Data");
-        assert_eq!(tables[0]["range"], json!({"startRow":0,"startCol":0,"endRow":4,"endCol":1}));
+        assert_eq!(
+            tables[0]["range"],
+            json!({"startRow":0,"startCol":0,"endRow":4,"endCol":1})
+        );
         assert_eq!(tables[0]["columns"][1]["name"], "Amount");
         assert_eq!(tables[0]["showTotalsRow"], true);
         assert_eq!(tables[0]["styleName"], "TableStyleMedium4");
@@ -2007,15 +2546,26 @@ mod tests {
             }],
             "charts":[{"id":"chart-1","sheetId":"pivot","type":"bar","source":{"range":{"startRow":0,"startCol":0,"endRow":2,"endCol":1},"orientation":"columns"},"position":{"x":20,"y":20},"size":{"width":400,"height":240},"categoryField":0,"valueFields":[1],"pivotTableId":"pivot-source-id","legend":{"visible":true,"position":"bottom"},"xAxis":{"scaleType":"linear"},"yAxis":{"scaleType":"linear"}}]
         });
-        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string()).expect("writer exports pivot parts");
+        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string())
+            .expect("writer exports pivot parts");
         assert!(warnings.is_empty(), "{warnings:?}");
         let envelope = parse_office_bytes(&bytes, "pivot.xlsx").expect("writer pivot XLSX reopens");
         let payload = serde_json::to_value(envelope).expect("parse payload serializes");
-        let pivots = payload["payload"]["data"]["pivotTables"].as_array().expect("pivot models are restored");
-        assert_eq!(pivots.len(), 1, "pivot warnings: {}", payload["diagnostics"]["warnings"]);
+        let pivots = payload["payload"]["data"]["pivotTables"]
+            .as_array()
+            .expect("pivot models are restored");
+        assert_eq!(
+            pivots.len(),
+            1,
+            "pivot warnings: {}",
+            payload["diagnostics"]["warnings"]
+        );
         let pivot = &pivots[0];
         assert_eq!(pivot["source"]["sheetName"], "Data");
-        assert_eq!(pivot["source"]["range"], serde_json::json!({"startRow":0,"startCol":0,"endRow":2,"endCol":1}));
+        assert_eq!(
+            pivot["source"]["range"],
+            serde_json::json!({"startRow":0,"startCol":0,"endRow":2,"endCol":1})
+        );
         assert_eq!(pivot["anchor"]["subUnitId"], "Pivot View");
         assert_eq!(pivot["outputRange"]["endCol"], 1);
         assert_eq!(pivot["fields"][0]["area"], "row");
@@ -2039,7 +2589,8 @@ mod tests {
                 "xAxis": { "scaleType": "log", "logBase": 2 }, "yAxis": { "scaleType": "linear" }
             }]
         });
-        let (bytes, warnings) = office_writer::export_xlsx_bytes(&model.to_string()).expect("scatter chart exports");
+        let (bytes, warnings) =
+            office_writer::export_xlsx_bytes(&model.to_string()).expect("scatter chart exports");
         assert!(warnings.is_empty(), "{warnings:?}");
         let envelope = parse_office_bytes(&bytes, "scatter.xlsx").expect("scatter chart reopens");
         let payload = serde_json::to_value(envelope).expect("parse payload serializes");
@@ -2080,9 +2631,15 @@ mod tests {
         assert_eq!(chart["kind"], "radar");
         assert_eq!(chart["title"], "Team scores");
         assert_eq!(chart["series"].as_array().unwrap().len(), 2);
-        assert_eq!(chart["series"][0]["categories"], "'Team''s Survey'!$A$2:$A$4");
+        assert_eq!(
+            chart["series"][0]["categories"],
+            "'Team''s Survey'!$A$2:$A$4"
+        );
         assert_eq!(chart["series"][0]["values"], "'Team''s Survey'!$B$2:$B$4");
-        assert_eq!(chart["series"][1]["categories"], "'Team''s Survey'!$A$2:$A$4");
+        assert_eq!(
+            chart["series"][1]["categories"],
+            "'Team''s Survey'!$A$2:$A$4"
+        );
         assert_eq!(chart["series"][1]["values"], "'Team''s Survey'!$C$2:$C$4");
         assert_eq!(chart["drawing"]["behavior"], "absolute");
         assert_eq!(chart["drawing"]["fromOffsetEmu"], json!([228_600, 457_200]));
@@ -2141,15 +2698,21 @@ mod tests {
             let mut entry = archive.by_index(index).expect("XLSX package entry");
             let name = entry.name().unwrap().into_owned();
             let mut contents = Vec::new();
-            entry.read_to_end(&mut contents).expect("XLSX package entry contents");
+            entry
+                .read_to_end(&mut contents)
+                .expect("XLSX package entry contents");
             if name == "xl/worksheets/sheet1.xml" {
                 let mut xml = String::from_utf8(contents).expect("worksheet XML is UTF-8");
                 let ext = "<extLst><ext uri=\"{05C60535-1F16-4fd2-B633-F4F36F0B64E0}\"><x14:sparklineGroups xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"><x14:sparklineGroup type=\"column\" displayEmptyCellsAs=\"zero\" minAxisType=\"custom\" maxAxisType=\"custom\" manualMin=\"-5\" manualMax=\"20\" negative=\"1\" high=\"1\" low=\"1\"><x14:colorSeries rgb=\"FF167A55\"/><x14:colorNegative rgb=\"FFC43B3B\"/><x14:colorHigh rgb=\"FFF0A000\"/><x14:colorLow rgb=\"FF2B579A\"/><x14:sparklines><x14:sparkline><xm:f>'Data'!B1:E1</xm:f><xm:sqref>F1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>";
                 xml.insert_str(xml.rfind("</worksheet>").expect("worksheet close"), ext);
                 contents = xml.into_bytes();
             }
-            output.start_file(name, SimpleFileOptions::default()).expect("write XLSX package entry");
-            output.write_all(&contents).expect("write XLSX package contents");
+            output
+                .start_file(name, SimpleFileOptions::default())
+                .expect("write XLSX package entry");
+            output
+                .write_all(&contents)
+                .expect("write XLSX package contents");
         }
         output.finish().expect("finish XLSX ZIP").into_inner()
     }

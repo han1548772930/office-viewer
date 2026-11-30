@@ -12,6 +12,7 @@ import type {DocumentChartGlyph} from './document-chart-layout'
 import type { DocumentShapeGlyph, DocumentShapeLayoutGroup } from './document-shape-layout'
 import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bidi-line'
 import type { DocumentShapedCluster, DocumentShapedText, DocumentShapingContext } from './document-shaped-text'
+import type { DocumentMathVector } from '../latex/latex-mathjax-types'
 
 export interface LayoutRect { x: number; y: number; width: number; height: number }
 export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
@@ -123,6 +124,7 @@ export interface DocumentLayout {
   inspectionHost?: DocumentAuxiliaryBlockHost
 }
 export interface LayoutMeasurer {
+  math?(source: string, display: boolean): DocumentMathVector | undefined
   font?(font: string): string
   nativeShape?(text: string, font: string, direction: 'ltr' | 'rtl'): DocumentShapedText
   dispose?(): void

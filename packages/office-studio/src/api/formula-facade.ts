@@ -4,7 +4,10 @@ import type { ISetFormulaCalculationResultMutation } from './formula-results.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { FormulaLexerTreeBuilder } from '../features/formula/formula-lexer-facade.ts'
 import { FormulaPublicQueryService } from './formula-public-queries.ts'
-import type { FormulaUnitRange, IExprTreeNode, ISequenceNode, IFormulaDependencyTreeJson, IFormulaDependencyTreeFullJson, IFormulaDependentsAndInRangeResults } from './formula-public-contract.ts'
+import { formulaPublicBatchService } from './formula-public-batch.ts'
+import type { FormulaUnitRange, IExprTreeNode, ISequenceNode, IFormulaDependencyTreeJson, IFormulaDependencyTreeFullJson, IFormulaDependentsAndInRangeResults,
+  IFormulaStringMap, IFormulaExecuteResultMap, CalculationMode } from './formula-public-contract.ts'
+import type { IRegisterFunction, IRegisterAsyncFunction, FormulaCustomFunctionDescription } from '../features/formula/formula-custom-functions.ts'
 
 /** Numeric values match the fixed v1.6.0 public runtime enum. */
 export const FormulaExecutedStateType = Object.freeze({ INITIAL: 0, STOP_EXECUTION: 1, NOT_EXECUTED: 2, SUCCESS: 3 } as const)
@@ -36,11 +39,7 @@ export class FFormula {
   }
   calculationProcessing(callback: (info: FormulaCalculationProcessingInfo) => void): Disposable {
     return this.studio.events.addEvent('FormulaCalculationProgress', ({ progress }) => {
-      // The current shared Worker reports actual formula cells as one queue.
-      // Array output remains part of that work, rather than invented progress.
-      callback({ totalFormulasToCalculate: progress.total, completedFormulasCount: progress.processed,
-        totalArrayFormulasToCalculate: 0, completedArrayFormulasCount: 0, formulaCycleIndex: 0,
-        stage: progress.phase === 'initializing' ? 1 : progress.phase === 'completed' ? 8 : 4 })
+      if (progress.formula) callback({ ...progress.formula })
     })
   }
   calculationResultApplied(callback: (result: ISetFormulaCalculationResultMutation) => void): Disposable {
@@ -64,6 +63,17 @@ export class FFormula {
     return this.lexer.moveFormulaRefOffset(formula, refOffsetX, refOffsetY, ignoreAbsolute)
   }
   sequenceNodesBuilder(formula: string): Array<string | ISequenceNode> { return this.lexer.sequenceNodesBuilder(formula) }
+  executeFormulas(formulas: IFormulaStringMap, timeout = 30_000): Promise<IFormulaExecuteResultMap> {
+    return formulaPublicBatchService(this.studio).execute(formulas, timeout)
+  }
+  setInitialFormulaComputing(calculationMode: CalculationMode): void { this.studio.setInitialFormulaComputing(calculationMode) }
+  setFormulaReturnDependencyTree(value: boolean): void { this.studio.setFormulaReturnDependencyTree(value) }
+  registerFunction(name: string, func: IRegisterFunction, description?: FormulaCustomFunctionDescription): Disposable {
+    return this.studio.registerFormulaFunction(name, func, description)
+  }
+  registerAsyncFunction(name: string, func: IRegisterAsyncFunction, description?: FormulaCustomFunctionDescription): Disposable {
+    return this.studio.registerAsyncFormulaFunction(name, func, description)
+  }
   getFormulaExpressTree(formula: string, unitId: string): IExprTreeNode | null { return this.lexer.getFormulaExprTree(formula, unitId) }
   getAllDependencyTrees(timeout = 30_000): Promise<IFormulaDependencyTreeJson[]> { return this.queries.all(timeout) }
   getCellDependencyTree(param: { unitId: string; sheetId: string; row: number; column: number }, timeout = 30_000): Promise<IFormulaDependencyTreeFullJson | undefined> {

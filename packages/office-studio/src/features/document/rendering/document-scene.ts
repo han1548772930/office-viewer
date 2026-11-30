@@ -269,6 +269,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         painter.flush()
         const formulaColor = glyph.latexError ? options.formulaErrorColor ?? '#ff4d4f' : textColor
         if (glyph.latexError) commands.push({ kind: 'rect', ...rect(glyph), fill: 'rgba(0,0,0,0)', stroke: formulaColor, strokeWidth: Math.max(1, scale), clip })
+        if (glyph.latex.math) {
+          if (!options.glyphRaster) throw new Error('DOC_MATH_RASTER_MISSING: 数学场景缺少公式纹理宿主。')
+          const { vector, fontSize } = glyph.latex.math, tile = options.glyphRaster.getMath(vector, fontSize, formulaColor, scale)
+          commands.push({ kind: 'image', source: tile.canvas, x: x(glyph.x + tile.bounds.x), y: y(baseline + tile.bounds.y),
+            width: tile.bounds.width * scale, height: tile.bounds.height * scale, clip })
+        }
         for (const primitive of glyph.latex.primitives) {
           if (primitive.kind === 'text') {
             const font = primitive.font.replace(/([\d.]+)px/, (_whole, fontSize: string) => `${Number(fontSize) * scale}px`)

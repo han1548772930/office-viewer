@@ -39,6 +39,9 @@ export interface FormulaEngineDiagnostic {
   message: string
   cell: FormulaCellAddress
   formula: string
+  iterations?: number
+  converged?: boolean
+  groupId?: string
 }
 export interface FormulaDependencyGraph {
   /** Sparse range-aware references; no million-cell expansion for whole-column ranges. */
@@ -54,6 +57,8 @@ export interface FormulaRecalculationResult {
 }
 
 export interface FormulaEvaluationOptions extends FormulaCustomEvaluationOptions {
+  /** Initialization only: retain non-null author caches, including false/0/"". */
+  initialCalculation?: 'forced' | 'whenEmpty'
   /** Host calculation service supplies a resumable Rust numeric boundary. */
   numericKernel?: FormulaNumericExecutor
   regexKernel?: FormulaRegexExecutor

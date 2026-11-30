@@ -17,7 +17,7 @@
 - 固定版 `packages/core/src/services/locale/currency-symbol.ts` 列 19 个区域及固定符号。`packages/sheets-numfmt/src/commands/commands/set-currency.command.ts` 在执行时读 RegionService，按所有当前选区提交两位小数、千分位和红色括号负数格式。`packages/sheets-numfmt-ui/src/menu/number-format-options.ts` 同样用区域符号生成货币、会计和整数货币三个菜单格式。本项目沿用这些模板。精确格式码保存在 `CellStyle.numberFormat`，切换区域后更新快捷按钮的图标和预览的分隔符，现有单元格保留保存的符号与数值。工作台使用实际区域符号作为图标，例如 NT$ 或 Rp。固定版使用各地区分组的货币图标。
 - `packages/sheets-numfmt-ui/src/views/components/{Currency,Accounting}.tsx` 从当前模式和使用习惯初始化，再用 `packages/sheets-numfmt/src/base/const/formatdetail.ts` 的六种负数模式或会计填充模式。固定版高级面板缺省取最近使用或第一个通用符号。本项目设计为当前格式的符号优先，其次最近使用，二者缺省时用当前区域。面板仍保留原有 27 个符号，并加入 6 个地区符号（NT$、HK$、R$、Rp、zł、﷼），共 33 个去重选项。选择来源里已有的 OOXML 方括号符号也会临时列入。选项及已确认偏好共用同一目录。
 - `sheet-currency.ts` 从正值段的符号文本或 OOXML `[$符号-地区]` 识别货币，忽略填充、留位和其他分段里的同形字符。多字符符号优先识别完整值。本地 `sheet-number-format.ts` 的会计分类与高级面板共用，覆盖固定版以 `_(` 开头的会计格式，以及本地已有的菜单会计格式和带 `*` 填充的会计格式。只改小数位时保留原始分段、负值颜色、符号位置和地区标记。显式选择货币或负数样式仍切换到该选择对应的模板。
-- `CustomNumberFormatPanel.vue` 负数选项调用与网格同一格式渲染器，按当前区域、草稿小数位显示文本和模式指定颜色。面板沿用 [本地组件文档](../llm.md)中的 antdv-next 1.8.2 Form/FormItem、Select、InputNumber、Menu 和反馈控件，以及现有 ConfigProvider 主题与焦点恢复。预览仅更新 Canvas 的格式覆写，取消丢弃覆盖，确认后才更新内容及偏好。
+- `CustomNumberFormatPanel.vue` 负数选项调用与网格同一格式渲染器，按当前区域、草稿小数位显示文本和模式指定颜色。面板沿用 [本地组件文档](../llm.md)中的 antdv-next 1.8.3 Form/FormItem、Select、InputNumber、Menu 和反馈控件，以及现有 ConfigProvider 主题与焦点恢复。预览仅更新 Canvas 的格式覆写，取消丢弃覆盖，确认后才更新内容及偏好。
 - 工作台既有 `runNumberFormatCommand` 和 `FRange.setNumberFormat` / `setNumberFormats` 共用 Studio 数字格式命令及计划。单次格式提交只写选区的显示格式并进一次工作簿历史，数值、公式文本及已知缓存类型继续由原模型保留。重复应用现有格式不新增历史。内部快照与 `crates/office-writer/src/xlsx.rs` 的 numFmt 注册读取同一格式码。面板草稿创建参数现分别接收界面语言、区域和最近使用符号，公开 Facade 签名与 WASM 协议不变。
 
 ## 验证状态

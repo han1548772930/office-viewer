@@ -43,6 +43,8 @@ import { FormulaEvaluationAborted, FormulaKernelPending } from './formula-numeri
 import { FormulaRegexPending } from './formula-regex-runtime.ts'
 import { FormulaCustomPending, type FormulaCustomArgument, type FormulaCustomCapture, type FormulaCustomEvaluationState, type FormulaCustomLambda, type FormulaCustomResult } from './formula-custom-runtime.ts'
 import { formulaRandomSequence } from './formula-random.ts'
+import { normalizeWorkbookCalculationSettings } from '../../domain/workbook-calculation.ts'
+import { FormulaIterationController, FormulaIterationPending } from './formula-iteration.ts'
 
 interface RangeValue { kind: 'rangeValue'; sheet: SpreadsheetSheet; reference: FormulaRangeReference }
 type RuntimeValue = FormulaValue | RangeValue
@@ -157,13 +159,16 @@ export function recalculateWorkbookFormulas(workbook: WorkbookModel, previous?: 
 export interface FormulaRecalculationSession {
   readonly total: number
   readonly processed: number
+  readonly totalArrayFormulas: number
+  readonly processedArrayFormulas: number
+  readonly formulaCycleIndex: number
   step(cellBudget: number): boolean
   /** Materializes the isolated candidate in bounded cell batches. */
   finishStep(cellBudget: number): boolean
   finish(): FormulaRecalculationResult
   /** Evaluates expressions in their real sheet/row/column context without
    * replacing author cells, publishing results or creating history. */
-  evaluateExpression(formula: string, sheetId: string, address: Pick<FormulaCellAddress, 'row' | 'column'>, expressionKey: string): FormulaCustomResult | undefined
+  evaluateExpression(formula: string, sheetId: string, address: Pick<FormulaCellAddress, 'row' | 'column'>, expressionKey: string, stored?: boolean): FormulaCustomResult | undefined
   evaluateLambda(lambda: FormulaCustomLambda, args: FormulaCustomArgument[], sheetId: string,
     address: Pick<FormulaCellAddress, 'row' | 'column'> | undefined, expressionKey: string): FormulaCustomResult
   seedEvaluationState(entries: FormulaCustomEvaluationState[]): void
@@ -195,22 +200,90 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
   const randomSequences = new Map<string, () => number>()
   const customOrdinals = new Map<string, number>()
   const observedReads = new FormulaReadObserver()
-  const markCircular = (keys: readonly string[]) => {
-    for (const key of keys) { memo.set(key, formulaError('#CIRCULAR!')); discardArray(key); calendarValues.delete(key) }
-  }
   const observe = (sheet: SpreadsheetSheet, range: import('../../domain/model.ts').CellRange) => {
     observedReads.observe(active, sheet.id, range)
   }
   const recalculatedCells: FormulaCellAddress[] = []
   const diagnostics = [...graph.diagnostics]
   const cells = new Map<string, { sheet: SpreadsheetSheet; cell: SpreadsheetCell }>()
+  const initialCached = new Set<string>()
+  const initialSpills = new Map<string, { sheet: SpreadsheetSheet; address: FormulaCellAddress; footprint: { rows: number; columns: number } }>()
+  const initialArrays = new Map<string, FormulaArrayResult>()
+  const iterationOrder = new Map<string, number>()
+  const iterationSettings = normalizeWorkbookCalculationSettings(workbook.calculationSettings)
+  const iteration = new FormulaIterationController(iterationSettings, {
+    seed: key => {
+      const source = cells.get(key)
+      return source && formulaReadCellAllowed(source.sheet, source.cell.row, source.cell.col, options)
+        ? source.cell.value === null || source.cell.value === undefined ? 0 : rawCellValue(source.cell) : formulaError('#REF!')
+    },
+    read: key => arrays.get(key)?.array ?? memo.get(key),
+    write: (key, value) => {
+      const source = cells.get(key)
+      if (!source) return
+      if (value !== null && typeof value === 'object' && value.kind === 'array') {
+        storeArray(key, { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, value); memo.set(key, value.values[0]!)
+      } else { discardArray(key); memo.set(key, value) }
+    },
+    evaluate: key => {
+      const source = cells.get(key)
+      if (!source) return
+      memo.delete(key); discardArray(key); calendarValues.delete(key)
+      evaluateCell(source.sheet, source.cell.row, source.cell.col)
+    },
+    invalidateDependents: keys => {
+      for (const key of iteration.dependents(keys)) { memo.delete(key); discardArray(key); calendarValues.delete(key) }
+    },
+    preserve: key => {
+      const source = cells.get(key)
+      if (!source || source.cell.value === null || source.cell.value === undefined) return
+      initialCached.add(key)
+      const footprint = readFormulaSpill(source.cell)
+      if (footprint) initialSpills.set(key, { sheet: source.sheet,
+        address: { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, footprint })
+    },
+    completed: (keys, iterations, converged) => {
+      for (const key of keys) {
+        const source = cells.get(key)
+        if (source) diagnostics.push({ code: iterations === 0 ? 'FORMULA_CIRCULAR_CACHE_PRESERVED' : converged ? 'FORMULA_ITERATION_CONVERGED' : 'FORMULA_ITERATION_LIMIT',
+          message: iterations === 0 ? 'Circular formula retained its cache or zero because iterative calculation is disabled.'
+            : `Circular formula completed ${iterations} iterations; converged=${Boolean(converged)}.`,
+          cell: { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, formula: source.cell.formula!,
+          iterations, ...(converged !== undefined ? { converged } : {}), groupId: keys.join('|') })
+      }
+    },
+    order: key => iterationOrder.get(key) ?? Number.MAX_SAFE_INTEGER,
+  })
   const names = indexFormulaDefinedNames(workbook)
   const spillCandidates = new Map<string, SpreadsheetCell[]>()
   for (const sheet of workbook.sheets) for (const cell of Object.values(sheet.cells)) {
-    cells.set(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }), { sheet, cell })
-    if (cell.formula && maySpillFormula(cell.formula, workbook, sheet, names, { row: cell.row, column: cell.col })) {
+    const address = { sheetId: sheet.id, row: cell.row, column: cell.col }, key = formulaCellKey(address)
+    cells.set(key, { sheet, cell })
+    if (cell.formula) iterationOrder.set(key, iterationOrder.size)
+    if (options.initialCalculation === 'whenEmpty' && cell.formula && cell.value !== null && cell.value !== undefined) {
+      initialCached.add(key)
+      if (formulaReadCellAllowed(sheet, cell.row, cell.col, options)) memo.set(key, rawCellValue(cell))
+      const footprint = readFormulaSpill(cell)
+      if (footprint && cell.row + footprint.rows <= 1_048_576 && cell.col + footprint.columns <= 16_384) initialSpills.set(key, { sheet, address, footprint })
+    }
+    if (cell.formula && !initialCached.has(key) && maySpillFormula(cell.formula, workbook, sheet, names, { row: cell.row, column: cell.col })) {
       const candidates = spillCandidates.get(sheet.id) ?? []; candidates.push(cell); spillCandidates.set(sheet.id, candidates)
     }
+  }
+  const initialArrayAt = (sheet: SpreadsheetSheet, row: number, column: number): FormulaArrayResult | undefined => {
+    const key = formulaCellKey({ sheetId: sheet.id, row, column }), cached = initialArrays.get(key), source = initialSpills.get(key)
+    if (cached || !source) return cached
+    const { rows, columns } = source.footprint
+    if (rows * columns > maxCalculatedCells) throw new FormulaEvaluationAborted('COMPUTE_MEMORY_LIMIT', '已缓存数组的读取超过任务预算')
+    if (!formulaReadRangeAllowed(sheet, formulaSpillRange(source.address, source.footprint), options)) return undefined
+    const values: FormulaValue[] = [], presentations: Record<number, FormulaPresentation> = Object.create(null)
+    for (let y = 0; y < rows; y++) for (let x = 0; x < columns; x++) {
+      const cell = sheet.cells[cellKey(row + y, column + x)], presentation = readFormulaPresentation(cell)
+      values.push(cell ? rawCellValue(cell) : null)
+      if (presentation) presentations[y * columns + x] = presentation
+    }
+    const result: FormulaArrayResult = { kind: 'array', rows, columns, values, ...(Object.keys(presentations).length ? { presentations } : {}) }
+    initialArrays.set(key, result); return result
   }
   const calculatedCell = (sheet: SpreadsheetSheet, row: number, column: number): { found: true; value: FormulaValue; presentation?: FormulaPresentation } | undefined => {
     for (const { address, array } of arrays.values()) if (address.sheetId === sheet.id && row >= address.row && row < address.row + array.rows
@@ -235,8 +308,11 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     if (!formulaReadCellAllowed(sheet, row, column, options)) return formulaError('#REF!')
     const current = sheet.cells[cellKey(row, column)]
     if (!probeRoot && current?.formula) observedReads.dependency(active.at(-1), key)
+    if (!probeRoot && current?.formula) iteration.read(active.at(-1), key)
     const cached = memo.get(key)
     if (cached !== undefined) return cached
+    const iterative = iteration.value(key)
+    if (iteration.solving && active.includes(key) && iterative !== undefined) return iterative !== null && typeof iterative === 'object' && iterative.kind === 'array' ? iterative.values[0]! : iterative
     if (!current?.formula) {
       const owner = readFormulaSpillOwner(current)
       if (owner) {
@@ -249,6 +325,7 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
           if (dependents.size) graph.dependents.set(anchorKey, dependents)
           const value = evaluateCell(sheet, owner.row, owner.column)
           if (isFormulaError(value)) return value.code === '#CIRCULAR!' ? value : null
+          if (initialCached.has(anchorKey)) return rawCellValue(current!)
           const array = arrays.get(formulaCellKey(owner))?.array
           return array && owner.rowOffset < array.rows && owner.columnOffset < array.columns ? array.values[owner.rowOffset * array.columns + owner.columnOffset]! : null
         }
@@ -268,13 +345,14 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     const cycleStart = active.indexOf(key)
     if (cycleStart >= 0) {
       if (probes.length && cycleStart < probes.at(-1)!.depth) throw new FormulaSpillProbeDeferred()
-      markCircular(active.slice(cycleStart))
-      return formulaError('#CIRCULAR!')
+      return iteration.circular(active.slice(cycleStart))
     }
     observedReads.begin(key)
+    iteration.begin(key)
     active.push(key)
     customOrdinals.set(key, 0)
-    if (options.randomSeed !== undefined) randomSequences.set(key, formulaRandomSequence(options.randomSeed, key + current.formula))
+    if (options.randomSeed !== undefined) randomSequences.set(key, formulaRandomSequence(options.randomSeed,
+      key + current.formula + (iteration.solving ? `/cycle/${iteration.cycleIndex}` : '')))
     let result: FormulaValue
     let evaluationFailed = false
     const previousCell = previous?.sheets.find((candidate) => candidate.id === sheet.id)?.cells[cellKey(row, column)]
@@ -287,7 +365,11 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
       if (array && typeof array === 'object' && array.kind === 'array') {
         const range = formulaSpillRange(address, array), circular = observedReads.intersectionOwners(key, sheet.id, range)
         const overlap = [...arrays.values()].some(other => other.address.sheetId === sheet.id && formulaSpillRangesIntersect(formulaSpillRange(other.address, other.array), range))
-        if (circular.length) { markCircular(circular); result = formulaError('#CIRCULAR!') }
+          || [...initialSpills.values()].some(other => other.sheet.id === sheet.id && formulaSpillRangesIntersect(formulaSpillRange(other.address, other.footprint), range))
+        if (circular.length && !iteration.solving) {
+          for (const owner of circular) iteration.read(owner, key)
+          discardArray(key); result = iteration.circular([key, ...circular])
+        }
         else if (overlap || (array.rows * array.columns > 1 || !array.presentations) && formulaSpillBlocked(workbook, sheet, address, array, options.canSpillRange)) result = formulaError('#SPILL!')
         else { storeArray(key, address, array); result = array.values[0]! }
       } else result = normalizeResult(runtime, environment.resolve)
@@ -334,13 +416,15 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
   evaluateCell.customKernel = options.customKernel
   evaluateCell.customCallKey = name => {
     const owner = active.at(-1) ?? '@expression', ordinal = customOrdinals.get(owner) ?? 0
-    customOrdinals.set(owner, ordinal + 1); return `${owner}/custom/${ordinal}/${name}`
+    customOrdinals.set(owner, ordinal + 1)
+    return `${owner}/custom/${ordinal}/${name}/${iteration.solving ? `cycle/${iteration.cycleIndex}` : 'initial'}`
   }
   evaluateCell.customState = () => formulaMemoState(memo, key => arrays.get(key)?.array, workbook)
   if (options.randomSeed !== undefined) evaluateCell.random = () => randomSequences.get(active.at(-1)!)?.() ?? Math.random()
-  evaluateCell.arrayAt = (sheet, row, column) => arrays.get(formulaCellKey({ sheetId: sheet.id, row, column }))?.array
+  evaluateCell.arrayAt = (sheet, row, column) => arrays.get(formulaCellKey({ sheetId: sheet.id, row, column }))?.array ?? initialArrayAt(sheet, row, column)
   evaluateCell.presentationAt = (sheet, row, column) => calculatedCell(sheet, row, column)?.presentation
-    ?? (!sheet.cells[cellKey(row, column)]?.formula ? readFormulaPresentation(sheet.cells[cellKey(row, column)]) : undefined)
+    ?? (!sheet.cells[cellKey(row, column)]?.formula || initialCached.has(formulaCellKey({ sheetId: sheet.id, row, column }))
+      ? readFormulaPresentation(sheet.cells[cellKey(row, column)]) : undefined)
   evaluateCell.calculatedRanges = (sheet, range) => {
     for (const candidate of spillCandidates.get(sheet.id) ?? []) {
       const key = formulaCellKey({ sheetId: sheet.id, row: candidate.row, column: candidate.col })
@@ -351,8 +435,10 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
       && address.column <= range.endCol && address.column + array.columns > range.startCol ? [{ ...address, rows: array.rows, columns: array.columns }] : [])
   }
 
-  const formulas = [...cells.values()].filter(entry => entry.cell.formula)
+  const formulas = [...cells.values()].filter(entry => entry.cell.formula && !initialCached.has(formulaCellKey({ sheetId: entry.sheet.id, row: entry.cell.row, column: entry.cell.col })))
   let position = 0
+  const arrayFormulaKeys = new Set([...spillCandidates.values()].flat())
+  let processedArrayFormulas = 0
   let finished: FormulaRecalculationResult | undefined
   function* materialize(): Generator<void, FormulaRecalculationResult> {
   if (position !== formulas.length) throw new FormulaEvaluationAborted('COMPUTE_NOT_READY', '公式计算尚未完成')
@@ -381,7 +467,8 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     for (const key in sheet.cells) {
       if (!Object.hasOwn(sheet.cells, key)) continue
       const cell = sheet.cells[key]!
-      if (readFormulaSpillOwner(cell)) { updatedCells[key] = clearFormulaSpillCell(cell); changed = true }
+      const owner = readFormulaSpillOwner(cell)
+      if (owner && !initialCached.has(formulaCellKey(owner))) { updatedCells[key] = clearFormulaSpillCell(cell); changed = true }
       else updatedCells[key] = cell
       yield
     }
@@ -390,6 +477,7 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
       const cell = sheet.cells[key]!
       yield
       if (!cell.formula) continue
+      if (initialCached.has(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))) continue
       const value = memo.get(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))
       if (value === undefined) continue
       const scalar: CellScalar = isFormulaError(value) ? value.code : value
@@ -477,23 +565,41 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
   return {
     total: formulas.length,
     get processed() { return position },
+    get totalArrayFormulas() { return arrayFormulaKeys.size },
+    get processedArrayFormulas() { return processedArrayFormulas },
+    get formulaCycleIndex() { return iteration.cycleIndex },
     step(cellBudget) {
       if (!Number.isSafeInteger(cellBudget) || cellBudget < 1) throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '公式步进预算无效')
+      if (iteration.pending) { iteration.step(cellBudget); return false }
       const end = Math.min(formulas.length, position + cellBudget)
-      while (position < end) { const { sheet, cell } = formulas[position]!; evaluateCell(sheet, cell.row, cell.col); position++ }
+      while (position < end) {
+        const { sheet, cell } = formulas[position]!; evaluateCell(sheet, cell.row, cell.col)
+        if (iteration.pending) return false
+        // A registered function may reveal an array after its actual callback.
+        if (arrays.has(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))) arrayFormulaKeys.add(cell)
+        if (arrayFormulaKeys.has(cell)) processedArrayFormulas++
+        position++
+      }
       return position === formulas.length
     },
     finishStep, finish,
-    evaluateExpression(formula, sheetId, address, expressionKey) {
+    evaluateExpression(formula, sheetId, address, expressionKey, stored = false) {
+      if (iteration.pending && !iteration.step(64)) throw new FormulaIterationPending()
       const sheet = workbook.sheets.find(item => item.id === sheetId)
       if (!sheet || !formulaReadCellAllowed(sheet, address.row, address.column, options)) return formulaError('#REF!')
       let node: FormulaNode
       try { node = bindFormulaReferences(parseFormula(formula), workbook, sheet, names, address) }
       catch (error) { if (error instanceof FormulaSyntaxError) return undefined; throw error }
-      return inExpression(sheet, expressionKey, formula, () => {
+      const result = inExpression(sheet, expressionKey, formula, () => {
+        if (stored && sheet.cells[cellKey(address.row, address.column)]?.formula === formula) {
+          const value = evaluateCell(sheet, address.row, address.column)
+          return arrays.get(formulaCellKey({ sheetId, ...address }))?.array ?? value
+        }
         try { return runtimeArrayResult(evaluateNode(node, sheet, evaluateCell, workbook, sheetsByName, address, evaluationTime), evaluateCell) }
         catch (error) { return toFormulaError(error) }
       })
+      if (iteration.pending) throw new FormulaIterationPending()
+      return result
     },
     evaluateLambda(lambda, args, sheetId, address, expressionKey) {
       const sheet = workbook.sheets.find(item => item.id === sheetId)
@@ -524,11 +630,22 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
 }
 
 export function evaluateFormula(formula: string, workbook: WorkbookModel, currentSheetId: string, options: FormulaEvaluationOptions = {}): FormulaValue {
-  return evaluateFormulaResult(formula, workbook, currentSheetId, options, 'scalar')
+  const result = evaluateSharedExpression(formula, workbook, currentSheetId, options)
+  return result !== null && typeof result === 'object' && result.kind === 'array' ? result.values[0]! : result
 }
 export function evaluateFormulaArray(formula: string, workbook: WorkbookModel, currentSheetId: string,
   options: FormulaEvaluationOptions = {}): FormulaArrayResult | FormulaValue {
-  return evaluateFormulaResult(formula, workbook, currentSheetId, options, 'array')
+  return evaluateSharedExpression(formula, workbook, currentSheetId, options)
+}
+function evaluateSharedExpression(formula: string, workbook: WorkbookModel, sheetId: string, options: FormulaEvaluationOptions): FormulaCustomResult {
+  const address = options.formulaCell ?? { row: 0, column: 0 }
+  if (!Number.isSafeInteger(address.row) || address.row < 0 || address.row >= 1_048_576
+    || !Number.isSafeInteger(address.column) || address.column < 0 || address.column >= 16_384) return formulaError('#REF!')
+  const session = createFormulaRecalculationSession(workbook, undefined, options)
+  while (true) {
+    try { return session.evaluateExpression(formula, sheetId, address, 'preview', Boolean(options.formulaCell)) ?? formulaError('#VALUE!') }
+    catch (error) { if (!(error instanceof FormulaIterationPending)) throw error }
+  }
 }
 export function evaluateFormulaReference(formula: string, workbook: WorkbookModel, currentSheetId: string,
   options: FormulaEvaluationOptions = {}): FormulaResolvedReference | FormulaErrorValue {
@@ -3550,7 +3667,7 @@ function diagnostic(cell: FormulaCellAddress, formula: string, error: unknown): 
   return { code: 'FORMULA_ERROR', message: error instanceof Error ? error.message : String(error), cell, formula }
 }
 function toFormulaError(error: unknown): FormulaErrorValue {
-  if (error instanceof FormulaKernelPending || error instanceof FormulaRegexPending || error instanceof FormulaCustomPending || error instanceof FormulaEvaluationAborted || error instanceof FormulaSpillProbeDeferred) throw error
+  if (error instanceof FormulaKernelPending || error instanceof FormulaRegexPending || error instanceof FormulaCustomPending || error instanceof FormulaEvaluationAborted || error instanceof FormulaSpillProbeDeferred || error instanceof FormulaIterationPending) throw error
   if (error instanceof FormulaFunctionFailure) return formulaError(error.code)
   if (error instanceof FormulaSyntaxError) return formulaError(error.code === 'FORMULA_NAME' ? '#NAME?' : error.code === 'FORMULA_REFERENCE' ? '#REF!' : '#VALUE!')
   return formulaError('#VALUE!')

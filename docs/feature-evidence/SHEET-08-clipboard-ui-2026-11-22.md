@@ -90,11 +90,11 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 
 新增浮层使用 `antdv-next` 的 Dropdown、Button、Tooltip。菜单挂到 body，沿统一 ConfigProvider/theme token；独立 `useId()` 标识每个 Canvas 的按钮和 popup，避免焦点误认其他实例。涉及的 Canvas/公式输入继续使用 `antdv-next` Input/TextArea/AutoComplete 和前述最小原生事件桥。本专项没有新增原生表单控件。
 
-安装版 `antdv-next` 为 1.8.2，Vue 为 3.5.45，`@v-c/dropdown` 为 1.1.2。安装版 Dropdown autoFocus 的 RAF 不承载本项目宿主/会话取消保护，因此关闭其 auto-focus，改用有请求号、宿主、revision、options、选区和当前焦点保护的最多三帧 menu focus。关闭、deactivate/unmount 取消待执行 focus；关闭后的 nextTick 另检查重新打开状态和请求号。ArrowDown 打开并聚焦菜单，popup capture Escape 关闭；外部控件获得焦点会关闭菜单，避免全局 Escape 夺回焦点。
+安装版 `antdv-next` 为 1.8.3，Vue 为 3.5.45，`@v-c/dropdown` 为 1.1.2。安装版 Dropdown autoFocus 的 RAF 不承载本项目宿主/会话取消保护，因此关闭其 auto-focus，改用有请求号、宿主、revision、options、选区和当前焦点保护的最多三帧 menu focus。关闭、deactivate/unmount 取消待执行 focus；关闭后的 nextTick 另检查重新打开状态和请求号。ArrowDown 打开并聚焦菜单，popup capture Escape 关闭；外部控件获得焦点会关闭菜单，避免全局 Escape 夺回焦点。
 
 上游 `onCloseAutoFocus` 委托 layoutService.focus。本地增加用户新焦点、宿主和重新打开保护；真实明暗主题、禁用/悬浮/焦点状态、输入法和多实例交互尚未验证。前序 Context7 文档对应 1.8.0，安装版类型与实现是本批次静态依据，不能以文档替代浏览器验收。
 
-`ExcelWorkbench.hidePasteOptions?: boolean` 已接入 controller，只改变浮层呈现，不删除 recent、选区、内容或历史；配置撤回后可再次显示当前最近模式，隐藏期间 optional 命令仍可调用。右键 quick Button、禁用的右键/浮层 Menu label 使用 `antdv-next` Tooltip 呈现理由；禁用 Button 外保留接收 hover 的最小 span，右键提示层高于现有菜单/子菜单层级。保留原可访问名称并补 aria-description，动态 disabled 与点击守卫已接线。安装版 MenuItem 的字符串 title 在 vertical 模式仅传给底层原生 title，因此本轮不依赖它作为主题化工具提示。Context7 本轮请求安装版本 1.8.2，其解析目录列出的版本仅为 1.7.1/1.8.0，结果链接为 main；采用已读取的本地安装源码核对 Tooltip/Menu/Dropdown 接口，未据此声称 hover 或键盘行为验证通过。
+`ExcelWorkbench.hidePasteOptions?: boolean` 已接入 controller，只改变浮层呈现，不删除 recent、选区、内容或历史；配置撤回后可再次显示当前最近模式，隐藏期间 optional 命令仍可调用。右键 quick Button、禁用的右键/浮层 Menu label 使用 `antdv-next` Tooltip 呈现理由；禁用 Button 外保留接收 hover 的最小 span，右键提示层高于现有菜单/子菜单层级。保留原可访问名称并补 aria-description，动态 disabled 与点击守卫已接线。安装版 MenuItem 的字符串 title 在 vertical 模式仅传给底层原生 title，因此本轮不依赖它作为主题化工具提示。Context7 本轮请求安装版本 1.8.3，其解析目录列出的版本仅为 1.7.1/1.8.0，结果链接为 main；采用已读取的本地安装源码核对 Tooltip/Menu/Dropdown 接口，未据此声称 hover 或键盘行为验证通过。
 
 ### 4.1 公开入口、状态和媒体契约对照
 

@@ -149,7 +149,7 @@ Vue 尚未把更新模型传给 Canvas 时，旧模型捕获不能重建公共�
 
 [story-rendering.ts](../../packages/office-studio/src/features/document/services/story-rendering.ts)、[document-layout.ts](../../packages/office-studio/src/features/document/layout/document-layout.ts)、[document-scene.ts](../../packages/office-studio/src/features/document/rendering/document-scene.ts) 共用字段原子范围：mixed/跨行字段 glyph 保持单一输入对象，尾光标落在最终片段，空段按插入字体度量；代码语法色按 run 范围应用，lineNumbers 来自持久化代码模型。
 
-浏览器草稿装配真实 ConfigProvider、KeepAlive、Workbench、OfficeStudio/FDocument 和 antdv-next 1.8.2 TextArea；视口 1440×900、DPR 1.25、Chromium msedge、classic/grid、明暗主题。**尚未启动 fixture**。DOM 合成 composition 不代表真实 Windows 中文 IME、候选框位置、系统剪贴板、主题/焦点或 WebGPU/Canvas2D 验收。
+浏览器草稿装配真实 ConfigProvider、KeepAlive、Workbench、OfficeStudio/FDocument 和 antdv-next 1.8.3 TextArea；视口 1440×900、DPR 1.25、Chromium msedge、classic/grid、明暗主题。**尚未启动 fixture**。DOM 合成 composition 不代表真实 Windows 中文 IME、候选框位置、系统剪贴板、主题/焦点或 WebGPU/Canvas2D 验收。
 
 ## 6. 已写入但未执行的测试
 

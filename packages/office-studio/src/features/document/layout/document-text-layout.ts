@@ -143,7 +143,17 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       let latexError: LayoutGlyph['latexError']
       const formula = text === '\uFFFC' ? getLatexFormula(run) : undefined
       if (formula) {
-        try { latex = layoutLatexFormula(formula.latex, { fontSize: run.fontSize * 4 / 3, measure: measurer.measure }) }
+        try {
+          const size = Math.max(8, Math.min(96, run.fontSize * 4 / 3))
+          if (!measurer.math) latex = layoutLatexFormula(formula.latex, { fontSize: size, display: formula.mode === 'block' })
+          else {
+            const vector = measurer.math(formula.latex, formula.mode === 'block'), factor = size / 16
+            // A provisional discovery layout is discarded by the preparation
+            // owner; it cannot be published until all math requests resolve.
+            latex = vector ? { width: vector.width * factor, height: vector.height * factor, baseline: vector.baseline * factor,
+              primitives: [], math: { vector, fontSize: size } } : { width: size, height: size, baseline: size * .8, primitives: [] }
+          }
+        }
         catch (cause) {
           if (!(cause instanceof LatexFormulaError)) throw cause
           latexError = { message: cause.message, offset: cause.offset }

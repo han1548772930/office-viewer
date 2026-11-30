@@ -59,6 +59,7 @@ export interface FormulaCustomFunctionSnapshot {
   generation: number
   descriptors: readonly FormulaCustomFunctionDescriptor[]
   assertCurrent(): void
+  onInvalidated(callback: () => void): Disposable
   createHost(workbook: WorkbookModel, options?: FormulaCustomHostOptions): FormulaCustomFunctionHost
 }
 /** A Studio owns one registry. Registrations retain real JS closures, are
@@ -89,10 +90,15 @@ export class FormulaCustomFunctionRegistry {
       if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '自定义函数注册表已释放')
       if (this.revision !== generation) throw new ComputeError('COMPUTE_STALE_RESULT', '自定义函数注册版本已变更')
     }
-    return { generation, descriptors, assertCurrent,
+    return { generation, descriptors, assertCurrent, onInvalidated: callback => {
+      assertCurrent(); return this.onChanged(callback)
+    },
       createHost: (workbook, options = {}) => createCustomHost(workbook, entries, descriptors, assertCurrent, options) }
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.entries.clear(); this.revision++; this.observers.clear() }
+  dispose(): void {
+    if (this.disposed) return; this.disposed = true; this.entries.clear(); this.revision++
+    try { for (const observer of this.observers) observer() } finally { this.observers.clear() }
+  }
   private add(name: string, callback: IRegisterFunction | IRegisterAsyncFunction, asynchronous: boolean, description?: FormulaCustomFunctionDescription): Disposable {
     if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '自定义函数注册表已释放')
     if (typeof name !== 'string' || !/^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\]*$/u.test(name) || name.length > 255
@@ -185,7 +191,8 @@ function createCustomHost(workbook: WorkbookModel, entries: ReadonlyMap<string, 
             await yieldFormulaHost(); check()
           }
         }
-        return { isAsyncObject: () => true, getValue: finish }
+        const result = finish()
+        return { isAsyncObject: () => true, getValue: () => result }
       }
     },
   })
