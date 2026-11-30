@@ -171,15 +171,14 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   const styleId = (text(details.styleId) || text(style.styleId)).toLowerCase()
   const titleStyle = styleId === 'title' || styleId === 'subtitle' ? styleId : undefined
   const id = raw.type === 'table' ? normalizedDocumentTableId(raw, fallbackId) : text(raw.id, fallbackId)
-  const runs = array(details.inlines).filter((inline) => {
-    const type = record(inline).type
-    return type === 'text' || type === 'form_field'
-  }).map((inline, index) => {
+  const instructions = projectHiddenFieldInstructions(details)
+  const nativeInlines = instructions.inlines
+  const runs = nativeInlines.map((inline, index) => {
     const run = normalizeRun(inline, id+'-run-'+index)
     run.metadata = { ...run.metadata, officeParsedRunSource: { version: 1, index } }
     return run
   })
-  if (!runs.length) runs.push(normalizeRun({ text: text(raw.content), sourceFormat: details.paragraphMarkSourceFormat }, id+'-run-0'))
+  if (!runs.length) runs.push(normalizeRun({ text: instructions.literal === undefined ? text(raw.content) : '', sourceFormat: details.paragraphMarkSourceFormat }, id+'-run-0'))
   const level = Math.min(6, Math.max(0, finite(details.headingLevel, finite(style.headingLevel))))
   const numbering = record(details.numbering)
   const listLevel = Math.min(8, Math.max(0, Math.trunc(finite(numbering.ilvl, finite(numbering.level)))))
@@ -227,7 +226,7 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
       })
     }
   } else {
-    for (const [inlineIndex, inline] of array(details.inlines).filter(inline => ['text', 'form_field'].includes(text(record(inline).type))).entries()) {
+    for (const [inlineIndex, inline] of nativeInlines.entries()) {
       if (record(inline).type !== 'form_field') continue
       const field = taggedFields.find(candidate => candidate.id === text(record(inline).blockId)
         && text(candidate.field.tag).startsWith('office-latex:v1:'))?.field
@@ -684,7 +683,11 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
       : 'StructuredDocument 尚未提供可核实的原生节几何；使用默认页面并保留原数据。',
     nativeTocHydration: hydrateDocumentTocsFromNativeFields(result),
   }
-  const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls)
+  const nativeControls = normalizeNativeDocumentContentControls(result, data.nativeContentControls, {
+    shapes: new Set(array(data.documentShapes).map(value => text(record(value).id)).filter(Boolean)),
+    charts: new Set(array(data.documentCharts).map(value => text(record(value).id)).filter(Boolean)),
+    state: data.documentDrawingState,
+  })
   if (nativeControls) result.metadata.nativeContentControlSource = nativeControls
   if (data.nativeStoryOwnerSource !== undefined) {
     const retained = record(data.nativeStoryOwnerSource)

@@ -16,6 +16,7 @@ import type { SheetValidationWidgetTargetInput } from '../../features/sheet-vali
 import { attachSheetValidationDropdownController } from '../../api/sheet-validation-dropdown-operations.ts'
 import { SHEET_VALIDATION_DROPDOWN_OPERATIONS, type SheetValidationDropdownRequest } from '../../features/sheet-validation/validation-dropdown.ts'
 import { SheetValidationListReadCache } from '../../features/sheet-validation/validation-list-cache.ts'
+import { copyWorkbookFormulaClock } from '../../features/formula/workbook-formula-clock.ts'
 
 export interface SheetValidationCellEntry {
   hostKey: string; key: string; kind: 'date' | 'list'; disabled: boolean; inputOwner: string; triggerVisible?: boolean; open(): boolean
@@ -70,7 +71,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
   const sourceModel = computed(() => {
     const state = options.state(), unitId = state.model.id
     return state.studio && unitId ? state.studio.getWorkbookModel(unitId)
-      : applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region)
+      : copyWorkbookFormulaClock(toRaw(state.model), applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region))
   })
   function info(requestedKey?: string, force = false) {
     const state = options.state(), workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
@@ -213,6 +214,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
           : planSheetValidationListInput(model, sheetValidationListInput({ ...target, ...values }), defaults)
         result = await options.applyStandalone(plan, model, () => context.value === owner && hostCurrent(owner), snapshot => {
           if (context.value !== owner || !hostCurrent(owner)) return
+          copyWorkbookFormulaClock(model, toRaw(snapshot))
           owner.standaloneEcho = toRaw(snapshot); owner.standaloneEchoSnapshot = JSON.stringify(snapshot)
           owner.viewSource = toRaw(options.state().model); owner.standaloneSnapshot = JSON.stringify(options.state().model)
         })
@@ -222,7 +224,8 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
           return result
         }
         owner.viewSource = toRaw(options.state().model); owner.standaloneSnapshot = JSON.stringify(options.state().model)
-        owner.source = sourceModel.value!
+        copyWorkbookFormulaClock(model, owner.viewSource)
+        owner.source = copyWorkbookFormulaClock(model, sourceModel.value!)
       }
       if (!result.accepted) { owner.error = result.message ?? '输入未能保存，草稿已保留。'; return result }
       owner.error = ''

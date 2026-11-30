@@ -49,6 +49,8 @@ mod print;
 mod shapes;
 #[path = "xlsx_images.rs"]
 mod images;
+#[path = "xlsx_rich_links.rs"]
+mod rich_links;
 use chart::chart_xml;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -120,6 +122,8 @@ struct SheetInput {
     #[serde(skip)] print_projection: Option<office_io_common::sheet_print::NativePrint>,
     #[serde(skip)]
     filter_date1904: bool,
+    #[serde(skip)]
+    validation_source: bool,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -1013,7 +1017,7 @@ fn worksheet_xml(
     registry: &mut StyleRegistry,
     warnings: &mut Vec<ExportWarning>,
     drawing_rel_id: Option<&str>,
-) -> Result<(String, Vec<(String, String)>), ExportError> {
+) -> Result<(String, Vec<rich_links::NativeCellLink>), ExportError> {
     let outline = outline::prepare(sheet)?;
     warnings.extend(outline.warnings.iter().map(|warning| ExportWarning::new("OUTLINE_PROJECTION", format!("{}: {warning}", sheet.name))));
     let mut cells = Vec::<CellInput>::new();
@@ -1042,13 +1046,7 @@ fn worksheet_xml(
     if limited_borders > 0 {
         warnings.push(ExportWarning::new("LIMITED_DIAGONAL_BORDER", format!("{}: {limited_borders} cell(s) have compound diagonals or different diagonal pens that standard XLSX cell borders cannot fully represent", sheet.name)));
     }
-    let hyperlinks = cells
-        .iter()
-        .filter_map(|cell| {
-            let target = cell.hyperlink.as_ref()?;
-            Some((cell_ref(cell.row?, cell.col?), target.clone()))
-        })
-        .collect::<Vec<_>>();
+    let (hyperlinks, rich_link_extension) = rich_links::prepare(&cells, &sheet.name, sheet_ids, sheet_names, warnings)?;
     let mut max_row = sheet.row_count.unwrap_or(0).saturating_sub(1);
     let mut max_col = sheet.column_count.unwrap_or(0).saturating_sub(1);
     for cell in &cells {
@@ -1160,18 +1158,19 @@ fn worksheet_xml(
     out.push_str(&validation);
     if !hyperlinks.is_empty() {
         out.push_str("<hyperlinks>");
-        for (link_index, (reference, target)) in hyperlinks.iter().enumerate() {
-            if let Some(location) = hyperlink_location(target, sheet_ids, sheet_names) {
+        for (link_index, link) in hyperlinks.iter().enumerate() {
+            let tip = link.tooltip.as_deref().map(|value| xml::attr("tooltip", value)
+                .replace('\r', "&#13;").replace('\n', "&#10;").replace('\t', "&#9;")).unwrap_or_default();
+            if let Some(location) = hyperlink_location(&link.target, sheet_ids, sheet_names) {
                 out.push_str(&format!(
-                    "<hyperlink ref=\"{}\" location=\"{}\"/>",
-                    reference,
-                    esc(&location)
+                    "<hyperlink ref=\"{}\" location=\"{}\"{tip}/>",
+                    link.reference, esc(&location)
                 ));
             } else {
                 let id = format!("rIdHyperlink{}", link_index + 1);
                 out.push_str(&format!(
-                    "<hyperlink ref=\"{}\" r:id=\"{}\"/>",
-                    reference, id
+                    "<hyperlink ref=\"{}\" r:id=\"{}\"{tip}/>",
+                    link.reference, id
                 ));
             }
         }
@@ -1186,7 +1185,7 @@ fn worksheet_xml(
     let outline_extension = outline.extension_xml(sheet, &out)?;
     let validation_extension = data_validation::extension_xml(sheet, &validation)?;
     let mut extensions = sparkline::write_xml(&sheet.name, &sheet.cells, warnings)?;
-    let additions = format!("{}{axis_extension}{outline_extension}{validation_extension}", conditional.extension);
+    let additions = format!("{}{axis_extension}{outline_extension}{validation_extension}{rich_link_extension}", conditional.extension);
     if extensions.is_empty() { extensions = format!("<extLst>{additions}</extLst>"); }
     else if let Some(position) = extensions.rfind("</extLst>") { extensions.insert_str(position, &additions); }
     else { return Err(ExportError::invalid("worksheet extensions have no closing container")); }
@@ -1539,7 +1538,12 @@ fn cell_xml(
     match (kind.as_str(), cell.value.as_ref()) {
         ("str", Some(Value::String(value))) => {
             out.push_str(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
-            out.push_str(&esc(value));
+            let text = esc(value);
+            if value.contains('\r') {
+                out.push_str(&text.replace('\r', "&#13;"));
+            } else {
+                out.push_str(&text);
+            }
             out.push_str("</t></is></c>");
         }
         ("str", _) if !cell.display.is_empty() => {
@@ -1691,7 +1695,7 @@ fn rich_runs(runs: &[Value]) -> Option<String> {
                 out.push_str("</rPr>");
             }
         }
-        out.push_str(&format!("<t xml:space=\"preserve\">{}</t></r>", esc(text)));
+        out.push_str(&format!("<t xml:space=\"preserve\">{}</t></r>", esc(text).replace('\r', "&#13;")));
     }
     Some(out)
 }
@@ -1967,6 +1971,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let mut prepared_watermark = watermark::prepare(&mut workbook)?;
     let mut watermark_projections = Vec::new();
     if let Some(watermark) = &mut prepared_watermark { watermark.write_media(package)?; }
+    data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
     let sheet_ids = workbook.sheets.iter().map(|sheet| sheet.id.clone()).collect::<Vec<_>>();
     let charts = workbook.charts.as_deref().unwrap_or(&[]);
     let mut chart_index_by_sheet = HashMap::<String, Vec<(usize, usize)>>::new();
@@ -2044,7 +2049,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| watermark.applies_to(sheet));
+        let sheet_watermark = prepared_watermark.as_ref().filter(|watermark| {
+            !sheet.validation_source && watermark.applies_to(sheet)
+        });
         let drawing_rel_id = (!sheet_charts.is_empty() || !sheet.images.is_empty() || sheet_watermark.is_some() || shapes::has_drawings(sheet)).then_some("rIdDrawing");
         let (mut content, hyperlinks) =
             worksheet_xml(sheet, index, &sheet_ids, &sheet_names, &mut registry, &mut warnings, drawing_rel_id)?;
@@ -2147,13 +2154,13 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             }
             package.add_xml(&drawing_path,"application/vnd.openxmlformats-officedocument.drawing+xml",drawing_content)?;
         }
-        for (link_index, (_reference, target)) in hyperlinks.iter().enumerate() {
-            if !target.starts_with('#') {
+        for (link_index, link) in hyperlinks.iter().enumerate() {
+            if !link.target.starts_with('#') {
                 package.add_relationship(
                     Some(&path),
                     &format!("rIdHyperlink{}", link_index + 1),
                     REL_HYPERLINK,
-                    target,
+                    &link.target,
                     true,
                 )?;
             }

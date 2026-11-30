@@ -63,7 +63,7 @@ import { applySheetViewFontFormatCommand, fontFormatActionForCommand, sheetFontF
 import { sheetStyleSelectionProbes } from '../features/sheet-workbench/sheet-style-selection.ts'
 import { applySheetViewBorderFormatCommand, borderFormatActionForCommand, createSheetBorderFormatState, SHEET_BORDER_FORMAT_COMMAND_IDS, SHEET_BORDER_FORMAT_COMMANDS, sheetBorderFormatCommandInput, sheetBorderFormatOptions, type SheetBorderFormatCommandInput, type SheetBorderFormatState } from '../features/sheet-workbench/sheet-border-format-command.ts'
 import { rememberSheetColor, sheetBorderColor, sheetOpaqueColorHex, type SheetColorField, type SheetColorMemory } from '../features/sheet-workbench/sheet-colors.ts'
-import { sheetCellNumberPattern, sheetCellNumberValue } from '../features/sheet-workbench/sheet-number-presentation.ts'
+import { presentSheetCellNumber, sheetCellNumberPattern, sheetCellNumberValue } from '../features/sheet-workbench/sheet-number-presentation.ts'
 import { createSheetCellEditorStart, editSheetCellInlineText, editSheetCellText, sheetCellContentKey, sheetCellInputText } from '../features/sheet-workbench/sheet-cell-edit.ts'
 import { sheetCellInputActionForKey } from '../features/sheet-workbench/sheet-cell-edit-input.ts'
 import { createSheetCellEditSession, getSheetCellEditConflict, resolveSheetDate1904, type SheetCellEditSession } from '../features/sheet-workbench/sheet-cell-edit-session.ts'
@@ -114,7 +114,6 @@ import { drawingPaintOrder, SHEET_DRAWING_GROUP_COMMAND_IDS } from '../features/
 import { drawingAffineBounds, type DrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import { sheetClipboardObjectRange } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, sheetOutlineHeaderExtents } from '../rendering/spreadsheet/layout.ts'
-import { canViewProtectedRanges } from '../features/sheet-protection/range-protection.ts'
 import SheetImagePickerDialog from './spreadsheet/SheetImagePickerDialog.vue'
 import SheetImageEditorDialog from './spreadsheet/SheetImageEditorDialog.vue'
 import SheetImageSaveDialog from './spreadsheet/SheetImageSaveDialog.vue'
@@ -144,13 +143,14 @@ import { findVisibleSheetRow, findVisibleSheetColumn } from '../features/sheet-w
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { useSheetQuickValidationWorkbench } from './spreadsheet/use-sheet-quick-validation-workbench.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
+import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
 import { formatValidationRange } from '../features/sheet-validation/validation-panel-state.ts'
 import { resolveSheetClipboardCommand } from '../features/sheet-workbench/sheet-clipboard.ts'
 import { useSheetClipboard } from './spreadsheet/use-sheet-clipboard.ts'
 import type { SheetClipboardCapabilitiesInput, SheetClipboardPermissionEvaluator } from '../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 import { SHEET_FILL_COMMAND_IDS } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { useSheetAutoFill } from './spreadsheet/use-sheet-auto-fill.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
+import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
 import { SHEET_FORMAT_PAINTER_COMMAND_IDS } from '../features/sheet-workbench/sheet-format-painter-session.ts'
 import { useSheetFormatPainter } from './spreadsheet/use-sheet-format-painter.ts'
 import { applySheetConditionalFormatsCommand } from '../features/conditional-formatting/conditional-format-command.ts'
@@ -170,7 +170,9 @@ import SheetOutlineActionDialog from '../features/sheet-outline/SheetOutlineActi
 import SheetOutlineSettingsDialog from '../features/sheet-outline/SheetOutlineSettingsDialog.vue'
 import { useSheetOutlineWorkbench, sheetOutlineCommandForShortcut, OPEN_SHEET_OUTLINE_SETTINGS_OPERATION } from './spreadsheet/use-sheet-outline-workbench.ts'
 import { createOfficeTranslator, createRibbonTranslator, provideWorkbenchRegionalSettings } from '../i18n/office-i18n.ts'
-import { createSheetReplacePatches, findSheetMatches, nextSheetMatchIndex, type SheetFindBy, type SheetFindDirection, type SheetFindScope } from '../features/sheet-find-replace/sheet-find-replace.ts'
+import { createSheetReplacePatches, nextSheetMatchIndex, sheetFindIndexReader, type SheetFindBy, type SheetFindDirection, type SheetFindMatch, type SheetFindScope } from '../features/sheet-find-replace/sheet-find-replace.ts'
+import { useSheetFindResults, type SheetFindHostRequest } from './spreadsheet/use-sheet-find-results.ts'
+import SheetFindResults from './spreadsheet/SheetFindResults.vue'
 import { convertTextToNumber } from '../features/sheet-workbench/text-to-number.ts'
 import { resolveSlicerBounds } from '../features/slicer/slicer-drawing.ts'
 import { slicerControlItemStates } from '../features/slicer/slicer-control-selection.ts'
@@ -180,7 +182,8 @@ import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-f
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
 import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
 import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.ts'
-import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, readSheetHyperlinkTooltip, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import { sheetRichTextHyperlinks, type SheetHyperlinkSpan, type SheetRichTextHyperlink } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 
 defineOptions({ inheritAttrs: false })
 
@@ -352,6 +355,9 @@ const findSelectionRanges = ref<GridRange[]>([])
 const activeTab = ref('home')
 const nameError = ref('')
 const searchOpen = ref(false)
+const showFindResults = ref(false)
+const findWorkbookRevision = ref(0)
+const findResults = ref<InstanceType<typeof SheetFindResults>>()
 const searchInput = ref<{ focus: () => void } | null>(null)
 const replaceInput = ref<{ focus: () => void } | null>(null)
 const renameSheetId = ref<string | null>(null)
@@ -368,12 +374,12 @@ const focusedChartId = ref<string | null>(null)
 const hyperlinkDialogOpen = ref(false)
 const hyperlinkTarget = ref('')
 const hyperlinkDisplay = ref('')
+const hyperlinkTooltip = ref('')
 const hyperlinkError = ref('')
-const hyperlinkCell = ref<{ unitId: string; sheetId: string; key: string } | null>(null)
-const editingHyperlink = computed(() => {
-  const target = hyperlinkCell.value
-  return target && target.unitId === workbook.value.id ? workbook.value.sheets.find(sheet => sheet.id === target.sheetId)?.cells[target.key]?.hyperlink : undefined
-})
+const hyperlinkCell = ref<{ unitId: string; sheetId: string; key: string; revision: number; userId: string } | null>(null)
+const hyperlinkSpan = ref<SheetHyperlinkSpan>()
+const hyperlinkLinks = shallowRef<SheetRichTextHyperlink[]>([])
+const editingHyperlink = ref<string>()
 const workbenchRef = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const pivotPanelOpen = ref(false)
@@ -1374,10 +1380,36 @@ const formulaValue = computed(() => {
   const key = sheet && formulaSpillEditorKey(sheet, sheetCellContentKey(sheet, selectedKey.value))
   return sheetCellInputText(sheet && key ? sheet.cells[key] ?? activeCell.value : activeCell.value, activeDate1904.value, officeRegion.value)
 })
-const searchMatches = computed(() => findSheetMatches(availableSheets.value, activeSheetId.value, {
-  text: searchText.value, replacement: replaceText.value, findBy: findBy.value, direction: findDirection.value,
-  scope: findScope.value, caseSensitive: findCaseSensitive.value, wholeCell: findWholeCell.value,
-}, findScope.value === 'sheet' && findSelectionOnly.value ? findSelectionRanges.value : [], findScope.value === 'sheet' && findSelectionOnly.value))
+const findRequest = computed<SheetFindHostRequest | undefined>(() => {
+  if (!searchOpen.value || !workbenchActive.value || embeddedTab.value || !searchText.value) return undefined
+  const scope = findScope.value
+  return { sheets: availableSheets.value, activeSheetId: scope === 'sheet' ? activeSheetId.value : '',
+    unitId: workbook.value.id ?? `sheet-find-${ribbonEditorOwner}`, baseRevision: findWorkbookRevision.value,
+    query: { text: searchText.value, replacement: '', findBy: findBy.value, direction: findDirection.value, scope,
+      caseSensitive: findCaseSensitive.value, wholeCell: findWholeCell.value },
+    searchInSelection: scope === 'sheet' && findSelectionOnly.value, ranges: findSelectionRanges.value,
+    presentation: { date1904: workbook.value.date1904 ?? (scope === 'sheet' ? activeDate1904.value : false),
+      region: officeRegion.value, userId: userId.value } }
+})
+const { matches: searchMatches, status: searchStatus, progress: searchProgress, errorCode: searchErrorCode,
+  cancel: cancelFind, refresh: refreshFind } = useSheetFindResults(() => findRequest.value)
+const hasReplaceableFindMatch = computed(() => searchMatches.value.some(match => match.replaceable))
+const findSheetsById = computed(() => new Map(availableSheets.value.map(sheet => [sheet.id, sheet])))
+const findSheetOrder = computed(() => workbook.value.sheets.map(sheet => sheet.id))
+const activeFindIndex = computed(() => sheetFindIndexReader(searchMatches.value, activeSheetId.value, findDirection.value, findSheetOrder.value))
+const searchMatchAt = computed(() => {
+  const index = activeFindIndex.value
+  return index ? (key: string) => index(key) >= 0 : undefined
+})
+const findCount = computed(() => {
+  if (!searchText.value) return t('find.enter-query', 'Enter search text')
+  if (searchStatus.value === 'searching') return searchProgress.value?.phase === 'ordering'
+    ? t('find.ordering', 'Ordering matches')
+    : t('find.scanning', 'Scanned {count} cells').replace('{count}', String(searchProgress.value?.examined ?? 0))
+  if (searchStatus.value === 'cancelled') return t('find.cancelled', 'Find cancelled')
+  if (searchStatus.value !== 'ready') return ''
+  return t('find.match-count', '{count} matches').replace('{count}', String(searchMatches.value.length))
+})
 
 watch(
   () => props.modelValue,
@@ -1410,6 +1442,7 @@ function applyExternalWorkbook(value: ExcelWorkbook) {
   else { viewSessions.clear(); cancelSort(); cancelEdit(); closeNumberFormatPanel() }
   const session = sameDocument ? viewSessions.get(nextSheetId) : undefined
   workbook.value = cloneWorkbook(value)
+  findWorkbookRevision.value++
   autoHeightBaseline = value
   activeSheetId.value = nextSheetId
   for (const id of viewSessions.keys()) if (!value.sheets.some(sheet => sheet.id === id)) viewSessions.delete(id)
@@ -1429,6 +1462,7 @@ function applyExternalWorkbook(value: ExcelWorkbook) {
 function commitHistory(options: { prepared?: boolean; formulasPrepared?: boolean; syncSelection?: boolean; current?: () => boolean; onSnapshot?: (snapshot: ExcelWorkbook) => void } = {}) {
   if (options.current && !options.current()) return
   standaloneInputGeneration++
+  findWorkbookRevision.value++
   workbook.value.activeSheetId = activeSheetId.value
   if (!options.prepared) refreshWorkbookViewAutoRowHeights(workbook.value, autoHeightBaseline, {
     measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region: officeRegion.value,
@@ -1594,16 +1628,53 @@ function openChartDialog() {
 }
 
 function openHyperlinkDialog(): void {
-  const sheet = activeSheet.value
-  const unitId = workbook.value.id
+  const studio = props.studio, sheet = activeSheet.value, unitId = workbook.value.id
   const key = hyperlinkSelectionKey()
-  if (!sheet || !unitId || !canOpenHyperlinkDialog()) return
-  const cell = sheet.cells[key]
-  hyperlinkCell.value = { unitId, sheetId: sheet.id, key }
-  hyperlinkTarget.value = cell?.hyperlink ?? ''
+  if (!studio || !sheet || !unitId || !canOpenHyperlinkDialog() || hyperlinkDialogOpen.value) return
+  const session = editSession.value, draft = editValue.value, selection = editTextSelection.value
+  const element = document.activeElement
+  const fromInput = element instanceof HTMLTextAreaElement && element.closest('.canvas-cell-input, .formula-toolbar')
+  const start = fromInput ? element.selectionStart : selection.start, end = fromInput ? element.selectionEnd : selection.end
+  if (!finishEdit() || !workbenchActive.value || studio !== props.studio || sheet.id !== activeSheetId.value || unitId !== workbook.value.id) return
+  const cell = activeSheet.value?.cells[key], raw = cell?.rawValue ?? cell?.value, text = String(raw ?? '')
+  hyperlinkCell.value = { unitId, sheetId: sheet.id, key, revision: studio.getWorkbookRevision(unitId), userId: studio.currentUserId }
+  const links = sheetRichTextHyperlinks(cell?.richText, text)
+  hyperlinkLinks.value = links
+  hyperlinkSpan.value = undefined
+  editingHyperlink.value = cell?.hyperlink ?? undefined
+  hyperlinkTarget.value = editingHyperlink.value ?? ''
   hyperlinkDisplay.value = cell?.displayValue ?? cell?.value ?? ''
+  hyperlinkTooltip.value = readSheetHyperlinkTooltip(cell) ?? ''
+  if (session?.key === key && typeof raw === 'string') {
+    const prefix = draft === "'" + text ? 1 : 0
+    const first = Math.max(0, start - prefix), last = Math.min(text.length, end - prefix)
+    const link = links.find(item => item.start <= first && item.end >= last && (item.end > first || first === text.length))
+    if (link) loadRichHyperlink(link, text)
+    else if (first < last && draft.slice(prefix) === text) {
+      hyperlinkSpan.value = { start: first, end: last, expectedText: text }
+      editingHyperlink.value = undefined
+      hyperlinkTarget.value = ''
+      hyperlinkDisplay.value = text.slice(first, last)
+      hyperlinkTooltip.value = ''
+    } else if (links[0]) loadRichHyperlink(links[0], text)
+  } else if (links[0]) loadRichHyperlink(links[0], text)
   hyperlinkError.value = ''
   hyperlinkDialogOpen.value = true
+}
+
+function loadRichHyperlink(link: SheetRichTextHyperlink, text: string): void {
+  hyperlinkSpan.value = { start: link.start, end: link.end, linkId: link.id, expectedText: text }
+  editingHyperlink.value = link.target
+  hyperlinkTarget.value = link.target
+  hyperlinkDisplay.value = link.display
+  hyperlinkTooltip.value = link.tooltip ?? ''
+  hyperlinkError.value = ''
+}
+
+function selectRichHyperlink(value: unknown): void {
+  const target = hyperlinkCell.value, link = hyperlinkLinks.value.find(item => item.start === value)
+  const cell = target && activeSheet.value?.id === target.sheetId ? activeSheet.value.cells[target.key] : undefined
+  if (link && cell) loadRichHyperlink(link, String(cell.rawValue ?? cell.value))
 }
 
 function confirmHyperlinkDialog(): void {
@@ -1615,17 +1686,21 @@ function deleteSelectedHyperlink(): void {
 }
 
 function openSelectedHyperlink(): void {
-  const key = hyperlinkCell.value?.key ?? selectedKey.value
-  const sheetId = hyperlinkCell.value?.sheetId ?? activeSheetId.value
-  const cell = hyperlinkCell.value?.unitId === workbook.value.id
-    ? workbook.value.sheets.find(sheet => sheet.id === sheetId)?.cells[key]
-    : activeSheet.value?.cells[key]
-  const target = effectiveFormulaHyperlink(cell)
-  if (target) navigateSheetHyperlink(target)
+  const target = hyperlinkCell.value
+  if (target && hyperlinkDialogCurrent(target)) openCellHyperlink(target.key, hyperlinkSpan.value?.start)
 }
 
-function openCellHyperlink(key: string): void {
-  const target = effectiveFormulaHyperlink(activeSheet.value?.cells[key])
+function openCellHyperlink(key: string, offset?: number): void {
+  const sheet = activeSheet.value, position = parseCellKey(key), unitId = workbook.value.id
+  if (!sheet || !position || !workbenchActive.value) return
+  const range = { startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }
+  if (!canViewProtectedRanges(sheet, [range], userId.value)) return
+  try { if (props.studio && unitId) props.studio.assertCanViewRange(unitId, sheet.id, range) }
+  catch { return }
+  const cell = sheet.cells[key], text = String(cell?.rawValue ?? cell?.value ?? '')
+  const links = sheetRichTextHyperlinks(cell?.richText, text)
+  const target = offset === undefined ? effectiveFormulaHyperlink(cell) ?? (links.length === 1 ? links[0]?.target : undefined)
+    : links.find(link => link.start <= offset && offset < link.end)?.target
   if (target) navigateSheetHyperlink(target)
 }
 
@@ -1687,7 +1762,7 @@ function navigateSheetHyperlink(target: string): void {
     emit('notify', { type: 'warning', message: '超链接目标工作表当前不可用。' })
     return
   }
-  if (!canViewWorksheetProtection(sheet, userId.value)) {
+  if (!canViewWorksheetProtection(sheet, userId.value) || !canViewProtectedRanges(sheet, [resolved.range], userId.value)) {
     emit('notify', { type: 'warning', message: '当前用户没有查看目标工作表的权限。' })
     return
   }
@@ -1703,27 +1778,37 @@ function navigateSheetHyperlink(target: string): void {
 
 function hyperlinkSelectionKey(): string {
   const range = selectedRanges.value[activeSelectionIndex.value] ?? selectedRanges.value.at(-1)
-  return range ? `${columnName(range.startColumn)}${range.startRow + 1}` : selectedKey.value
+  const key = editingKey.value ?? (range ? `${columnName(range.startColumn)}${range.startRow + 1}` : selectedKey.value)
+  return activeSheet.value ? sheetCellContentKey(activeSheet.value, key) : key
 }
 
 function canOpenHyperlinkDialog(): boolean {
   const sheet = activeSheet.value
-  if (!props.studio || !workbook.value.id || !sheet) return false
+  if (!props.studio || !workbook.value.id || !sheet || !workbenchActive.value || editComposing.value) return false
   const key = hyperlinkSelectionKey()
   const [col, row] = splitKey(key)
   const range = { startRow: row - 1, endRow: row - 1, startCol: col, endCol: col }
   return canSetSheetHyperlink(sheet, row - 1, col, sheet.cells[key]?.formula)
     && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [range], userId.value)
+    && canViewProtectedRanges(sheet, [range], userId.value)
+}
+
+function hyperlinkDialogCurrent(target: NonNullable<typeof hyperlinkCell.value>): boolean {
+  const studio = props.studio
+  return Boolean(studio && workbenchActive.value && workbook.value.id === target.unitId && activeSheetId.value === target.sheetId
+    && studio.currentUserId === target.userId && studio.getWorkbookRevision(target.unitId) === target.revision)
 }
 
 function runHyperlinkCommand(commandId: typeof SET_SHEET_HYPERLINK_COMMAND | typeof REMOVE_SHEET_HYPERLINK_COMMAND): void {
   const target = hyperlinkCell.value
-  if (!props.studio || !target || target.unitId !== workbook.value.id) return
+  if (!props.studio || !target) return
+  if (!hyperlinkDialogCurrent(target)) { hyperlinkError.value = '单元格已更改，请重新打开超链接。'; return }
   const [col, row] = splitKey(target.key)
   try {
     props.studio.executeCommandSync(commandId, {
       unitId: target.unitId, sheetId: target.sheetId, row: row - 1, col,
-      ...(commandId === SET_SHEET_HYPERLINK_COMMAND ? { draft: { target: hyperlinkTarget.value, display: hyperlinkDisplay.value } } : {}),
+      ...(commandId === SET_SHEET_HYPERLINK_COMMAND ? { draft: { target: hyperlinkTarget.value, display: hyperlinkDisplay.value,
+        tooltip: hyperlinkTooltip.value, span: hyperlinkSpan.value } } : { span: hyperlinkSpan.value }),
     })
     const model = props.studio.getWorkbookModel(target.unitId)
     if (model) workbook.value = toExcelWorkbookView(model)
@@ -2294,6 +2379,11 @@ function handleGridKeydown(event: KeyboardEvent) {
   if (fontCommand) {
     event.preventDefault(); void executeRibbon(fontCommand); return
   }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    void executeRibbon('sheet.operation.insert-hyperlink')
+    return
+  }
   if (editingKey.value) {
     const action = sheetCellInputActionForKey(event, editComposing.value)
     if (action === 'line-break') {
@@ -2321,11 +2411,6 @@ function handleGridKeydown(event: KeyboardEvent) {
   }
   const outlineShortcut = sheetOutlineCommandForShortcut(event, typeof navigator !== 'undefined' && /Mac|iPhone|iPad/u.test(navigator.platform))
   if (outlineShortcut) { event.preventDefault(); void executeRibbon(outlineShortcut); return }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault()
-    void executeRibbon('sheet.operation.insert-hyperlink')
-    return
-  }
   if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey && effectiveFormulaHyperlink(activeCell.value)) {
     event.preventDefault()
     openCellHyperlink(selectedKey.value)
@@ -2970,42 +3055,63 @@ function openSearch(focusReplacement = false) {
   void nextTick(() => (focusReplacement ? replaceInput.value : searchInput.value)?.focus())
 }
 function focusFindMatch(index: number) {
-  const match = searchMatches.value[index]
-  if (!match || !finishEdit()) return
+  const match = searchMatches.value[index], request = findRequest.value
+  if (!match || !request || !finishEdit() || findRequest.value !== request || searchMatches.value[index] !== match) return
+  const sheet = findSheetsById.value.get(match.sheetId), location = parseCellKey(match.key)
+  if (!sheet || !location || sheet.visible === false || !canViewProtectedRanges(sheet, [{ startRow: location.row, endRow: location.row,
+    startCol: location.col, endCol: location.col }], userId.value)) return
   activeSheetId.value = match.sheetId
   selectCell(match.key, false, true)
   spreadsheetCanvas.value?.ensureVisible(match.key)
 }
+function describeFindMatch(match: SheetFindMatch) {
+  const sheet = findSheetsById.value.get(match.sheetId), cell = sheet?.cells[match.key]
+  return { address: sheet ? `${sheet.name}!${match.key}` : match.key,
+    text: findBy.value === 'formula' ? cell?.formula ?? ''
+      : presentSheetCellNumber(cell, sheet?.date1904 ?? workbook.value.date1904, officeRegion.value).text }
+}
+function browseFindResults(): void {
+  showFindResults.value = true
+  if (searchStatus.value === 'failed' || searchStatus.value === 'cancelled') refreshFind()
+  void nextTick(() => findResults.value?.focus())
+}
+function locateFindResult(index: number, match: SheetFindMatch): void {
+  if (searchMatches.value[index] === match) focusFindMatch(index)
+}
+function onSearchEscape(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  closeSearch()
+}
 function moveFindMatch(direction: 1 | -1) {
   const sheetId = activeSheetId.value
-  const index = nextSheetMatchIndex(searchMatches.value, sheetId, selectedKey.value, direction, findDirection.value, workbook.value.sheets.map(sheet => sheet.id))
+  const index = nextSheetMatchIndex(searchMatches.value, sheetId, selectedKey.value, direction, findDirection.value, findSheetOrder.value)
   focusFindMatch(index)
 }
 function findNext() { moveFindMatch(1) }
 function findPrevious() { moveFindMatch(-1) }
 async function applyFindReplace(replaceAll: boolean): Promise<void> {
+  const request = findRequest.value, replacement = replaceText.value
+  if (!request || searchStatus.value !== 'ready') return
   const source = workbook.value, generation = standaloneInputGeneration, navigation = inputNavigationState()
   const matches = searchMatches.value
-  const selectedIndex = matches.findIndex(match => match.sheetId === activeSheetId.value && match.key === selectedKey.value)
-  const targetIndex = selectedIndex >= 0 ? selectedIndex : nextSheetMatchIndex(matches, activeSheetId.value, selectedKey.value, 1, findDirection.value, workbook.value.sheets.map(sheet => sheet.id))
-  const patches = createSheetReplacePatches(workbook.value.sheets, matches, {
-    text: searchText.value, replacement: replaceText.value, findBy: findBy.value, direction: findDirection.value,
-    scope: findScope.value, caseSensitive: findCaseSensitive.value, wholeCell: findWholeCell.value,
-  }, replaceAll, targetIndex)
+  const selectedIndex = activeFindIndex.value?.(selectedKey.value) ?? -1
+  const targetIndex = replaceAll ? -1 : selectedIndex >= 0 ? selectedIndex
+    : nextSheetMatchIndex(matches, activeSheetId.value, selectedKey.value, 1, request.query.direction, findSheetOrder.value)
+  const patches = createSheetReplacePatches(source.sheets, matches, { ...request.query, replacement }, replaceAll, targetIndex)
   if (!patches.length) return
 
-  if (props.studio && workbook.value.id) {
-    try {
-      for (const patch of patches) {
-        const [column, row] = splitKey(patch.key)
-        props.studio.assertCanEditRange(workbook.value.id, patch.sheetId, {
-          startRow: row - 1, endRow: row - 1, startCol: column, endCol: column,
-        })
-      }
-    } catch (error) {
-      emit('notify', { type: 'error', message: error instanceof Error ? error.message : t('find.replace-error', 'Replace failed') })
-      return
+  try {
+    for (const patch of patches) {
+      const [column, row] = splitKey(patch.key), sheet = findSheetsById.value.get(patch.sheetId)
+      const range = { startRow: row - 1, endRow: row - 1, startCol: column, endCol: column }
+      if (props.studio && source.id) props.studio.assertCanEditRange(source.id, patch.sheetId, range)
+      else if (!sheet || !canEditWorksheetProtection(sheet, userId.value)
+        || !canEditProtectedRanges(sheet, [range], userId.value)) throw new Error(t('find.replace-error', 'Replace failed'))
     }
+  } catch (error) {
+    emit('notify', { type: 'error', message: error instanceof Error ? error.message : t('find.replace-error', 'Replace failed') })
+    return
   }
 
   const candidate = cloneWorkbook(workbook.value)
@@ -3019,8 +3125,9 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     grouped.set(patch.sheetId, entries)
   }
 
-  const baseModel = props.studio?.getWorkbookModel(workbook.value.id ?? '') ?? createBlankWorkbook()
-  const candidateModel = applyExcelWorkbookView(baseModel, candidate, officeRegion.value)
+  const liveModel = props.studio?.getWorkbookModel(workbook.value.id ?? '')
+  const candidateModel = copyWorkbookFormulaClock(liveModel ?? toRaw(workbook.value),
+    applyExcelWorkbookView(liveModel ?? createBlankWorkbook(), candidate, officeRegion.value))
   for (const [sheetId, entries] of grouped) {
     const positions = entries.map(({ key }) => {
       const [column, row] = splitKey(key)
@@ -3041,7 +3148,8 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
   const previous = source
   try {
     const next = await prepareAxisWorkbookView(candidate, previous)
-    if (workbook.value !== previous || standaloneInputGeneration !== generation || inputNavigationState() !== navigation) return
+    if (workbook.value !== previous || standaloneInputGeneration !== generation || inputNavigationState() !== navigation
+      || findRequest.value !== request || replaceText.value !== replacement || searchMatches.value !== matches) return
     applyExternalWorkbook(next)
   } catch (error) {
     emit('notify', { type: 'error', message: error instanceof Error ? error.message : t('find.replace-error', 'Replace failed') })
@@ -3056,7 +3164,7 @@ async function applyFindReplace(replaceAll: boolean): Promise<void> {
     : t('find.replaced-one', 'Replaced 1 match') })
   if (replaceAll) moveFindMatch(1)
 }
-function closeSearch() { searchOpen.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
+function closeSearch() { searchOpen.value = false; showFindResults.value = false; searchText.value = ''; replaceText.value = ''; findSelectionOnly.value = false; findSelectionRanges.value = []; if (!rangeThemePending.value && !cellShiftPending.value && !imageUiOpen.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !tableSelectorOpen.value && !conditionalFormattingOpen.value && !validationCellOpen.value) spreadsheetCanvas.value?.focus() }
 function syncFullscreen() { isFullscreen.value = document.fullscreenElement === workbenchRef.value }
 async function toggleFullscreen() {
   const workbench = workbenchRef.value
@@ -3288,6 +3396,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (resolveSheetClipboardCommand(commandId)) { await runClipboardCommand(commandId, params); return }
   if (SHEET_FILL_COMMAND_IDS.some(id => id === commandId)) { await runFillCommand(commandId, params); return }
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
+  if (commandId === 'sheet.operation.insert-hyperlink') { openHyperlinkDialog(); return }
   if (SHEET_CLEAR_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if (SHEET_MERGE_COMMAND_IDS.includes(commandId) && !canQuickFormatSelection.value) return
   if ([...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel'].includes(commandId)
@@ -3326,7 +3435,6 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.command.clear-filter': () => runAutoFilterCommand('sheet.command.clear-filter'),
     'sheet.command.reapply-filter': () => runAutoFilterCommand('sheet.command.reapply-filter'),
     'sheet.operation.insert-chart': openChartDialog,
-    'sheet.operation.insert-hyperlink': openHyperlinkDialog,
     'sheet.operation.open-pivot': openPivotPanel,
     'sheet.operation.open-pivot-chart': openPivotChartPanel,
     'sheet.operation.open-pivot-chart-panel': openPivotChartPanel,
@@ -3449,6 +3557,8 @@ async function executeRibbon(commandId: string, params?: unknown) {
     'sheet.operation.find-replace': () => openSearch(true),
     'sheet.operation.find-next': findNext,
     'sheet.operation.find-previous': findPrevious,
+    'sheet.operation.find-all': browseFindResults,
+    'sheet.operation.find-cancel': cancelFind,
     'sheet.operation.replace': () => applyFindReplace(false),
     'sheet.operation.replace-all': () => applyFindReplace(true),
   }
@@ -3593,23 +3703,25 @@ onActivated(() => { workbenchActive.value = true })
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
     <SheetFormulaBar v-if="chrome.header && !embeddedTab" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
     <div v-if="sortBusy && !embeddedTab" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
-    <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc.prevent="closeSearch">
+    <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc="onSearchEscape">
       <div class="find-input-row">
         <Search :size="15" />
         <FormItem no-style>
           <Input ref="searchInput" v-model:value="searchText" size="small" :placeholder="t('find.find-placeholder', 'Find')" :aria-label="t('find.find', 'Find')" @press-enter="executeRibbon('sheet.operation.find-next')" />
         </FormItem>
-        <span class="search-count">{{ searchText ? t('find.match-count', '{count} matches').replace('{count}', String(searchMatches.length)) : t('find.enter-query', 'Enter search text') }}</span>
+        <span class="search-count" role="status">{{ findCount }}</span>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.previous-match', 'Previous match')" :aria-label="t('find.previous-match', 'Previous match')" @click="executeRibbon('sheet.operation.find-previous')"><ArrowUp :size="14" /></Button>
         <Button size="small" :disabled="!searchMatches.length" :title="t('find.next-match', 'Next match')" :aria-label="t('find.next-match', 'Next match')" @click="executeRibbon('sheet.operation.find-next')"><ArrowDown :size="14" /></Button>
+        <Button v-if="searchStatus === 'searching'" size="small" @click="executeRibbon('sheet.operation.find-cancel')">{{ t('find.cancel-search', 'Cancel find') }}</Button>
+        <Button v-else size="small" :disabled="!searchText" @click="executeRibbon('sheet.operation.find-all')">{{ t('find.all', 'Find All') }}</Button>
         <Button type="text" size="small" :aria-label="t('find.close', 'Close find and replace')" @click="closeSearch"><X :size="15" /></Button>
       </div>
       <div class="find-options-row">
         <FormItem no-style>
           <Input ref="replaceInput" v-model:value="replaceText" size="small" :placeholder="t('find.replace-placeholder', 'Replace with')" :aria-label="t('find.replace', 'Replace')" @press-enter="executeRibbon('sheet.operation.replace')" />
         </FormItem>
-        <Button size="small" :disabled="!searchMatches.some(match => match.replaceable)" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
-        <Button size="small" :disabled="!searchMatches.some(match => match.replaceable)" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
+        <Button size="small" :disabled="!hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace')"><Replace :size="14" />{{ t('find.replace', 'Replace') }}</Button>
+        <Button size="small" :disabled="!hasReplaceableFindMatch" @click="executeRibbon('sheet.operation.replace-all')"><ListRestart :size="14" />{{ t('find.replace-all', 'Replace All') }}</Button>
         <FormItem no-style>
           <Select v-model:value="findScope" size="small" :aria-label="t('find.scope', 'Find range')" :options="[{ value: 'sheet', label: t('find.current-sheet', 'Current Sheet') }, { value: 'workbook', label: t('find.workbook', 'Workbook') }]" />
         </FormItem>
@@ -3626,6 +3738,11 @@ onActivated(() => { workbenchActive.value = true })
           <Checkbox v-model:checked="findWholeCell">{{ t('find.whole-cell', 'Match entire cell') }}</Checkbox>
         </FormItem>
       </div>
+      <Alert v-if="searchStatus === 'failed'" show-icon type="warning"
+        :description="searchErrorCode === 'COMPUTE_MEMORY_LIMIT' ? t('find.memory-limit', 'The search exceeds the current memory limit') : t('find.failed', 'The search could not finish')" />
+      <SheetFindResults v-if="showFindResults && searchStatus === 'ready' && searchMatches.length" ref="findResults"
+        :matches="searchMatches" :label="t('find.results', 'Find results')" :active-sheet-id="activeSheetId" :active-key="selectedKey"
+        :describe="describeFindMatch" @locate="locateFindResult" />
     </Form>
 
     <Splitter v-if="!embeddedTab" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
@@ -3640,7 +3757,7 @@ onActivated(() => { workbenchActive.value = true })
       :watermark-user="watermarkUser"
       :workbook-revision="studio && workbook.id ? studio.getWorkbookRevision(workbook.id) : undefined"
       :workbook-history-generation="studio && workbook.id ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined"
-      :can-format="canFormatSelection" :format-painter="formatPainterCanvas" :search-text="searchText" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
+      :can-format="canFormatSelection" :format-painter="formatPainterCanvas" :search-match-at="searchMatchAt" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
       :copy-range="clipboardCopyRange" :paste-options="clipboardPasteOptions" :fill-options="sheetFillOptions" :clipboard-capabilities="clipboardCapabilities"
       :paste-options-capabilities="clipboardPasteOptionsCapabilities"
       :validation-options="validationOptions" :validation-cell-entry="validationCellEntry" :validation-cell-popup="validationCellPopup" :validation-dropdown-ui="validationDropdownUi"
@@ -3687,11 +3804,18 @@ onActivated(() => { workbenchActive.value = true })
 
     <Modal v-model:open="hyperlinkDialogOpen" :title="editingHyperlink ? '编辑超链接' : '插入超链接'" ok-text="确定" cancel-text="取消" :width="440" @ok="confirmHyperlinkDialog">
       <Form layout="vertical" @submit.prevent>
+        <FormItem v-if="hyperlinkLinks.length > 1 || hyperlinkLinks.length && !editingHyperlink" label="已有链接">
+          <Select :value="editingHyperlink ? hyperlinkSpan?.start : undefined" aria-label="已有链接" placeholder="选择已有链接"
+            :options="hyperlinkLinks.map(link => ({ value: link.start, label: `${link.display} · ${link.target}` }))" @change="selectRichHyperlink" />
+        </FormItem>
         <FormItem label="链接地址" :validate-status="hyperlinkError ? 'error' : undefined" :help="hyperlinkError || undefined">
           <Input v-model:value="hyperlinkTarget" aria-label="链接地址" placeholder="https://example.com" allow-clear @press-enter="confirmHyperlinkDialog" />
         </FormItem>
         <FormItem label="显示文字">
-          <Input v-model:value="hyperlinkDisplay" aria-label="显示文字" placeholder="留空时保留单元格内容" @press-enter="confirmHyperlinkDialog" />
+          <Input v-model:value="hyperlinkDisplay" aria-label="显示文字" placeholder="留空时保留所选文字" @press-enter="confirmHyperlinkDialog" />
+        </FormItem>
+        <FormItem label="屏幕提示">
+          <Input v-model:value="hyperlinkTooltip" aria-label="屏幕提示" :maxlength="255" @press-enter="confirmHyperlinkDialog" />
         </FormItem>
       </Form>
       <div class="hyperlink-actions">

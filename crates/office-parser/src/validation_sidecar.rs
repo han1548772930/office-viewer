@@ -5,6 +5,10 @@ use office_io_common::conditional_format_xml::{self as source_xml, Element, XmlS
 use office_io_common::sheet_validation_source::{MODEL_EXTENSION_URI, MODEL_NAMESPACE, RANGE_LIMIT, ValidationSourceBudget, projection_fingerprint, validate_saved_rules};
 use zip::ZipArchive;
 
+#[path = "validation_list_sources.rs"]
+mod list_sources;
+pub(crate) use list_sources::restore_native_list_sources;
+
 type RangeKey = (u32, u16, u32, u16);
 
 #[derive(Debug, Clone, Default)]
@@ -60,6 +64,14 @@ impl ValidationSidecar {
         if let Some(rules) = self.restored.remove(&sheet.name) {
             sheet.data_validations = rules;
             self.by_sheet.remove(&sheet.name);
+        } else if self.enabled {
+            for rule in &mut sheet.data_validations {
+                if rule.validation_type == "list" {
+                    if let Some(formula) = native_list_formula(&rule.formula1) {
+                        rule.formula1 = formula;
+                    }
+                }
+            }
         }
         if let Some(rules) = self.additional.remove(&sheet.name) { sheet.data_validations.extend(rules); }
     }
@@ -77,6 +89,33 @@ impl ValidationSidecar {
             ));
         }
     }
+}
+
+fn native_list_formula(formula: &str) -> Option<String> {
+    let text = formula.trim();
+    if text.is_empty() || text.starts_with('=') {
+        return None;
+    }
+    if text.starts_with('[') && serde_json::from_str::<Vec<String>>(text).is_ok() {
+        return None;
+    }
+    if !text.starts_with('"') {
+        return Some(format!("={text}"));
+    }
+    let literal = text.strip_prefix('"')?.strip_suffix('"')?;
+    if !literal.contains('"') {
+        return None;
+    }
+    let mut decoded = String::new();
+    let mut characters = literal.chars();
+    while let Some(character) = characters.next() {
+        if character == '"' && characters.next() != Some('"') {
+            return None;
+        }
+        decoded.push(character);
+    }
+    let items = decoded.split(',').filter(|label| !label.is_empty()).collect::<Vec<_>>();
+    serde_json::to_string(&items).ok()
 }
 
 fn read_sidecar(bytes: &[u8]) -> Result<ValidationSidecar, String> {

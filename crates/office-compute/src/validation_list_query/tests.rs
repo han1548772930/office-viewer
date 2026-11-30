@@ -8,7 +8,7 @@ fn input(labels: &[Vec<u16>], query: &[u16], start: u32, count: u32) -> (Vec<u32
     for label in labels { text.extend(bytes(label)); offsets.push(text.len() as u32); }
     let query = bytes(query);
     let params = ValidationListQueryParams { row_count: labels.len() as u32, text_byte_length: text.len() as u32,
-        query_byte_length: query.len() as u32, start, count };
+        query_byte_length: query.len() as u32, start, count, whole_cell: false };
     (offsets, text, query, params)
 }
 fn run(labels: &[Vec<u16>], query: &[u16], start: u32, count: u32, budget: u32) -> ValidationListQueryResult {
@@ -53,10 +53,24 @@ fn utf16_identity_preserves_lone_surrogates_and_never_matches_across_rows() {
 }
 
 #[test]
+fn whole_cell_query_uses_utf16_equality_and_respects_the_result_window() {
+    let source = labels(&["", "x👩‍💻", "👩‍💻y", "👩‍💻", "👩‍💻", "👩‍🍼"]);
+    let needle: Vec<u16> = "👩‍💻".encode_utf16().collect();
+    let (offsets, text, query, mut params) = input(&source, &needle, 1, 1);
+    params.whole_cell = true;
+    let mut task = ValidationListQuery::new(offsets, text, query, params, MEMORY)
+        .expect("valid bounded UTF-16 query");
+    while !task.step(1).expect("query should progress with a single work unit") {}
+    let result = task.take_result().expect("completed exact match result");
+    assert_eq!(result.total, 2, "only two rows equal the full query");
+    assert_eq!(result.indices, vec![4], "the window selects the second matching row");
+}
+
+#[test]
 fn offset_validation_is_chunked_and_rejects_odd_decreasing_and_out_of_bounds_offsets() {
     for offsets in [vec![0, 1, 4], vec![0, 6, 4], vec![0, 4, 2, 4]] {
         let params = ValidationListQueryParams { row_count: offsets.len() as u32 - 1, text_byte_length: 4,
-            query_byte_length: 2, start: 0, count: 10 };
+            query_byte_length: 2, start: 0, count: 10, whole_cell: false };
         let mut task = ValidationListQuery::new(offsets, vec![97, 0, 98, 0], vec![97, 0], params, MEMORY).unwrap();
         let error = loop { match task.step(1) { Err(error) => break error, Ok(false) => {}, Ok(true) => panic!("Invalid offsets accepted") } };
         assert_eq!(error.code, "COMPUTE_INVALID_INPUT");
@@ -71,7 +85,7 @@ fn empty_inputs_late_windows_and_independent_admission_counts_are_exact() {
     assert_eq!(estimate.input_bytes, 12 + 18 + 2); assert_eq!(estimate.output_bytes, 4);
     assert_eq!(estimate.estimated_peak_bytes, estimate.input_bytes * 2 + 4 + 8 + 8 * 1024 * 1024);
     assert!(ValidationListQuery::new(offsets, text, query, params, estimate.estimated_peak_bytes - 1).is_err());
-    let params = ValidationListQueryParams { row_count: 2, text_byte_length: 18, query_byte_length: 2, start: u32::MAX, count: 10 };
+    let params = ValidationListQueryParams { row_count: 2, text_byte_length: 18, query_byte_length: 2, start: u32::MAX, count: 10, whole_cell: false };
     assert_eq!(params.memory_estimate().unwrap().output_bytes, 0);
 }
 
@@ -89,7 +103,7 @@ fn unfinished_zero_budget_and_double_consumption_cannot_expose_a_partial_result(
 
 #[test]
 fn shape_checks_reject_odd_byte_lengths_and_excessive_row_query_or_window_limits() {
-    let base = ValidationListQueryParams { row_count: 1, text_byte_length: 2, query_byte_length: 2, start: 0, count: 1 };
+    let base = ValidationListQueryParams { row_count: 1, text_byte_length: 2, query_byte_length: 2, start: 0, count: 1, whole_cell: false };
     assert!(base.validate_shape(2, 2, 2).is_ok());
     for params in [ValidationListQueryParams { text_byte_length: 1, ..base.clone() },
         ValidationListQueryParams { query_byte_length: 1, ..base.clone() }, ValidationListQueryParams { count: 0, ..base.clone() },

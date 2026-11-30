@@ -36,10 +36,24 @@ pub(crate) fn coordinates(path: &[Segment]) -> Option<(usize, usize)> {
     if sheets != "sheets" || cells != "cells" {
         return None;
     }
+    address_coordinates(address)
+}
+
+/// Read canonical zero-based Sheet cell addresses.
+pub(crate) fn address_coordinates(address: &str) -> Option<(usize, usize)> {
     let (row, column) = address.split_once(':')?;
+    if (row.len() > 1 && row.starts_with('0')) || (column.len() > 1 && column.starts_with('0')) {
+        return None;
+    }
+    if !row
+        .bytes()
+        .chain(column.bytes())
+        .all(|digit| digit.is_ascii_digit())
+    {
+        return None;
+    }
     let (row, column) = (row.parse::<usize>().ok()?, column.parse::<usize>().ok()?);
-    (row < ROWS && column < COLUMNS && address == &format!("{row}:{column}"))
-        .then_some((row, column))
+    (row < ROWS && column < COLUMNS).then_some((row, column))
 }
 
 struct Run<'a> {
@@ -69,18 +83,19 @@ fn first_origin(runs: Option<&Value>, coordinate: usize, limit: usize) -> Option
         return Some(("original", coordinate));
     };
     let mut position = 0usize;
+    let mut origin = None;
     for value in runs.as_array()? {
         let run = Run::read(value, limit)?;
         let end = position.checked_add(run.length)?;
         if end > limit {
             return None;
         }
-        if coordinate < end {
-            return Some((run.origin, run.first + coordinate - position));
+        if (position..end).contains(&coordinate) {
+            origin = Some((run.origin, run.first + coordinate - position));
         }
         position = end;
     }
-    None
+    if position == limit { origin } else { None }
 }
 
 fn find_origin(runs: Option<&Value>, origin: &str, index: usize, limit: usize) -> Option<usize> {
@@ -109,6 +124,96 @@ fn axis_runs<'a>(sheet: &'a Value, axis: &str) -> Option<&'a Value> {
     sheet
         .pointer("/metadata/officeAxisIdentity")
         .and_then(|state| state.get(axis))
+}
+
+struct HistoryAxisRun<'sheet> {
+    end: usize,
+    run: Run<'sheet>,
+}
+
+struct HistoryAxis<'sheet> {
+    runs: Vec<HistoryAxisRun<'sheet>>,
+    limit: usize,
+}
+
+impl<'sheet> HistoryAxis<'sheet> {
+    fn read(runs: Option<&'sheet Value>, limit: usize) -> Option<Self> {
+        let mut index = Self {
+            runs: Vec::new(),
+            limit,
+        };
+        let Some(runs) = runs else {
+            return Some(index);
+        };
+        let mut end = 0usize;
+        for value in runs.as_array()? {
+            let run = Run::read(value, limit)?;
+            end = end.checked_add(run.length)?;
+            if end > limit {
+                return None;
+            }
+            index.runs.push(HistoryAxisRun { end, run });
+        }
+        if end != limit {
+            return None;
+        }
+        let mut ordered: Vec<_> = index.runs.iter().map(|position| &position.run).collect();
+        ordered.sort_unstable_by_key(|run| (run.origin, run.first));
+        for pair in ordered.windows(2) {
+            if pair[0].origin == pair[1].origin && pair[0].first + pair[0].length > pair[1].first {
+                return None;
+            }
+        }
+        Some(index)
+    }
+
+    fn identity(&self, coordinate: usize) -> Option<(&'sheet str, usize)> {
+        if coordinate >= self.limit {
+            return None;
+        }
+        if self.runs.is_empty() {
+            return Some(("original", coordinate));
+        }
+        let position = self
+            .runs
+            .partition_point(|position| position.end <= coordinate);
+        let matched = self.runs.get(position)?;
+        let start = matched.end - matched.run.length;
+        Some((matched.run.origin, matched.run.first + coordinate - start))
+    }
+}
+
+/// Stable axes for comparing sparse cells across confirmed sheet revisions.
+pub(crate) struct HistorySheetAxes<'sheet> {
+    rows: HistoryAxis<'sheet>,
+    columns: HistoryAxis<'sheet>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct HistoryCellIdentity<'sheet> {
+    row: (&'sheet str, usize),
+    column: (&'sheet str, usize),
+}
+
+impl<'sheet> HistorySheetAxes<'sheet> {
+    pub(crate) fn read(sheet: &'sheet Value) -> Option<Self> {
+        let identity = sheet.pointer("/metadata/officeAxisIdentity");
+        if identity.is_some_and(|value| !value.is_object()) {
+            return None;
+        }
+        Some(Self {
+            rows: HistoryAxis::read(axis_runs(sheet, "row"), ROWS)?,
+            columns: HistoryAxis::read(axis_runs(sheet, "column"), COLUMNS)?,
+        })
+    }
+
+    pub(crate) fn identity(&self, address: &str) -> Option<HistoryCellIdentity<'sheet>> {
+        let (row, column) = address_coordinates(address)?;
+        Some(HistoryCellIdentity {
+            row: self.rows.identity(row)?,
+            column: self.columns.identity(column)?,
+        })
+    }
 }
 
 pub(crate) fn origin(

@@ -12,6 +12,42 @@ fn rewrite(bytes:&[u8],mut edit:impl FnMut(String,Vec<u8>)->Option<(String,Vec<u
 fn edit_text(bytes:&[u8],path:&str,edit:impl Fn(String)->String)->Vec<u8>{rewrite(bytes,|name,bytes|{let bytes=if name==path{edit(String::from_utf8(bytes).unwrap()).into_bytes()}else{bytes};Some((name,bytes))})}
 fn grouped_model()->Value{let mut model=model("inline");let mut child=model["shapes"][0].clone();child["id"]=json!("second");child["geometry"]["matrix"]["e"]=json!(160);child["placement"]["anchor"]["runId"]=json!("second-run");model["shapes"].as_array_mut().unwrap().push(child);model["blocks"][0]["runs"].as_array_mut().unwrap().push(json!({"id":"second-run","text":"\u{fffc}","metadata":{"shapeAtom":{"version":1,"shapeId":"second","runId":"second-run"}}}));let frame=json!({"width":280,"height":80,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}});model["drawingState"]=json!({"version":1,"revision":2,"groups":[{"id":"nested","members":[{"kind":"shape","id":"shape"}],"frame":frame},{"id":"outer","members":[{"kind":"group","id":"nested"},{"kind":"shape","id":"second"}],"frame":frame}],"rootOrder":[{"kind":"group","id":"outer"}]});model}
 fn remove_source(bytes:&[u8])->Vec<u8>{let bytes=rewrite(bytes,|name,bytes|(name!=office_io_common::document_shape::SOURCE_PART).then_some((name,bytes)));edit_text(&bytes,"word/_rels/document.xml.rels",|source|{let mut root=office_io_common::conditional_format_xml::parse(&source).unwrap();root.replace_children(|node|node.attribute_ns("","Id")==Some("rIdDocumentShapes"),Vec::new());root.render()})}
+
+#[test]
+fn grouped_objects_and_text_are_written_inside_the_physical_controlled_cell() {
+    let mut document = grouped_model();
+    let paragraph = document["blocks"][0].clone();
+    let length = paragraph["runs"].as_array().expect("fixture has runs").iter()
+        .filter_map(|run| run["text"].as_str()).map(|text| text.encode_utf16().count())
+        .sum::<usize>();
+    document["blocks"][0] = json!({
+        "id":"controlled-table","type":"table","runs":[],"metadata":{"table":{"rows":[
+            {"id":"row","cells":[{"id":"cell","rowSpan":1,"colSpan":1,"blocks":[paragraph]}]}
+        ]}}
+    });
+    document["contentControls"] = json!([{
+        "id":"physical-rich-cell","type":"richText","placement":"block",
+        "blockRange":{"blockIds":["body"]},"blockId":"body","startOffset":0,"endOffset":length,
+        "metadata":{"nativeTableCellControl":true}
+    }]);
+    document["shapes"][0]["shapeData"]["text"]["text"] = json!("Edited shape in a real cell");
+    let bytes = encode(&document);
+    let word = office_io_common::conditional_format_xml::parse(&text(&bytes, "word/document.xml"))
+        .expect("valid document XML");
+    let cell = word.descendants("sdtContent").into_iter()
+        .flat_map(|content| content.children)
+        .find(|child| child.name == "tc").expect("native SDT owns the whole physical cell");
+    assert_eq!(cell.descendants("drawing").len(), 1, "the nested WPG is one drawing");
+    assert_eq!(cell.descendants("wgp").len(), 1, "write the real Word group");
+    let reopened = payload(&bytes);
+    let control = &reopened["nativeContentControls"][0];
+    assert_eq!(control["id"], "physical-rich-cell");
+    assert_eq!(control["objectContentCount"], 1);
+    assert_eq!(control["properties"]["metadata"]["nativeTableCellControl"], true);
+    assert_eq!(reopened["documentShapes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(reopened["documentShapes"][0]["shapeData"]["text"]["text"], "Edited shape in a real cell");
+}
+
 fn auxiliary_model()->Value{
     let seed=model("inline");let mut model=seed.clone();model["shapes"]=json!([]);model["blocks"][0]["runs"]=json!([{"id":"plain-body","text":"Body only"},{"id":"fn-ref","text":"1","metadata":{"note":{"type":"footnote","noteId":"fn"}}},{"id":"en-ref","text":"i","metadata":{"note":{"type":"endnote","noteId":"en"}}}]);
     model["sectionHeaderFooters"]=json!({"first":{"differentFirstPage":true,"differentOddEven":true,"linkToPrevious":false,"storyContent":{}}});model["footnotes"]=json!({});model["endnotes"]=json!({});model["noteSettings"]=json!({"footnote":{},"endnote":{}});

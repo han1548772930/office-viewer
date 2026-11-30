@@ -10,7 +10,7 @@ wasm_bindgen_test_configure!(run_in_dedicated_worker);
 fn control() -> JsValue {
     to_control(&serde_json::json!({ "context": TaskControl { protocol_version: CONTROL_VERSION, request_id: "validation-list-binding".into(),
         unit_id: "book".into(), base_revision: 4, kind: TaskKind::ValidationListQuery, budget: TaskBudget::default() },
-        "params": ValidationListQueryParams { row_count: 2, text_byte_length: 8, query_byte_length: 2, start: 0, count: 2 } })).unwrap()
+        "params": ValidationListQueryParams { row_count: 2, text_byte_length: 8, query_byte_length: 2, start: 0, count: 2, whole_cell: false } })).unwrap()
 }
 fn input() -> (Uint32Array, Uint8Array, Uint8Array) {
     (Uint32Array::from(&[0, 4, 8][..]), Uint8Array::from(&[97, 0, 98, 0, 97, 0, 99, 0][..]), Uint8Array::from(&[97, 0][..]))

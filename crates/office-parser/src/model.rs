@@ -758,6 +758,8 @@ pub struct CellPayload {
     pub rich_text: Vec<RichTextRunPayload>,
     pub hyperlink: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hyperlink_tooltip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sparkline: Option<SparklinePayload>,
 }
 
@@ -793,7 +795,7 @@ pub struct StylePayload {
     pub protection: Option<ProtectionPayload>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontPayload {
     pub name: Option<String>,
@@ -811,6 +813,12 @@ pub struct FontPayload {
 pub struct RichTextRunPayload {
     pub text: String,
     pub font: FontPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hyperlink: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hyperlink_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hyperlink_tooltip: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

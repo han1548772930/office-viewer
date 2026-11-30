@@ -11,6 +11,9 @@ import { createRenderSurface } from '../../rendering/createRenderSurface'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
 import { createSpreadsheetScene, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
+import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
+import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
+import { readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
 import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
 import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-screenshot.ts'
@@ -102,7 +105,7 @@ import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-form
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -122,7 +125,7 @@ const forwardEvent = defineEmits<{
   (event: 'paste', eventValue: ClipboardEvent): void
   (event: 'resize-axis', axis: 'row' | 'column', index: number, size: number): void
   (event: 'context-command', commandId: string, params?: unknown): void
-  (event: 'open-hyperlink', key: string): void
+  (event: 'open-hyperlink', key: string, offset?: number): void
   (event: 'backend-change', backend: RenderBackend, reason?: string): void
   (event: 'select-slicer', slicerId: string): void
   (event: 'slicer-item', payload: { slicerId: string; value: string; index: number; anchorIndex?: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; multiSelect: boolean; expectedRevision?: number }): void
@@ -246,7 +249,7 @@ const scene = computed(() => {
     canViewPresenceRange: range => canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
-    searchText: props.searchText, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
+    searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
     sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
       canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user') },
     overlayCommands: [...overlays, ...shapeCanvas.commands.value, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
@@ -812,7 +815,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     frozen: Boolean(props.sheet.freeze?.rows || props.sheet.freeze?.columns),
     hasHiddenRows: sheetAxisVisibilityTargetHasHidden(props.sheet, 'row', rowRanges),
     hasHiddenColumns: sheetAxisVisibilityTargetHasHidden(props.sheet, 'column', columnRanges),
-    hasHyperlink: hit.kind === 'cell' && Boolean(effectiveFormulaHyperlink(props.sheet.cells[hit.key])),
+    hasHyperlink: hit.kind === 'cell' && canReadCellLink(hit) && cellHasUnambiguousLink(hit.key),
     hasCellImages: imageRanges.length > 0, canSaveCellImages: canViewProtectedRanges(props.sheet, imageRanges, userId),
     contextImage: imagePosition && image && readFormulaPresentation(imageCell)?.kind !== 'image' && canViewProtectedRanges(props.sheet, [{ startRow: imagePosition.row, endRow: imagePosition.row,
       startCol: imagePosition.column, endCol: imagePosition.column }], userId) ? { id: image.id, ...imagePosition } : undefined,
@@ -917,6 +920,38 @@ function restoreViewport() {
   onScroll()
 }
 function point(event: MouseEvent) { const rect = root.value!.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top } }
+
+interface CellLinkHit { key: string; offset?: number; tooltip?: string; x: number; y: number }
+const hyperlinkHover = ref<CellLinkHit>()
+watch(() => [props.sheet, props.workbookRevision, props.currentUserId, props.editingKey, viewport.value], () => { hyperlinkHover.value = undefined })
+
+function canReadCellLink(hit: { row: number; column: number }): boolean {
+  const merge = geometry.value.mergeAt(hit.row, hit.column), userId = props.currentUserId ?? 'local-user'
+  const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+    : { startRow: hit.row, endRow: hit.row, startCol: hit.column, endCol: hit.column }
+  return canViewWorksheetProtection(props.sheet, userId) && canViewProtectedRanges(props.sheet, [range], userId)
+}
+
+function cellHasUnambiguousLink(key: string): boolean {
+  const cell = props.sheet.cells[key]
+  return Boolean(effectiveFormulaHyperlink(cell)) || sheetRichTextHyperlinks(cell?.richText, String(cell?.rawValue ?? cell?.value ?? '')).length === 1
+}
+
+function cellLinkAt(position: { x: number; y: number }, hit: GridHit): CellLinkHit | undefined {
+  if (hit.kind !== 'cell' || props.editingKey || props.formatPainter) return undefined
+  const fragment = scene.value.hyperlinkHits.findLast(item => hitsSheetCellTextHyperlink(item, position.x, position.y))
+  if (fragment) return { key: fragment.key, offset: fragment.offset, tooltip: fragment.tooltip,
+    x: Math.max(fragment.clip.x, fragment.x), y: Math.max(fragment.clip.y, fragment.y) }
+  const cell = props.sheet.cells[hit.key]
+  if (!effectiveFormulaHyperlink(cell) || !canReadCellLink(hit)) return undefined
+  const rect = geometry.value.cellRect(hit.row, hit.column, viewport.value)
+  return { key: hit.key, tooltip: readSheetHyperlinkTooltip(cell), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+}
+
+function onCanvasPointerLeave(): void {
+  hyperlinkHover.value = undefined
+  clearValidationHover()
+}
 type DrawingHit = NonNullable<ReturnType<typeof drawingCanvas.pick>>
 function drawingContentPoint(position: { x: number; y: number }, hit?: DrawingHit, capturedPane?: { frozenX: boolean; frozenY: boolean }): { x: number; y: number } {
   const pane = capturedPane ?? hit?.layout
@@ -1343,6 +1378,7 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   })
 }
 function onPointerDown(event: PointerEvent) {
+  hyperlinkHover.value = undefined
   if (active && !disposed) shapeHandles.preparePointer()
   if (gesturePointerId !== undefined || shapeHandles.hasGesture() || smartArtCanvas.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
   if ((event.target as HTMLElement).closest('input, textarea')) return
@@ -1420,9 +1456,9 @@ function onPointerDown(event: PointerEvent) {
   } else if (hit.kind === 'resize-column' || hit.kind === 'resize-row') {
     resizeDrag = { axis: hit.kind === 'resize-column' ? 'column' : 'row', index: hit.kind === 'resize-column' ? hit.column : hit.row, size: hit.size, origin: hit.kind === 'resize-column' ? position.x : position.y }
   } else if (hit.kind === 'cell') {
-    if (event.button === 0 && (event.ctrlKey || event.metaKey) && !props.editingKey && !props.formatPainter && effectiveFormulaHyperlink(props.sheet.cells[hit.key])) {
-      emit('open-hyperlink', hit.key)
-      return
+    if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
+      const link = cellLinkAt(position, hit)
+      if (link) { emit('open-hyperlink', link.key, link.offset); return }
     }
     dragging = event.button === 0; lastPointer = position
     emit('select-cell', hit.key, event)
@@ -1473,7 +1509,11 @@ function onPointerMove(event: PointerEvent) {
       : hitSelectionFillHandle(geometry.value, props.selectedRanges ?? [], viewport.value, position.x, position.y))
     fillHandleHovered.value = Boolean(fillHandle)
     scheduleValidationHover(!props.editingKey && !fillHandle && hover?.kind === 'cell' ? hover.key : undefined)
-    const hasHyperlink = hover?.kind === 'cell' && Boolean(effectiveFormulaHyperlink(props.sheet.cells[hover.key]))
+    const link = !fillHandle && hover ? cellLinkAt(position, hover) : undefined
+    const previous = hyperlinkHover.value
+    if (!link?.tooltip) hyperlinkHover.value = undefined
+    else if (!previous || previous.key !== link.key || previous.offset !== link.offset || previous.tooltip !== link.tooltip) hyperlinkHover.value = link
+    const hasHyperlink = Boolean(link)
     root.value.style.cursor = props.readOnly ? hasHyperlink ? 'pointer' : 'cell' : fillHandle ? 'crosshair' : hasHyperlink || hover?.kind === 'outline-toggle' || hover?.kind === 'outline-level' ? 'pointer' : resizeDrag?.axis === 'column' || hover?.kind === 'resize-column' ? 'col-resize' : resizeDrag?.axis === 'row' || hover?.kind === 'resize-row' ? 'row-resize' : hover && selectedAxisMoveSource(hover) ? 'grab' : 'cell'
   }
 }
@@ -2180,11 +2220,14 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
     @focusin.capture="onEditorSelectionCapture" @focusout="onShapeHandleFocusOut" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
     @pointerdown.capture="onEditorPointerDownCapture" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
     @pointercancel="onPointerUp" @lostpointercapture="onPointerUp" @dblclick="onDoubleClick" @contextmenu="onContextMenu"
-    @pointerleave="clearValidationHover"
+    @pointerleave="onCanvasPointerLeave"
     @copy="event => onClipboard(event, 'copy')" @cut="event => onClipboard(event, 'cut')"
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
     <div ref="canvasHost" class="canvas-surface" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
+    <Tooltip v-if="hyperlinkHover?.tooltip" :title="hyperlinkHover.tooltip" :open="true">
+      <span aria-hidden="true" class="canvas-hyperlink-tip-anchor" :style="{ left: `${hyperlinkHover.x}px`, top: `${hyperlinkHover.y}px` }" />
+    </Tooltip>
     <span v-if="shapeHandles.focusedLabel.value" class="shape-handle-announcement" role="status" aria-live="polite">{{ shapeHandles.focusedLabel.value }}；方向键调整，Shift 加快，Escape 取消；Tab 切换调整点。</span>
     <SlicerControlOverlay v-for="pane in slicerControlPanes" :key="pane.key" :pane="pane" :panes="slicerControlPanes"
       :profile="slicerProfile(pane.layout)" :colors="slicerProfile(pane.layout).palette" :disabled="!slicerControlEditable(pane.layout)"
@@ -2321,6 +2364,7 @@ onUnmounted(() => { disposed = true; clearValidationHover(); pasteOptionsOpen.va
 .spreadsheet-canvas.format-painter-active { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M2 1v18l4-4 3 7 3-2-3-6h6z' fill='white' stroke='black'/%3E%3Cpath d='m17 13 8-10 2 2-8 10z' fill='white' stroke='black'/%3E%3Cpath d='M17 14c-4 0-2 5-6 6 5 2 10-1 8-5z' fill='black' stroke='white'/%3E%3C/svg%3E") 2 1, crosshair !important; }
 .canvas-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; direction: ltr; }
 .canvas-surface { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.canvas-hyperlink-tip-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .sheet-paste-options { position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 44px; height: 24px; padding: 0 4px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); border-color: var(--sheet-canvas-border); }
 .sheet-paste-options:focus-visible { outline: 2px solid var(--sheet-canvas-primary); outline-offset: 1px; }
 .outline-control { position: absolute; z-index: 3; box-sizing: border-box; width: 14px; height: 14px; min-width: 14px; min-height: 14px; margin: 0; padding: 0; border: 1px solid var(--sheet-canvas-border); border-radius: 1px; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); box-shadow: none; line-height: 10px; }

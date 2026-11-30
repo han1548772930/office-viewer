@@ -363,3 +363,170 @@ fn a_glossary_owned_field_reopens_with_its_range_and_authored_identity() {
     assert_eq!(authored["startOffset"], 2);
     assert_eq!(authored["endOffset"], 6);
 }
+
+#[test]
+fn inherited_numbering_remains_in_the_catalog_after_main_list_removal() {
+    let mut model = model();
+    let inherited = format!(
+        r#"<w:glossaryDocument xmlns:w="{WORD_NAMESPACE}"><w:docParts><w:docPart><w:docPartPr>
+        <w:name w:val="Inherited list"/></w:docPartPr><w:docPartBody>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        <w:r><w:t>Archived item</w:t></w:r></w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#
+    );
+    model["metadata"]["source"]["nativeGlossary"]["parts"][0]["dataBase64"] =
+        json!(opc::encode_resource(inherited.as_bytes()));
+    model["blocks"].as_array_mut().expect("fixture main story").push(json!({
+        "id": "main-list", "type": "numbered", "list": { "id": "main-number", "preset": "ORDER_LIST" },
+        "runs": [{"text":"Main list"}]
+    }));
+    let first_bytes = export(&model);
+    let first = read(&first_bytes);
+    assert_eq!(
+        first["glossaryNumberingDefinitions"]["instances"][0]["numId"],
+        1
+    );
+    model["metadata"]["source"]["nativeGlossary"] = first["nativeGlossary"].clone();
+    model["blocks"]
+        .as_array_mut()
+        .expect("fixture main story")
+        .pop();
+    let second_bytes = export(&model);
+    let links = text_part(&second_bytes, "word/glossary/_rels/document.xml.rels");
+    assert!(
+        links.contains("rIdOfficeInheritedGlossarynumbering"),
+        "the building blocks own the inherited numbering"
+    );
+    let second = read(&second_bytes);
+    assert_eq!(
+        first["glossaryNumberingDefinitions"],
+        second["glossaryNumberingDefinitions"]
+    );
+    assert_eq!(
+        second["glossaryEntries"][0]["blocks"][0]["details"]["numbering"]["numId"],
+        1
+    );
+}
+
+#[test]
+fn an_authored_field_keeps_its_document_theme_within_a_different_catalog_theme() {
+    let mut model = model();
+    const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let theme = |color: &str, font: &str| {
+        format!(
+            r#"<a:theme xmlns:a="{DRAWING}"><a:themeElements><a:clrScheme><a:accent1><a:srgbClr val="{color}"/></a:accent1></a:clrScheme>
+        <a:fontScheme><a:minorFont><a:latin typeface="{font}"/><a:ea typeface=""/><a:font script="Hans" typeface="Body CJK"/></a:minorFont>
+        </a:fontScheme></a:themeElements></a:theme>"#
+        )
+    };
+    let catalog = theme("000080", "Library font");
+    let parts = model["metadata"]["source"]["nativeGlossary"]["parts"]
+        .as_array_mut()
+        .expect("fixture parts");
+    parts[0]["relationships"].as_array_mut().expect("fixture relationships").push(json!({
+        "id": "catalogTheme", "kind": format!("{REL}/theme"), "target": "theme.xml", "external": false
+    }));
+    parts.push(json!({
+        "partName": "word/source/theme.xml", "contentType": "application/vnd.openxmlformats-officedocument.theme+xml",
+        "dataBase64": opc::encode_resource(catalog.as_bytes())
+    }));
+    model["metadata"]["source"]["officeSource"] = json!({ "version": 1,
+        "styles": { "xml": format!(r#"<w:styles xmlns:w="{WORD_NAMESPACE}"/>"#) },
+        "theme": { "xml": theme("FF0000", "Body font") }
+    });
+    model["metadata"]["documentGlossaryModified"] = json!(true);
+    model["metadata"]["documentGlossaryNativeIndices"] = json!([0]);
+    model["metadata"]["documentGlossaryEntries"] = json!([
+        { "id": "native", "nativeIndex": 0, "name": "Acme terms" },
+        { "id": "new", "name": "Page entry", "blocks": [{
+            "id": "themed-entry", "type": "paragraph", "runs": [{"text":"3"}],
+            "metadata": { "documentTextFields": { "version": 1, "fields": [{
+                "id": "theme-field", "field": "PAGE", "instruction": "PAGE", "startOffset": 0, "endOffset": 1,
+                "metadata": { "source": { "instruction": "PAGE", "instructionXml":
+                    r#"<w:r><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia"/><w:color w:themeColor="accent1" w:themeTint="80"/><w:lang w:val="zh-CN"/></w:rPr><w:instrText>PAGE</w:instrText></w:r>"#
+                } }
+            }] } }
+        }] }
+    ]);
+    let bytes = export(&model);
+    let owner = "word/glossary/document.xml";
+    assert_eq!(related_xml(&bytes, owner, "theme"), catalog);
+    let glossary = text_part(&bytes, owner);
+    assert!(
+        glossary.contains(r#"w:ascii="Body font""#),
+        "the author field uses the source font"
+    );
+    assert!(
+        glossary.contains(r#"w:eastAsia="Body CJK""#),
+        "the materialized East Asian font uses the source language"
+    );
+    assert!(
+        glossary.contains(r#"w:val="FF7F7F""#),
+        "the red theme color keeps its tint after moving to the blue theme"
+    );
+    assert!(
+        !glossary.contains(r#"w:themeColor="accent1""#),
+        "only concrete author properties reach the independent theme"
+    );
+    let field = &read(&bytes)["glossaryEntries"][1]["blocks"][0]["details"]["documentTextFields"]["fields"]
+        [0];
+    assert_eq!(field["id"], "theme-field");
+    assert_eq!(field["cachedResult"], "3");
+}
+
+#[test]
+fn nested_catalog_field_code_is_preserved_when_the_visible_result_is_edited() {
+    let mut model = model();
+    let native = format!(
+        r#"<w:glossaryDocument xmlns:w="{WORD_NAMESPACE}"><w:docParts><w:docPart><w:docPartPr>
+        <w:name w:val="Conditional field"/></w:docPartPr><w:docPartBody><w:p>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> = 1 "One" "Other" </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>One</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        </w:p></w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#
+    );
+    model["metadata"]["source"]["nativeGlossary"]["parts"][0]["dataBase64"] =
+        json!(opc::encode_resource(native.as_bytes()));
+    let loaded = read(&export(&model));
+    let fields =
+        loaded["glossaryEntries"][0]["blocks"][0]["details"]["documentTextFields"]["fields"]
+            .as_array()
+            .expect("native conditional field visible result");
+    assert_eq!(fields.len(), 1);
+    let mut field = fields[0].clone();
+    assert_eq!(field["field"], "IF");
+    assert_eq!(field["cachedResult"], "One");
+    assert_eq!(field["endOffset"], 3);
+    let code = field["metadata"]["source"]["instructionXml"]
+        .as_str()
+        .expect("retained nested packet");
+    assert!(
+        code.contains("PAGE") && code.contains(r#"w:fldCharType="begin""#),
+        "the nested field remains inside the native code"
+    );
+    field["id"] = json!("edited-conditional");
+    field["endOffset"] = json!(4);
+    model["metadata"]["documentGlossaryModified"] = json!(true);
+    model["metadata"]["documentGlossaryNativeIndices"] = json!([0]);
+    model["metadata"]["documentGlossaryEntries"] = json!([
+        { "id": "native", "nativeIndex": 0, "name": "Conditional field" },
+        { "id": "author", "name": "Edited result", "blocks": [{
+            "id":"edited", "type":"paragraph", "runs":[{"text":"Next"}],
+            "metadata": { "documentTextFields": { "version": 1, "fields": [field] } }
+        }] }
+    ]);
+    let edited = read(&export(&model));
+    let field =
+        &edited["glossaryEntries"][1]["blocks"][0]["details"]["documentTextFields"]["fields"][0];
+    assert_eq!(field["id"], "edited-conditional");
+    assert_eq!(field["field"], "IF");
+    assert_eq!(field["cachedResult"], "Next");
+    assert!(
+        field["metadata"]["source"]["instructionXml"]
+            .as_str()
+            .is_some_and(|code| code.contains("PAGE")),
+        "the nested source is still native after editing the visible result"
+    );
+}

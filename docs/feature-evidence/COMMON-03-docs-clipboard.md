@@ -25,4 +25,12 @@
 
 追加了 4 条 [模型和权限契约草稿](../../packages/office-studio/tests/document-paste-special.contract.test.mjs)，覆盖反向部分选择、Unicode、尾段与代码边界、权限和直接文本粘贴。补了 2 条 [浏览器草稿](../../tests/browser/docs-toolbar-table.spec.ts)，覆盖 Ctrl+Shift+V 后下一次普通粘贴、匹配目标格式，并修订了现有剪切、Rich/text 模式、过期读取草稿及 [菜单接线草稿](../../packages/office-studio/tests/document-settings.contract.test.mjs)。按统一验证安排，未执行测试、类型检查、构建、浏览器、WASM、文件重开或基准。
 
-最近粘贴模式浮层及同一历史项的改写仍待接入。当前 HTML 与文本剪贴板支持有限，原生图片文件、固定版自有剪贴板片段与内存回退、正文跨结构块选择的完整资源与编号、legacy 页眉页脚原生桥、形状文字及移动端行为均未验收。还需验证真实系统剪贴板/IME、权限与内容锁组合、明暗与 RTL、焦点恢复、内部快照和独立 Office 文件重开，以及大文件选区的内存和响应时间。
+当前 HTML 与文本剪贴板支持有限，原生图片文件、固定版自有剪贴板片段与内存回退、正文跨结构块选择的完整资源与编号、legacy 页眉页脚原生桥、形状文字及移动端行为均未验收。还需验证真实系统剪贴板/IME、权限与内容锁组合、明暗与 RTL、焦点恢复、内部快照和独立 Office 文件重开，以及大文件选区的内存和响应时间。
+
+## 最近粘贴的模式切换
+
+固定版的 `doc-paste-options.render-controller.ts` 将控件附到粘贴后选区末端，`clipboard.service.ts` 的 `changePasteMode` 使用原始数据应用另一种模式。当前工作台在 Canvas 的选区末端显示 Ant Dropdown，可切换保留源格式、匹配目标格式及仅保留文本。光标、视图、内容版本、输入代次或权限变化后结束该次交互。结构化表格继续走原表格命令，代码块沿用纯文本输入。[画布入口](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) · [粘贴选项](../../packages/office-studio/src/components/document/DocumentPasteOptions.vue)
+
+初次粘贴取得精确历史凭据。切换模式复用同一剪贴板数据、原编辑选区和专属撤销快照，重新检查目标权限和控件锁，再原子改写该操作的重做内容。一次撤销恢复粘贴前内容，重做使用最后选择的模式。具备工作台历史的 Facade 可执行同一命令。使用外部历史的独立组件需要接入该 Facade 才能改写宿主历史。[命令](../../packages/office-studio/src/api/document-paste-command.ts) · [历史快照](../../packages/office-studio/src/features/document/services/document-history-cache.ts)
+
+新增两条命令草稿和一条真实工作台合成剪贴板交互草稿，覆盖一次撤销、最新模式重做及拒绝过期选区。系统剪贴板、移动端菜单、协作确认日志、主题和辅助内容区组合仍待统一验证。[命令草稿](../../packages/office-studio/tests/document-paste-identity.contract.test.mjs) · [浏览器草稿](../../tests/browser/document-workbench.spec.ts)

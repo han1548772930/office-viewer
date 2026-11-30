@@ -9,7 +9,7 @@ import SpreadsheetCanvas from '../../../components/spreadsheet/SpreadsheetCanvas
 import DocumentCanvasViewport from '../../../components/document/DocumentCanvasViewport.vue'
 import ChartOverlay from '../../../components/ChartOverlay.vue'
 import { formulaPresentationRenderSheet, effectiveFormulaHyperlink } from '../../formula/formula-presentation'
-import { createSheetDrawingScene } from '../../sheet-drawings/sheet-drawing-host'
+import { createSheetDrawingScene, sheetDrawingRefAffectedRanges } from '../../sheet-drawings/sheet-drawing-host'
 import { captureSheetClipboard, sheetClipboardContent } from '../../sheet-workbench/sheet-clipboard'
 import { parseSheetHyperlinkTarget } from '../../sheet-workbench/sheet-hyperlink'
 import { worksheetHiddenState } from '../../sheet-workbench/sheet-worksheet-lifecycle'
@@ -25,10 +25,12 @@ import type { DocumentNoteCanvasNavigationRequest } from '../../document/control
 import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../../../api/document-public-body'
 import { historyDocumentSelectionReadable, historyDrawingReadable, historySheetRangeReadable, historySlicerPageStart, historyWorksheetReadable } from '../office-history-access'
 import type { OfficeHistoryLocation } from '../office-history-diff'
+import { historyTextHighlights, type OfficeHistoryTextSegment } from '../office-history-text'
 import { useHistorySlicerData } from '../use-history-slicer-data'
 
 const props = defineProps<{ model: WorkbookModel | DocumentModel; revision: number; userId: string; permissionAdminUserId?: string;
-  zoom: number; location?: OfficeHistoryLocation; canCopy: boolean; locale?: string }>()
+  zoom: number; location?: OfficeHistoryLocation; canCopy: boolean; locale?: string;
+  textChanges?: OfficeHistoryTextSegment[]; textPrefixLength?: number }>()
 const { token } = theme.useToken()
 const sheetCanvas = ref<InstanceType<typeof SpreadsheetCanvas>>()
 const documentCanvas = ref<InstanceType<typeof DocumentCanvasViewport>>()
@@ -67,10 +69,15 @@ const hostOptions = computed(() => [{ value: '', label: '正文' }, ...(document
     : item.host.kind === 'note' ? `${item.host.noteKind === 'footnote' ? '脚注' : '尾注'} ${item.host.noteId}` : `${item.host.noteKind} · ${item.host.decoration}`,
 })) : [])])
 const hostValue = computed(() => host.value ? documentBlockHostId(host.value) : '')
-const highlights = computed(() => props.location?.kind === 'document' && props.location.selection
-  && sameTarget(props.location.selection.anchor, props.location.selection.focus)
-  ? [{ target: props.location.selection.anchor, start: Math.min(props.location.selection.anchor.offset, props.location.selection.focus.offset),
-    end: Math.max(props.location.selection.anchor.offset, props.location.selection.focus.offset) }] : [])
+const highlights = computed(() => {
+  const selection = props.location?.kind === 'document' ? props.location.selection : undefined
+  if (!selection || !sameTarget(selection.anchor, selection.focus)) return []
+  const start = Math.min(selection.anchor.offset, selection.focus.offset), end = Math.max(selection.anchor.offset, selection.focus.offset)
+  return props.textChanges && props.textPrefixLength !== undefined && start >= props.textPrefixLength
+    ? historyTextHighlights(props.textChanges, start - props.textPrefixLength)
+      .filter(span => span.start >= start && span.end <= end).map(span => ({ ...span, target: selection.anchor }))
+    : [{ target: selection.anchor, start, end }]
+})
 function report(reason: unknown): void { error.value = reason instanceof Error ? reason.message : '历史画布操作失败。' }
 function chooseHost(value: string): void {
   if (!hostOptions.value.some(option => option.value === value)) return
@@ -171,8 +178,24 @@ watch(() => props.model, () => {
 watch(() => props.location, async location => {
   if (!location) return
   if (location.kind === 'sheet' && workbook.value) {
-    if (!historySheetRangeReadable(workbook.value, location.sheetId, location.range, props.userId)) return
-    sheetId.value = location.sheetId; selectRange(location.range); await nextTick(); sheetCanvas.value?.ensureVisible(selectedKey.value)
+    const model = workbook.value
+    if (!readableSheets.value.some(item => item.id === location.sheetId)) return
+    let range = location.range
+    if (!range && location.objectId) {
+      const scene = createSheetDrawingScene(model, location.sheetId, { canEdit: () => false })
+      const object = scene.objects.find(item => item.ref.id === location.objectId)
+      if (object && historyDrawingReadable(model, location.sheetId, scene, object.ref, props.userId)) {
+        range = sheetDrawingRefAffectedRanges(model, location.sheetId, [object.ref])[0]
+      }
+    }
+    if (range && !historySheetRangeReadable(model, location.sheetId, range, props.userId)) return
+    if (sheetId.value !== location.sheetId && !range) selectCell('A1')
+    sheetId.value = location.sheetId
+    if (range) {
+      selectRange(range)
+      await nextTick()
+      if (props.location === location) sheetCanvas.value?.ensureVisible(selectedKey.value)
+    }
   } else if (location.kind === 'document' && document.value) {
     if (location.selection && !historyDocumentSelectionReadable(document.value, location.selection, location.host, permission.value)) return
     host.value = location.host

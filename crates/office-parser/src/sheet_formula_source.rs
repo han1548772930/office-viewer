@@ -36,7 +36,7 @@ impl SheetFormulaSource {
         for ((row, col), source) in sources {
             sheet.cells.push(CellPayload { row, col, value: serde_json::Value::Null, data_type: "formula".into(), cached_data_type: None,
                 display: String::new(), formula: Some(source.formula.clone()), native_formula: Some(source), style: None,
-                rich_text: Vec::new(), hyperlink: None, sparkline: None, direct_style_properties: None, authored_style: None });
+                rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None, sparkline: None, direct_style_properties: None, authored_style: None });
         }
     }
 }

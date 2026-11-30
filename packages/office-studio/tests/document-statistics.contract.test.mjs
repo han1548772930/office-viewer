@@ -74,6 +74,50 @@ test('cooperative pagination stops at the next block after invalidation', async 
   assert.ok(measured.every(value => !value.includes('later')))
 })
 
+test('a single automatic-width table yields while its cells are being measured', async () => {
+  const model = createBlankDocument(), table = createParagraph('')
+  table.type = 'table'
+  table.runs = []
+  const totalCells = 32
+  table.metadata.table = { style: { layout: 'auto' }, rows: Array.from({ length: totalCells }, (_, row) => ({
+    id: `row-${row}`, cells: [{ id: `cell-${row}`, rowSpan: 1, colSpan: 1,
+      style: {}, blocks: [createParagraph(`Table value ${row}`)] }],
+  })) }
+  model.blocks = [table]
+  const progress = [], measurer = { measure: value => value.length * 8 }
+  const result = await layoutDocumentCooperatively(model, measurer, {
+    checkCurrent() {}, onProgress: value => progress.push(value), sliceBudgetMs: 0,
+  })
+  const expected = layoutDocument(model, measurer)
+  assert.deepEqual(result.cells, expected.cells)
+  assert.deepEqual(result.lines, expected.lines)
+  for (const [phase, total] of [['table-widths', totalCells], ['table-cells', totalCells * 2]]) {
+    const current = progress.filter(event => event.phase === phase)
+    assert.deepEqual(current.map(event => event.completed), Array.from({ length: total + 1 }, (_, index) => index))
+    assert.ok(current.every(event => event.total === total))
+  }
+})
+
+test('a replaced single long paragraph stops during text measurement', async () => {
+  const model = createBlankDocument(), units = 6144
+  model.blocks = [createParagraph('王'.repeat(units - 1) + '末')]
+  let alive = true
+  const measured = [], batches = []
+  const pending = layoutDocumentCooperatively(model, { measure: value => { measured.push(value); return value.length * 9 } }, {
+    checkCurrent() { if (!alive) throw new Error('document replaced') },
+    sliceBudgetMs: 0,
+    onProgress(value) {
+      if (value.phase !== 'paragraph-text') return
+      batches.push(value)
+      if (value.completed > 0) alive = false
+    },
+  })
+  await assert.rejects(pending, /document replaced/)
+  assert.deepEqual(batches, [0, 512].map(completed => ({ phase: 'paragraph-text', completed, total: units })))
+  assert.ok(measured.includes('王'))
+  assert.ok(!measured.includes('末'))
+})
+
 test('layout progress reports accepted paragraph batches and rejects counts from a canceled result', async () => {
   for (const canceled of [false, true]) {
     let release

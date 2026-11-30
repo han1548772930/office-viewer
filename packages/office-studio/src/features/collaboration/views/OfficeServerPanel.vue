@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Avatar, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
+import { Alert, Avatar, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme, type ListyProps } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio'
 import { OfficeServerPlugin } from '../office-server-plugin'
@@ -18,7 +18,7 @@ const { token } = theme.useToken()
 const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', resetHistory: false })
 const plugin = shallowRef<OfficeServerPlugin>()
 const busy = ref(false), error = ref(''), comparisonRevision = ref<number>()
-const restoreTarget = shallowRef<{ unitId: string; revision: number }>()
+const restoreTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSession; unitId: string; revision: number }>()
 const historyTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSession; unitId: string; sourceRevision: number; fromRevision?: number; jobId?: string }>()
 const versionPage = ref(1)
 const embeddingGeneration = ref(0)
@@ -28,6 +28,9 @@ const policy = computed(() => plugin.value?.state.policies[props.unitId])
 const permissionSheets = computed(() => props.studio.getWorkbookModel(props.unitId)?.sheets.map(({ id, name }) => ({ id, name })) ?? [])
 const versions = computed(() => plugin.value?.state.versions[props.unitId] ?? [])
 const visibleVersions = computed(() => versions.value.slice((versionPage.value - 1) * 10, versionPage.value * 10))
+const versionDay = computed(() => new Intl.DateTimeFormat(props.studio.regionalSettings.locale.value, { dateStyle: 'long' }))
+const versionTime = computed(() => new Intl.DateTimeFormat(props.studio.regionalSettings.locale.value, { timeStyle: 'short' }))
+const versionGroup: ListyProps['group'] = { key: (version: SyncVersion) => versionDay.value.format(version.timestamp), title: day => String(day) }
 const historyHasMore = computed(() => plugin.value?.state.historyHasMore[props.unitId] ?? false)
 const historyLoading = computed(() => plugin.value?.state.historyLoading[props.unitId] ?? false)
 const jobs = computed(() => plugin.value?.state.jobs[props.unitId] ?? [])
@@ -139,10 +142,18 @@ async function downloadResult(job: OfficeServerJob): Promise<void> {
     const link = document.createElement('a'); link.href = url; link.download = `office-${job.kind.kind}-${job.sourceRevision}.json`; link.click()
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
 }
+function confirmRestore(revision: number): void {
+  const current = plugin.value, owner = current?.session(props.unitId)
+  if (!current || !owner || !policy.value?.capabilities.restore || revision === owner.state.serverRevision) return
+  historyTarget.value = undefined
+  restoreTarget.value = { plugin: current, owner, unitId: props.unitId, revision }
+}
 async function restore(): Promise<void> {
-  const target = restoreTarget.value, current = plugin.value
-  if (!target || !current || target.unitId !== props.unitId) return
-  await current.restore(target.unitId, target.revision); restoreTarget.value = undefined
+  const target = restoreTarget.value
+  if (!target || plugin.value !== target.plugin || props.unitId !== target.unitId
+    || target.plugin.session(target.unitId) !== target.owner || !policy.value?.capabilities.restore) return
+  await target.plugin.restore(target.unitId, target.revision)
+  if (restoreTarget.value === target) restoreTarget.value = undefined
 }
 async function resolveConflict(): Promise<void> {
   const session = plugin.value?.session(props.unitId), choice = conflictChoice.value
@@ -155,12 +166,16 @@ function downloadRecovery(): void {
   try { const link = document.createElement('a'); link.href = url; link.download = 'office-sync-recovery.json'; link.click() }
   finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
 }
-function revisionLabel(version: SyncVersion): string { return `版本 ${version.revision} · ${new Date(version.timestamp).toLocaleString()}${version.label ? ' · ' + version.label : ''}` }
+function revisionLabel(version: SyncVersion): string {
+  return [`版本 ${version.revision}`, versionTime.value.format(version.timestamp), version.userId, version.label].filter(Boolean).join(' · ')
+}
 watch(() => [props.open, props.unitId] as const, () => {
   restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; clearTimeout(refreshTimer)
   if (props.open && plugin.value?.session(props.unitId)) void run(refresh)
 })
 watch(() => policy.value?.capabilities.view, allowed => { if (allowed === false) historyTarget.value = undefined })
+watch(() => policy.value?.capabilities.restore, allowed => { if (allowed === false) restoreTarget.value = undefined })
+watch(() => versions.value.length, count => { versionPage.value = Math.min(versionPage.value, Math.max(1, Math.ceil(count / 10))) })
 onBeforeUnmount(() => { disposed = true; disconnectAll() })
 </script>
 
@@ -212,14 +227,14 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
           @attached="emit('update:open', false)" />
       </template>
       <Divider title-placement="start">历史版本</Divider>
-      <Listy :items="visibleVersions" row-key="revision" :row-hoverable="false">
+      <Listy :items="visibleVersions" :group="versionGroup" row-key="revision" :row-hoverable="false">
         <template #itemRender="item">
           <Flex align="center" justify="space-between" :gap="8" wrap>
             <span>{{ revisionLabel(item) }}</span>
             <Space wrap>
               <Button size="small" :disabled="busy || !policy?.capabilities.view" @click="previewVersion(item.revision)">预览</Button>
               <Button size="small" :disabled="busy || !policy?.capabilities.view" @click="run(() => compareVersion(item.revision))">对比</Button>
-              <Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="restoreTarget = { unitId, revision: item.revision }">恢复</Button>
+              <Button size="small" :disabled="busy || !policy?.capabilities.restore || item.revision === state.serverRevision" @click="confirmRestore(item.revision)">恢复</Button>
             </Space>
           </Flex>
         </template>
@@ -264,6 +279,8 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     <OfficeHistoryViewer v-if="historyTarget" :open="true" :client="historyTarget.plugin.client" :unit-id="historyTarget.unitId" :source-revision="historyTarget.sourceRevision"
       :from-revision="historyTarget.fromRevision" :job-id="historyTarget.jobId" :versions="versions" :owner="historyTarget.owner" :current="historyCurrent"
       :user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId" :can-copy="policy?.capabilities.copy === true" :locale="studio.regionalSettings.locale.value"
-      :history-has-more="historyHasMore" :history-loading="historyLoading" :load-more-history="loadMoreHistory" @update:open="value => { if (!value) historyTarget = undefined }" />
+      :history-has-more="historyHasMore" :history-loading="historyLoading" :load-more-history="loadMoreHistory"
+      :can-restore="policy?.capabilities.restore === true" :current-revision="state?.serverRevision" @restore="confirmRestore"
+      @update:open="value => { if (!value) historyTarget = undefined }" />
   </Drawer>
 </template>

@@ -15,6 +15,46 @@ pub const MODEL_BYTE_LIMIT: usize = 16 * 1024 * 1024;
 pub const WORKBOOK_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 pub const WORKBOOK_ELEMENT_LIMIT: usize = 1_048_576;
 pub const RANGE_LIMIT: usize = 262_144;
+pub const NATIVE_LIST_SHEET_PREFIX: &str = "_ov_validation_lists";
+pub const NATIVE_LIST_MARKER: &str = "OfficeStudio validation choices v1";
+pub const NATIVE_LIST_NAME_PREFIX: &str = "_OfficeStudio_ValidationList_V1_";
+pub const NATIVE_LIST_ALIAS_FIELD: &str = "officeNativeValidationListAlias";
+
+/// A content fingerprint identifies the range a generated XLSX name originally covered.
+pub fn native_list_fingerprint<'a>(labels: impl IntoIterator<Item = &'a str>) -> String {
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    for label in labels {
+        let length = label.len() as u64;
+        for byte in length.to_le_bytes().into_iter().chain(label.bytes()) {
+            state ^= u64::from(byte);
+            state = state.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{state:016x}")
+}
+
+/// The alias carries the product selection type even when another editor drops extensions.
+pub fn native_list_name(name: &str) -> Option<(bool, &str)> {
+    let name = name.trim().trim_start_matches('=');
+    let (prefix, tail) = name.split_at_checked(NATIVE_LIST_NAME_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(NATIVE_LIST_NAME_PREFIX) {
+        return None;
+    }
+    let (kind, tail) = tail.split_once('_')?;
+    let multiple = match kind {
+        "M" | "m" => true,
+        "S" | "s" => false,
+        _ => return None,
+    };
+    let (ordinal, fingerprint) = tail.split_once('_')?;
+    if ordinal.parse::<usize>().ok()? == 0
+        || fingerprint.len() != 16
+        || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some((multiple, fingerprint))
+}
 
 fn normalize_namespaces(node: &mut Element) {
     if node.namespace.is_empty() || node.namespace == STRICT_MAIN_NAMESPACE { node.namespace = MAIN_NAMESPACE.into(); }

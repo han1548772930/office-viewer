@@ -19,6 +19,11 @@ export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerCo
 export type { OfficeEmbeddedView } from './features/collaboration/office-server-plugin'
 export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
+export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPreview, type OfficeHistoryProgress,
+  type OfficeHistorySessionOptions } from './features/history/office-history-session'
+export { prepareOfficeHistoryQuery, type OfficeHistoryQuery, type OfficeHistoryQueryItem } from './features/history/office-history-query'
+export type { OfficeHistoryChange, OfficeHistoryDifference, OfficeHistoryLocation } from './features/history/office-history-diff'
+export { CHANGE_DOCUMENT_PASTE_MODE, type DocumentClipboardCommand } from './api/document-paste-command'
 export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
 export { SyncUnitSession, type SyncConnectionState, type SyncConnectionStatus } from './features/collaboration/sync-unit-session'
 export { OfficeServerError, OFFICE_SERVER_PROTOCOL, OFFICE_SERVER_ACTIONS } from './features/collaboration/office-server-protocol'

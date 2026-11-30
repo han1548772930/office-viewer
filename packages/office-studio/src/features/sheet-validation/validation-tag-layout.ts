@@ -64,14 +64,15 @@ export function sheetValidationSingleOptionColor(rule: SheetDataValidationRule |
   const value = String(cell?.rawValue ?? cell?.cachedValue ?? cell?.value ?? '').trim().toLocaleLowerCase()
   return value ? sheetColorHex(canonicalTagOptions(rule, options).get(value)?.color) : undefined
 }
-/** CSV storage and canonical labels are the same as typed commits. Layout never writes values or formulas. */
+/** Parsed selections and canonical labels follow the same rules as typed commits. */
 export function sheetValidationTagLabels(rule: SheetDataValidationRule | undefined, cell: ExcelCellView | undefined,
   options?: readonly SheetValidationTagOption[]): SheetValidationTagLabel[] | undefined {
   if (!rule || rule.type !== 'list' && rule.type !== 'listMultiple' || rule.renderMode === 'text'
     || rule.type === 'list' && rule.renderMode === 'arrow' || cell?.image) return undefined
   const raw = String(cell?.rawValue ?? cell?.cachedValue ?? cell?.value ?? '')
-  const selected = rule.type === 'listMultiple' ? parseValidationListCellItems(raw) : raw ? [raw] : []
   const canonical = canonicalTagOptions(rule, options)
+  const selected = rule.type === 'listMultiple'
+    ? parseValidationListCellItems(raw, label => canonical.has(label.trim().toLocaleLowerCase())) : raw ? [raw] : []
   return selected.map(text => {
     const match = canonical.get(text.trim().toLocaleLowerCase())
     return { text: match?.label ?? text, color: sheetColorHex(match?.color) }

@@ -80,6 +80,44 @@ fn presence_is_scoped_to_authenticated_user_and_kept_outside_content_history() {
 }
 
 #[test]
+fn document_presence_follows_a_utf16_offset_then_clears_after_its_author_is_removed() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store.commit(
+        "doc", "owner", request("add-paragraph", 0, vec![Mutation::Insert {
+            path: vec![key("blocks")],
+            before_id: None,
+            value: json!({"id":"paragraph","type":"paragraph","runs":[{"id":"run","text":"A😀B"}]}),
+        }]),
+    ).expect("the workbench creates a paragraph with UTF-16 text");
+    let presence = store.set_presence("doc", "owner", "owner-tab", json!({
+        "version":1, "revision":1, "position": {"kind":"document", "location":{"kind":"body", "selection":{
+            "anchor":{"blockId":"paragraph","offset":1}, "focus":{"blockId":"paragraph","offset":3},
+        }}}
+    })).expect("the owner selects an entire emoji");
+    store.commit(
+        "doc", "owner", request("insert-text", 1, vec![Mutation::Text {
+            path: vec![key("blocks"), id("paragraph"), key("runs"), id("run"), key("text")],
+            offset: 0, delete: 0, insert: "😃".into(),
+        }]),
+    ).expect("a remote text insertion arrives before the selection");
+    let moved = store.presence("doc", "owner").expect("presence remains available");
+    let selection = &moved[0].value["position"]["location"]["selection"];
+    assert_eq!(selection["anchor"]["offset"], 3);
+    assert_eq!(selection["focus"]["offset"], 5);
+    assert_eq!(moved[0].expires_at, presence.expires_at);
+    assert_eq!(moved[0].value["revision"], 2);
+    store.commit(
+        "doc", "owner", request("remove-paragraph", 2, vec![Mutation::Remove {
+            path: vec![key("blocks"), id("paragraph")], next_id: None,
+        }]),
+    ).expect("the paragraph is now removed");
+    let member = store.presence("doc", "owner").expect("membership remains active");
+    assert_eq!(member[0].value["revision"], 3);
+    assert!(member[0].value.get("position").is_none(), "a removed paragraph has no live caret");
+}
+
+#[test]
 fn policy_commit_acknowledges_the_generation_when_a_manager_withdraws_access() {
     let fixture = Fixture::new();
     let store = fixture.store();
@@ -339,4 +377,117 @@ fn acknowledgement_is_deduplicated_and_restore_keeps_the_original_log_and_snapsh
     assert_eq!(fixture.store().history("doc","owner",None,10).unwrap().versions.len(),3);
     assert_eq!(fixture.store().changesets("doc","owner",0,10).unwrap().changesets.len(),2);
     assert_eq!(fixture.store().snapshot("doc","owner",Some(1)).unwrap().revision,1);
+}
+
+#[test]
+fn restoring_a_version_cannot_remove_a_locked_content_control() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store
+        .commit(
+            "doc",
+            "owner",
+            request(
+                "lock",
+                0,
+                vec![Mutation::Set {
+                    path: vec![key("contentControls")],
+                    value: json!([{"id": "control", "lock": "sdtContentLocked", "blockId": "a"}]),
+                }],
+            ),
+        )
+        .expect("a document owner can first introduce a locked control");
+    let error = store
+        .restore(
+            "doc",
+            "owner",
+            RestoreRequest {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: "restore-locked".into(),
+                client_id: "history".into(),
+                base_server_revision: 1,
+                source_revision: 0,
+            },
+        )
+        .expect_err("history restoration must obey the currently locked control");
+    assert_eq!(error.code, "CONTENT_LOCKED");
+    assert_eq!(
+        store.snapshot("doc", "owner", None).expect("the unit still exists").revision,
+        1,
+    );
+}
+
+#[test]
+fn revision_comparison_rechecks_policy_when_a_view_grant_changes() {
+    use crate::protocol::{CreateJob, JobKind};
+
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store
+        .set_grants("doc", "owner", 0, vec![grant("view", Scope::Unit, vec![Action::View], false)])
+        .expect("a viewer can compare allowed historical snapshots");
+    store
+        .create_job("doc", "alice", CreateJob {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: "comparison-permission".into(),
+            source_revision: 0,
+            kind: JobKind::RevisionDiff { from_revision: 0 },
+        })
+        .expect("a comparison is queued for the authorized user");
+    let job = store.claim_job().expect("claim can access the queue").expect("queued job");
+    let mut authorized = None;
+    store.job_checkpoint(&job, "comparing", 512, None, &mut authorized)
+        .expect("the initial policy generation authorizes progress");
+    store.set_grants("doc", "owner", 1, Vec::new()).expect("the owner removes Alice's grant");
+    let error = store.job_checkpoint(&job, "comparing", 1024, None, &mut authorized)
+        .expect_err("the checkpoint must reauthorize after changing the grant generation");
+    assert_eq!(error.code, "PERMISSION_DENIED");
+}
+
+#[test]
+fn confirms_an_offline_literal_cell_at_its_new_coordinate_after_remote_row_insert() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store.create_unit("owner", CreateUnit {
+        protocol_version: PROTOCOL_VERSION,
+        unit_id: Some("book".into()),
+        model: json!({"kind": "workbook", "id": "book", "sheets": [
+            {"id": "sheet", "metadata": {}, "cells": {"0:0": {"id":"0:0", "row":0, "col":0, "value":"old"}}}
+        ]}),
+    }).expect("the workbook author and its single original cell are valid");
+    store.set_grants("book", "owner", 0, vec![grant("alice-edit", Scope::Unit, vec![Action::View, Action::Edit], false)])
+        .expect("Alice may edit its cells");
+    let presence = store.set_presence("book", "alice", "alice-tab", json!({
+        "version": 1, "revision": 0, "position": { "kind": "sheet", "sheetId": "sheet", "range": {
+            "startRow": 0, "startCol": 0, "endRow": 0, "endCol": 0,
+        }},
+    })).expect("Alice publishes a cursor before the row is inserted");
+    let sheet = [key("sheets"), id("sheet")];
+    let prefixed = |tail: &[Segment]| [sheet.as_slice(), tail].concat();
+    store.commit("book", "owner", request("remote-row", 0, vec![
+        Mutation::Set { path: prefixed(&[key("metadata"), key("officeAxisIdentity")]), value: json!({
+            "version":1, "row":[{"origin":"inserted", "first":0, "length":1},
+                {"origin":"original", "first":0, "length":1_048_575}]
+        }) },
+        Mutation::Set { path: prefixed(&[key("cells")]), value: json!({
+            "0:0":{"id":"0:0", "row":0, "col":0, "value":"remote"},
+            "1:0":{"id":"1:0", "row":1, "col":0, "value":"old"}
+        }) },
+    ])).expect("the inserted row keeps the old author on the second row");
+    let positioned = store.presence("book", "owner").expect("the owner can inspect live selections");
+    assert_eq!(positioned.len(), 1);
+    assert_eq!(positioned[0].expires_at, presence.expires_at);
+    assert_eq!(positioned[0].value["position"]["range"]["startRow"], 1);
+    assert_eq!(positioned[0].value["revision"], 1);
+    let confirmed = store.commit("book", "alice", request("offline-cell", 0, vec![
+        Mutation::Set { path: prefixed(&[key("cells"), key("0:0"), key("value")]), value: json!("local") },
+    ])).expect("an offline cell mutation can follow the unchanged stable author");
+    assert_eq!(crate::mutations::path(&confirmed.mutations[0]), &prefixed(&[key("cells"), key("1:0"), key("value")]));
+    let snapshot = store.snapshot("book", "owner", None).expect("a new revision is persisted");
+    assert_eq!(snapshot.model["sheets"][0]["cells"]["0:0"]["value"], "remote");
+    assert_eq!(snapshot.model["sheets"][0]["cells"]["1:0"]["value"], "local");
+    let rejected = store.commit("book", "alice", request("second-offline", 0, vec![
+        Mutation::Set { path: prefixed(&[key("cells"), key("0:0"), key("value")]), value: json!("conflicts") },
+    ])).expect_err("a now-changed author must not be silently overwritten");
+    assert_eq!(rejected.code, "REVISION_CONFLICT");
 }

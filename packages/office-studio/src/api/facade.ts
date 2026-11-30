@@ -235,6 +235,7 @@ import { DOCUMENT_LATEX_TEMPLATE_OPERATION } from '../features/document/latex/la
 import { documentBlockHostId, sameDocumentBlockHost } from '../features/document/model/document-block-host'
 import { parseSheetA1Range, splitSheetA1Reference } from '../features/sheet-workbench/sheet-a1-reference.ts'
 import type { DocumentEditorCommandResult } from './document-editor-commands.ts'
+import type { DocumentClipboardCommand } from './document-paste-command'
 import { DocumentNoteCommandRejectedError, type DocumentNoteCommandResult } from './document-note-commands'
 import { assertDocumentPublicRange, documentPublicBodyIndex, documentPublicOffsetAtFlat, documentPublicParagraphs, documentPublicRangeToFlat,
   documentSelectionAtPublicBodyRange, type DocumentPublicBodyIndex } from './document-public-body'
@@ -398,6 +399,7 @@ import { assertSlicerSourceReadPermission, assertSlicerViewPermission } from '..
 import { expandVisibleSortOrder, getFilteredRows, getNumericSortColumns, getSortedRowOrder, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { createSheetDataValidationRule, sheetDataValidationOptions, validateSheetDataValidationChanges, type SheetDataValidationDraft, type SheetValidationIssue } from '../features/sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
+import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
 import { createSheetRangeProtectionRule } from '../features/sheet-protection/range-protection.ts'
 
 export interface CreateUnitOptions { makeCurrent?: boolean }
@@ -2351,7 +2353,7 @@ export class FRange {
     assertMatrixSize(values, this.getHeight(), this.getWidth())
     const current = this.api.getWorkbookModel(this.unitId)
     if (!current) throw new Error(`Workbook not found: ${this.unitId}`)
-    const candidate = cloneModel(current)
+    const candidate = copyWorkbookFormulaClock(current, cloneModel(current))
     const candidateSheet = candidate.sheets.find(sheet => sheet.id === this.sheetId)
     if (!candidateSheet) throw new Error(`Worksheet not found: ${this.sheetId}`)
     const positions: Array<{ row: number; column: number }> = []
@@ -3409,6 +3411,12 @@ export class FDocument {
   }
   executeCommand(command: DocumentCommand, selection: DocumentSelection, sourceCommandId?: 'doc.command.insert-special-character'): DocumentEditorCommandResult {
     return this.api.executeDocumentEditorCommand(this.id, command, selection, sourceCommandId)
+  }
+  executeClipboardCommand(command: DocumentClipboardCommand, selection: DocumentSelection) {
+    return this.api.executeDocumentClipboardCommand(this.id, command, selection)
+  }
+  changePasteMode(receipt: string, command: DocumentClipboardCommand): DocumentEditorCommandResult {
+    return this.api.changeDocumentPasteMode(this.id, receipt, command)
   }
   getBookmarks(options: DocumentBookmarkReadOptions = {}): DocumentBookmark[] { return getDocumentBookmarks(this, options) }
   getBookmark(idOrName: string): DocumentBookmark | null { return getDocumentBookmark(this, idOrName) }

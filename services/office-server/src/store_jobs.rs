@@ -18,6 +18,21 @@ pub(super) fn authorize(connection:&Connection,job:&Job)->Result<()> {
     }
     Ok(())
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct JobAuthorizationRevision {
+    revision: u64,
+    permission_generation: u64,
+}
+
+fn require_snapshot(connection: &Connection, unit: &str, source_revision: u64) -> Result<()> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE unit_id=? AND revision=?)",
+        params![unit, revision(source_revision)?],
+        |row| row.get(0),
+    )?;
+    if exists { Ok(()) } else { Err(ApiError::not_found()) }
+}
 impl Store {
     pub fn create_job(&self,unit:&str,user:&str,request:CreateJob)->Result<Job> {
         version(request.protocol_version)?;id(&request.request_id)?;revision(request.source_revision)?;
@@ -27,8 +42,10 @@ impl Store {
         if let Some((previous,data))=previous {if previous!=hash{return Err(ApiError::new(409,"REQUEST_ID_REUSED","A job request identity already exists with different content."));}let job:Job=serde_json::from_str(&data)?;authorize(&transaction,&job)?;return Ok(job);}
         let queued:usize=transaction.query_row("SELECT count(*) FROM jobs WHERE status IN ('queued','running')",[],|row|row.get(0))?;
         if queued>=self.config().max_queue{return Err(ApiError::new(429,"JOB_QUEUE_FULL","The durable job queue is full."));}
-        super::content::snapshot(&transaction,unit,Some(request.source_revision))?;
-        if let JobKind::RevisionDiff{from_revision}=&request.kind{super::content::snapshot(&transaction,unit,Some(*from_revision))?;}
+        require_snapshot(&transaction, unit, request.source_revision)?;
+        if let JobKind::RevisionDiff{from_revision}=&request.kind {
+            require_snapshot(&transaction, unit, *from_revision)?;
+        }
         let now=now_ms();let job=Job{protocol_version:PROTOCOL_VERSION,job_id:uuid::Uuid::new_v4().to_string(),unit_id:unit.into(),user_id:user.into(),source_revision:request.source_revision,kind:request.kind,status:JobStatus::Queued,stage:"queued".into(),completed:0,total:None,attempt:0,cancel_requested:false,created_at:now,updated_at:now,result_media_id:None,error:None};
         authorize(&transaction,&job)?;
         transaction.execute("INSERT INTO jobs(job_id,unit_id,user_id,request_id,request_hash,source_revision,status,data,created_at,updated_at) VALUES(?,?,?,?,?,?,'queued',?,?,?)",params![job.job_id,unit,user,request.request_id,hash,revision(job.source_revision)?,serde_json::to_string(&job)?,now,now])?;
@@ -91,11 +108,37 @@ impl Store {
         job.updated_at=now_ms();persist(&transaction,&job)?;transaction.commit()?;drop(connection);self.notify(ServerEvent::Job{unit_id:job.unit_id.clone(),job_id:job.job_id.clone()});
         if job.status==JobStatus::Running{Ok(Some(job))}else{Ok(None)}
     }
-    pub(crate) fn job_checkpoint(&self,job:&Job,stage:&str,completed:u64,total:Option<u64>)->Result<()> {
-        let mut connection=self.connection()?;let transaction=connection.transaction()?;let mut current=read(&transaction,&job.unit_id,&job.job_id)?;
-        if current.cancel_requested||current.status!=JobStatus::Running||current.attempt!=job.attempt {return Err(ApiError::new(409,"JOB_CANCELLED","The running job was cancelled or replaced."));}
-        authorize(&transaction,&current)?;
-        current.stage=stage.into();current.completed=completed;current.total=total;current.updated_at=now_ms();persist(&transaction,&current)?;transaction.commit()?;Ok(())
+    pub(crate) fn job_checkpoint(
+        &self,
+        job: &Job,
+        stage: &str,
+        completed: u64,
+        total: Option<u64>,
+        authorized_revision: &mut Option<JobAuthorizationRevision>,
+    ) -> Result<()> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let mut current = read(&transaction, &job.unit_id, &job.job_id)?;
+        if current.cancel_requested || current.status != JobStatus::Running || current.attempt != job.attempt {
+            return Err(ApiError::new(409, "JOB_CANCELLED", "The running job was cancelled or replaced."));
+        }
+        Self::active(&transaction, &current.user_id)?;
+        let revision = transaction.query_row(
+            "SELECT revision,permission_generation FROM units WHERE unit_id=?",
+            [&current.unit_id],
+            |row| Ok(JobAuthorizationRevision { revision: row.get(0)?, permission_generation: row.get(1)? }),
+        )?;
+        if authorized_revision.as_ref() != Some(&revision) {
+            authorize(&transaction, &current)?;
+        }
+        current.stage = stage.into();
+        current.completed = completed;
+        current.total = total;
+        current.updated_at = now_ms();
+        persist(&transaction, &current)?;
+        transaction.commit()?;
+        *authorized_revision = Some(revision);
+        Ok(())
     }
     pub(crate) fn finish_job(&self,job:&Job,result:Result<Value>)->Result<()> {
         let mut connection=self.connection()?;let transaction=connection.transaction()?;let mut current=read(&transaction,&job.unit_id,&job.job_id)?;

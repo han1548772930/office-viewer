@@ -1,5 +1,7 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
+import { editSheetRichTextHyperlink, withoutSheetRichTextHyperlink, type SheetHyperlinkSpan } from './sheet-cell-rich-text-hyperlinks.ts'
+import { sheetCellRichTextMatches, spliceSheetCellRichText } from './sheet-cell-rich-text-edit.ts'
 
 export const SET_SHEET_HYPERLINK_COMMAND = 'sheet.command.set-cell-hyperlink'
 export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperlink'
@@ -7,6 +9,8 @@ export const REMOVE_SHEET_HYPERLINK_COMMAND = 'sheet.command.remove-cell-hyperli
 export interface SheetHyperlinkDraft {
   target: string
   display: string
+  tooltip?: string
+  span?: SheetHyperlinkSpan
 }
 
 export type SheetHyperlinkTarget =
@@ -85,8 +89,32 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
   if (!canSetSheetHyperlink(sheet, row, col, cell.formula)) throw new Error('公式、复选框和下拉验证单元格不支持插入此类超链接。')
   const hyperlink = normalizeSheetHyperlinkTarget(draft.target, workbook)
   if (!hyperlink) throw new Error('请输入有效的外部链接，或指向当前工作簿中有效工作表和单元格的内部链接。')
+  const tooltip = draft.tooltip?.trim() || undefined
+  if (tooltip && tooltip.length > 255) throw new Error('超链接提示不能超过 255 个字符。')
+  const previousText = String(cell.value ?? '')
+  const metadata = { ...cell.metadata }
+  delete metadata.hyperlinkTooltip
+  if (draft.span) {
+    if (typeof cell.value !== 'string') throw new Error('局部超链接只能应用于单元格文字。')
+    const next = editSheetRichTextHyperlink(previousText, cell.richText, draft.span, draft.display, { target: hyperlink, tooltip },
+      cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
+    sheet.cells[`${row}:${col}`] = { ...cell, value: next.value, display: next.value, dataType: 'text', cachedDataType: null,
+      hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
+    return
+  }
   const value = draft.display || cell.display || String(cell.value ?? '') || hyperlink
-  sheet.cells[`${row}:${col}`] = { ...cell, value, display: value, dataType: 'text', cachedDataType: null, hyperlink }
+  const plain = cell.richText?.map(withoutSheetRichTextHyperlink)
+  const richText = plain && sheetCellRichTextMatches(plain, previousText)
+    ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText, { start: 0, end: previousText.length, text: value })
+    : undefined
+  if (tooltip) metadata.hyperlinkTooltip = tooltip
+  sheet.cells[`${row}:${col}`] = { ...cell, value, display: value, dataType: 'text', cachedDataType: null, hyperlink, richText,
+    metadata: Object.keys(metadata).length ? metadata : undefined }
+}
+
+export function readSheetHyperlinkTooltip(cell: { metadata?: Record<string, unknown> | null } | undefined): string | undefined {
+  const value = cell?.metadata?.hyperlinkTooltip
+  return typeof value === 'string' ? value : undefined
 }
 
 function parseHyperlinkRange(value: string): CellRange | undefined {
@@ -116,11 +144,19 @@ function columnLabel(index: number): string {
   return label
 }
 
-export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, col: number): void {
+export function removeSheetCellHyperlink(sheet: SpreadsheetSheet, row: number, col: number, span?: SheetHyperlinkSpan): void {
   assertHyperlinkPosition(sheet, row, col)
   const cell = sheet.cells[`${row}:${col}`]
   if (cell?.formula) throw new Error('公式单元格的链接请通过公式编辑。')
-  if (cell?.hyperlink) sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null }
+  if (!cell) return
+  const metadata = { ...cell.metadata }
+  delete metadata.hyperlinkTooltip
+  if (span) {
+    if (typeof cell.value !== 'string') throw new Error('局部超链接只能应用于单元格文字。')
+    const next = editSheetRichTextHyperlink(cell.value, cell.richText, span, undefined, undefined,
+      cell.hyperlink ? { target: cell.hyperlink, tooltip: readSheetHyperlinkTooltip(cell) } : undefined)
+    sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, richText: next.runs, metadata: Object.keys(metadata).length ? metadata : undefined }
+  } else if (cell.hyperlink) sheet.cells[`${row}:${col}`] = { ...cell, hyperlink: null, metadata: Object.keys(metadata).length ? metadata : undefined }
 }
 
 function assertHyperlinkPosition(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'columnCount'>, row: number, col: number): void {

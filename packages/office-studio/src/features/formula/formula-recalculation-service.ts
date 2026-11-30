@@ -10,6 +10,7 @@ import { DEFAULT_WASM_TASK_BUDGET } from '../../platform/wasm/task-protocol.ts'
 import type { FormulaCellAddress, FormulaRecalculationResult } from './formula-types.ts'
 import type { FormulaCustomFunctionSnapshot } from './formula-custom-functions.ts'
 import { defaultFormulaCalculatedCellBudget } from '../../compute/formula-memory-budget.ts'
+import { createWorkbookFormulaClock, setWorkbookFormulaClock } from './workbook-formula-clock.ts'
 
 export interface FormulaRecalculationServiceOptions extends ComputeClientOptions { maxCalculatedCells?: number }
 export interface SubmitFormulaRecalculationOptions {
@@ -129,6 +130,7 @@ export class FormulaRecalculationService {
         if (index % 1536 === 0) { await yieldFormulaHost(); check() }
       }
       check()
+      setWorkbookFormulaClock(candidateWorkbook, createWorkbookFormulaClock(now.getTime(), randomSeed))
       return { control: result.context, requestId: result.requestId, documentId: result.documentId, modelRevision: result.modelRevision,
         engineVersion: result.engineVersion, workbook: candidateWorkbook, graph: parsed.graph, recalculatedCells, diagnostics: parsed.diagnostics,
         metrics: { ...result.metrics, totalMs: performance.now() - started, kernelCount: output.kernelCount,

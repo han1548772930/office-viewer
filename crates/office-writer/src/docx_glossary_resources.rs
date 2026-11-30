@@ -10,6 +10,9 @@ use office_io_common::document_drawing_package as native;
 use super::super::{NUMBERING_CONTENT_TYPE, STYLES_CONTENT_TYPE};
 use crate::{ExportError, opc::Package};
 
+#[path = "docx_glossary_theme.rs"]
+mod theme;
+
 pub(super) const MAIN_STYLES: &str = "word/styles.xml";
 pub(super) const MAIN_NUMBERING: &str = "word/numbering.xml";
 pub(super) const LOCAL_STYLES: &str = "word/glossary/authored-styles.xml";
@@ -25,11 +28,12 @@ pub(super) struct Part {
 pub(super) struct Resources {
     pub styles: Option<Part>,
     pub numbering: Option<Part>,
+    pub original_theme: Option<String>,
 }
 
 impl Resources {
     pub fn isolated(&self) -> bool {
-        self.styles.is_some() || self.numbering.is_some()
+        self.styles.is_some() || self.numbering.is_some() || self.original_theme.is_some()
     }
 
     pub fn styles_path(&self) -> &str {
@@ -60,6 +64,7 @@ impl Resources {
         authored: &mut [Element],
         styles: &str,
         numbering: &str,
+        document_theme: Option<&str>,
     ) -> Result<(), ExportError> {
         if !self.isolated() {
             return Ok(());
@@ -70,6 +75,17 @@ impl Resources {
         let original_numbering = read_part(self.numbering.as_ref(), "numbering")?;
         let style_ids = style_ids(original_styles.as_ref(), &generated_styles)?;
         let numbering_ids = NumberingIds::new(original_numbering.as_ref(), &generated_numbering)?;
+        if let Some((original, document)) = self.original_theme.as_deref().zip(document_theme) {
+            let mut theme = theme::WordTheme::parse(document)?;
+            if original != theme.fingerprint() {
+                let language = theme::FontLanguages::load(&generated_styles);
+                theme.materialize(&mut generated_styles, language)?;
+                theme.materialize(&mut generated_numbering, language)?;
+                for entry in authored.iter_mut() {
+                    theme.materialize(entry, language)?;
+                }
+            }
+        }
 
         for entry in authored {
             remap_references(entry, &style_ids, &numbering_ids)?;
@@ -126,6 +142,12 @@ impl Resources {
             numbering,
         )
     }
+}
+
+pub(super) fn theme_fingerprint(bytes: &[u8]) -> Result<String, ExportError> {
+    let (text, _, _) =
+        opc::decode_xml_text(bytes, native::MAX_PART_BYTES).map_err(ExportError::invalid)?;
+    Ok(theme::WordTheme::parse(&text)?.fingerprint())
 }
 
 fn parse_root(text: &str, name: &str) -> Result<Element, ExportError> {

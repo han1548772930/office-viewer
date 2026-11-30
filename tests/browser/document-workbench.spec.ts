@@ -60,6 +60,27 @@ test('Canvas input bridge commits Chinese composition as one undoable edit', asy
   await expect.poll(async () => (await snapshot(page)).text).toBe('中文输入')
 })
 
+test('recent paste choices replace formatting in the same Canvas undo entry', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入')
+  await bridge.focus()
+  await bridge.evaluate(element => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', '粘贴样式📋')
+    clipboardData.setData('text/html', '<p><span style="font-family: Georgia">粘贴样式📋</span></p>')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect.poll(async () => (await snapshot(page)).fontFamilies).toContain('Georgia')
+  await page.getByRole('button', { name: '粘贴选项', exact: true }).click()
+  await page.getByRole('menuitem', { name: '仅保留文本', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).fontFamilies).not.toContain('Georgia')
+  await expect(bridge).toBeFocused()
+  await bridge.press('Control+Z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('')
+  await page.getByTestId('workbench-ribbon').getByRole('button', { name: '重做', exact: true }).click()
+  await expect.poll(async () => (await snapshot(page)).text).toBe('粘贴样式📋')
+  expect((await snapshot(page)).fontFamilies).not.toContain('Georgia')
+})
+
 test('table insertion modal applies dimensions and Ctrl+Z removes the inserted table', async ({ page }) => {
   await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '插入', exact: true }).click()
   await page.getByTestId('workbench-ribbon').getByRole('button', { name: '表格', exact: true }).click()

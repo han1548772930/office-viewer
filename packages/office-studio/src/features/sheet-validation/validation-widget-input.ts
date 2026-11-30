@@ -1,5 +1,6 @@
 import type { CellRange, CellScalar, SheetDataValidationRule, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
 import { applyExcelCellView, cellKey, sheetModelCellViewAt, type ExcelCellView } from '../../services/excelViewAdapter.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { getSheetCellEditConflict, resolveSheetDate1904 } from '../sheet-workbench/sheet-cell-edit-session.ts'
@@ -109,8 +110,8 @@ export function planSheetValidationWidgetValue(target: SheetValidationWidgetTarg
   type: 'number' | 'text' | 'boolean', numberFormat?: string): SheetCellInputPlan {
   const { workbook, sheet, position } = target, previous = sheet.cells[`${position.row}:${position.column}`]
   const cell = createSheetValidationScalarCell(target, value, type, numberFormat)
-  const candidate = { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id
-    ? { ...sheet, cells: { ...sheet.cells, [cell.id]: cell } } : item) }
+  const candidate = copyWorkbookFormulaClock(workbook, { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id
+    ? { ...sheet, cells: { ...sheet.cells, [cell.id]: cell } } : item) })
   const validation = validateSheetDataValidationChanges(candidate, sheet.id, [position], sheetValidationSourceReader(target.userId), target.region)
   if (validation.blocked) {
     const issue = validation.issues.find(item => item.severity === 'stop')!

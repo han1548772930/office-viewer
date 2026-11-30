@@ -3,13 +3,13 @@ import { paragraphListMarkers, type ParagraphListMarker } from '../model/documen
 import { imageForBlock } from '../model/document-model'
 import { documentHorizontalLineBorder } from '../model/document-horizontal-line'
 import { balanceDocumentSection } from './document-column-balance'
-import { layoutDocumentParagraph, paragraphGeometry, type DocumentParagraphContinuation } from './document-paragraph-layout'
-import { layoutDocumentTable } from './document-table-layout'
+import { layoutDocumentParagraphSteps, paragraphGeometry, type DocumentParagraphContinuation } from './document-paragraph-layout'
+import { layoutDocumentTableSteps } from './document-table-layout'
 import { documentPictureInputAnchors, layoutDocumentPictureInputAnchor } from './document-picture-input-anchor'
 import { isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { layoutDocumentStructuredBlock } from './document-structural-layout'
 import type { DocumentSectionFlow } from './document-section-flow'
-import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
+import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer } from './document-layout-types'
 import { documentParagraphSuccessorHeight, prepareDocumentBlockPagination } from './document-pagination-layout'
 import { documentImageBox, documentImageObstacle, positionDocumentImage } from './document-image-layout'
 import type { DocumentTableContinuation } from './document-table-reflow'
@@ -30,17 +30,16 @@ export interface DocumentBlockLayoutOptions {
 /** Body, notes and separator drafts share paragraph/table/object pagination. */
 export function appendDocumentBlocks(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
   measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): void {
-  const steps = appendDocumentBlockSteps(blocks, flow, result, measurer, options)
-  while (!steps.next().done) { /* Synchronous consumers run the same flow to completion. */ }
+  completeDocumentLayout(appendDocumentBlockSteps(blocks, flow, result, measurer, options))
 }
 
 export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: DocumentSectionFlow, result: DocumentLayout,
-  measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): Generator<number, void> {
+  measurer: LayoutMeasurer, options: DocumentBlockLayoutOptions = {}): Generator<DocumentPaginationProgress, void> {
   const markers = options.markers ?? paragraphListMarkers(blocks)
   const pictureAnchors = documentPictureInputAnchors(blocks), anchorIds = new Set([...pictureAnchors.values()].map(block => block.id))
   const paginationContext = { markers, measurer, display: options.textDisplay, code: options.code }
   for (const [index, block] of blocks.entries()) {
-    yield index
+    yield { completed: index, total: blocks.length }
     if (anchorIds.has(block.id)) continue
     if (block.type === 'pageBreak') { flow.pageBreak(); continue }
     if (block.type === 'columnBreak') { flow.nextColumn(true); continue }
@@ -61,14 +60,14 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
     }
     const continuation = index === 0 ? options.continuation : undefined
     const tableContinuation = index === 0 ? options.tableContinuation : undefined
-    if (!continuation?.lineIndex && !tableContinuation) prepareDocumentBlockPagination(blocks, index, flow, paginationContext)
+    if (!continuation?.lineIndex && !tableContinuation) yield* prepareDocumentBlockPagination(blocks, index, flow, paginationContext)
     flow.ensureRoom(1)
     const inputAnchor = pictureAnchors.get(block.id), style = inputAnchor?.style ?? block.style
     if (!continuation?.lineIndex && !tableContinuation) flow.addSpace(style.spaceBefore)
     if (isDocumentStructuredBlock(block)) layoutDocumentStructuredBlock(block, flow, result,
       (children, childFlow, endInset = 0) => appendDocumentBlocks(children, childFlow, result, measurer, { ...options, markers, endInset,
         continuation: undefined, tableContinuation: undefined, code: block.code ?? options.code }))
-    else if (block.type === 'table') layoutDocumentTable(block, markers, flow, result, measurer, options.textDisplay, options.code, tableContinuation)
+    else if (block.type === 'table') yield* layoutDocumentTableSteps(block, markers, flow, result, measurer, options.textDisplay, options.code, tableContinuation)
     else if (block.type === 'image') {
       const image = imageForBlock(block)
       if (!image) continue
@@ -109,9 +108,9 @@ export function* appendDocumentBlockSteps(blocks: DocumentBlock[], flow: Documen
     } else {
       const endInset = index === blocks.length - 1 && options.endInset ? options.endInset + style.spaceAfter : 0
       const successor = documentParagraphSuccessorHeight(blocks, index, flow, paginationContext)
-      layoutDocumentParagraph(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor), continuation)
+      yield* layoutDocumentParagraphSteps(block, markers.get(block.id), flow, result, measurer, options.textDisplay, options.code, Math.max(endInset, successor), continuation)
     }
     flow.addSpace(style.spaceAfter)
   }
-  if (blocks.length) yield blocks.length
+  if (blocks.length) yield { completed: blocks.length, total: blocks.length }
 }

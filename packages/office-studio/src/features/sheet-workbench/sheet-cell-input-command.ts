@@ -7,6 +7,7 @@ import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetPro
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { validateSheetDataValidationChanges, type SheetValidationIssue } from '../sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../sheet-validation/validation-value-read.ts'
+import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
 import { editSheetCellInlineText, editSheetCellText, sheetCellInputText } from './sheet-cell-edit.ts'
 import { getSheetCellEditConflict, type SheetCellEditConflict, type SheetCellEditSession } from './sheet-cell-edit-session.ts'
 import { editSheetCellRichText, sheetCellRichTextMatches } from './sheet-cell-rich-text-edit.ts'
@@ -215,8 +216,8 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
     delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
     delete cell.metadata.nativeFormula; delete cell.metadata.tableCalculatedColumn; delete cell.metadata.unresolvedNativeFormula
   }
-  const candidate = { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id
-    ? { ...sheet, cells: { ...sheet.cells, [cell.id]: cell } } : item) }
+  const candidate = copyWorkbookFormulaClock(workbook, { ...workbook, sheets: workbook.sheets.map(item => item.id === sheet.id
+    ? { ...sheet, cells: { ...sheet.cells, [cell.id]: cell } } : item) })
   const validation = formattingOnly || defaults.deferValidation ? { blocked: false, issues: [] } : validateSheetDataValidationChanges(candidate, sheet.id,
     [position], sheetValidationSourceReader(defaults.userId), interpretation.region)
   if (validation.blocked) {

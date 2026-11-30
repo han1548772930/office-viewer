@@ -23,3 +23,8 @@
 - 原生域复用正文的逻辑文本范围、字段指令和缓存提取。作者库与正文复用字段身份映射，分别从真实 `w:docPartBody` 和正文段落取值，保留 UTF-16 范围和域锁。[取值](../../crates/office-parser/src/document_text_fields.rs) · [字段计划](../../crates/office-writer/src/docx_text_fields.rs)
 
 增加两条 Rust 草稿和一条命令草稿，覆盖冲突样式和编号、原生条目二次保存、独立插入列表及原生/作者域锁与 UTF-16 结果范围。模板级图库、独立主题的跨目录继承、浮动对象及复杂结构字段继续待补。Office 独立重开、浏览器交互和大文件性能待运行验收。[Rust 草稿](../../crates/office-parser/src/document_glossary_roundtrip_tests.rs) · [命令草稿](../../packages/office-studio/tests/content-control-command-integration.contract.test.mjs)
+
+### 继承资源和条件域
+
+- 图库缺少样式、编号或主题时，按正文的实际 OPC 关系读取，并将实际资源闭包保留为图库依赖。删改正文列表后，原有部件的编号及媒体依赖随图库写出。原始图库主题与作者文档主题不同时，写出保留原始图库主题，并为作者条目和作用到它的样式、编号写入实际主题字体、着色和边框颜色。字体采用拉丁、东亚及复杂文字槽，结合已声明的脚本或直接字体。未知或复杂 DrawingML 主题叠加、非默认颜色方案映射及模板库继续留待实现。[图库关系](../../crates/office-parser/src/document_glossary.rs) · [主题属性解析](../../crates/office-writer/src/docx_glossary_theme.rs)
+- 图库中没有可见缓存的嵌套指令保留在外层原生域代码中，外层 IF 等域继续提供自己的真实结果范围。保存当前可见结果时核对嵌套边界及外层文字，回写原有内层域。指令区带可见缓存、跨段指令与需要重新绑定书签目标的嵌套指令仍有缺口。新增三条原生文件草稿，覆盖源编号独立保存、异主题原生域和同一条件域结果编辑。[原生域解析](../../crates/office-parser/src/document_text_fields.rs) · [域写出](../../crates/office-writer/src/docx_text_fields.rs) · [原生文件草稿](../../crates/office-parser/src/document_glossary_roundtrip_tests.rs)

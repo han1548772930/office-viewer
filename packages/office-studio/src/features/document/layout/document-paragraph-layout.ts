@@ -4,9 +4,9 @@ import { createRun, runText, sliceRuns, type DocumentRun } from '../model/docume
 import type { ParagraphListMarker } from '../model/document-lists'
 import { codeBlockData } from '../code-blocks/code-blocks'
 import { documentCodeTabFont, documentCodeTabGrid, documentCodeTabRun } from '../code-blocks/document-code-tabs'
-import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect } from './document-layout-types'
+import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutImage, type LayoutLine, type LayoutMeasurer, type LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { paragraphLineHeight, positionLine, runFont, wrapRuns, type RawLine } from './document-text-layout'
+import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine } from './document-text-layout'
 import { documentTocPageTab } from '../toc/document-toc-layout'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { documentImageAtom } from '../images/document-image-atom'
@@ -103,6 +103,12 @@ export function measureDocumentImageTextRow(block: DocumentBlock, list: Paragrap
 export function measureDocumentParagraphLines(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig,
   lineIndex = 0, baseOffset = 0, maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): DocumentParagraphLineMeasurement {
+  return completeDocumentLayout(measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, maximumImageHeight, nativeTable))
+}
+
+export function* measureDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, available: number,
+  measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, lineIndex = 0, baseOffset = 0,
+  maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
   const codeData = codeBlockData(block), geometry = paragraphGeometry(block, list, available, measurer)
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
   const codeTabGrid = code ? documentCodeTabGrid(block, code.tabSize,
@@ -118,7 +124,7 @@ export function measureDocumentParagraphLines(block: DocumentBlock, list: Paragr
   }))
   const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
-  const lines = wrapRuns(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
+  const lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
     { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined }, wrapping)
   const heights = lines.map((line, index) => paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
@@ -126,8 +132,9 @@ export function measureDocumentParagraphLines(block: DocumentBlock, list: Paragr
 
 export interface DocumentParagraphContinuation { offset: number; lineIndex: number }
 
-export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphListMarker | undefined, flow: DocumentSectionFlow, result: DocumentLayout, measurer: LayoutMeasurer,
-  display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0, continuation?: DocumentParagraphContinuation): void {
+export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: ParagraphListMarker | undefined, flow: DocumentSectionFlow,
+  result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0,
+  continuation?: DocumentParagraphContinuation): Generator<DocumentPaginationProgress, void> {
   const codeData = codeBlockData(block), text = runText(block.runs)
   const flowKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
   let floatingFrame = '', floatingCommitted = false
@@ -178,11 +185,20 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       || flow.cursor > cursor + 1e-6 && flow.cursor + height > flow.column.y + flow.column.height + 1e-6)) floatingCommitted = true
   }
   let lineIndex = continuation?.lineIndex ?? 0, baseOffset = continuation?.offset ?? 0
-  let available = flow.column.width, measured = measureDocumentParagraphLines(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+  let available = flow.column.width
+  let measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
   let geometry = measured.geometry, lines = measured.lines, rawIndex = 0, fragmentEnd = -1
   let fragmentKey = '', imageBandHeightFloor = 0
   const pagination = flow.paragraphPagination(block.style)
+  const trackLines = measured.lines.length >= 32
+  const firstLine = lineIndex
+  let reportedLine = -1
   while (rawIndex < lines.length) {
+    const completed = lineIndex - firstLine
+    if (trackLines && reportedLine !== completed) {
+      yield { phase: 'paragraph-lines', completed, total: completed + lines.length - rawIndex }
+      reportedLine = completed
+    }
     synchronizeFloatingFrame()
     const currentKey = flowKey()
     if (fragmentEnd >= 0 && rawIndex === fragmentEnd && currentKey === fragmentKey) { flow.nextColumn(); fragmentEnd = -1; continue }
@@ -243,7 +259,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       flow.consume(row.height)
       baseOffset = row.nextOffset; lineIndex++; rawIndex = 0; fragmentEnd = -1; imageBandHeightFloor = 0
       available = flow.column.width
-      measured = measureDocumentParagraphLines(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
       geometry = measured.geometry; lines = row.complete ? [] : measured.lines
       continue
     }
@@ -264,7 +280,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
       // Rewrap only the unplaced suffix, with its original UTF-16 positions.
       baseOffset += raw.start
       available = measurementWidth
-      measured = measureDocumentParagraphLines(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
+      measured = yield* measureDocumentParagraphSteps(block, list, available, measurer, display, parentCode, lineIndex, baseOffset, flow.fullPageContentHeight)
       geometry = measured.geometry; lines = measured.lines; rawIndex = 0; fragmentEnd = -1
       continue
     }
@@ -314,6 +330,7 @@ export function layoutDocumentParagraph(block: DocumentBlock, list: ParagraphLis
     imageBandHeightFloor = 0
     rawIndex++; lineIndex++
   }
+  if (trackLines) yield { phase: 'paragraph-lines', completed: lineIndex - firstLine, total: lineIndex - firstLine }
 }
 
 function appendNoteSeparator(block: DocumentBlock, geometry: ParagraphGeometry, flow: DocumentSectionFlow, result: DocumentLayout, line: LayoutLine): void {

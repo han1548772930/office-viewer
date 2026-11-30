@@ -13,6 +13,7 @@ use crate::{config::{Config, now_ms}, error::{ApiError, Result}, permissions::{s
 pub use crate::comment_anchors::{CommentAnchor, CommentRange};
 pub use resources::{Comment, CommentWrite, Embedding, MediaInfo};
 pub use content::{ChangesetPage, HistoryPage, RestoreRequest};
+pub(crate) use job_store::JobAuthorizationRevision;
 
 #[derive(Clone)] pub struct Store(pub(crate) Arc<Shared>);
 pub(crate) struct Shared {
@@ -103,6 +104,16 @@ impl Store {
         let mut presence=self.0.presence.lock().map_err(|_|ApiError::internal("Presence owner unavailable."))?;
         presence.retain(|_,entry|entry.expires_at>now); Ok(presence.values().filter(|entry|entry.unit_id==unit).cloned().collect())
     }
+    pub(super) fn advance_presence(&self, change: &crate::protocol::Changeset, before: &Value, after: &Value) {
+        if let Ok(mut entries) = self.0.presence.lock() {
+            let now = now_ms();
+            for entry in entries.values_mut() {
+                if entry.unit_id == change.unit_id && entry.expires_at > now {
+                    crate::presence_rebase::advance(&mut entry.value, change, before, after);
+                }
+            }
+        }
+    }
     pub fn set_presence(
         &self,
         unit: &str,
@@ -126,7 +137,6 @@ impl Store {
             [user],
             |row| row.get(0),
         )?;
-        drop(connection);
         let presence = Presence {
             unit_id: unit.into(),
             user_id: user.into(),
@@ -152,6 +162,7 @@ impl Store {
         }
         entries.insert((unit.into(), user.into(), client.into()), presence.clone());
         drop(entries);
+        drop(connection);
         self.notify(ServerEvent::Presence {
             unit_id: unit.into(),
             user_id: user.into(),

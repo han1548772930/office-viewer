@@ -1,4 +1,5 @@
 import type { DocumentBlock, DocumentContentControl, DocumentModel } from '../domain/model'
+import type { DocumentDrawingState } from '../domain/document-shapes'
 import { cloneModel } from '../domain/serialization'
 import type { NativeDocumentContentControlDto } from './contracts'
 import { array, record } from './validation'
@@ -12,8 +13,17 @@ import { validateContentControlPropertyPatch } from '../features/document/servic
 import type { ContentControlPatch } from '../features/document/services/content-controls'
 import { parsedDocumentTextProjection } from './documentTextProjection'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
+import { drawingDescendants, drawingRefKey, indexDrawingState } from '../features/drawing-groups/drawing-group-model'
+import { documentChartAtom } from '../features/document/charts/document-chart-model'
+import { documentImageAtom } from '../features/document/images/document-image-atom'
+import { documentShapeAtom } from '../features/document/shapes/document-shape-anchors'
 
 interface BlockAddress { block: DocumentBlock; scoped: DocumentModel; container: DocumentBlock[]; position: number; host?: DocumentAuxiliaryBlockHost }
+interface NativeControlDrawings {
+  shapes: ReadonlySet<string>
+  charts: ReadonlySet<string>
+  state?: DocumentDrawingState
+}
 export interface NativeContentControlHydration {
   version: 1
   hydratedCount: number
@@ -111,14 +121,60 @@ function physicalParagraphBlocks(address: BlockAddress): DocumentBlock[] {
   return blocks
 }
 
+function projectedObjectRoots(state?: DocumentDrawingState): Map<string, { key: string; members: string[] }> {
+  const roots = new Map<string, { key: string; members: string[] }>()
+  if (!state?.groups.length) return roots
+  const index = indexDrawingState(state)
+  for (const root of state.rootOrder) {
+    if (root.kind !== 'group') continue
+    const members = drawingDescendants(index, [root]).filter(ref => ref.kind !== 'group').map(drawingRefKey)
+    const group = { key: drawingRefKey(root), members }
+    for (const key of members) roots.set(key, group)
+  }
+  return roots
+}
+
+function projectedControlObjects(blocks: readonly DocumentBlock[], drawings: NativeControlDrawings | undefined,
+  groups: ReturnType<typeof projectedObjectRoots>): { count: number; pictures: DocumentBlock[] } | undefined {
+  const pictures: DocumentBlock[] = [], leaves = new Set<string>()
+  for (const block of blocks) {
+    if (block.type === 'image') {
+      if (!String(record(block.metadata.image).src ?? block.metadata.src ?? '')) return undefined
+      pictures.push(block)
+      leaves.add(drawingRefKey({ kind: 'image', id: block.id }))
+    }
+    for (const run of block.runs) {
+      const shape = documentShapeAtom(run), chart = documentChartAtom(run), image = documentImageAtom(run)
+      if (shape) {
+        if (!drawings?.shapes.has(shape.shapeId)) return undefined
+        leaves.add(drawingRefKey({ kind: 'shape', id: shape.shapeId }))
+      }
+      if (chart) {
+        if (!drawings?.charts.has(chart.chartId)) return undefined
+        leaves.add(drawingRefKey({ kind: 'chart', id: chart.chartId }))
+      }
+      if (image?.image.src) leaves.add(drawingRefKey({ kind: 'image', id: image.imageId }))
+    }
+  }
+  const physical = new Set<string>()
+  for (const leaf of leaves) {
+    const group = groups.get(leaf)
+    if (group && !physical.has(group.key) && group.members.some(member => !leaves.has(member))) return undefined
+    physical.add(group?.key ?? leaf)
+  }
+  return { count: physical.size, pictures }
+}
+
 /** No UI controls or second editor model are constructed during import. */
-export function normalizeNativeDocumentContentControls(model: DocumentModel, values: unknown): NativeContentControlHydration | undefined {
+export function normalizeNativeDocumentContentControls(model: DocumentModel, values: unknown,
+  drawings?: NativeControlDrawings): NativeContentControlHydration | undefined {
   if (values === undefined) return undefined
   if (!Array.isArray(values) || values.length > 100_000) throw new RangeError('原生内容控件数量超过协议预算。')
   const { source: index, byBlockId } = addresses(model), result: NativeContentControlHydration = { version: 1, hydratedCount: 0, unmapped: [] }
   const ids = new Set<string>(), pending = new Map<string, string>(), contexts = new Map<string, BlockAddress>()
   const sources = new Map<string, NativeDocumentContentControlDto>()
   let sourceBytes = 0
+  let objectRoots: ReturnType<typeof projectedObjectRoots> | undefined
   const controls: DocumentContentControl[] = []
   for (const value of values) {
     assertDto(value)
@@ -191,15 +247,16 @@ export function normalizeNativeDocumentContentControls(model: DocumentModel, val
     if (!reason && address && range && (dto.hasObjectContent || Number(dto.objectContentCount ?? 0) > 0 || properties.type === 'picture' && properties.showingPlaceholder !== true)) {
       const owned = blockRange ? documentContentControlOwnedBlockIds(resolveDocumentContentControlBlocks(address.scoped, blockRange)) : rowRange
         ? documentContentControlOwnedRowBlockIds(resolveDocumentContentControlTableRows(address.scoped, rowRange)) : undefined
-      const images: DocumentBlock[] = []
+      const objectBlocks: DocumentBlock[] = []
       for (const id of owned ?? []) {
         const candidate = byBlockId.get(id)
-        if (candidate && sameDocumentBlockHost(candidate.host, address.host) && candidate.block.type === 'image') images.push(candidate.block)
+        if (candidate && sameDocumentBlockHost(candidate.host, address.host)) objectBlocks.push(candidate.block)
       }
-      if (!owned || !images.length || images.some(image => !String(record(image.metadata.image).src ?? image.metadata.src ?? ''))
-        || dto.objectContentCount !== undefined && images.length !== dto.objectContentCount
-        || properties.type === 'picture' && images.length !== 1) reason = '原生对象 SDT 尚未映射到完整、唯一且真实的可编辑对象范围；完整来源保留。'
-      else if (properties.type === 'picture') picture = images[0]
+      const objects = owned && projectedControlObjects(objectBlocks, drawings, objectRoots ??= projectedObjectRoots(drawings?.state))
+      if (!objects?.count || dto.objectContentCount !== undefined && objects.count !== dto.objectContentCount
+        || properties.type === 'picture' && (objects.count !== 1 || objects.pictures.length !== 1)) {
+        reason = '原生对象 SDT 尚未映射到完整、唯一且真实的可编辑对象范围；完整来源保留。'
+      } else if (properties.type === 'picture') picture = objects.pictures[0]
     }
     if (reason || !address || !range) {
       pending.set(dto.id, reason ?? '原生 SDT 范围未映射。')

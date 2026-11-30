@@ -2,9 +2,9 @@ import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { isDocumentStructuredBlock, isDocumentTextBlock } from '../model/document-structural-blocks'
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentSectionFlow } from './document-section-flow'
-import type { DocumentTextLayoutDisplay, LayoutLine, LayoutMeasurer } from './document-layout-types'
+import type { DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutLine, LayoutMeasurer } from './document-layout-types'
 import type { RawLine } from './document-text-layout'
-import { measureDocumentParagraphLines } from './document-paragraph-layout'
+import { measureDocumentParagraphLines, measureDocumentParagraphSteps } from './document-paragraph-layout'
 import { documentDecoratedBlockInsets } from './document-structural-layout'
 import { measureDocumentBlockCollections } from './document-block-measurement'
 import { measureDocumentTable } from './document-table-measurement'
@@ -53,7 +53,8 @@ function reserveTogether(height: number, lines: readonly (RawLine | LayoutLine)[
 
 /** Run before consuming spacing or capturing decoration starts. Measurements
  * are repeated only if moving to a new frame changes the actual wrap width. */
-export function prepareDocumentBlockPagination(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow, context: PaginationContext): void {
+export function* prepareDocumentBlockPagination(blocks: readonly DocumentBlock[], index: number, flow: DocumentSectionFlow,
+  context: PaginationContext): Generator<DocumentPaginationProgress, void> {
   const block = blocks[index]!
   if (isDocumentStructuredBlock(block) && block.type !== 'columns') {
     const first = block.children?.[0]
@@ -64,7 +65,7 @@ export function prepareDocumentBlockPagination(blocks: readonly DocumentBlock[],
       const scale = sum > available - 1 ? Math.max(0, available - 1) / Math.max(1, sum) : 1, width = Math.max(1, available - sum * scale)
       if (textParagraph(first)) {
         const innerContext = { ...context, code: block.code ?? context.code }
-        const measured = measureDocumentParagraphLines(first, context.markers.get(first.id), width, context.measurer, context.display, innerContext.code, 0, 0, flow.fullPageContentHeight)
+        const measured = yield* measureDocumentParagraphSteps(first, context.markers.get(first.id), width, context.measurer, context.display, innerContext.code, 0, 0, flow.fullPageContentHeight)
         const rules = flow.paragraphPagination(first.style), prefix = block.style.spaceBefore + inset.top
         const opening = measured.heights.slice(0, flow.paginationEnabled && rules.widowControl ? 2 : 1).reduce((height, value) => height + value, 0)
         if (flow.paginationEnabled && (rules.keepLines || rules.keepNext)) {
@@ -90,7 +91,8 @@ export function prepareDocumentBlockPagination(blocks: readonly DocumentBlock[],
   if (flow.paginationEnabled && rules.pageBreakBefore) flow.paragraphPageBreakBefore()
   if (!block.style.spaceBefore && (!flow.paginationEnabled || !rules.keepLines && !rules.keepNext && !rules.widowControl)) return
   while (true) {
-    const width = flow.column.width, measured = measureDocumentParagraphLines(block, context.markers.get(block.id), width, context.measurer, context.display, context.code, 0, 0, flow.fullPageContentHeight)
+    const width = flow.column.width
+    const measured = yield* measureDocumentParagraphSteps(block, context.markers.get(block.id), width, context.measurer, context.display, context.code, 0, 0, flow.fullPageContentHeight)
     if (flow.paginationEnabled && (rules.keepLines || rules.keepNext)) {
       const chain = measureKeepChain(blocks, index, width, flow, context)
       if (chain.height <= flow.fullPageContentHeight + EPSILON) reserveTogether(chain.height, chain.lines, flow)

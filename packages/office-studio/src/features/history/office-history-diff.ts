@@ -8,13 +8,14 @@ import { runText, tableForBlock, type DocumentSelection, type TextTarget } from 
 
 export const OFFICE_HISTORY_CHANGE_KINDS = ['added', 'removed', 'content', 'format', 'order'] as const
 export type OfficeHistoryChangeKind = typeof OFFICE_HISTORY_CHANGE_KINDS[number]
-export interface OfficeHistoryChange { kind: OfficeHistoryChangeKind; path: string; before?: SyncValue; after?: SyncValue }
+export interface OfficeHistoryChange { kind: OfficeHistoryChangeKind; path: string; beforePath?: string; before?: SyncValue; after?: SyncValue }
 export interface OfficeHistoryDifference {
   protocolVersion: 1; kind: 'revisionDiff'; unitId: string; fromRevision: number; sourceRevision: number
   changes: OfficeHistoryChange[]; counts: Record<OfficeHistoryChangeKind, number>
+  axisIdentityFallback: boolean
 }
 export type OfficeHistoryLocation =
-  | { kind: 'sheet'; sheetId: string; label: string; range: CellRange; objectId?: string }
+  | { kind: 'sheet'; sheetId: string; label: string; range?: CellRange; objectId?: string }
   | { kind: 'document'; label: string; blockId: string; selection?: DocumentSelection; host?: DocumentAuxiliaryBlockHost }
   | { kind: 'unit'; label: string }
 
@@ -31,9 +32,19 @@ export function decodeOfficeHistoryPointer(path: unknown): string[] {
   })
 }
 
-function childAt(value: unknown, part: string): unknown {
+function childAt(value: unknown, part: string, arrays?: WeakMap<object, Map<string, unknown>>): unknown {
   if (Array.isArray(value)) {
-    if (part.startsWith('@')) return value.find(item => item && typeof item === 'object' && item.id === part.slice(1))
+    if (part.startsWith('@')) {
+      const id = part.slice(1)
+      if (!arrays) return value.find(item => item && typeof item === 'object' && item.id === id)
+      let byId = arrays.get(value)
+      if (!byId) {
+        byId = new Map()
+        for (const item of value) if (item && typeof item === 'object' && typeof item.id === 'string' && !byId.has(item.id)) byId.set(item.id, item)
+        arrays.set(value, byId)
+      }
+      return byId.get(id)
+    }
     return /^(?:0|[1-9]\d*)$/u.test(part) && Number.isSafeInteger(Number(part)) ? value[Number(part)] : undefined
   }
   return value && typeof value === 'object' && Object.hasOwn(value, part) ? Reflect.get(value, part) : undefined
@@ -46,6 +57,7 @@ export function officeHistoryValueAt(model: unknown, path: string): unknown {
 export function decodeOfficeHistoryDifference(raw: unknown, expected?: { unitId: string; fromRevision: number; sourceRevision: number }): OfficeHistoryDifference {
   const value = cloneSyncValue(raw); syncRecord(value); syncProtocol(value)
   if (value.kind !== 'revisionDiff' || !Array.isArray(value.changes) || value.changes.length > 100_000) throw new OfficeServerError('PROTOCOL_INVALID', '历史差异结果类型或数量无效。')
+  if (value.axisIdentityFallback !== undefined && typeof value.axisIdentityFallback !== 'boolean') throw new OfficeServerError('PROTOCOL_INVALID', '历史差异的行列身份状态无效。')
   const unitId = syncIdentity(value.unitId), fromRevision = syncInteger(value.fromRevision), sourceRevision = syncInteger(value.sourceRevision)
   if (expected && (unitId !== expected.unitId || fromRevision !== expected.fromRevision || sourceRevision !== expected.sourceRevision)) throw new OfficeServerError('HISTORY_STALE_RESULT', '历史差异结果与选中的版本不一致。')
   const counts: Record<OfficeHistoryChangeKind, number> = { added: 0, removed: 0, content: 0, format: 0, order: 0 }
@@ -54,15 +66,21 @@ export function decodeOfficeHistoryDifference(raw: unknown, expected?: { unitId:
     if (!OFFICE_HISTORY_CHANGE_KINDS.includes(item.kind as OfficeHistoryChangeKind)) throw new OfficeServerError('PROTOCOL_INVALID', '历史差异包含未知分类。')
     const kind = item.kind as OfficeHistoryChangeKind, hasBefore = Object.hasOwn(item, 'before'), hasAfter = Object.hasOwn(item, 'after')
     decodeOfficeHistoryPointer(item.path)
+    if (item.beforePath !== undefined) {
+      if (!hasBefore || !hasAfter) throw new OfficeServerError('PROTOCOL_INVALID', '单边变更不能指定另一个原地址。')
+      decodeOfficeHistoryPointer(item.beforePath)
+    }
     if (kind === 'added' && !hasAfter || kind === 'removed' && !hasBefore || (kind === 'content' || kind === 'order') && (!hasBefore || !hasAfter)
       || kind === 'format' && !hasBefore && !hasAfter) throw new OfficeServerError('PROTOCOL_INVALID', '历史差异缺少原值或新值。')
     if (kind === 'order') for (const side of [item.before, item.after]) {
       if (!Array.isArray(side) || side.some(id => typeof id !== 'string' || !id) || new Set(side).size !== side.length) throw new OfficeServerError('PROTOCOL_INVALID', '历史作者顺序包含无效或重复身份。')
     }
     counts[kind]++
-    return { kind, path: item.path as string, ...(hasBefore ? { before: item.before } : {}), ...(hasAfter ? { after: item.after } : {}) }
+    return { kind, path: item.path as string, ...(typeof item.beforePath === 'string' ? { beforePath: item.beforePath } : {}),
+      ...(hasBefore ? { before: item.before } : {}), ...(hasAfter ? { after: item.after } : {}) }
   })
-  return { protocolVersion: 1, kind: 'revisionDiff', unitId, fromRevision, sourceRevision, changes, counts }
+  return { protocolVersion: 1, kind: 'revisionDiff', unitId, fromRevision, sourceRevision, changes, counts,
+    axisIdentityFallback: value.axisIdentityFallback === true }
 }
 
 function columnLabel(column: number): string {
@@ -72,6 +90,42 @@ function columnLabel(column: number): string {
 }
 const addressLabel = (row: number, column: number) => `${columnLabel(column)}${row + 1}`
 const record = (value: unknown): Record<string, unknown> | undefined => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+const rowProperties = new Set(['rowHeights', 'rowStyles', 'rowHeightSpans', 'rowStyleSpans', 'rowAutoHeightSpans', 'rowHiddenSpans'])
+const columnProperties = new Set(['columnWidths', 'columnStyles', 'columnWidthSpans', 'columnStyleSpans', 'columnHiddenSpans'])
+
+function sheetRange(parts: readonly string[], values: readonly unknown[]): CellRange | undefined {
+  const coordinate = parts[0] === 'sheets' && parts[2] === 'cells' ? /^(\d+):(\d+)$/u.exec(parts[3] ?? '') : undefined
+  if (coordinate) {
+    const row = Number(coordinate[1]), col = Number(coordinate[2])
+    if (row < 1_048_576 && col < 16_384) return { startRow: row, startCol: col, endRow: row, endCol: col }
+    return undefined
+  }
+  const property = parts[2] ?? ''
+  if (parts[0] === 'sheets' && (rowProperties.has(property) || columnProperties.has(property))) {
+    const span = record(values[4])
+    const point = /^(?:0|[1-9]\d*)$/u.test(parts[3] ?? '') ? Number(parts[3]) : undefined
+    const start = typeof span?.start === 'number' ? span.start : point
+    const end = typeof span?.end === 'number' ? span.end : start
+    if (start !== undefined && end !== undefined && start >= 0 && end >= start) {
+      if (rowProperties.has(property) && end < 1_048_576) return { startRow: start, endRow: end, startCol: 0, endCol: 0 }
+      if (columnProperties.has(property) && end < 16_384) return { startRow: 0, endRow: 0, startCol: start, endCol: end }
+    }
+  }
+  for (let index = values.length - 1; index >= 0; index--) {
+    const value = record(values[index])
+    if (!value) continue
+    const ranges = Array.isArray(value.ranges) ? value.ranges : []
+    const range = record(value.range) ?? record(value.outputRange) ?? record(ranges[0]) ?? value
+    const anchor = record(value.anchor) ?? record(value.position)
+    const row = range.startRow ?? anchor?.row, column = range.startCol ?? anchor?.column ?? anchor?.col
+    const endRow = range.endRow ?? row, endCol = range.endCol ?? column
+    if (typeof row === 'number' && typeof column === 'number' && typeof endRow === 'number' && typeof endCol === 'number'
+      && [row, column, endRow, endCol].every(item => Number.isSafeInteger(item) && item >= 0)
+      && endRow >= row && endCol >= column && endRow < 1_048_576 && endCol < 16_384) {
+      return { startRow: row, startCol: column, endRow, endCol }
+    }
+  }
+}
 
 /** Changed UTF-16 spans stay on code-point boundaries, including emoji. */
 export function officeHistoryChangedTextRange(before: string, after: string, side: 'before' | 'after'): { start: number; end: number } {
@@ -92,6 +146,8 @@ interface DocumentHistoryAddress { location: Extract<OfficeHistoryLocation, { ki
  * Each result then resolves only its bounded path rather than rescanning Docs. */
 export function createOfficeHistoryLocator(model: WorkbookModel | DocumentModel): (change: OfficeHistoryChange, side?: 'before' | 'after') => OfficeHistoryLocation {
   const documents = new Map<string, DocumentHistoryAddress>()
+  const arrays = new WeakMap<object, Map<string, unknown>>()
+  const sheets = new Map(model.kind === 'workbook' ? model.sheets.map(sheet => [sheet.id, sheet] as const) : [])
   if (model.kind === 'document') {
     const visit = (blocks: DocumentBlock[], host?: DocumentAuxiliaryBlockHost, tableHost?: Omit<TextTarget, 'cellBlockId'>, ancestors: string[] = []) => {
       for (const block of blocks) {
@@ -115,30 +171,32 @@ export function createOfficeHistoryLocator(model: WorkbookModel | DocumentModel)
               selection: { anchor: { ...target, offset }, focus: { ...target, offset: offset + run.text.length } } }, runOffset: offset, runLength: run.text.length })
             offset += run.text.length
           }
-        } else for (const content of documentBlockChildContainers(block)) visit(content, host, tableHost, ancestry)
+        } else {
+          for (const content of documentBlockChildContainers(block)) visit(content, host, tableHost, ancestry)
+          if (!documents.has(block.id)) documents.set(block.id, { location: { kind: 'document', label: block.id, blockId: block.id, host } })
+        }
       }
     }
     visit(model.blocks)
     for (const stored of documentStoredBlockHosts(model)) visit(stored.blocks, stored.host)
   }
   return (change, side = 'after') => {
-    const parts = decodeOfficeHistoryPointer(change.path), values: unknown[] = [model]
-    for (const part of parts) values.push(childAt(values.at(-1), part))
+    const parts = decodeOfficeHistoryPointer(side === 'before' ? change.beforePath ?? change.path : change.path)
+    const values: unknown[] = [model]
+    for (const part of parts) values.push(childAt(values.at(-1), part, arrays))
     if (model.kind === 'workbook') {
-      const sheetIndex = parts.indexOf('sheets'), sheet = record(values[sheetIndex + 2])
-      const sheetId = typeof sheet?.id === 'string' ? sheet.id : parts[sheetIndex + 1]?.startsWith('@') ? parts[sheetIndex + 1]!.slice(1) : undefined
-      const object = [...values].reverse().map(record).find(value => typeof value?.sheetId === 'string')
-      const selectedSheet = model.sheets.find(candidate => candidate.id === (sheetId ?? object?.sheetId))
+      const object = record(values[parts[0] === 'sheets' ? 4 : 2])
+      const workbookObjectSheet = object?.hostSheetId ?? object?.sheetId ?? record(object?.anchor)?.sheetId ?? record(object?.scope)?.sheetId
+      const sheetId = parts[0] === 'sheets' ? record(values[2])?.id : workbookObjectSheet
+      const selectedSheet = typeof sheetId === 'string' ? sheets.get(sheetId) : undefined
       if (!selectedSheet) return { kind: 'unit', label: model.name || '工作簿设置' }
-      const cellIndex = parts.indexOf('cells'), key = cellIndex >= 0 ? parts[cellIndex + 1] : undefined
-      const coordinates = key && /^(\d+):(\d+)$/u.exec(key)
-      const rawRange = record(object?.range), position = record(object?.position)
-      const row = coordinates ? Number(coordinates[1]) : typeof rawRange?.startRow === 'number' ? rawRange.startRow : typeof position?.row === 'number' ? position.row : 0
-      const column = coordinates ? Number(coordinates[2]) : typeof rawRange?.startCol === 'number' ? rawRange.startCol : typeof position?.col === 'number' ? position.col : 0
-      const endRow = typeof rawRange?.endRow === 'number' ? rawRange.endRow : row, endCol = typeof rawRange?.endCol === 'number' ? rawRange.endCol : column
-      if (![row, column, endRow, endCol].every(value => Number.isSafeInteger(value) && value >= 0)) return { kind: 'unit', label: selectedSheet.name }
-      const label = `${selectedSheet.name}!${addressLabel(row, column)}${endRow !== row || endCol !== column ? ':' + addressLabel(endRow, endCol) : ''}`
-      return { kind: 'sheet', sheetId: selectedSheet.id, label, range: { startRow: row, startCol: column, endRow, endCol },
+      const range = sheetRange(parts, values)
+      let label = selectedSheet.name
+      if (range) {
+        label += `!${addressLabel(range.startRow, range.startCol)}`
+        if (range.endRow !== range.startRow || range.endCol !== range.startCol) label += `:${addressLabel(range.endRow, range.endCol)}`
+      }
+      return { kind: 'sheet', sheetId: selectedSheet.id, label, ...(range ? { range } : {}),
         ...(typeof object?.id === 'string' ? { objectId: object.id } : {}) }
     }
     for (const value of [...values].reverse()) {

@@ -3,12 +3,13 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // Deferred DOC-11/DOC-22 import contracts. These drafts have not been run.
-let server, model, projection, native, normalizer
+let server, model, projection, native, normalizer, commands, selectionModel
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/native-controls-contract', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;[model, projection, native, normalizer] = await Promise.all([
+  ;[model, projection, native, normalizer, commands, selectionModel] = await Promise.all([
     'domain/model', 'parser/documentTextProjection', 'parser/documentContentControls', 'parser/documentNormalizer',
+    'features/document/commands/document-commands', 'features/document/model/document-model',
   ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
 })
 afterAll(async () => { await server?.close() })
@@ -118,4 +119,51 @@ test('a native picture with incomplete objects stays retained; empty native plac
     { textRanges: [{ blockId: 'p', startOffset: 0, endOffset: 0 }] })
   assert.equal(native.normalizeNativeDocumentContentControls(document, [placeholder]).hydratedCount, 1)
   assert.equal(document.contentControls[0].value, '')
+})
+
+test('one grouped shape and image occupy a real continuation control and use normal object editing', () => {
+  const officeImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD3EAAAAASUVORK5CYII='
+  const matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+  const geometry = { width: 12, height: 8, matrix }
+  const p = source('continued-p', '\uFFFC\uFFFC')
+  p.details.inlines = [
+    { type: 'text', text: '\uFFFC', documentShapeRef: { version: 1, shapeId: 'shape', runId: 'shape-run' } },
+    { type: 'text', text: '\uFFFC', documentImageRef: { version: 1, imageId: 'image', runId: 'image-run',
+      image: { src: officeImage, alt: 'Actual bitmap', width: 12, height: 8 } } },
+  ]
+  const table = { id: 'table', type: 'table', details: { rowCount: 2, columnCount: 1 },
+    children: [
+      { id: 'owner', type: 'table_cell', details: { rowIndex: 0, columnIndex: 0, rowSpan: 2, columnSpan: 1 },
+        children: [source('owner-p', 'First physical row')] },
+      { id: 'continued', type: 'table_cell', details: { rowIndex: 1, columnIndex: 0, rowSpan: 1, columnSpan: 1,
+        style: { vMergeContinuation: true } }, children: [p] },
+    ] }
+  const control = dto('physical', { type: 'richText', placement: 'block', metadata: { nativeTableCellControl: true } },
+    { hasObjectContent: true, objectContentCount: 1, blockIds: ['continued-p'] })
+  const input = envelope([table], [control])
+  const data = input.payload.data
+  data.documentShapes = [{
+    id: 'shape', name: 'Original', geometry, source: { kind: 'preset', preset: 'rect' }, shapeData: { version: 1 },
+    placement: { wrappingStyle: 'inline', anchor: { paragraphId: p.id, runId: 'shape-run' } },
+  }]
+  data.documentDrawingState = {
+    version: 1, revision: 0, rootOrder: [{ kind: 'group', id: 'group' }],
+    groups: [{ id: 'group', frame: geometry, members: [{ kind: 'shape', id: 'shape' }, { kind: 'image', id: 'image' }] }],
+  }
+  const document = normalizer.normalizeDocument(input)
+  assert.equal(document.metadata.nativeContentControlSource.hydratedCount, 1)
+  assert.deepEqual(document.contentControls[0].blockRange.blockIds, ['continued-p'])
+  const target = selectionModel.textTargets(document).find(target => target.cellBlockId === 'continued-p')
+  assert.ok(target)
+  const selection = selectionModel.collapsedSelection({ ...target, offset: 0 })
+  const permission = { documentId: document.id, userId: 'editor' }
+  const update = name => commands.executeDocumentCommand(document, selection,
+    { id: 'doc.command.update-shape-data', shapeId: 'shape', patch: { name } }, permission)
+  update('Edited')
+  assert.equal(document.shapes[0].name, 'Edited')
+  assert.deepEqual(document.contentControls[0].blockRange.blockIds, ['continued-p'])
+  document.contentControls[0].lock = 'contentLocked'
+  const previous = copy(document)
+  assert.throws(() => update('Denied'), /锁定|locked/)
+  assert.deepEqual(document, previous)
 })

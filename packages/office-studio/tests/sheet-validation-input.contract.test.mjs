@@ -14,10 +14,11 @@ import { COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND, sheetValidationListInput, s
 import { serializeValidationListItems, validateSheetDataValidationChanges } from '../src/features/sheet-validation/validation-engine.ts'
 
 // Implementation-phase drafts. Tests, the SSR harness and Office samples have not been run.
-let vite, OfficeStudio, FOffice
+let vite, OfficeStudio, FOffice, createWorkbookFormulaClock, setWorkbookFormulaClock
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
+  ;({ createWorkbookFormulaClock, setWorkbookFormulaClock } = await vite.ssrLoadModule('/packages/office-studio/src/features/formula/workbook-formula-clock.ts'))
 }, { timeout: 60_000 })
 afterAll(async () => { await vite?.close() })
 const area = (row = 0, column = 0, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
@@ -216,6 +217,54 @@ test('a legacy CSV selection is preserved on a no-op and undo restores the same 
     assert.deepEqual(JSON.parse(h.cell().value), ['Green, dark', 'Blue'])
     h.book.undo(); assert.equal(h.cell().value, legacy)
     h.book.redo(); assert.deepEqual(JSON.parse(h.cell().value), ['Green, dark', 'Blue'])
+  } finally { h.dispose() }
+})
+
+test('one native Excel choice containing a comma is accepted as a complete label while existing valid CSV keeps its meaning', () => {
+  const h = fixture((_model, sheet) => {
+    sheet.cells['0:0'] = createCell(0, 0, 'Green, dark')
+    Object.assign(sheet.dataValidations[0], { type: 'listMultiple',
+      formula1: JSON.stringify(['Red', 'Blue', 'Red,Blue', 'Green, dark']) })
+  })
+  try {
+    const sheet = h.book.getActiveSheet()
+    const rule = h.current().sheets[0].dataValidations[0]
+    const options = sheetValidationListOptions(rule, h.current(), 'data')
+    assert.deepEqual(sheetValidationListSelected(options, h.cell().value, true), ['Green, dark'])
+    assert.deepEqual(sheetValidationListSelected(options, 'Red,Blue', true), ['Red', 'Blue'])
+    assert.deepEqual(sheet.getDataValidationErrors('A1'), [])
+    const result = h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND,
+      { ...h.target(), values: ['Green, dark', 'Red'] })
+    assert.equal(result.accepted, true); assert.deepEqual(JSON.parse(h.cell().value), ['Red', 'Green, dark'])
+    h.book.undo(); assert.equal(h.cell().value, 'Green, dark')
+  } finally { h.dispose() }
+})
+
+test('one volatile calculation supplies display, typed selection, Facade writes and manual history snapshots', () => {
+  const h = fixture((_model, sheet) => {
+    sheet.cells['0:0'] = createCell(0, 0, null)
+    sheet.cells['0:4'] = createCell(0, 4, 3)
+    sheet.dataValidations = [{ id: 'rule', type: 'listMultiple', ranges: [area()],
+      formula1: '=RANDARRAY($E$1,1,10,999999,TRUE)' }]
+  })
+  try {
+    setWorkbookFormulaClock(h.current(), createWorkbookFormulaClock(1_600_000_000_000, 9123))
+    const sheet = h.book.getActiveSheet(), options = () => sheet.getCellValidationOptions(0, 0)
+    const displayed = options()
+    assert.equal(displayed.length, 3); assert.deepEqual(options(), displayed)
+    const first = h.studio.executeCommandSync(COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND,
+      { ...h.target(), values: [displayed[2]] })
+    assert.equal(first.accepted, true); assert.deepEqual(JSON.parse(h.cell().value), [displayed[2]])
+    sheet.getRange('G1').setValue('unrelated')
+    assert.deepEqual(options(), displayed)
+    sheet.getRange('A1').setValue(JSON.stringify([displayed[0], displayed[2]]))
+    assert.deepEqual(sheet.getDataValidationErrors('A1'), [])
+    sheet.getRange('E1').setValue(4)
+    assert.deepEqual(options().slice(0, 3), displayed); assert.equal(options().length, 4)
+    h.book.undo(); assert.deepEqual(options(), displayed)
+    h.book.undo(); assert.deepEqual(JSON.parse(h.cell().value), [displayed[2]])
+    h.book.redo(); assert.deepEqual(JSON.parse(h.cell().value), [displayed[0], displayed[2]])
+    assert.deepEqual(options(), displayed)
   } finally { h.dispose() }
 })
 

@@ -4,15 +4,33 @@ import type { HistoryEntry } from '../../../platform/history/history-types.ts'
 import { runText, runsForTarget, textTargets } from '../model/document-model.ts'
 import type { DocumentStoryFieldRefreshPlan } from './document-story-fields.ts'
 
-interface DocumentSnapshotPair { before: DocumentModel; after: DocumentModel }
+interface DocumentSnapshotPair {
+  before: DocumentModel
+  after: DocumentModel
+  pasteSelection?: (direction: 'undo' | 'redo') => void
+}
 const documentSnapshots = new WeakMap<() => void, DocumentSnapshotPair>()
+
+export function documentHistoryBefore(entry: Pick<HistoryEntry, 'undo' | 'redo'>): DocumentModel {
+  const snapshots = documentSnapshots.get(entry.undo)
+  if (!snapshots || snapshots !== documentSnapshots.get(entry.redo)) throw new Error('文档历史未提供可合并的快照。')
+  return snapshots.before
+}
+
+export function bindDocumentPasteHistorySelection(entry: Pick<HistoryEntry, 'undo' | 'redo'>,
+  restore: (direction: 'undo' | 'redo') => void): boolean {
+  const snapshots = documentSnapshots.get(entry.undo)
+  if (!snapshots || snapshots !== documentSnapshots.get(entry.redo)) return false
+  snapshots.pasteSelection = restore
+  return true
+}
 
 /** Callbacks retain one pair of snapshots; removing an entry releases the pair. */
 export function createDocumentSnapshotHistory(before: DocumentModel, after: DocumentModel, publish: (model: DocumentModel) => void,
   afterPublish?: (direction: 'undo' | 'redo') => void): Pick<HistoryEntry, 'undo' | 'redo'> {
-  const snapshots = { before, after }
-  const undo = () => { publish(snapshots.before); afterPublish?.('undo') }
-  const redo = () => { publish(snapshots.after); afterPublish?.('redo') }
+  const snapshots: DocumentSnapshotPair = { before, after }
+  const undo = () => { publish(snapshots.before); afterPublish?.('undo'); snapshots.pasteSelection?.('undo') }
+  const redo = () => { publish(snapshots.after); afterPublish?.('redo'); snapshots.pasteSelection?.('redo') }
   documentSnapshots.set(undo, snapshots)
   documentSnapshots.set(redo, snapshots)
   return { undo, redo }
@@ -28,7 +46,7 @@ export function prepareDocumentSnapshotHistoryAmend(entry: Pick<HistoryEntry, 'u
   let initial = true
   const redo = () => {
     if (initial) { publish(after); snapshots.after = after; initial = false }
-    else publish(snapshots.after)
+    else { publish(snapshots.after); snapshots.pasteSelection?.('redo') }
   }
   documentSnapshots.set(redo, snapshots)
   return { redo }

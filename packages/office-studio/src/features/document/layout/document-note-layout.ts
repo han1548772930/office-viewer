@@ -7,15 +7,13 @@ import { layoutDocumentFootnotes } from './document-footnote-layout'
 import { arrangeDocumentPages } from './document-page-arrangement'
 import { layoutDocumentPageStories } from './document-page-stories'
 import { createDocumentFlowResult, documentLayoutReferencePages, DocumentNoteDecorationLayout, documentNoteReferenceDisplay } from './document-note-layout-common'
-import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
+import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
 import type { ParagraphListMarker } from '../model/document-lists'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 
 const MAX_NOTE_LAYOUT_PASSES = 64
 const EPSILON = 1e-6
-
-export interface DocumentPaginationProgress { completed: number; total: number }
 
 function sameNumberMap<Key>(left: ReadonlyMap<Key, number>, right: ReadonlyMap<Key, number>): boolean {
   return left.size === right.size && [...left].every(([key, value]) => {
@@ -64,9 +62,8 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, referencePageFloors: referenceFloors })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
-    const body = appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
+    yield* appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
       beforeSectionBreak: () => endnotes.finishSection(flow, result, flow.location.sectionId, false) })
-    for (const completed of body) yield { completed, total: model.blocks.length }
     endnotes.finishSection(flow, result, flow.location.sectionId, true)
     refreshStories(model, result, flow, measurer, display)
     const reached = documentLayoutReferencePages(result)

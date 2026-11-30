@@ -5,13 +5,13 @@ import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bi
 import type { LayoutMeasurer } from './document-layout-types'
 import type { DocumentModel } from '../../../domain/model'
 import { layoutDocumentCooperatively, type DocumentLayoutScheduling } from './document-layout'
-import type { DocumentLayout } from './document-layout-types'
+import type { DocumentLayout, DocumentPaginationProgress } from './document-layout-types'
 import { documentShapedText, type DocumentShapedText, type DocumentShapingContext } from './document-shaped-text'
 import type { DocumentLoadedFont, DocumentLoadedFontSet } from '../fonts/document-font-registry'
 import { DocumentMathPreparation } from '../latex/latex-math-preparation'
 
 export interface DocumentPreparationProgress {
-  phase: 'fonts' | 'math' | 'bidi' | 'shaping' | 'pagination'
+  phase: 'fonts' | 'math' | 'bidi' | 'shaping' | 'pagination' | NonNullable<DocumentPaginationProgress['phase']>
   completed: number
   total: number
 }
@@ -108,7 +108,7 @@ export class DocumentTextPreparation {
     const measurer = this.measurer(base)
     const scheduling: DocumentLayoutScheduling = {
       checkCurrent: () => this.assertCurrent(options),
-      onProgress: progress => options.onProgress?.({ phase: 'pagination', ...progress }),
+      onProgress: progress => options.onProgress?.({ ...progress, phase: progress.phase ?? 'pagination' }),
     }
     // Generated fields/notes can discover new display paragraphs after pagination.
     for (let pass = 0; pass < 32; pass++) {

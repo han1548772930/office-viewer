@@ -40,7 +40,9 @@ watch(() => !!props.layoutPending, (pending, _, cleanup) => {
 }, { immediate: true })
 const numbers = computed(() => new Intl.NumberFormat(props.locale))
 const format = (value?: number) => value === undefined ? '—' : numbers.value.format(value)
-const layoutStageLabels = { fonts: '正在准备字体', math: '正在排版公式', bidi: '正在分析文字方向', shaping: '正在塑形文字', pagination: '正在排版正文' }
+const layoutStageLabels = { fonts: '正在准备字体', math: '正在排版公式', bidi: '正在分析文字方向', shaping: '正在塑形文字',
+  pagination: '正在排版正文', 'table-widths': '正在测量表格列宽', 'table-cells': '正在排版表格单元格',
+  'paragraph-text': '正在测量段落文字', 'paragraph-lines': '正在排版段落行' }
 const layoutStatusLabel = computed(() => props.layoutProgress ? layoutStageLabels[props.layoutProgress.phase]
   : props.layoutPending === 'fonts' ? layoutStageLabels.fonts : '正在排版')
 const layoutPercent = computed(() => props.layoutProgress

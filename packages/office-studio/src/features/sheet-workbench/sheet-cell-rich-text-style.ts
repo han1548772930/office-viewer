@@ -14,7 +14,9 @@ function fontRecord(value: unknown): Record<string, unknown> | undefined {
 
 /** Public runs may contain top-level font aliases or a nested font; retain their unknown data. */
 export function sheetCellRichTextFontValue(run: Record<string, unknown>, field: SheetRichTextFontField): unknown {
-  return run[aliases[field]] ?? fontRecord(run.font)?.[field]
+  const font = fontRecord(run.font)
+  const nativeAlias = field === 'family' ? font?.name : field === 'size' ? font?.sizePt : field === 'strike' ? font?.strikethrough : undefined
+  return run[aliases[field]] ?? font?.[field] ?? nativeAlias
 }
 
 export function sheetCellRichTextRunView(cell: ExcelCellView, run: Record<string, unknown>): ExcelCellView {

@@ -640,7 +640,8 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
         const current = address ? sheet.cells[cellKey(address.row, address.column)] : undefined
         const environment = current?.formula === formula ? formulaImportEnvironment(workbook, sheet, current, evaluateCell, calculatedDate)
           : { workbook, resolve: evaluateCell, aliases: undefined }
-        const reference = inExpression(sheet, 'reference', formula, () => evaluateReferenceOperand(node, sheet, environment.resolve,
+        const expressionKey = address ? `reference/${address.row}/${address.column}` : 'reference'
+        const reference = inExpression(sheet, expressionKey, formula, () => evaluateReferenceOperand(node, sheet, environment.resolve,
           environment.workbook, sheetsByName, address, evaluationTime, environment.aliases))
         if (iteration.pending) throw new FormulaIterationPending()
         if (isFormulaError(reference)) return reference

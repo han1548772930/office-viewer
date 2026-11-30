@@ -16,11 +16,13 @@ import { applySheetNumberFormatCommand, numberFormatActionForCommand, SHEET_NUMB
 import { applySheetLayoutFormatCommand, assertSheetLayoutFormatRanges, layoutFormatActionForCommand, SHEET_LAYOUT_FORMAT_COMMAND_IDS, sheetLayoutFormatInputRanges, type SheetLayoutFormatCommandInput } from '../features/sheet-workbench/sheet-layout-format-command.ts'
 import { applySheetBorderFormatCommand, borderFormatActionForCommand, createSheetBorderFormatState, SHEET_BORDER_FORMAT_COMMAND_IDS, sheetBorderFormatCommandInput, sheetBorderFormatInputRanges, type SheetBorderFormatCommandInput, type SheetBorderFormatState } from '../features/sheet-workbench/sheet-border-format-command.ts'
 import { SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND, setSheetCellHyperlink, removeSheetCellHyperlink, type SheetHyperlinkDraft } from '../features/sheet-workbench/sheet-hyperlink.ts'
+import type { SheetHyperlinkSpan } from '../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, type WorkbenchUiHost, type WorkbenchUiOperationHandler } from '../platform/ribbon/workbench-operations'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshPlan, type DocumentStoryFieldRefreshRequest } from '../features/document/services/document-story-fields.ts'
-import { applyDocumentFieldRefreshPlan, createDocumentSnapshotHistory, prepareDocumentHistoryCacheRebase, prepareDocumentSnapshotHistoryAmend } from '../features/document/services/document-history-cache.ts'
+import { applyDocumentFieldRefreshPlan, bindDocumentPasteHistorySelection, createDocumentSnapshotHistory, documentHistoryBefore, prepareDocumentHistoryCacheRebase, prepareDocumentSnapshotHistoryAmend } from '../features/document/services/document-history-cache.ts'
+import { CHANGE_DOCUMENT_PASTE_MODE, isDocumentClipboardCommand, type DocumentClipboardCommand, type DocumentPasteModeCommandRequest } from './document-paste-command'
 import type { DocumentFieldCacheAdapter, DocumentFieldCacheState } from '../features/document/services/document-field-open-refresh.ts'
 import { clampPoint, createParagraph, runText, runsForTarget, textTargets, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
 import { documentEffectiveZoomRatio, equivalentDocumentContent, preserveDocumentZoomRatio } from '../features/document/services/document-zoom'
@@ -211,6 +213,7 @@ import { FormulaRecalculationService, type FormulaRecalculationCandidate, type F
 import type { FormulaDependencyGraph } from '../features/formula/formula-types.ts'
 import { useFormulaTaskStore } from '../features/formula/formula-task-store.ts'
 import { WorkbookFormulaCoordinator, type FormulaRecalculationPort, type WorkbookFormulaContext, type WaitForWorkbookFormulaOptions } from '../features/formula/workbook-formula-coordinator.ts'
+import { copyWorkbookFormulaClock, preserveWorkbookFormulaClock, workbookFormulaClockOptions } from '../features/formula/workbook-formula-clock.ts'
 import { createWorkbookSnapshotHistory, prepareWorkbookSnapshotHistoryAmend, prepareWorkbookFormulaHistoryRebase,
   rebaseWorkbookFormulaAdapterSnapshot } from '../features/formula/workbook-formula-history.ts'
 import { captureFormulaCalculationResult } from './formula-results.ts'
@@ -230,7 +233,7 @@ import { assertChartReadPermission, ChartStatisticsService, type ChartAuthoringP
 import { translateFormulaReferences } from '../features/formula/formula-references.ts'
 import { registerSheetOutlineCommands } from './sheet-outline-commands.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
-import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
+import { hasVolatileValidationSource, sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
 import { assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule, setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
 import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
@@ -361,6 +364,11 @@ export class OfficeStudio {
   private readonly workbookRevisions = new Map<string, number>()
   private readonly documentRevisions = shallowReactive(new Map<string, number>())
   private readonly documentFieldCacheAdapters = new Map<string, DocumentFieldCacheAdapter>()
+  private readonly recentDocumentPastes = new Map<string, {
+    token: string; snapshot: HistorySavepoint; revision: number; generation?: number; userId: string;
+    source: DocumentSelection; result: DocumentSelection; host?: DocumentAuxiliaryBlockHost; marks?: RunPatch;
+    controlId?: string; activeDocumentId: string; activeKind: string;
+  }>()
   private readonly borderFormatStates = new Map<string, Map<string, SheetBorderFormatState>>()
   private readonly computeClient: OfficeComputeClient
   private readonly ownsComputeClient: boolean
@@ -488,7 +496,7 @@ export class OfficeStudio {
         if (!id || this.disposed) return
         next.activeSheetId = this.activeWorksheetIdForView(next)
         if (id !== this._activeWorkbookId) {
-          this.workbooks.set(this._activeWorkbookId, cloneModel(previous))
+          this.workbooks.set(this._activeWorkbookId, copyWorkbookFormulaClock(previous, cloneModel(previous)))
           const created = !this.workbooks.has(id)
           this._activeWorkbookId = id
           this.workbooks.set(id, next)
@@ -682,7 +690,8 @@ export class OfficeStudio {
     initialCalculation?: 'forced' | 'whenEmpty'): void {
     const model = this.getWorkbookModel(id)
     if (!model || initialCalculation === undefined && model.calculationMode === 'manual' && !forceCalculation) return
-    if (!forceCalculation && !model.sheets.some(sheet => Object.values(sheet.cells).some(cell => cell.formula || cell.metadata?.formulaSpillOwner))) return
+    if (!forceCalculation && !hasVolatileValidationSource(model)
+      && !model.sheets.some(sheet => Object.values(sheet.cells).some(cell => cell.formula || cell.metadata?.formulaSpillOwner))) return
     void this.formulaCoordinator.request(id, { previous, forceCalculation, initialCalculation }).catch(error => {
       if (!this.disposed) this.reportObserverError('FormulaCalculationEnded', error)
     })
@@ -722,11 +731,12 @@ export class OfficeStudio {
       customFunctions.assertCurrent()
     }
     assertCurrent()
-    const candidate = cloneModel(workbook)
+    const candidate = copyWorkbookFormulaClock(workbook, cloneModel(workbook))
     if (options.recalculate === false || options.recalculate === undefined && candidate.calculationMode === 'manual') {
       return { workbook: candidate, baseRevision: context.modelRevision, assertCurrent }
     }
-    const calculation = await this.formulaCandidateService.recalculate(candidate, { documentId: id, modelRevision: context.modelRevision,
+    const calculation = await this.formulaCandidateService.recalculate(candidate, { ...workbookFormulaClockOptions(candidate),
+      documentId: id, modelRevision: context.modelRevision,
       previous: options.previous, userId: context.userId, numberFormatLocale: context.region, signal: options.signal,
       timeoutMs: options.timeoutMs, onProgress: options.onProgress, customFunctions })
     assertCurrent()
@@ -751,7 +761,8 @@ export class OfficeStudio {
 
   private publishWorkbookFormulaCaches(source: WorkbookModel, candidate: FormulaRecalculationCandidate, context: WorkbookFormulaContext): number {
     if (!this.workbookFormulaContextCurrent(context)) throw new ComputeError('COMPUTE_STALE_RESULT', '公式缓存的发布宿主已失效')
-    const id = context.documentId, current = this.getWorkbookModel(id)!, result = cloneModel(candidate.workbook)
+    const id = context.documentId, current = this.getWorkbookModel(id)!
+    const result = copyWorkbookFormulaClock(candidate.workbook, cloneModel(candidate.workbook))
     if (result.id !== id) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '公式缓存的工作簿标识无效')
     this.refreshWorkbookDerivedState(result, source)
     result.activeSheetId = current.activeSheetId; result.modified = current.modified
@@ -766,7 +777,9 @@ export class OfficeStudio {
       this.formulaCachePublications.add(id)
       try {
         rebaseAdapters.commit(); rebaseCallbacks.commit()
-        if (!equivalentModelData(current, result, ['modified', 'activeSheetId'])) this.replaceWorkbookModel(id, result, false)
+        if (!equivalentModelData(current, result, ['modified', 'activeSheetId']) || hasVolatileValidationSource(result)) {
+          this.replaceWorkbookModel(id, result, false)
+        }
         publishedRevision = this.getWorkbookRevision(id)
       } catch (error) {
         rebaseCallbacks.rollback(); rebaseAdapters.rollback()
@@ -1424,7 +1437,7 @@ export class OfficeStudio {
       if (options.amend && !this.editor.history.canAmend(id, options.amend)) return undefined
     }
     const before = cloneModel(current)
-    const after = cloneModel(current)
+    const after = copyWorkbookFormulaClock(current, cloneModel(current))
     update(after)
     if (after.watermark !== undefined) after.watermark = normalizeSheetWatermark(after.watermark)
     if (after.printSettings !== undefined) after.printSettings = normalizeSheetPrintSettings(after.printSettings)
@@ -1568,7 +1581,7 @@ export class OfficeStudio {
           const latest = this.getWorkbookModel(id)
           if (!latest) throw new Error(`Workbook not found: ${id}`)
           this.assertChartHostChanges(latest, snapshot)
-          this.replaceWorkbookModel(id, cloneModel(snapshot), !selectionSnapshot); initial = false
+          this.replaceWorkbookModel(id, copyWorkbookFormulaClock(recalculated, cloneModel(snapshot)), !selectionSnapshot); initial = false
           publishedRevision = this.getWorkbookRevision(id)
         }
         else this.replaceWorkbookHistorySnapshot(id, snapshot, !selectionSnapshot)
@@ -1634,7 +1647,7 @@ export class OfficeStudio {
   }
 
   private commitDocumentTransaction(id: string, label: string, update: (draft: DocumentModel) => void, permissionAdminCommand: boolean,
-    amendment?: HistorySavepoint, restoreHistorySelection?: (direction: 'undo' | 'redo') => void): boolean {
+    amendment?: HistorySavepoint, restoreHistorySelection?: (direction: 'undo' | 'redo') => void, draftBase?: DocumentModel): boolean {
     this.assertAlive()
     this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('document', id)
@@ -1642,9 +1655,9 @@ export class OfficeStudio {
     if (!current) throw new Error(`Document not found: ${id}`)
     const revision = this.getDocumentRevision(id)
     const userId = this.currentUserId, savepoint = this.editor.history.captureSavepoint(id), historyUnit = this.editor.history.units[id]
-    if (amendment && !this.editor.history.canAmend(id, amendment)) throw new Error('目录插入历史已不在栈顶，不能合并重排。')
+    if (amendment && !this.editor.history.canAmend(id, amendment)) throw new Error('原编辑已不在撤销栈顶，不能合并修改。')
     const before = cloneModel(current)
-    const after = cloneModel(current)
+    const after = cloneModel(draftBase ?? current)
     update(after)
     Object.assign(after, documentShapeFieldsFromInput(after))
     reconcileDocumentShapesAfterTextEdit(before, after)
@@ -1669,7 +1682,7 @@ export class OfficeStudio {
     if (amendment) {
       const entry = this.editor.history.units[id]!.undo.at(-1)!
       const callbacks = prepareDocumentSnapshotHistoryAmend(entry, after, publish)
-      if (!this.editor.history.amendWithReceipt(id, amendment, entry.label, callbacks.redo)) throw new Error('目录插入历史已变化，不能合并重排。')
+      if (!this.editor.history.amendWithReceipt(id, amendment, entry.label, callbacks.redo)) throw new Error('原编辑历史已变化，不能合并修改。')
     } else {
       const callbacks = createDocumentSnapshotHistory(before, after, publish, restoreHistorySelection)
       this.editor.history.execute(id, label, callbacks.redo, callbacks.undo)
@@ -1781,6 +1794,78 @@ export class OfficeStudio {
     return this.executeCommandSync<DocumentEditorCommandRequest & { value?: string }, DocumentEditorCommandResult>(sourceCommandId ?? command.id,
       { unitId, command: effective, selection, expectedRevision, expectedHistoryGeneration, inputGeneration,
         ...(sourceCommandId && effective.id === 'doc.command.insert-text' ? { value: effective.text } : {}) })
+  }
+
+  executeDocumentClipboardCommand(unitId: string, command: DocumentClipboardCommand, selection: DocumentSelection):
+    DocumentEditorCommandResult & { pasteReceipt?: string } {
+    if (!isDocumentClipboardCommand(command)) throw new Error('剪贴板命令无效。')
+    this.recentDocumentPastes.delete(unitId)
+    const before = this.editor.history.captureSavepoint(unitId)
+    const source = cloneDocumentSelection(selection), host = command.host ? { ...command.host } : undefined
+    const activeDocumentId = this._activeDocumentId, activeKind = this.editor.state.activeKind, userId = this.currentUserId
+    const marks = this.getDocumentInputMarks(unitId, source, undefined, host)
+    const controlId = command.activeContentControlId
+    const result = this.executeDocumentEditorCommand(unitId, command, selection)
+    const snapshot = this.editor.history.captureSavepoint(unitId), entry = this.editor.history.units[unitId]?.undo.at(-1)
+    const revision = result.modelRevision
+    if (!result.changed || result.selectionCurrent === false || revision === undefined || this.getDocumentRevision(unitId) !== revision
+      || userId !== this.currentUserId || activeDocumentId !== this._activeDocumentId || activeKind !== this.editor.state.activeKind
+      || !entry || entry.before !== before.revision || snapshot.generation !== before.generation || !this.editor.history.canAmend(unitId, snapshot)) return result
+    const token = crypto.randomUUID()
+    const receipt = { token, snapshot, revision, userId, source, host, marks, controlId, activeDocumentId, activeKind,
+      result: cloneDocumentSelection(result.selection), generation: this.documentInput.get(unitId)?.generation }
+    if (!bindDocumentPasteHistorySelection(entry, direction => {
+      const model = this.getDocumentModel(unitId)
+      if (!model || this._activeDocumentId !== unitId || this.editor.state.activeKind !== 'document' || this.currentUserId !== userId) return
+      const next = resolveDocumentEditorSelection(model, direction === 'undo' ? receipt.source : receipt.result, host)
+      this.documentInput.select(unitId, documentInputLocation(next, undefined, host), this.getDocumentRevision(unitId))
+      this.publishDocumentInputState(unitId)
+    })) return result
+    this.recentDocumentPastes.set(unitId, receipt)
+    return { ...result, pasteReceipt: token }
+  }
+
+  changeDocumentPasteMode(unitId: string, receipt: string, command: DocumentClipboardCommand): DocumentEditorCommandResult {
+    return this.executeCommandSync<DocumentPasteModeCommandRequest, DocumentEditorCommandResult>(CHANGE_DOCUMENT_PASTE_MODE, { unitId, receipt, command })
+  }
+
+  private commitDocumentPasteMode({ unitId, receipt, command }: DocumentPasteModeCommandRequest): DocumentEditorCommandResult {
+    const state = this.recentDocumentPastes.get(unitId)
+    const history = this.editor.history
+    if (!state || state.token !== receipt || !isDocumentClipboardCommand(command) || state.userId !== this.currentUserId
+      || state.activeDocumentId !== this._activeDocumentId || state.activeKind !== this.editor.state.activeKind
+      || state.revision !== this.getDocumentRevision(unitId) || state.generation !== this.documentInput.get(unitId)?.generation
+      || !history.canAmend(unitId, state.snapshot)) throw new Error('最近的粘贴内容或选区已更改。')
+    const base = documentHistoryBefore(history.units[unitId]!.undo.at(-1)!)
+    const host = state.host
+    command = { ...command, host, activeContentControlId: state.controlId }
+    if (command.id === 'doc.command.insert-text') command = { ...command, marks: mergeDocumentInputMarks(state.marks ?? {}, command.marks ?? {}) }
+    const request = { unitId, command, selection: cloneDocumentSelection(state.source) }
+    assertDocumentEditorCommandRequest(request, command.id)
+    const effective = resolveDocumentTableEditorRequest(base, request)
+    const permission = { documentId: unitId, userId: state.userId, permissionAdminUserId: this.permissionAdminUserId }
+    let selection = state.result
+    const changed = this.commitDocumentTransaction(unitId, DOCUMENT_EDITOR_COMMAND_LABELS[command.id], draft => {
+      selection = applyDocumentEditorCommand(draft, effective, permission)
+    }, false, state.snapshot, undefined, base)
+    const modelRevision = state.revision + (changed ? 1 : 0)
+    if (changed) state.result = cloneDocumentSelection(selection)
+    const stillCurrent = () => this.recentDocumentPastes.get(unitId) === state && modelRevision === this.getDocumentRevision(unitId)
+      && this._activeDocumentId === state.activeDocumentId && this.editor.state.activeKind === state.activeKind && this.currentUserId === state.userId
+    let generation = state.generation
+    const canUpdateSelection = stillCurrent() && this.documentInput.get(unitId)?.generation === generation
+    if (changed && canUpdateSelection) {
+      this.documentInput.select(unitId, documentInputLocation(selection, undefined, host), modelRevision)
+      generation = this.documentInput.get(unitId)?.generation
+      this.publishDocumentInputState(unitId)
+    }
+    const selectionCurrent = canUpdateSelection && stillCurrent() && this.documentInput.get(unitId)?.generation === generation
+    if (selectionCurrent && changed) {
+      state.snapshot = history.captureSavepoint(unitId)
+      state.revision = modelRevision
+      state.generation = generation
+    }
+    return { changed, selection: cloneDocumentSelection(changed ? selection : state.result), modelRevision, selectionCurrent, host }
   }
 
   executeDocumentNoteCommand(unitId: string, request: DocumentNoteMutationRequest): DocumentNoteCommandResult {
@@ -2031,6 +2116,7 @@ export class OfficeStudio {
       cancelDocumentTocPagination(this, id); disposeDocumentTocLayouts(this, id)
       disposeDocumentTocDialogEditors(this, id)
       this.documentFieldCacheAdapters.delete(id)
+      this.recentDocumentPastes.delete(id)
       this.documentInput.removeUnit(id)
       this.pendingDocumentInputPublications.delete(id)
       this.documentRevisions.delete(id)
@@ -2107,12 +2193,15 @@ export class OfficeStudio {
     this.documentRevisions.clear()
     this.documentFieldCacheAdapters.clear()
     this.documents.clear()
+    this.recentDocumentPastes.clear()
   }
 
   private replaceWorkbookModel(id: string, model: WorkbookModel, publishSelection = true): void {
+    const current = this.getWorkbookModel(id)
+    if (current) preserveWorkbookFormulaClock(current, model)
     const activeSheetId = this.activeWorksheetIdForView(model)
-    if (model.activeSheetId !== activeSheetId) model = { ...model, activeSheetId }
-    retainPreviousPivotMatrices(this.getWorkbookModel(id), model)
+    if (model.activeSheetId !== activeSheetId) model = copyWorkbookFormulaClock(model, { ...model, activeSheetId })
+    retainPreviousPivotMatrices(current, model)
     this.workbooks.set(id, model)
     if (id === this._activeWorkbookId) {
       this.workbookSelectionPublicationDepth++
@@ -2695,10 +2784,10 @@ export class OfficeStudio {
       const validation = validateSheetDataValidationChanges(model, sheetId, [{ row, column: col }], sheetValidationSourceReader(this.currentUserId), this.regionalSettings.region.value)
       if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '超链接显示文字未通过数据验证。')
     }))
-    this.registerCommand<{ unitId: string; sheetId: string; row: number; col: number }, boolean>(REMOVE_SHEET_HYPERLINK_COMMAND, ({ unitId, sheetId, row, col }) => this.commitWorkbook(unitId, '移除单元格超链接', (model) => {
+    this.registerCommand<{ unitId: string; sheetId: string; row: number; col: number; span?: SheetHyperlinkSpan }, boolean>(REMOVE_SHEET_HYPERLINK_COMMAND, ({ unitId, sheetId, row, col, span }) => this.commitWorkbook(unitId, '移除单元格超链接', (model) => {
       this.assertCanEditWorksheet(unitId, sheetId)
       this.assertCanEditRange(unitId, sheetId, { startRow: row, endRow: row, startCol: col, endCol: col })
-      removeSheetCellHyperlink(requireSheet(model, sheetId), row, col)
+      removeSheetCellHyperlink(requireSheet(model, sheetId), row, col, span)
     }))
     this.registerCommand<{ unitId: string; mode: 'automatic' | 'manual' }, boolean>('sheet.command.set-calculation-mode', ({ unitId, mode }) => {
       if (mode !== 'automatic' && mode !== 'manual') throw new TypeError('Calculation mode must be automatic or manual')
@@ -3208,6 +3297,8 @@ export class OfficeStudio {
     registerDocumentPrintCommand(this)
     registerDocumentTocInsertCommand(this, request => this.commitDocumentEditorCommand(DOCUMENT_TOC_INSERT_COMMAND, request))
     registerDocumentTocActionCommands(this, (request, amendment) => this.commitDocumentEditorCommand(request.command.id, request, amendment))
+    this.registerCommand<DocumentPasteModeCommandRequest, DocumentEditorCommandResult>(CHANGE_DOCUMENT_PASTE_MODE,
+      request => this.commitDocumentPasteMode(request))
     registerDocumentTocDialogOperation(this)
     registerDocumentHeadingCollapseCommand(this, request => this.commitDocumentEditorCommand(SET_DOCUMENT_HEADING_COLLAPSED_COMMAND, request))
     registerDocumentZoomCommands(this, params => this.publishDocumentZoomRatio(params))

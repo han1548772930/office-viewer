@@ -7,7 +7,7 @@ import { documentImageBox,documentImageGroupBox } from './document-image-layout'
 import { documentCodeTabAdvance, type DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
 import { documentCodeDecimalAnchor, type DocumentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
 import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
-import type { DocumentTextLayoutDisplay } from './document-layout-types'
+import { completeDocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay } from './document-layout-types'
 import { documentShapeGlyph, documentShapeInlinePrimary } from './document-shape-layout'
 import {documentChartGlyph} from './document-chart-layout'
 import { documentBidiInvisible, documentBidiVisualOrder, type DocumentTextDirection } from './document-bidi-line'
@@ -90,10 +90,21 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
   display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> & { leading?: LayoutNoteGlyphDisplay },
   options: TextWrappingOptions = {}): RawLine[] {
+  return completeDocumentLayout(wrapRunSteps(runs, width, measurer, wordWrap, minimumFontHeight, rightTabs, display, options))
+}
+
+export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
+  rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts'> & { leading?: LayoutNoteGlyphDisplay },
+  options: TextWrappingOptions = {}): Generator<DocumentPaginationProgress, RawLine[]> {
   let tokens: RawGlyph[] = []
   const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family); return measurer.font?.(font) ?? font }
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   let offset = 0
+  const textUnits = runs.reduce((size, run) => size + run.text.length, 0)
+  const tracked = textUnits >= 4096
+  let nextCheckpoint = 512
+  if (tracked) yield { phase: 'paragraph-text', completed: 0, total: textUnits }
   if (display?.leading) {
     const label = display.leading, source = runs[0], defaults = createDocumentDefaultStyle().text
     // A display label has a stable layout identity and only text marks. It must
@@ -108,6 +119,10 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
       note: { noteKind: label.noteKind, noteId: label.noteId, role: 'bodyLabel' } })
   }
   for (const run of runs) {
+    if (tracked && offset >= nextCheckpoint) {
+      yield { phase: 'paragraph-text', completed: offset, total: textUnits }
+      nextCheckpoint = offset + 512
+    }
     const chartAtom=documentChartGlyph(run,display,typeof width==='number'?width:width(0),options.maximumImageHeight??Number.MAX_SAFE_INTEGER)
     if(chartAtom){tokens.push({text:run.text,offset,end:offset+run.text.length,width:chartAtom.chart.placement.wrappingStyle==='inline'&&(!chartAtom.group||chartAtom.group.primaryRef.kind==='chart'&&chartAtom.group.primaryId===chartAtom.chartId)?chartAtom.box.width:0,run,font:runFont(run),chartAtom});offset+=run.text.length;continue}
     const shapeAtom = documentShapeGlyph(run, display, typeof width === 'number' ? width : width(0), options.maximumImageHeight ?? Number.MAX_SAFE_INTEGER)
@@ -165,9 +180,15 @@ export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: n
         }
       }
       tokens.push({ text, offset: offset + part.index, end: offset + part.index + text.length, width: text === '\n' || text === '\u2028' ? 0 : latex?.width ?? measurer.measure(text === '\t' ? '    ' : text, font), run, font, latex, latexError })
+      const completed = offset + part.index + text.length
+      if (tracked && completed >= nextCheckpoint && completed < textUnits) {
+        yield { phase: 'paragraph-text', completed, total: textUnits }
+        nextCheckpoint = completed + 512
+      }
     }
     offset += run.text.length
   }
+  if (tracked) yield { phase: 'paragraph-text', completed: textUnits, total: textUnits }
   const fullRuns = options.paragraphRuns ?? runs, projection: Array<{ source: number; length: number; display: number; displayLength: number; replaced: boolean }> = []
   let sourceLength = 0, displayLength = 0
   const fullText = fullRuns.map(run => {

@@ -1219,6 +1219,10 @@ fn parse_workbook(
     warnings.extend(dimension_sidecar.warnings);
     warnings.extend(outline_sidecar.warnings);
     if format == "xlsx" {
+        match crate::sheet_rich_links::restore(bytes, &mut payload.sheets) {
+            Ok(link_warnings) => warnings.extend(link_warnings),
+            Err(details) => warnings.push(format!("Could not restore worksheet rich hyperlinks: {details}")),
+        }
         crate::sheet_watermark_sidecar::restore(bytes, &mut payload).map_err(|details| {
             ParseFailure::new(
                 crate::model::ParseErrorCode::InvalidOfficeFile,
@@ -1284,6 +1288,7 @@ fn parse_workbook(
                 )
             })?,
         );
+        crate::validation_sidecar::restore_native_list_sources(bytes, &mut payload, &mut warnings);
     }
     if workbook.text_truncated {
         warnings.push("Some text cells were omitted after the parser allocation limit".into());
@@ -1355,11 +1360,15 @@ fn sheet_payload(
                             .map(|run| RichTextRunPayload {
                                 text: run.text.clone(),
                                 font: font_payload(&run.font),
+                                hyperlink: None,
+                                hyperlink_id: None,
+                                hyperlink_tooltip: None,
                             })
                             .collect()
                     })
                     .unwrap_or_default(),
                 hyperlink: cell.hyperlink.map(str::to_owned),
+                hyperlink_tooltip: None,
                 sparkline: sparkline_sidecar.take(
                     sheet.name.as_str(),
                     &format!("{}{}", column_label(cell.col), cell.row + 1),
@@ -1372,7 +1381,7 @@ fn sheet_payload(
         .map(|cell: &CellPayload| (cell.row, cell.col))
         .collect::<std::collections::HashSet<_>>();
     for (target, sparkline) in sparkline_sidecar.take_sheet(sheet.name.as_str()) {
-        let Some((row, col)) = parse_sparkline_target(&target) else {
+        let Some((row, col)) = parse_cell_address(&target) else {
             continue;
         };
         if known.insert((row, col)) {
@@ -1388,6 +1397,7 @@ fn sheet_payload(
                 style: None,
                 rich_text: Vec::new(),
                 hyperlink: None,
+                hyperlink_tooltip: None,
                 sparkline: Some(sparkline),
                 direct_style_properties: None,
                 authored_style: None,
@@ -1493,7 +1503,7 @@ fn sheet_payload(
     }
 }
 
-fn parse_sparkline_target(value: &str) -> Option<(u32, u16)> {
+pub(crate) fn parse_cell_address(value: &str) -> Option<(u32, u16)> {
     let split = value.find(|character: char| character.is_ascii_digit())?;
     let (letters, digits) = value.split_at(split);
     let mut column = 0u32;

@@ -6,7 +6,7 @@ import { documentStructuredChildContainers, isDocumentStructuredBlock } from '..
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellMargin, documentTableColumnWidths } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
-import type { DocumentTextLayoutDisplay, LayoutMeasurer } from './document-layout-types'
+import { completeDocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay, type LayoutMeasurer } from './document-layout-types'
 import { measureDocumentParagraphLines, paragraphGeometry } from './document-paragraph-layout'
 import { wrapRuns } from './document-text-layout'
 import { documentDecoratedBlockInsets, documentColumnMetrics } from './document-structural-layout'
@@ -58,19 +58,24 @@ function paragraphWidth(block: DocumentBlock, markers: Map<string, ParagraphList
   return { minimum: effectiveCode?.wrap === false ? Math.max(minimum, preferred) : minimum, preferred: Math.max(minimum, preferred) }
 }
 
-export function intrinsicDocumentTableColumns(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): DocumentTableIntrinsicWidth[] {
+function* intrinsicDocumentTableColumnSteps(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): Generator<DocumentPaginationProgress, DocumentTableIntrinsicWidth[]> {
   const table = tableForBlock(block)
   if (!table) throw new RangeError('表格模型不存在')
   const grid = documentTableGrid(table), columns = Array.from({ length: grid.columnCount }, () => ({ minimum: 1, preferred: 1 }))
-  const constraints = grid.anchors.map(owner => {
+  const constraints: Array<DocumentTableIntrinsicWidth & { owner: (typeof grid.anchors)[number] }> = []
+  const total = grid.anchors.length, tracked = total >= 32
+  if (tracked) yield { phase: 'table-widths', completed: 0, total }
+  for (const owner of grid.anchors) {
     const margin = documentTableCellMargin(table, owner.cell)
     let minimum = 1, preferred = 1
     for (const child of documentTableCellBlocks(owner.cell)) {
       const width = paragraphWidth(child, markers, measurer, display, code)
       minimum = Math.max(minimum, width.minimum); preferred = Math.max(preferred, width.preferred)
     }
-    return { owner, minimum: minimum + margin.left + margin.right, preferred: preferred + margin.left + margin.right }
-  }).sort((left, right) => left.owner.colSpan - right.owner.colSpan)
+    constraints.push({ owner, minimum: minimum + margin.left + margin.right, preferred: preferred + margin.left + margin.right })
+    if (tracked) yield { phase: 'table-widths', completed: constraints.length, total }
+  }
+  constraints.sort((left, right) => left.owner.colSpan - right.owner.colSpan)
   for (const constraint of constraints) {
     const start = constraint.owner.column, end = start + constraint.owner.colSpan
     for (const field of ['minimum', 'preferred'] as const) {
@@ -84,13 +89,21 @@ export function intrinsicDocumentTableColumns(block: DocumentBlock, markers: Map
   return columns
 }
 
+export function intrinsicDocumentTableColumns(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): DocumentTableIntrinsicWidth[] {
+  return completeDocumentLayout(intrinsicDocumentTableColumnSteps(block, markers, measurer, display, code))
+}
+
 /** Auto layout honors content and colSpan constraints within the requested/page width. */
 export function measureDocumentTableColumnWidths(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): number[] {
+  return completeDocumentLayout(measureDocumentTableColumnSteps(block, available, markers, measurer, display, code))
+}
+
+export function* measureDocumentTableColumnSteps(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): Generator<DocumentPaginationProgress, number[]> {
   const table = tableForBlock(block)
   if (!table) throw new RangeError('表格模型不存在')
   const grid = documentTableGrid(table), fixed = documentTableColumnWidths(table, grid.columnCount, available)
   if (table.style?.layout !== 'auto') return fixed
-  const columns = intrinsicDocumentTableColumns(block, markers, measurer, display, code)
+  const columns = yield* intrinsicDocumentTableColumnSteps(block, markers, measurer, display, code)
   const minimum = columns.reduce((sum, column) => sum + column.minimum, 0), preferred = columns.reduce((sum, column) => sum + column.preferred, 0)
   const requested = table.style.width ?? preferred
   if (!Number.isFinite(requested) || requested <= 0) throw new RangeError('表格宽度必须大于零')

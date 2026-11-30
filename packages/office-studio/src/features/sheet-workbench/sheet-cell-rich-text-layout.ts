@@ -13,6 +13,8 @@ export interface SheetRichTextFragment extends SheetCellTextFont {
   underline?: boolean
   strike?: boolean
   hyperlink?: string | null
+  linkRun?: true
+  hyperlinkTooltip?: string
 }
 export interface SheetRichTextLine extends SheetTextLine {
   fragments: SheetRichTextFragment[]
@@ -53,18 +55,20 @@ export function layoutSheetCellRichText(cell: ExcelCellView | undefined, text: s
     const start = offset; offset += (run.text as string).length
     if (offset === start) return []
     const view = sheetCellRichTextRunView(cell, run)
-    return [{ start, end: offset, view, metrics: sheetCellTextFont(view, options.zoom ?? 1, options.fontOverrides) }]
+    const linkRun = typeof run.hyperlink === 'string' && Boolean(run.hyperlink) ? true as const : undefined
+    return [{ start, end: offset, view, metrics: sheetCellTextFont(view, options.zoom ?? 1, options.fontOverrides), linkRun,
+      tooltip: linkRun && typeof run.hyperlinkTooltip === 'string' ? run.hyperlinkTooltip : undefined }]
   })
   // Imported boundaries inside a grapheme use the leading character's style instead of breaking its shape.
   let spanIndex = 0
-  const segments: Array<{ start: number; end: number; view: ExcelCellView; metrics: SheetCellTextFont }> = []
+  const segments: typeof spans = []
   for (const glyph of sheetTextGraphemes(text)) {
     while (spanIndex < spans.length - 1 && spans[spanIndex]!.end <= glyph.offset) spanIndex++
     const span = spans[spanIndex]
     if (!span) continue
     const previous = segments.at(-1), end = glyph.offset + glyph.text.length
     if (previous?.view === span.view && previous.end === glyph.offset) previous.end = end
-    else segments.push({ start: glyph.offset, end, view: span.view, metrics: span.metrics })
+    else segments.push({ ...span, start: glyph.offset, end })
   }
   const finiteWidth = (value: string, font: string) => {
     const measured = options.measure(value, font)
@@ -87,7 +91,8 @@ export function layoutSheetCellRichText(cell: ExcelCellView | undefined, text: s
       const first = Math.max(start, segment.start), last = Math.min(end, segment.end)
       const value = text.slice(first, last)
       result.push({ text: value, start: first, end: last, width: finiteWidth(value, segment.metrics.font), ...segment.metrics,
-        color: segment.view.color, underline: segment.view.underline, strike: segment.view.strike, hyperlink: segment.view.hyperlink })
+        color: segment.view.color, underline: segment.view.underline, strike: segment.view.strike, hyperlink: segment.view.hyperlink,
+        linkRun: segment.linkRun, hyperlinkTooltip: segment.tooltip })
     }
     return result
   }

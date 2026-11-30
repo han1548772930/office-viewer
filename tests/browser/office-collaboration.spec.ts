@@ -82,11 +82,11 @@ async function compareCells(page: Page): Promise<[unknown, unknown]> {
   return page.evaluate(() => {
     const { api, unit } = (window as TestWindow).officeCollaborationClient!
     const worksheet = api.getWorkbook(unit)!.getActiveSheet()!
-    return [worksheet.getRange('A1').getValue(), worksheet.getRange('C3').getValue()]
+    return [worksheet.getRange('A1').getValue(), worksheet.getRange('C4').getValue()]
   })
 }
 
-test('two authenticated browser clients rebase offline changes and recover a shared comment after restart', async ({ browser, baseURL, request }) => {
+test('two authenticated browser clients rebase offline cells through a row insert and recover history after restart', async ({ browser, baseURL, request }) => {
   test.setTimeout(420_000)
   const binary = await executable()
   const directory = await mkdtemp(join(tmpdir(), 'office-server-browser-'))
@@ -140,6 +140,11 @@ test('two authenticated browser clients rebase offline changes and recover a sha
 
     await memberContext.setOffline(true)
     await editCell(collaborator, 'C3', 'offline contributor')
+    await owner.evaluate(async () => {
+      const { api, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      api.getWorkbook(unit)!.getActiveSheet()!.insertRowsBefore(0, 1)
+      await plugin.flush(unit)
+    })
     await editCell(owner, 'A1', 'online owner')
     await owner.evaluate(() => {
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
@@ -185,6 +190,35 @@ test('two authenticated browser clients rebase offline changes and recover a sha
       return (await plugin.client.comments(unit)).find(item => item.commentId === 'blank-cell-thread')?.body
     })
     expect(restoredComment).toBe('Comment on a blank cell')
+    const history = await reconnected.evaluate(async modulePath => {
+      const { OfficeHistorySession, prepareOfficeHistoryQuery } = await import(modulePath) as Library
+      const { plugin, unit, studio } = (window as TestWindow).officeCollaborationClient!
+      const history = new OfficeHistorySession(plugin.client)
+      const revision = plugin.session(unit)!.state.serverRevision
+      const active = studio.getWorkbookModel(unit)!
+      try {
+        const preview = await history.open({ unitId: unit, fromRevision: 0, sourceRevision: revision })
+        // The query uses only structural navigation data here. Rendering uses the normalized snapshots.
+        const before = { ...active, ...preview.before!.model } as typeof active
+        const after = { ...active, ...preview.source.model } as typeof active
+        const prepared = prepareOfficeHistoryQuery(preview.difference!, before, after)
+        const match = prepared.query({ sheetId: active.activeSheetId, search: 'offline contributor' })
+        await plugin.restore(unit, 0)
+        return {
+          changedCells: match.items.map(item => item.after?.label),
+          sourceRevision: revision,
+          revisions: (await plugin.client.history(unit)).versions.map(item => item.revision),
+        }
+      } finally {
+        history.dispose()
+      }
+    }, modulePath)
+    expect(history.changedCells).toHaveLength(1)
+    expect(history.changedCells[0]).toMatch(/!C4$/)
+    expect(history.revisions[0]).toBe(history.sourceRevision + 1)
+    expect(history.revisions).toContain(history.sourceRevision)
+    expect(history.revisions).toContain(0)
+    await expect.poll(() => compareCells(reconnected)).toEqual([null, null])
   } finally {
     await Promise.allSettled([ownerContext.close(), memberContext.close()])
     await finish(server)

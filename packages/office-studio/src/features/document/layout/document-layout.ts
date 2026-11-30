@@ -2,11 +2,11 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentPoint } from '../model/document-model'
 import { createRun, sameTarget, targetKey } from '../model/document-model'
 import { sameDocumentBlockHost } from '../model/document-block-host'
-import { layoutDocumentWithNotes, type DocumentPaginationProgress } from './document-note-layout'
+import { layoutDocumentWithNotes } from './document-note-layout'
 import { documentHeadingVisibility } from '../headings/heading-collapse'
 import { paragraphListMarkers } from '../model/document-lists'
 import { intersectTableRect } from './document-table-measurement'
-import type { DocumentLayout, LayoutLine, LayoutMeasurer, LayoutRect, LayoutStoryLine } from './document-layout-types'
+import { completeDocumentLayout, type DocumentLayout, type DocumentPaginationProgress, type LayoutLine, type LayoutMeasurer, type LayoutRect, type LayoutStoryLine } from './document-layout-types'
 import { documentVisualCaretForPoint, documentVisualCaretStops, documentVisualHit, documentVisualPoint } from './document-visual-caret'
 
 export type { DocumentLayout, LayoutCell, LayoutColumn, LayoutDivider, LayoutFlowLocation, LayoutGlyph, LayoutImage, LayoutLine, LayoutMeasurer, LayoutPage, LayoutPageContent, LayoutPageHeaderFooter, LayoutRect, LayoutRightTabStop, LayoutSection, LayoutStoryLine, LayoutTableFragment, LayoutTableRowMetric, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
@@ -20,10 +20,7 @@ function documentLayoutSteps(model: DocumentModel, measurer: LayoutMeasurer): Ge
 }
 
 export function layoutDocument(model: DocumentModel, measurer: LayoutMeasurer): DocumentLayout {
-  const steps = documentLayoutSteps(model, measurer)
-  for (let step = steps.next(); ; step = steps.next()) {
-    if (step.done) return step.value
-  }
+  return completeDocumentLayout(documentLayoutSteps(model, measurer))
 }
 
 export interface DocumentLayoutScheduling {

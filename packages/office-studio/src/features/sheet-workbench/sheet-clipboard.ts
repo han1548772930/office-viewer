@@ -3,6 +3,7 @@ import { cloneModel } from '../../domain/serialization.ts'
 import { assignSheetAxisSpan, sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import { validateSheetDataValidationChanges, type SheetValidationPosition } from '../sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../sheet-validation/validation-value-read.ts'
+import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
 import { assertSheetClipboardArea, assertSheetClipboardSnapshot, captureSheetClipboard, sheetClipboardCellAt, sheetClipboardSourceFingerprint } from './sheet-clipboard-data.ts'
 import { createSheetClipboardPastedCell } from './sheet-clipboard-cell.ts'
 import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-permissions.ts'
@@ -204,6 +205,7 @@ export function createSheetClipboardPastePlan(
     }
   }
   const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId)
+  copyWorkbookFormulaClock(workbook, candidate)
   const validations = [...validationPositions].map(([sheetId, positions]) => validateSheetDataValidationChanges(candidate, sheetId,
     [...positions.values()], sheetValidationSourceReader(context.userId), context.region))
   const issues = validations.flatMap(result => result.issues)

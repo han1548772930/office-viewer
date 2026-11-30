@@ -8,6 +8,7 @@ export interface ValidationListQueryParams {
   queryByteLength: number
   start: number
   count: number
+  wholeCell?: boolean
 }
 export interface ValidationListQueryTask {
   kind: 'validationListQuery'

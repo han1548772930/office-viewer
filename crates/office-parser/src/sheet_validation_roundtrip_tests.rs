@@ -12,17 +12,25 @@ fn export(rules: Value) -> Vec<u8> {
 }
 fn parsed(bytes: &[u8]) -> Value { serde_json::to_value(parse_office_bytes(bytes, "validation-roundtrip.xlsx").unwrap()).unwrap() }
 fn worksheet(bytes: &[u8]) -> String {
+    part(bytes, "xl/worksheets/sheet1.xml")
+}
+fn part(bytes: &[u8], path: &str) -> String {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut xml = String::new(); archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap(); xml
+    let mut xml = String::new();
+    archive.by_name(path).unwrap().read_to_string(&mut xml).unwrap();
+    xml
 }
 fn rewrite(bytes: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+    rewrite_part(bytes, "xl/worksheets/sheet1.xml", edit)
+}
+fn rewrite_part(bytes: &[u8], path: &str, edit: impl Fn(String) -> String) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap(); let name = entry.name().unwrap().into_owned();
         let mut bytes = Vec::new(); entry.read_to_end(&mut bytes).unwrap();
-        if name == "xl/worksheets/sheet1.xml" { bytes = edit(String::from_utf8(bytes).unwrap()).into_bytes(); }
+        if name == path { bytes = edit(String::from_utf8(bytes).unwrap()).into_bytes(); }
         writer.start_file(name, options).unwrap(); writer.write_all(&bytes).unwrap();
     }
     writer.finish().unwrap().into_inner()
@@ -75,7 +83,7 @@ fn checkbox_multi_selection_and_prompt_only_rules_keep_their_product_types() {
 fn json_inline_choices_write_a_standard_excel_literal_and_preserve_the_author_rule() {
     let labels = vec!["Red", "Green", "Embedded \"quote\""];
     let formula = serde_json::to_string(&labels).unwrap();
-    let rule = json!({"id":"json", "type":"listMultiple", "formula1":formula, "formula2":"#ff0000,#00ff00,",
+    let rule = json!({"id":"json", "type":"list", "formula1":formula, "formula2":"#ff0000,#00ff00,",
         "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]});
     let bytes = export(json!([rule.clone()]));
     assert!(worksheet(&bytes).contains("<formula1>&quot;Red,Green,Embedded &quot;&quot;quote&quot;&quot;&quot;</formula1>"));
@@ -87,15 +95,90 @@ fn json_inline_choices_write_a_standard_excel_literal_and_preserve_the_author_ru
 }
 
 #[test]
-fn inline_labels_that_excel_cannot_represent_still_reopen_with_each_exact_json_label() {
-    let formula = serde_json::to_string(&["Green, dark", "Line\nbreak"]).unwrap();
-    let rule = json!({"id":"special", "type":"list", "formula1":formula,
-        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]});
-    let workbook = json!({"kind":"workbook","sheets":[{"id":"data","name":"Data","cells":{},"dataValidations":[rule.clone()]}]});
-    let (bytes, warnings) = office_writer::export_xlsx_bytes(&workbook.to_string()).unwrap();
-    assert!(warnings.iter().any(|warning| warning.code == "DATA_VALIDATION_INLINE_LIST_FALLBACK"));
+fn native_range_formula_and_excel_quote_escaping_reopen_without_the_project_extension() {
+    let literal = serde_json::to_string(&["\"Quoted\"", "Red"]).unwrap();
+    let rules = json!([
+        {"id":"native","type":"list","formula1":"=$A$1:$A$3",
+         "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]},
+        {"id":"literal","type":"list","formula1":literal,
+         "ranges":[{"startRow":1,"startCol":2,"endRow":1,"endCol":2}]}
+    ]);
+    let bytes = rewrite(&export(rules), remove_model_extension);
     let reopened = parsed(&bytes);
-    assert_eq!(reopened["payload"]["data"]["sheets"][0]["dataValidations"][0]["formula1"], rule["formula1"]);
+    let rules = reopened["payload"]["data"]["sheets"][0]["dataValidations"].as_array().unwrap();
+    let range = rules.iter().find(|rule| rule["ranges"][0]["startCol"] == 1).unwrap();
+    let quoted = rules.iter().find(|rule| rule["ranges"][0]["startCol"] == 2).unwrap();
+    assert_eq!(range["formula1"], "=$A$1:$A$3");
+    assert_eq!(quoted["formula1"], literal);
+}
+
+#[test]
+fn named_range_preserves_special_choices_and_multiple_values_after_extension_removal() {
+    let long = "长".repeat(280);
+    let formula = serde_json::to_string(&["Green, dark", "Line\r\nbreak", long.as_str()]).unwrap();
+    let selected = serde_json::to_string(&["Green, dark", "Line\r\nbreak"]).unwrap();
+    let rule = json!({"id":"special", "type":"listMultiple", "formula1":formula, "formula2":"#00ff00,,",
+        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]});
+    let workbook = json!({"kind":"workbook","sheets":[{"id":"data","name":"Data",
+        "cells":{"B2":{"value":selected,"dataType":"text"}},"dataValidations":[rule.clone()]}]});
+    let (bytes, warnings) = office_writer::export_xlsx_bytes(&workbook.to_string()).unwrap();
+    assert!(warnings.iter().any(|warning| warning.code == "XLSX_VALIDATION_SOURCE_RANGES"));
+    let workbook_xml = part(&bytes, "xl/workbook.xml");
+    assert!(workbook_xml.contains("state=\"veryHidden\""));
+    assert!(workbook_xml.contains("!$A$2:$A$4</definedName>"));
+    let helper = part(&bytes, "xl/worksheets/sheet2.xml");
+    assert!(helper.contains("Green, dark"));
+    assert!(helper.contains("Line&#13;\nbreak"));
+    assert!(helper.contains(&long));
+    assert!(worksheet(&bytes).contains("<formula1>_OfficeStudio_ValidationList_V1_M_"));
+    for (rewritten, preserved_colors) in [(bytes.clone(), true), (rewrite(&bytes, remove_model_extension), false)] {
+        let reopened = parsed(&rewritten);
+        let sheets = reopened["payload"]["data"]["sheets"].as_array().unwrap();
+        assert_eq!(sheets.len(), 1, "the clean source sheet is recovered and omitted from the editable workbook");
+        let rule_out = &sheets[0]["dataValidations"][0];
+        assert_eq!(rule_out["type"], "listMultiple");
+        assert_eq!(rule_out["formula1"], rule["formula1"]);
+        if preserved_colors { assert_eq!(rule_out["formula2"], rule["formula2"]); }
+        assert_eq!(sheets[0]["cells"][0]["value"], selected);
+        assert!(reopened["payload"]["data"]["definedNames"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn edited_source_cells_keep_the_live_excel_range_and_multiple_kind() {
+    let rules = json!([{"id":"special","type":"listMultiple","formula1":"[\"Green, dark\",\"Red\"]",
+        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]}]);
+    let bytes = export(rules);
+    let changed = rewrite_part(&bytes, "xl/worksheets/sheet2.xml", |xml| {
+        xml.replace("Green, dark", "Outside, edited")
+    });
+    let payload = parsed(&changed);
+    let workbook = &payload["payload"]["data"];
+    assert_eq!(workbook["sheets"].as_array().unwrap().len(), 2);
+    assert_eq!(workbook["sheets"][1]["cells"][1]["value"], "Outside, edited");
+    let rule = &workbook["sheets"][0]["dataValidations"][0];
+    assert_eq!(rule["type"], "listMultiple");
+    assert!(rule["formula1"].as_str().unwrap().starts_with("=_OfficeStudio_ValidationList_"));
+    assert_eq!(workbook["definedNames"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn independent_use_of_a_source_name_keeps_the_source_sheet_and_name() {
+    let rules = json!([{"id":"special","type":"listMultiple","formula1":"[\"Green, dark\",\"Red\"]",
+        "ranges":[{"startRow":1,"startCol":1,"endRow":1,"endCol":1}]}]);
+    let bytes = export(rules);
+    let name = worksheet(&bytes).split_once("<formula1>").unwrap().1.split_once("</formula1>").unwrap().0.to_owned();
+    let changed = rewrite(&bytes, |xml| {
+        let empty = "<sheetData></sheetData>";
+        assert!(xml.contains(empty), "fixture workbook has no existing target cells");
+        let formula = format!("<sheetData><row r=\"1\"><c r=\"A1\"><f>COUNTA({name})</f><v>2</v></c></row></sheetData>");
+        xml.replace(empty, &formula)
+    });
+    let payload = parsed(&changed);
+    let workbook = &payload["payload"]["data"];
+    assert_eq!(workbook["sheets"].as_array().unwrap().len(), 2);
+    assert_eq!(workbook["definedNames"][0]["name"], name);
+    assert_eq!(workbook["sheets"][0]["dataValidations"][0]["formula1"], format!("={name}"));
 }
 
 #[test]

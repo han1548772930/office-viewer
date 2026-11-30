@@ -1,5 +1,7 @@
 # SHEET-15 查找替换入口与单次替换定位
 
+2026-11-30，value 模式现使用 Canvas 的数值格式、有效区域与日期系统，在旧原值匹配之外定位格式化数字、日期及已计算的公式结果。单元格只有实际原值可替换的匹配才进入修改事务；区域切换使用当前展示文本，失效命中与无变化替换都从候选中排除。固定版 `Worksheet.iterateByRow/Column` 从 `getCell` 取得经过 numfmt 内容拦截的值，`_getReplacedCellData` 则读取原始单元格。[固定工作表迭代](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/sheets/worksheet.ts) · [numfmt 拦截](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-numfmt/src/controllers/numfmt-cell-content.controller.ts) · [运行入口](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-replace.ts) · [回归草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.mjs)
+
 状态：2026-11-27 已静态核对固定版入口与定位契约；前批补单次替换定位参数，本续批将查找面板迁移到 Ant Form / Form.Item 并接入主题 token。契约及浏览器草稿已落盘，全部未运行；功能未验收。固定来源为 `E:\rust_test\univer`，Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
 
 ## 固定入口和命令
@@ -42,3 +44,11 @@
 面板背景、文本与分隔线复用已有 sheetThemeToken 的 colorBgContainer / colorTextSecondary / colorBorderSecondary，输入、选择、勾选和按钮继续通过原 ConfigProvider 管理主题及交互状态。原按列草稿增加实际 Ant Form 根和明暗背景差异断言；这些断言没有运行，不能称为主题或焦点已经验收。
 
 本续批仅复读源码、diff 和文本计数；测试、类型、构建、dev、浏览器、Rust/WASM、文件样本与基准全部后置。完整结果交互、Worker 大样本与取消仍有缺口；value 模式中格式化文本的样本行为、本批浏览器交互、两渲染后端、真实 IME、Office 文件往返和性能均未验收。内部 JSON 重开草稿不代表 Office 互操作已通过。
+
+## 2026-11-30 查找全部与大表任务
+
+查找面板新增“查找全部”和运行时的取消操作，前者列出当前查询的工作表、单元格地址和文本，可用方向键、Home / End 和 Enter 选择。列表使用 antdv-next Listy 虚拟滚动。查找范围、匹配条件和版本共用同一结果。Canvas、定位和替换只读取当前有效结果。视图操作不产生内容历史。常驻 Ribbon 根和上游布局未改变。
+
+稀疏扫描按有界时间和输入块推进，在读取值前检查工作表及整个合并范围的查看权限。大查询复用 Rust UTF-16 Worker 匹配器并新增完整单元格匹配模式。每批独立传输 offset、字符及查询 TypedArray，WASM 入站和匹配索引出站沿用已有复制计量；排序、结果置换及进度更新可让出主线程。用户取消、查询变化、切换工作簿和 revision 更新后不发布旧结果。当前每批重复传输查询字符串，未建立长期持有的全文索引。
+
+草稿验证精确匹配原生核、分块顺序、查看保护与合并下级单元格、取消和 stale revision 拒绝、浏览器跨工作表导航。现有 Replace All 事务仍使用同步 patch 准备及原写入边界。重新生成 WASM、运行草稿、浏览器焦点、WebGPU 和同数据集性能基准继续待统一验证。 [查询与取消](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-query.ts) · [结果列表](../../packages/office-studio/src/components/spreadsheet/SheetFindResults.vue) · [TS 草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.mjs) · [浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs)

@@ -1,6 +1,9 @@
 pub mod config;
 mod comment_anchors;
+mod history_comparison;
+mod presence_rebase;
 mod sheet_axis_identity;
+mod sheet_cell_rebase;
 pub mod error;
 pub mod protocol;
 pub mod mutations;

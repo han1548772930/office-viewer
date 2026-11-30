@@ -99,6 +99,32 @@ fn native_instruction_text(root: &source_xml::Element) -> String {
     root.children().map(native_instruction_text).collect()
 }
 
+/// A preserved nested delimiter belongs to the instruction of its parent.
+/// Validate the boundary packet and read the parent's literal opcode only.
+fn top_level_instruction(root: &source_xml::Element) -> Result<(String, bool), ExportError> {
+    fn visit(node: &source_xml::Element, depth: &mut usize, text: &mut String, nested: &mut bool) -> Result<(), ExportError> {
+        if node.is_word("fldChar") {
+            match node.attribute("fldCharType") {
+                Some("begin") if *depth < 64 => { *depth += 1; *nested = true; },
+                Some("end") if *depth > 0 => *depth -= 1,
+                Some("separate") if *depth > 0 => {},
+                _ => return Err(ExportError::invalid("嵌套域指令边界无效。")),
+            }
+            return Ok(());
+        }
+        if node.is_word("fldSimple") { *nested = true; return Ok(()); }
+        if node.is_word("instrText") && *depth == 0 { text.push_str(&node.text()); }
+        for child in node.children() { visit(child, depth, text, nested)?; }
+        Ok(())
+    }
+    let mut depth = 0;
+    let mut text = String::new();
+    let mut nested = false;
+    visit(root, &mut depth, &mut text, &mut nested)?;
+    if depth != 0 { return Err(ExportError::invalid("嵌套域指令缺少结束边界。")); }
+    Ok((text, nested))
+}
+
 fn remap_native_instruction(root: &mut source_xml::Element, names: &super::bookmark_writer::Names) -> Result<(), ExportError> {
     let original = native_instruction_text(root);
     let Some((start, end, replacement)) = names.instruction_edit(&original) else { return Ok(()); };
@@ -143,10 +169,17 @@ fn instruction(context: &mut WriteContext<'_>, block: &Value, field: &Value) -> 
             Ok(format!(" xmlns:{prefix}=\"{}\"", xml_attribute(namespace)))
         }).collect::<Result<String, ExportError>>()?;
         let mut root = source_xml::parse_xml(&format!("<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"{namespaces}>{preserved}</w:p>"), true).map_err(ExportError::invalid)?;
-        if native_instruction_text(&root).trim() != original {
+        let (literal, nested) = top_level_instruction(&root)?;
+        if literal.trim() != original {
             return Err(ExportError::invalid("字段指令原生来源与当前指令文本不一致。"));
         }
-        remap_native_instruction(&mut root, &context.bookmarks.names)?;
+        if nested {
+            if original != current {
+                return Err(ExportError::unsupported("含有嵌套域的书签指令需要保持当前目标标识。"));
+            }
+        } else {
+            remap_native_instruction(&mut root, &context.bookmarks.names)?;
+        }
         context.source_styles.restore_story(&mut root).map_err(ExportError::invalid)?;
         // Original code run styles are resolved through the same source-style
         // adapter as story fields, including language and theme references.

@@ -7,7 +7,7 @@ import type { GridRange, GridViewport } from './layout'
 import { presentSheetCellNumber } from '../../features/sheet-workbench/sheet-number-presentation.ts'
 import { sheetCellTextAlignment } from '../../features/sheet-workbench/sheet-cell-alignment.ts'
 import { canSheetCellTextOverflow } from '../../features/sheet-workbench/sheet-cell-text-layout.ts'
-import { createSheetCellTextCommands } from './cell-text.ts'
+import { createSheetCellTextCommands, type SheetCellTextHyperlinkHit } from './cell-text.ts'
 import { createSheetBorderLines as createBorderLines } from './borders.ts'
 import { sparklineCommandsForCell, type SparklineRenderContext } from '../../features/sparkline/sparkline-render.ts'
 import { conditionalFormatStyleAt } from '../../features/conditional-formatting/conditional-formatting.ts'
@@ -62,7 +62,7 @@ export interface SpreadsheetSceneOptions {
   conditionalFormatPreviewRanges?: readonly GridRange[]
   conditionalFormatPreviewColor?: string
   suppressFillHandle?: boolean
-  searchText?: string
+  searchMatchAt?: (key: string) => boolean
   /** Temporary presentation for selected numeric cells; it is excluded from document history. */
   numberFormatPreview?: SheetNumberFormatPreview
   /** Drawing-object commands are expressed in unscaled worksheet CSS pixels. */
@@ -96,13 +96,15 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
 }
 
 /** Layout and hit-testing share the same sparse axes and frozen-pane transforms. */
-export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: GridViewport, options: SpreadsheetSceneOptions): RenderScene {
+export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: GridViewport,
+  options: SpreadsheetSceneOptions): RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> } {
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext, groupCache: new Map(), sampleCache: new Map() }
   const commands: DrawCommand[] = options.backgroundImageSource ? [{ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.backgroundImageSource, sourceVersion: options.backgroundImageVersion }] : []
-  const selected = new Set(options.selectedCells), search = options.searchText?.toLocaleLowerCase()
+  const selected = new Set(options.selectedCells)
+  const hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> = []
   const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
   const panes = geometry.panes(viewport), z = viewport.zoom
   const conditionalScopeValues = Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
@@ -216,7 +218,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
     const filterSpace = tableFilterHeaders.has(`${row}:${column}`) ? 19 * z
       : filter && row === filter.range.startRow && column >= filter.range.startCol && column <= filter.range.endCol ? SHEET_FILTER_ICON_SIZE * z : 0
     const contentRect = filterSpace ? { ...rect, width: Math.max(0, rect.width - filterSpace) } : rect
-    if (search && text.toLocaleLowerCase().includes(search) && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'rgba(250,204,21,0.28)', clip })
+    if (!foregroundOnly && options.searchMatchAt?.(key)) commands.push({ kind: 'rect', ...rect, fill: 'rgba(250,204,21,0.28)', clip })
     const validationTags = !hideValue && (!options.canViewCell || options.canViewCell(row, column))
       ? createSheetValidationTagCommands(validationRule, { ...cell, value: cell?.value ?? '', color: conditionalStyle.fontColor ?? cell?.color,
         bold: conditionalStyle.bold ?? cell?.bold, italic: conditionalStyle.italic ?? cell?.italic,
@@ -249,6 +251,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
       const textClip = intersectRect(clip, { x: start, y: rect.y + z, width: Math.max(0, end - start), height: Math.max(0, rect.height - 2 * z) })
       foreground.push(...createSheetCellTextCommands({ cell, presentation: { ...presentation, text }, rect: textRect, clip: textClip, zoom: z, iconPadding,
         color: conditionalStyle.fontColor, underline: conditionalStyle.underline, strike: conditionalStyle.strike,
+        hyperlinkHit: cell?.richText?.length ? hit => hyperlinkHits.push({ ...hit, key }) : undefined,
         fontOverrides: { bold: conditionalStyle.bold, italic: conditionalStyle.italic } }))
     }
     if (!foregroundOnly) foreground.push(...sparklineCommandsForCell(geometry.sheet, cell, rect, sparklineContext).map(command => ({ ...command, clip: intersectRect(command.clip ?? rect, clip) })))
@@ -378,7 +381,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: '#9eacbf', width: 2 }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
-  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands }
+  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits }
 }
 
 const compoundDiagonalSegments = [

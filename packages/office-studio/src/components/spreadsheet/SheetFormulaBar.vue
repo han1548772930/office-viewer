@@ -74,6 +74,10 @@ function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return
   const fontCommand = sheetFontFormatCommandForShortcut(event)
   if (fontCommand) { event.preventDefault(); emit('format-command', fontCommand); return }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.isComposing && event.keyCode !== 229
+    && !formulaComposing.value && !props.composing) {
+    event.preventDefault(); emit('format-command', 'sheet.operation.insert-hyperlink'); return
+  }
   const action = sheetCellInputActionForKey(event, formulaComposing.value || props.composing)
   if (action === 'cancel') {
     event.preventDefault()

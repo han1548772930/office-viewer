@@ -1,6 +1,7 @@
 import { OfficeServerClient } from './office-server-client'
 import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncRecord, type SyncSnapshot, type SyncValue } from './office-server-protocol'
 import { applySyncMutations, diffSyncModels, prepareSyncTransaction, rebaseSyncMutations, syncEquivalent } from './sync-mutations'
+import { rebaseLiteralSheetCells } from './sync-sheet-cells'
 import { decodeSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './sync-journal'
 
 export type SyncConnectionStatus = 'connecting' | 'ready' | 'syncing' | 'offline' | 'conflict' | 'error' | 'closed'
@@ -156,9 +157,12 @@ export class SyncUnitSession {
       nextPending = nextPending.map(item => {
         const original = prepareSyncTransaction(originalModel, item.mutations), local = original.mutations,
           localIdentity = { clientId: this.clientId, transactionId: item.transactionId }
-        const mutations = rebaseSyncMutations(local, remote, localIdentity, changeset)
-        remote = prepareSyncTransaction(original.model, rebaseSyncMutations(remote, local, changeset, localIdentity)).mutations
+        const aligned = rebaseLiteralSheetCells(originalModel, updatedModel, local, syncEquivalent)
+        const mutations = aligned ?? rebaseSyncMutations(local, remote, localIdentity, changeset)
         const updated = prepareSyncTransaction(updatedModel, mutations)
+        const ontoLocal = aligned ? diffSyncModels(original.model, updated.model)
+          : rebaseSyncMutations(remote, local, changeset, localIdentity)
+        remote = prepareSyncTransaction(original.model, ontoLocal).mutations
         originalModel = original.model; updatedModel = updated.model
         return { ...item, mutations: updated.mutations }
       })

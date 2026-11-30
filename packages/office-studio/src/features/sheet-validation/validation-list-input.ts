@@ -23,7 +23,8 @@ export function sheetValidationListOptions(rule: SheetDataValidationRule, workbo
   })
 }
 export function sheetValidationListSelected(options: readonly SheetValidationListOption[], value: CellScalar | undefined, multiple: boolean): string[] {
-  const raw = String(value ?? ''), items = multiple ? parseValidationListCellItems(raw) : raw === '' ? [] : [raw]
+  const raw = String(value ?? ''), allowed = new Set(options.map(option => key(option.value)))
+  const items = multiple ? parseValidationListCellItems(raw, label => allowed.has(key(label))) : raw === '' ? [] : [raw]
   const selected = new Set(items.map(key))
   return options.filter(option => selected.has(key(option.value))).map(option => option.value).slice(0, multiple ? undefined : 1)
 }
@@ -49,7 +50,7 @@ export function planSheetValidationListInput(workbook: WorkbookModel, input: She
   const value = sheetValidationListValue(values, multiple), previous = target.sheet.cells[`${target.position.row}:${target.position.column}`]
   if (previous && !previous.formula && !previous.richText?.length && !previous.image
     && (previous.value === value || multiple && values.length > 0 && typeof previous.value === 'string'
-      && serializeValidationListItems(parseValidationListCellItems(previous.value)) === value)) {
+      && serializeValidationListItems(parseValidationListCellItems(previous.value, label => allowed.has(key(label)))) === value)) {
     const validation = validateSheetDataValidationChanges(workbook, target.sheet.id, [target.position], sheetValidationSourceReader(defaults.userId), target.region)
     const issue = validation.issues.find(item => item.severity === 'stop')
     return { position: target.position, result: { accepted: !validation.blocked, changed: false, issues: validation.issues,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { collapsedSelection, createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 
@@ -65,6 +66,52 @@ test('pasting an empty inline paragraph at a caret preserves the existing persis
   const before = JSON.stringify(model)
   executeDocumentCommand(model, selection, { id: 'doc.command.paste-blocks', blocks: [createParagraph()] })
   assert.equal(JSON.stringify(model), before)
+})
+
+test('switching the recent paste mode maintains one undo entry and redoes the latest mode', () => {
+  const studio = new OfficeStudio()
+  const unitId = studio.activeDocumentId
+  const model = () => studio.getDocumentModel(unitId)
+  const selection = collapsedSelection({ blockId: model().blocks[0].id, offset: 0 })
+  try {
+    studio.setDocumentInputSelection(unitId, selection)
+    const paste = studio.executeDocumentClipboardCommand(unitId, {
+      id: 'doc.command.paste-blocks', blocks: [createParagraph('Clip', { bold: true })],
+    }, selection)
+    assert.ok(paste.pasteReceipt)
+    assert.equal(model().blocks[0].runs.some(run => run.text === 'Clip' && run.bold), true)
+    const changed = studio.changeDocumentPasteMode(unitId, paste.pasteReceipt, { id: 'doc.command.insert-text', text: 'Clip' })
+    assert.equal(changed.changed, true)
+    assert.equal(changed.selection.focus.offset, 4)
+    const text = () => model().blocks.map(block => runText(block.runs)).join('\n')
+    assert.equal(text(), 'Clip')
+    assert.equal(model().blocks[0].runs.some(run => run.text.includes('Clip') && run.bold), false)
+    assert.equal(studio.editor.history.units[unitId].undo.length, 1)
+    assert.equal(studio.undo('document', unitId), true)
+    assert.equal(text(), '')
+    assert.equal(studio.getDocumentInputState(unitId).location.selection.focus.offset, 0)
+    assert.equal(studio.redo('document', unitId), true)
+    assert.equal(text(), 'Clip')
+    assert.equal(model().blocks[0].runs.some(run => run.bold), false)
+    assert.equal(studio.getDocumentInputState(unitId).location.selection.focus.offset, 4)
+    assert.throws(() => studio.changeDocumentPasteMode(unitId, paste.pasteReceipt,
+      { id: 'doc.command.insert-text', text: 'Refused' }), /最近的粘贴内容或选区已更改/)
+  } finally { studio.dispose() }
+})
+
+test('an intervening caret change prevents a paste amendment from overwriting its original target', () => {
+  const studio = new OfficeStudio()
+  const unitId = studio.activeDocumentId, blockId = studio.getDocumentModel(unitId).blocks[0].id
+  const selection = collapsedSelection({ blockId, offset: 0 })
+  try {
+    studio.setDocumentInputSelection(unitId, selection)
+    const paste = studio.executeDocumentClipboardCommand(unitId, { id: 'doc.command.insert-text', text: 'Original' }, selection)
+    assert.ok(paste.pasteReceipt)
+    studio.setDocumentInputSelection(unitId, collapsedSelection({ blockId, offset: 2 }))
+    assert.throws(() => studio.changeDocumentPasteMode(unitId, paste.pasteReceipt,
+      { id: 'doc.command.insert-text', text: 'Refused' }), /最近的粘贴内容或选区已更改/)
+    assert.equal(runText(studio.getDocumentModel(unitId).blocks[0].runs), 'Original')
+  } finally { studio.dispose() }
 })
 
 test('inline formatted paste across separate cells preserves the tail in its original cell', () => {

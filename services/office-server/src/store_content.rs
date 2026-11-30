@@ -92,17 +92,23 @@ impl Store {
         for mutation in &mut prepared{mutations::prepare(&original,mutation)?;mutations::apply(&mut original,mutation)?;}
         mutations::validate(&original,unit,self.config().max_json_bytes)?;
         permissions::authorize_mutations(&transaction,unit,user,Action::Edit,&original_base,&original,&request.mutations)?;
-        drop(original);drop(original_base);
+        drop(original);
         let remote=changes(&transaction,unit,request.base_server_revision,1001)?;
         if remote.len()>1000 { return Err(ApiError::new(409,"RESYNC_REQUIRED","Rebase the offline queue against a current confirmed snapshot.")); }
-        let mut applied=mutations::rebase(prepared,&remote,(&request.client_id,&request.transaction_id))?;
+        let mut applied = match crate::sheet_cell_rebase::rebase(&original_base, &latest.model, &prepared)? {
+            Some(mapped) => mapped,
+            None => mutations::rebase(prepared, &remote, (&request.client_id, &request.transaction_id))?,
+        };
+        drop(original_base);
         let mut next=latest.model.clone(); for mutation in &mut applied {mutations::prepare(&next,mutation)?;mutations::apply(&mut next,mutation)?;}
         mutations::validate(&next,unit,self.config().max_json_bytes)?;
         if crate::model_permissions::security_state(&latest.model)?!=crate::model_permissions::security_state(&next)? {permissions::authorize(&transaction,unit,user,Action::Manage,&Targets::whole())?;}
         if crate::model_permissions::locked_content_changed(&latest.model,&next)? {return Err(ApiError::new(403,"CONTENT_LOCKED","A content/control lock prevents this change; update the lock explicitly before editing."));}
         permissions::authorize_mutations(&transaction,unit,user,Action::Edit,&latest.model,&next,&applied)?;
         let change=confirm(&transaction,unit,user,&request,&hash,&latest,&next,applied)?;
-        transaction.commit()?; drop(connection);
+        transaction.commit()?;
+        self.advance_presence(&change, &latest.model, &next);
+        drop(connection);
         self.notify(ServerEvent::Revision{unit_id:unit.into(),revision:change.server_revision,transaction_id:change.transaction_id.clone()}); Ok(change)
     }
     pub fn history(&self,unit:&str,user:&str,before:Option<u64>,limit:usize)->Result<HistoryPage> {
@@ -121,17 +127,37 @@ impl Store {
         permissions::authorize(&transaction,unit,user,Action::View,&Targets::whole())?;
         permissions::authorize(&transaction,unit,user,Action::Restore,&Targets::whole())?;
         permissions::authorize(&transaction,unit,user,Action::Edit,&Targets::whole())?;
-        if let Some(old)=prior(&transaction,unit,user,&request.client_id,&request.request_id,&hash)? {return Ok(old);}
-        let latest=snapshot(&transaction,unit,None)?;
-        if request.base_server_revision!=latest.revision { return Err(ApiError::conflict("Restoration needs the current confirmed revision.")); }
-        let source=snapshot(&transaction,unit,Some(request.source_revision))?; let next=source.model;
+        let latest = snapshot(&transaction, unit, None)?;
+        let source = snapshot(&transaction, unit, Some(request.source_revision))?;
+        crate::model_permissions::authorize(&source.model, user, &Action::View, &Targets::whole())?;
+        if let Some(old) = prior(&transaction, unit, user, &request.client_id, &request.request_id, &hash)? {
+            return Ok(old);
+        }
+        if request.base_server_revision != latest.revision {
+            return Err(ApiError::conflict("Restoration needs the current confirmed revision."));
+        }
+        let next = source.model;
+        if crate::model_permissions::security_state(&latest.model)?
+            != crate::model_permissions::security_state(&next)?
+        {
+            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
+        }
+        if crate::model_permissions::locked_content_changed(&latest.model, &next)? {
+            return Err(ApiError::new(
+                403, "CONTENT_LOCKED", "A content/control lock prevents restoring this version.",
+            ));
+        }
         let before=latest.model.as_object().ok_or_else(||ApiError::internal("Invalid persisted model."))?; let after=next.as_object().ok_or_else(||ApiError::internal("Invalid persisted historical model."))?;
         let mut applied=Vec::new();
         for key in before.keys() {if key!="id"&&key!="kind"&&!after.contains_key(key){applied.push(Mutation::Remove{path:vec![Segment::Key(key.clone())],next_id:None});}}
         for (key,value) in after {if key!="id"&&key!="kind"&&before.get(key)!=Some(value){applied.push(Mutation::Set{path:vec![Segment::Key(key.clone())],value:value.clone()});}}
         let normalized=ChangesetRequest{protocol_version:PROTOCOL_VERSION,client_id:request.client_id,transaction_id:request.request_id,base_server_revision:latest.revision,mutations:applied.clone(),label:Some(format!("Restore revision {}",request.source_revision))};
         let change=confirm(&transaction,unit,user,&normalized,&hash,&latest,&next,applied)?;
-        transaction.commit()?; drop(connection); self.notify(ServerEvent::Revision{unit_id:unit.into(),revision:change.server_revision,transaction_id:change.transaction_id.clone()}); Ok(change)
+        transaction.commit()?;
+        self.advance_presence(&change, &latest.model, &next);
+        drop(connection);
+        self.notify(ServerEvent::Revision{unit_id:unit.into(),revision:change.server_revision,transaction_id:change.transaction_id.clone()});
+        Ok(change)
     }
     pub fn permission_grants(&self,unit:&str,user:&str)->Result<Value> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;

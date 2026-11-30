@@ -219,11 +219,11 @@ function isValidValue(
   }
   if (rule.type === 'list' || rule.type === 'listMultiple') {
     const text = String(actual)
-    const savedSelection = rule.type === 'listMultiple' ? parseValidationListJson(text) : undefined
-    if (savedSelection?.length === 0) return rule.allowBlank !== false
-    const selected = rule.type === 'listMultiple' ? savedSelection ?? parseValidationListCsv(text) : [text]
     const options = optionsForRule(rule)
-    return selected.length > 0 && selected.every(item => options.has(normalizeListValue(item)))
+    const containsOption = (value: string) => options.has(normalizeListValue(value))
+    const selected = rule.type === 'listMultiple' ? parseValidationListCellItems(text, containsOption) : [text]
+    if (!selected.length) return rule.allowBlank !== false && parseValidationListJson(text)?.length === 0
+    return selected.every(containsOption)
   }
   if (rule.type === 'custom') {
     const formula = rule.formula1?.trim()
@@ -347,8 +347,11 @@ export function parseValidationListItems(value: string): string[] {
   return parseValidationListJson(formula) ?? parseValidationListCsv(formula.startsWith('"') && formula.endsWith('"') ? formula.slice(1, -1) : formula)
 }
 
-export function parseValidationListCellItems(value: string): string[] {
-  return parseValidationListJson(value) ?? parseValidationListCsv(value)
+export function parseValidationListCellItems(value: string, containsOption?: (label: string) => boolean): string[] {
+  const items = parseValidationListJson(value) ?? parseValidationListCsv(value)
+  // Excel writes a native label as-is. A valid prior JSON or CSV selection keeps its interpretation.
+  if (containsOption?.(value) && items.some(item => !containsOption(item))) return [value]
+  return items
 }
 
 function parseValidationListJson(value: string): string[] | undefined {

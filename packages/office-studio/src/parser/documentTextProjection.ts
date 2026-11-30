@@ -8,12 +8,77 @@ import { setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource, type 
 import { array, record, text } from './validation'
 
 interface AtomProjection { sourceStart: number; sourceEnd: number; targetStart: number; targetEnd: number; noteOrdinal?: number }
+interface HiddenInstructionProjection {
+  inlines: Record<string, unknown>[]
+  literal?: string
+  visibleBoundary(offset: number): number | undefined
+}
 export interface ParsedDocumentTextProjection {
   changed: boolean
   sourceText: string
   targetText: string
   /** An interior position in an atomic formula has no editable text boundary. */
   mapBoundary(offset: number, noteReferenceCount?: number): number | undefined
+}
+
+/** Native instruction caches belong to field code. Keep their literal source
+ * positions available for every other imported range while rendering only the
+ * corresponding visible run fragments. */
+export function projectHiddenFieldInstructions(details: Record<string, unknown>): HiddenInstructionProjection {
+  const inlines = array(details.inlines).map(record).filter(inline => inline.type === 'text' || inline.type === 'form_field')
+  if (details.hiddenFieldInstructions === undefined) return { inlines, visibleBoundary: offset => offset }
+  const descriptor = record(details.hiddenFieldInstructions)
+  if (descriptor.version !== 1 || !Array.isArray(descriptor.ranges) || !descriptor.ranges.length || descriptor.ranges.length > 100_000) {
+    throw new TypeError('Word 字段隐藏指令范围无效。')
+  }
+  const literal = inlines.map(inline => text(inline.text)).join('')
+  let previousEnd = 0, skipped = 0
+  const hidden = descriptor.ranges.map(range => {
+    if (!Array.isArray(range) || range.length !== 2) throw new TypeError('Word 字段隐藏指令范围无效。')
+    const [start, end] = range
+    if (typeof start !== 'number' || typeof end !== 'number' || start < previousEnd || start >= end
+      || !isDocumentTextBoundary(literal, start) || !isDocumentTextBoundary(literal, end)) {
+      throw new RangeError('Word 字段隐藏指令范围与原始文字不一致。')
+    }
+    const value = { start, end, skipped }
+    previousEnd = end
+    skipped += end - start
+    return value
+  })
+  let cursor = 0, rangeIndex = 0
+  const visible = inlines.flatMap(inline => {
+    const source = text(inline.text), start = cursor
+    const end = cursor += source.length
+    let from = start, result = ''
+    while (rangeIndex < hidden.length && hidden[rangeIndex]!.end <= start) rangeIndex++
+    let index = rangeIndex
+    while (index < hidden.length && hidden[index]!.start < end) {
+      const range = hidden[index]!
+      if (range.start >= from) result += source.slice(from - start, range.start - start)
+      from = Math.max(from, Math.min(end, range.end))
+      index++
+    }
+    result += source.slice(from - start)
+    if (result === source) return [inline]
+    if (inline.type !== 'text' || inline.noteReference !== undefined || inline.documentMathRef !== undefined
+      || inline.documentShapeRef !== undefined || inline.documentImageRef !== undefined || inline.documentChartRef !== undefined) {
+      throw new RangeError('Word 字段指令包含未解析的可编辑对象。')
+    }
+    return result ? [{ ...inline, text: result }] : []
+  })
+  return { inlines: visible, literal, visibleBoundary(offset) {
+    if (!isDocumentTextBoundary(literal, offset)) return undefined
+    let low = 0, high = hidden.length
+    while (low < high) {
+      const middle = (low + high) >>> 1
+      if (hidden[middle]!.start <= offset) low = middle + 1
+      else high = middle
+    }
+    const previous = hidden[low - 1]
+    if (!previous) return offset
+    if (offset > previous.start && offset < previous.end) return undefined
+    return offset - previous.skipped - (offset >= previous.end ? previous.end - previous.start : 0)
+  } }
 }
 
 /** Source XML retains literal UTF-16 coordinates. Native boundary ranks distinguish
@@ -23,11 +88,16 @@ export function parsedDocumentTextProjection(block: DocumentBlock): ParsedDocume
   const formulaRuns = block.runs.filter(run => run.metadata?.latexFormula !== undefined)
   const noteRuns = block.runs.filter(run => record(run.metadata?.noteReference).kind !== undefined || record(run.metadata?.note).type !== undefined)
   const bodyMarkers = block.runs.filter(run => run.metadata?.officeNoteBodyMarkerSource !== undefined)
-  if (!formulaRuns.length && !noteRuns.length && !bodyMarkers.length) return { changed: false, sourceText: targetText, targetText,
-    mapBoundary: (offset, count) => (count === undefined || count === 0) && isDocumentTextBoundary(targetText, offset) ? offset : undefined }
+  const native = projectHiddenFieldInstructions(record(record(block.metadata.source).details))
+  if (!formulaRuns.length && !noteRuns.length && !bodyMarkers.length) return {
+    changed: native.literal !== undefined, sourceText: native.literal ?? targetText, targetText,
+    mapBoundary(offset, count) {
+      const visible = native.visibleBoundary(offset)
+      return visible !== undefined && (count === undefined || count === 0) && isDocumentTextBoundary(targetText, visible) ? visible : undefined
+    },
+  }
   let valid = true
-  const inlines = array(record(record(block.metadata.source).details).inlines)
-    .map(record).filter(inline => inline.type === 'text' || inline.type === 'form_field')
+  const inlines = native.inlines
   const groups: InlineRun[][] = inlines.map(() => [])
   const indexed = block.runs.some(run => run.metadata?.officeParsedRunSource !== undefined)
   let previousIndex = -1
@@ -84,8 +154,10 @@ export function parsedDocumentTextProjection(block: DocumentBlock): ParsedDocume
     parts.push(projected); targetOffset += projected.length
   }
   valid &&= !consumedPrefix && parts.join('') === targetText
-  return { changed: sourceText !== targetText, sourceText, targetText, mapBoundary(offset, noteReferenceCount) {
-    if (!valid || !isDocumentTextBoundary(sourceText, offset)) return undefined
+  return { changed: native.literal !== undefined || sourceText !== targetText, sourceText: native.literal ?? sourceText, targetText, mapBoundary(offset, noteReferenceCount) {
+    const visible = native.visibleBoundary(offset)
+    if (!valid || visible === undefined || !isDocumentTextBoundary(sourceText, visible)) return undefined
+    offset = visible
     let sourceRank: number
     try { sourceRank = assertDocumentNoteReferenceBoundaryRank(sourceReferences, offset, noteReferenceCount) }
     catch (error) { if (error instanceof RangeError) return undefined; throw error }

@@ -387,6 +387,10 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
       return !['text', 'paragraph'].includes(text(raw.type)) || array(raw.children).length > 0
         || details.nativeContentControlAnchor === true || details.documentTextFields !== undefined
         || details.nativeFieldSource !== undefined || Object.keys(record(details.numbering)).length > 0
+        || array(details.inlines).some(inline => {
+          const run = record(inline)
+          return run.documentImageRef !== undefined || run.documentShapeRef !== undefined || run.documentChartRef !== undefined
+        })
     })
     if (independentContent) {
       const property = nativeCellSources.get(`${source.row}:${source.column}`)

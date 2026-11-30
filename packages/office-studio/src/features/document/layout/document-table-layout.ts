@@ -2,9 +2,9 @@ import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
-import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
+import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
-import { insertDocumentTablePageGap, intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect,
+import { insertDocumentTablePageGap, intersectTableRect, measureDocumentTableSteps, translateTableLine, translateTableRect,
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableNextReflowOffset, documentTableReflowRow, documentTableReflowRows,
   type DocumentTableContinuation } from './document-table-reflow'
@@ -100,9 +100,9 @@ function tableCut(measurement: DocumentTableMeasurement, start: number, room: nu
   return end
 }
 
-export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, flow: DocumentSectionFlow,
+export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, flow: DocumentSectionFlow,
   result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig,
-  continuation?: DocumentTableContinuation): void {
+  continuation?: DocumentTableContinuation): Generator<DocumentPaginationProgress, void> {
   const table = tableForBlock(block)
   if (!table?.rows.length) return
   const offsetY = table.style?.offsetY ?? 0
@@ -113,7 +113,7 @@ export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, P
   const reflowRows = documentTableReflowRows(block), firstRow = continuation?.row ?? 0
   let available = flow.column.width
   let maximum = flow.fullPageContentHeight
-  let measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
+  let measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
   const sourceStart = () => continuation ? documentTableContinuationOffset(block, reflowRows, measurement, continuation) : 0
   // Before publishing the first fragment, remeasure if a continuous section
   // sends the beginning of the table to a column with different margins.
@@ -123,7 +123,7 @@ export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, P
       && (maximum === flow.fullPageContentHeight || Math.abs(maximum - flow.fullPageContentHeight) <= EPSILON)) break
     available = flow.column.width
     maximum = flow.fullPageContentHeight
-    measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
+    measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
   }
   let start = sourceStart(), continued = !!continuation, publishedFrame = ''
   const frameKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
@@ -137,7 +137,7 @@ export function layoutDocumentTable(block: DocumentBlock, markers: Map<string, P
       const row = documentTableReflowRow(reflowRows, measurement, start)
       if (row !== undefined) {
         available = flow.column.width; maximum = flow.fullPageContentHeight
-        measurement = measureDocumentTable(block, available, markers, measurer, 0, maximum, display, code)
+        measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code)
         start = measurement.rowStarts[row]!
       }
     }

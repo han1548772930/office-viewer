@@ -50,8 +50,9 @@ pub(crate) fn read(
         return Ok(None);
     };
     let mut roots = relationships
-        .into_iter()
+        .iter()
         .filter(|relationship| opc::relationship_is(&relationship.kind, "glossaryDocument"))
+        .cloned()
         .map(native::Relationship::from)
         .collect::<Vec<_>>();
     let Some(root) = roots.pop() else {
@@ -76,7 +77,7 @@ pub(crate) fn read(
             let (text, _, _) = opc::decode_xml_text(&data, native::MAX_PART_BYTES)?;
             projection = read_entries(&text, docx, path, field_identities, warnings)?;
         }
-        let links = related(archive, &names, path)?
+        let mut links: Vec<native::Relationship> = related(archive, &names, path)?
             .map(|(_, relationships)| {
                 relationships
                     .into_iter()
@@ -84,9 +85,52 @@ pub(crate) fn read(
                     .collect()
             })
             .unwrap_or_default();
+        if opc::part_name_key(path)? == glossary_key {
+            retain_inherited_resources(&owner, &relationships, &mut links)?;
+        }
         Ok((mime_type, data, links))
     })?;
     Ok(Some((package, projection)))
+}
+
+/// Styles, numbering and themes are selected by relationship type. A
+/// fallback used by this catalog becomes an explicit dependency of its
+/// retained package, with ownership resolved relative to the main story.
+fn retain_inherited_resources(
+    owner: &str,
+    relationships: &[opc::CustomXmlRelationship],
+    glossary: &mut Vec<native::Relationship>,
+) -> Result<(), String> {
+    for kind in ["styles", "numbering", "theme"] {
+        if glossary
+            .iter()
+            .any(|link| opc::relationship_is(&link.kind, kind))
+        {
+            continue;
+        }
+        let Some(link) = relationships
+            .iter()
+            .find(|link| !link.external && opc::relationship_is(&link.kind, kind))
+        else {
+            continue;
+        };
+        let target = opc::resolve_target(owner, &link.target)?;
+        let mut sequence = 0;
+        let id = loop {
+            let id = format!("rIdOfficeInheritedGlossary{kind}{sequence}");
+            if glossary.iter().all(|link| link.id != id) {
+                break id;
+            }
+            sequence += 1;
+        };
+        glossary.push(native::Relationship {
+            id,
+            kind: link.kind.clone(),
+            target: format!("/{target}"),
+            external: false,
+        });
+    }
+    Ok(())
 }
 
 fn word<'a>(node: &'a Element, name: &str) -> Option<&'a Element> {
@@ -275,7 +319,8 @@ fn read_entries(
             nodes: parse::parse_document_xml(&body.render(), &context),
         };
         let mut document = duke_pages::extract_document_blocks(&model);
-        let fields = crate::document_text_fields::restore(&mut document, &model, field_identities);
+        let fields =
+            crate::document_text_fields::restore(&mut document, &model, field_identities);
         warnings.extend(fields.warnings);
         crate::document_shapes::restore_markers(&mut document, &model, &math)?;
         metadata = model.metadata;

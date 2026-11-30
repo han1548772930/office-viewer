@@ -20,6 +20,19 @@ export interface SheetCellTextPaintOptions {
   strike?: boolean
   fontOverrides?: SheetCellTextFontOverrides
   measure?: SheetTextMeasure
+  hyperlinkHit?: (hit: SheetCellTextHyperlinkHit) => void
+}
+
+export interface SheetCellTextHyperlinkHit {
+  x: number; y: number; width: number; height: number; cosine: number; sine: number
+  clip: RenderRect; offset: number; tooltip?: string
+}
+
+export function hitsSheetCellTextHyperlink(hit: SheetCellTextHyperlinkHit, x: number, y: number): boolean {
+  if (x < hit.clip.x || x >= hit.clip.x + hit.clip.width || y < hit.clip.y || y >= hit.clip.y + hit.clip.height) return false
+  const dx = x - hit.x, dy = y - hit.y
+  const localX = dx * hit.cosine + dy * hit.sine, localY = dy * hit.cosine - dx * hit.sine
+  return localX >= 0 && localX < hit.width && Math.abs(localY) <= hit.height / 2
 }
 
 /** Layout creates backend-neutral commands, including complete text blocks and uniformly scaled fonts. */
@@ -78,7 +91,8 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
     return [point[0] + blockLeft - minimumX, point[1] + blockTop - minimumY]
   }
   const commands: DrawCommand[] = []
-  const paint = (value: string, x: number, y: number, width: number, alignment: 'left' | 'center' | 'right' = 'left', fragment?: SheetRichTextFragment) => {
+  const paint = (value: string, x: number, y: number, width: number, alignment: 'left' | 'center' | 'right' = 'left',
+    fragment?: SheetRichTextFragment, offset = fragment?.start) => {
     if (!value) return
     const fragmentColor = options.color ?? presentation.color ?? (fragment?.hyperlink ? '#0563c1' : fragment?.color) ?? color
     const fragmentUnderline = options.underline ?? (fragment?.hyperlink ? true : fragment?.underline) ?? underline
@@ -86,6 +100,11 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
     const [textX, textY] = position(x, y)
     commands.push({ kind: 'text', text: value, x: textX, y: textY, font: fragment?.font ?? font, color: fragmentColor, align: alignment, baseline: 'middle', rotation, clip })
     const localLeft = alignment === 'center' ? x - width / 2 : alignment === 'right' ? x - width : x
+    if (options.hyperlinkHit && fragment?.linkRun && offset !== undefined && width > 0) {
+      const [hitX, hitY] = position(localLeft, y)
+      options.hyperlinkHit({ x: hitX, y: hitY, width, height: fragment.lineHeight, sine, cosine, clip, offset,
+        tooltip: fragment.hyperlinkTooltip })
+    }
     const decoration = (offset: number) => {
       const [x1, y1] = position(localLeft, y + offset), [x2, y2] = position(localLeft + width, y + offset)
       commands.push({ kind: 'line', x1, y1, x2, y2, color: fragmentColor, clip })
@@ -117,7 +136,7 @@ export function createSheetCellTextCommands(options: SheetCellTextPaintOptions):
           if (first >= last) continue
           const value = text.slice(first, last), width = measure(value, fragment.font)
           const y = line.top + line.lineHeight / 2 + (line.fontSize - fragment.fontSize) * .3
-          paint(value, offset, y, width, 'left', fragment); offset += width
+          paint(value, offset, y, width, 'left', fragment, first); offset += width
         }
         offset += extra; start = end
       }

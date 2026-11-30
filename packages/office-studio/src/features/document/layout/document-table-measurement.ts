@@ -5,7 +5,8 @@ import { documentTableCellBorders, documentTableCellFill, documentTableCellMargi
   documentTableRowProperties, DOCUMENT_TABLE_MIN_ROW_HEIGHT } from '../model/document-table-style'
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentTextLayoutDisplay, LayoutCell, LayoutDivider, LayoutImage, LayoutLine, LayoutMeasurer, LayoutRect, LayoutTableRowMetric } from './document-layout-types'
-import { measureDocumentTableColumnWidths } from './document-table-intrinsic-widths'
+import { measureDocumentTableColumnSteps } from './document-table-intrinsic-widths'
+import { completeDocumentLayout, type DocumentPaginationProgress } from './document-layout-types'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { measureDocumentBlockCollections, intersectDocumentRect as intersectTableRect, translateDocumentLine as translateTableLine,
   translateDocumentRect as translateTableRect, type DocumentBlockContentMeasurement } from './document-block-measurement'
@@ -39,18 +40,28 @@ function prefix(values: readonly number[]): number[] {
 /** Relative measurement is shared by pagination and table resize controls, without mutating the model. */
 export function measureDocumentTable(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer, depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY,
   display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): DocumentTableMeasurement {
+  return completeDocumentLayout(measureDocumentTableSteps(block, available, markers, measurer, depth, maximumObjectHeight, display, code))
+}
+
+export function* measureDocumentTableSteps(block: DocumentBlock, available: number, markers: Map<string, ParagraphListMarker>, measurer: LayoutMeasurer,
+  depth = 0, maximumObjectHeight = Number.POSITIVE_INFINITY, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig): Generator<DocumentPaginationProgress, DocumentTableMeasurement> {
   const table = tableForBlock(block)
   if (!table) throw new RangeError('表格模型不存在')
-  const grid = documentTableGrid(table), widths = measureDocumentTableColumnWidths(block, available, markers, measurer, display, code), columns = prefix(widths)
-  const contents = grid.anchors.map((owner): CellContent => {
+  const grid = documentTableGrid(table)
+  const widths = yield* measureDocumentTableColumnSteps(block, available, markers, measurer, display, code)
+  const columns = prefix(widths), contents: CellContent[] = []
+  const tracked = grid.anchors.length >= 32, total = grid.anchors.length * 2
+  if (tracked) yield { phase: 'table-cells', completed: 0, total }
+  for (const owner of grid.anchors) {
     const margin = documentTableCellMargin(table, owner.cell), width = columns[owner.column + owner.colSpan]! - columns[owner.column]!
     const contentWidth = Math.max(1, width - margin.left - margin.right)
     const content = measureDocumentBlockCollections(documentTableCellContentContainers(owner.cell), { width: contentWidth, markers, measurer,
       measureTable: measureDocumentTable, target: paragraphId => documentTableCellTarget(block.id, owner, paragraphId), tableCellId: owner.cell.id,
       tableDepth: depth + 1, nextTableDepth: depth + 1, maximumObjectHeight,
       maximumImageHeight: maximumObjectHeight - margin.top - margin.bottom, display, code })
-    return { ...content, owner, width, x: columns[owner.column]!, height: content.height + margin.top + margin.bottom }
-  })
+    contents.push({ ...content, owner, width, x: columns[owner.column]!, height: content.height + margin.top + margin.bottom })
+    if (tracked) yield { phase: 'table-cells', completed: contents.length, total }
+  }
   const properties = table.rows.map((_row, index) => documentTableRowProperties(table, index))
   const heights = properties.map(row => row.heightRule === 'exact' ? row.height ?? DOCUMENT_TABLE_MIN_ROW_HEIGHT
     : Math.max(DOCUMENT_TABLE_MIN_ROW_HEIGHT, row.heightRule === 'auto' ? 0 : row.height ?? 0))
@@ -76,7 +87,7 @@ export function measureDocumentTable(block: DocumentBlock, available: number, ma
     headerHeight: starts[headerRowCount]!, lines: [], cells: [], images: [], dividers: [], tables: [], containers: [], indivisible: [] }
   result.tables.push({ tableId: block.id, depth, x: 0, y: 0, width: result.width, height: result.height,
     columnWidths: widths, rows: table.rows.map((row, index) => ({ row: index, id: row.id, y: starts[index]!, height: heights[index]!, contentHeight: heights[index]! })) })
-  for (const content of contents) {
+  for (const [index, content] of contents.entries()) {
     const owner = content.owner, margin = documentTableCellMargin(table, owner.cell), y = starts[owner.row]!, height = starts[owner.row + owner.rowSpan]! - y
     const extra = Math.max(0, height - content.height), align = owner.cell.style.verticalAlign ?? 'top'
     const dy = y + margin.top + (align === 'center' ? extra / 2 : align === 'bottom' ? extra : 0), dx = content.x + margin.left
@@ -98,6 +109,7 @@ export function measureDocumentTable(block: DocumentBlock, available: number, ma
       const start = Math.max(clip.y, interval.start + dy), end = Math.min(clip.y + clip.height, interval.end + dy)
       if (end > start + EPSILON) result.indivisible.push({ ...interval, start, end })
     }
+    if (tracked) yield { phase: 'table-cells', completed: contents.length + index + 1, total }
   }
   for (const item of [...result.lines, ...result.images]) {
     const visible = item.clip ? intersectTableRect(item, item.clip) : item

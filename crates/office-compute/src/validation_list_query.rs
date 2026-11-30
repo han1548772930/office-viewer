@@ -10,6 +10,8 @@ pub struct ValidationListQueryParams {
     pub query_byte_length: u32,
     pub start: u32,
     pub count: u32,
+    #[serde(default)]
+    pub whole_cell: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,9 +133,13 @@ impl ValidationListQuery {
                 }
                 Phase::Search => {
                     if self.row >= self.params.row_count { self.phase = Phase::Ready; continue; }
-                    if self.query.is_empty() {
+                    let start = self.offsets[self.row as usize];
+                    let end = self.offsets[self.row as usize + 1];
+                    if self.params.whole_cell && end - start != self.params.query_byte_length {
+                        self.finish_row(false);
+                    } else if self.query.is_empty() {
                         self.finish_row(true);
-                    } else if self.cursor >= self.offsets[self.row as usize + 1] as usize {
+                    } else if self.cursor >= end as usize {
                         self.finish_row(false);
                     } else if unit(&self.text, self.cursor / 2) == unit(&self.query, self.matched) {
                         self.cursor += 2;

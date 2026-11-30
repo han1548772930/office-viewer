@@ -18,7 +18,8 @@ import type { DocumentTocDialogEditorHandle } from '../api/document-toc-dialog-e
 import { normalizeDocumentHeadingSelection, SET_DOCUMENT_HEADING_COLLAPSED_COMMAND } from '../features/document/headings/heading-collapse'
 import type { DocumentTocLayoutPublication } from '../features/document/toc/document-toc-pagination'
 import type { ApiEventMap } from '../api/events'
-import { applyDocumentEditorCommand } from '../api/document-editor-commands'
+import { applyDocumentEditorCommand, type DocumentEditorCommandResult } from '../api/document-editor-commands'
+import { isDocumentClipboardCommand, type DocumentClipboardCommand } from '../api/document-paste-command'
 import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
 import { createBlankDocument } from '../domain/model'
 import DocumentCanvasViewport from './document/DocumentCanvasViewport.vue'
@@ -1017,6 +1018,7 @@ onActivated(() => {
 onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive = false
+  recentPaste.value = undefined
   openEmbeddingBlockId.value = undefined
   bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
   hideHyperlinkInfo(true)
@@ -1363,7 +1365,8 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
   }
   return true
 }
-function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string }, sourceCommandId?: 'doc.command.insert-special-character') {
+function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
+  sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
   if (isDocumentFontCommand(command) && fontAssetsDisabled.value) return false
   if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
   if ((editingHost.value || legacyStoryActive.value)
@@ -1427,8 +1430,9 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       const globalCommand = command.id === 'docs.command.page-setup' || command.id === DOCUMENT_WATERMARK_COMMAND || isDocumentBookmarkCommand(command) || isDocumentFontCommand(command)
       const pageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
-      const result = documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
-      if (feedback) feedback.modelRevision = result.modelRevision
+      const result: DocumentEditorCommandResult & { pasteReceipt?: string } = fromClipboard && isDocumentClipboardCommand(nextCommand)
+        ? documentApi.executeClipboardCommand(nextCommand, selection.value) : documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
+      if (feedback) { feedback.modelRevision = result.modelRevision; feedback.pasteReceipt = result.pasteReceipt }
       const latestPageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageCurrent = !globalCommand || documentApi.getHistoryGeneration() === pageHistoryGeneration
         && documentApi.getModelRevision() === result.modelRevision && (!pageInput?.valid || latestPageInput?.valid === true
@@ -3133,28 +3137,85 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
   }
 }
 
+interface RecentDocumentPaste {
+  api: FDocument
+  receipt: string
+  revision: number
+  permission: typeof permissionContext.value
+  host?: DocumentAuxiliaryBlockHost
+  selection: DocumentSelection
+  mode: DocumentPasteMode
+  build(mode: DocumentPasteMode): DocumentClipboardCommand | undefined
+}
+const recentPaste = shallowRef<RecentDocumentPaste>()
+const visiblePasteOptions = computed(() => {
+  const paste = recentPaste.value
+  return paste && inputStateActive && canPasteSelection.value && !legacyStoryActive.value && paste.api === props.documentApi
+    && paste.api.id === model.value.id && paste.revision === paste.api.getModelRevision() && paste.permission === permissionContext.value
+    && sameDocumentInputLocation({ kind: 'body', selection: paste.selection, host: paste.host },
+      { kind: 'body', selection: selection.value, host: editingHost.value }) ? paste : undefined
+})
+watch(visiblePasteOptions, current => { if (!current) recentPaste.value = undefined })
+
+function changeRecentPasteMode(mode: DocumentPasteMode): void {
+  const paste = visiblePasteOptions.value
+  if (!paste || paste.mode === mode) return
+  try {
+    const command = paste.build(mode)
+    if (!command) return
+    const result = paste.api.changePasteMode(paste.receipt, command)
+    if (result.selectionCurrent === false || props.documentApi !== paste.api || !inputStateActive) {
+      recentPaste.value = undefined; syncCurrentInput(paste.api); return
+    }
+    if (result.changed) {
+      const next = paste.api.getModel()
+      model.value = next
+      documentTitle.value = next.name
+      selection.value = cloneDocumentSelection(result.selection)
+      emit('update:modelValue', next)
+      emit('document-change', next)
+    }
+    recentPaste.value = { ...paste, revision: result.modelRevision ?? paste.revision, mode, selection: cloneDocumentSelection(selection.value) }
+  } catch (error) {
+    notify(error instanceof Error ? error.message : String(error))
+  } finally {
+    scheduleInputFocus(() => canvasRef.value?.focus())
+  }
+}
+
 function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMode) {
   if (!inputStateActive || !canStartPaste.value) return
+  recentPaste.value = undefined
   try {
     if (legacyStoryActive.value) {
       const source = model.value, api = props.documentApi
       activateStoryBlockEditing()
       if (!inputStateActive || source !== model.value || api !== props.documentApi || legacyStoryActive.value || !canPasteSelection.value) return
     }
-    const target = selection.value, destination = editingModel.value
-    const paragraph = mode === 'source' || target.tableSelection || activeCodeBlockData.value ? undefined : blockAtPoint(destination, target.focus)
+    const target = cloneDocumentSelection(selection.value), destination = editingModel.value, code = !!activeCodeBlockData.value
+    const paragraph = target.tableSelection || code ? undefined : blockAtPoint(destination, target.focus)
     const destinationStyle = paragraph && { paragraphStyle: { ...paragraph.style },
       textStyle: { ...marksAtPoint(destination, target.focus), ...pendingMarks.value } }
-    const command = target.tableSelection ? documentTablePasteCommand(destination, target, data, mode === 'text', mode === 'destination' ? 'destination' : 'source')
-      : activeCodeBlockData.value ? documentPasteCommand(data, true)
-      : mode === 'source' || destinationStyle ? documentPasteSpecialCommand(data, mode, destinationStyle) : undefined
+    const build = (choice: DocumentPasteMode) => {
+      const command = target.tableSelection ? documentTablePasteCommand(destination, target, data, choice === 'text', choice === 'destination' ? 'destination' : 'source')
+        : code ? documentPasteCommand(data, true)
+        : choice === 'source' || destinationStyle ? documentPasteSpecialCommand(data, choice, destinationStyle) : undefined
+      return isDocumentClipboardCommand(command) ? command : undefined
+    }
+    const command = build(mode)
     if (!command) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
     if (selectedImageIds.value.length) {
       const current = captureClipboardTarget()
       canvasRef.value?.clearImageSelection()
       if (!current(true)) return
     }
-    execute(command)
+    const feedback: { selectionCurrent: boolean; modelRevision?: number; pasteReceipt?: string } = { selectionCurrent: true }
+    const api = props.documentApi
+    if (execute(command, true, feedback, undefined, !code) && api === props.documentApi && api && feedback.pasteReceipt
+      && feedback.selectionCurrent && feedback.modelRevision !== undefined) {
+      recentPaste.value = { api, receipt: feedback.pasteReceipt, revision: feedback.modelRevision, permission: permissionContext.value, mode, build,
+        selection: cloneDocumentSelection(selection.value), host: editingHost.value ? { ...editingHost.value } : undefined }
+    }
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error))
     scheduleInputFocus(() => canvasRef.value?.focus())
@@ -3994,6 +4055,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
             @clipboard-copy="(transfer, cut) => copySelection(cut, transfer)" @clipboard-paste="pasteFromCanvas"
+            :paste-options-mode="visiblePasteOptions?.mode" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="recentPaste = undefined"
             @selection-committed="applyPainter(painter?.format)"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
             @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @active-page="activePageIndex = $event" @viewport-change="onViewportChange" @undo="undo" @redo="redo" @save="saveDocument" @notify="notify" />

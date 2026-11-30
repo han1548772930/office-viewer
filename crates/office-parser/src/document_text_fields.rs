@@ -8,18 +8,27 @@ use zip::ZipArchive;
 
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Position { paragraph: usize, offset: usize, note_reference_count: usize }
 
 struct Paragraph<'a> { source: &'a ParagraphNode, source_id: String, block_id: String, text: String }
 struct RunSpan { start: usize, end: usize, format: Value }
-struct Projection { text: String, offset: usize, spans: Vec<RunSpan>, note_reference_count: usize }
+#[derive(Default)]
+struct Projection {
+    text: String,
+    offset: usize,
+    spans: Vec<RunSpan>,
+    hidden: Vec<(usize, usize)>,
+    note_reference_count: usize,
+}
+
+struct InstructionChunk { position: Position, xml: String }
 
 struct Pending {
     id: String,
     begin_sequence: usize,
     instruction: String,
-    instruction_xml: String,
+    code: Vec<InstructionChunk>,
     begin: Position,
     result: Option<Position>,
     locked: bool,
@@ -49,6 +58,7 @@ struct Reader {
     tagged_identity: Option<(usize, String)>,
     identities: HashMap<String, String>,
     id_prefix: String,
+    capture_paused: usize,
 }
 
 fn namespaces(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -86,19 +96,26 @@ impl Reader {
         for ancestor in &mut self.pending { ancestor.nested = true; }
         let id = self.tagged_identity.take().filter(|(offset, _)| *offset == at.offset).map(|(_, id)| id)
             .unwrap_or_else(|| format!("{}{}", if self.id_prefix.is_empty() { "word-field-" } else { &self.id_prefix }, self.next_id));
-        self.pending.push(Pending { id, begin_sequence: self.next_id, instruction: simple.unwrap_or_default().to_owned(), instruction_xml: String::new(),
+        self.pending.push(Pending { id, begin_sequence: self.next_id, instruction: simple.unwrap_or_default().to_owned(), code: Vec::new(),
             begin: at, result: simple.map(|_| at), locked, nested: false,
             in_instruction: self.pending.iter().any(|field| field.result.is_none()), language: None,
             parent_id: self.pending.last().map(|field| field.id.clone()), namespaces: BTreeMap::new(), has_instruction_text: false });
     }
 
-    fn code(&mut self, xml: &str, properties: &str, except_last: bool) {
+    fn code(&mut self, xml: &str, properties: &str, except_last: bool, at: Position, run: bool) {
+        if self.capture_paused != 0 { return; }
         let count = self.pending.len().saturating_sub(usize::from(except_last));
-        for field in self.pending.iter_mut().take(count).filter(|field| field.result.is_none()) {
-            field.instruction_xml.push_str("<w:r>");
-            field.instruction_xml.push_str(properties);
-            field.instruction_xml.push_str(xml);
-            field.instruction_xml.push_str("</w:r>");
+        for field in self.pending.iter_mut().take(count).filter(|field| field.result.is_none() && !field.in_instruction) {
+            if field.code.last().is_none_or(|part| part.position.paragraph != at.paragraph) {
+                field.code.push(InstructionChunk { position: at, xml: String::new() });
+            }
+            let Some(part) = field.code.last_mut() else { continue; };
+            if run {
+                part.xml.push_str("<w:r>");
+                part.xml.push_str(properties);
+            }
+            part.xml.push_str(xml);
+            if run { part.xml.push_str("</w:r>"); }
         }
     }
 
@@ -136,11 +153,11 @@ impl Reader {
             "fldSimple" => {
                 let instruction = node.attribute("instr").ok_or("A simple native field has no instruction.")?;
                 if self.pending.iter().any(|field| field.result.is_none()) {
-                    self.code(&xml[node.start..node.end], properties, false);
+                    self.code(&xml[node.start..node.end], properties, false, at, false);
                     for ancestor in &mut self.pending { ancestor.nested = true; }
-                    // Duke projects text within an instruction too. Preserve it and
-                    // explicitly mark this case until an offset-remapping adapter exists.
+                    self.capture_paused += 1;
                     for child in &node.children { self.visit(child, xml, paragraph, projection, &scope, paragraph_style, properties)?; }
+                    self.capture_paused -= 1;
                     return Ok(());
                 }
                 self.begin(at, node.attribute("fldLock").is_some_and(on_off), Some(instruction));
@@ -151,16 +168,16 @@ impl Reader {
             "fldChar" => {
                 match node.attribute("fldCharType") {
                     Some("begin") => {
-                        self.code(&xml[node.start..node.end], properties, false);
+                        self.code(&xml[node.start..node.end], properties, false, at, true);
                         self.begin(at, node.attribute("fldLock").is_some_and(on_off), None);
                     }
                     Some("separate") => {
-                        self.code(&xml[node.start..node.end], properties, true);
+                        self.code(&xml[node.start..node.end], properties, true, at, true);
                         let field = self.pending.last_mut().ok_or("A native field separator has no beginning.")?;
                         if field.result.replace(at).is_some() { return Err("A native field has two result separators.".into()); }
                     }
                     Some("end") => {
-                        self.code(&xml[node.start..node.end], properties, true);
+                        self.code(&xml[node.start..node.end], properties, true, at, true);
                         self.end(at)?;
                     }
                     _ => return Err("A native field delimiter has an unknown type.".into()),
@@ -170,12 +187,14 @@ impl Reader {
             "instrText" => {
                 let field = self.pending.last_mut().filter(|field| field.result.is_none()).ok_or("A native instruction is outside its field code.")?;
                 field.instruction.push_str(&node.text);
-                self.code(&xml[node.start..node.end], properties, false);
+                self.code(&xml[node.start..node.end], properties, false, at, true);
                 return Ok(());
             }
             "t" | "tab" | "br" | "cr" | "noBreakHyphen" | "softHyphen" | "sym" | "footnoteReference" | "endnoteReference" => {
-                self.code(&xml[node.start..node.end], properties, false);
+                self.code(&xml[node.start..node.end], properties, false, at, true);
+                let hidden = self.pending.iter().any(|field| field.result.is_none());
                 if matches!(node.name.as_str(), "footnoteReference" | "endnoteReference") {
+                    if hidden { return Err("A note reference in a field instruction needs its own resource binding.".into()); }
                     projection.note_reference_count = projection.note_reference_count.checked_add(1).ok_or("Native note reference count overflow")?;
                 }
                 let wrapped = format!("<w:r>{}</w:r>", &xml[node.start..node.end]);
@@ -183,6 +202,10 @@ impl Reader {
                 let end = at.offset + value.encode_utf16().count();
                 if !value.is_empty() {
                     for field in self.pending.iter_mut().filter(|field| field.result.is_none()) { field.has_instruction_text = true; }
+                    if hidden {
+                        if let Some(range) = projection.hidden.last_mut().filter(|range| range.1 == at.offset) { range.1 = end; }
+                        else { projection.hidden.push((at.offset, end)); }
+                    }
                     let language = if properties.is_empty() { None } else { parse_xml(properties)?.child("lang").and_then(|lang| lang.attribute("val").or_else(|| lang.attribute("eastAsia"))).map(str::to_owned) };
                     for field in self.pending.iter_mut().filter(|field| field.result.is_some() && field.language.is_none()) { field.language = language.clone(); }
                     let mut format = json!({ "version": 1, "namespaces": scope });
@@ -244,9 +267,26 @@ fn source_language(paragraph: &ParagraphNode, at: usize) -> Option<String> {
     paragraph.paragraph_mark_style.as_ref().and_then(|style| style.language.as_ref().or(style.language_east_asia.as_ref()).or(style.language_bidi.as_ref())).cloned()
 }
 
-fn field_value(field: Field, paragraphs: &[Paragraph<'_>]) -> Result<(String, Value), String> {
+fn visible_slice(text: &str, start: usize, end: usize, hidden: &[(usize, usize)]) -> Result<String, String> {
+    let mut result = String::new();
+    let mut cursor = start;
+    for &(from, to) in hidden.iter().filter(|&&(from, to)| from < end && to > start) {
+        if from > cursor {
+            result.push_str(slice_utf16(text, cursor, from).ok_or("Native field cache splits a surrogate pair.")?);
+        }
+        cursor = cursor.max(to.min(end));
+    }
+    result.push_str(slice_utf16(text, cursor, end).ok_or("Native field result splits a surrogate pair.")?);
+    Ok(result)
+}
+
+fn remap_hidden_offset(offset: usize, hidden: &[(usize, usize)]) -> usize {
+    offset - hidden.iter().map(|&(start, end)| offset.min(end).saturating_sub(start)).sum::<usize>()
+}
+
+fn field_value(field: Field, paragraphs: &[Paragraph<'_>], projections: &HashMap<String, Projection>) -> Result<(String, Value), String> {
     let mut pending = field.pending;
-    let start = pending.result.unwrap_or(pending.begin);
+    let start = pending.result.unwrap_or(field.end);
     let first = &paragraphs[start.paragraph]; let last = &paragraphs[field.end.paragraph];
     if pending.language.is_none() { pending.language = source_language(first.source, start.offset); }
     let mut cached = String::new();
@@ -254,18 +294,36 @@ fn field_value(field: Field, paragraphs: &[Paragraph<'_>]) -> Result<(String, Va
         if index != start.paragraph { cached.push('\n'); }
         let from = if index == start.paragraph { start.offset } else { 0 };
         let end = if index == field.end.paragraph { field.end.offset } else { paragraph.text.encode_utf16().count() };
-        cached.push_str(slice_utf16(&paragraph.text, from, end).ok_or("A native field result splits a UTF-16 surrogate pair.")?);
+        let hidden = &projections[&paragraph.block_id].hidden;
+        cached.push_str(&visible_slice(&paragraph.text, from, end, hidden)?);
     }
     let instruction = pending.instruction.trim().to_owned();
     let name = instruction.split_whitespace().next().unwrap_or_default().to_ascii_uppercase();
+    let begin = pending.begin;
+    let has_source_packet = pending.has_instruction_text || begin.paragraph != start.paragraph;
+    let native_code = if has_source_packet { String::new() } else {
+        pending.code.iter().map(|part| part.xml.as_str()).collect::<String>()
+    };
     let mut value = json!({ "id": pending.id, "field": name, "instruction": instruction, "cachedResult": cached,
         "startOffset": start.offset, "endOffset": field.end.offset,
         "startNoteReferenceCount": start.note_reference_count, "endNoteReferenceCount": field.end.note_reference_count,
         "locked": pending.locked, "containsNestedFields": pending.nested,
-        "metadata": { "source": { "format": "docx", "instruction": instruction, "instructionXml": pending.instruction_xml,
+        "metadata": { "source": { "format": "docx", "instruction": instruction, "instructionXml": native_code,
             "nestedInInstruction": pending.in_instruction, "parentFieldId": pending.parent_id, "beginSequence": pending.begin_sequence,
             "instructionNamespaces": pending.namespaces, "hasInstructionText": pending.has_instruction_text,
-            "beginNodeId": paragraphs[pending.begin.paragraph].source_id, "beginOffset": pending.begin.offset } } });
+            "beginNodeId": paragraphs[begin.paragraph].source_id, "beginOffset": begin.offset } } });
+    if has_source_packet {
+        let position = |at: Position| json!({ "blockId": paragraphs[at.paragraph].block_id,
+            "offset": at.offset, "noteReferenceCount": at.note_reference_count });
+        let parts = pending.code.into_iter().map(|part| {
+            let mut value = position(part.position);
+            value["xml"] = json!(part.xml);
+            value
+        }).collect::<Vec<_>>();
+        value["metadata"]["source"]["instructionPacket"] = json!({
+            "version": 1, "begin": position(begin), "parts": parts, "hasSeparator": pending.result.is_some(),
+        });
+    }
     if start.paragraph != field.end.paragraph { value["endBlockId"] = json!(last.block_id); }
     if let Some(language) = pending.language { value["language"] = json!(language); }
     Ok((first.block_id.clone(), value))
@@ -313,7 +371,7 @@ pub(crate) fn restore_run_formats(details: &mut Value, xml: &str, text: &str, in
     let root = parse_xml(xml)?;
     let style = root.child("pPr").and_then(|properties| properties.child("pStyle")).and_then(|style| style.attribute("val"));
     let mut reader = Reader::default();
-    let mut projection = Projection { text: String::new(), offset: 0, spans: Vec::new(), note_reference_count: 0 };
+    let mut projection = Projection::default();
     reader.visit(&root, xml, 0, &mut projection, inherited, style, "")?;
     if projection.text != text { return Err("Source run formatting does not match the extracted visible text.".into()); }
     inline_sources(details, &projection.spans)
@@ -353,22 +411,44 @@ fn restore_story(document: &mut StructuredDocument, story: &crate::document_stor
     let prepared: Result<HashMap<String, Value>, String> = (|| {
         let id_prefix = if story.story == "body" { "word-field-".into() } else { format!("word-field:{}:{}:{}:", story.story, story.part, story.note_id.map(|id| id.to_string()).unwrap_or_default()) };
         let mut reader = Reader { identities: identities.clone(), id_prefix, ..Reader::default() }; let mut projections = HashMap::new();
+        let mut already_hidden = HashMap::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {
             let xml = paragraph.source.source_xml.as_deref().ok_or("A native field paragraph has no source XML.")?;
             let root = parse_xml(xml)?;
             let scope = BTreeMap::from([("w".into(), "http://schemas.openxmlformats.org/wordprocessingml/2006/main".into()),
                 ("r".into(), "http://schemas.openxmlformats.org/officeDocument/2006/relationships".into())]);
             let style = root.child("pPr").and_then(|properties| properties.child("pStyle")).and_then(|style| style.attribute("val"));
-            let mut projection = Projection { text: String::new(), offset: 0, spans: Vec::new(), note_reference_count: 0 };
+            let mut projection = Projection::default();
             reader.tagged_identity = None;
             reader.visit(&root, xml, index, &mut projection, &scope, style, "")?;
-            if projection.text != paragraph.text { return Err(format!("Native field visible-text projection differs from paragraph {:?}.", paragraph.block_id)); }
+            if projection.text != paragraph.text {
+                let visible = visible_slice(&projection.text, 0, projection.offset, &projection.hidden)?;
+                if visible != paragraph.text { return Err(format!("Native field visible-text projection differs from paragraph {:?}.", paragraph.block_id)); }
+                let hidden = std::mem::take(&mut projection.hidden);
+                projection.spans.retain_mut(|span| {
+                    let from = remap_hidden_offset(span.start, &hidden);
+                    let to = remap_hidden_offset(span.end, &hidden);
+                    if from == to && span.start < span.end { return false; }
+                    span.start = from; span.end = to; true
+                });
+                already_hidden.insert(index, hidden);
+            }
             projections.insert(paragraph.block_id.clone(), projection);
         }
         if !reader.pending.is_empty() { return Err("A native field is not closed before the end of its story.".into()); }
         let mut fields = HashMap::<String, Vec<Value>>::new(); let mut ids = std::collections::HashSet::new();
-        for field in reader.fields {
-            let (block, field) = field_value(field, &paragraphs)?;
+        for mut field in reader.fields {
+            // The parent owns nested code and caches. Only results in the
+            // visible story have independently editable text ranges.
+            if field.pending.in_instruction { continue; }
+            let remap = |at: &mut Position| {
+                if let Some(hidden) = already_hidden.get(&at.paragraph) { at.offset = remap_hidden_offset(at.offset, hidden); }
+            };
+            remap(&mut field.pending.begin);
+            if let Some(result) = &mut field.pending.result { remap(result); }
+            for part in &mut field.pending.code { remap(&mut part.position); }
+            remap(&mut field.end);
+            let (block, field) = field_value(field, &paragraphs, &projections)?;
             if !ids.insert(field["id"].as_str().unwrap_or_default().to_owned()) { return Err("Native field identities are duplicated.".into()); }
             fields.entry(block).or_default().push(field);
         }
@@ -386,7 +466,12 @@ fn restore_story(document: &mut StructuredDocument, story: &crate::document_stor
                             && field["endOffset"].as_u64().is_some_and(|end| end <= prefix as u64))).collect::<Vec<_>>();
                         if !fields.is_empty() { details["documentTextFields"] = json!({ "version": 1, "fields": fields }); }
                     }
-                    if let Some(projection) = projections.get(&block.id) { inline_sources(&mut details, &projection.spans)?; }
+                    if let Some(projection) = projections.get(&block.id) {
+                        inline_sources(&mut details, &projection.spans)?;
+                        if !projection.hidden.is_empty() {
+                            details["hiddenFieldInstructions"] = json!({ "version": 1, "ranges": projection.hidden });
+                        }
+                    }
                     output.insert(block.id.clone(), details);
                 }
                 prepare(&block.children, note_id, story, fields, projections, output)?;
@@ -445,7 +530,7 @@ mod tests {
     fn field_reader_preserves_mapped_non_ascii_identity() {
         let mut reader = Reader { identities: HashMap::from([("office_field_v1_00000001".into(), "字段-α".into())]), ..Reader::default() };
         let xml = "<w:p><w:bookmarkStart w:name=\"office_field_v1_00000001\"/><w:fldSimple w:instr=\"DATE\"><w:r><w:t>2026</w:t></w:r></w:fldSimple></w:p>";
-        let mut projection = Projection { text: String::new(), offset: 0, spans: Vec::new(), note_reference_count: 0 };
+        let mut projection = Projection::default();
         reader.visit(&parse_xml(xml).unwrap(), xml, 0, &mut projection, &BTreeMap::new(), None, "").unwrap();
         assert_eq!(reader.fields[0].pending.id, "字段-α");
         assert_eq!(projection.text, "2026");

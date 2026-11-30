@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createSheetReplacePatches, findSheetMatches, nextSheetMatchIndex } from '../src/features/sheet-find-replace/sheet-find-replace.ts'
+import { createSheetReplacePatches, findSheetMatches, nextSheetMatchIndex, sheetFindIndexReader } from '../src/features/sheet-find-replace/sheet-find-replace.ts'
+import { querySheetFindMatches } from '../src/features/sheet-find-replace/sheet-find-query.ts'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 
@@ -69,6 +70,27 @@ test('replacement preserves formulas as formulas and does not replace cached for
   assert.deepEqual(patches.map(patch => [patch.key, patch.cell.formula, patch.cell.cachedValue]), [['B1', '=gamma+1', undefined]])
 })
 
+test('value search follows the Canvas locale and date system for formatted values and formula caches', () => {
+  const source = sheet('active', {
+    A1: { value: '1234.5', rawValue: 1234.5, rawNumberFormat: '0.00', displayValue: '1234.50' },
+    B1: { value: '0', rawValue: 0, rawNumberFormat: 'yyyy-mm-dd' },
+    C1: { value: '', formula: '=0', rawValue: 0, rawNumberFormat: 'yyyy-mm-dd' },
+    D1: { value: '', formula: '=1904-01-01', rawValue: null, displayValue: '=1904-01-01' },
+  })
+  const context = { date1904: true, region: 'de-DE' }
+  const formatted = query({ wholeCell: true, text: '1234,50' })
+  const result = findSheetMatches([source], 'active', formatted, [], false, context)
+  assert.deepEqual(result.map(match => [match.key, match.replaceable]), [['A1', false]])
+  assert.deepEqual(createSheetReplacePatches([source], result, formatted, true, -1), [])
+  const dates = findSheetMatches([source], 'active', query({ wholeCell: true, text: '1904-01-01' }), [], false, context)
+  assert.deepEqual(dates.map(match => [match.key, match.formula, match.replaceable]), [['B1', false, false], ['C1', true, false]])
+  const raw = query({ wholeCell: true, text: '1234.5', replacement: '1500' })
+  const rawHits = findSheetMatches([source], 'active', raw, [], false, context)
+  assert.deepEqual(createSheetReplacePatches([source], rawHits, raw, false, 0).map(patch => patch.cell.rawValue), ['1500'])
+  source.cells.A1.rawValue = 500
+  assert.deepEqual(createSheetReplacePatches([source], rawHits, raw, false, 0), [])
+})
+
 test('single replacement from an unmatched cell follows column-priority search order', () => {
   const sheets = [sheet('active', { A2: { value: 'alpha' }, B2: { value: 'alpha' } })]
   const columnQuery = query({ direction: 'column' })
@@ -113,4 +135,66 @@ test('view adapter preserves the explicit text type of a numeric replacement', (
   const updated = applyExcelWorkbookView(workbook, view)
   assert.equal(updated.sheets[0]?.cells['0:0']?.value, '13')
   assert.equal(typeof updated.sheets[0]?.cells['0:0']?.value, 'string')
+})
+
+test('batched find matches synchronous results and omits protected or subordinate merged cell content from the worker', async () => {
+  const cells = Object.fromEntries(Array.from({ length: 4200 }, (_, index) => [
+    `B${4200 - index}`, { value: index % 2 ? 'ALPHA' : 'Alpha partial' },
+  ]))
+  cells.A1 = { value: 'merged-anchor-secret' }; cells.A2 = { value: 'merged-subordinate-secret' }
+  cells.C1 = { value: 'alpha' }; cells.D1 = { value: 'another-subordinate-secret' }
+  const source = sheet('active', cells, {
+    rowCount: 4200, merges: ['A1:A2', 'C1:D1'],
+    rangeProtectionRules: [{ ownerUserId: 'owner', allowedUserIds: [], viewState: 'noOneElseCanView',
+      ranges: [{ startRow: 1, endRow: 1, startCol: 0, endCol: 0 }] }],
+  })
+  const request = { sheets: [source], activeSheetId: source.id, query: query({ direction: 'column', wholeCell: true }),
+    presentation: { userId: 'reader' } }
+  const progress = [], submitted = []
+  const compute = { submit(task, options) {
+    assert.equal(options.ownership, 'transfer')
+    assert.equal(task.params.wholeCell, true)
+    const needle = Buffer.from(task.queryBytes).toString('utf16le'), indices = []
+    for (let index = 0; index < task.params.rowCount; index++) {
+      const value = Buffer.from(task.textBytes.subarray(task.offsets[index], task.offsets[index + 1])).toString('utf16le')
+      assert.doesNotMatch(value, /secret/)
+      if (value === needle) indices.push(index)
+    }
+    submitted.push(task.params.rowCount)
+    return { promise: Promise.resolve({ documentId: options.documentId, modelRevision: options.modelRevision,
+      output: { kind: 'validationListQuery', total: indices.length, indices: Uint32Array.from(indices) } }) }
+  } }
+  const result = await querySheetFindMatches(request, { compute: () => compute, unitId: 'unit', baseRevision: 9,
+    signal: new AbortController().signal, onProgress: step => progress.push(step) })
+  assert.ok(submitted.length >= 3)
+  assert.equal(progress.at(-1).phase, 'ordering')
+  assert.equal(progress.at(-1).examined, Object.keys(cells).length)
+  assert.deepEqual(result, findSheetMatches([source], source.id, request.query, [], false, request.presentation))
+  const indexOf = sheetFindIndexReader(result, source.id, 'column', [source.id])
+  assert.equal(indexOf('C1'), result.length - 1)
+  assert.equal(indexOf('D1'), -1)
+  assert.equal(nextSheetMatchIndex(result, source.id, 'C1', 1, 'column'), 0)
+})
+
+test('cancelled and stale worksheet queries reject without producing retained matches', async () => {
+  const source = sheet('active', { A1: { value: 'ALPHA '.repeat(12_000) } })
+  const request = { sheets: [source], activeSheetId: source.id, query: query() }
+  for (const stale of [false, true]) {
+    const controller = new AbortController()
+    let submitted = false, resolve
+    const input = querySheetFindMatches(request, { unitId: 'unit', baseRevision: 5, signal: controller.signal,
+      assertCurrent: () => { if (stale && submitted) throw new Error('stale marker') },
+      compute: () => ({ submit(task) {
+        submitted = true
+        const promise = new Promise(done => { resolve = done })
+        queueMicrotask(() => {
+          if (!stale) controller.abort()
+          resolve({ documentId: 'unit', modelRevision: 5, output: { kind: 'validationListQuery', total: 1, indices: Uint32Array.of(0) } })
+        })
+        return { promise }
+      } }),
+    })
+    await assert.rejects(input, stale ? /stale marker/ : { code: 'COMPUTE_CANCELLED' })
+    assert.ok(submitted)
+  }
 })

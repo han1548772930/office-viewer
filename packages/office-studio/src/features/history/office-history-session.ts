@@ -10,7 +10,7 @@ export interface OfficeHistorySessionOptions {
   onProgress?: (progress: OfficeHistoryProgress) => void
 }
 type HistoryClient = Pick<OfficeServerClient, 'snapshot' | 'createJob' | 'job' | 'cancelJob' | 'jobResult'>
-interface Operation { unitId: string; controller: AbortController; job?: OfficeServerJob; generation: number }
+interface Operation { unitId: string; controller: AbortController; job?: OfficeServerJob; generation: number; ownsJob: boolean; cancelRequested?: boolean }
 
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -36,7 +36,11 @@ export class OfficeHistorySession {
   private disposed = false
   constructor(private readonly client: HistoryClient) {}
   private cancelJob(operation: Operation): void {
-    if (operation.job && ['queued', 'running'].includes(operation.job.status)) void this.client.cancelJob(operation.unitId, operation.job.jobId).catch(() => undefined)
+    if (operation.ownsJob && !operation.cancelRequested && operation.job?.unitId === operation.unitId
+      && ['queued', 'running'].includes(operation.job.status)) {
+      operation.cancelRequested = true
+      void this.client.cancelJob(operation.unitId, operation.job.jobId).catch(() => undefined)
+    }
   }
   cancel(): void {
     const operation = this.operation
@@ -52,7 +56,7 @@ export class OfficeHistorySession {
     const timeoutMs = options.timeoutMs ?? 120_000
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new RangeError('历史预览的超时预算无效。')
     this.cancel()
-    const operation: Operation = { unitId: request.unitId, controller: new AbortController(), generation: ++this.generation }
+    const operation: Operation = { unitId: request.unitId, controller: new AbortController(), generation: ++this.generation, ownsJob: request.jobId === undefined }
     this.operation = operation
     const signal = operation.controller.signal, abort = () => operation.controller.abort(options.signal?.reason)
     const timer = setTimeout(() => operation.controller.abort(new OfficeServerError('HISTORY_TIMEOUT', '历史预览超过本次时间预算，请重试。', 408, true)), timeoutMs)

@@ -1,10 +1,14 @@
 use crate::{ExportError, ExportWarning, xml};
 use office_io_common::conditional_format_xml;
-use office_io_common::sheet_validation_source::{MODEL_EXTENSION_URI, MODEL_NAMESPACE, ValidationSourceBudget, encode_model, projection_fingerprint, validate_saved_rules};
+use office_io_common::sheet_validation_source::{MODEL_EXTENSION_URI, MODEL_NAMESPACE, NATIVE_LIST_ALIAS_FIELD, ValidationSourceBudget, encode_model, projection_fingerprint, validate_saved_rules};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::conditional_formula::{FormulaAnchor, project_formula};
+
+#[path = "xlsx_validation_sources.rs"]
+mod sources;
+pub(super) use sources::prepare_list_sources;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +27,8 @@ pub(super) struct DataValidationInput {
     formula1: Option<String>,
     #[serde(default)]
     formula2: Option<String>,
+    #[serde(skip)]
+    native_list_alias: Option<String>,
     #[serde(default)]
     allow_blank: Option<bool>,
     #[serde(default)]
@@ -215,14 +221,17 @@ pub(super) fn write_xml(
         append_attr(&mut attrs, "prompt", rule.prompt.as_deref());
         out.push_str(&format!("<dataValidation{attrs}>"));
         let target = FormulaAnchor { row: rule.ranges[0].start_row, col: rule.ranges[0].start_col };
-        let formula1 = if rule.validation_type == "checkbox" {
+        let formula1 = if let Some(alias) = &rule.native_list_alias {
+            Some(alias.clone())
+        } else if rule.validation_type == "checkbox" {
             Some("\"TRUE,FALSE\"".to_owned())
         } else if matches!(rule.validation_type.as_str(), "list" | "listMultiple") {
             rule.formula1.as_deref().map(|formula| project_list_formula(formula, &rule.id, &sheet.name, warnings))
         } else {
             projected_formula(rule, rule.formula1.as_deref(), target)
         };
-        let formula2 = projected_formula(rule, rule.formula2.as_deref(), target);
+        let formula2 = (!matches!(rule.validation_type.as_str(), "list" | "listMultiple" | "checkbox"))
+            .then(|| projected_formula(rule, rule.formula2.as_deref(), target)).flatten();
         append_formula(&mut out, "formula1", formula1.as_deref());
         append_formula(&mut out, "formula2", formula2.as_deref());
         out.push_str("</dataValidation>");
@@ -259,6 +268,11 @@ fn snapshot_model(sheet: &super::SheetInput) -> Result<String, ExportError> {
     for (ordinal, rule) in rules.as_array_mut().ok_or_else(|| ExportError::invalid("Data validation snapshot is not an array"))?.iter_mut().enumerate() {
         if rule["id"].as_str().is_none_or(|id| id.trim().is_empty()) {
             rule["id"] = Value::String(format!("validation-{}-{}", sheet.id, ordinal + 1));
+        }
+        let object = rule.as_object_mut().ok_or_else(|| ExportError::invalid("Data validation is not an object"))?;
+        object.remove(NATIVE_LIST_ALIAS_FIELD);
+        if let Some(alias) = &sheet.data_validations[ordinal].native_list_alias {
+            object.insert(NATIVE_LIST_ALIAS_FIELD.into(), Value::String(alias.clone()));
         }
     }
     validate_saved_rules(&rules).map_err(ExportError::invalid)?;

@@ -1811,7 +1811,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
     let styles_xml = context.source_styles.styles_xml().map_err(ExportError::invalid)?;
     if let Some(glossary) = glossary {
-        glossary.write(context.package, &styles_xml, &numbering_xml, context.source_styles.theme_xml().is_some())?;
+        glossary.write(context.package, &styles_xml, &numbering_xml, context.source_styles.theme_xml())?;
     }
     context.package.add_xml("word/numbering.xml", NUMBERING_CONTENT_TYPE, numbering_xml)?;
     context.package.add_xml("word/styles.xml", STYLES_CONTENT_TYPE, styles_xml)?;

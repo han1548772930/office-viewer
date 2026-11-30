@@ -70,7 +70,8 @@ function normalizeCell(value: unknown): SpreadsheetCell {
       rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
       shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,
     },
-    metadata: { source: raw, ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
+    metadata: { source: raw, ...(typeof raw.hyperlinkTooltip === 'string' ? { hyperlinkTooltip: raw.hyperlinkTooltip } : {}),
+      ...normalizeWorkbookNativeFormula(raw.nativeFormula, { row, col, formula }) },
   }
   if (raw.directStyleProperties !== undefined) {
     const allowed = NATIVE_CELL_STYLE_PROPERTIES

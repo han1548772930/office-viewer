@@ -16,3 +16,7 @@
 ### 正文分页工作量
 
 Canvas 与异步输出准备使用原分页引擎按真实正文块边界处理，超过 8 ms 时让出浏览器事件循环。报告当前排版轮次已处理的正文块，各轮仍以实际脚注、尾注和页眉页脚收敛后的页结果作最终发布。旧会话、取消或超时于让出后阻止后续工作。同步消费者使用同一布局函数和结果。新增两条契约草稿，覆盖分页结果与同步调用一致、进度来自真实块以及替换会话后停止。单张超大表格或长段落内部的任务切分、物理页流式发布和总百分比仍待继续，8 ms 策略和真实长文档需要端到端测量。[分页引擎](../../packages/office-studio/src/features/document/layout/document-layout.ts) · [正文块分页](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) · [契约草稿](../../packages/office-studio/tests/document-statistics.contract.test.mjs)
+
+### 表格和长段落内部的让出
+
+大表的自动列宽测量和单元格正文/矩形排版按完成的物理格报告，长段按已经完成字素测量的 UTF-16 单位及已放置的物理行报告。正文候选与页源重排行使用同一处理路径。默认从 32 个格或行、4096 个 UTF-16 单位启用子阶段统计，段落测量每处理至少 512 单位提供一个让出位置。两条契约草稿分别覆盖单表测宽/测格及同源分页、长段中途取消。嵌套表和单个超大格内的同步测量、后续双向布局与复杂塑形循环、最终物理页流式发布和整文档总百分比仍待推进。现有阈值和用户输入时延待实际基准验证。[大表测量](../../packages/office-studio/src/features/document/layout/document-table-measurement.ts) · [字素度量](../../packages/office-studio/src/features/document/layout/document-text-layout.ts) · [草稿](../../packages/office-studio/tests/document-statistics.contract.test.mjs)

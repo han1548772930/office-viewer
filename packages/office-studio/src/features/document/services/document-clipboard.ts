@@ -18,7 +18,11 @@ import { documentRichClipboardHtml } from './document-clipboard-payload'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { projectDocumentClipboardTokenSources } from './document-clipboard-source'
 
-export interface DocumentClipboardData { text: string; html?: string }
+export interface DocumentClipboardData { text: string; html?: string; files?: File[]; imageBlocks?: DocumentBlock[] }
+
+export function isDocumentClipboardImageType(type: string): boolean {
+  return /^image\/(?:png|jpeg|webp|bmp|x-ms-bmp)$/i.test(type)
+}
 export function documentShapeClipboardPermissions(model:DocumentModel,shapeId:string,context:DocumentPermissionContext):{copy:boolean;cut:boolean}{
   const targets=documentShapePermissionTargets(model,shapeId),rules=model.permissionRules??[],copy=resolveDocumentPermission(rules,context,'view',targets).allowed&&resolveDocumentPermission(rules,context,'copy',targets).allowed
   return {copy,cut:copy&&resolveDocumentPermission(rules,context,'edit',targets).allowed}
@@ -166,7 +170,9 @@ export async function writeDocumentClipboard(clipboard: DocumentClipboardWriter,
 export function documentPasteCommand(data: DocumentClipboardData, plainText = false): DocumentCommand | undefined {
   if (plainText && data.text) return { id: 'doc.command.insert-text', text: data.text }
   const blocks = data.html ? blocksFromHtml(data.html) : []
-  if (!plainText && blocks.length) return { id: 'doc.command.paste-blocks', blocks }
+  if (!plainText && (blocks.length || data.imageBlocks?.length)) {
+    return { id: 'doc.command.paste-blocks', blocks: [...blocks, ...(data.imageBlocks ?? [])] }
+  }
   const text = data.text || (blocks.length ? blocks.map(blockPlainText).join('\n') : '')
   return text ? { id: 'doc.command.insert-text', text } : undefined
 }
@@ -176,10 +182,11 @@ export function documentTablePasteCommand(model: DocumentModel, selection: Docum
   mode: 'source' | 'destination' = 'source'): DocumentCommand | undefined {
   const view = selection.tableSelection
   if (!view) return documentPasteCommand(data, plainText)
-  if (data.html && !plainText) {
+  if ((data.html || data.imageBlocks?.length) && !plainText) {
     const command = documentPasteCommand(data)
     if (command?.id === 'doc.command.paste-blocks') return { ...command, tablePasteMode: mode }
   }
+  if (plainText && !data.html && !data.text && data.imageBlocks?.length) return { id: 'doc.command.paste-blocks', blocks: [] }
   const text = data.text || (data.html ? blocksFromHtml(data.html).map(blockPlainText).join('\n') : '')
   const values = documentTableValuesFromTsv(text)
   if (!values) return undefined
@@ -202,6 +209,8 @@ export function documentPasteSpecialCommand(
   if (mode === 'source') return documentPasteCommand(data)
 
   const sourceBlocks = data.html ? blocksFromHtml(data.html) : []
+  if (mode === 'text' && !data.html && !data.text && data.imageBlocks?.length) return { id: 'doc.command.paste-blocks', blocks: [] }
+  if (mode === 'destination' && data.imageBlocks) sourceBlocks.push(...data.imageBlocks)
   const blocks = applyDocumentPasteMode(sourceBlocks.length ? sourceBlocks : paragraphsFromPlainText(data.text), mode, destinationStyle, data.text)
   return blocks.length ? { id: 'doc.command.paste-blocks', blocks } : undefined
 }
@@ -237,8 +246,13 @@ export async function readDocumentClipboard(clipboard: DocumentClipboardReader, 
       for (const item of items) {
         if (item.types.includes('text/html') && data.html === undefined) data.html = await (await item.getType('text/html')).text()
         if (item.types.includes('text/plain') && !data.text) data.text = await (await item.getType('text/plain')).text()
+        const imageType = item.types.find(isDocumentClipboardImageType)
+        if (imageType) {
+          const blob = await item.getType(imageType)
+          ;(data.files ??= []).push(new File([blob], `pasted_image.${imageType.split('/')[1]}`, { type: imageType }))
+        }
       }
-      if (data.html || data.text) return data
+      if (data.html || data.text || data.files?.length) return data
     } catch {
       // Permission and browser support differ for read() and readText(); try the text contract too.
     }

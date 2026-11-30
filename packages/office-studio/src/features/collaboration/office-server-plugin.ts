@@ -79,6 +79,7 @@ export class OfficeServerPlugin implements Disposable {
   private disposed = false
   private readonly refreshGenerations = new Map<string, number>()
   private readonly historyLoads = new Map<string, Promise<void>>()
+  private readonly restoreRequests = new WeakMap<SyncUnitSession, Map<number, Parameters<OfficeServerClient['restore']>[1]>>()
   private identity?: Promise<{ userId: string; displayName: string }>
   constructor(readonly studio: OfficeStudio, private readonly options: OfficeServerPluginOptions,
     private readonly embeddingAncestors: readonly string[] = []) {
@@ -236,7 +237,7 @@ export class OfficeServerPlugin implements Disposable {
         },
         onEvents: (events, resyncRequired) => {
           const records = events.map(serverEvent)
-          if (resyncRequired || records.some(event => event?.type === 'presence' || event?.type === 'permissions')) this.units.get(unitId)?.presence.refresh()
+          if (resyncRequired || records.some(event => event?.type === 'presence' || event?.type === 'permissions' || event?.type === 'revision')) this.units.get(unitId)?.presence.refresh()
           const changed = records.flatMap(event => event?.type === 'embedding' && typeof event.embeddingId === 'string' ? [event.embeddingId] : [])
           if (resyncRequired || changed.length) this.state.markEmbeddingsChanged(unitId, changed, resyncRequired)
           this.notify(() => this.options.onEvents?.(unitId, events, resyncRequired))
@@ -590,8 +591,35 @@ export class OfficeServerPlugin implements Disposable {
     const session = this.session(unitId)
     if (!session) throw new OfficeServerError('SYNC_NOT_READY', '文档未连接后端。')
     await session.flush()
-    await this.client.restore(unitId, { requestId: crypto.randomUUID(), clientId: 'history-' + crypto.randomUUID(), sourceRevision: revision, baseServerRevision: session.state.serverRevision })
-    await session.synchronize(); await this.refresh(unitId)
+    if (this.session(unitId) !== session) throw new OfficeServerError('SYNC_NOT_READY', '恢复版本前文档连接已更换。')
+    const state = session.state
+    if (state.status !== 'ready' || state.pendingCount) throw new OfficeServerError('SYNC_NOT_READY', '请先同步尚未确认的编辑，再恢复历史版本。')
+    let requests = this.restoreRequests.get(session)
+    if (!requests) { requests = new Map(); this.restoreRequests.set(session, requests) }
+    const request = requests.get(revision) ?? {
+      requestId: crypto.randomUUID(), clientId: 'history-' + crypto.randomUUID(), sourceRevision: revision, baseServerRevision: state.serverRevision,
+    }
+    requests.set(revision, request)
+    const acknowledged = await this.client.restore(unitId, request).catch(error => {
+      if (error instanceof OfficeServerError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status) && !error.retryable
+        && requests.get(revision) === request) requests.delete(revision)
+      throw error
+    })
+    if (acknowledged.unitId !== unitId || acknowledged.transactionId !== request.requestId || acknowledged.clientId !== request.clientId
+      || acknowledged.baseServerRevision !== request.baseServerRevision || acknowledged.serverRevision <= request.baseServerRevision) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '历史恢复确认与已发送请求不一致。')
+    }
+    if (this.session(unitId) === session) {
+      await session.synchronize()
+      if (this.session(unitId) === session && session.state.serverRevision < acknowledged.serverRevision) await session.synchronize()
+      if (this.session(unitId) === session) {
+        if (session.state.serverRevision < acknowledged.serverRevision) {
+          throw new OfficeServerError('SYNC_NOT_READY', '服务端已恢复版本，本地尚未同步到该确认版本。', 0, true)
+        }
+        await this.refresh(unitId)
+      }
+    }
+    if (requests.get(revision) === request) requests.delete(revision)
   }
   async flush(unitId?: string): Promise<void> {
     this.current()

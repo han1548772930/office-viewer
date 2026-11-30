@@ -102,6 +102,7 @@ fn restore(
     let mut result = RestoredGlossary::default();
     let mut styles = None;
     let mut numbering = None;
+    let mut theme = None;
     if has_authored_entries {
         let part = source
             .parts
@@ -113,6 +114,8 @@ fn restore(
                 &mut styles
             } else if opc::relationship_is(&link.kind, "numbering") {
                 &mut numbering
+            } else if opc::relationship_is(&link.kind, "theme") {
+                &mut theme
             } else {
                 continue;
             };
@@ -123,7 +126,9 @@ fn restore(
                 return Err(ExportError::invalid("Invalid Word glossary resource owner"));
             }
         }
-        if styles.is_some() && styles == numbering {
+        if styles.is_some() && (styles == numbering || styles == theme)
+            || numbering.is_some() && numbering == theme
+        {
             return Err(ExportError::invalid(
                 "Word glossary styles and numbering require separate parts",
             ));
@@ -148,6 +153,9 @@ fn restore(
                 result.resources.numbering = Some(resource);
             }
         } else {
+            if theme.as_ref() == Some(&key) {
+                result.resources.original_theme = Some(resources::theme_fingerprint(&data)?);
+            }
             context
                 .package
                 .add_binary(output, &part.content_type, data)?;
@@ -483,7 +491,7 @@ impl PendingGlossary {
         package: &mut crate::opc::Package,
         styles: &str,
         numbering: &str,
-        has_document_theme: bool,
+        document_theme: Option<&str>,
     ) -> Result<(), ExportError> {
         let bytes = match self.document {
             GlossaryDocument::Original(bytes) => bytes,
@@ -498,8 +506,11 @@ impl PendingGlossary {
                     &mut parts.children[edited.first_authored..],
                     styles,
                     numbering,
+                    document_theme,
                 )?;
-                if has_document_theme && let Some(id) = edited.theme_relationship {
+                if document_theme.is_some()
+                    && let Some(id) = edited.theme_relationship
+                {
                     package.add_relationship(
                         Some(GLOSSARY_PART),
                         &id,

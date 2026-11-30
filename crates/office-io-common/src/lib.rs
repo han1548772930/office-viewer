@@ -12,6 +12,7 @@ pub mod conditional_format_xml;
 pub mod conditional_format_source;
 pub mod conditional_format_color;
 pub mod sheet_validation_source;
+pub mod sheet_rich_links;
 pub mod sheet_outline_source;
 pub mod sparkline_io;
 pub use sparkline_io::native as sparkline_native;

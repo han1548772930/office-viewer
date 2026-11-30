@@ -1,6 +1,7 @@
 import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncPath,
   type SyncPathSegment, type SyncRecord, type SyncValue } from './office-server-protocol'
 import { transformSyncTextMutations } from './sync-text-delta'
+import { rebaseLiteralSheetCells } from './sync-sheet-cells'
 import { originalSyncPath, readSyncValue, relocateSyncPath, syncAuthorId, syncMoveSource, syncPathPrefix, transformSyncMoveSequence, transformSyncStructure } from './sync-structural-mutations'
 
 const key = (value: string): SyncPathSegment => ({ kind: 'key', value })
@@ -263,7 +264,8 @@ export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: r
 /** Used by the same local history entry after remote updates. It never rewinds
  * a server revision or substitutes an earlier whole-document snapshot. */
 export function mergeSyncHistory(base: SyncRecord, target: SyncRecord, current: SyncRecord, transactionId: string): SyncRecord {
-  const original = diffSyncModels(base, target), changes = diffSyncModels(base, current)
-  const mutations = rebaseSyncMutations(original, changes, { clientId: 'local-history', transactionId }, { clientId: 'current-author', transactionId: 'confirmed-and-local' })
+  const original = diffSyncModels(base, target)
+  const mutations = rebaseLiteralSheetCells(base, current, original, syncEquivalent)
+    ?? rebaseSyncMutations(original, diffSyncModels(base, current), { clientId: 'local-history', transactionId }, { clientId: 'current-author', transactionId: 'confirmed-and-local' })
   return applySyncMutations(current, mutations)
 }

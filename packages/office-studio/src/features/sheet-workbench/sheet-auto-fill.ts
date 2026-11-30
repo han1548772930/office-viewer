@@ -3,6 +3,7 @@ import { DEFAULT_SHEET_COLUMN_COUNT, DEFAULT_SHEET_ROW_COUNT } from '../../domai
 import { cloneModel } from '../../domain/serialization.ts'
 import { validateSheetDataValidationChanges, type SheetValidationIssue } from '../sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../sheet-validation/validation-value-read.ts'
+import { copyWorkbookFormulaClock } from '../formula/workbook-formula-clock.ts'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { createSheetClipboardPastedCell } from './sheet-clipboard-cell.ts'
 import { sheetClipboardCellAt } from './sheet-clipboard-data.ts'
@@ -240,8 +241,8 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
       if (cell) sheet.cells[`${row}:${column}`] = clearSpreadsheetCellContent(cell)
       return false
     })
-    const validation = validateSheetDataValidationChanges({ ...workbook, sheets: workbook.sheets.map(item => item.id === sheetId ? sheet : item) },
-      sheetId, validationPositions, sheetValidationSourceReader(userId), options.region)
+    const candidate = copyWorkbookFormulaClock(workbook, { ...workbook, sheets: workbook.sheets.map(item => item.id === sheetId ? sheet : item) })
+    const validation = validateSheetDataValidationChanges(candidate, sheetId, validationPositions, sheetValidationSourceReader(userId), options.region)
     result.issues = validation.issues
     if (validation.blocked) return { target, result: { ...result, applyType: effectiveType, issues: validation.issues,
       supportsSeries: patterns.some(pattern => pattern.supportsSeries), reason: 'validation' } }

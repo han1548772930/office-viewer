@@ -14,6 +14,18 @@ import type { DocumentBidiParagraph, DocumentTextDirection } from './document-bi
 import type { DocumentShapedCluster, DocumentShapedText, DocumentShapingContext } from './document-shaped-text'
 import type { DocumentMathVector } from '../latex/latex-mathjax-types'
 
+export interface DocumentPaginationProgress {
+  completed: number
+  total: number
+  phase?: 'table-widths' | 'table-cells' | 'paragraph-text' | 'paragraph-lines'
+}
+
+export function completeDocumentLayout<T>(steps: Generator<DocumentPaginationProgress, T>): T {
+  for (let step = steps.next(); ; step = steps.next()) {
+    if (step.done) return step.value
+  }
+}
+
 export interface LayoutRect { x: number; y: number; width: number; height: number }
 export interface LayoutFlowLocation { sectionId: string; sectionFragment: number; column: number }
 export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middleDots'

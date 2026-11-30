@@ -4,6 +4,7 @@ import { COMPUTE_LIMITS, type ComputeMetrics, type ComputeProgress } from '../..
 import type { ValidationListQueryTask } from '../../compute/validation-list-query-protocol.ts'
 import { estimateValidationListQueryMemory } from '../../compute/validation-list-query-tasks.ts'
 import { readValidationListQueryOutput } from '../../compute/validation-list-query-results.ts'
+import { writeUtf16LE } from '../../compute/utf16-le.ts'
 import type { SheetValidationListOption } from './validation-list-input.ts'
 
 export interface SheetValidationListQueryProgress {
@@ -49,13 +50,6 @@ async function yieldAndCheck(guard: SheetValidationListQueryGuard): Promise<void
   await new Promise<void>(resolve => setTimeout(resolve, 0))
   assertCurrent(guard)
 }
-function encodeUnits(value: string, bytes: Uint8Array, offset: number, start: number, end: number): void {
-  for (let index = start; index < end; index++) {
-    const unit = value.charCodeAt(index), position = offset + index * 2
-    bytes[position] = unit & 255; bytes[position + 1] = unit >>> 8
-  }
-}
-
 /** Small queries preserve the original UI's case-fold/substring/order contract.
  * Large queries use the same folded strings at the explicit locale boundary,
  * while Rust owns matching and windows. The threshold is provisional until the
@@ -101,7 +95,7 @@ export async function prepareSheetValidationListQuery(options: readonly SheetVal
   for (let index = 0; index < count; index++) {
     const label = folded[index]!
     for (let start = 0; start < label.length; start += 32_768) {
-      encodeUnits(label, packed, offsets[index]!, start, Math.min(label.length, start + 32_768))
+      writeUtf16LE(label, packed, offsets[index]!, start, Math.min(label.length, start + 32_768))
       if (label.length > 32_768) { yieldCount++; await yieldAndCheck(guard) }
     }
     if ((index + 1) % 1024 === 0) {
@@ -128,7 +122,7 @@ export async function querySheetValidationList(source: PreparedSheetValidationLi
   if (estimateValidationListQueryMemory(params).estimatedPeakBytes > maximum) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '列表查询超过内存预算')
   const queryBytes = new Uint8Array(folded.length * 2)
   for (let first = 0; first < folded.length; first += 32_768) {
-    encodeUnits(folded, queryBytes, 0, first, Math.min(folded.length, first + 32_768))
+    writeUtf16LE(folded, queryBytes, 0, first, Math.min(folded.length, first + 32_768))
     if (folded.length > 32_768) await yieldAndCheck(context)
   }
   const task: ValidationListQueryTask = { kind: 'validationListQuery', offsets: source.offsets, textBytes: source.textBytes, queryBytes, params }

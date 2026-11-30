@@ -574,6 +574,26 @@ test.each(['classic', 'grid'])('%s single replacement from an unmatched sheet fo
   assert.deepEqual((await snapshot()).sheets[0].cells, before.sheets[0].cells); assert.deepEqual((await snapshot()).sheets[1].cells, {})
 })
 
+test('Find All lists workbook hits and jumps across sheets without editing content', async () => {
+  await page.evaluate(() => window.rangeEditorFixture.seed('find-workbook'))
+  await select('A1')
+  await page.getByRole('tab', { name: '数据', exact: true }).click(); await command('sheet.operation.find')
+  const panel = page.getByRole('search'), query = panel.getByRole('textbox', { name: '查找', exact: true })
+  await query.fill('alpha')
+  await panel.getByRole('combobox', { name: '查找范围', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('工作簿', { exact: true }).click()
+  await expect(panel).toContainText('2 个匹配项')
+  await panel.getByRole('button', { name: '查找全部', exact: true }).click()
+  const results = panel.getByRole('region', { name: '查找结果' })
+  const first = results.getByRole('button', { name: '前表!A1 alpha' }), last = results.getByRole('button', { name: '后表!A1 alpha' })
+  await expect(first).toBeFocused(); await first.press('End'); await expect(last).toBeFocused(); await last.press('Enter')
+  await expect(last).toHaveAttribute('aria-current', 'true')
+  assert.equal((await snapshot()).activeSheetId, 'find-after')
+  assert.equal((await history()).undo, 0)
+  await query.fill('no longer a match')
+  await expect(results).toBeHidden()
+})
+
 test.each(['classic', 'grid'])('%s hyperlinks use the active range for restrictions and labels through history and internal reopen', async variant => {
   await page.evaluate(value => { window.rangeEditorFixture.seed('hyperlink-selection'); window.rangeEditorFixture.appearance(false, value) }, variant)
   const before = await snapshot()

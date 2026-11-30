@@ -8,6 +8,9 @@ const common = {
   'sheet.find.formula': 'Formula', 'sheet.find.case-sensitive': 'Match case', 'sheet.find.whole-cell': 'Match entire cell',
   'sheet.find.replace-error': 'Replace failed', 'sheet.find.replaced-all': 'Replaced {count} matches',
   'sheet.find.replaced-one': 'Replaced 1 match',
+  'sheet.find.all': 'Find All', 'sheet.find.results': 'Find results', 'sheet.find.scanning': 'Scanned {count} cells',
+  'sheet.find.ordering': 'Ordering matches', 'sheet.find.cancel-search': 'Cancel find', 'sheet.find.cancelled': 'Find cancelled',
+  'sheet.find.memory-limit': 'The search exceeds the current memory limit', 'sheet.find.failed': 'The search could not finish',
 }
 
 export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
@@ -118,6 +121,9 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': 'Phân biệt chữ hoa chữ thường', 'sheet.find.whole-cell': 'Khớp toàn bộ ô', 'sheet.find.replace-error': 'Không thể thay thế', 'sheet.find.replaced-all': 'Đã thay thế {count} kết quả', 'sheet.find.replaced-one': 'Đã thay thế 1 kết quả',
   },
   'zh-CN': {
+    'sheet.find.all': '查找全部', 'sheet.find.results': '查找结果', 'sheet.find.scanning': '已扫描 {count} 个单元格',
+    'sheet.find.ordering': '正在排列结果', 'sheet.find.cancel-search': '取消查找', 'sheet.find.cancelled': '查找已取消',
+    'sheet.find.memory-limit': '查找超出当前内存限制', 'sheet.find.failed': '查找未能完成',
     'sheet.find.find': '查找', 'sheet.find.find-placeholder': '查找内容', 'sheet.find.match-count': '{count} 个匹配项', 'sheet.find.enter-query': '输入查找内容',
     'sheet.find.previous-match': '上一个匹配项', 'sheet.find.next-match': '下一个匹配项', 'sheet.find.close': '关闭查找和替换', 'sheet.find.replace-placeholder': '替换为',
     'sheet.find.replace': '替换', 'sheet.find.replace-all': '全部替换', 'sheet.find.scope': '查找范围', 'sheet.find.current-sheet': '当前工作表', 'sheet.find.workbook': '工作簿',
@@ -125,6 +131,9 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '区分大小写', 'sheet.find.whole-cell': '匹配整个单元格', 'sheet.find.replace-error': '替换失败', 'sheet.find.replaced-all': '已替换 {count} 个匹配项', 'sheet.find.replaced-one': '已替换 1 个匹配项',
   },
   'zh-HK': {
+    'sheet.find.all': '尋找全部', 'sheet.find.results': '尋找結果', 'sheet.find.scanning': '已掃描 {count} 個儲存格',
+    'sheet.find.ordering': '正在排列結果', 'sheet.find.cancel-search': '取消尋找', 'sheet.find.cancelled': '尋找已取消',
+    'sheet.find.memory-limit': '尋找超出目前的記憶體限制', 'sheet.find.failed': '未能完成尋找',
     'sheet.find.find': '尋找', 'sheet.find.find-placeholder': '尋找內容', 'sheet.find.match-count': '{count} 個相符項目', 'sheet.find.enter-query': '輸入尋找內容',
     'sheet.find.previous-match': '上一個相符項目', 'sheet.find.next-match': '下一個相符項目', 'sheet.find.close': '關閉尋找及取代', 'sheet.find.replace-placeholder': '取代為',
     'sheet.find.replace': '取代', 'sheet.find.replace-all': '全部取代', 'sheet.find.scope': '尋找範圍', 'sheet.find.current-sheet': '目前工作表', 'sheet.find.workbook': '活頁簿',
@@ -132,6 +141,9 @@ export const sheetFindReplaceLocales: Record<string, Record<string, string>> = {
     'sheet.find.case-sensitive': '區分大小寫', 'sheet.find.whole-cell': '符合整個儲存格', 'sheet.find.replace-error': '取代失敗', 'sheet.find.replaced-all': '已取代 {count} 個相符項目', 'sheet.find.replaced-one': '已取代 1 個相符項目',
   },
   'zh-TW': {
+    'sheet.find.all': '尋找全部', 'sheet.find.results': '尋找結果', 'sheet.find.scanning': '已掃描 {count} 個儲存格',
+    'sheet.find.ordering': '正在排列結果', 'sheet.find.cancel-search': '取消尋找', 'sheet.find.cancelled': '尋找已取消',
+    'sheet.find.memory-limit': '尋找超出目前的記憶體限制', 'sheet.find.failed': '未能完成尋找',
     'sheet.find.find': '尋找', 'sheet.find.find-placeholder': '尋找內容', 'sheet.find.match-count': '{count} 個相符項目', 'sheet.find.enter-query': '輸入尋找內容',
     'sheet.find.previous-match': '上一個相符項目', 'sheet.find.next-match': '下一個相符項目', 'sheet.find.close': '關閉尋找與取代', 'sheet.find.replace-placeholder': '取代為',
     'sheet.find.replace': '取代', 'sheet.find.replace-all': '全部取代', 'sheet.find.scope': '尋找範圍', 'sheet.find.current-sheet': '目前工作表', 'sheet.find.workbook': '活頁簿',
