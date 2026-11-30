@@ -147,7 +147,11 @@ function onOutsidePointer(event: PointerEvent) {
   const target = event.target instanceof Element ? event.target : null
   if (props.open && !panel.value?.contains(event.target as Node) && !target?.closest('.sheet-context-menu__submenu')) close()
 }
-function onViewportChange() { if (props.open) close() }
+function onViewportChange(event: Event) {
+  const target = event.target
+  if (target instanceof Element && (panel.value?.contains(target) || target.closest('.sheet-context-menu__submenu'))) return
+  if (props.open) close()
+}
 
 watch(() => [props.open, props.x, props.y] as const, async ([open]) => {
   if (!open) return

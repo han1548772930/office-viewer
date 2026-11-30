@@ -152,7 +152,7 @@ function openStory(location: { sectionId: string; story: DocumentStoryKey }, poi
   if (!DOCUMENT_STORY_KEYS.includes(location.story) || !document.value) return
   host.value = { kind: 'story', sectionId: location.sectionId, story: location.story }
   const target = point ?? (scopedDocument.value && textTargets(scopedDocument.value)[0])
-  if (target) selection.value = collapsedSelection({ ...target, offset: 'offset' in target ? target.offset : 0 })
+  if (target) selection.value = collapsedSelection({ ...target, offset: 'offset' in target && typeof target.offset === 'number' ? target.offset : 0 })
 }
 function navigateNote(request: DocumentNoteCanvasNavigationRequest): void {
   if (!document.value) return
@@ -164,7 +164,7 @@ function navigateNote(request: DocumentNoteCanvasNavigationRequest): void {
   } else {
     host.value = { kind: 'note', noteKind: request.kind, noteId: request.noteId }
     const target = request.point ?? (scopedDocument.value && textTargets(scopedDocument.value)[0])
-    if (target) selection.value = collapsedSelection({ ...target, offset: 'offset' in target ? target.offset : 0 })
+    if (target) selection.value = collapsedSelection({ ...target, offset: 'offset' in target && typeof target.offset === 'number' ? target.offset : 0 })
   }
   void nextTick(() => documentCanvas.value?.scrollToBlock(selection.value.focus.cellBlockId ?? selection.value.focus.blockId))
 }
@@ -210,7 +210,7 @@ watch(() => props.location, async location => {
     <Alert v-if="error" type="error" :message="error" show-icon closable @close="error = ''" />
     <Form layout="inline" class="history-canvas-controls">
       <FormItem v-if="workbook" label="工作表"><Select v-model:value="sheetId" :options="readableSheets.map(item => ({ value: item.id, label: item.name + (worksheetHiddenState(item) === 1 ? '（隐藏）' : '') }))" :style="{ minWidth: '150px' }" /></FormItem>
-      <FormItem v-else label="内容区"><Select :value="hostValue" :options="hostOptions" :style="{ minWidth: '180px' }" @update:value="chooseHost" /></FormItem>
+      <FormItem v-else label="内容区"><Select :value="hostValue" :options="hostOptions" :style="{ minWidth: '180px' }" @update:value="value => { if (typeof value === 'string') chooseHost(value) }" /></FormItem>
       <Tag>版本 {{ revision }} · 只读</Tag>
     </Form>
     <Form v-if="slicerData.controls.value.length" layout="inline" class="history-canvas-controls">

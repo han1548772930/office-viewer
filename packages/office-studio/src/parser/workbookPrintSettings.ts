@@ -21,7 +21,7 @@ export interface WorkbookPrintImportPayload {
   retainedAuthors?: SheetPrintSettings[]
 }
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
-const invalid = (): never => { throw new Error('SHEET_PRINT_SOURCE_INVALID: 工作表打印来源或身份映射无效。') }
+function invalid(): never { throw new Error('SHEET_PRINT_SOURCE_INVALID: 工作表打印来源或身份映射无效。') }
 function base64(value: string): boolean {
   if (value.length % 4 || /[^A-Za-z0-9+/=]/.test(value)) return false
   const first = value.indexOf('=')

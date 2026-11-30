@@ -7,6 +7,9 @@ import { documentTextFieldRanges, setDocumentTextFields, remapDocumentTextFieldI
   transformDocumentTextFieldsForBlockRangeEdit } from '../src/features/document/model/document-text-fields.ts'
 import { documentFieldInstructionPacket } from '../src/features/document/model/document-field-instruction-packet.ts'
 import { projectDocumentClipboardTextRanges } from '../src/features/document/services/document-clipboard-ranges.ts'
+import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
 
 function fixture() {
   const model = createBlankDocument()
@@ -27,6 +30,37 @@ test('cross-paragraph code retains its positions without contributing to visible
   assert.equal(range.absoluteEnd - range.absoluteStart, 3)
   assert.deepEqual(packet(model).parts.map(part => part.blockId), ['p0', 'p1'])
   assert.equal(model.blocks.map(block => block.runs.map(run => run.text).join('')).join('\n'), 'Before \n\nyes after')
+})
+
+test('native nested caches are hidden before Facade editing and retain literal packets through history and reopening', () => {
+  const source = fixture(), field = source.blocks[2].metadata.documentTextFields.fields[0]
+  field.metadata.source.instructionPacket.parts[0].xml = '<w:r><w:instrText>IF </w:instrText><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/><w:instrText> = 1 </w:instrText></w:r>'
+  const raw = ['Before 1', '', 'yes after'].map((text, index) => ({ id: `p${index}`, type: 'paragraph', content: text,
+    details: { kind: 'paragraph', style: {}, inlines: [{ type: 'text', text, start: 0, end: text.length, style: {} }],
+      ...(index === 0 ? { hiddenFieldInstructions: { version: 1, ranges: [[7, 8]] } } : {}),
+      ...(index === 2 ? { documentTextFields: source.blocks[2].metadata.documentTextFields } : {}) } }))
+  const envelope = { schemaVersion: 1, parserVersion: 'fixture', format: 'docx', fileName: 'nested.docx', size: 1, model: 'document',
+    diagnostics: {}, payload: { modelType: 'document', data: { documentId: 'nested-native-cache', blocks: raw } } }
+  const before = structuredClone(envelope), model = normalizeDocument(envelope)
+  assert.deepEqual(envelope, before)
+  assert.equal(model.blocks.map(block => block.runs.map(run => run.text).join('')).join('\n'), 'Before \n\nyes after')
+  assert.equal(packet(model).begin.offset, 7)
+  const studio = new OfficeStudio({ document: model }); studio.activateDocument(model.id)
+  let reopened
+  try {
+    const document = new FDocument(studio, model.id), selection = { anchor: { blockId: 'p0', offset: 0 }, focus: { blockId: 'p0', offset: 0 } }
+    document.setInputSelection(selection)
+    assert.equal(document.executeCommand({ id: 'doc.command.insert-text', text: '\u4e2d\u{1f600}' }, selection).changed, true)
+    assert.equal(packet(document.getModel()).begin.offset, 10)
+    assert.equal(document.undo(), true)
+    assert.equal(document.getText(), 'Before \n\nyes after')
+    assert.equal(document.redo(), true)
+    reopened = new OfficeStudio({ document: document.save() })
+    const actual = reopened.getDocumentModel(model.id)
+    assert.equal(actual.blocks.map(block => block.runs.map(run => run.text).join('')).join('\n'), '\u4e2d\u{1f600}Before \n\nyes after')
+    assert.equal(packet(actual).begin.offset, 10)
+    assert.equal(packet(actual).parts[0].xml, field.metadata.source.instructionPacket.parts[0].xml)
+  } finally { reopened?.dispose(); studio.dispose() }
 })
 
 test('editing an earlier paragraph shifts the retained delimiter and preserves the instruction XML', () => {

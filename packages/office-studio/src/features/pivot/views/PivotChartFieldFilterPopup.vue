@@ -8,10 +8,10 @@ import { pivotChartDateConditionFilter, pivotChartLabelConditionFilter, type Piv
   type PivotChartFieldConditionsDraft, type PivotChartLabelConditionDraft } from '../services/pivot-chart-field-filter-condition.ts'
 import PivotChartFieldConditionEditor from './PivotChartFieldConditionEditor.vue'
 
-const props = defineProps<{ field: PivotChartFieldButton; draft?: PivotChartFieldFilterDraft; readable: boolean;
+const props = withDefaults(defineProps<{ field: PivotChartFieldButton; draft?: PivotChartFieldFilterDraft; readable: boolean;
   conditions?: PivotChartFieldConditionsDraft; loading?: boolean; busy?: boolean; disabled?: boolean; navigationDisabled?: boolean;
   composing?: boolean; error?: string; stale?: boolean; subjectLabel?: string; testId?: string; showSort?: boolean;
-  showClearSort?: boolean; showManagement?: boolean }>()
+  showClearSort?: boolean; showManagement?: boolean }>(), { showSort: true, showClearSort: true, showManagement: true })
 const emit = defineEmits<{
   search: [value: string]
   select: [key: string, checked: boolean]
@@ -64,6 +64,9 @@ function changePage(value: number): void { if (!browseDisabled.value) page.value
 function setMode(value: 'members' | 'date' | 'label'): void { if (!browseDisabled.value) { mode.value = value; focusFirst() } }
 function select(key: string, value: unknown): void { if (typeof value === 'boolean') emit('select', key, value) }
 function selectAll(value: unknown): void { if (typeof value === 'boolean') emit('select-all', value) }
+function composingSearch(event: Event): void {
+  if (props.composing && event.target instanceof HTMLInputElement) emit('search', event.target.value)
+}
 function focusFirst(): void {
   const request = ++focusGeneration, id = props.field.fieldId
   void nextTick(() => {
@@ -109,7 +112,7 @@ onScopeDispose(() => { disposed = true; focusGeneration++ })
           <Button v-if="showClearSort !== false" size="small" :disabled="navigationDisabled || !field.field.sort" :aria-label="`清除${subject}字段排序`" @click="emit('action', 'clearSort')"><RotateCcw :size="14" />清除排序</Button>
         </div>
         <FormItem label="搜索标签"><Input :value="draft?.search ?? ''" :aria-label="`搜索${subject}筛选标签`" :disabled="inputDisabled" allow-clear
-          @update:value="emit('search', $event)"><template #prefix><Search :size="14" aria-hidden="true" /></template></Input></FormItem>
+          @input.capture="composingSearch" @update:value="emit('search', $event)"><template #prefix><Search :size="14" aria-hidden="true" /></template></Input></FormItem>
         <FormItem :label="null"><Checkbox :checked="all" :indeterminate="!all && selected.size + partial.size > 0" :disabled="navigationDisabled || !draft?.items.length"
           @update:checked="selectAll">全选所有项目</Checkbox></FormItem>
         <div class="field-members" :aria-busy="loading">

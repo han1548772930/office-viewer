@@ -8,6 +8,7 @@ import { sheetCellFontValues } from '../src/features/sheet-workbench/sheet-cell-
 import { formatSheetCellRichTextRange, readSheetCellInlineFormats, replaySheetCellInlineFormats, SheetCellInlineFormatDraft } from '../src/features/sheet-workbench/sheet-cell-inline-format.ts'
 import { planSheetCellInlineFontFormat, planSheetCellInlineStyle } from '../src/features/sheet-workbench/sheet-cell-inline-format-command.ts'
 import { planSheetCellInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
 // Draft: model, operation and input-commit contracts; not executed.
 const defaults = { region: 'en-US', currentYear: 2026, userId: 'local-user' }
@@ -137,7 +138,7 @@ test('direct styles preserve raw text, forced-string types, display, number form
     const before = structuredClone(cell)
     const plan = planSheetCellInlineStyle(book, { unitId: book.id, sheetId: book.sheets[0].id, row: 0, column: 0, start: 0, end: 1, style: { italic: true, color: '#aabbcc' } }, defaults)
     assert.equal(plan.result.changed, true)
-    assert.deepEqual({ ...plan.cell, richText: before.richText }, before)
+    assert.deepEqual({ ...plan.cell, richText: before.richText }, { ...before, richText: before.richText })
     assert.equal(plan.cell.richText.map(run => run.text).join(''), value)
     assert.deepEqual(cell, before)
   }
@@ -160,7 +161,7 @@ test('font step buttons and fixed aliases use the selected run size and preserve
     ['sheet.command.decrease-font-size', 9], ['sheet.command.set-range-font-decrease', 9],
   ]) {
     const book = sample('abcd'), cell = book.sheets[0].cells['0:0']
-    cell.style.font.size = 31
+    setSheetCellStyleProperties(cell, { font: { size: 31 } })
     cell.richText = [{ id: 'left', text: 'ab', font: { size: 20 } }, { id: 'right', text: 'cd', font: { size: 10, italic: true } }]
     const before = structuredClone(book), input = editInput(book)
     const operation = planSheetCellInlineFontFormat(book, { ...input, commandId, selection: { start: 2, end: 3 } }, defaults)

@@ -14,7 +14,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row = 0, column = 0, endRow = row, endCol = column) => ({ startRow: row, endRow, startCol: column, endCol })
 function host(configure = () => {}) {
@@ -120,7 +120,7 @@ test.each(['history', 'same-ID model', 'rule edit', 'unrelated content'])('%s ch
     const owner = h.show()
     if (kind === 'history') h.studio.editor.history.clear(h.state.model.id)
     else if (kind === 'same-ID model') h.studio.editor.workbook.replace(cloneModel(h.current()))
-    else if (kind === 'rule edit') h.current().sheets[0].dataValidations[0].metadata.showTime = false
+    else if (kind === 'rule edit') h.studio.commitWorkbook(h.state.model.id, 'External rule edit', draft => { draft.sheets[0].dataValidations[0].metadata.showTime = false })
     else h.book.getActiveSheet().getRange('H10').setValue('External')
     await nextTick(); assert.equal(h.open.value, false); assert.equal(h.controller.context.value, undefined)
     assert.equal(owner.submit({ action: 'remove', ruleId: 'list' }).accepted, false); owner.closed(); await nextTick(); assert.deepEqual(h.focused, [])

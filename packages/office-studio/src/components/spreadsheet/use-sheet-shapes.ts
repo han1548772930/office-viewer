@@ -35,7 +35,7 @@ export function useSheetShapes(context: Context) {
   const smartArtOwner = shallowRef<NonNullable<typeof textOwner.value>>()
   let controller: AbortController | undefined
   const smartArtCompute=new SheetSmartArtComputeService()
-  const model = () => context.studio()?.getWorkbookModel(context.workbook().id) ?? applyExcelWorkbookView(createBlankWorkbook(context.workbook().name), context.workbook()),
+  const model = () => context.studio()?.getWorkbookModel(context.workbook().id ?? '') ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()),
     shape = computed(() => { const sheet = context.workbook().sheets.find(sheet => sheet.id === context.sheetId()); return sheet?.shapes?.find(shape => shape.id === targetId.value) }),
     selectedShape = computed(() => context.selected().length === 1 && context.selected()[0]?.kind === 'shape' ? context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes?.find(shape => shape.id === context.selected()[0]!.id) : undefined),
     shapes = computed(() => context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes ?? []),

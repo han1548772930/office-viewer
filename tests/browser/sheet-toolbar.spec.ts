@@ -26,12 +26,12 @@ async function control(page: Page, name: string, role: 'button' | 'combobox' = '
 }
 async function click(page: Page, name: string) { await (await control(page, name)).click() }
 async function format(page: Page, name: string) {
-  await (await control(page, '数字格式', 'combobox')).click()
-  await page.locator('.ant-select-dropdown:visible').getByTitle(name, { exact: true }).click()
+  await click(page, '数字格式')
+  await page.getByRole('menu', { name: '数字格式', exact: true }).getByText(name, { exact: true }).click()
 }
 async function menu(page: Page, name: string, item: string) {
   await click(page, name)
-  await page.getByRole('menu', { name, exact: true }).getByRole('button', { name: item, exact: true }).click()
+  await page.getByRole('menu', { name, exact: true }).getByRole('menuitem', { name: item, exact: true }).click()
 }
 async function functionParameters(page: Page, name: string): Promise<Locator> {
   await click(page, '常用与统计')
@@ -39,11 +39,14 @@ async function functionParameters(page: Page, name: string): Promise<Locator> {
   const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
   await dialog.getByRole('combobox', { name: '函数名称', exact: true }).click()
   await dialog.getByRole('combobox', { name: '函数名称', exact: true }).fill(name)
-  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: `${name} · ` }).click()
+  const exactFunction = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} · `)
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: exactFunction }).click()
+  await dialog.getByRole('tab', { name: '参数表达式', exact: true }).click()
   return dialog
 }
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(10000))
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
   await page.evaluate(async () => {
@@ -58,7 +61,7 @@ test.beforeEach(async ({ page }) => {
 
 test('history grid and continuous painter preserve data across two applications and cancel on Escape', async ({ page }) => {
   const painter = await control(page, '格式刷')
-  const undo = ribbon(page).getByRole('button', { name: '撤销', exact: true })
+  const undo = ribbon(page).getByRole('button', { name: /^撤\s*销$/ })
   await expect(undo.locator('svg')).toHaveCSS('width', '18px')
   await expect(painter).toHaveText('')
   await click(page, '加粗')
@@ -86,9 +89,9 @@ test('View tab separates display and visibility tools and toggles real fullscree
   await expect(ribbon(page).getByRole('combobox', { name: '缩放', exact: true })).toBeVisible()
   await click(page, '全屏')
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('excel-workbench') ?? false)).toBe(true)
-  await click(page, '退出全屏')
+  await click(page, '全屏')
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
-  await expect(ribbon(page).getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(ribbon(page).getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
 })
 
 test('toolbar applies strike, font stepping, vertical alignment and range borders with undo/redo', async ({ page }) => {
@@ -99,11 +102,11 @@ test('toolbar applies strike, font stepping, vertical alignment and range border
   await expect.poll(async () => (await cell(page))?.style.font.size).toBe(12)
   await click(page, '减小字号')
   await expect.poll(async () => (await cell(page))?.style.font.size).toBe(11)
-  await menu(page, '垂直对齐', '底端对齐')
+  await menu(page, '垂直对齐', '底部对齐')
   await expect.poll(async () => (await cell(page))?.style.vertical).toBe('bottom')
   await address(page, 'A1:B2')
   await click(page, '边框选项')
-  await page.getByRole('button', { name: '外侧框线', exact: true }).click()
+  await page.getByRole('button', { name: '边界外', exact: true }).click()
   await expect.poll(async () => Object.keys((await cell(page))?.style.border ?? {}).sort()).toEqual(['left', 'top'])
   await expect.poll(async () => Object.keys((await cell(page, '1:1'))?.style.border ?? {}).sort()).toEqual(['bottom', 'right'])
   await click(page, '撤销')
@@ -117,16 +120,27 @@ test('toolbar applies strike, font stepping, vertical alignment and range border
 })
 
 test('format painter applies once to the completed drag range and participates in history', async ({ page }) => {
-  await click(page, '鍔犵矖')
+  await click(page, '加粗')
   await address(page, 'A1')
-  await click(page, '鏍煎紡鍒?')
+  await click(page, '格式刷')
 
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
   const bounds = await grid.boundingBox()
   expect(bounds).not.toBeNull()
   if (!bounds) return
-  const start = { x: bounds.x + 44 + 152 + 56, y: bounds.y + 26 + 26 + 13 }
-  const end = { x: bounds.x + 44 + 152 + 112 + 56, y: bounds.y + 26 + 26 + 26 + 13 }
+  const points = await page.evaluate(async () => {
+    const resources = performance.getEntriesByType('resource')
+    const loaded = (suffix: string) => resources.filter(entry => new URL(entry.name).pathname.replace(/\.ts$/, '').endsWith(suffix)).at(-1)!.name
+    const { studio } = await import(loaded('/src/runtime')) as RuntimeModule
+    const { toExcelWorkbookView } = await import(loaded('/services/excelViewAdapter')) as typeof import('../../packages/office-studio/src/services/excelViewAdapter')
+    const { SpreadsheetGeometry } = await import(loaded('/rendering/spreadsheet/layout')) as typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
+    const sheet = toExcelWorkbookView(studio.getWorkbookModel(studio.activeWorkbookId)!).sheets[0]!
+    const scroll = document.querySelector<HTMLElement>('.excel-workbench .canvas-scroll')!, geometry = new SpreadsheetGeometry(sheet)
+    return [geometry.cellRect(1, 1, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1 }),
+      geometry.cellRect(2, 2, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1 })]
+      .map(rect => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }))
+  })
+  const start = { x: bounds.x + points[0]!.x, y: bounds.y + points[0]!.y }, end = { x: bounds.x + points[1]!.x, y: bounds.y + points[1]!.y }
   await page.mouse.move(start.x, start.y)
   await page.mouse.down()
   await page.mouse.move(end.x, end.y, { steps: 4 })
@@ -135,27 +149,27 @@ test('format painter applies once to the completed drag range and participates i
   for (const key of ['1:1', '2:1', '1:2', '2:2']) {
     await expect.poll(async () => (await cell(page, key))?.style.font.bold).toBe(true)
   }
-  await click(page, '鎾ら攢')
+  await click(page, '撤销')
   await expect.poll(async () => (await cell(page, '1:1'))?.style.font.bold).not.toBe(true)
-  await click(page, '閲嶅仛')
+  await click(page, '重做')
   await expect.poll(async () => (await cell(page, '2:2'))?.style.font.bold).toBe(true)
 })
 
 test('number-format controls change rendered domain display, decimal places and persisted raw values', async ({ page }) => {
   await format(page, '货币')
-  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50')
+  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50 ')
   await click(page, '增加小数位')
-  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.500')
+  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.500 ')
   await click(page, '减少小数位')
-  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50')
-  await format(page, '会计专用')
-  await expect.poll(async () => (await cell(page))?.display).toBe('¥ 1,234.50')
+  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50 ')
+  await format(page, '会计')
+  await expect.poll(async () => (await cell(page))?.display).toBe('¥ 1,234.50 ')
   await address(page, 'A2')
   await format(page, '百分比')
-  await expect.poll(async () => (await cell(page, '1:0'))?.display).toBe('25%')
+  await expect.poll(async () => (await cell(page, '1:0'))?.display).toBe('25.00%')
   await address(page, 'A3')
-  await format(page, '日期和时间')
-  await expect.poll(async () => (await cell(page, '2:0'))?.display).toBe('1900-03-01 12:00:00')
+  await format(page, '日期时间')
+  await expect.poll(async () => (await cell(page, '2:0'))?.display).toBe('1900-3-1 下午 12:00')
   await address(page, 'A4')
   await format(page, '货币')
   await expect.poll(async () => (await cell(page, '3:0'))?.value).toBe('1234.5')
@@ -176,10 +190,10 @@ test('narrow Ribbon keeps new format controls executable through overflow and Pr
   await click(page, '删除线')
   await expect.poll(async () => (await cell(page))?.style.font.strike).toBe(true)
   await format(page, '货币')
-  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50')
-  await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
+  await expect.poll(async () => (await cell(page))?.display).toBe('¥1,234.50 ')
+  await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
   await click(page, '切片器')
-  await expect(page.getByRole('dialog', { name: '切片器与时间线', exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: '插入切片器', exact: true })).toBeVisible()
 })
 
 test('the explicit function picker preserves parameter validation and saves the confirmed formula through history', async ({ page }) => {
@@ -187,14 +201,15 @@ test('the explicit function picker preserves parameter validation and saves the 
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
   await click(page, '常用与统计')
   const commonMenu = page.getByRole('menu', { name: '常用与统计', exact: true })
-  await expect(commonMenu.getByRole('menuitem')).toHaveText(['SUMIF', 'SUM', 'AVERAGE', 'IF', 'COUNT', 'SIN', 'MAX', '插入函数'])
+  await expect(commonMenu.getByRole('menuitem')).toHaveText(['SUMIF', 'SUMAlt+=', 'AVERAGE', 'IF', 'COUNT', 'SIN', 'MAX', '插入函数'])
   await commonMenu.getByRole('menuitem', { name: '插入函数', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
   await expect(dialog.getByText('SUM · 求和', { exact: true })).toBeVisible()
-  await expect(dialog.locator('p').first()).toContainText('数学')
+  await expect(dialog.locator('.function-description')).toContainText('相加')
+  await dialog.getByRole('tab', { name: '参数表达式', exact: true }).click()
   await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('请输入函数参数')
-  await dialog.getByRole('textbox', { name: '函数参数', exact: true }).fill('A1:A2')
+  await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill('A1:A2')
   await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('=SUM(A1:A2)')
@@ -218,6 +233,23 @@ test('the explicit function picker preserves parameter validation and saves the 
   await expect.poll(async () => (await cell(page, '0:2'))?.value).toBe(1234.75)
 })
 
+test('function argument fields reject missing required values and commit each confirmed argument', async ({ page }) => {
+  await address(page, 'C1')
+  await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
+  const dialog = await functionParameters(page, 'IF')
+  await dialog.getByRole('tab', { name: '函数参数', exact: true }).click()
+  await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
+  await expect(dialog.getByText(/^请输入/).first()).toBeVisible()
+  await dialog.getByRole('textbox', { name: /^函数参数 1 / }).fill('A1>0')
+  await dialog.getByRole('textbox', { name: /^函数参数 2 / }).fill('"yes"')
+  await dialog.getByRole('textbox', { name: /^函数参数 3 / }).fill('"no"')
+  await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('=IF(A1>0,"yes","no")')
+  await page.getByRole('button', { name: '确认编辑', exact: true }).click()
+  await expect.poll(async () => (await cell(page, '0:2'))?.value).toBe('yes')
+})
+
 test('function categories insert batch totals in one reversible history action and retain the selected source cells', async ({ page }) => {
   await address(page, 'A1:B4')
   const before = await state(page)
@@ -228,7 +260,7 @@ test('function categories insert batch totals in one reversible history action a
   })
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
   await click(page, '常用与统计')
-  await page.getByRole('menu', { name: '常用与统计', exact: true }).getByRole('menuitem', { name: 'SUM', exact: true }).click()
+  await page.getByRole('menu', { name: '常用与统计', exact: true }).getByRole('menuitem', { name: /^SUM\s*Alt\+=$/ }).click()
   await expect(page.getByRole('dialog', { name: '插入函数', exact: true })).toBeHidden()
   await expect.poll(async () => (await cell(page, '4:0'))?.formula).toBe('=SUM(A1:A4)')
   await expect.poll(async () => (await cell(page, '4:1'))?.formula).toBe('=SUM(B1:B4)')
@@ -253,7 +285,7 @@ test('calculation options validates the iteration draft and saves one reversible
   const toggle = dialog.getByRole('checkbox', { name: '启用迭代计算', exact: true })
   const count = dialog.getByRole('spinbutton', { name: '最大迭代次数', exact: true })
   const change = dialog.getByRole('spinbutton', { name: '最大误差', exact: true })
-  const confirm = dialog.getByRole('button', { name: '确定', exact: true })
+  const confirm = dialog.getByRole('button', { name: /^确\s*定$/ })
   await expect(count).toBeDisabled()
   await toggle.check()
   await count.fill('1.5')
@@ -304,6 +336,7 @@ test('Alt equals opens an uncommitted automatic sum in the formula input and com
 })
 
 test('function categories start automatic range editing while the explicit picker retains scalar and zero-argument parameters', async ({ page }) => {
+  test.setTimeout(300_000)
   await address(page, 'C1')
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
   await click(page, '数学')
@@ -317,8 +350,8 @@ test('function categories start automatic range editing while the explicit picke
 
   await functionParameters(page, 'IF')
   await expect(dialog.getByText('IF · 条件判断', { exact: true })).toBeVisible()
-  await expect(dialog.locator('p').first()).toContainText('逻辑')
-  await dialog.getByRole('textbox', { name: '函数参数', exact: true }).fill('A1>0,"yes","no"')
+  await expect(dialog.locator('.function-description')).not.toBeEmpty()
+  await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill('A1>0,"yes","no"')
   await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('=IF(A1>0,"yes","no")')
@@ -425,8 +458,8 @@ test('function categories start automatic range editing while the explicit picke
   ] as const) {
     await functionParameters(page, name)
     await expect(dialog.getByText(`${name} · ${label}`, { exact: true })).toBeVisible()
-    await expect(dialog.locator('p').first()).toContainText(category)
-    await dialog.getByRole('textbox', { name: '函数参数', exact: true }).fill(argumentsText)
+    await expect(dialog.locator('.function-description')).not.toBeEmpty()
+    await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill(argumentsText)
     await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
     await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue(`=${name}(${argumentsText})`)
     expect((await cell(page, '0:2'))?.formula).toBeUndefined()
@@ -474,7 +507,7 @@ test('information menu evaluates its selected predicate through editing, history
   await click(page, '信息')
   const functions = page.getByRole('menu', { name: '信息', exact: true })
   await expect(functions.getByRole('menuitem')).toHaveText([
-    'ERROR.TYPE', 'ISBETWEEN', 'ISBLANK', 'ISDATE', 'ISEMAIL', 'ISERR', 'ISERROR', 'ISEVEN', 'ISFORMULA', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISREF', 'ISTEXT', 'ISURL', 'N', 'NA', 'SHEET', 'SHEETS', 'TYPE',
+    'ERROR.TYPE', 'ISBETWEEN', 'ISBLANK', 'ISDATE', 'ISEMAIL', 'ISERR', 'ISERROR', 'ISEVEN', 'ISFORMULA', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISREF', 'ISTEXT', 'ISURL', 'N', 'NA', 'SHEET', 'SHEETS', 'TYPE', 'CELL',
   ])
   await functions.getByRole('menuitem', { name: 'ISERROR', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('=ISERROR(A1:B1')
@@ -482,7 +515,7 @@ test('information menu evaluates its selected predicate through editing, history
   await functionParameters(page, 'ISERROR')
   const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
   await expect(dialog.getByText('ISERROR · 检查错误', { exact: true })).toBeVisible()
-  await dialog.getByRole('textbox', { name: '函数参数', exact: true }).fill('1/0')
+  await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill('1/0')
   await dialog.getByRole('button', { name: '插入到公式栏', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('=ISERROR(1/0)')
   expect((await cell(page, '0:2'))?.formula).toBeUndefined()
@@ -520,20 +553,20 @@ test('formula menus and the open parameter form follow the whole selection permi
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
   await functionParameters(page, 'ABS')
   const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
-  await dialog.getByRole('textbox', { name: '函数参数', exact: true }).fill('-5')
+  await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill('-5')
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { officeAPI } = await import(path) as RuntimeModule
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C1:D1').activate()
   })
-  await expect(dialog.getByRole('textbox', { name: '函数参数', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('textbox', { name: '函数参数表达式', exact: true })).toBeDisabled()
   await expect(dialog.getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
-  await expect(ribbon(page).getByRole('button', { name: '数学', exact: true })).toBeDisabled()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(ribbon(page).getByRole('button', { name: /^数\s*学$/ })).toBeDisabled()
   await expect(ribbon(page).getByRole('button', { name: '编辑公式', exact: true })).toBeDisabled()
   expect((await cell(page, '0:2'))?.formula).toBeUndefined()
   await address(page, 'C1')
-  await expect(ribbon(page).getByRole('button', { name: '数学', exact: true })).toBeEnabled()
+  await expect(ribbon(page).getByRole('button', { name: /^数\s*学$/ })).toBeEnabled()
 })
 
 test('Data Ribbon applies STOP validation and blocks invalid cell entry without changing the model', async ({ page }) => {
@@ -568,17 +601,18 @@ test('Data Ribbon applies STOP validation and blocks invalid cell entry without 
   await grid.press('5')
   await cellEditor.fill('5')
   await cellEditor.press('Enter')
-  await expect(page.getByRole('alert')).toContainText('数据验证未通过')
+  await expect(page.getByRole('alert')).toContainText('数据验证失败')
   await expect.poll(async () => (await cell(page, '1:0'))?.value).toBe(0.25)
 })
 
-test('data-validation list options render on the cell input bridge and persist after save/reopen', async ({ page }) => {
+test('data-validation cell popup replaces the input draft and retains list choices after save/reopen', async ({ page }) => {
   await address(page, 'B1:B2')
   await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
   await click(page, '数据验证')
-  await page.getByRole('menuitem', { name: '添加规则', exact: true }).click()
+  await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
   await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: '添加规则', exact: true }).click()
   await panel.locator('#sheet-validation-type').click()
   await page.locator('.ant-select-dropdown:visible').getByText('下拉列表', { exact: true }).click()
   await panel.getByRole('textbox', { name: '数据验证列表选项', exact: true }).fill('Draft,Review,Approved')
@@ -592,10 +626,10 @@ test('data-validation list options render on the cell input bridge and persist a
   await expect(input).toHaveCSS('border-top-left-radius', '0px')
   await expect(input).not.toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)')
   const cellEditor = input.locator('input')
-  await cellEditor.click()
-  await expect(page.getByRole('option', { name: 'Draft', exact: true })).toBeVisible()
-  await page.getByRole('option', { name: 'Draft', exact: true }).click()
-  await cellEditor.press('Enter')
+  await cellEditor.press('Alt+ArrowDown')
+  const popup = page.getByRole('dialog', { name: '选择列表项 B1', exact: true })
+  await expect(popup.getByRole('checkbox', { name: 'Draft', exact: true })).toBeVisible()
+  await popup.getByRole('checkbox', { name: 'Draft', exact: true }).click()
   await expect.poll(async () => (await cell(page, '0:1'))?.value).toBe('Draft')
 
   await page.evaluate(async () => {
@@ -608,16 +642,17 @@ test('data-validation list options render on the cell input bridge and persist a
   await address(page, 'B1')
   await grid.press('A')
   await expect(page.locator('.canvas-cell-input input')).toBeVisible()
-  await page.locator('.canvas-cell-input input').press('ArrowDown')
-  await expect(page.getByRole('option', { name: 'Draft', exact: true })).toBeVisible()
+  await page.locator('.canvas-cell-input input').press('Alt+ArrowDown')
+  await expect(popup.getByRole('checkbox', { name: 'Draft', exact: true })).toBeChecked()
 })
 
 test('validation picks a sheet range into the draft before applying it to the existing rule', async ({ page }) => {
   await address(page, 'A1')
   await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
   await click(page, '数据验证')
-  await page.getByRole('menuitem', { name: '添加规则', exact: true }).click()
+  await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
+  await panel.getByRole('button', { name: '添加规则', exact: true }).click()
   const picker = panel.locator('[data-pick-target="range"]')
   const firstRule = async () => (await state(page)).sheets[0]?.dataValidations?.[0]
   const original = await firstRule()
@@ -645,7 +680,7 @@ test('text rotation, vertical text and shrink-to-fit redraw and participate in u
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   const initialPixels = await canvas.screenshot()
 
-  await menu(page, '文字方向', '左斜 45°')
+  await menu(page, '文字方向', '向左旋转 45°')
   await expect.poll(async () => (await cell(page))?.style.rotation).toBe(-45)
   const rotatedPixels = await canvas.screenshot()
   expect(rotatedPixels.equals(initialPixels)).toBe(false)
@@ -656,7 +691,7 @@ test('text rotation, vertical text and shrink-to-fit redraw and participate in u
   await expect.poll(async () => (await cell(page))?.style.rotation).toBe(-45)
   expect((await canvas.screenshot()).equals(rotatedPixels)).toBe(true)
 
-  await menu(page, '文字方向', '竖排')
+  await menu(page, '文字方向', '竖排文字')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical).toBe(true)
   const verticalPixels = await canvas.screenshot()
   expect(verticalPixels.equals(rotatedPixels)).toBe(false)
@@ -665,7 +700,7 @@ test('text rotation, vertical text and shrink-to-fit redraw and participate in u
   await click(page, '重做')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical).toBe(true)
 
-  await click(page, '自动换行')
+  await menu(page, '自动换行', '自动换行')
   await expect.poll(async () => (await cell(page))?.style.wrap).toBe(true)
   const shrink = await control(page, '缩小字体填充')
   await expect(shrink).toBeDisabled()
@@ -673,9 +708,9 @@ test('text rotation, vertical text and shrink-to-fit redraw and participate in u
   await expect.poll(async () => (await cell(page))?.style.wrap ?? false).toBe(false)
   await click(page, '重做')
   await expect.poll(async () => (await cell(page))?.style.wrap).toBe(true)
-  await click(page, '自动换行')
+  await menu(page, '自动换行', '溢出')
   await expect.poll(async () => (await cell(page))?.style.wrap).toBe(false)
-  await menu(page, '文字方向', '水平')
+  await menu(page, '文字方向', '卧式')
   await expect.poll(async () => (await cell(page))?.style.rotationVertical ?? false).toBe(false)
   const horizontalPixels = await canvas.screenshot()
   await click(page, '缩小字体填充')

@@ -97,7 +97,7 @@ test('quick actions target every selected rectangle, localize list contents and 
   assert.equal(defaultRule.edit, true)
   assert.deepEqual(plan('clear-dropdown'), { kind: 'clear', ranges, types: ['list', 'listMultiple'] })
   assert.deepEqual(plan('dropdown-yes-no').rule.ranges, ranges)
-  assert.equal(plan('dropdown-yes-no').rule.formula1, '"Yes,No"')
+  assert.equal(plan('dropdown-yes-no').rule.formula1, '["Yes","No"]')
   assert.equal(plan('dropdown-status').edit, false)
   assert.equal(plan('edit-dropdown').edit, true)
   assert.equal(plan('edit-date').rule.operator, undefined)

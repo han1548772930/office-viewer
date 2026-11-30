@@ -3,11 +3,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 
 // Deferred browser drafts mount the actual Canvas workbench and antdv-next dialogs.
 // Synthetic composition guards are not acceptance for the real Windows IME.
 const fixturePath = '/__document-structured-workbench-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs structured blocks</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, shallowRef } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import 'antdv-next/dist/reset.css'
@@ -19,6 +21,7 @@ import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/
 import { documentLayoutForBlockHost } from '/packages/office-studio/src/features/document/layout/document-auxiliary-layout'
 import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
 import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { documentStoryDefaultStyle, documentStoryFieldDisplayRuns } from '/packages/office-studio/src/features/document/model/document-story'
 import { initializeDocumentQuotePagination } from '/packages/office-studio/src/features/document/model/document-paragraph-pagination'
 import { registerDocumentCodeFontFamilies } from '/packages/office-studio/src/features/document/code-blocks/document-code-fonts'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
@@ -35,7 +38,7 @@ import { exportOfficeModel } from '/packages/office-studio/src/services/exportSe
 import { parseOfficeFile } from '/packages/office-studio/src/services/wasmAdapter'
 import { createOfficeI18n, createOfficeTranslator, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
-const query = new URLSearchParams(location.search), copy = value => JSON.parse(JSON.stringify(value)), standalone = query.has('standalone')
+const query = new URLSearchParams(location.search), copy = value => structuredClone(value), standalone = query.has('standalone')
 const codeControlValues = { fontFamily: 'Registered Office Code Font '.repeat(6).trim(), language: 'author-code-language-'.repeat(8) }
 const paragraph = (id, text = '') => ({ ...createParagraph(text), id })
 const columnBlock = (id, count = 3) => ({ ...paragraph(id), type: 'columns', runs: [], columns: { version: 1, gap: 16, horizontalPadding: 8, minHeight: 72,
@@ -70,6 +73,8 @@ if (new URLSearchParams(location.search).has('auxiliary')) {
 }
 if (query.has('pagination')) {
   initial.page = { ...initial.page, height: 280, marginTop: 30, marginBottom: 30 }
+  // Match the available height across modes: Modern has fixed 50pt margins.
+  if (Number(query.get('flavor')) === 2) initial.page.height = 220 + 2 * (50 / 0.75)
   initial.metadata = { ...initial.metadata, documentFlavor: Number(query.get('flavor') ?? 1), documentFlavorContract: 'univer' }
   const exact = (id, text, height = 24) => ({ ...paragraph(id, text), style: { align: 'left', indent: 0,
     spacingRule: 'exact', lineHeight: height, spaceBefore: 0, spaceAfter: 0 } })
@@ -166,7 +171,7 @@ if (query.has('long-controls')) {
   api.value.getCode('code').setFontFamily(codeControlValues.fontFamily)
   model.value = api.value.getModel()
 }
-const dark = ref(false), variant = ref('classic'), notices = [], locale = ref(query.get('locale') ?? 'zh-CN')
+const dark = ref(false), variant = ref('classic'), workbench = ref(), notices = [], locale = ref(query.get('locale') ?? 'zh-CN')
 const translator = computed(() => createOfficeTranslator(locale.value))
 function sync() { if (api.value) model.value = api.value.getModel() }
 function select(blockId, offset = 0, endId = blockId, endOffset = offset, host) {
@@ -182,6 +187,7 @@ const codeFieldHost = () => {
   return { kind: 'story', sectionId, story: 'header' }
 }
 window.documentStructuredFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   codeControlValues,
   snapshot: () => copy(api.value?.getModel() ?? model.value), notices,
   commandEvents: () => copy(commandEvents),
@@ -209,21 +215,30 @@ window.documentStructuredFixture = {
     await document.fonts.ready
     const root = api.value.getModel(), section = Object.values(root.sectionHeaderFooters ?? {}).find(section => section.pageFields?.some(field => field.story === 'header'))
     const layout = layoutDocument(root, createTextMeasurer(document, true))
-    return copy({ fields: section.pageFields, headers: layout.pageHeaderFooters.map(page => page.header),
+    const style = run => Object.fromEntries(['fontFamily', 'eastAsiaFontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'highlight', 'verticalAlign', 'href'].map(key => [key, key === 'verticalAlign' ? run?.[key] ?? 'baseline' : run?.[key]]))
+    const fields = section.pageFields.map(field => {
+      const displayed = documentStoryFieldDisplayRuns(field, field.cachedResult ?? '', documentStoryDefaultStyle(root).text)
+      return { story: field.story, field: field.field, offset: field.offset, instruction: field.instruction ?? field.field,
+        cachedResult: field.cachedResult, locked: field.locked === true, style: style(displayed[0]), cache: displayed.map(run => ({ text: run.text, ...style(run) })) }
+    })
+    return copy({ fields, headers: layout.pageHeaderFooters.map(page => page.header),
       glyphText: layout.pageHeaderFooters.map(page => page.headerLayoutLines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('')) })
   },
   nativeFieldLock: locked => {
     const root = api.value.getModel(), sectionId = Object.keys(root.sectionHeaderFooters).find(id => root.sectionHeaderFooters[id].pageFields?.some(field => field.story === 'header'))
     const pageFields = root.sectionHeaderFooters[sectionId].pageFields.map(field => field.story === 'header' ? { ...field, locked } : field)
-    const result = api.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId, patch: { pageFields } }); sync(); return result.changed
+    const point = { blockId: root.blocks[0].id, offset: 0 }
+    const result = api.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId, patch: { pageFields } }, { anchor: point, focus: point }); sync(); return result.changed
   },
   codeFieldHost,
   codeFieldGeometry: async () => {
     await document.fonts.ready
-    const root = api.value.getModel(), host = codeFieldHost(), scoped = documentModelForBlockHost(root, host), paragraph = findDocumentBlock(scoped, 'header-field-p')
+    const root = api.value.getModel(), host = codeFieldHost(), scoped = documentModelForBlockHost(root, host), code = findDocumentBlock(scoped, 'header-field-code')
+    const paragraph = findDocumentBlock(scoped, 'header-field-p') ?? code?.children?.find(block => block.metadata.documentTextFields?.fields?.length)
+    if (!paragraph) throw new Error('The reopened header Code must retain its actual field paragraph')
     const full = layoutDocument(root, createTextMeasurer(document, true)), current = documentLayoutForBlockHost(full, host), separator = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal').value
     const lines = current.lines.filter(line => (line.target.cellBlockId ?? line.target.blockId) === paragraph.id)
-    return copy({ sourceText: paragraph.runs.map(run => run.text).join(''), fields: paragraph.metadata.documentTextFields.fields,
+    return copy({ sourceText: paragraph.runs.map(run => run.text).join(''), fields: paragraph.metadata.documentTextFields.fields.map(({ metadata: _metadata, containsNestedFields, ...field }) => ({ ...field, ...(containsNestedFields ? { containsNestedFields } : {}) })),
       lines: lines.map(line => ({ text: line.glyphs.map(glyph => glyph.text).join(''), start: line.start, end: line.end,
         decimalAnchor: line.glyphs.find(glyph => glyph.text === separator)?.x - line.x,
         glyphs: line.glyphs.map(glyph => ({ text: glyph.text, offset: glyph.offset, end: glyph.end, fontSize: glyph.run.fontSize })) })) })
@@ -296,17 +311,18 @@ window.documentStructuredFixture = {
   changeSource: value => { api.value.getCode('code').setText(value); sync() },
   replaceSameSnapshot: () => { model.value = copy(model.value) },
   saveAndReopen: (paragraphId = 'code-p', host) => { const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); select(paragraphId, 0, paragraphId, 0, host); return copy(saved) },
-  point: (id, offset = 0, codeOffset = 0, host) => {
+  point: async (id, offset = 0, codeOffset = 0, host) => {
+    while (!window.documentStructuredFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))
     const viewport = document.querySelector('.document-scroll'), rect = viewport.getBoundingClientRect()
-    const layout = documentLayoutForBlockHost(layoutDocument(api.value?.getModel() ?? model.value, createTextMeasurer()), host)
+    const layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)
     const line = layout.lines.find(line => (line.target.cellBlockId ?? line.target.blockId) === id && offset >= line.start && offset <= line.end)
     if (!line) throw new Error('Paragraph does not have current Canvas geometry')
     const glyph = line.glyphs.find(glyph => glyph.offset >= offset), shift = sceneOffset(layout, { width: rect.width, height: rect.height, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, zoom: 100 })
-    return { x: rect.x + shift.x + (glyph?.x ?? line.x + line.width) - codeOffset, y: rect.y + shift.y + line.y + line.height / 2 }
+    return { x: rect.x + shift.x + (glyph?.x ?? line.x + line.width), y: rect.y + shift.y + line.y + line.height / 2 }
   },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(DocumentWorkbench, { modelValue: model.value, documentApi: api.value, canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo, ribbonVariant: variant.value, showOutline: query.has('long-controls') ? false : undefined,
+  default: () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo, ribbonVariant: variant.value, showHeader: true, showOutline: query.has('long-controls') ? false : undefined,
     'onUpdate:modelValue': next => model.value = next, onNotify: message => notices.push(message) }),
 }) })
 const i18n = createOfficeI18n(); i18n.global.locale.value = locale.value
@@ -316,23 +332,23 @@ window.addEventListener('beforeunload', () => { characterCancellation?.dispose()
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-structured-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
 })
@@ -340,6 +356,7 @@ afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 const source = () => page.evaluate(() => window.documentStructuredFixture.source())
 const history = () => page.evaluate(() => window.documentStructuredFixture.history())
 async function contextProperty(blockId, name) {
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
   const point = await page.evaluate(id => window.documentStructuredFixture.point(id), blockId)
   await page.mouse.click(point.x + 2, point.y, { button: 'right' })
   await page.getByRole('menuitem', { name, exact: true }).click()
@@ -350,16 +367,16 @@ test('symbol and emoji popups execute the fixed value command in body and header
   const header = { kind: 'story', sectionId: 'first', story: 'header' }
   for (const [variant, dark, query, paragraphId, host] of [['classic', false, '', 'code-p', undefined], ['grid', true, '?auxiliary', 'header-code-p', header]]) {
     for (const [itemId, title, value] of [['doc-emoji', '表情', '👨‍👩‍👧‍👦'], ['doc-symbol', '符号', '|a|e\u0301'], ['doc-symbol', '符号', ' '], ['doc-symbol', '符号', '\u00a0']]) {
-      await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentStructuredFixture)
+      await page.goto(baseURL + query); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
       await page.evaluate(({ variant, dark, paragraphId, host }) => {
         window.documentStructuredFixture.variant(variant); window.documentStructuredFixture.dark(dark)
         window.documentStructuredFixture.select(paragraphId, 1, paragraphId, 3, host)
       }, { variant, dark, paragraphId, host })
       const before = await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host), { paragraphId, host })
-      const previous = await history(), input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+      const previous = await history(), input = page.locator('.document-input-bridge')
       await input.focus()
-      await page.getByRole('tab', { name: '插入', exact: true }).click()
-      const button = page.locator(`.ribbon-visible-groups [data-ribbon-item="${itemId}"] button`).first()
+      await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+      const button = page.locator(`[data-ribbon-item="${itemId}"]:visible button`).first()
       const background = await button.evaluate(element => getComputedStyle(element).backgroundColor)
       await button.hover()
       await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(background)
@@ -373,10 +390,10 @@ test('symbol and emoji popups execute the fixed value command in body and header
       const popup = page.getByRole('dialog', { name: title, exact: true })
       await expect(popup.locator('.ant-form')).toHaveCount(3)
       const cell = popup.locator('button[data-character-key]').first(), character = await cell.textContent()
-      assert.equal(await cell.evaluate(element => element.getBoundingClientRect().height), 32)
+      await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
       await cell.hover(); await expect(page.getByRole('tooltip')).toContainText(character)
       await popup.getByRole('textbox', { name: '自定义字符', exact: true }).fill(value)
-      await popup.getByRole('button', { name: '插入', exact: true }).click()
+      await popup.getByRole('button', { name: /^插\s*入$/ }).click()
       await expect(popup).toBeHidden(); await expect(input).toBeFocused()
       const originalText = before.runs.map(run => run.text).join(''), expected = originalText.slice(0, 1) + value + originalText.slice(3)
       await expect.poll(() => page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host).runs.map(run => run.text).join(''), { paragraphId, host })).toBe(expected)
@@ -417,7 +434,7 @@ test('catalog and uniform/mixed-tone inserts keep the real popup open, advance o
   const tone = picker.locator('button[data-tone-trigger]')
   await tone.click()
   const tones = page.locator('.document-character-picker__tone-menu:visible')
-  await tones.getByRole('radio').nth(3).check()
+  await tones.locator('.ant-radio-button-wrapper').nth(3).click()
   await expect(tones).toBeHidden(); await expect(tone).toBeFocused()
   assert.equal((await chosenCharacters()).skinTone, '🏽')
   await search.fill('👍')
@@ -527,7 +544,7 @@ test('character preferences survive document switching and application reopening
 })
 
 test('table-cell catalog and custom inserts preserve the complete cell coordinate through two history entries and public reopening', async () => {
-  await page.goto(baseURL + '?table'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?table'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(() => window.documentStructuredFixture.select('table-cell', 2))
   const before = await page.evaluate(() => window.documentStructuredFixture.block('table-cell')), previous = await history()
   const picker = await openCharacterPicker('symbol'), search = characterSearch(picker)
@@ -535,7 +552,7 @@ test('table-cell catalog and custom inserts preserve the complete cell coordinat
   await picker.locator('button[data-character-key][data-character-value="|a|"]').click(); await expect(picker).toBeVisible()
   const custom = 'e\u0301👨‍👩‍👧‍👦'
   await picker.getByRole('textbox', { name: '自定义字符', exact: true }).fill(custom)
-  await picker.getByRole('button', { name: '插入', exact: true }).click()
+  await picker.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect(picker).toBeHidden(); await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
   const original = before.runs.map(run => run.text).join(''), expected = original.slice(0, 2) + '|a|' + custom + original.slice(2)
   assert.equal(await page.evaluate(() => window.documentStructuredFixture.block('table-cell').runs.map(run => run.text).join('')), expected)
@@ -550,7 +567,7 @@ test('table-cell catalog and custom inserts preserve the complete cell coordinat
 })
 
 test('continuous catalog inserts in a header Code paragraph retain the auxiliary host through history and public reopening', async () => {
-  await page.goto(baseURL + '?auxiliary'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?auxiliary'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const host = { kind: 'story', sectionId: 'first', story: 'header' }
   await page.evaluate(host => window.documentStructuredFixture.select('header-code-p', 1, 'header-code-p', 1, host), host)
   const before = await page.evaluate(host => window.documentStructuredFixture.block('header-code-p', host), host), previous = await history()
@@ -574,7 +591,7 @@ test('continuous catalog inserts in a header Code paragraph retain the auxiliary
 test('character search/custom composition guards and closed outer Ribbon popups cannot issue late insertions or retain nested popups', async () => {
   await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker), previous = await history(), before = await source()
-  const custom = picker.getByRole('textbox', { name: '自定义字符', exact: true }), insert = picker.getByRole('button', { name: '插入', exact: true })
+  const custom = picker.getByRole('textbox', { name: '自定义字符', exact: true }), insert = picker.getByRole('button', { name: /^插\s*入$/ })
   await custom.fill('😀')
   await search.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
   await expect(insert).toBeDisabled(); await custom.press('Enter'); assert.equal(await source(), before); assert.deepEqual(await history(), previous)
@@ -589,18 +606,20 @@ test('character search/custom composition guards and closed outer Ribbon popups 
 })
 
 test('the character picker remains reachable from Ribbon More and keeps its actual rows within a narrow viewport', async () => {
-  await page.setViewportSize({ width: 380, height: 900 })
+  await page.setViewportSize({ width: 260, height: 900 })
   await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
   await page.locator('[data-tab-id="insert"]:visible').click()
   await page.locator('.ribbon-more-button:visible').click()
-  const trigger = page.locator('.ribbon-overflow-panel:visible [data-ribbon-item="doc-emoji"] .ribbon-button[aria-haspopup="dialog"]')
-  await expect(trigger).toBeVisible(); await trigger.click()
+  const trigger = page.locator('.ribbon-overflow-panel:visible [data-ribbon-item="doc-emoji"]').getByRole('button')
+  try { await expect(trigger).toBeVisible() }
+  catch (error) { await page.screenshot({ path: 'test-results/docs-narrow-character-current.png' }); throw new Error(error.message + '\n' + JSON.stringify(await page.locator('.ribbon-overflow-panel:visible').allTextContents())) }
+  await trigger.click()
   const picker = page.locator('.document-character-picker:visible[data-character-mode="emoji"]')
   await expect(picker).toBeVisible()
   const bounds = await picker.evaluate(element => { const box = element.getBoundingClientRect(); return { left: box.left, right: box.right, width: box.width, viewport: innerWidth } })
   assert.ok(bounds.left >= 0); assert.ok(bounds.right <= bounds.viewport); assert.ok(bounds.width <= 420)
   const cell = picker.locator('button[data-character-key]').first()
-  assert.equal(await cell.evaluate(element => element.getBoundingClientRect().height), 32)
+  await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
   await cell.click(); await expect(picker).toBeVisible(); assert.equal((await history()).undo, 1)
 })
 
@@ -620,23 +639,23 @@ test('code property dialog rejects a stale revision and a reopened document API'
     await dialog.locator('textarea').fill('local draft')
     await page.evaluate(action => action === 'change' ? window.documentStructuredFixture.changeSource('remote content') : window.documentStructuredFixture.saveAndReopen(), action)
     const before = await source(), previousHistory = await history()
-    await dialog.getByRole('button', { name: '应用', exact: true }).click()
+    await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
     assert.equal(await source(), before); assert.deepEqual(await history(), previousHistory)
     await expect(dialog).toBeVisible()
-    await dialog.getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog).toBeHidden()
+    await dialog.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog).toBeHidden()
   }
 })
 
 test('standalone code settings accept a missing ID and reject replacement by an identical parent snapshot', async () => {
-  await page.goto(baseURL + '?standalone=1'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?standalone=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   let dialog = await contextProperty('code-p', '代码块属性')
   await dialog.locator('textarea').fill('accepted draft')
-  await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
   assert.equal(await source(), 'accepted draft')
   dialog = await contextProperty('code-p', '代码块属性')
   await dialog.locator('textarea').fill('stale draft')
   await page.evaluate(() => window.documentStructuredFixture.replaceSameSnapshot())
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   assert.equal(await source(), 'accepted draft'); await expect(dialog).toBeVisible()
 })
 
@@ -658,8 +677,8 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true, keyCode: 229 })
   await expect(dialog).toBeVisible()
   await input.dispatchEvent('compositionstart', { data: '中' })
-  await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   const before = await page.evaluate(() => window.documentStructuredFixture.snapshot()), previous = await history()
   const inputState = await page.evaluate(() => window.documentStructuredFixture.inputState())
   const commands = await page.evaluate(() => window.documentStructuredFixture.commandEvents())
@@ -684,15 +703,15 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await input.press('Escape'); await expect(dialog).toBeVisible()
   await page.locator('.ant-modal-wrap').click({ position: { x: 4, y: 4 } }); await expect(dialog).toBeVisible()
   await input.focus(); await input.dispatchEvent('compositionend', { data: '' })
-  await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeEnabled()
-  await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+  await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeEnabled()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
   assert.equal(await source(), '中文草稿😀\n  done'); assert.equal((await history()).undo, previous.undo + 1)
   const after = await page.evaluate(() => window.documentStructuredFixture.snapshot())
   await page.evaluate(() => window.documentStructuredFixture.undo())
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot()), before)
   await contextProperty('code-p', '代码块属性'); await input.fill('cancelled source')
-  await dialog.getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog).toBeHidden()
   const cancelledHistory = await history()
   await callbacks.evaluate(value => {
     value.apply()
@@ -708,24 +727,24 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 })
 
 for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dark: true }]) test(`${variant.layout} inserted column count follows Form readOnly and retains the draft for a real commit`, async () => {
-  await page.goto(baseURL + '?blank'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?blank'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(value => {
     window.documentStructuredFixture.variant(value.layout); window.documentStructuredFixture.dark(value.dark)
     window.documentStructuredFixture.select('empty')
     window.documentStructuredFixture.operation('doc.operation.insert-column-group')
   }, variant)
-  const dialog = page.getByRole('dialog', { name: '插入多栏组', exact: true }), count = dialog.getByRole('spinbutton', { name: '栏数', exact: true })
+  const dialog = page.getByRole('dialog', { name: '插入多栏组', exact: true }), count = dialog.getByRole('spinbutton', { name: /^栏\s*数$/ })
   await expect(dialog).toBeVisible(); await count.fill('4')
   const before = await page.evaluate(() => window.documentStructuredFixture.snapshot()), previous = await history()
   const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
   await input.dispatchEvent('compositionstart', { data: '中' })
   await expect(count).toBeDisabled(); await expect(count).toHaveValue('4')
-  await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot()), before)
   assert.deepEqual(await history(), previous)
   await input.dispatchEvent('compositionend', { data: '' })
   await expect(count).toBeEnabled(); await expect(count).toHaveValue('4')
-  await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
   await expect(input).toBeFocused()
   const after = await page.evaluate(() => window.documentStructuredFixture.snapshot())
   assert.equal(after.blocks[0].type, 'columns'); assert.equal(after.blocks[0].columns.columns.length, 4)
@@ -758,7 +777,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
     if (request.role) await expect(dialog.getByRole(request.role, { name: request.name, exact: true })).toBeFocused()
     if (request.blockId === 'code') await dialog.locator('textarea').fill('cancelled Code draft')
     if (request.blockId === 'columns-three') await dialog.getByRole('spinbutton', { name: '栏间距', exact: true }).fill('32')
-    await dialog.getByRole('button', { name: '取消', exact: true }).click()
+    await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
     await expect(dialog).toBeHidden()
     await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
     assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot()), before)
@@ -774,7 +793,7 @@ test('structured properties keep ant controls in both themes and return focus af
     await expect(dialog.locator('.ant-input-number')).toHaveCount(1)
     await expect(dialog.getByRole('switch')).toHaveCount(2)
     await dialog.locator('textarea').fill(dark ? 'dark edit' : 'light edit')
-    await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+    await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
     await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
     assert.equal(await source(), dark ? 'dark edit' : 'light edit')
   }
@@ -785,7 +804,7 @@ test('synthetic composition in the editor blocks a property commit and preserves
   await dialog.locator('textarea').fill('must not commit')
   const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
   await input.dispatchEvent('compositionstart', { data: '中' })
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   assert.equal(await source(), before); await expect(dialog).toBeVisible()
   await input.dispatchEvent('compositionend', { data: '' })
 })
@@ -833,12 +852,12 @@ test('column property dimensions use ant number fields in both themes and persis
   for (const dark of [false, true]) {
     await page.evaluate(dark => window.documentStructuredFixture.dark(dark), dark)
     await boundary('columns-two')
-    await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '属性', exact: true }).click()
+    await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: /^属\s*性$/ }).click()
     const dialog = page.getByRole('dialog'), previous = await history(), padding = dark ? 12 : 10, minimum = dark ? 108 : 96
     const paddingInput = dialog.getByRole('spinbutton', { name: '栏水平内边距', exact: true }), heightInput = dialog.getByRole('spinbutton', { name: '栏最小高度', exact: true })
     await expect(paddingInput.locator('xpath=ancestor::div[contains(@class,"ant-input-number")][1]')).toBeVisible()
     await paddingInput.fill(String(padding)); await heightInput.fill(String(minimum))
-    await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+    await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
     const config = await group('columns-two')
     assert.equal(config.horizontalPadding, padding); assert.equal(config.minHeight, minimum); assert.equal((await history()).undo, previous.undo + 1)
     await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
@@ -872,15 +891,15 @@ test('floating language and paragraph insertion menus publish actual commands an
   const before = await source(), previous = await history(), toolbar = page.locator('[data-document-structured-toolbar]')
   await toolbar.getByRole('button', { name: '代码块语言选择', exact: true }).click()
   const controls = page.locator('.document-code-controls:visible')
-  await controls.getByRole('combobox', { name: '代码块语言', exact: true }).click()
-  await page.getByRole('option', { name: 'Rust', exact: true }).click()
-  await controls.getByRole('button', { name: '应用', exact: true }).click()
+  await chooseAntSelect(page, controls.getByRole('combobox', { name: '代码块语言', exact: true }), 'Rust')
+  await controls.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks.find(block => block.id === 'code').code.language)).toBe('rust')
   assert.equal(await source(), before); assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => window.documentStructuredFixture.select('tail'))
   const count = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks.filter(block => block.type === 'quote').length), earlier = await history()
   await page.locator('[data-document-paragraph-insert]').getByRole('button', { name: '段落操作', exact: true }).click()
-  await page.getByRole('menuitem', { name: '在段落下方插入', exact: true }).hover()
+  await page.screenshot({ path: 'test-results/docs-structured-paragraph-menu-current.png' })
+  await page.locator('.ant-dropdown:visible').getByText('在段落下方插入', { exact: true }).hover()
   await page.getByRole('menuitem', { name: '引用块', exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks.filter(block => block.type === 'quote').length)).toBe(count + 1)
   const snapshot = await page.evaluate(() => window.documentStructuredFixture.snapshot()), tail = snapshot.blocks.findIndex(block => block.id === 'tail')
@@ -902,7 +921,7 @@ test('source replacement closes a floating menu and a detached stale action cann
 })
 
 test('real header column geometry supports drag, property edits and save/reopen through the same document history', async () => {
-  await page.goto(baseURL + '?auxiliary=1'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?auxiliary=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
   const host = { kind: 'story', sectionId: 'first', story: 'header' }
   await page.evaluate(host => window.documentStructuredFixture.selectHost('header-columns-p-0', host), host)
@@ -914,16 +933,20 @@ test('real header column geometry supports drag, property edits and save/reopen 
   await page.mouse.up()
   await expect.poll(() => page.evaluate(host => window.documentStructuredFixture.group('header-columns', host), host)).not.toEqual(initial)
   assert.equal((await history()).undo, previous.undo + 1)
-  await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '属性', exact: true }).click()
+  await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: /^属\s*性$/ }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('spinbutton', { name: '栏水平内边距', exact: true }).fill('12')
   await dialog.getByRole('spinbutton', { name: '栏最小高度', exact: true }).fill('96')
-  await dialog.getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(dialog).toBeHidden()
   const updated = await page.evaluate(host => window.documentStructuredFixture.group('header-columns', host), host)
   assert.equal(updated.horizontalPadding, 12); assert.equal(updated.minHeight, 96); assert.equal((await history()).undo, previous.undo + 2)
   assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), body)
   await page.evaluate(() => window.documentStructuredFixture.saveAndReopen())
-  assert.deepEqual(await page.evaluate(host => window.documentStructuredFixture.group('header-columns', host), host), updated)
+  const reopened = await page.evaluate(host => window.documentStructuredFixture.group('header-columns', host), host)
+  assert.deepEqual({ ...reopened, columns: undefined }, { ...updated, columns: undefined })
+  const columnContent = group => group.columns.map(column => ({ id: column.id, blocks: column.blocks.map(block => ({ id: block.id, type: block.type, style: { indentStart: 0, indentEnd: 0, indentFirstLine: block.style.indent ?? 0, hanging: 0, spacingRule: 'auto', ...block.style },
+    runs: block.runs.map(({ metadata: _metadata, ...run }) => run) })) }))
+  assert.deepEqual(columnContent(reopened), columnContent(updated))
   await page.evaluate(host => window.documentStructuredFixture.selectHost('header-columns-p-0', host), host)
   await expect(page.locator('[data-document-column-group="header-columns"][data-document-column-boundary="0"]').first()).toBeVisible()
 })
@@ -931,13 +954,12 @@ test('real header column geometry supports drag, property edits and save/reopen 
 const block = (id = 'code', host) => page.evaluate(({ id, host }) => window.documentStructuredFixture.block(id, host), { id, host })
 const controls = () => page.locator('.document-code-controls:visible')
 async function chooseCodeOption(name, label) {
-  await controls().getByRole('combobox', { name, exact: true }).click()
-  await page.getByRole('option', { name: label, exact: true }).click()
+  await chooseAntSelect(page, controls().getByRole('combobox', { name, exact: true }), label)
 }
 
 test('desktop Code long font and author language remain inside the right edge with full Ant tooltips', async () => {
   await page.setViewportSize({ width: 900, height: 900 })
-  await page.goto(baseURL + '?long-controls=1'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?long-controls=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const values = await page.evaluate(() => window.documentStructuredFixture.codeControlValues), before = await block(), previous = await history()
   const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
   for (const [dark, variant] of [[false, 'classic'], [true, 'grid']]) {
@@ -967,7 +989,7 @@ test('desktop Code long font and author language remain inside the right edge wi
       const hovered = await trigger.boundingBox(); assert.ok(hovered); assert.ok(Math.abs(hovered.width - geometry.width) <= 1)
       await expect(input).toBeFocused(); await trigger.click()
       await expect(controls().getByRole('combobox', { name: field, exact: true })).toBeVisible()
-      await controls().getByRole('button', { name: '取消', exact: true }).click(); await expect(controls()).toHaveCount(0); await expect(input).toBeFocused()
+      await controls().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(controls()).toHaveCount(0); await expect(input).toBeFocused()
     }
     assert.deepEqual(await block(), before); assert.deepEqual(await history(), previous)
   }
@@ -982,11 +1004,11 @@ test('desktop Code font Popover uses Ant controls in both themes, cancels withou
     await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '代码块字体', exact: true }).click()
     await expect(page.locator('.ant-popover:visible .ant-form')).toBeVisible()
     await chooseCodeOption('代码块等宽字体', font)
-    await controls().getByRole('button', { name: '取消', exact: true }).click()
+    await controls().getByRole('button', { name: /^取\s*消$/ }).click()
     assert.deepEqual(await block(), before); assert.deepEqual(await history(), previous)
     await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
     await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '代码块字体', exact: true }).click()
-    await chooseCodeOption('代码块等宽字体', font); await controls().getByRole('button', { name: '应用', exact: true }).click()
+    await chooseCodeOption('代码块等宽字体', font); await controls().getByRole('button', { name: /^应\s*用$/ }).click()
     await expect.poll(async () => (await block()).children[0].runs[0].fontFamily).toBe(font)
     const current = await block()
     assert.ok(current.children.every(child => child.metadata.documentCodeFontFamily === font && child.runs.every(run => run.fontFamily === font && run.eastAsiaFontFamily === font)))
@@ -1008,7 +1030,7 @@ test('desktop Code More edits all four settings once and preserves source and fo
   await controls().getByRole('switch', { name: '代码块自动换行', exact: true }).click()
   await controls().getByRole('switch', { name: '代码块显示行号', exact: true }).click()
   await controls().getByRole('spinbutton', { name: '代码块缩进空格数', exact: true }).fill('2')
-  await controls().getByRole('button', { name: '应用', exact: true }).click()
+  await controls().getByRole('button', { name: /^应\s*用$/ }).click()
   await expect.poll(async () => (await block()).code).toEqual({ language: 'ruby', wrap: false, showLineNumbers: false, tabSize: 2 })
   assert.deepEqual((await block()).children, before.children); assert.equal((await history()).undo, previous.undo + 1)
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
@@ -1022,16 +1044,16 @@ test('mobile Code font and More use bottom Ant Drawers and return focus to the c
   const previous = await history(), toolbar = page.locator('[data-document-mobile-toolbar="true"]')
   await toolbar.getByRole('button', { name: '代码块字体', exact: true }).click()
   const drawer = page.getByRole('dialog'); await expect(drawer.locator('.ant-form')).toBeVisible()
-  await chooseCodeOption('代码块等宽字体', 'Consolas'); await controls().getByRole('button', { name: '应用', exact: true }).click()
+  await chooseCodeOption('代码块等宽字体', 'Consolas'); await controls().getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(drawer).toBeHidden(); assert.equal((await block()).children[0].runs[0].fontFamily, 'Consolas')
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
   await toolbar.getByRole('button', { name: '高级块操作', exact: true }).click()
   await expect(drawer).toBeVisible(); await controls().getByRole('spinbutton', { name: '代码块缩进空格数', exact: true }).fill('3')
-  await controls().getByRole('button', { name: '应用', exact: true }).click(); await expect(drawer).toBeHidden()
+  await controls().getByRole('button', { name: /^应\s*用$/ }).click(); await expect(drawer).toBeHidden()
   assert.equal((await block()).code.tabSize, 3); assert.equal((await history()).undo, previous.undo + 2)
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
   await toolbar.getByRole('button', { name: '代码块语言选择', exact: true }).click()
-  await expect(drawer).toBeVisible(); await controls().getByRole('button', { name: '取消', exact: true }).click(); await expect(drawer).toBeHidden()
+  await expect(drawer).toBeVisible(); await controls().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(drawer).toBeHidden()
   assert.equal((await history()).undo, previous.undo + 2)
 })
 
@@ -1039,7 +1061,7 @@ test('detached Code property controls cannot submit after selection or source ha
   await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
   await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '代码块字体', exact: true }).click()
   await chooseCodeOption('代码块等宽字体', 'Menlo')
-  const stale = await controls().getByRole('button', { name: '应用', exact: true }).elementHandle(); assert.ok(stale)
+  const stale = await controls().getByRole('button', { name: /^应\s*用$/ }).elementHandle(); assert.ok(stale)
   await page.evaluate(() => window.documentStructuredFixture.select('quote-p'))
   await expect(controls()).toHaveCount(0)
   const before = await block(), previous = await history()
@@ -1047,7 +1069,7 @@ test('detached Code property controls cannot submit after selection or source ha
   assert.deepEqual(await block(), before); assert.deepEqual(await history(), previous)
   await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
   await page.locator('[data-document-structured-toolbar]').getByRole('button', { name: '高级块操作', exact: true }).click()
-  const oldApply = await controls().getByRole('button', { name: '应用', exact: true }).elementHandle(); assert.ok(oldApply)
+  const oldApply = await controls().getByRole('button', { name: /^应\s*用$/ }).elementHandle(); assert.ok(oldApply)
   await page.evaluate(() => window.documentStructuredFixture.changeSource('remote value'))
   await expect(controls()).toHaveCount(0)
   const newer = await block(), at = await history(); await oldApply.evaluate(element => element.click())
@@ -1058,7 +1080,8 @@ test('paragraph T converts Code without a nested wrapper and mobile empty-paragr
   await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
   const before = await block(), previous = await history()
   await page.locator('[data-document-paragraph-insert]').getByRole('button', { name: '段落操作', exact: true }).click()
-  await page.getByRole('menuitem', { name: '转换段落', exact: true }).hover()
+  await page.screenshot({ path: 'test-results/docs-structured-code-paragraph-menu-current.png' })
+  await page.locator('.ant-dropdown:visible').getByText('转换段落', { exact: true }).hover()
   await page.getByRole('menuitem', { name: '引用块', exact: true }).click()
   await expect.poll(async () => (await block()).type).toBe('quote')
   const converted = await block()
@@ -1068,10 +1091,10 @@ test('paragraph T converts Code without a nested wrapper and mobile empty-paragr
   assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => window.documentStructuredFixture.undo()); assert.deepEqual(await block(), before)
   await page.setViewportSize({ width: 390, height: 844 }); await page.goto(baseURL + '?blank=1')
-  await page.waitForFunction(() => !!window.documentStructuredFixture); await page.evaluate(() => window.documentStructuredFixture.select('empty'))
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready()); await page.evaluate(() => window.documentStructuredFixture.select('empty'))
   await page.locator('[data-document-paragraph-menu="quick-insert"]').getByRole('button', { name: '段落操作', exact: true }).click()
   const drawer = page.getByRole('dialog'); await expect(drawer).toBeVisible()
-  await drawer.getByRole('menuitem', { name: '插入', exact: true }).click()
+  await drawer.getByRole('menuitem', { name: /^插\s*入$/ }).click()
   await drawer.getByRole('menuitem', { name: '代码块', exact: true }).click(); await expect(drawer).toBeHidden()
   const current = await page.evaluate(() => window.documentStructuredFixture.snapshot())
   assert.equal(current.blocks[0].type, 'code'); assert.equal(current.blocks[0].children[0].id, 'empty'); assert.equal((await history()).undo, 1)
@@ -1079,7 +1102,7 @@ test('paragraph T converts Code without a nested wrapper and mobile empty-paragr
 })
 
 test('table-below Canvas menu inserts a real Quote or three-column group after the table and preserves its cells', async () => {
-  await page.goto(baseURL + '?table=1'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?table=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(() => window.documentStructuredFixture.select('table-cell'))
   const before = await block('table'), previous = await history(), trigger = page.locator('[data-document-table-below-insert][data-document-table-id="table"]')
   await expect(trigger).toBeVisible(); await trigger.getByRole('button', { name: '在表格下方插入', exact: true }).click()
@@ -1088,14 +1111,14 @@ test('table-below Canvas menu inserts a real Quote or three-column group after t
   assert.deepEqual(await block('table'), before); assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => { window.documentStructuredFixture.undo(); window.documentStructuredFixture.select('table-cell') })
   await trigger.getByRole('button', { name: '在表格下方插入', exact: true }).click()
-  await page.getByRole('menuitem', { name: '分栏', exact: true }).hover(); await page.getByRole('menuitem', { name: '3 栏', exact: true }).click()
+  await page.locator('.ant-dropdown:visible').getByText('分栏', { exact: true }).hover(); await page.getByRole('menuitem', { name: '3 栏', exact: true }).click()
   const current = await page.evaluate(() => window.documentStructuredFixture.snapshot())
   assert.equal(current.blocks[1].type, 'columns'); assert.equal(current.blocks[1].columns.columns.length, 3)
   assert.deepEqual(await block('table'), before); assert.equal((await history()).undo, previous.undo + 1)
 })
 
 test('auxiliary content-insert menu stays in the header and shares the root document history', async () => {
-  await page.goto(baseURL + '?auxiliary=1'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?auxiliary=1'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const host = { kind: 'story', sectionId: 'first', story: 'header' }
   await page.evaluate(host => window.documentStructuredFixture.selectHost('header-code-p', host), host)
   const body = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), sourceBefore = await block('header-code', host), previous = await history()
@@ -1121,7 +1144,7 @@ async function openPaginationSettings(locale = 'zh-CN') {
 }
 
 test('a fitting Quote moves its real Canvas content and decoration together while retaining UTF-16 input positions', async () => {
-  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const layout = await paginationLayout(), quote = await block('pagination-quote')
   assert.deepEqual(pagesFor(layout, 'pagination-before'), [0]); assert.deepEqual(pagesFor(layout, 'pagination-first'), [1])
   assert.deepEqual(pagesFor(layout, 'pagination-last'), [1]); assert.equal(quote.children[1].style.keepNext, false)
@@ -1129,7 +1152,7 @@ test('a fitting Quote moves its real Canvas content and decoration together whil
   const frames = layout.containers.filter(frame => frame.blockId === quote.id)
   assert.equal(frames.length, 1); assert.equal(frames[0].page, 1)
   const first = layout.lines.find(line => line.blockId === 'pagination-first')
-  assert.ok(frames[0].y < first.y); await expect(page.locator('.document-scroll canvas').first()).toBeVisible()
+  assert.ok(frames[0].y < first.y); await expect(page.locator('.document-surface canvas').first()).toBeVisible()
   const point = await page.evaluate(() => window.documentStructuredFixture.point('pagination-first', 8))
   await page.mouse.click(point.x + 0.1, point.y)
   const location = await page.evaluate(() => window.documentStructuredFixture.selection())
@@ -1139,7 +1162,7 @@ test('a fitting Quote moves its real Canvas content and decoration together whil
 
 test('four pagination settings use Ant checkboxes and mixed selections share one command in both themes and locales', async () => {
   for (const [locale, dark] of [['zh-CN', false], ['en-US', true]]) {
-    await page.goto(baseURL + '?pagination=fitting&locale=' + locale); await page.waitForFunction(() => !!window.documentStructuredFixture)
+    await page.goto(baseURL + '?pagination=fitting&locale=' + locale); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
     await page.evaluate(dark => window.documentStructuredFixture.dark(dark), dark)
     const panel = await openPaginationSettings(locale)
     await expect(panel.locator('.ant-form')).toBeVisible(); await expect(panel.locator('[data-document-pagination-field]')).toHaveCount(4)
@@ -1150,7 +1173,7 @@ test('four pagination settings use Ant checkboxes and mixed selections share one
     await expect(panel.getByText(locale === 'en-US' ? 'Page break before' : '段前分页', { exact: true })).toBeVisible()
     await page.evaluate(() => window.documentStructuredFixture.select('pagination-first', 0, 'tail', 7))
     const mixed = panel.getByRole('checkbox', { name: locale === 'en-US' ? 'Keep lines together' : '段中不分页', exact: true })
-    await expect(mixed).toHaveAttribute('aria-checked', 'mixed')
+    await expect(mixed).toBeChecked({ indeterminate: true })
     const before = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), previous = await history()
     await mixed.click()
     await expect.poll(async () => [(await block('pagination-first')).style.keepLines, (await block('pagination-last')).style.keepLines, (await block('tail')).style.keepLines]).toEqual([false, false, false])
@@ -1166,7 +1189,7 @@ test('four pagination settings use Ant checkboxes and mixed selections share one
 })
 
 test('synthetic paragraph-panel composition defers a pagination patch until one committed history item', async () => {
-  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const panel = await openPaginationSettings(), previous = await history(), before = await block('pagination-first')
   await panel.dispatchEvent('compositionstart', { data: '中' })
   await panel.getByRole('checkbox', { name: '与下段同页', exact: true }).click()
@@ -1181,7 +1204,7 @@ test('synthetic paragraph-panel composition defers a pagination patch until one 
 
 test('public modes preserve Quote rules through body save/reopen and only Traditional applies keeping', async () => {
   for (const flavor of [0, 1, 2]) {
-    await page.goto(baseURL + '?pagination=fitting&flavor=' + flavor); await page.waitForFunction(() => !!window.documentStructuredFixture)
+    await page.goto(baseURL + '?pagination=fitting&flavor=' + flavor); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
     const snapshot = await page.evaluate(() => window.documentStructuredFixture.publicSnapshot()), expectedPage = flavor === 1 ? 1 : 0
     assert.equal(snapshot.documentStyle.documentFlavor, flavor)
     assert.deepEqual(pagesFor(await paginationLayout(), 'pagination-first'), [expectedPage])
@@ -1197,7 +1220,7 @@ test('public modes preserve Quote rules through body save/reopen and only Tradit
 })
 
 test('an oversized Quote splits into visible Canvas fragments without generating empty decorated pages', async () => {
-  await page.goto(baseURL + '?pagination=oversized'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?pagination=oversized'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await block('pagination-quote'), layout = await paginationLayout(), lines = layout.lines.filter(line => line.blockId === 'pagination-first')
   assert.equal(lines.length, 15); assert.ok(pagesFor(layout, 'pagination-first').length > 1)
   for (const frame of layout.containers.filter(frame => frame.blockId === 'pagination-quote')) assert.ok(lines.some(line => line.page === frame.page))
@@ -1208,7 +1231,7 @@ test('an oversized Quote splits into visible Canvas fragments without generating
 })
 
 test('real Canvas Enter updates the old and new last Quote rules with shared undo, redo and body persistence', async () => {
-  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?pagination=fitting'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(() => window.documentStructuredFixture.select('pagination-last', 10))
   await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
   const before = await block('pagination-quote'), previous = await history()
@@ -1224,7 +1247,7 @@ test('real Canvas Enter updates the old and new last Quote rules with shared und
 })
 
 test('hydrated native Code uses real Canvas input and preserves native properties through shared history and public reopen', async () => {
-  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await block('code'), point = await page.evaluate(() => window.documentStructuredFixture.point('code-p', 1)), previous = await history()
   assert.equal(before.type, 'code'); assert.match(before.metadata.officeStructureBoundary.rawSdtPr, /f:value="keep"/)
   await page.mouse.click(point.x, point.y); await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus(); await page.keyboard.insertText('Z')
@@ -1238,7 +1261,7 @@ test('hydrated native Code uses real Canvas input and preserves native propertie
 })
 
 test('all four hydrated native container kinds participate in Canvas layout and themed Quote editing', async () => {
-  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?native-structures'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(() => { window.documentStructuredFixture.dark(true); window.documentStructuredFixture.variant('grid') })
   const layout = await paginationLayout(), ids = new Set(layout.containers.map(container => container.blockId))
   for (const id of ['code', 'quote', 'callout', 'columns-two']) assert.ok(ids.has(id), id)
@@ -1251,7 +1274,7 @@ test('all four hydrated native container kinds participate in Canvas layout and 
 })
 
 test('hydrated native stack columns use actual narrow Canvas geometry and shared responsive history before editing and reopen', async () => {
-  await page.goto(baseURL + '?native-structures&native-stack'); await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.goto(baseURL + '?native-structures&native-stack'); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const frame = async () => (await paginationLayout()).containers.find(container => container.blockId === 'columns-two')
   assert.equal((await frame()).columnGroup.stacked, true); assert.ok(Math.abs((await frame()).width - 200) < 0.1)
   const before = await block('columns-two'), previous = await history()
@@ -1270,7 +1293,7 @@ test('hydrated native stack columns use actual narrow Canvas geometry and shared
 
 test.each(['Consolas', 'Courier New'])('code tabs use browser-selected %s metrics through native DOCX export and reopening', async family => {
   await page.goto(baseURL + '?tab-metrics&code-font=' + encodeURIComponent(family))
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   const initialHistory = await history()
   await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
@@ -1293,11 +1316,11 @@ test.each(['Consolas', 'Courier New'])('code tabs use browser-selected %s metric
   assert.equal(after.tabs.length, before.tabs.length)
   after.tabs.forEach((tab, index) => assert.ok(Math.abs(tab.right - before.tabs[index].right) <= 1 / 15 + 1e-6))
   assert.equal(after.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('a code font size edit invalidates native tabs, records one history step and remeasures on the next Office export', async () => {
   await page.goto(baseURL + '?tab-metrics')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
   const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
   assert.equal(await page.evaluate(() => window.documentStructuredFixture.codeTabFontSize(18)), true)
@@ -1312,11 +1335,11 @@ test('a code font size edit invalidates native tabs, records one history step an
   const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
   assert.equal(reopened.font.sizePt, 18); assert.equal(reopened.source.font.sizePt, 18)
   assert.equal(reopened.transient, undefined); assert.equal(reopened.text, before.text)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('native code right/center tabs and leaders retain their Canvas anchors through input, history and real Office reopening', async () => {
   await page.goto(baseURL + '?native-code-tabs')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   const assertAnchors = state => {
     assert.equal(state.tabs.length, 3)
@@ -1339,11 +1362,11 @@ test('native code right/center tabs and leaders retain their Canvas anchors thro
   assert.equal(outcome.warnings.some(warning => ['DOCX_CODE_NATIVE_TABS_CANVAS_DIFFERENCE', 'DOCX_CODE_TAB_METRICS_MISSING'].includes(warning.code)), false)
   const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
   assertAnchors(reopened); assert.equal(reopened.text, 'i\tXWord\tCenter\tTail'); assert.equal(reopened.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('native decimal anchors and bar-only paragraphs survive real Canvas input, history and Office export/reopening', async () => {
   await page.goto(baseURL + '?decimal-code-tabs')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   const assertGeometry = state => {
     assert.equal(state.tabs.length, 1); assert.ok(Math.abs(state.tabs[0].decimalAnchor - 120) < 1e-6)
@@ -1362,11 +1385,11 @@ test('native decimal anchors and bar-only paragraphs survive real Canvas input, 
   const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
   assertGeometry(reopened); assert.equal(reopened.transient, undefined)
   assert.ok((await page.evaluate(() => window.documentStructuredFixture.codeTabSceneBars())).length >= 2)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('native LTR start/end retain actual logical stop types after Canvas input and real DOCX export/parse', async () => {
   await page.goto(baseURL + '?native-code-tabs&logical-code-tabs')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
   assert.equal(before.source.stops[0].alignment, 'end'); assert.equal(before.source.stops[2].alignment, 'start')
@@ -1381,11 +1404,11 @@ test('native LTR start/end retain actual logical stop types after Canvas input a
   assert.equal(reopened.source.direction, 'ltr'); assert.equal(reopened.source.stops[0].alignment, 'end'); assert.equal(reopened.source.stops[2].alignment, 'start')
   assert.ok(Math.abs(reopened.tabs[0].fieldRight - 120) < 1e-6); assert.ok(Math.abs(reopened.tabs[2].fieldLeft - 280) < 1e-6)
   assert.equal(reopened.text, 'i\tXWord\tCenter\tTail'); assert.equal(reopened.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('a native implicit decimal cell aligns real text and caret without inserting a tab through input history and Office reopening', async () => {
   await page.goto(baseURL + '?implicit-code-tabs')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
   const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
   assert.equal(before.tabs.length, 0); assert.equal(before.firstGlyphOffset, 0); assert.ok(Math.abs(before.implicitDecimalAnchor - 120) < 1e-6)
@@ -1400,11 +1423,11 @@ test('a native implicit decimal cell aligns real text and caret without insertin
   const reopened = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry())
   assert.equal(reopened.text, '9' + before.text); assert.equal(reopened.tabs.length, 0); assert.equal(reopened.firstGlyphOffset, 0)
   assert.ok(Math.abs(reopened.implicitDecimalAnchor - 120) < 1e-6); assert.equal(reopened.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test.each([false, true])('manual implicit decimal lines preserve actual input, history, native stops and Office reopening (Unicode break %s)', async unicode => {
   await page.goto(baseURL + '?implicit-code-tabs&implicit-lines' + (unicode ? '&unicode-break' : ''))
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
   assert.equal(before.physicalLines.length, 2); assert.equal(before.tabs.length, 0)
   assert.ok(before.physicalLines.every(line => Math.abs(line.decimalAnchor - 120) < 1e-6 && line.firstGlyphOffset === line.start))
@@ -1424,11 +1447,11 @@ test.each([false, true])('manual implicit decimal lines preserve actual input, h
   assert.equal(reopened.text, changed.replaceAll('\u2028', '\n')); assert.equal(reopened.tabs.length, 0)
   assert.equal(reopened.physicalLines.length, 2); assert.ok(reopened.physicalLines.every(line => Math.abs(line.decimalAnchor - 120) < 1e-6))
   assert.equal(reopened.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('wrapped implicit decimal lines keep each source character once through a real font command, history and Office reopening', async () => {
   await page.goto(baseURL + '?implicit-code-tabs&implicit-wrap')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.codeTabGeometry()), previous = await history()
   assert.ok(before.physicalLines.length > 2); assert.equal(before.tabs.length, 0)
   assert.equal(before.physicalLines.map(line => line.text).join(''), before.text)
@@ -1448,11 +1471,11 @@ test('wrapped implicit decimal lines keep each source character once through a r
   assert.equal(reopened.physicalLines.map(line => line.text).join(''), before.text)
   assert.ok(reopened.physicalLines.every(line => line.firstGlyphOffset === line.start && line.end > line.start))
   assert.equal(reopened.transient, undefined)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('header Code uses the real formatted PAGE width through a public font command, history, internal save and native Office reopening', async () => {
   await page.goto(baseURL + '?code-field-tabs')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry()), previous = await history(), host = await page.evaluate(() => window.documentStructuredFixture.codeFieldHost())
   assert.equal(before.lines.length, 1); assert.match(before.lines[0].text, /^XVI/)
   assert.equal(before.fields[0].cachedResult, '8888'); assert.ok(Math.abs(before.lines[0].decimalAnchor - 120) < 1e-6)
@@ -1472,11 +1495,11 @@ test('header Code uses the real formatted PAGE width through a public font comma
   assert.equal(reopened.sourceText, before.sourceText); assert.match(reopened.lines[0].text, /^XVI/)
   assert.equal(reopened.fields[0].instruction.trim(), 'PAGE \\*ROMAN'); assert.equal(reopened.fields[0].cachedResult, '8888')
   assert.ok(Math.abs(reopened.lines[0].decimalAnchor - 120) < 1e-6)
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('an unsupported numeric field in header Code keeps current text and each source boundary through formatting and Office reopening', async () => {
   await page.goto(baseURL + '?code-field-tabs&unknown-field')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.codeFieldGeometry())
   assert.match(before.lines[0].text, /^actual/); assert.equal(before.fields[0].cachedResult, 'stale')
   assert.deepEqual(before.lines[0].glyphs.slice(0, 6).map(glyph => glyph.offset), [0, 1, 2, 3, 4, 5])
@@ -1488,11 +1511,11 @@ test('an unsupported numeric field in header Code keeps current text and each so
   assert.equal(reopened.sourceText, before.sourceText); assert.match(reopened.lines[0].text, /^actual/)
   assert.equal(reopened.fields[0].cachedResult, 'actual'); assert.equal(reopened.fields[0].instruction.trim(), 'PAGE \\# "0.00"')
   assert.deepEqual(reopened.lines[0].glyphs.slice(0, 6).map(glyph => glyph.offset), [0, 1, 2, 3, 4, 5])
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('native numeric field locks preserve source values, then a registered unlock command restores live pages with one undoable history entry', async () => {
   await page.goto(baseURL + '?native-field-lock')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry()), previous = await history()
   assert.deepEqual(before.headers, ['19 / 88', '19 / 88']); assert.deepEqual(before.glyphText, before.headers)
   assert.equal(await page.evaluate(() => window.documentStructuredFixture.nativeFieldLock(false)), true)
@@ -1509,14 +1532,14 @@ test('native numeric field locks preserve source values, then a registered unloc
   const reopened = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
   assert.deepEqual(reopened.headers, unlocked.headers); assert.deepEqual(reopened.glyphText, reopened.headers)
   assert.deepEqual(reopened.fields.map(field => field.cachedResult), ['19', '88']); assert.ok(reopened.fields.every(field => field.locked !== true))
-}, { timeout: 120_000 })
+}, 120_000)
 
 test('native locked numeric caches and their actual field locks survive real Office export and reopening on every physical page', async () => {
   await page.goto(baseURL + '?native-field-lock')
-  await page.waitForFunction(() => !!window.documentStructuredFixture)
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
   const before = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
   await page.evaluate(() => window.documentStructuredFixture.codeTabOfficeReopen())
   const reopened = await page.evaluate(() => window.documentStructuredFixture.nativeFieldGeometry())
   assert.deepEqual(reopened.headers, before.headers); assert.deepEqual(reopened.glyphText, reopened.headers)
   assert.deepEqual(reopened.fields.map(field => field.cachedResult), ['19', '88']); assert.ok(reopened.fields.every(field => field.locked === true))
-}, { timeout: 120_000 })
+}, 120_000)

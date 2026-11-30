@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, useId, watch } from 'vue'
 import { Empty, Modal, Select } from 'antdv-next'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { collectFeatureSearchResults, type FeatureSearchResult } from './feature-search'
@@ -16,6 +16,7 @@ const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallba
 const editor = inject(RibbonEditorFocusScopeKey, undefined)
 const control = ref<{ focus: () => void }>()
 const panel = ref<HTMLElement>()
+const inputId = `feature-search-${useId()}`
 const resultsOpen = ref(false)
 let previousFocus: HTMLElement | undefined
 watch(() => props.open, open => {
@@ -47,9 +48,10 @@ function select(value: unknown) {
 <template>
   <Modal :open="open" :title="t('feature-search.title', '搜索功能')" :width="560" :footer="null"
     :closable="{ 'aria-label': t('common.close', '关闭') }" :focusable="{ focusTriggerAfterClose: false }" :after-close="restoreFocus"
-    destroy-on-hidden @after-open-change="value => { if (value && open) control?.focus() }" @cancel="emit('update:open', false)">
+    destroy-on-hidden :after-open-change="(value: boolean) => { if (value && open) control?.focus() }" @cancel="emit('update:open', false)">
     <div ref="panel" class="feature-search-panel" :data-ribbon-editor-owner="editor?.ownerId">
-      <Select ref="control" v-model:open="resultsOpen" :get-popup-container="popupContainer" :aria-label="t('feature-search.title', '搜索功能')" :options="options"
+      <label :for="inputId" class="feature-search-label">{{ t('feature-search.title', '搜索功能') }}</label>
+      <Select :id="inputId" ref="control" v-model:open="resultsOpen" :get-popup-container="popupContainer" :aria-label="t('feature-search.title', '搜索功能')" :options="options"
         :placeholder="t('feature-search.placeholder', '搜索命令或功能')" :show-search="{ optionFilterProp: 'keywords' }"
         :default-active-first-option="true" class="feature-search-select" @select="select">
         <template #optionRender="{ option }">
@@ -65,6 +67,7 @@ function select(value: unknown) {
 
 <style scoped>
 .feature-search-panel { position: relative; }
+.feature-search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .feature-search-select { inline-size: 100%; }
 .feature-search-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .feature-search-option > small { max-inline-size: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ant-color-text-secondary, currentColor); }

@@ -71,12 +71,12 @@ export function documentSectionSetupToBody(setup: DocumentSectionSetup | undefin
     raw.columnProperties = setup.columnProperties.map((column, index) => ({ ...prior[index], ...column }))
     raw.officeStudio = { ...bodyRecord(raw.officeStudio), sectionColumnsMode: 'explicit' }
   } else if (setup.columnCount !== undefined) {
-    const prior = documentBodyArray(raw.columnProperties, '分节栏定义'), gap = setup.columnGap ?? 18
+    const prior = documentBodyArray(raw.columnProperties, '分节栏定义'), gap = setup.columnGap ?? 18, count = setup.columnCount
     const width = setup.width ?? Number(size.width), left = setup.marginLeft ?? Number(raw.marginLeft ?? 0), right = setup.marginRight ?? Number(raw.marginRight ?? 0)
-    const available = width - left - right - gap * (setup.columnCount - 1)
+    const available = width - left - right - gap * (count - 1)
     if (Number.isFinite(available) && available <= 0) throw new RangeError('分节栏没有可用内容宽度。')
-    if (Number.isFinite(available)) raw.columnProperties = Array.from({ length: setup.columnCount }, (_, index) => ({
-      ...prior[index], width: available / setup.columnCount, paddingEnd: index + 1 === setup.columnCount ? 0 : gap,
+    if (Number.isFinite(available)) raw.columnProperties = Array.from({ length: count }, (_, index) => ({
+      ...prior[index], width: available / count, paddingEnd: index + 1 === count ? 0 : gap,
     }))
     raw.officeStudio = { ...bodyRecord(raw.officeStudio), sectionColumnsMode: 'equal' }
   }

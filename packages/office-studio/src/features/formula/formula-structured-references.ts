@@ -45,7 +45,7 @@ export function readFormulaStructuredParts(specifier: string): { selectors: Set<
 
 /** Table metadata owns column identity, while its current range and flags own
  * the header/data/total footprint. Hidden and filtered rows remain references. */
-export function resolveFormulaStructuredRange(workbook: WorkbookModel, table: SheetTableModel,
+export function resolveFormulaStructuredRange(workbook: { sheets: readonly { id: string }[] }, table: SheetTableModel,
   specifier: string, cell?: Pick<FormulaCellAddress, 'row' | 'column'>): CellRange | undefined {
   if (!workbook.sheets.some(sheet => sheet.id === table.sheetId)) return undefined
   const parts = readFormulaStructuredParts(specifier)

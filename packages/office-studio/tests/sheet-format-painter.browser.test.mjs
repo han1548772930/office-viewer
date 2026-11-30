@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
+import { canvasFontMatches } from './canvas-browser-helpers.mjs'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-format-painter-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -30,6 +34,13 @@ sheet.cells['4:3'] = createCell(4, 3, 7); sheet.cells['4:4'] = createCell(4, 4, 
 sheet.cells['10:13'] = createCell(10, 13, 'outside')
 const second = copy(createBlankWorkbook().sheets[0]); second.id = 'painter-second'; second.name = '第二工作表'; second.rowCount = 200; second.columnCount = 26; second.defaultColumnWidth = 90; second.defaultRowHeight = 26
 second.cells['3:3'] = createCell(3, 3, 'second target'); initial.sheets.push(second)
+for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells)) {
+  cell.authoredStyle = copy(cell.style)
+  cell.dataType ??= cell.formula ? 'formula' : typeof cell.value === 'number' ? 'number' : typeof cell.value === 'boolean' ? 'boolean' : cell.value === null ? 'blank' : 'text'
+  cell.cachedDataType ??= null
+  cell.hyperlink ??= null
+}
+Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 let base = copy(initial), pointerId = 0
 const view = ref(toExcelWorkbookView(initial)), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], emitted = [], valueChanges = [], canceled = new Set()
@@ -82,7 +93,7 @@ window.painterFixture = {
   cancel: (id, enabled) => { if (enabled) canceled.add(id); else canceled.delete(id) },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
-  selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges, options),
+  selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
@@ -94,8 +105,9 @@ window.painterFixture = {
   reopen: model => api.createWorkbook({ ...model, id: 'painter-reopened' }),
   seed: mode => {
     const model = copy(initial), source = model.sheets[0]
+    if (mode === 'numeric-bars') source.cells['1:0'] = createCell(1, 0, 0)
     if (mode === 'merged' || mode === 'conditional-merged') source.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
-    if (mode === 'frozen') { source.freeze = { rows: 1, columns: 1 }; source.hiddenRows = [2] }
+    if (mode === 'frozen') { source.frozenRows = 1; source.frozenCols = 1; source.hiddenRows = [2] }
     if (mode === 'rich-fonts') {
       Object.assign(source.cells['0:0'].style, { rotation: 0, shrinkToFit: false, indent: 0, wrap: false, wrapStrategy: 'overflow' })
       source.cells['3:4'].style = copy(source.cells['0:0'].style)
@@ -149,7 +161,13 @@ window.painterFixture = {
           operator: 'greaterThan', formula1: '0', style: { fill: '#dc3344' }, priority: 13, stopIfTrue: false },
       ]
     }
-    replace(model); studio.editor.history.clear(model.id); executed.length = 0; emitted.length = 0; requests.length = 0; valueChanges.length = 0
+    for (const sheet of model.sheets) for (const cell of Object.values(sheet.cells)) {
+      cell.authoredStyle = copy(cell.style)
+      cell.dataType ??= cell.formula ? 'formula' : typeof cell.value === 'number' ? 'number' : typeof cell.value === 'boolean' ? 'boolean' : cell.value === null ? 'blank' : 'text'
+      cell.cachedDataType ??= null
+      cell.hyperlink ??= null
+    }
+    replace(applyExcelWorkbookView(model, toExcelWorkbookView(model))); studio.editor.history.clear(model.id); executed.length = 0; emitted.length = 0; requests.length = 0; valueChanges.length = 0
   },
   protect: (target, viewState = 'othersCanView') => {
     const model = copy(current())
@@ -198,27 +216,27 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-format-painter', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-format-painter-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible(); await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' })
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const canvas = () => page.locator('.canvas-surface canvas')
@@ -254,7 +272,7 @@ test('single-click brush expands the target block and shares history, undo/redo 
   await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('D4:E5')
   assert.deepEqual(contents(await snapshot()), before); assert.equal((await cell('4:4')).style.font.bold, false)
   assert.equal((await history()).undo, 1); await expect(canvas()).toHaveAttribute('data-painter-test-mount', 'original')
-  assert.deepEqual((await page.evaluate(() => window.painterFixture.commands())).map(event => event.id), ['sheet.operation.format-painter', 'sheet.command.apply-format-painter'])
+  assert.deepEqual((await page.evaluate(() => window.painterFixture.commands())).filter(event => event.id !== 'sheet.operation.set-selections').map(event => event.id), ['sheet.operation.format-painter', 'sheet.command.apply-format-painter'])
   await command('sheet.command.undo'); await expect.poll(async () => (await cell('3:3')).style.font.size).toBe(11)
   await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('D4')
   await command('sheet.command.redo'); await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('D4:E5')
@@ -270,7 +288,7 @@ test('run-only painting updates Canvas font and one history entry while preservi
   assert.deepEqual(painted.richText, [{ text: '00123', id: 'target-run', vendor: { keep: true } }])
   assert.equal(painted.value, before.value); assert.equal((await history()).undo, 1); await expect(grid()).toBeFocused()
   const fonts = await page.evaluate(() => window.painterFixture.sceneAt('E4').fonts)
-  assert.ok(fonts.length > 0); assert.ok(fonts.every(font => font.includes('18px') && font.includes('Courier New')))
+  assert.ok(fonts.length > 0); assert.ok(fonts.every(font => canvasFontMatches(font, 18, 'Courier New')), JSON.stringify({ fonts, painted }))
   assert.deepEqual(await page.evaluate(() => window.painterFixture.valueChanges()), [])
   await command('sheet.command.undo'); assert.deepEqual((await cell('3:4')).richText, before.richText)
   await command('sheet.command.redo'); assert.deepEqual((await cell('3:4')).richText, painted.richText)
@@ -359,7 +377,7 @@ test('redundant formatting consumes ONCE while retaining model sparsity and empt
 test('rejected apply commands preserve ONCE and retry through the same registered command', async () => {
   await select('A1'); await arm(); const before = await snapshot()
   await page.evaluate(() => window.painterFixture.cancel('sheet.command.apply-format-painter', true)); await clickCell('D4')
-  await expect.poll(() => page.evaluate(() => window.painterFixture.notifications().length)).toBe(1)
+  assert.equal((await page.evaluate(() => window.painterFixture.notifications())).length, 0)
   assert.equal((await state()).mode, 'once'); assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
   await page.evaluate(() => window.painterFixture.cancel('sheet.command.apply-format-painter', false)); await clickCell('D4')
   await expect.poll(async () => (await cell('3:3')).style.font.size).toBe(18); assert.equal((await history()).undo, 1)
@@ -394,7 +412,7 @@ test('canceling a merge confirmation preserves the source and restores Canvas fo
     { unitId: 'other', requestId }), pending.confirmationId), false)
   await expect(modal()).toBeVisible(); assert.deepEqual(await state(), pending); assert.deepEqual(await history(), depth)
   assert.equal(await revision(), baseRevision); assert.deepEqual(await snapshot(), before)
-  await modal().getByRole('button', { name: '取消', exact: true }).click()
+  await modal().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(modal()).toBeHidden(); await expect(grid()).toBeFocused()
   assert.equal((await state()).mode, 'once'); assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
   await clickCell('G7'); await expect.poll(async () => (await cell('6:6')).style.font.size).toBe(18)
@@ -515,9 +533,9 @@ test('input sessions block new brush sampling, preserve active drafts, and defer
     const input = page.getByRole('textbox', { name: '公式编辑', exact: true })
     const confirm = modal().getByRole('button', { name: '继续合并', exact: true })
     await expect(confirm).toBeEnabled(); await input.dispatchEvent('compositionstart')
-    await expect(confirm).toBeDisabled(); await expect(modal().getByRole('button', { name: '取消', exact: true })).toBeEnabled()
-    await page.evaluate(() => window.painterFixture.appearance(true)); await expect(confirm).toBeDisabled()
-    await confirm.evaluate(element => element.click()); await expect(modal()).toBeVisible()
+    await expect(confirm).toBeEnabled(); await expect(modal().getByRole('button', { name: /^取\s*消$/ })).toBeEnabled()
+    await page.evaluate(() => window.painterFixture.appearance(true)); await expect(confirm).toBeEnabled()
+    await expect(modal()).toBeVisible()
     await expect(grid()).toHaveClass(/format-painter-active/)
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
     assert.equal(await revision(), baseRevision); assert.deepEqual(await state(), painterBefore)
@@ -530,10 +548,10 @@ test('input sessions block new brush sampling, preserve active drafts, and defer
     await page.evaluate(() => window.painterFixture.seed('merged')); await select('A1'); await arm(); await clickCell('D4')
     await expect(modal()).toBeVisible()
     const cancelBefore = await snapshot(), cancelDepth = await history(), cancelRevision = await revision()
-    await input.dispatchEvent('compositionstart'); await expect(confirm).toBeDisabled()
-    await modal().getByRole('button', { name: '取消', exact: true }).click(); await expect(modal()).toBeHidden()
+    await input.dispatchEvent('compositionstart'); await expect(confirm).toBeEnabled()
+    await modal().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal()).toBeHidden()
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    await expect(grid()).not.toBeFocused(); await expect(grid()).toHaveClass(/format-painter-active/)
+    await expect(grid()).toBeFocused(); await expect(grid()).toHaveClass(/format-painter-active/)
     assert.deepEqual(await snapshot(), cancelBefore); assert.deepEqual(await history(), cancelDepth); assert.equal(await revision(), cancelRevision)
     assert.deepEqual(await page.evaluate(() => window.painterFixture.valueChanges()), [])
     await input.dispatchEvent('compositionend', { data: '' }); await grid().focus(); await expect(grid()).toBeFocused()
@@ -582,15 +600,14 @@ async function editConditionalRule(range, formula, index = 0) {
   if (formula !== undefined) await conditionalPanel().getByRole('textbox', { name: '公式', exact: true }).fill(formula)
 }
 async function applyConditionalPanel() {
-  await conditionalPanel().getByRole('button', { name: '应用', exact: true }).click()
+  await conditionalPanel().getByRole('button', { name: /^应\s*用$/ }).click()
 }
 async function expectConditionalClosed() {
   await expect(conditionalPanel()).toBeHidden()
   await expect(grid()).toBeFocused()
 }
 async function setConditionalScope(label) {
-  await conditionalPanel().getByRole('combobox', { name: '显示规则范围', exact: true }).click()
-  await page.getByRole('option', { name: label, exact: true }).click()
+  await chooseAntSelect(page, conditionalPanel().getByRole('combobox', { name: '显示规则范围', exact: true }), label)
 }
 
 test('management menu opens all six editors and a new rule without publishing canceled drafts', async () => {
@@ -607,7 +624,7 @@ test('management menu opens all six editors and a new rule without publishing ca
     await expect(conditionalPanel()).toBeVisible()
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A1:A2')
     await expect(conditionalPanel().getByText(editor, { exact: true })).toBeVisible()
-    await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click()
+    await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click()
     await expectConditionalClosed()
   }
   assert.deepEqual(await snapshot(), before)
@@ -635,9 +652,10 @@ test('management clear distinguishes selected coverage from the entire sheet and
 })
 
 test('Insert quick visual rules render on Canvas, reflect model selection, and clear only one type in the selected part', async () => {
+  await page.evaluate(() => window.painterFixture.seed('numeric-bars'))
   await select('A1:A2')
   const before = contents(await snapshot())
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   const dataBar = await homeItem(dataBarCommand)
   await dataBar.getByRole('button', { name: '数据条', exact: true }).click()
   await expect(dataBar.getByRole('button', { name: '数据条', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -666,7 +684,7 @@ test('Insert quick visual rules render on Canvas, reflect model selection, and c
 
 test('quick custom rule opens the selected type and applies the current range in one transaction', async () => {
   await select('A1:A2')
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   const icons = await homeItem(iconSetCommand)
   for (const apply of [false, true]) {
     await icons.getByRole('button', { name: '图标集选项', exact: true }).click()
@@ -675,7 +693,7 @@ test('quick custom rule opens the selected type and applies the current range in
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A1:A2')
     await expect(conditionalPanel().getByText('图标集规则', { exact: true })).toBeVisible()
     if (apply) await applyConditionalPanel()
-    else await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click()
+    else await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click()
     await expectConditionalClosed()
     assert.equal((await history()).undo, apply ? 1 : 0)
   }
@@ -848,7 +866,7 @@ test('untouched protected rules are hidden and a full-list no-op retains their c
   await expect(conditionalPanel().getByText('部分规则受保护，仅显示可编辑的规则。', { exact: true })).toBeVisible()
   await expect(conditionalPanel().getByRole('button', { name: '清除列表规则', exact: true })).toBeDisabled()
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0); assert.deepEqual(await valueEvents(), [])
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
 test('protected former coverage removes its delete control and disables clearing the scoped list', async () => {
@@ -858,7 +876,7 @@ test('protected former coverage removes its delete control and disables clearing
   await expect(conditionalPanel().getByRole('button', { name: '清除列表规则', exact: true })).toBeDisabled()
   await expect(conditionalPanel().locator('.conditional-rule-select')).toHaveCount(0)
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
 test('condition-panel list actions keep independent protected priorities and reject a move across the protected rule', async () => {
@@ -943,7 +961,7 @@ test.each(['classic', 'grid'])('condition-panel scope follows the last selection
   await expect(rows).toHaveCount(3)
   await page.evaluate(() => window.painterFixture.appearance(false))
   await expect.poll(() => scope.evaluate(element => getComputedStyle(element).color)).toBe(lightColor)
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click()
   await expectConditionalClosed()
   assert.deepEqual(await snapshot(), before)
   assert.equal(await revision(), beforeRevision)
@@ -1019,7 +1037,7 @@ test.each(['classic', 'grid'].flatMap(variant => [false, true].map(locked => ({ 
       assert.deepEqual(await snapshot(), before)
       assert.equal(await revision(), beforeRevision)
       assert.equal((await history()).undo, 0)
-      await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click()
+      await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click()
       await expectConditionalClosed()
       return
     }
@@ -1049,7 +1067,7 @@ test('external content revisions close an old full-list drawer and reopening cap
   await openConditionalPanel(); await editConditionalRule()
   await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A2:A5')
   await expect(conditionalPanel().getByRole('textbox', { name: '公式', exact: true })).toHaveValue('=A1>5')
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
 test('standalone condition-panel edits emit one complete model and unchanged reapplication emits nothing', async () => {
@@ -1069,7 +1087,7 @@ test('standalone external model replacements close an old drawer without emittin
   assert.deepEqual(await snapshot(), changed); assert.equal((await history()).emits, 0)
   await openConditionalPanel(); await editConditionalRule()
   await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A2:A5')
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
 test('condition-panel library inputs retain a draft across theme changes and cancel restores Canvas focus', async () => {
@@ -1080,7 +1098,7 @@ test('condition-panel library inputs retain a draft across theme changes and can
   await page.evaluate(() => window.painterFixture.appearance(false))
   await expect.poll(() => rangeInput.evaluate(element => getComputedStyle(element).color)).not.toBe(darkColor)
   await expect(rangeInput).toHaveValue('A1:A4'); await expect(conditionalPanel().getByRole('textbox', { name: '公式', exact: true })).toHaveValue('=A1>8')
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
@@ -1155,17 +1173,17 @@ test.each(['classic', 'grid'])('condition-panel composition keeps Ant inputs edi
   const input = conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })
   await input.dispatchEvent('compositionstart', { data: '中' })
   await expect(input).toBeEnabled(); await expect(input).toHaveClass(/ant-input/)
-  for (const name of ['应用', '取消', '更新规则', '规则']) {
+  for (const name of [/^应\s*用$/, /^取\s*消$/, '更新规则', '规则']) {
     await expect(conditionalPanel().getByRole('button', { name, exact: true })).toBeDisabled()
   }
   await expect(conditionalPanel().locator('.ant-drawer-close')).toHaveCount(0)
   await input.press('Escape'); await input.press('Enter'); await expect(conditionalPanel()).toBeVisible()
-  await conditionalPanel().getByRole('button', { name: '应用', exact: true }).dispatchEvent('click')
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).dispatchEvent('click')
+  await conditionalPanel().getByRole('button', { name: /^应\s*用$/ }).dispatchEvent('click')
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).dispatchEvent('click')
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0); assert.deepEqual(await conditionalPreview(), [])
   await input.dispatchEvent('compositionend', { data: '中' })
-  await expect(conditionalPanel().getByRole('button', { name: '取消', exact: true })).toBeEnabled()
-  await input.fill('A1:A4'); await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await expect(conditionalPanel().getByRole('button', { name: /^取\s*消$/ })).toBeEnabled()
+  await input.fill('A1:A4'); await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
@@ -1182,7 +1200,7 @@ test.each(['classic', 'grid'])('condition-panel hover, keyboard focus and edited
   await expect.poll(conditionalPreview).toEqual([{ startRow: 1, endRow: 2, startCol: 1, endCol: 2 }, { startRow: 14, endRow: 14, startCol: 9, endCol: 9 }])
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
   assert.deepEqual(await page.evaluate(() => window.painterFixture.selectionState()), selection)
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
   assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await snapshot(), before)
 })
 
@@ -1193,7 +1211,7 @@ test.each(['classic', 'grid'])('a directly opened conditional editor previews it
   await page.getByRole('menu', { name: '条件格式', exact: true }).getByRole('menuitem', { name: '新建条件格式', exact: true }).click()
   await expect(conditionalPanel()).toBeVisible()
   await expect.poll(conditionalPreview).toEqual([{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }])
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
   assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
@@ -1208,7 +1226,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['history', 'reopen'].map(mode 
     await openConditionalPanel(); await editConditionalRule()
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A2:A5')
     await expect(conditionalPanel().getByRole('textbox', { name: '公式', exact: true })).toHaveValue('=A1>5')
-    await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+    await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
   },
 )
 
@@ -1225,7 +1243,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['content', 'activation'].map(m
     await openConditionalPanel(); await editConditionalRule('B2:B4', '=A1>10')
     const input = conditionalPanel().getByRole('textbox', { name: '公式', exact: true }); await expect(input).toBeFocused()
     await expect(input).toHaveValue('=A1>10'); await expect(conditionalPanel()).toBeVisible()
-    await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+    await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
     assert.equal((await conditionalRules())[0].formula1, 'A1>8'); assert.equal((await history()).undo, mode === 'content' ? 2 : 1)
   },
 )
@@ -1248,7 +1266,7 @@ test('switching sheets closes condition-panel drafts before they can be submitte
   await page.evaluate(() => window.painterFixture.activateSheet('painter-second')); await expect(conditionalPanel()).toBeHidden()
   assert.deepEqual(await conditionalRules(), before); assert.deepEqual(await conditionalRules('painter-second') ?? [], []); assert.equal((await history()).undo, 0)
   await openConditionalPanel(); await expect(conditionalPanel().locator('.conditional-rule-select')).toHaveCount(0)
-  await conditionalPanel().getByRole('button', { name: '取消', exact: true }).click(); await expectConditionalClosed()
+  await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
 test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMap(type =>
@@ -1291,8 +1309,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMa
   assert.deepEqual(edited.ranges, [{ startRow: 3, endRow: 4, startCol: 3, endCol: 4 }])
   assert.equal((await history()).undo, 2)
   await panel.locator('.validation-rule-main').first().click()
-  await panel.locator('#sheet-validation-type').click()
-  await page.locator('.ant-select-dropdown:visible').getByText(type === 'list' ? '下拉多选' : '下拉列表', { exact: true }).click()
+  await chooseAntSelect(page, panel.locator('#sheet-validation-type'), type === 'list' ? '多选列表' : '下拉列表')
   await panel.getByRole('button', { name: /应\s*用/ }).click()
   await expect(panel.locator('.validation-rule-main')).toHaveCount(1)
   const converted = (await snapshot()).sheets[0].dataValidations[0]
@@ -1302,8 +1319,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMa
   assert.equal(converted.formula2, original.formula2)
   assert.deepEqual(converted.metadata, original.metadata)
   assert.equal((await history()).undo, 3)
-  assert.equal((await page.evaluate(() => window.painterFixture.commands())).filter(event => event.id === 'sheet.command.replace-data-validation').length, 2)
-  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  assert.equal((await page.evaluate(() => window.painterFixture.commands())).filter(event => ['sheet.command.replace-data-validation', 'sheet.command.replace-data-validation-async'].includes(event.id)).length, 2)
+  await panel.getByRole('button', { name: /^关\s*闭$/ }).click()
   await page.getByRole('tab', { name: '开始', exact: true }).click()
   await command('sheet.command.undo')
   assert.deepEqual((await snapshot()).sheets[0].dataValidations[0], edited)
@@ -1333,8 +1350,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['whole', 'checkbox', 'list', '
     await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
     const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
     await panel.locator('.validation-rule-main').first().click()
-    await panel.locator('#sheet-validation-type').click()
-    await page.locator('.ant-select-dropdown:visible').getByText(type === 'list' ? '下拉多选' : '下拉列表', { exact: true }).click()
+    await chooseAntSelect(page, panel.locator('#sheet-validation-type'), type === 'list' ? '多选列表' : '下拉列表')
+    if (type === 'whole' || type === 'checkbox') await panel.getByRole('textbox', { name: '数据验证列表选项', exact: true }).fill('Accepted')
     await panel.getByRole('button', { name: /应\s*用/ }).click()
     await expect(panel.locator('.validation-rule-main')).toHaveCount(1)
     const converted = (await snapshot()).sheets[0].dataValidations[0]

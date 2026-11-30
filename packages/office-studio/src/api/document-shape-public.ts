@@ -22,6 +22,18 @@ import { drawingDescendants, indexDrawingState, readDrawingState } from '../feat
 export const DOCUMENT_SHAPE_PLUGIN = 'DOC_SHAPE_PLUGIN'
 const compact = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const wrapping = { inline: 0, behindText: 1, inFrontOfText: 1, wrapSquare: 3, wrapTopAndBottom: 6 } as const
+const decorationBodyViews = new WeakMap<object, UniverBodyRecord>()
+function decorationBodyView(content: object): UniverBodyRecord {
+  let view = decorationBodyViews.get(content)
+  if (!view) {
+    view = new Proxy(content as UniverBodyRecord, {
+      get(target, property) { return property === 'body' ? target : Reflect.get(target, property) },
+      set(target, property, value) { return property === 'body' ? value === target : Reflect.set(target, property, value) },
+    })
+    decorationBodyViews.set(content, view)
+  }
+  return view
+}
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   if (value && typeof value === 'object') return '{' + Object.keys(value).filter(key => Reflect.get(value, key) !== undefined).sort().map(key => JSON.stringify(key) + ':' + canonical(Reflect.get(value, key))).join(',') + '}'
@@ -48,7 +60,11 @@ function bodyForHost(snapshot: UniverBodyRecord, model: DocumentModel, host?: Do
   if (!host) return snapshot
   const segment = documentSegmentIdForHost(model, host)
   if (host.kind === 'story') return bodyRecord(bodyRecord(snapshot[host.story.toLowerCase().includes('header') ? 'headers' : 'footers'])[segment])
-  for (const key of host.kind === 'note' ? [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes','notes'] : [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes']) {
+  if (host.kind === 'noteDecoration') {
+    const direct = bodyRecord(bodyRecord(snapshot.noteSettings)[host.noteKind])[host.decoration]
+    if (host.dormantIndex === undefined && direct && typeof direct === 'object' && !Array.isArray(direct)) return decorationBodyView(direct)
+  }
+  for (const key of host.kind === 'note' ? ['notes',host.noteKind === 'footnote' ? 'footnotes' : 'endnotes'] : [host.noteKind === 'footnote' ? 'footnotes' : 'endnotes']) {
     const value = bodyRecord(snapshot[key])[segment]
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as UniverBodyRecord
   }

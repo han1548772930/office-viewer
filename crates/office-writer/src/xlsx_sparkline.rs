@@ -29,7 +29,10 @@ pub(crate) fn write_xml(
     let mut local_features = false;
     for (raw_target, cell) in cells {
         let Some(raw) = cell.get("sparkline").filter(|value| !value.is_null()) else { continue; };
-        let target = io::normalize_target(raw_target).ok_or_else(|| invalid(format!("SPARKLINE_REFERENCE_INVALID: invalid target {raw_target:?}")))?;
+        let target = super::cell_from_entry(raw_target, cell)
+            .and_then(|cell| Some(super::cell_ref(cell.row?, cell.col?)))
+            .and_then(|target| io::normalize_target(&target))
+            .ok_or_else(|| invalid(format!("SPARKLINE_REFERENCE_INVALID: invalid target {raw_target:?}")))?;
         let spec = parsed_spec(raw)?; budget.include(&spec).map_err(invalid)?;
         if authored.contains_key(&target) { return Err(invalid("SPARKLINE_MODEL_INVALID: repeated canonical target")); }
         local_features |= spec.show_gradient == Some(true) || spec.show_radius == Some(true)

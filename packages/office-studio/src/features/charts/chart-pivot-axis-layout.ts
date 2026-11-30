@@ -38,8 +38,8 @@ export function pivotChartCategoryAxisDepth(data: ChartData, chart: Pick<ChartMo
   return axis.rowFields.length
 }
 
-export function pivotChartCategoryAxisBand(chart: Pick<ChartModel, 'options' | 'xAxis'>): { lineHeight: number; columnWidth: number } {
-  const fontSize = chart.xAxis.label?.fontSize ?? chart.options?.appearance?.font?.fontSize ?? 10
+export function pivotChartCategoryAxisBand(chart: { options?: ChartModel['options']; xAxis?: Partial<ChartModel['xAxis']> }): { lineHeight: number; columnWidth: number } {
+  const fontSize = chart.xAxis?.label?.fontSize ?? chart.options?.appearance?.font?.fontSize ?? 10
   return { lineHeight: Math.max(18, fontSize + 8), columnWidth: Math.max(48, fontSize * 6) }
 }
 

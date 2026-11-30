@@ -39,7 +39,7 @@ export function pivotChartFieldButtonsWorkbook({ overflow = false, grouped = fal
   owned.id = 'ui-owned-report'; owned.anchor = { unitId: ids.unit, subUnitId: ids.host, row: 0, col: 0 }
   delete owned.outputRange; delete owned.generatedCellKeys; delete owned.drillDownMap; delete owned.axisOutput
   owned.fields = owned.fields.map(field => ({ ...field, sourceFieldId: field.sourceFieldId ?? String(field.sourceColumn - 3), id: `ui-owned-${field.sourceColumn}` }))
-  const author = { type: 'column', categoryField: 0, valueFields: [1], size: { width: 480, height: 320 },
+  const author = { type: 'column', categoryField: 0, valueFields: [], size: { width: 480, height: 320 },
     options: { threeD: { view: { rotY: 42 } }, series: { 1: { fillOpacity: .35 } } } }
   const sourceRange = { startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }
   workbook.charts = [
@@ -54,7 +54,7 @@ export function pivotChartFieldButtonsWorkbook({ overflow = false, grouped = fal
     const chart = workbook.charts.find(chart => chart.id === chartId), report = getPivotChartReport(workbook, chart)
     if (overflow) {
       const value = report.fields.find(field => field.area === 'value'), fields = structuredClone(report.fields)
-      fields.push({ ...structuredClone(value), id: `${report.id}:value-average`, displayName: 'Amount average', aggregation: 'avg', position: 1 },
+      fields.push({ ...structuredClone(value), id: `${report.id}:value-average`, displayName: 'Amount average', aggregation: 'average', position: 1 },
         { ...structuredClone(value), id: `${report.id}:value-count`, displayName: 'Amount count', aggregation: 'count', position: 2 })
       applyPivotChartEdit(workbook, chart, { type: 'setFieldsConfig', config: { fields, options: structuredClone(report.options) } })
     }

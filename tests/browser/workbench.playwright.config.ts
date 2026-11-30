@@ -18,6 +18,7 @@ export default defineConfig({
     viewport: { width: 1440, height: 1000 },
   },
   webServer: {
+    env: { OFFICE_BROWSER_TEST: '1' },
     command: 'pnpm exec vite --host 127.0.0.1 --port 4191 --strictPort',
     url: 'http://127.0.0.1:4191/',
     reuseExistingServer: !process.env.CI,

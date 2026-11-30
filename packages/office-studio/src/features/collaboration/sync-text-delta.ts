@@ -3,7 +3,7 @@ import { OfficeServerError, type SyncMutation, type SyncPath } from './office-se
 /** Keep this component algebra aligned with office-server/src/text_delta.rs.
  * Later splices in a transaction address the earlier splice's result. */
 type TextMutation = Extract<SyncMutation, { kind: 'text' }>
-type Component = { kind: 'retain' | 'delete'; length: number } | { kind: 'insert'; text: string }
+type Component = { kind: 'retain'; length: number } | { kind: 'delete'; length: number } | { kind: 'insert'; text: string }
 const size = (component: Component): number => component.kind === 'insert' ? component.text.length : component.length
 function fail(message: string): never { throw new OfficeServerError('REVISION_CONFLICT', message, 409) }
 function safe(value: number): number { if (!Number.isSafeInteger(value)) fail('文本事务长度超出安全整数。'); return value }
@@ -25,7 +25,10 @@ function boundary(text: string, at: number): boolean {
 }
 class Components {
   private offset = 0
-  constructor(private readonly values: Component[]) {}
+  private readonly values: Component[];
+  constructor(values: Component[]) {
+    this.values = values;
+    }
   get first(): Component | undefined { return this.values[this.offset] }
   get empty(): boolean { return this.offset >= this.values.length }
   pop(): Component { const value = this.first; if (!value) fail('文本事务分量不完整。'); this.offset++; return value }

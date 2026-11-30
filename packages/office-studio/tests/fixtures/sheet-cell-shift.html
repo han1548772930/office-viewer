@@ -1,7 +1,9 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><title>Sheets cell shift fixture</title><style>body{margin:0}#app{height:100vh}</style></head>
-<body><div id="app"></div><script type="module">
+<body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -16,7 +18,7 @@ model.sheets = ['Data', 'Report'].map((name, index) => ({ ...createBlankSheet(na
 model.activeSheetId = 'data'
 model.sheets[0].cells['1:1'] = { ...createCell(1, 1, '移动内容'), authoredStyle: { font: { italic: true } }, metadata: { note: '保留批注' } }
 model.sheets[0].cells['1:2'] = { ...createCell(1, 2, '其他列'), authoredStyle: {} }
-model.sheets[1].cells['0:0'] = { ...createCell(0, 0, null), formula: '=Data!B2', authoredStyle: {} }
+model.sheets[1].cells['0:0'] = { ...createCell(0, 0, '移动内容'), formula: '=Data!B2', dataType: 'formula', cachedDataType: 'string', metadata: {}, authoredStyle: {} }
 model.rangeThemes = { pattern: { name: 'pattern', headerRowStyle: { fill: '#123456' }, firstRowStyle: { fill: '#abcdef' }, secondRowStyle: { fill: '#fedcba' } } }
 model.sheets[0].rangeThemeRules = [{ id: 'pattern', themeName: 'pattern', range: { startRow: 0, endRow: 5, startCol: 0, endCol: 3 } }]
 const studio = new OfficeStudio({ workbook: model }), api = FOffice.newAPI(studio), dark = ref(false), variant = ref('classic'), notices = []
@@ -37,7 +39,11 @@ window.cellShiftFixture = {
     candidate.sheets[0].rangeProtectionRules = [{ id: 'tail', ranges: [{ startRow: 20, endRow: 20, startCol: 1, endCol: 1 }], allowedUserIds: ['owner'] }]
   }),
   filtered: () => studio.commitWorkbook(book().getId(), 'fixture filtered tail', candidate => {
-    candidate.sheets[0].autoFilter = { range: { startRow: 0, endRow: 6, startCol: 0, endCol: 3 }, columns: {}, filteredRows: [5] }
+    candidate.sheets[0].cells['0:0'] = createCell(0, 0, 'Filter')
+    candidate.sheets[0].cells['1:0'] = createCell(1, 0, 'Keep')
+    candidate.sheets[0].cells['5:0'] = createCell(5, 0, 'Hidden')
+    candidate.sheets[0].autoFilter = { range: { startRow: 0, endRow: 6, startCol: 0, endCol: 3 },
+      columns: { 0: { kind: 'values', selectedItems: ['Keep'] } }, filteredRows: [5] }
   }),
   appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
   switchSheet: () => book().getSheetBySheetId('report').activate(),

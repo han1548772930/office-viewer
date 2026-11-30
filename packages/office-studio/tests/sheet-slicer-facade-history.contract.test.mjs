@@ -6,6 +6,7 @@ import { drawingAffineBounds } from '../src/domain/drawing-affine.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../src/rendering/spreadsheet/layout.ts'
 import { sheetClipboardObjectRange } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { slicerDrawingAuthor, slicerDrawingRefs, slicerDrawingWorkbook } from './fixtures/slicer-drawing-model-fixture.mjs'
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 
 // Deferred registry/Facade/history integration. No server hook or test below has been executed.
 let server, api, host, broker
@@ -23,6 +24,7 @@ const json = value => JSON.parse(JSON.stringify(value))
 const history = f => f.studio.editor.history.units[f.unitId]?.undo.length ?? 0
 const model = f => f.studio.getWorkbookModel(f.unitId)
 const control = (f, id = 's') => model(f).slicers.find(control => control.id === id)
+const boundControl = (book, id) => id === 't' ? book.getTimeline(id) : book.getSlicer(id)
 const leaf = (f, id = 's') => ({ kind: control(f, id).type, id })
 const delta = { a: 1, b: .15, c: .2, d: 1, e: 50, f: 30 }
 const translate = { a: 1, b: 0, c: 0, d: 1, e: 600, f: 400 }
@@ -43,6 +45,8 @@ test('five native leaf kinds form one group, preserve filtering sources and reop
   const f = setup(); let reopened
   try {
     const before = json(f.book.save()), author = before.slicers.map(slicerDrawingAuthor), baseline = history(f)
+    const memberOrder = host.createSheetDrawingScene(model(f), 'data').state.rootOrder
+      .filter(ref => slicerDrawingRefs.some(selected => selected.kind === ref.kind && selected.id === ref.id))
     f.sheet.groupDrawings(slicerDrawingRefs, 'mixed')
     f.sheet.transformDrawings([{ kind: 'group', id: 'mixed' }], { delta })
     assert.equal(history(f), baseline + 2)
@@ -50,15 +54,15 @@ test('five native leaf kinds form one group, preserve filtering sources and reop
     assert.deepEqual(saved.slicers.map(slicerDrawingAuthor), author)
     assert.deepEqual(saved.tables, before.tables); assert.deepEqual(saved.pivotTables, before.pivotTables)
     assert.deepEqual(saved.charts[0].source, before.charts[0].source)
-    assert.deepEqual(scene.state.groups[0].members, slicerDrawingRefs)
+    assert.deepEqual(scene.state.groups[0].members, memberOrder)
     assert.notDeepEqual(saved.slicers[0].drawingGeometry.matrix, before.slicers[0].drawingGeometry.matrix)
     f.book.undo(); f.book.undo(); assert.deepEqual(json(f.book.save()), before)
     f.book.redo(); f.book.redo(); assert.deepEqual(json(f.book.save()), saved)
     reopened = new api.OfficeStudio({ workbook: saved })
     const reopenedBook = api.FOffice.newAPI(reopened).getActiveWorkbook()
     assert.deepEqual(json(host.createSheetDrawingScene(reopened.getWorkbookModel(f.unitId), 'data')), json(scene))
-    assert.deepEqual(reopenedBook.getSlicer('s').getInfo().selectedItems, ['North'])
-    assert.deepEqual(reopenedBook.getSlicer('t').getInfo().timelineRange, saved.slicers[1].timelineRange)
+    assert.deepEqual(reopenedBook.getSlicer('s').getSelectedItems(), ['North'])
+    assert.deepEqual(reopenedBook.getTimeline('t').getModel().timelineDateRange, saved.slicers[1].timelineDateRange)
   } finally { reopened?.dispose(); f.dispose() }
 })
 
@@ -69,8 +73,8 @@ test('native affine presentation changes one content entry and its expected revi
     f.studio.events.addEvent('SlicerChanged', event => events.push({ ...event }))
     const slicer = f.book.getSlicer('s'), patch = presentation(f)
     assert.equal(await slicer.updatePresentation(patch, { expectedRevision: revision }), slicer)
-    assert.equal(history(f), baseline + 1); assert.deepEqual(slicer.getInfo().drawingGeometry, patch.drawingGeometry)
-    assert.deepEqual(slicerDrawingAuthor(slicer.getInfo()), slicerDrawingAuthor(before.slicers[0]))
+    assert.equal(history(f), baseline + 1); assert.deepEqual(slicer.getDrawing().drawingGeometry, patch.drawingGeometry)
+    assert.deepEqual(slicerDrawingAuthor(slicer.getModel()), slicerDrawingAuthor(before.slicers[0]))
     assert.deepEqual(events, [{ unitId: f.unitId, hostSheetId: 'data', slicerId: 's', revision: before.slicers[0].revision + 1 }])
     const after = json(f.book.save())
     f.book.undo(); assert.deepEqual(json(f.book.save()), before); f.book.redo(); assert.deepEqual(json(f.book.save()), after)
@@ -154,7 +158,7 @@ for (const mode of ['native', 'shared']) for (const side of ['before', 'after'])
     const f = setup(value)
     try {
       const before = json(model(f)), baseline = history(f)
-      await assert.rejects(change(f, mode), action === 'view' ? /查看/ : /权限|保护/)
+      await assert.rejects(change(f, mode), mode === 'native' ? /未能提交/ : action === 'view' ? /查看|权限/ : /权限|保护/)
       assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline)
     } finally { f.dispose() }
   })
@@ -240,7 +244,7 @@ test('batch removal emits both native removal events and restores the original s
 
 const nativeContextMutations = [
   ['items', 's', (control, context) => control.setItems(['South'], context)],
-  ['timeline range', 't', (control, context) => control.setTimelineRange({ start: '2026-01-01', end: '2026-01-31', level: 'month' }, context)],
+  ['timeline range', 't', (control, context) => control.setDateRange({ startDate: 46023, endDate: 46054 }, context)],
   ['presentation', 's', (control, context) => control.updatePresentation({ caption: 'Context checked' }, context)],
   ['clear', 's', (control, context) => control.clearFilter(context)],
   ['remove', 's', (control, context) => control.remove(context)],
@@ -252,7 +256,7 @@ for (const [name, id, mutate] of nativeContextMutations) test(`${name} rejects a
     await f.book.getSlicer('s').updatePresentation({ caption: 'A newer author' })
     const before = json(model(f)), baseline = history(f), events = []
     f.studio.events.addEvent('BeforeSlicerChange', event => events.push(event))
-    await assert.rejects(mutate(f.book.getSlicer(id), { expectedRevision: revision }), /??|??|??/)
+    await assert.rejects(mutate(boundControl(f.book, id), { expectedRevision: revision }), /过期|更改|改变|版本/)
     assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline); assert.deepEqual(events, [])
   } finally { f.dispose() }
 })
@@ -260,10 +264,10 @@ for (const [name, id, mutate] of nativeContextMutations) test(`${name} rejects a
 for (const [name, id, mutate] of nativeContextMutations) test(`${name} workbench context rejects an inactive bound workbook`, async () => {
   const f = setup()
   try {
-    const bound = f.book.getSlicer(id), other = f.facade.createWorkbook(slicerDrawingWorkbook({ id: 'other-owner' }))
+    const bound = boundControl(f.book, id), other = f.facade.createWorkbook(slicerDrawingWorkbook({ id: 'other-owner' }))
     const before = json(model(f)), otherBefore = json(f.studio.getWorkbookModel(other.getId())), baseline = history(f), events = []
     f.studio.events.addEvent('BeforeSlicerChange', event => events.push(event))
-    await assert.rejects(mutate(bound, { host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.unitId) }), /???|??/)
+    await assert.rejects(mutate(bound, { host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.unitId) }), /工作台|宿主|切换|活动/)
     assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline)
     assert.deepEqual(json(f.studio.getWorkbookModel(other.getId())), otherBefore); assert.deepEqual(events, [])
   } finally { f.dispose() }
@@ -272,12 +276,12 @@ for (const [name, id, mutate] of nativeContextMutations) test(`${name} workbench
 for (const [name, id, mutate] of nativeContextMutations) test(`${name} default Facade context remains bound to its inactive unit`, async () => {
   const f = setup()
   try {
-    const bound = f.book.getSlicer(id), other = f.facade.createWorkbook(slicerDrawingWorkbook({ id: 'other-owner' }))
+    const bound = boundControl(f.book, id), other = f.facade.createWorkbook(slicerDrawingWorkbook({ id: 'other-owner' }))
     const before = json(model(f)), otherBefore = json(f.studio.getWorkbookModel(other.getId())), baseline = history(f)
     await mutate(bound, { expectedRevision: f.studio.getWorkbookRevision(f.unitId) })
     assert.notDeepEqual(json(model(f)), before); assert.equal(history(f), baseline + 1)
     assert.equal(f.studio.activeWorkbookId, other.getId()); assert.deepEqual(json(f.studio.getWorkbookModel(other.getId())), otherBefore)
-    f.book.undo(); assert.deepEqual(json(model(f)), before)
+    f.book.undo(); assertWorkbookContent(model(f), before)
   } finally { f.dispose() }
 })
 
@@ -287,7 +291,7 @@ for (const [name, id, mutate] of nativeContextMutations) test(`${name} workbench
     f.book.setActiveSheet('dates')
     const before = json(model(f)), baseline = history(f), events = []
     f.studio.events.addEvent('BeforeSlicerChange', event => events.push(event))
-    await assert.rejects(mutate(f.book.getSlicer(id), { host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.unitId) }), /???|??/)
+    await assert.rejects(mutate(boundControl(f.book, id), { host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.unitId) }), /工作台|宿主|切换|活动/)
     assert.deepEqual(json(model(f)), before); assert.equal(history(f), baseline); assert.deepEqual(events, [])
   } finally { f.dispose() }
 })
@@ -302,7 +306,7 @@ test('workbench ownership is checked again when BeforeSlicerChange switches the 
     f.studio.events.addEvent('SlicerChanged', event => settled.push(event))
     await assert.rejects(f.book.getSlicer('s').updatePresentation({ caption: 'Stale owner' }, {
       host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.unitId),
-    }), /???|??|??|??/)
+    }), /工作台|宿主|切换|活动|改变|更改/)
     assert.equal(f.studio.activeWorkbookId, 'reentrant-owner'); assert.deepEqual(json(model(f)), before)
     assert.equal(history(f), baseline); assert.deepEqual(settled, [])
   } finally { f.dispose() }

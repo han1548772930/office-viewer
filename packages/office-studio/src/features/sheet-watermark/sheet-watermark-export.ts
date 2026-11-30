@@ -4,7 +4,10 @@ import { normalizeSheetWatermark } from './sheet-watermark-model.ts'
 import { prepareSheetWatermarkOfficeTile, type SheetWatermarkOfficeTile } from './sheet-watermark-raster.ts'
 
 export class SheetWatermarkExportError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'SheetWatermarkExportError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'SheetWatermarkExportError' }
 }
 export interface SheetWatermarkExportOptions {
   signal?: AbortSignal; deadline: number; isCurrent?: () => boolean; maxWorkingBytes: number

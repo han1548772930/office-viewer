@@ -67,8 +67,10 @@ fn read_sidecar(bytes: &[u8]) -> Result<ConditionalFormatSidecar, String> {
 fn read_sidecar_with_limits(bytes: &[u8], limits: SidecarLimits) -> Result<ConditionalFormatSidecar, String> {
     let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| package_error(format!("invalid XLSX ZIP while reading conditional formatting: {error}")))?;
+    let workbook_path = crate::xlsx_parts::workbook_parts(&mut archive)
+        .map_err(required_resource)?.workbook_path;
     let mut budget = ReadBudget { limits, bytes: 0, elements: 0 };
-    let workbook = selected_part(&mut archive, "xl/workbook.xml", &mut budget, |path, _| Ok(path.len() == 3
+    let workbook = selected_part(&mut archive, &workbook_path, &mut budget, |path, _| Ok(path.len() == 3
         && path[0].is_main("workbook") && path[1].is_main("sheets") && path[2].is_main("sheet")))?
         .ok_or_else(|| required_resource("missing XLSX workbook part"))?;
     if !workbook.root.is_main("workbook") { return Err(invalid_xml("invalid XLSX workbook root")) }
@@ -76,7 +78,7 @@ fn read_sidecar_with_limits(bytes: &[u8], limits: SidecarLimits) -> Result<Condi
     let sheet_ids = sheets.iter().map(|sheet| sheet.attribute_ns(REL_NAMESPACE, "id").or_else(|| sheet.attribute_ns(STRICT_REL_NAMESPACE, "id"))
         .map(str::to_owned).ok_or_else(|| required_resource("XLSX sheet has no workbook relationship"))).collect::<Result<HashSet<_>, _>>()?;
     if sheet_ids.len() != sheets.len() { return Err(invalid_xml("duplicate XLSX sheet relationship IDs")) }
-    let workbook_rels = selected_part(&mut archive, "xl/_rels/workbook.xml.rels", &mut budget, |path, node| {
+    let workbook_rels = selected_part(&mut archive, &crate::xlsx_parts::relationship_part_path(&workbook_path), &mut budget, |path, node| {
         if path.len() != 2 || !package_relationship(&path[0], "Relationships") || !package_relationship(&path[1], "Relationship") { return Ok(false) }
         if node.attrs.get("TargetMode").is_some_and(|mode| mode.eq_ignore_ascii_case("External")) { return Ok(false) }
         Ok(node.attrs.get("Id").is_some_and(|id| sheet_ids.contains(id))
@@ -90,7 +92,7 @@ fn read_sidecar_with_limits(bytes: &[u8], limits: SidecarLimits) -> Result<Condi
             let mut relationships_by_id = HashMap::new();
             for node in selected.fragments {
                 let relationship = relationship(&node)?;
-                let path = resolve("xl/workbook.xml", &relationship.target).ok_or_else(|| package_error("invalid internal XLSX relationship target"))?;
+                let path = resolve(&workbook_path, &relationship.target).ok_or_else(|| package_error("invalid internal XLSX relationship target"))?;
                 if relationships_by_id.insert(relationship.id, (relationship.kind, path)).is_some() { return Err(invalid_xml("duplicate XLSX workbook relationship IDs")) }
             }
             relationships_by_id
@@ -592,6 +594,7 @@ mod stream_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn parses_conditional_format_ranges_and_differential_style() {
@@ -718,7 +721,7 @@ mod tests {
         let xml = worksheet_xml(&bytes);
         assert_eq!(xml.matches("<conditionalFormatting ").count(), 1);
         assert_eq!(xml.matches("<cfRule ").count(), 1);
-        assert!(xml.contains(r#"sqref="A2:A4 A1""#), "{xml}");
+        assert!(xml.contains(r#"sqref="A2:A4 A1:A1""#), "{xml}");
         let standard = source_xml::parse(&xml).unwrap();
         assert!(standard.children.iter().filter(|node| node.is_main("conditionalFormatting"))
             .all(|group| group.attrs.get("formulaAnchor").is_none() && group.children.iter().filter(|node| node.is_main("cfRule")).all(|rule| rule.attrs.get("formulaAnchor").is_none())));
@@ -778,7 +781,7 @@ mod tests {
         let bytes = exported_rules(source.clone());
         let xml = worksheet_xml(&bytes);
         assert_eq!(xml.matches("<cfRule ").count(), 3);
-        assert_eq!(xml.matches(r#"sqref="A2:A4 A1""#).count(), 3);
+        assert_eq!(xml.matches(r#"sqref="A2:A4 A1:A1""#).count(), 3);
         let rules = reopened_rules(&bytes);
         for (index, rule) in rules.iter().enumerate() {
             assert_eq!(rule["formulaAnchor"], anchor);

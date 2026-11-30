@@ -1,4 +1,5 @@
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
+import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import { createCell } from '../../domain/model.ts'
 import type { SheetBackgroundImage, SheetCellImage, SheetFloatingImage, SheetImageResource } from '../../domain/sheet-images.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -24,6 +25,7 @@ export const SHEET_IMAGE_COMMANDS = {
 export const SHEET_IMAGE_COMMAND_IDS: readonly string[] = [...Object.values(SHEET_IMAGE_COMMANDS), ...Object.values(SHEET_IMAGE_ALIGN_OPERATIONS)]
 export type SheetImageCommandId = typeof SHEET_IMAGE_COMMANDS[keyof typeof SHEET_IMAGE_COMMANDS] | typeof SHEET_IMAGE_ALIGN_OPERATIONS[keyof typeof SHEET_IMAGE_ALIGN_OPERATIONS]
 export interface SheetImageCommandInput {
+  selection?: readonly SheetDrawingRef[]
   unitId?: string
   sheetId?: string
   subUnitId?: string

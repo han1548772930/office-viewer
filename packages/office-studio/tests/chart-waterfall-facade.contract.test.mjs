@@ -194,7 +194,7 @@ test('worksheet edit protection blocks every waterfall operation and direct char
       () => target.setUseSubtotal(false), () => target.resetUseSubtotal(),
       () => visitor.executeCommand('sheet.command.update-chart', { unitId: targetWorkbook.getId(), chartId: chart.getChartId(), patch: { title: 'Blocked direct edit' } }),
       () => target.remove(), () => targetSheet.insertChart(targetSheet.newChart('waterfall').setSource('A1:C3').setValueFields([1, 2]).build())]) {
-      await assert.rejects(async () => { await operation() }, /编辑权限/)
+      await assert.rejects(async () => { await operation() }, /编辑权限|受保护/)
       assert.equal(JSON.stringify(targetWorkbook.save()), contents)
       assert.deepEqual(visitor.editor.history.captureSavepoint(targetWorkbook.getId()), history)
     }

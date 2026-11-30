@@ -64,10 +64,12 @@ function uniqueName(name: string, used: Set<string>): string {
   while (used.has(candidate.toLowerCase())) candidate = `${name.slice(0, 240)}_${suffix++}`
   used.add(candidate.toLowerCase()); return candidate
 }
-function qualifierSheets(workbook: WorkbookModel, qualifier: Readonly<FormulaSheetQualifier>): SpreadsheetSheet[] {
+function qualifierSheets(workbook: WorkbookModel, qualifier: Pick<FormulaSheetQualifier, 'external' | 'threeDimensional'> & { sheetName?: string }): SpreadsheetSheet[] {
   if (qualifier.external) return []
+  if (!qualifier.sheetName) return []
+  const sheetName = qualifier.sheetName
   if (!qualifier.threeDimensional) {
-    const sheet = workbook.sheets.find(sheet => sheet.name.toLowerCase() === qualifier.sheetName.toLowerCase())
+    const sheet = workbook.sheets.find(sheet => sheet.name.toLowerCase() === sheetName.toLowerCase())
     return sheet ? [sheet] : []
   }
   const [first, last] = qualifier.sheetName.split(':'), start = workbook.sheets.findIndex(sheet => sheet.name.toLowerCase() === first?.toLowerCase()),

@@ -39,7 +39,7 @@ import { createDocumentStructureRibbon, type DocumentStructureRibbonContext } fr
 import { createDocumentLatexRibbon, type DocumentLatexRibbonContext } from './document-latex-ribbon'
 import { createDocumentShapeRibbon, documentShapeInsertRibbonItem, documentShapeObjectRibbonItem, type DocumentShapeRibbonState } from './document-shape-ribbon'
 import type { DocumentHyperlinkSelectionState } from '../../features/document/services/document-hyperlinks'
-import { DOCUMENT_ZOOM_SHORTCUTS } from '../../features/document/services/document-zoom'
+import { documentZoomOptions } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
 
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
@@ -272,7 +272,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: context.editingDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled, gridLayout: { row: 1, column: 4 } }),
       action('doc-bookmarks', '书签', Bookmark, 'doc.operation.open-bookmarks', undefined, { order: 0.1, disabled: context.bookmarks?.disabled,
-        disabledReason: context.bookmarks?.reason, gridLayout: { row: 2, column: 5, showLabel: true } }),
+        disabledReason: context.bookmarks?.reason, gridLayout: { row: 2, column: 6, showLabel: true } }),
       action('doc-link', '链接', Link, 'doc.operation.show-hyper-link-edit-popup', undefined, { order: 1,
         disabled: context.hyperlink ? !context.hyperlink.available : context.editingDisabled || !state.hasSelection,
         disabledReason: context.hyperlink?.reason, shortcut: 'Ctrl+K', gridLayout: { row: 1, column: 5 } }),
@@ -332,8 +332,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { id: 'doc-display', title: '显示', order: 0, items: [
       action('doc-page-settings', '页面设置', FileCog, 'doc.operation.open-page-settings', undefined, { disabled: context.pageSettingsDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
       { id: 'doc-zoom', type: 'select', title: '缩放', width: 90, value: context.zoom, disabled: context.zoomDisabled, commandId: 'doc.operation.set-zoom-ratio',
-        valueParams: value => ({ zoomRatio: Number(value) / 100 }), gridLayout: { row: 1, column: 2 }, options: DOCUMENT_ZOOM_SHORTCUTS.map(value => ({ label: `${value}%`, value })) },
-      action('doc-fullscreen', context.fullscreen ? '退出全屏' : '全屏', context.fullscreen ? Minimize : Expand, 'doc.operation.toggle-fullscreen', undefined, { activated: context.fullscreen, gridLayout: { row: 2, column: 2 } }),
+        valueParams: value => ({ zoomRatio: Number(value) / 100 }), gridLayout: { row: 1, column: 2 }, options: documentZoomOptions(context.zoom) },
+      action('doc-fullscreen', context.fullscreen ? '退出全屏' : '全屏', context.fullscreen ? Minimize : Expand, 'doc.operation.toggle-fullscreen', undefined, { titleKey: context.fullscreen ? 'common.fullscreen.exit' : 'common.fullscreen.enter', activated: context.fullscreen, gridLayout: { row: 2, column: 2 } }),
       ] },
     ] },
   ]
@@ -564,6 +564,8 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
     return params.position === 'before' || params.position === 'after' ? { id, position: params.position } : undefined
   }
   if (id === 'doc.command.insert-text') return typeof params.text === 'string' ? { id, text: params.text } : undefined
+  if (id === 'doc.command.delete-table-of-contents') return typeof params.tocId === 'string' && params.tocId.trim()
+    ? { id, tocId: params.tocId } : undefined
   if (id === 'doc.command.set-paragraph-named-style') {
     const namedStyle = params.namedStyle
     return typeof namedStyle === 'string' && Object.hasOwn(DOCUMENT_NAMED_PARAGRAPH_STYLES, namedStyle)

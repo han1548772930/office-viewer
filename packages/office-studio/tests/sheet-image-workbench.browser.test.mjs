@@ -10,16 +10,16 @@ const fixturePath = '/__sheet-images-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/sheet-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-drawing/sheet-image-workbench', plugins: [vue(), {
     name: 'sheet-images-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -46,7 +46,7 @@ test('double-click opens the Ant image Form and publishes flip/title edits into 
   const before = await datum('a'); await editImage()
   await editor().getByRole('textbox', { name: '图片标题', exact: true }).fill('Canvas edited title')
   await editor().getByRole('checkbox', { name: '水平翻转', exact: true }).uncheck()
-  await editor().getByRole('button', { name: '应用', exact: true }).click(); await expect(editor()).toBeHidden()
+  await editor().getByRole('button', { name: /^应\s*用$/u, exact: true }).click(); await expect(editor()).toBeHidden()
   const after = await datum('a'); assert.equal(after.title, 'Canvas edited title'); assert.equal(after.flipX, false)
   assert.deepEqual(after.crop, before.crop); assert.equal((await history()).undo, 1)
   for (const key of ['a', 'b', 'c', 'd']) near(after.drawingGeometry.matrix[key], before.drawingGeometry.matrix[key], 1e-7)
@@ -71,7 +71,7 @@ test('Ant Upload reads actual PNG bytes and inserts a new image once with undo a
   const picker = page.getByRole('dialog', { name: '插入浮动图片', exact: true }); await expect(picker).toBeVisible()
   const png = await page.evaluate(() => window.sheetImageFixture.png)
   await picker.locator('input[type=file]').setInputFiles({ name: 'actual.png', mimeType: 'image/png', buffer: Buffer.from(png.split(',')[1], 'base64') })
-  await picker.getByRole('button', { name: '插入', exact: true }).click(); await expect(picker).toBeHidden()
+  await picker.getByRole('button', { name: /^插\s*入$/u, exact: true }).click(); await expect(picker).toBeHidden()
   const inserted = (await images()).find(image => !before.some(old => old.id === image.id))
   assert.ok(inserted); assert.equal(inserted.resource.width, 1); assert.equal(inserted.resource.height, 1)
   assert.equal(inserted.resource.source, png); assert.equal((await history()).undo, 1)
@@ -79,10 +79,11 @@ test('Ant Upload reads actual PNG bytes and inserts a new image once with undo a
   await page.evaluate(() => window.sheetImageFixture.redo()); assert.equal((await images()).some(image => image.id === inserted.id), true)
 })
 
-test('paste through the Canvas reader restores HTML affine media after the previous Studio broker was disposed', async () => {
+test('the workbench Paste action reads HTML affine media after the previous Studio broker was disposed', async () => {
   const before = await datum('a'); assert.equal(await page.evaluate(() => window.sheetImageFixture.copyAuthor()), true)
   await page.evaluate(() => window.sheetImageFixture.reopen()); await page.evaluate(() => window.sheetImageFixture.pasteTarget())
-  await page.locator('.spreadsheet-canvas').focus(); await page.keyboard.press('Control+v')
+  await page.locator('.spreadsheet-canvas').focus()
+  await page.getByRole('button', { name: '粘贴', exact: true }).first().click()
   await page.waitForFunction(() => window.sheetImageFixture.images('destination').length === 1)
   const pasted = (await images('destination'))[0]; assert.notEqual(pasted.id, before.id)
   assert.deepEqual(pasted.crop, before.crop); assert.equal(pasted.flipX, before.flipX); assert.equal(pasted.flipY, before.flipY)
@@ -91,16 +92,16 @@ test('paste through the Canvas reader restores HTML affine media after the previ
 })
 
 test('a live Ant dialog follows light/dark tokens and cancel restores Canvas focus without content history', async () => {
-  await editImage(); const before = await images(), light = await editor().locator('.ant-modal-content').evaluate(element => getComputedStyle(element).backgroundColor)
+  await editImage(); const before = await images(), light = await editor().locator('.ant-modal-container').evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.sheetImageFixture.appearance(true, 'grid'))
   await expect(editor()).toBeVisible()
   await page.waitForFunction(previous => {
-    const content = document.querySelector('.ant-modal-content')
+    const content = document.querySelector('.ant-modal-container')
     return content && getComputedStyle(content).backgroundColor !== previous
   }, light)
-  const dark = await editor().locator('.ant-modal-content').evaluate(element => getComputedStyle(element).backgroundColor)
+  const dark = await editor().locator('.ant-modal-container').evaluate(element => getComputedStyle(element).backgroundColor)
   assert.notEqual(dark, light)
-  await editor().getByRole('button', { name: '取消', exact: true }).click(); await expect(editor()).toBeHidden()
+  await editor().getByRole('button', { name: /^取\s*消$/u, exact: true }).click(); await expect(editor()).toBeHidden()
   await expect(page.locator('.spreadsheet-canvas')).toBeFocused(); assert.deepEqual(await images(), before)
   assert.equal((await history()).undo, 0)
 })
@@ -117,5 +118,5 @@ test('copy/cut inside an Ant text input stays in the text scope and does not cap
   await input.fill('中文输入桥'); await input.selectText(); await page.keyboard.press('Control+x')
   assert.deepEqual(await images(), before); assert.equal((await history()).undo, 0)
   assert.equal((await page.evaluate(() => window.sheetImageFixture.board())).html, '')
-  await editor().getByRole('button', { name: '取消', exact: true }).click()
+  await editor().getByRole('button', { name: /^取\s*消$/u, exact: true }).click()
 })

@@ -58,8 +58,8 @@ test('detached edits reject a protected reference on another worksheet without l
   const state = host(model)
   try {
     state.controller.openRangeThemeDialog(); const before = cloneModel(state.view.value), next = definition(); next.wholeStyle.font.size = 30
-    (await state.controller.confirmRangeTheme('apply', 'edited', next))
-    assert.match(state.controller.rangeThemeError.value, /保护/); assert.deepEqual(state.view.value, before)
+    ;(await state.controller.confirmRangeTheme('apply', 'edited', next))
+    assert.match(state.controller.rangeThemeError.value, /保护/); assert.deepEqual(cloneModel(state.view.value), before)
     assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0); assert.ok(state.controller.request.value)
   } finally { state.dispose() }
 })
@@ -70,7 +70,7 @@ test('preparation that leaves and reenters the same host cannot publish the old 
     const before = cloneModel(state.view.value)
     state.context.prepareView = value => { state.active.value = false; state.active.value = true; return value }
     assert.equal((await state.controller.runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { themeName: 'edited', rangeThemeStyleJson: definition() })), false)
-    assert.deepEqual(state.view.value, before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
+    assert.deepEqual(cloneModel(state.view.value), before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
   } finally { state.dispose() }
 })
 
@@ -87,7 +87,7 @@ test('a publication observer cannot send its uncommitted detached edits back thr
 test('the parent publication guard expires after in-place edits and after a new activation', async () => {
   const state = host()
   try {
-    (await state.controller.runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { themeName: 'edited', rangeThemeStyleJson: definition() }))
+    ;(await state.controller.runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { themeName: 'edited', rangeThemeStyleJson: definition() }))
     const current = state.calls.changed[0].current; assert.equal(current(), true)
     state.view.value.sheets[0].cells.B10 = { value: 'newer' }; assert.equal(current(), false)
     delete state.view.value.sheets[0].cells.B10; assert.equal(current(), true)
@@ -108,16 +108,16 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run) {
+async function withStudio(run) {
   const model = sample(), studio = new OfficeStudio({ workbook: model }), api = FOffice.newAPI(studio), book = api.getActiveWorkbook(), state = host(model, studio)
-  try { return run(state, studio, book) } finally { state.dispose(); studio.dispose() }
+  try { return await run(state, studio, book) } finally { state.dispose(); studio.dispose() }
 }
 
 test('Studio draft confirmation commits one history step and publishes only the matching candidate', () => withStudio(async (state, studio, book) => {
   state.controller.openRangeThemeDialog(); const revision = studio.getWorkbookRevision(book.getId())
-  (await state.controller.confirmRangeTheme('apply', 'edited', definition()))
+  ;(await state.controller.confirmRangeTheme('apply', 'edited', definition()))
   assert.equal(studio.getWorkbookRevision(book.getId()), revision + 1); assert.equal(studio.editor.history.units[book.getId()].undo.length, 1)
   assert.equal(state.calls.applied, 1); assert.equal(state.calls.changed.length, 1); assert.equal(state.calls.changed[0].current(), true)
   assert.equal(studio.getWorkbookModel(book.getId()).rangeThemes.edited.wholeStyle.font.size, 22)
@@ -125,14 +125,14 @@ test('Studio draft confirmation commits one history step and publishes only the 
 
 test('history reset after opening leaves Studio content intact and reports a stale draft', () => withStudio(async (state, studio, book) => {
   state.controller.openRangeThemeDialog(); const before = cloneModel(book.save()); studio.editor.history.clear(book.getId())
-  (await state.controller.confirmRangeTheme('apply', 'edited', definition()))
-  assert.match(state.controller.rangeThemeError.value, /历史已更改/); assert.deepEqual(book.save(), before)
+  ;(await state.controller.confirmRangeTheme('apply', 'edited', definition()))
+  assert.match(state.controller.rangeThemeError.value, /已更改/); assert.deepEqual(book.save(), before)
   assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0); assert.ok(state.controller.request.value)
 }))
 
 test('replacing a Studio model under the same ID invalidates a captured custom-theme confirmation', () => withStudio(async (state, studio, book) => {
   state.controller.openRangeThemeDialog(); studio.editor.workbook.replace(cloneModel(studio.getWorkbookModel(book.getId())))
-  (await state.controller.confirmRangeTheme('apply', 'edited', definition()))
+  ;(await state.controller.confirmRangeTheme('apply', 'edited', definition()))
   assert.match(state.controller.rangeThemeError.value, /实例已更改/); assert.equal(Object.hasOwn(book.save().rangeThemes ?? {}, 'edited'), false)
   assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
 }))

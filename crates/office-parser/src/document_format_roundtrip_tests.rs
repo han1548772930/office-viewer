@@ -49,6 +49,29 @@ fn read_part(bytes: &[u8], part: &str) -> String {
     text
 }
 
+fn word_nodes(xml: &str, name: &str) -> Vec<usize> {
+    fn visit(node: &crate::document_format_sidecar::Element, name: &str, output: &mut Vec<usize>) {
+        if node.name == name { output.push(node.start); }
+        for child in &node.children { visit(child, name, output); }
+    }
+    let mut result = Vec::new(); visit(&crate::document_format_sidecar::parse_xml(xml).unwrap(), name, &mut result); result
+}
+
+fn word_id_start(xml: &str, name: &str, id: &str) -> usize {
+    fn find(node: &crate::document_format_sidecar::Element, name: &str, id: &str) -> Option<usize> {
+        if node.name == name && node.attribute("id") == Some(id) { return Some(node.start); }
+        node.children.iter().find_map(|child| find(child, name, id))
+    }
+    find(&crate::document_format_sidecar::parse_xml(xml).unwrap(), name, id).expect("native Word reference exists")
+}
+
+fn word_property(xml: &str, name: &str, value: &str) -> bool {
+    fn find(node: &crate::document_format_sidecar::Element, name: &str, value: &str) -> bool {
+        node.name == name && node.attribute("val") == Some(value) || node.children.iter().any(|child| find(child, name, value))
+    }
+    find(&crate::document_format_sidecar::parse_xml(xml).unwrap(), name, value)
+}
+
 fn rewrite_part(bytes: &[u8], part: &str, replacement: Option<&str>) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("DOCX package is readable");
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -76,6 +99,7 @@ fn rewrite_part(bytes: &[u8], part: &str, replacement: Option<&str>) -> Vec<u8> 
 fn paragraphs(data: &Value) -> Vec<&Value> {
     fn visit<'a>(blocks: &'a [Value], result: &mut Vec<&'a Value>) {
         for block in blocks {
+            if block["sourceRefs"].as_array().is_some_and(|refs| refs.iter().any(|reference| reference["story"] != "body")) { continue; }
             if block["details"]["kind"].as_str() == Some("paragraph") { result.push(block); }
             if let Some(children) = block["children"].as_array() { visit(children, result); }
         }
@@ -425,10 +449,11 @@ fn styled_marker_source(styles: &str, run_properties: &str, paragraph_style: Opt
     let source = consecutive_source();
     let mut document = read_part(&source, "word/document.xml");
     if let Some(style) = paragraph_style {
-        assert!(document.contains("<w:pPr>"));
-        document = document.replacen("<w:pPr>", &format!("<w:pPr><w:pStyle w:val=\"{style}\"/>"), 1);
+        let start = word_nodes(&document, "pPr")[0];
+        let end = start + document[start..].find('>').unwrap() + 1;
+        document.insert_str(end, &format!("<w:pStyle w:val=\"{style}\"/>"));
     }
-    let text = document.find("<w:t xml:space=\"preserve\">0</w:t>").expect("fixture has a cached numeral");
+    let text = document.rfind("<w:t xml:space=\"preserve\">0</w:t>").expect("fixture has a visible cached numeral after nested instruction caches");
     let start = word_run_start(&document, text);
     let end = text + document[text..].find("</w:r>").unwrap() + "</w:r>".len();
     document.replace_range(start..end, &format!("<w:r><w:rPr>{run_properties}</w:rPr><w:t xml:space=\"preserve\">0</w:t></w:r>"));
@@ -457,7 +482,7 @@ fn word_run_start(document: &str, text: usize) -> usize {
 }
 
 fn cached_numeral_run(document: &str) -> &str {
-    let text = document.find("<w:t xml:space=\"preserve\">0</w:t>").expect("cached numeral survives");
+    let text = document.rfind("<w:t xml:space=\"preserve\">0</w:t>").expect("visible cached numeral survives");
     let start = word_run_start(document, text);
     let end = text + document[text..].find("</w:r>").unwrap() + "</w:r>".len();
     &document[start..end]
@@ -503,7 +528,10 @@ fn original_character_style_dependencies_and_ambient_properties_survive_repeated
         let document = read_part(&bytes, "word/document.xml");
         let numeral = cached_numeral_run(&document);
         for property in [format!("<w:rStyle w:val=\"{marker_id}\"/>"), "<w:b w:val=\"0\"/>".into(), "<w:i w:val=\"1\"/>".into(), "<w:sz w:val=\"34\"/>".into(), "<w:color w:val=\"AA5511\"/>".into(), "w:ascii=\"Verdana\"".into(), "w:hAnsi=\"Georgia\"".into(), "w:eastAsia=\"SimSun\"".into(), "w:val=\"en-US\"".into(), "w:eastAsia=\"ja-JP\"".into(), "w:bidi=\"ar-SA\"".into()] {
-            assert!(numeral.contains(&property), "save {iteration}: {property} is present in {numeral}");
+            if property.starts_with('<') {
+                let expected = crate::document_format_sidecar::parse_xml(&property).unwrap();
+                assert!(word_property(numeral, &expected.name, expected.attribute("val").unwrap()), "save {iteration}: {property}");
+            } else { assert!(numeral.contains(&property), "save {iteration}: {property}"); }
         }
         let parsed = reopen(&bytes);
         let block = paragraphs(&parsed)[0];
@@ -522,7 +550,7 @@ fn original_character_style_dependencies_and_ambient_properties_survive_repeated
 }
 
 #[test]
-fn missing_invalid_and_cyclic_source_styles_keep_text_and_report_unrestored_context() {
+fn missing_invalid_and_cyclic_required_source_styles_reject_without_mutating_provenance() {
     let source = styled_marker_source(MARKER_SOURCE_STYLES, "<w:rStyle w:val=\"EndnoteReference\"/>", Some("SourceParagraph"));
     let model = editable_fallback(&source);
     let mut cases = Vec::new();
@@ -543,14 +571,9 @@ fn missing_invalid_and_cyclic_source_styles_keep_text_and_report_unrestored_cont
     }
     for current in cases {
         let retained = current["metadata"]["source"].clone();
-        let (bytes, warnings) = office_writer::export_docx_bytes(&current.to_string()).unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert_eq!(warnings[0].code, "DOCX_NUMBERING_MARKER_STYLE_CONTEXT");
+        let error = office_writer::export_docx_bytes(&current.to_string()).unwrap_err();
+        assert_eq!(error.code, "INVALID_MODEL");
         assert_eq!(current["metadata"]["source"], retained);
-        let document = read_part(&bytes, "word/document.xml");
-        assert!(document.contains("SEQ office_seq_1 "));
-        assert_eq!(reopen(&bytes)["blocks"][0]["content"], "[0] Item");
-        assert!(!read_part(&bytes, "word/styles.xml").contains("Original Marker"));
     }
 }
 
@@ -571,7 +594,7 @@ fn absent_and_declared_empty_run_defaults_keep_their_source_size_after_docx_save
         for _ in 0..2 {
             let bytes = export(&model);
             let document = read_part(&bytes, "word/document.xml");
-            assert!(cached_numeral_run(&document).contains(&format!("<w:sz w:val=\"{}\"/>", (size * 2.0) as u32)));
+            assert!(word_property(cached_numeral_run(&document), "sz", &((size * 2.0) as u32).to_string()));
             assert!(read_part(&bytes, "word/styles.xml").contains("<w:sz w:val=\"22\"/>"));
             let parsed = reopen(&bytes);
             let numeral = paragraphs(&parsed)[0]["details"]["inlines"].as_array().unwrap().iter().find(|inline| inline["text"] == "0").unwrap();
@@ -664,7 +687,7 @@ fn an_implicit_source_minor_theme_font_is_materialized_without_replacing_generat
         let document = read_part(&bytes, "word/document.xml");
         let numeral = cached_numeral_run(&document);
         assert!(numeral.contains("w:asciiTheme=\"minorHAnsi\""));
-        assert!(numeral.contains("<w:sz w:val=\"24\"/>"));
+        assert!(word_property(numeral, "sz", "24"));
         assert!(read_part(&bytes, "word/styles.xml").contains("w:ascii=\"Aptos\""));
         let parsed = reopen(&bytes);
         let numeral = paragraphs(&parsed)[0]["details"]["inlines"].as_array().unwrap().iter().find(|inline| inline["text"] == "0").unwrap();
@@ -707,9 +730,10 @@ fn comment(block_id: &str, start: usize, end: usize, message: &str) -> Value {
 #[test]
 fn missing_and_changed_mappings_replay_current_fields_once_after_the_body_is_edited() {
     let source = consecutive_source();
-    let changed = read_part(&source, "word/document.xml")
-        .replace("SEQ office_seq_1 \\r 0 \\h", "SEQ office_seq_1 \\r 5 \\h")
-        .replacen(">0</w:t>", ">5</w:t>", 1);
+    let mut changed = read_part(&source, "word/document.xml")
+        .replace("SEQ office_seq_1 \\r 0 \\h", "SEQ office_seq_1 \\r 5 \\h");
+    let visible = changed.rfind(">0</w:t>").unwrap();
+    changed.replace_range(visible..visible + ">0</w:t>".len(), ">5</w:t>");
     for (bytes, label) in [(rewrite_part(&source, "customXml/office-numbering.xml", None), "[0] "), (rewrite_part(&source, "word/document.xml", Some(&changed)), "[5] ")] {
         let mut model = editable_fallback(&bytes);
         model["blocks"][0]["runs"].as_array_mut().unwrap().last_mut().unwrap()["text"] = json!("Edited body");
@@ -831,7 +855,7 @@ fn body_only_comments_keep_semantic_numbering_and_reopen_without_cached_label_of
 fn distinct_visible_cached_fragments_keep_their_own_styles_when_preserved_and_reexported() {
     let source = consecutive_source();
     let mut document = read_part(&source, "word/document.xml");
-    let text = document.find("<w:t xml:space=\"preserve\">0</w:t>").unwrap();
+    let text = document.rfind("<w:t xml:space=\"preserve\">0</w:t>").unwrap();
     let start = word_run_start(&document, text);
     let end = text + document[text..].find("</w:r>").unwrap() + "</w:r>".len();
     document.replace_range(start..end, "<w:r><w:rPr><w:b/><w:color w:val=\"FF0000\"/><w:sz w:val=\"30\"/></w:rPr><w:t xml:space=\"preserve\">0</w:t></w:r>");
@@ -856,7 +880,7 @@ fn an_empty_body_note_reference_survives_marker_replay_and_reopens_with_its_note
     runs.insert(runs.len() - 1, json!({ "id": "body-note", "text": "", "metadata": { "note": { "type": "footnote", "noteId": "n1" } } }));
     model["footnotes"] = json!({ "n1": { "id": "n1", "text": "Note text", "referenceBlockId": "editable-marker", "referenceRunId": "body-note" } });
     let bytes = export(&model);
-    assert!(read_part(&bytes, "word/document.xml").contains("<w:footnoteReference w:id=\"1\"/>"));
+    assert_eq!(word_nodes(&read_part(&bytes, "word/document.xml"), "footnoteReference").len(), 1);
     let data = reopen(&bytes);
     assert_eq!(paragraphs(&data)[0]["content"], "[0] Item");
     assert!(paragraphs(&data)[0]["details"]["inlines"].as_array().unwrap().iter().any(|inline| inline["noteReference"]["id"].as_i64() == Some(1)));
@@ -891,15 +915,15 @@ fn empty_note_references_at_body_comment_and_nested_control_boundaries_survive_r
         let document = read_part(&bytes, "word/document.xml");
         assert_eq!(document.matches("<w:footnoteReference ").count(), 3);
         assert_eq!(document.matches("<w:endnoteReference ").count(), 1);
-        let start = document.find("<w:footnoteReference w:id=\"1\"/>").unwrap();
-        let middle = document.find("<w:footnoteReference w:id=\"2\"/>").unwrap();
-        let end = document.find("<w:footnoteReference w:id=\"3\"/>").unwrap();
+        let start = word_id_start(&document, "footnoteReference", "1");
+        let middle = word_id_start(&document, "footnoteReference", "2");
+        let end = word_id_start(&document, "footnoteReference", "3");
         assert!(start < document.find("It</w:t>").unwrap());
         assert!(document.find("It</w:t>").unwrap() < middle && middle < document.find("em</w:t>").unwrap());
         assert!(document.find("em</w:t>").unwrap() < end);
         if with_controls {
-            assert_eq!(document.matches("<w:sdt>").count(), 2);
-            assert!(document.find("<w:sdt>").unwrap() < start);
+            assert_eq!(word_nodes(&document, "sdt").len(), 2);
+            assert!(word_nodes(&document, "sdt")[0] < start);
             assert!(document.rfind("</w:sdt>").unwrap() < end);
         } else {
             assert!(document.find("<w:commentRangeStart w:id=\"1\"/>").unwrap() < middle);
@@ -917,10 +941,10 @@ fn empty_note_references_at_body_comment_and_nested_control_boundaries_survive_r
 }
 
 #[test]
-fn comment_and_control_slices_do_not_duplicate_a_reference_attached_to_nonempty_text() {
+fn comment_and_control_slices_preserve_one_atomic_reference_next_to_authored_text() {
     for with_controls in [false, true] {
         let mut model = json!({ "kind": "document", "name": "split-note-reference", "blocks": [
-            { "id": "body", "type": "paragraph", "runs": [{ "id": "run", "text": "Alpha", "metadata": { "note": { "type": "footnote", "noteId": "note" } } }] }
+            { "id": "body", "type": "paragraph", "runs": [{ "id": "run", "text": "Alpha" }, { "id": "note-reference", "text": "", "metadata": { "note": { "type": "footnote", "noteId": "note" } } }] }
         ], "footnotes": { "note": { "text": "Single reference" } } });
         if with_controls {
             model["contentControls"] = json!([{ "id": "middle", "type": "richText", "blockId": "body", "startOffset": 1, "endOffset": 4 }]);
@@ -998,7 +1022,7 @@ fn deleted_cached_label_comments_reopen_as_points_alongside_body_controls() {
     let xml = read_part(&bytes, "word/document.xml");
     assert!(!xml.contains("<w:fldChar"));
     assert!(xml.contains("<w:numPr>"));
-    assert_eq!(xml.matches("<w:sdt>").count(), 1);
+    assert_eq!(word_nodes(&xml, "sdt").len(), 1);
     let data = reopen(&bytes);
     assert_eq!(paragraphs(&data)[0]["content"], "Item");
     assert_eq!(comment_range(&data, "Deleted label"), (0, 0));
@@ -1019,7 +1043,7 @@ fn nested_controls_keep_inside_crossing_and_boundary_comments_in_one_paragraph()
             } });
         let bytes = export(&model);
         let xml = read_part(&bytes, "word/document.xml");
-        assert_eq!(xml.matches("<w:sdt>").count(), 2);
+        assert_eq!(word_nodes(&xml, "sdt").len(), 2);
         assert_eq!(xml.matches("<w:commentRangeStart ").count(), 6);
         assert_eq!(xml.matches("<w:commentRangeEnd ").count(), 6);
         assert_eq!(xml.matches("<w:commentReference ").count(), 6);
@@ -1035,21 +1059,17 @@ fn nested_controls_keep_inside_crossing_and_boundary_comments_in_one_paragraph()
 }
 
 #[test]
-fn invalid_overlapping_and_unsupported_control_wrappers_preserve_current_comments() {
-    for (controls, warning) in [
+fn invalid_overlapping_and_unsupported_control_wrappers_reject_without_losing_comments() {
+    for (controls, _warning) in [
         (json!([{ "id": "bad-range", "type": "richText", "blockId": "body", "startOffset": 3, "endOffset": 20 }]), "DOCX_CONTENT_CONTROL_RANGE"),
         (json!([{ "id": "first", "type": "richText", "blockId": "body", "startOffset": 0, "endOffset": 4 }, { "id": "overlap", "type": "richText", "blockId": "body", "startOffset": 2, "endOffset": 5 }]), "DOCX_CONTENT_CONTROL_OVERLAP"),
         (json!([{ "id": "unknown", "type": "unsupported", "blockId": "body", "startOffset": 1, "endOffset": 4 }]), "DOCX_CONTENT_CONTROL_TYPE_UNSUPPORTED"),
     ] {
         let model = json!({ "kind": "document", "name": "control-fallback-comment", "blocks": [{ "id": "body", "type": "paragraph", "runs": [{ "text": "Alpha" }] }],
             "comments": { "range": comment("body", 1, 4, "Current range"), "point": comment("body", 2, 2, "Current point") }, "contentControls": controls });
-        let (bytes, warnings) = office_writer::export_docx_bytes(&model.to_string()).unwrap();
-        assert!(warnings.iter().any(|item| item.code == warning));
-        assert!(!warnings.iter().any(|item| item.code == "DOCX_COMMENT_CONTENT_CONTROL_OVERLAP"));
-        let data = reopen(&bytes);
-        assert_eq!(paragraphs(&data)[0]["content"], "Alpha");
-        assert_eq!(comment_range(&data, "Current range"), (1, 4));
-        assert_eq!(comment_range(&data, "Current point"), (2, 2));
+        let before = model.clone();
+        assert!(office_writer::export_docx_bytes(&model.to_string()).is_err());
+        assert_eq!(model, before);
     }
 }
 

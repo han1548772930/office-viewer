@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
 import { createServer } from 'vite'
 
 const fixture = JSON.parse(readFileSync(new URL('../../../tests/fixtures/docs/legacy-section-snapshot.json', import.meta.url), 'utf8'))
-const copy = value => JSON.parse(JSON.stringify(value)), workers = [], studios = new Set()
+const copy = value => structuredClone(value), workers = [], studios = new Set()
 let server, preparation, OfficeStudio, FOffice, createOfficeStudioAsync, layoutDocument, initializeParserWasm
 class WorkerPort {
   onmessage = null; onerror = null; onmessageerror = null; terminated = false; messages = []

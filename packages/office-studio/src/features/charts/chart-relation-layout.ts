@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartStatisticsParams, ChartStatisticsTask } from '../../compute/chart-protocol'
 import { readChartStatisticsOutput } from '../../compute/chart-results'
@@ -108,7 +108,7 @@ export async function decodeChartRelationLayout(plan: ChartRelationLayoutPlan, c
 /** Scene geometry is derived from one prepared coordinate set, never from a
  * second solver. Explicit numeric identities also preserve matrix names which
  * happen to be equal, duplicate edges and self-links. */
-export function chartRelationLayout(data: ChartData, chart: ChartRenderInput, plot: RenderRect): ChartRelationGraphLayout {
+export function chartRelationLayout(data: ChartData, _chart: ChartRenderInput, plot: RenderRect): ChartRelationGraphLayout {
   const graph = data.graph, retained = data.relation
   const center = { x: plot.x + plot.width / 2, y: plot.y + plot.height / 2 }
   if (!graph?.nodes.length) return { nodes: [], links: [], categories: graph?.categories ?? [], center, width: plot.width, height: plot.height, plot: { ...plot } }

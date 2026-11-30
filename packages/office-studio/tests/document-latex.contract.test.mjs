@@ -24,8 +24,8 @@ test('formula renderer produces mathematical metrics and retained glyph outlines
   assert.ok(rendered.width > 0)
   assert.ok(rendered.height > 18)
   assert.ok(rendered.math.vector.paints.some((primitive) => primitive.kind === 'path'))
-  assert.ok(rendered.math.vector.mathml.includes('<msqrt>'))
-  assert.ok(rendered.math.vector.mathml.includes('<mfrac>'))
+  assert.match(rendered.math.vector.mathml, /<msqrt(?:\s|>)/)
+  assert.match(rendered.math.vector.mathml, /<mfrac(?:\s|>)/)
 })
 
 test('inline formula insertion is a serializable document run and can be updated', () => {

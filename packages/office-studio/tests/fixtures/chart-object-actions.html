@@ -72,7 +72,7 @@ function seed({ readonly = false, primary = false, empty = false, multiSeries = 
   model.sheets.push({ ...json(sheet), id: 'destination', name: 'Destination', cells: {} })
   const config = { type: nativeType, title: 'Native object', subtitle: 'Sub', position: { x: 64, y: 48 }, size: { width: 420, height: 300 },
     source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: rows.length - 1, endCol: multiSeries ? 2 : 1 } }, categoryField: 0, valueFields: multiSeries ? [1, 2] : [1],
-    legend: { visible: true, position: 'bottom' }, options: { titleStyle: { rotate: 0, fontSize: 18, manualLayout: { left: 0.25, top: 0.06 } },
+    legend: { visible: true, position: 'bottom', selectMode: 'multiple' }, options: { titleStyle: { rotate: 0, fontSize: 18, manualLayout: { left: 0.25, top: 0.06 } },
       plotArea: { left: 0.16, top: 0.22, width: 0.74, height: 0.62 }, appearance: { font: { family: 'Georgia' } },
       ...(multiSeries ? { series: { 2: { rightAxis: true, name: 'Renamed comparison' } }, rightYAxis: { title: 'Secondary', scaleType: 'linear' } } : {}), ...json(nativeOptions) }, ...json(nativeConfig) }
   const native = createChart(model, sheet.id, config, 'native-object')
@@ -100,7 +100,7 @@ async function mount(options = {}) {
   await release(); surfaces.clear(); owned.length = downloads.length = encodings.length = notices.length = commands.length = 0
   lastContent = undefined; dark.value = false; variant.value = 'classic'; display.value = { chrome: 'full', zoom: 100 }; competingDialog.value = false; competingText.value = ''; bind(new OfficeStudio({ workbook: seed(options) }))
   app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-    default: () => h('div', { style: { height: '100%' } }, [h(ExcelWorkbench, { modelValue: view.value, studio: studioSlot.value, ribbonVariant: variant.value,
+    default: () => h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } }, [h(ExcelWorkbench, { modelValue: view.value, studio: studioSlot.value, ribbonVariant: variant.value,
       canUndo: studio().editor.canUndo, canRedo: studio().editor.canRedo,
       'onUpdate:modelValue': value => studio().editor.replaceWorkbookFromView(value, 'en-US'),
       onUndo: () => book().undo(), onRedo: () => book().redo(), onNotify: value => notices.push(json(value)),
@@ -138,6 +138,14 @@ window.chartObjectFixture = { mount, state, encoding: () => encodings.at(-1),
     const hitbox = document.querySelector(`.chart-hitbox[data-chart-id="${id}"]`), rect = hitbox.getBoundingClientRect(), bounds = target.bounds
     const accept = point => {
       const hit = renderer.getElementHit(id, point, selector.kind === 'series')
+      if (hit && matches(hit.element)) {
+        // Browser pointer coordinates are quantized to device pixels. Choose
+        // an interior mark pixel so a clipped text edge cannot hit its slice.
+        for (const [dx, dy] of [[-0.6, 0], [0.6, 0], [0, -0.6], [0, 0.6]]) {
+          const adjacent = renderer.getElementHit(id, { x: point.x + dx, y: point.y + dy }, selector.kind === 'series')
+          if (!adjacent || !matches(adjacent.element)) return undefined
+        }
+      }
       return hit && matches(hit.element) ? { local: point, viewport: { x: rect.left + point.x * rect.width / chart.size.width,
         y: rect.top + point.y * rect.height / chart.size.height }, target: json(hit) } : undefined
     }
@@ -174,7 +182,12 @@ window.chartObjectFixture = { mount, state, encoding: () => encodings.at(-1),
   async switchSheet(id) { book().setActiveSheet(id); await settled(); return state() },
   async appearance(value, layout = 'classic') { dark.value = value; variant.value = layout; await settled(); return state() },
   async undo() { book().undo(); await settled(); return state() }, async redo() { book().redo(); await settled(); return state() },
-  async reopen() { const saved = json(book().save()), old = studio(); bind(new OfficeStudio({ workbook: saved })); old.dispose(); await settled(); return state() },
+  async reopen() {
+    const saved = json(book().save()), old = studio(); bind(new OfficeStudio({ workbook: saved })); old.dispose()
+    const active = book().getActiveSheet(), model = studio().getWorkbookModel(book().getId())
+    await Promise.all(model.charts.filter(chart => chart.sheetId === model.activeSheetId).map(chart => active.getChartById(chart.id).getComputedData()))
+    await settled(); return state()
+  },
   async changeTitle(id, text) { await book().getActiveSheet().getChartById(id).setTitle(text); await settled(); return state() },
   async updateChart(patch, id = 'native-object') { await book().getActiveSheet().getChartById(id).update(patch); await settled(); return state() },
   async openPanel(id, route, overrides = {}) { const model = studio().getWorkbookModel(book().getId()), chart = model.charts.find(chart => chart.id === id)

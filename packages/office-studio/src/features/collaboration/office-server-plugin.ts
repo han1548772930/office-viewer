@@ -82,8 +82,13 @@ export class OfficeServerPlugin implements Disposable {
   private readonly historyLoads = new Map<string, Promise<void>>()
   private readonly restoreRequests = new WeakMap<SyncUnitSession, Map<number, Parameters<OfficeServerClient['restore']>[1]>>()
   private identity?: Promise<{ userId: string; displayName: string }>
-  constructor(readonly studio: OfficeStudio, private readonly options: OfficeServerPluginOptions,
-    private readonly embeddingAncestors: readonly string[] = []) {
+  readonly studio: OfficeStudio;
+  private readonly options: OfficeServerPluginOptions;
+  private readonly embeddingAncestors: readonly string[];
+  constructor(studio: OfficeStudio, options: OfficeServerPluginOptions,
+    embeddingAncestors: readonly string[] = []) {
+    this.studio = studio; this.options = options; this.embeddingAncestors = embeddingAncestors;
+    
     if (studio.isDisposed) throw new Error('工作台已经释放。')
     this.state = useOfficeServerStore(studio.pinia)
     this.client = new OfficeServerClient(options)

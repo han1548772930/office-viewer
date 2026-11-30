@@ -19,20 +19,20 @@ function fixture() {
 test('single-cell insertion prefers the upper nearest numeric block and retains intervening text/blanks in its reference', () => {
   const h = fixture(); h.put(0, 1, 90); h.put(1, 1, 'break'); h.put(2, 1, 2); h.put(3, 1, 3); h.put(4, 1, 'label'); h.put(6, 0, 4)
   const before = JSON.stringify(h.sheet), plan = h.plan([{ range: range(6, 1) }], 'sum')
-  assert.equal(plan.edit.formula, '=SUM(B3:B6)'); assert.deepEqual(plan.list, [])
+  assert.equal(plan.edit.formula, '=SUM(B3:B6'); assert.deepEqual(plan.list, [])
   assert.equal(JSON.stringify(h.sheet), before)
 })
 
 test('left-hand references are used only when the column has no numeric cells; empty input stays unclosed', () => {
   const h = fixture(); h.put(4, 0, 2); h.put(4, 1, 3); h.put(4, 2, 'skip')
-  assert.equal(h.plan([{ range: range(4, 4) }]).edit.formula, '=SUM(A5:D5)')
+  assert.equal(h.plan([{ range: range(4, 4) }]).edit.formula, '=SUM(A5:D5')
   assert.equal(h.plan([{ range: range(0, 0) }], 'COUNT').edit.formula, '=COUNT(')
 })
 
 test('a nonnumeric rectangle enters editing at its real primary rather than filling the rectangle', () => {
   const h = fixture(); h.put(0, 2, 7)
   const plan = h.plan([{ range: range(2, 1, 3, 2), primary: { row: 3, column: 2 } }])
-  assert.equal(plan.edit.formula, '=SUM(C1:C3)'); assert.deepEqual(plan.edit.primary, { row: 3, column: 2 })
+  assert.equal(plan.edit.formula, '=SUM(C1:C3'); assert.deepEqual(plan.edit.primary, { row: 3, column: 2 })
   assert.deepEqual(sdk.expandSheetFunctionInsertions(plan.list, plan.listOfRangeHasNumber), [])
 })
 

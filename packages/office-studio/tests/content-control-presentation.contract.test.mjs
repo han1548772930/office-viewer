@@ -38,8 +38,8 @@ test('checkbox creation paints a Unicode symbol, applies its font and shifts a l
   add(model, { id: 'next', startOffset: 4, endOffset: 8 })
   add(model, { type: 'checkbox', endOffset: 3, dataBinding: { xpath: '/checked', dirty: false } })
   assert.equal(text(model), '☐|NEXT')
-  assert.deepEqual(controls.contentControlRange(info(model)), { blockId: 'p', startOffset: 0, endOffset: 1 })
-  assert.deepEqual(controls.contentControlRange(info(model, 'next')), { blockId: 'p', startOffset: 2, endOffset: 6 })
+  assertScalarRange(controls.contentControlRange(info(model)), { blockId: 'p', startOffset: 0, endOffset: 1 })
+  assertScalarRange(controls.contentControlRange(info(model, 'next')), { blockId: 'p', startOffset: 2, endOffset: 6 })
   assert.equal(model.blocks[0].runs[0].fontFamily, 'Segoe UI Symbol')
   controls.setDocumentContentControlChecked(model, 'control', true)
   assert.equal(text(model), '☒|NEXT')
@@ -109,7 +109,7 @@ test('content locks reject checkbox symbols and date display changes, and an exp
 
 test('creating a checkbox beneath a locked ancestor cannot replace that ancestor content', () => {
   const model = fixture('ABCD')
-  add(model, { id: 'group', type: 'group', lock: 'contentLocked' })
+  add(model, { id: 'group', type: 'richText', lock: 'contentLocked' })
   rejected(model, () => add(model, { type: 'checkbox', parentId: 'group', startOffset: 1, endOffset: 3 }), /content is locked: group/)
 })
 
@@ -248,3 +248,9 @@ test('checkbox replacement in a table cell updates the authoritative nested para
   assert.equal(paragraph.runs[0].fontFamily, 'Segoe UI Symbol')
   assert.equal(controls.contentControlText(model, info(model)), '☒')
 })
+
+function assertScalarRange(actual, expected) {
+  const { startNoteReferenceCount = 0, endNoteReferenceCount = 0, ...range } = actual
+  assert.equal(startNoteReferenceCount, 0); assert.equal(endNoteReferenceCount, 0)
+  assert.deepEqual(range, expected)
+}

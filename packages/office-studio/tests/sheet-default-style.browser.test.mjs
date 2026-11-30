@@ -9,24 +9,24 @@ import { createServer } from 'vite'
 const route = '/__sheet-default-style__', fixture = readFileSync(new URL('./fixtures/sheet-default-style.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-default-style', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-default-style-fixture', configureServer(vite) {
       vite.middlewares.use(route, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(route, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); baseURL = `http://127.0.0.1:${server.httpServer.address().port}${route}`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')

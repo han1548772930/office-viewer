@@ -1,3 +1,4 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import assert from 'node:assert/strict'
 import { beforeAll, afterAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -100,14 +101,14 @@ test('column edits reject Office overflow and protected tail ranges before touch
   assert.deepEqual(locked, lockedBefore); assert.deepEqual(model.tables, before.tables)
 })
 
-let server, api
-beforeAll(async () => {
+let server, api, formulaRecalculationOptions
+beforeAll(async () => { formulaRecalculationOptions = await nodeComputeWorkerOptions();
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
 function host(model = sample()) {
-  const studio = new api.OfficeStudio({ workbook: model }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), table = book.getActiveSheet().getTableById('orders')
+  const studio = new api.OfficeStudio({ workbook: model, formulaRecalculationOptions }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), table = book.getActiveSheet().getTableById('orders')
   return { studio, book, table, model: () => studio.getWorkbookModel(model.id), history: () => { const h = studio.editor.history.units[model.id]; return { undo: h.undo.length, redo: h.redo.length } } }
 }
 
@@ -127,7 +128,7 @@ test('public insert/remove facade commands commit one table/history transaction 
   } finally { state.studio.dispose() }
 })
 
-test('automatic column deletion refreshes persisted table visibility after formula recalculation across save, undo and redo', () => {
+test('automatic column deletion refreshes persisted table visibility after formula recalculation across save, undo and redo', async () => {
   const model = createBlankWorkbook(), sheet = model.sheets[0]
   model.id = target.unitId; model.calculationMode = 'automatic'; model.activeSheetId = sheet.id = 'data'; sheet.name = 'Data'
   sheet.rowCount = 5; sheet.columnCount = 5
@@ -141,7 +142,7 @@ test('automatic column deletion refreshes persisted table visibility after formu
   try {
     const before = cloneModel(state.model()), history = state.history()
     assert.deepEqual(before.tables[0].autoFilter.filteredRows, [])
-    state.table.removeColumnsAt(1)
+    state.table.removeColumnsAt(1); await state.book.waitForCalculation()
     const after = cloneModel(state.model()), cell = after.sheets[0].cells['1:0']
     assert.equal(state.history().undo, history.undo + 1)
     assert.equal(cell.formula, '=SUM(#REF!)'); assert.equal(cell.value, '#REF!'); assert.equal(cell.cachedDataType, 'error')
@@ -170,7 +171,7 @@ test('cell and structured references outside the moved band are transformed toge
   try {
     state.table.removeColumnsAt(3)
     const changed = state.model().sheets.find(sheet => sheet.id === 'summary')
-    assert.equal(changed.cells['0:0'].formula, '=#REF!+#REF!')
+    assert.equal(changed.cells['0:0'].formula, '=Data!#REF!+#REF!')
     assert.equal(changed.cells['0:1'].formula, '="Orders[Sales]"')
     assert.equal(state.model().sheets[0].cells['3:3'].formula, '=#REF!*2')
     state.book.undo(); assert.equal(state.model().sheets[1].cells['0:0'].formula, '=Data!D4+Orders[Sales]')

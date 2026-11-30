@@ -8,7 +8,10 @@ export interface DocumentTextSearchTaskOptions extends DocumentTextMatchingOptio
   assertCurrent?: () => void; onProgress?: (progress: DocumentTextSearchProgress) => void
 }
 export class DocumentTextSearchTaskError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentTextSearchTaskError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentTextSearchTaskError' }
 }
 
 /** Each call owns its Worker and buffers. Releasing a live editor cannot cancel
@@ -16,7 +19,10 @@ export class DocumentTextSearchTaskError extends Error {
 export class DocumentTextSearchComputeService {
   private readonly pending = new Set<{ cancel(): void }>()
   private disposed = false
-  constructor(private readonly workerFactory: () => Worker = () => new Worker(new URL('./document-text-search.worker.ts', import.meta.url), { type: 'module', name: 'office-document-search' })) {}
+  private readonly workerFactory: () => Worker;
+  constructor(workerFactory: () => Worker = () => new Worker(new URL('./document-text-search.worker.ts', import.meta.url), { type: 'module', name: 'office-document-search' })) {
+    this.workerFactory = workerFactory;
+    }
 
   async run(scopes: readonly DocumentTextSearchScope[], query: string, options: DocumentTextSearchTaskOptions): Promise<DocumentTextSearchResult> {
     if (this.disposed) throw new DocumentTextSearchTaskError('DOCUMENT_SEARCH_DISPOSED', '查找计算宿主已释放。')

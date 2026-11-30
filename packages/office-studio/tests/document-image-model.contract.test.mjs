@@ -40,7 +40,7 @@ test('invalid crop, source-frame, position and resource budgets reject without c
   assert.throws(() => normalizeDocumentImagePosition({ relativeFrom: 0, posOffset: 1, align: 2 }))
   assert.throws(() => normalizeDocumentImagePosition({ relativeFrom: 8 }))
   for (const patch of [{ width: Infinity }, { height: 0 }, { src: 'javascript:bad' }, { alt: 'x'.repeat(32769) },
-    { byteLength: 5 * 1024 * 1024 + 1 }, { layer: 1000001 }]) assert.throws(() => normalizeDocumentImage(image(patch)))
+    { byteLength: 8 * 1024 * 1024 + 1 }, { layer: 1000001 }]) assert.throws(() => normalizeDocumentImage(image(patch)))
 })
 
 test('single-axis resize honors the current ratio while explicit dimensions and unlocked resize remain authoritative', () => {

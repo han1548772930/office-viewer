@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Alert, Button, Drawer, Form, FormItem, Input, InputNumber, Modal, Select, Switch, Upload } from 'antdv-next'
+import { Alert, Button, Drawer, Form, FormItem, Input, TextArea as InputTextArea, InputNumber, Modal, Select, Switch, Upload } from 'antdv-next'
 import { FileUp } from 'lucide-vue-next'
 import type { DocumentImage } from '../../features/document/model/document-model'
 import type { DocumentImagePatch, DocumentImagePosition, DocumentImageWrappingStyle } from '../../features/document/images/document-image-model'
@@ -71,7 +71,7 @@ function submit() {
   <Drawer v-else :open="open" :title="title" :size="420" :keyboard="!composing" :closable="!composing" :mask-closable="!composing" destroy-on-hidden :after-open-change="value => { if (value) focusFields(value); else emit('closed') }"
     @update:open="value => emit('update:open', value)">
     <Form layout="vertical" :disabled="readOnly || busy" @submit.prevent="submit" @compositionstart="composition(true)" @compositionend="composition(false)" class="document-image-fields">
-      <FormItem label="替代文字"><Input.TextArea ref="altField" v-model:value="alt" aria-label="替代文字" :maxlength="32768" :auto-size="{ minRows: 2, maxRows: 4 }" @compositionstart="composition(true)" @compositionend="composition(false)" /></FormItem>
+      <FormItem label="替代文字"><InputTextArea ref="altField" v-model:value="alt" aria-label="替代文字" :maxlength="32768" :auto-size="{ minRows: 2, maxRows: 4 }" @compositionstart="composition(true)" @compositionend="composition(false)" /></FormItem>
       <div class="field-grid">
         <FormItem label="宽度（px）"><InputNumber :value="width" aria-label="宽度（px）" :min="0.1" :max="100000" :precision="2" @update:value="resizeWidth" /></FormItem>
         <FormItem label="高度（px）"><InputNumber :value="height" aria-label="高度（px）" :min="0.1" :max="100000" :precision="2" @update:value="resizeHeight" /></FormItem>

@@ -7,7 +7,10 @@ import { measureDocumentParagraphLines } from '../layout/document-paragraph-layo
 import { createTextMeasurer, runFont } from '../layout/document-text-layout'
 
 export class DocumentCodeTabExportError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentCodeTabExportError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentCodeTabExportError' }
 }
 export interface DocumentCodeTabExportOptions {
   requestId: string; signal?: AbortSignal; deadline: number; isCurrent?: () => boolean

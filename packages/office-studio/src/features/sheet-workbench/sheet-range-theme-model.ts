@@ -153,7 +153,8 @@ export function removeSheetRangeThemeRules(sheet: Pick<SpreadsheetSheet, 'rangeT
   const rules = [...(sheet.rangeThemeRules ?? [])]
   for (const range of ranges) {
     assertSheetRangeThemeRange(range)
-    const current = rules.findLastIndex(rule => rule.themeName === themeName && sheetRangeThemeRangesIntersect(rule.range, range))
+    let current = rules.length - 1
+    while (current >= 0 && !(rules[current]!.themeName === themeName && sheetRangeThemeRangesIntersect(rules[current]!.range, range))) current--
     if (current >= 0) rules.splice(current, 1)
   }
   sheet.rangeThemeRules = rules

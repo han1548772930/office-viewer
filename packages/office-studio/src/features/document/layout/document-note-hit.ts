@@ -20,7 +20,7 @@ export function hitTestDocumentNoteGlyph(layout: DocumentLayout, x: number, y: n
     ...(layout.pageHeaderFooters[page.index]?.headerLayoutLines ?? []), ...(layout.pageHeaderFooters[page.index]?.footerLayoutLines ?? [])]
   for (const line of lines) for (const glyph of line.glyphs) {
     if (!glyph.note) continue
-    const clip = 'clip' in line && line.clip ? intersectTableRect(line.clip, page) : page
+    const clip = line.clip ? intersectTableRect(line.clip, page) : page
     const rect = intersectTableRect(glyph, clip)
     if (contains(rect, x, y)) return { ...glyph.note, page: page.index, rect }
   }

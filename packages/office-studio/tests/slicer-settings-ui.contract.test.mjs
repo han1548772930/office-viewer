@@ -1,3 +1,5 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
+import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
@@ -7,8 +9,9 @@ import { slicerSettingsUiWorkbook } from './fixtures/slicer-settings-ui-fixture.
 import { connectionFixtureIds as ids } from './fixtures/slicer-connections-fixture.mjs'
 
 // Deferred real Facade/model/command/history/controller contracts. No checks have run.
-let server, api, settings, cache, panel, hooks, rendering
+let server, api, settings, cache, panel, hooks, rendering, computeOptions
 beforeAll(async () => {
+  computeOptions = await nodeComputeWorkerOptions()
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;[api, settings, cache, panel, hooks, rendering] = await Promise.all([
@@ -23,14 +26,15 @@ beforeAll(async () => {
 afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 function setup(options = {}) {
-  const studio = new api.OfficeStudio({ workbook: slicerSettingsUiWorkbook(options), currentUserId: 'local-user' })
+  const computeClient = new OfficeComputeClient(computeOptions)
+  const studio = new api.OfficeStudio({ workbook: slicerSettingsUiWorkbook(options), currentUserId: 'local-user', computeClient })
   const book = api.FOffice.newAPI(studio).getActiveWorkbook(), target = { workbookId: book.getId(), sheetId: ids.host }, commands = []
   studio.events.addEvent('CommandExecuted', event => commands.push(event))
   const model = () => studio.getWorkbookModel(book.getId()), control = (id = ids.slicer) => book.getSlicerControl(id)
   const state = () => json(book.save()), history = () => studio.editor.history.units[book.getId()]?.undo.length ?? 0
   const snapshot = (id = ids.slicer) => settings.readPanelSlicerSettings(studio, target, id)
   const draft = (id = ids.slicer) => settings.createSlicerPanelEditDraft(panel.readSlicerPanelState(studio, target).controls.find(value => value.info.id === id).info, snapshot(id).settings)
-  return { studio, book, target, commands, model, control, state, history, snapshot, draft, dispose: () => studio.dispose() }
+  return { studio, book, target, commands, model, control, state, history, snapshot, draft, dispose: () => { studio.dispose(); computeClient.dispose() } }
 }
 function retained(f) {
   const model = f.model()
@@ -247,10 +251,11 @@ test.each(['settings', 'cache'].flatMap(kind => ['source', 'history', 'user', 'h
     try {
       const pending = kind === 'settings' ? settings.applyPanelSlicerSettings(f.snapshot(), { name: 'Late old view' }, {}, () => active)
         : cache.applyPanelSlicerCacheOptions(cache.readPanelSlicerCacheOptions(f.studio, f.target, ids.slicer), { sortOrder: 'descending' }, () => active)
-      const rejection = assert.rejects(pending)
+      const completion = pending.then(value => ({ value }), error => ({ error }))
       if (change === 'closed') active = false; else if (change === 'disposed') f.dispose(); else await changeOwner(f, change)
       const before = change === 'disposed' ? undefined : f.state(), history = change === 'disposed' ? undefined : f.history()
-      delayed.release(); await rejection
+      delayed.release(); const outcome = await completion
+      if (change === 'disposed') assert.ok(outcome.error); else assert.deepEqual(outcome, { value: false })
       if (before) { assert.deepEqual(f.state(), before); assert.equal(f.history(), history) }
     } finally { delayed.restore(); if (change !== 'disposed') f.dispose() }
   })

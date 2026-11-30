@@ -48,7 +48,7 @@ window.boxplotRendererFixture = { renderer, size, model, points, derived, geomet
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-boxplot-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-boxplot-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -60,7 +60,7 @@ beforeAll(async () => {
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage()
@@ -117,9 +117,11 @@ test('actual graphic outlier paint and independent border remain retained throug
     instance.setOption = (patch, flags) => { calls.push(patch); return original(patch, flags) }
     const point = { x: expected.box.x, y: expected.layout.plot.y + expected.layout.plot.height / 2 }, hover = f.renderer.updatePointer(chart.id, point)
     const repeated = f.renderer.updatePointer(chart.id, point), cached = f.renderer.render(chart.id, f.chartEChartsOption(workbook, chart), f.size), leave = f.renderer.updatePointer(chart.id)
-    const answer = { graphic: option.series === undefined, center: [red.shape.x + 5, red.shape.y + 5], expected: [expected.box.x, expected.box.y(100)], borderCount: borders.length,
-      retained: [red, title, legend, ...borders].every(element => display().includes(element)), onlyGuides: calls.every(call => Object.keys(call).join() === 'graphic'),
-      replace: calls[0]?.graphic.elements[0].$action === 'replace', remove: calls[1]?.graphic.elements[0].$action === 'remove',
+    const answer = { graphic: !option.series || option.series.every(series => !series.data?.length), center: [red.shape.x + 5, red.shape.y + 5], expected: [expected.box.x, expected.box.y(100)], borderCount: borders.length,
+      retained: [red, title, ...borders].every(element => display().includes(element))
+        && Boolean(legend) && display().some(element => element.type === 'tspan' && element.style.text === legend.style.text), onlyGuides: calls.every(call => Object.keys(call).join() === 'graphic'),
+      replace: calls[0]?.graphic.elements[0].$action === 'merge',
+      remove: display().every(element => !String(element.id).startsWith(chart.id + ':axis-pointer')),
       repeatEmpty: repeated === undefined, cached: cached.source === frame.source && cached.sourceVersion === hover.sourceVersion,
       versions: hover.sourceVersion > frame.sourceVersion && leave.sourceVersion > hover.sourceVersion, author: JSON.stringify(chart) === author }
     f.renderer.retain(new Set())

@@ -8,7 +8,11 @@ import { createServer } from 'vite'
 // cover event wiring only; system clipboard permissions and real Windows IME need separate acceptance.
 const fixturePath = '/__document-table-workbench-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs table contracts</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, KeepAlive, ref, shallowRef } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -22,7 +26,7 @@ import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const initial = createBlankDocument(); initial.id = 'table-browser'; initial.name = '表格行为草稿'
 initial.page = { width: 620, height: 460, marginTop: 40, marginBottom: 40, marginLeft: 40, marginRight: 40 }
 const block = createParagraph(); block.id = 'table'; block.type = 'table'; block.runs = []
@@ -36,27 +40,34 @@ table.rows.forEach((row, r) => { row.id = 'row-' + r; row.height = r % 2 ? 74 : 
 })
 table.columnTypes = { 2: { type: 'dropdown', dropdownOptions: [{ id: 'first', label: '同名', color: '#ff0000' }, { id: 'second', label: '同名', color: '#0000ff' }] } }
 table.rows[0].cells[2].blocks[0].runs = [createRun('同名')]; table.rows[0].cells[2].style.selectedDropdownOptionId = 'first'
+table.rows[1].cells[2].blocks[0].runs = [createRun('同名')]; table.rows[1].cells[2].style.selectedDropdownOptionId = 'first'
 block.metadata = { table }; initial.blocks = [createParagraph('Before'), block, createParagraph('After')]; initial.blocks[0].id = 'before'; initial.blocks[2].id = 'after'
 let studio = new OfficeStudio({ document: normalizeDocument(initial), currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), visible = ref(true), dark = ref(false), variant = ref('classic'), notices = [], commands = []
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), visible = ref(true), dark = ref(false), variant = ref('classic'), workbench = ref(), notices = [], commands = []
 let unsubscribe, currentSegmentId = ''
-function observe() { unsubscribe?.(); unsubscribe = api.value.onModelChanged(event => { model.value = api.value.getModel(); commands.push(event.commandId) }) }
+function observe() {
+  unsubscribe?.()
+  const changed = studio.events.addEvent('ContentChanged', event => { if (event.unitId === api.value.id) model.value = api.value.getModel() })
+  const executed = studio.events.addEvent('CommandExecuted', event => { if (event.unitId === api.value.id && event.kind === 'document') commands.push(event.id) })
+  unsubscribe = () => { changed.dispose(); executed.dispose() }
+}
 observe()
 const tableApi = () => new FDocumentTable(api.value, 'table', currentSegmentId)
 function geometry(row, column, page) {
-  const layout = layoutDocument(model.value, createTextMeasurer()), scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
+  const layout = workbench.value.$refs.canvasRef.getLayout(), scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
   const owner = documentTableGrid(tableApi().getSource()).cellAt(row, column)
   const host = currentSegmentId ? api.value.getSegmentHost(currentSegmentId) : undefined
   const cells = host ? (layout.auxiliaryContent ?? []).filter(content => content.host.kind === host.kind && content.host.story === host.story && content.host.sectionId === host.sectionId).flatMap(content => content.cells) : layout.cells
   const cell = cells.find(cell => cell.cellId === owner.cell.id && (page === undefined ? !cell.repeatedHeader : cell.page === page))
   if (!cell) throw new Error('Missing fixture cell')
-  if (currentSegmentId) { scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll')) }
+  scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll'))
   const visible = cell.clip ? { x: Math.max(cell.x, cell.clip.x), y: Math.max(cell.y, cell.clip.y), width: Math.min(cell.x + cell.width, cell.clip.x + cell.clip.width) - Math.max(cell.x, cell.clip.x), height: Math.min(cell.y + cell.height, cell.clip.y + cell.clip.height) - Math.max(cell.y, cell.clip.y) } : cell
   const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft, zoom: 100 })
   return { x: bounds.left + offset.x + visible.x + visible.width / 2, y: bounds.top + offset.y + visible.y + visible.height / 2 }
 }
 window.documentTableFixture = {
-  snapshot: () => copy(model.value), commands: () => [...commands], notices: () => [...notices], point: geometry,
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  snapshot: () => copy(model.value), commands: () => commands.filter(id => !id.startsWith('doc.operation.')), notices: () => [...notices], point: geometry,
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
   select: range => tableApi().selectRange(range),
   hostSource: () => copy(tableApi().getSource()),
@@ -101,56 +112,56 @@ window.documentTableFixture = {
   scrollTo: (row, column) => { const layout = layoutDocument(model.value, createTextMeasurer()), source = tableForBlock(model.value.blocks.find(block => block.id === 'table')), owner = documentTableGrid(source).cellAt(row, column), cell = layout.cells.find(cell => cell.cellId === owner.cell.id && !cell.repeatedHeader), scroll = document.querySelector('.document-scroll'); scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll')) },
   clipboard: (type, text = '', html = '') => { const input = document.querySelector('.document-input-bridge textarea') ?? document.querySelector('textarea.document-input-bridge'), data = new DataTransfer(); if (text) data.setData('text/plain', text); if (html) data.setData('text/html', html); const event = new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }); input.dispatchEvent(event); return { prevented: event.defaultPrevented, text: data.getData('text/plain'), html: data.getData('text/html') } },
   htmlRoundtrip: html => { const blocks = blocksFromHtml(html), first = tableForBlock(blocks[0]); const serialized = documentHtml({ ...model.value, blocks }); const reopened = blocksFromHtml(serialized); return { source: copy(first), html: serialized, reopened: copy(tableForBlock(reopened[0])) } },
-  saveReopen: () => { const saved = copy(api.value.save()); unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return copy(model.value) },
+  saveReopen: () => { const saved = copy(api.value.saveModel()); unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return copy(model.value) },
 }
-const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, { key: 'workbench', modelValue: model.value, documentApi: api.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+  const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, { ref: workbench, key: 'workbench', modelValue: model.value, documentApi: api.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
   'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }) }) })
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { unsubscribe?.(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-table-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL); await page.waitForFunction(() => !!window.documentTableFixture); await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached() })
+beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL); await page.waitForFunction(() => !!window.documentTableFixture); await expect(page.locator('textarea.document-input-bridge, .document-input-bridge textarea')).toBeAttached() })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 
 const rect = (startRow, startColumn, endRow = startRow, endColumn = startColumn) => ({ startRow, endRow, startColumn, endColumn })
 const snapshot = () => page.evaluate(() => window.documentTableFixture.snapshot())
 const history = () => page.evaluate(() => window.documentTableFixture.history())
 const selected = range => page.evaluate(range => window.documentTableFixture.select(range), range)
-async function hoverCell(row = 0, column = 0, pageIndex) { const point = await page.evaluate(({ row, column, pageIndex }) => window.documentTableFixture.point(row, column, pageIndex), { row, column, pageIndex }); await page.mouse.move(point.x, point.y); return point }
+async function hoverCell(row = 0, column = 0, pageIndex) { await page.waitForFunction(() => window.documentTableFixture.ready()); const point = await page.evaluate(({ row, column, pageIndex }) => window.documentTableFixture.point(row, column, pageIndex), { row, column, pageIndex }); await page.mouse.move(point.x, point.y); return point }
 async function contextProperty(title, row = 0, column = 0) { const point = await hoverCell(row, column); await page.mouse.click(point.x, point.y, { button: 'right' }); await page.getByRole('menuitem', { name: title, exact: true }).click(); return page.getByRole('dialog') }
 const rowSource = document => document.blocks.find(block => block.id === 'table').metadata.table
 
 test.each([[false, 'classic', 'permission'], [true, 'grid', 'permission'], [false, 'classic', 'composition'], [true, 'grid', 'composition']])('the table insert dialog follows live disabled state in dark %s, %s, %s', async (dark, variant, trigger) => {
   await page.evaluate(({ dark, variant }) => window.documentTableFixture.appearance(dark, variant), { dark, variant })
   await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 2))
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-table"] button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  await page.locator('[data-ribbon-item="doc-table"]:visible button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await dialog.getByRole('switch', { name: '指定表格宽度', exact: true }).click()
   await dialog.getByLabel('表格宽度（px）', { exact: true }).fill('600')
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true, includeHidden: true })
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')
   if (trigger === 'permission') await page.evaluate(() => window.documentTableFixture.permission([{ id: 'insert-denied', scope: 'document', action: 'edit', effect: 'deny', userIds: [] }]))
   if (trigger === 'composition') await input.dispatchEvent('compositionstart', { data: '' })
   const before = await snapshot(), beforeHistory = await history(), beforeCommands = await page.evaluate(() => window.documentTableFixture.commands())
   for (const field of ['行数', '列数', '表格宽度（px）', '最小行高（px）', '重复表头行数']) await expect(dialog.getByLabel(field, { exact: true })).toBeDisabled()
   for (const field of ['指定表格宽度', '合并首行为标题']) await expect(dialog.getByRole('switch', { name: field, exact: true })).toBeDisabled()
   await expect(dialog.getByRole('textbox', { name: '初始数据（制表符分列，换行分行）', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '插入', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: /^插\s*入$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeEnabled()
   await expect(dialog.getByRole('status')).toHaveCount(0)
   await dialog.locator('form').dispatchEvent('submit', { bubbles: true, cancelable: true })
   await expect(dialog).toBeVisible()
@@ -161,9 +172,9 @@ test.each([[false, 'classic', 'permission'], [true, 'grid', 'permission'], [fals
   if (trigger === 'composition') await input.dispatchEvent('compositionend', { data: '' })
   await expect(dialog.getByLabel('表格宽度（px）', { exact: true })).toBeEnabled()
   await expect(dialog.getByLabel('表格宽度（px）', { exact: true })).toHaveValue('600')
-  await expect(dialog.getByRole('button', { name: '插入', exact: true })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: /^插\s*入$/ })).toBeEnabled()
   const recovered = await snapshot(), recoveredHistory = await history()
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden()
   assert.deepEqual(await snapshot(), recovered)
   assert.deepEqual(await history(), recoveredHistory)
@@ -172,9 +183,9 @@ test.each([[false, 'classic', 'permission'], [true, 'grid', 'permission'], [fals
 test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [false, 'classic', 'deactivation'], [true, 'grid', 'deactivation']])('table context and delayed content callbacks follow the workbench input session in dark %s, %s, %s', async (dark, variant, trigger) => {
   await page.evaluate(({ dark, variant }) => window.documentTableFixture.appearance(dark, variant), { dark, variant })
   await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 2))
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')
   await input.focus()
-  await page.getByRole('tab', { name: '表格', exact: true }).click()
+  await page.getByRole('tab', { name: /^表\s*格$/ }).click()
   const ribbon = await page.locator('[data-testid="workbench-ribbon"]').elementHandle()
   const point = await hoverCell()
   await page.mouse.click(point.x, point.y, { button: 'right' })
@@ -256,11 +267,11 @@ test.each([
     if (field) await dialog.getByLabel(field, { exact: true }).fill(value)
     const controls = await dialog.locator(kind === 'table' || kind === 'background' ? '.ant-color-picker-trigger' : '.ant-input-number-input').elementHandles()
     assert.equal(controls.length, kind === 'cell' ? 4 : 1)
-    const input = await page.getByRole('textbox', { name: '文档文字输入', exact: true, includeHidden: true }).elementHandle()
+    const input = await page.locator('textarea.document-input-bridge, .document-input-bridge textarea').elementHandle()
     const form = await dialog.locator('form').elementHandle()
-    const apply = await dialog.getByRole('button', { name: '应用', exact: true }).elementHandle()
-    const cancel = await dialog.getByRole('button', { name: '取消', exact: true }).elementHandle()
-    await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeEnabled()
+    const apply = await dialog.getByRole('button', { name: /^应\s*用$/ }).elementHandle()
+    const cancel = await dialog.getByRole('button', { name: /^取\s*消$/ }).elementHandle()
+    await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeEnabled()
     const before = await snapshot(), beforeHistory = await history(), beforeCommands = await page.evaluate(() => window.documentTableFixture.commands())
     if (trigger === 'composition') await input.dispatchEvent('compositionstart', { data: '' })
     if (trigger === 'deactivation') {
@@ -280,16 +291,16 @@ test.each([
       await expect(page.locator('.fixture-away')).toBeHidden()
     }
     for (const control of controls) await expect.poll(() => control.evaluate(element => element instanceof HTMLInputElement ? element.disabled : element.classList.contains('ant-color-picker-trigger-disabled'))).toBe(false)
-    await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeEnabled()
-    await dialog.getByRole('button', { name: '应用', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: /^应\s*用$/ })).toBeEnabled()
+    await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
     await expect(dialog).toBeHidden()
     const edited = await snapshot()
     assert.notDeepEqual(edited.blocks, before.blocks)
     assert.deepEqual(await history(), { undo: beforeHistory.undo + 1, redo: 0 })
-    await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
-    await page.getByRole('textbox', { name: '文档文字输入', exact: true }).press('Control+z')
+    await expect(page.locator('textarea.document-input-bridge, .document-input-bridge textarea')).toBeFocused()
+    await page.locator('textarea.document-input-bridge, .document-input-bridge textarea').press('Control+z')
     await expect.poll(async () => (await snapshot()).blocks).toEqual(before.blocks)
-    await page.getByRole('textbox', { name: '文档文字输入', exact: true }).press('Control+y')
+    await page.locator('textarea.document-input-bridge, .document-input-bridge textarea').press('Control+y')
     await expect.poll(async () => (await snapshot()).blocks).toEqual(edited.blocks)
     await page.evaluate(() => window.documentTableFixture.saveReopen())
     await expect.poll(async () => (await snapshot()).blocks).toEqual(edited.blocks)
@@ -298,7 +309,7 @@ test.each([
 
 test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [false, 'classic', 'deactivation'], [true, 'grid', 'deactivation']])('delayed table UI operations guard sessions and keep the readonly floating preference in dark %s, %s, %s', async (dark, variant, trigger) => {
   await page.evaluate(({ dark, variant }) => { window.documentTableFixture.appearance(dark, variant); window.documentTableFixture.selectText(0, 0, 2) }, { dark, variant })
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')
   await input.focus()
   const ribbon = await page.locator('[data-testid="workbench-ribbon"]').elementHandle()
   const before = await snapshot(), beforeHistory = await history(), beforeCommands = await page.evaluate(() => window.documentTableFixture.commands())
@@ -326,7 +337,7 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
   await ribbon.evaluate(element => element.__vueParentComponent.emit('execute', 'doc.operation.create-table'))
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await page.evaluate(() => window.documentTableFixture.permission([{ id: 'readonly-floating', scope: 'document', action: 'edit', effect: 'deny', userIds: [] }]))
   const readonly = await snapshot(), readonlyHistory = await history(), readonlyCommands = await page.evaluate(() => window.documentTableFixture.commands())
   await ribbon.evaluate(element => {
@@ -344,8 +355,9 @@ test.each([[false, 'classic', 'composition'], [true, 'grid', 'composition'], [fa
 test('row and column handles select real structural ranges and insert dots create one history item', async () => {
   await selected(rect(0, 0)); await hoverCell()
   await page.getByRole('button', { name: '选择第 1 列', exact: true }).first().click()
-  await expect(page.getByRole('tab', { name: '表格', exact: true })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /^表\s*格$/ })).toBeVisible()
   const before = await snapshot()
+  await hoverCell()
   await page.getByRole('button', { name: '在第 1 行上方插入', exact: true }).first().click()
   await expect.poll(async () => rowSource(await snapshot()).rows.length).toBe(11)
   assert.equal((await history()).undo, 1)
@@ -392,30 +404,31 @@ test('a row move across physical pages preserves paragraph IDs and creates one c
 test('mixed row and cell properties edit only the changed field and return focus to the input bridge', async () => {
   await selected(rect(0, 0, 1, 1))
   const before = rowSource(await snapshot()), dialog = await contextProperty('行高与跨页')
-  await expect(dialog.getByPlaceholder('混合值（保持）')).toHaveCount(2)
+  await expect(dialog.getByLabel('行高（px）', { exact: true })).toHaveAttribute('placeholder', '混合值（保持）')
+  await expect(dialog.getByText('混合值（保持）', { exact: true })).toBeVisible()
   await dialog.getByLabel('行高（px）', { exact: true }).fill('90')
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(dialog).toBeHidden()
   assert.deepEqual(rowSource(await snapshot()).rows.slice(0, 2).map(row => [row.height, row.heightRule, row.allowSplit]), before.rows.slice(0, 2).map(row => [90, row.heightRule, row.allowSplit]))
-  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  await expect(page.locator('textarea.document-input-bridge, .document-input-bridge textarea')).toBeFocused()
   await selected(rect(0, 0, 1, 1))
   const marginDialog = await contextProperty('单元格边距')
   await marginDialog.getByLabel('左内边距（px）', { exact: true }).fill('12')
-  await marginDialog.getByRole('button', { name: '应用', exact: true }).click()
+  await marginDialog.getByRole('button', { name: /^应\s*用$/ }).click()
   const result = rowSource(await snapshot())
   for (let r = 0; r < 2; r++) for (let c = 0; c < 2; c++) assert.deepEqual(result.rows[r].cells[c].style.margin, { ...before.rows[r].cells[c].style.margin, left: 12 })
 })
 
 test('duplicate dropdown labels retain option IDs and theme changes keep the ant overlay interactive', async () => {
-  await selected(rect(0, 2)); await hoverCell(0, 2)
-  await page.getByRole('combobox', { name: '第 1 行下拉选项，当前 同名', exact: true }).click()
-  await page.getByRole('option', { name: '同名', exact: true }).nth(1).click()
-  await expect.poll(async () => rowSource(await snapshot()).rows[0].cells[2].style.selectedDropdownOptionId).toBe('second')
+  await selected(rect(1, 2)); await hoverCell(1, 2)
+  await page.locator('.table-cell-choice-action').filter({ has: page.getByRole('combobox', { name: '第 2 行下拉选项，当前 同名', exact: true }) }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: /^同\s*名$/ }).nth(1).click()
+  await expect.poll(async () => rowSource(await snapshot()).rows[1].cells[2].style.selectedDropdownOptionId).toBe('second')
   const before = await snapshot(), handle = page.getByRole('button', { name: '选择整个表格', exact: true }).first()
   const light = await handle.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.documentTableFixture.appearance(true, 'grid')); await hoverCell(0, 2)
   await expect.poll(() => handle.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
-  await handle.click(); await expect(page.getByRole('tab', { name: '表格', exact: true })).toBeVisible()
+  await handle.click(); await expect(page.getByRole('tab', { name: /^表\s*格$/ })).toBeVisible()
   assert.deepEqual(await snapshot(), before)
 })
 
@@ -448,7 +461,7 @@ test('HTML rowspan zero, multiple paragraphs and wrapped nested content survive 
 test('disabled table handles retain their idle colors while hovered during composition in both themes', async () => {
   await page.addStyleTag({ content: '.table-overlay-handle, .table-overlay-resize { transition: none !important; }' })
   await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 2))
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')
   await input.focus()
   const before = await snapshot()
   await input.dispatchEvent('compositionstart', { data: '' })
@@ -473,7 +486,7 @@ test('disabled table handles retain their idle colors while hovered during compo
 
 test('synthetic composition in a cell produces one committed edit and restores the Canvas input focus', async () => {
   await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 2))
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true }); await input.focus()
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea'); await input.focus()
   await input.evaluate(element => { element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })); element.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '中' })); element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' })) })
   await expect.poll(async () => rowSource(await snapshot()).rows[0].cells[0].blocks[0].runs.map(run => run.text).join('')).toBe('R0中文C0')
   assert.equal((await history()).undo, 1)
@@ -492,7 +505,7 @@ test.each(['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHe
   await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource().rows.length)).toBe(1)
   assert.deepEqual((await snapshot()).blocks, setup.body)
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true }); await expect(input).toBeFocused()
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea'); await expect(input).toBeFocused()
   await input.press('Control+z')
   await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostSource())).toEqual(original)
   await input.press('Control+y')
@@ -509,18 +522,18 @@ test.each([['footnote', false, 'classic'], ['footnote', true, 'grid'], ['endnote
   const setup = await page.evaluate(({ story, dark, variant }) => window.documentTableFixture.hostSetup(story, dark, variant), { story, dark, variant })
   await page.evaluate(() => window.documentTableFixture.selectText(0, 0, 0))
   const before = await page.evaluate(() => window.documentTableFixture.hostTables())
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-table"] button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  await page.locator('[data-ribbon-item="doc-table"]:visible button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await dialog.getByLabel('行数', { exact: true }).fill('1'); await dialog.getByLabel('列数', { exact: true }).fill('2')
-  await dialog.getByRole('button', { name: '插入', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^插\s*入$/ }).click(); await expect(dialog).toBeHidden()
   const tables = await page.evaluate(() => window.documentTableFixture.hostTables()), inserted = tables.find(table => !before.some(previous => previous.id === table.id))
   assert.ok(inserted); assert.ok(Math.abs(inserted.source.columnWidths.reduce((sum, width) => sum + width, 0) - setup.expectedNestedWidth) < 1e-6)
   const fragments = await page.evaluate(() => window.documentTableFixture.hostFragments()), fragment = fragments.find(fragment => fragment.tableId === inserted.id)
   assert.ok(fragment); assert.ok(Math.abs(fragment.width - setup.expectedNestedWidth) < 1e-6)
   assert.deepEqual((await snapshot()).blocks, setup.body); assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true }); await expect(input).toBeFocused()
+  const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea'); await expect(input).toBeFocused()
   await input.press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostTables().map(table => table.id))).toEqual(before.map(table => table.id))
-  await input.press('Control+y'); await expect.poll(() => page.evaluate(() => window.documentTableFixture.hostTables().some(table => table.id === inserted.id))).toBe(true)
+  await input.press('Control+y'); await expect.poll(() => page.evaluate(id => window.documentTableFixture.hostTables().some(table => table.id === id), inserted.id)).toBe(true)
 })

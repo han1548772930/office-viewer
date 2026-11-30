@@ -14,7 +14,7 @@ import { createCodeBlock } from '../src/features/document/code-blocks/code-block
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 
 // Drafts for DOC-02; no execution or acceptance result is claimed for this turn.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const context = model => ({ documentId: model.id, userId: 'editor' })
 const bodyRange = model => ({ anchor: { blockId: model.blocks[0].id, offset: 0 }, focus: { blockId: model.blocks[0].id, offset: 1 } })
 const sourceFormat = (propertiesXml = '<w:rPr><w:b/><w:caps/><w:spacing w:val="24"/></w:rPr>') => ({ version: 1, propertiesXml, namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } })
@@ -220,15 +220,16 @@ test('partial code clear survives insertion and Canvas coloring while preserving
   executeDocumentCommand(model, range, { id: 'doc.command.clear-formatting' })
   assert.deepEqual(block.runs.map(run => [run.text, run.metadata?.codeSyntaxHighlight]), [['c', undefined], ['ons', false], ['t value = 1;\nreturn value', undefined]])
   const selection = executeDocumentCommand(model, range, { id: 'doc.command.insert-text', text: 'let' })
-  assert.equal(block.metadata.codeBlock.source, 'clett value = 1;\nreturn value')
-  assert.equal(runText(block.runs), block.metadata.codeBlock.source)
-  assert.equal(block.runs.find(run => run.text === 'let').metadata.codeSyntaxHighlight, false)
+  const live = model.blocks.find(candidate => candidate.id === block.id)
+  assert.equal(live.metadata.codeBlock.source, 'clett value = 1;\nreturn value')
+  assert.equal(runText(live.runs), live.metadata.codeBlock.source)
+  assert.equal(live.runs.find(run => run.text === 'let').metadata.codeSyntaxHighlight, false)
   const layout = layoutDocument(model, { measure: () => 8 }), scene = sceneFromDocument(model, layout, { width: 1000, height: 1200, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
   const text = scene.commands.filter(command => command.kind === 'text')
   assert.equal(text.some(command => command.text === '1' && command.align === 'right'), false)
   assert.ok(text.some(command => command.text === 'return' || command.text === 'r'))
-  assert.ok(text.filter(command => ['l', 'e', 't'].includes(command.text)).some(command => command.color === '#1f2937'))
-  block.metadata.codeBlock.lineNumbers = true
+  assert.ok(text.filter(command => /^[let]+$/.test(command.text)).some(command => command.color === '#1f2937'))
+  live.metadata.codeBlock.lineNumbers = true
   const numbered = sceneFromDocument(model, layoutDocument(model, { measure: () => 8 }), { width: 1000, height: 1200, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
   assert.ok(numbered.commands.some(command => command.kind === 'text' && command.text === '1' && command.align === 'right'))
 })

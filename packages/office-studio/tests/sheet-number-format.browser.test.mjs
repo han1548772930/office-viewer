@@ -3,19 +3,23 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { SHEET_NUMBER_FORMAT_COMMANDS } from '../src/features/sheet-workbench/sheet-number-format-command.ts'
 import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
 
 const fixturePath = '/__sheet-number-format-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets number format commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets number format commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { CalculationMode } from '/packages/office-studio/src/api/formula-public-contract'
 import { FOffice } from '/packages/office-studio/src/api/facade'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
-import { setSheetCellStyleProperties } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
+import { refreshWorkbookCellStyles, setSheetCellStyleProperties } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
 const copy = value => JSON.parse(JSON.stringify(value))
 const initial = createBlankWorkbook()
 initial.id = 'sheet-number-format-fixture'; initial.name = '数字格式'; initial.calculationMode = 'manual'
@@ -26,7 +30,7 @@ sheet.cells['0:1'] = { ...createCell(0, 1, '00123'), dataType: 'text' }
 sheet.cells['0:2'] = { ...createCell(0, 2, .1225), formula: '=A1/100', dataType: 'formula', cachedDataType: 'number' }
 sheet.cells['0:3'] = { ...createCell(0, 3, null), formula: '=UNSUPPORTED()', dataType: 'formula', cachedDataType: null, display: 'source 25%' }
 sheet.cells['1:0'] = createCell(1, 0, .25)
-const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user' })
+const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user', initialFormulaComputing: CalculationMode.NO_CALCULATION })
 const api = FOffice.newAPI(studio)
 // Hosts may set the date system only on the workbook; Canvas and both editors must inherit it.
 const viewFor = model => {
@@ -47,10 +51,11 @@ window.sheetFormatFixture = {
     const unit = studio.editor.history.units[studio.activeWorkbookId]
     return { undo: unit.undo.length, redo: unit.redo.length }
   },
+  isDirty: () => studio.editor.history.isDirty(studio.activeWorkbookId),
   formatFromApi: (address, pattern) => api.getActiveWorkbook().getActiveSheet().getRange(address).setNumberFormat(pattern),
   select: (ranges, primary, activeRangeIndex) => {
     const model = studio.editor.workbook.model
-    studio.setSelections(model.id, model.activeSheetId, ranges, { primary, activeRangeIndex })
+    studio.setSelections(model.id, model.activeSheetId, ranges.map(range => ({ rangeType: 0, ...range })), { primary, activeRangeIndex })
   },
   selected: () => copy(studio.getSelectionState()),
   save: () => copy(api.getActiveWorkbook().save()),
@@ -69,6 +74,7 @@ window.sheetFormatFixture = {
       setSheetCellStyleProperties(cell, { numberFormat: pattern })
       next.sheets[0].cells[row + ':' + column] = cell
     }
+    refreshWorkbookCellStyles(next, undefined, false, studio.regionalSettings.region.value)
     studio.editor.workbook.replace(next)
     studio.editor.history.clear(studio.activeWorkbookId)
   },
@@ -80,6 +86,7 @@ window.sheetFormatFixture = {
       const key = row + ':' + column
       const previous = next.sheets[0].cells[key] ?? createCell(row, column, null)
       next.sheets[0].cells[key] = { ...previous, ...changes, style: { ...previous.style, ...changes.style } }
+      if (changes.style) setSheetCellStyleProperties(next.sheets[0].cells[key], changes.style)
     }
     studio.editor.workbook.replace(next)
   },
@@ -113,30 +120,30 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-number-format', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-number-format-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(grid()).toBeVisible()
   await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.formatTestMount = 'original' })
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const snapshot = () => page.evaluate(() => window.sheetFormatFixture.snapshot())
@@ -171,14 +178,21 @@ async function openFormats(keyboard = false) {
   await expect(menu).toBeVisible()
   return menu
 }
-async function chooseFormat(label) { const menu = await openFormats(); await menu.getByRole('menuitem', { name: label, exact: false }).click() }
+async function chooseFormat(label) { const menu = await openFormats(); await menu.getByRole('menuitem', { name: label instanceof RegExp ? label : new RegExp('^' + label + '(?:\\s|$)'), exact: false }).click() }
 async function openMore() { const menu = await openFormats(); await menu.getByRole('menuitem', { name: '更多格式', exact: true }).click(); const panel = page.locator('.sheet-number-format-panel'); await expect(panel).toBeVisible(); return panel }
-async function chooseCategory(panel, label) { await panel.getByRole('combobox', { name: '格式类型', exact: true }).click(); await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click() }
+async function chooseCategory(panel, label) { await chooseAntSelect(page, panel.getByRole('combobox', { name: '格式类型', exact: true }), label) }
 async function customInput(panel) { await chooseCategory(panel, '自定义格式'); return panel.getByRole('textbox', { name: '自定义数字格式代码', exact: true }) }
 async function clickCommand(id) { const item = await homeItem(id); await item.getByRole('button').click() }
 async function editCell(address) { await selectRange(address); await grid().press('F2'); await expect(cellEditor()).toBeFocused(); return cellEditor() }
 async function dispatchKey(input, options) {
-  return input.evaluate((element, info) => { const event = new KeyboardEvent('keydown', { ...info, bubbles: true, cancelable: true }); element.dispatchEvent(event); return event.defaultPrevented }, options)
+  return input.evaluate((element, info) => {
+    const event = new KeyboardEvent('keydown', { ...info, bubbles: true, cancelable: true })
+    element.dispatchEvent(event)
+    // Real IME key cycles release Enter as well; Ant Input holds its repeat
+    // lock until keyup, including when a 229 keydown is ignored by the host.
+    element.dispatchEvent(new KeyboardEvent('keyup', { ...info, bubbles: true, cancelable: true }))
+    return event.defaultPrevented
+  }, options)
 }
 
 test('full percent editor text, retained suffix and F2 caret preserve precision through real history and reopen', async () => {
@@ -286,7 +300,7 @@ test('formula bar shares the full regional edit text, retains its caret and wait
   await expect(cellEditor()).toHaveValue('25,12345%')
   await input.dispatchEvent('compositionstart', { data: '25,12345%' })
   await expect(confirm).toBeDisabled()
-  assert.equal(await dispatchKey(input, { key: 'Enter' }), false)
+  assert.equal(await dispatchKey(input, { key: 'Enter' }), true)
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, .125)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await input.dispatchEvent('compositionend', { data: '25,12345%' })
@@ -441,19 +455,19 @@ test('unrelated external cells and visual styles are preserved by an accepted ed
   const input = await editCell('A1')
   await input.fill('50%')
   await page.evaluate(() => window.sheetFormatFixture.externalUpdate({ cells: [
-    { changes: { style: { foreground: '#ff0000', background: '#fff2cc' } } }, { column: 1, changes: { value: 99 } },
+    { changes: { style: { font: { color: '#ff0000' }, fill: '#fff2cc' } } }, { column: 1, changes: { value: 99 } },
   ] }))
   await input.press('Enter')
   const saved = await snapshot()
   assert.equal(saved.sheets[0].cells['0:0'].value, .5)
-  assert.equal(saved.sheets[0].cells['0:0'].style.foreground, '#ff0000')
-  assert.equal(saved.sheets[0].cells['0:0'].style.background, '#fff2cc')
+  assert.equal(saved.sheets[0].cells['0:0'].style.font.color, '#ff0000')
+  assert.equal(saved.sheets[0].cells['0:0'].style.fill, '#fff2cc')
   assert.equal(saved.sheets[0].cells['0:1'].value, 99)
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   await clickCommand('sheet.command.undo')
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, .125)
   assert.equal((await snapshot()).sheets[0].cells['0:1'].value, 99)
-  assert.equal((await snapshot()).sheets[0].cells['0:0'].style.foreground, '#ff0000')
+  assert.equal((await snapshot()).sheets[0].cells['0:0'].style.font.color, '#ff0000')
 })
 
 test('a recalculated formula cache does not invalidate its source draft', async () => {
@@ -510,8 +524,11 @@ test('number-format entries preserve cell and formula drafts until cancel, then 
     assert.equal(formatted.sheets[0].cells['0:0'].style.numberFormat, '0.00%')
     assert.deepEqual(content(formatted), content(before)); assert.deepEqual(await history(), { undo: depth.undo + 1, redo: 0 })
     const saved = await page.evaluate(() => window.sheetFormatFixture.save())
-    await clickCommand('sheet.command.undo'); assert.deepEqual(await snapshot(), before)
-    await clickCommand('sheet.command.redo'); assert.deepEqual(await snapshot(), formatted)
+    assert.equal(await page.evaluate(() => window.sheetFormatFixture.isDirty()), false)
+    await clickCommand('sheet.command.undo'); assert.deepEqual(await snapshot(), { ...before, modified: true })
+    assert.equal(await page.evaluate(() => window.sheetFormatFixture.isDirty()), true)
+    await clickCommand('sheet.command.redo'); assert.deepEqual(await snapshot(), { ...formatted, modified: false })
+    assert.equal(await page.evaluate(() => window.sheetFormatFixture.isDirty()), false)
     await page.evaluate(value => window.sheetFormatFixture.reopen(JSON.stringify(value)), saved); await expect(grid()).toBeVisible()
     assert.deepEqual((await snapshot()).sheets[0].cells, formatted.sheets[0].cells)
   }
@@ -688,7 +705,7 @@ test('invalid drafts disable confirm and a canceled public command keeps the pan
   const input = await customInput(panel)
   await input.fill('0"unfinished'); await input.press('Tab')
   await expect(panel.getByRole('button', { name: /确.*认/ })).toBeDisabled()
-  await expect(panel.locator('.ant-form-item-explain-error')).toBeVisible()
+  await expect(panel.locator('.ant-form-item-explain-error').filter({ hasText: '引号不匹配' })).toBeVisible()
   assert.deepEqual(await snapshot(), before)
   await input.fill('0.000'); await input.press('Enter')
   await expect(cellText()).toHaveText('A1 12.250')
@@ -763,7 +780,7 @@ test('cell composition and keyCode 229 keep Enter and Escape out of document his
     { key: 'Enter', isComposing: true }, { key: 'Escape', isComposing: true },
     { key: 'Enter', keyCode: 229 }, { key: 'Escape', keyCode: 229 }, { key: 'Enter' },
   ]) {
-    assert.equal(await dispatchKey(input, options), false)
+    assert.equal(await dispatchKey(input, options), options.key === 'Enter' && !options.isComposing && options.keyCode !== 229)
     await expect(input).toBeVisible()
     assert.deepEqual(await snapshot(), before)
     assert.deepEqual(await history(), { undo: 0, redo: 0 })
@@ -819,7 +836,7 @@ test('menu, sidebar and cell input follow theme and direction without changing c
   const panelBackground = await panel.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.sheetFormatFixture.appearance(false))
   await expect.poll(() => panel.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(panelBackground)
-  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  await panel.getByRole('button', { name: /^关\s*闭$/ }).click()
   const input = await editCell('A1')
   await expect(input).toHaveCSS('text-align', 'right')
   const border = await page.locator('.canvas-cell-input').evaluate(element => getComputedStyle(element).borderColor)
@@ -898,8 +915,8 @@ test('more formats previews regional negative values and preserves accounting se
   await selectRange('A1')
   let panel = await openMore()
   await chooseCategory(panel, '货币')
-  const currency = panel.locator('.ant-form-item').filter({ has: panel.getByRole('combobox', { name: '货币类型', exact: true }) })
-  await expect(currency.getByText('€', { exact: true })).toBeVisible()
+  const currency = panel.getByRole('combobox', { name: '货币类型', exact: true }).locator('..')
+  await expect(currency).toHaveText('€')
   const negativeStyles = panel.getByRole('menu', { name: '负数类型', exact: true }).getByRole('menuitem')
   await expect(negativeStyles.nth(3)).toHaveText('(€1.234,56)')
   await expect(negativeStyles.nth(3).locator('.number-format-choice')).toHaveCSS('color', 'rgb(255, 0, 0)')
@@ -910,8 +927,8 @@ test('more formats previews regional negative values and preserves accounting se
   const edited = '"HK$" #,##0.000_);[Red]("HK$"#,##0.000);"-";@'
   await page.evaluate(pattern => window.sheetFormatFixture.formatFromApi('A1', pattern), original)
   panel = await openMore()
-  const category = panel.locator('.ant-form-item').filter({ has: panel.getByRole('combobox', { name: '格式类型', exact: true }) })
-  await expect(category.getByText('会计', { exact: true })).toBeVisible()
+  const category = panel.getByRole('combobox', { name: '格式类型', exact: true }).locator('..')
+  await expect(category).toHaveText('会计')
   const decimals = panel.getByRole('spinbutton', { name: '小数位数', exact: true })
   await decimals.fill('3'); await decimals.press('Tab')
   await expect(cellText()).toHaveText('A1 (HK$1.234,560)')
@@ -954,7 +971,7 @@ test('name and formula input composition does not navigate or commit, and addres
   await expect(error).toBeHidden(); await expect(address).toHaveValue('B2'); await expect(grid()).toBeFocused()
   const input = formula()
   await input.fill('=1+1'); await input.dispatchEvent('compositionstart')
-  for (const options of [{ key: 'Enter', isComposing: true }, { key: 'Escape', keyCode: 229 }, { key: 'Enter' }]) assert.equal(await dispatchKey(input, options), false)
+  for (const options of [{ key: 'Enter', isComposing: true }, { key: 'Escape', keyCode: 229 }, { key: 'Enter' }]) assert.equal(await dispatchKey(input, options), options.key === 'Enter' && !options.isComposing)
   assert.deepEqual(await snapshot(), before)
   await input.dispatchEvent('compositionend'); await input.press('Escape')
   assert.deepEqual(await snapshot(), before)
@@ -992,7 +1009,7 @@ test.each(['classic', 'grid'])('%s sorting uses the current primary column and p
   }, variant)
   const before = await snapshot()
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbonItem('sheet.menu.sort').getByRole('button', { name: '排序', exact: true }).click()
+  await ribbonItem('sheet.menu.sort').getByRole('button', { name: '排序和筛选', exact: true }).click()
   await page.getByRole('menuitem', { name: '升序', exact: true }).click()
   await expect.poll(async () => (await snapshot()).sheets[0].cells['0:0'].value).toBe('B')
   const sorted = await snapshot()
@@ -1021,7 +1038,7 @@ test.each(['classic', 'grid'])('%s sorting keeps collapsed and manually hidden r
   }, { variant, outline: { ...createSheetOutlineState(), groups: [{ id: 'collapsed-sort-rows', axis: 'row', start: 1, end: 2, collapsed: true }] } })
   const before = await snapshot()
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbonItem('sheet.menu.sort').getByRole('button', { name: '排序', exact: true }).click()
+  await ribbonItem('sheet.menu.sort').getByRole('button', { name: '排序和筛选', exact: true }).click()
   await page.getByRole('menuitem', { name: '升序', exact: true }).click()
   await expect.poll(async () => (await snapshot()).sheets[0].cells['0:0'].value).toBe('last')
   const sorted = await snapshot()

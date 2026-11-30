@@ -18,11 +18,11 @@ fn cells(entries: &[(&str, SparklineSpec)]) -> serde_json::Map<String, Value> {
 }
 fn native_groups(root: &Element) -> &[Element] {
     &root.children.iter().find(|ext| ext.attribute_ns("", "uri") == Some(io::NATIVE_EXTENSION_URI))
-        .unwrap().child("sparklineGroups").unwrap().children
+        .unwrap().children.iter().find(|node| node.is(source_xml::X14_NAMESPACE, "sparklineGroups")).unwrap().children
 }
 fn local_records(root: &Element) -> Vec<SparklineModelRecord> {
     root.children.iter().find(|ext| ext.attribute_ns("", "uri") == Some(io::MODEL_EXTENSION_URI))
-        .unwrap().child("sparklines").unwrap().children.iter()
+        .unwrap().children.iter().find(|node| node.is(io::MODEL_NAMESPACE, "sparklines")).unwrap().children.iter()
         .map(|node| serde_json::from_str(&node.text).unwrap()).collect()
 }
 fn workbook(entries: &[(&str, SparklineSpec)]) -> super::super::WorkbookInput {
@@ -41,13 +41,13 @@ fn one_group_emits_ordered_native_colors_exact_sources_and_independent_extrema()
     let groups = native_groups(&root); assert_eq!(groups.len(), 1);
     let group = &groups[0]; assert_eq!(group.attribute_ns("", "lineWeight"), Some("1.6875"));
     assert_eq!(group.attribute_ns("", "minAxisType"), Some("group")); assert_eq!(group.attribute_ns("", "manualMin"), Some("-99.25"));
-    assert_eq!(group.attribute_ns("", "maxAxisType"), Some("custom")); assert_eq!(group.attribute_ns("", "manualMax"), Some("9.123456789123456"));
+    assert_eq!(group.attribute_ns("", "maxAxisType"), Some("custom")); assert_eq!(group.attribute_ns("", "manualMax").unwrap().parse::<f64>().unwrap().to_bits(), 9.123456789123456_f64.to_bits());
     assert_eq!(group.attribute_ns("", "negative"), Some("0")); assert_eq!(group.attribute_ns("", "markers"), Some("1"));
-    assert_eq!(group.child("colorNegative").unwrap().attribute_ns("", "rgb"), Some("800000FF"));
+    assert_eq!(group.children.iter().find(|node| node.is(source_xml::X14_NAMESPACE, "colorNegative")).unwrap().attribute_ns("", "rgb"), Some("800000FF"));
     assert_eq!(group.children[..8].iter().map(|node| node.name.as_str()).collect::<Vec<_>>(), io::COLOR_NAMES);
-    let members = &group.child("sparklines").unwrap().children;
-    assert_eq!(members[0].child("f").unwrap().text, "'O''Brien 数据!2026'!$B$1:E$1");
-    assert_eq!(members[1].child("f").unwrap().text, "'Data'!B2:E2");
+    let members = &group.children.iter().find(|node| node.is(source_xml::X14_NAMESPACE, "sparklines")).unwrap().children;
+    assert_eq!(members[0].children.iter().find(|node| node.is(source_xml::XM_NAMESPACE, "f")).unwrap().text, "'O''Brien 数据!2026'!$B$1:E$1");
+    assert_eq!(members[1].children.iter().find(|node| node.is(source_xml::XM_NAMESPACE, "f")).unwrap().text, "'Data'!B2:E2");
     let records = local_records(&root); assert_eq!(records[0].spec, spec("'O''Brien 数据!2026'!$B$1:E$1"));
     assert!(records.iter().all(|record| record.native_signature.as_ref().is_some_and(|signature| signature.len() == 16)));
     assert!(warnings.iter().any(|warning| warning.code == "SPARKLINE_LOCAL_FEATURES"));
@@ -78,8 +78,8 @@ fn unchanged_theme_tint_and_indexed_bindings_remain_author_colors() {
     let first = retained("theme=\"4\" tint=\"0.5\"", Some(theme), None);
     let second = retained("indexed=\"2\"", None, Some(vec!["FF000000".into(), "FFFFFFFF".into(), "FF102030".into()]));
     let root = source_xml::parse(&write_xml("Data", &cells(&[("G1", first), ("G2", second)]), &mut Vec::new()).unwrap()).unwrap();
-    assert!(native_groups(&root).iter().any(|group| group.child("colorSeries").unwrap().attribute_ns("", "theme") == Some("4")));
-    assert!(native_groups(&root).iter().any(|group| group.child("colorSeries").unwrap().attribute_ns("", "indexed") == Some("2")));
+    assert!(native_groups(&root).iter().any(|group| group.children.iter().find(|node| node.is(source_xml::X14_NAMESPACE, "colorSeries")).unwrap().attribute_ns("", "theme") == Some("4")));
+    assert!(native_groups(&root).iter().any(|group| group.children.iter().find(|node| node.is(source_xml::X14_NAMESPACE, "colorSeries")).unwrap().attribute_ns("", "indexed") == Some("2")));
 }
 
 #[test]
@@ -116,6 +116,19 @@ fn noninteger_and_zero_widths_roundtrip_in_the_local_author_configuration() {
         let root = source_xml::parse(&write_xml("Data", &cells(&[("G1", input)]), &mut Vec::new()).unwrap()).unwrap();
         assert_eq!(native_groups(&root)[0].attribute_ns("", "lineWeight").unwrap().parse::<f64>().unwrap(), width * 0.75);
         assert_eq!(local_records(&root)[0].spec.line_width, Some(width));
+    }
+}
+
+#[test]
+fn fractional_extrema_keep_the_author_binary_value_through_json_and_native_xml() {
+    for value in [1.0000000000000002_f64, 0.8455124082255701, 9.123456789123456] {
+        let mut input = spec("B1:E1");
+        input.extremum_max.as_mut().unwrap().value = Some(value);
+        let root = source_xml::parse(&write_xml("Data", &cells(&[("G1", input)]), &mut Vec::new()).unwrap()).unwrap();
+        let native = native_groups(&root)[0].attribute_ns("", "manualMax").unwrap().parse::<f64>().unwrap();
+        let local = local_records(&root)[0].spec.extremum_max.as_ref().unwrap().value.unwrap();
+        assert_eq!(native.to_bits(), value.to_bits());
+        assert_eq!(local.to_bits(), value.to_bits());
     }
 }
 

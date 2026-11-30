@@ -22,7 +22,7 @@ export interface SheetRemoveDataValidationInput extends SheetDataValidationComma
 export interface SheetClearDataValidationInput extends SheetDataValidationCommandTarget { ranges: readonly SheetCommandRange[] }
 export interface SheetClearDataValidationTypesInput extends SheetClearDataValidationInput { types: readonly SheetDataValidationType[] }
 export type SheetDataValidationCommandInput = SheetDataValidationCommandTarget & (
-  { action: 'set' | 'replace'; rule: SheetDataValidationRule } | { action: 'remove'; ruleId: string }
+  { action: 'set'; rule: SheetDataValidationRule } | { action: 'replace'; rule: SheetDataValidationRule } | { action: 'remove'; ruleId: string }
   | { action: 'clear'; ranges: CellRange[] } | { action: 'clearTypes'; ranges: CellRange[]; types: SheetDataValidationType[] })
 export interface SheetDataValidationRulesPlan { rules: SheetDataValidationRule[]; ranges: CellRange[]; changed: boolean }
 export type SheetDataValidationSubmitResult = { accepted: true; changed: boolean } | { accepted: false; error: string }

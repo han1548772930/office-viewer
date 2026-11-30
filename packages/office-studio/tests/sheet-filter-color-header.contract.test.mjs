@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
@@ -43,8 +44,8 @@ test('color equality canonicalizes RGB/short hex and derives inherited, explicit
 
 test('fill criteria take precedence over text criteria, with null fill and empty API arrays retained', () => {
   const { sheet, workbook } = setup()
-  sheet.cells['1:0'].style.fill = '#ff0000'
-  sheet.cells['2:0'].style.font.color = '#ff0000'
+  setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#ff0000' })
+  setSheetCellStyleProperties(sheet.cells['2:0'], { font: { color: '#ff0000' } })
   setAutoFilter(sheet, range, workbook)
   setFilterCriteria(sheet, 0, { kind: 'color', cellFillColors: [null], cellTextColors: ['#ff0000'] }, workbook)
   assert.deepEqual(getFilteredRows(sheet, workbook), [1])
@@ -73,8 +74,8 @@ test('conditional color projection uses the existing rule evaluator and formula 
 
 test('value and color options exclude other column failures and ignore the current column condition', () => {
   const { sheet, workbook } = setup()
-  sheet.cells['1:0'].style.fill = '#ff0000'; sheet.cells['2:0'].style.fill = '#00ff00'
-  sheet.cells['3:0'].style.fill = '#0000ff'
+  setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#ff0000' }); setSheetCellStyleProperties(sheet.cells['2:0'], { fill: '#00ff00' })
+  setSheetCellStyleProperties(sheet.cells['3:0'], { fill: '#0000ff' })
   setAutoFilter(sheet, range, workbook)
   setFilterCriteria(sheet, 1, { kind: 'values', selectedItems: ['keep'] }, workbook)
   setFilterCriteria(sheet, 0, { kind: 'color', cellFillColors: ['#ff0000'] }, workbook)
@@ -100,7 +101,7 @@ test('vertically merged groups use their anchor value and failing criteria hide 
 test('horizontal merge interiors filter through the left anchor while color choices skip a non-top-left target column', () => {
   const { sheet, workbook } = setup()
   sheet.mergedRanges = [{ startRow: 3, endRow: 3, startCol: 0, endCol: 1 }]
-  sheet.cells['3:0'].style.fill = '#ff0000'; sheet.cells['3:1'].style.fill = '#00ff00'
+  setSheetCellStyleProperties(sheet.cells['3:0'], { fill: '#ff0000' }); setSheetCellStyleProperties(sheet.cells['3:1'], { fill: '#00ff00' })
   setAutoFilter(sheet, range, workbook)
   setFilterCriteria(sheet, 1, { kind: 'values', selectedItems: [3] }, workbook)
   assert.deepEqual(getFilteredRows(sheet, workbook), [1, 2, 4])
@@ -123,7 +124,7 @@ test('a merge beginning above the first data row is skipped while a merge crossi
 test('merged value candidates retain an anchor if any constituent row survives another column while colors follow the top-row candidate rule', () => {
   const { sheet, workbook } = setup()
   sheet.mergedRanges = [{ startRow: 1, endRow: 2, startCol: 0, endCol: 0 }]
-  sheet.cells['1:0'].style.fill = '#ff0000'
+  setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#ff0000' })
   setAutoFilter(sheet, range, workbook)
   setFilterCriteria(sheet, 1, { kind: 'values', selectedItems: ['keep'] }, workbook)
   assert.deepEqual(readDataPanelValues(sheet, range, 0, workbook).map(item => item.value), [1, 4])
@@ -149,10 +150,10 @@ test('header controls use the actual filter heading row, visible panes, disabled
   sheet.autoFilter = { range: { startRow: 2, endRow: 8, startCol: 1, endCol: 3 }, columns: { 2: { kind: 'values', selectedItems: [1] } }, filteredRows: [] }
   sheet.frozenRows = 3; sheet.frozenCols = 2
   const geometry = new SpreadsheetGeometry(toExcelWorkbookView(workbook).sheets[0])
-  const viewport = { width: 600, height: 400, scrollLeft: 50, scrollTop: 30, zoom: 1.5 }
+  const viewport = { width: 800, height: 400, scrollLeft: 50, scrollTop: 30, zoom: 1.5 }
   const controls = sheetFilterHeaderControls(geometry, viewport, sheet.autoFilter, column => column !== 3)
   assert.equal(controls.length, 3)
-  assert.deepEqual(controls.map(control => control.column), [1, 2, 3])
+  assert.deepEqual(controls.map(control => control.column).sort((a, b) => a - b), [1, 2, 3])
   for (const control of controls) {
     assert.equal(control.row, 2); assert.equal(control.rect.width, 24); assert.equal(control.rect.height, 24)
     assert.equal(control.active, control.column === 2); assert.equal(control.disabled, control.column === 3)

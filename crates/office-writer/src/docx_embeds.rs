@@ -29,9 +29,11 @@ pub(super) fn bookmark(
         return Err(ExportError::invalid("Too many DOCX embed anchors."));
     }
     let marker = format!("{BOOKMARK_PREFIX}{}", context.sequences.next_bookmark);
-    context
-        .embedding_anchors
-        .push(anchor.element(Some(&marker)).map_err(ExportError::invalid)?);
+    context.embedding_anchors.push(
+        anchor
+            .element(Some(&marker))
+            .map_err(ExportError::invalid)?,
+    );
     Ok(Some(marker))
 }
 
@@ -54,15 +56,23 @@ pub(super) fn write(context: &mut WriteContext) -> Result<(), ExportError> {
 }
 
 pub(super) fn object(context: &mut WriteContext, block: &Value) -> Result<String, ExportError> {
-    let anchor = block.get("metadata")
+    let anchor = block
+        .get("metadata")
         .map(|metadata| EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedDocBlock"))
-        .transpose().map_err(ExportError::invalid)?.flatten();
+        .transpose()
+        .map_err(ExportError::invalid)?
+        .flatten();
     let Some(model) = anchor.as_ref().and_then(EmbeddedAnchor::snapshot_model) else {
         return Ok(String::new());
     };
     let index = context.embedding_anchors.len();
     let (path, program) = embedded_office_package::write(context.package, "word", index, model)?;
-    let relation = context.relationship(embedded_office_package::PACKAGE_RELATIONSHIP,
-        &format!("/{}", path), false)?;
-    Ok(format!("<w:r><w:object xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:v=\"urn:schemas-microsoft-com:vml\" w:dxaOrig=\"4800\" w:dyaOrig=\"1920\"><v:shape id=\"_OfficeEmbedded{index}\" type=\"#_x0000_t75\" style=\"width:240pt;height:96pt\"/><o:OLEObject Type=\"Embed\" ProgID=\"{program}\" ShapeID=\"_OfficeEmbedded{index}\" DrawAspect=\"Content\" ObjectID=\"_OfficeEmbed{index}\" r:id=\"{relation}\"/></w:object></w:r>"))
+    let relation = context.relationship(
+        embedded_office_package::PACKAGE_RELATIONSHIP,
+        &format!("/{}", path),
+        false,
+    )?;
+    Ok(format!(
+        "<w:r><w:object xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:v=\"urn:schemas-microsoft-com:vml\" w:dxaOrig=\"4800\" w:dyaOrig=\"1920\"><v:shape id=\"_OfficeEmbedded{index}\" type=\"#_x0000_t75\" style=\"width:240pt;height:96pt\"/><o:OLEObject Type=\"Embed\" ProgID=\"{program}\" ShapeID=\"_OfficeEmbedded{index}\" DrawAspect=\"Content\" ObjectID=\"_OfficeEmbed{index}\" r:id=\"{relation}\"/></w:object></w:r>"
+    ))
 }

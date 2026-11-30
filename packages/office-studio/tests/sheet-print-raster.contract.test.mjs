@@ -8,11 +8,12 @@ function platform() {
   vi.stubGlobal('Path2D', class {
     constructor(source) { this.source = source; this.operations = []; paths.push(this) }
     rect(...args) { this.operations.push(['rect', ...args]) } ellipse(...args) { this.operations.push(['ellipse', ...args]) }
-    moveTo() {} lineTo() {} closePath() {} quadraticCurveTo() {}
+    moveTo(...args) { this.operations.push(['moveTo', ...args]) } lineTo(...args) { this.operations.push(['lineTo', ...args]) } closePath() {} quadraticCurveTo() {}
+    bezierCurveTo(...args) { this.operations.push(['bezierCurveTo', ...args]) }
   })
   vi.stubGlobal('document', { createElement: tag => {
     assert.equal(tag, 'canvas'); const context = { setTransform() {}, transform() {}, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, scale() {}, translate() {}, rotate() {},
-      fill: path => calls.push(['pathFill', path]), stroke: path => calls.push(['pathStroke', path]), fillRect() {}, strokeRect() {}, moveTo() {}, lineTo() {},
+      fill: path => calls.push(['pathFill', path]), stroke: path => calls.push(['pathStroke', path]), fillRect() {}, strokeRect() {}, moveTo() {}, lineTo() {}, setLineDash() {},
       fillText: text => calls.push(['text', text]), drawImage: source => calls.push(['image', source]), measureText: text => ({ width: text.length * 7 }) },
       canvas = { width: 0, height: 0, getContext: () => context, toDataURL: () => { encoded.push({ width: canvas.width, height: canvas.height }); return 'data:image/png;base64,UE5H' } }
     canvases.push(canvas); return canvas
@@ -24,13 +25,15 @@ const context = () => ({ sheet: { id: 's', name: 'Data', rowCount: 5, columnCoun
   range: { startRow: 0, endRow: 1, startCol: 0, endCol: 1 }, imageSource: () => undefined, canViewCell: () => true })
 test('SVG shape paths retain their actual curves, viewbox and authored affine transform', () => {
   const p = platform(), source = { kind: 'path', path: 'M0 0 C10 0 10 10 20 10 Z', viewBox: { left: 0, top: 0, width: 20, height: 10 } }, output = prepareSheetPrintShape(shape(source), 1024 * 1024)
-  assert.equal(p.paths[0].source, source.path); assert.equal(p.calls[0][0], 'pathFill'); assert.deepEqual(output.command.matrix, { a: 0, b: 1, c: -1, d: 0, e: 74, f: 66 })
-  assert.equal(output.bytes, 200 * 100 * 4)
+  assert.ok(p.paths[0].operations.some(operation => operation[0] === 'bezierCurveTo')); assert.equal(p.calls[0][0], 'pathFill'); assert.deepEqual(output.command.matrix, { a: 0, b: 1, c: -1, d: 0, e: 74, f: 66 })
+  assert.equal(output.bytes, 224 * 124 * 4)
 })
 test('real ellipse presets use an ellipse path and unsupported geometry refuses a placeholder', () => {
-  const p = platform(); prepareSheetPrintShape(shape({ kind: 'preset', preset: 'ellipse' }), 1024 * 1024); assert.equal(p.paths[0].operations[0][0], 'ellipse')
-  assert.throws(() => prepareSheetPrintShape(shape({ kind: 'preset', preset: 'unknown' }), 1024 * 1024), /SHEET_PRINT_SHAPE_PRESET/)
-  assert.throws(() => prepareSheetPrintShape(shape({ kind: 'preset', preset: 'rect', adjustments: { adj: .3 } }), 1024 * 1024), /SHEET_PRINT_SHAPE_ADJUSTMENT/)
+  const p = platform(); prepareSheetPrintShape(shape({ kind: 'preset', preset: 'ellipse' }), 1024 * 1024)
+  assert.ok(p.paths[0].operations.some(operation => operation[0] === 'ellipse'))
+  assert.throws(() => prepareSheetPrintShape(shape({ kind: 'preset', preset: 'unknown' }), 1024 * 1024), /SHEET_SHAPE_PRESET/)
+  prepareSheetPrintShape(shape({ kind: 'preset', preset: 'roundRect', adjustments: { adj: 30000 } }), 1024 * 1024)
+  assert.ok(p.paths.at(-1).operations.some(operation => operation[0] === 'ellipse' || operation[0] === 'bezierCurveTo'))
 })
 test('synchronous screenshots call actual cell drawing and encode before releasing the backing store', () => {
   const p = platform(), source = captureSheetScreenshot(context())

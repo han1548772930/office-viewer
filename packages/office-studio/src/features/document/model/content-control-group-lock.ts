@@ -52,10 +52,10 @@ function canonicalBlocks(blocks: DocumentBlock[]): unknown[] {
       metadata.codeBlock = { ...metadata.codeBlock, source: runText(block.runs) }
     }
     if (table) metadata.table = { ...table, rows: table.rows.map(row => ({ ...row, cells: row.cells.map(cell => {
-      const style = { ...cell.style }, continuations = documentTableContinuationEntries(cell)
-      if (style.nativeContinuationContent !== undefined) style.nativeContinuationContent = Object.fromEntries(continuations.map(({ offset, content }) =>
-        [offset, { ...content, blocks: canonicalBlocks(content.blocks) }]))
-      return { ...cell, blocks: canonicalBlocks(cell.blocks), style }
+      const { nativeContinuationContent: _source, ...style } = cell.style, continuations = documentTableContinuationEntries(cell)
+      const source = continuations.length ? { nativeContinuationContent: Object.fromEntries(continuations.map(({ offset, content }) =>
+        [offset, { ...content, blocks: canonicalBlocks(content.blocks) }])) } : {}
+      return { ...cell, blocks: canonicalBlocks(cell.blocks), style: { ...style, ...source } }
     }) })) }
     return { ...block, runs, metadata }
   })

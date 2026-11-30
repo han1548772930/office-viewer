@@ -9,8 +9,8 @@ import { restoreWorkbookTableIdentities } from './workbookTableIdentity.ts'
 const byteLimit = 16 * 1024 * 1024
 const cellLimit = 250_000
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
-const invalid = (detail: string): never => { throw new TypeError(`FORMULA_CALENDAR_SOURCE_INVALID: ${detail}`) }
-const limit = (detail: string): never => { throw new RangeError(`FORMULA_CALENDAR_SOURCE_LIMIT: ${detail}`) }
+function invalid(detail: string): never { throw new TypeError(`FORMULA_CALENDAR_SOURCE_INVALID: ${detail}`) }
+function limit(detail: string): never { throw new RangeError(`FORMULA_CALENDAR_SOURCE_LIMIT: ${detail}`) }
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key)
 const formula = (value: string | null | undefined) => value == null ? null : `=${value.replace(/^=+/, '')}`
 

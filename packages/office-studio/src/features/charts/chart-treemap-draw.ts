@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import { measureSpreadsheetText as measureCanvasText } from '../../rendering/spreadsheet/text-metrics'
 import { sheetTextGraphemes } from '../sheet-workbench/sheet-cell-text-layout'

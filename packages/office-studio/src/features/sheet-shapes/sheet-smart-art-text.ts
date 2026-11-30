@@ -42,7 +42,7 @@ export function synchronizeSheetSmartArtPresentationText(before: SheetSmartArtDa
       if (oldEnd && nextEnd && oldKeys[oldEnd - 1] === newKeys[nextEnd - 1]) { oldEnd--; nextEnd--; continue }
       let anchorOld = -1, anchorNext = -1
       for (let candidateNext = nextEnd - 1; candidateNext >= 0 && anchorOld < 0; candidateNext--) for (let candidateOld = oldEnd - 1; candidateOld >= 0; candidateOld--) if (newKeys[candidateNext] === oldKeys[candidateOld]) { anchorOld = candidateOld; anchorNext = candidateNext; break }
-      const start = anchorOld + 1, count = oldEnd - start, replacement = desired.slice(anchorNext + 1, nextEnd), next = [...working.slice(0, start), ...replacement, ...working.slice(oldEnd)]
+      const start = anchorOld + 1, replacement = desired.slice(anchorNext + 1, nextEnd), next = [...working.slice(0, start), ...replacement, ...working.slice(oldEnd)]
       text = editSheetShapeText(text, next.map(paragraph => paragraph.text).join('\n'), userId); working = next
       oldEnd = anchorOld < 0 ? 0 : anchorOld; nextEnd = anchorNext < 0 ? 0 : anchorNext
     }

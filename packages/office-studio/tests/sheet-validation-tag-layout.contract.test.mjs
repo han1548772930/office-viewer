@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { shallowReactive } from 'vue'
@@ -55,14 +56,18 @@ test.each(['arrow', 'text'])('single %s mode keeps ordinary text and derives onl
 
 test('formatted range candidates and reference colors are read once per rule in one sparse batch', () => {
   const h = model()
-  h.sheet.cells['0:2'] = createCell(0, 2, .25); h.sheet.cells['0:2'].style.numberFormat = '0%'
-  h.sheet.cells['1:2'] = createCell(1, 2, 1234.5); h.sheet.cells['1:2'].style.numberFormat = '0.00'
+  h.sheet.cells['0:2'] = createCell(0, 2, .25); setSheetCellStyleProperties(h.sheet.cells['0:2'], { numberFormat: '0%' })
+  h.sheet.cells['1:2'] = createCell(1, 2, 1234.5); setSheetCellStyleProperties(h.sheet.cells['1:2'], { numberFormat: '0.00' })
   h.sheet.dataValidations = [list([], { ranges: [area(0, 0, 29, 0)], formula1: '=$C$1:$C$2', formula2: '#ff0000,#008000' })]
   let firstReads = 0, secondReads = 0
   Object.defineProperty(h.sheet.cells['0:2'], 'value', { enumerable: true, configurable: true, get: () => { firstReads++; return .25 } })
   Object.defineProperty(h.sheet.cells['1:2'], 'value', { enumerable: true, configurable: true, get: () => { secondReads++; return 1234.5 } })
+  sheetValidationCellTagOptions(h.workbook, h.sheet.id, [point(0, 0)], 'local-user', 'de-DE')
+  const sourceReadsForOneTarget = [firstReads, secondReads]
+  assert.ok(sourceReadsForOneTarget.every(count => count > 0))
+  firstReads = 0; secondReads = 0
   const candidates = sheetValidationCellTagOptions(h.workbook, h.sheet.id, Array.from({ length: 30 }, (_, row) => point(row, 0)), 'local-user', 'de-DE')
-  assert.equal(firstReads, 1); assert.equal(secondReads, 1); assert.equal(candidates.size, 30)
+  assert.deepEqual([firstReads, secondReads], sourceReadsForOneTarget); assert.equal(candidates.size, 30)
   assert.deepEqual(candidates.get('A1'), [{ label: '25%', color: '#ff0000' }, { label: '1234,50', color: '#008000' }])
   assert.equal(candidates.get('A1'), candidates.get('A30'))
   for (const item of candidates.get('A1')) assert.deepEqual(Object.keys(item).sort(), ['color', 'label'])

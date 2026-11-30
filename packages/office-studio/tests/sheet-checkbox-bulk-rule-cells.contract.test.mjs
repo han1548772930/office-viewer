@@ -10,7 +10,7 @@ import { SHEET_DATA_VALIDATION_ASYNC_COMMANDS } from '../src/features/sheet-vali
 // Fixed-result transport fixtures exercise admission, batching, cancellation and actual one-history publication. Rust correctness has independent native/binding drafts.
 let vite,OfficeStudio,FOffice
 beforeAll(async()=>{vite=await createServer({configFile:'./vite.config.ts',server:{middlewareMode:true,hmr:false},appType:'custom',logLevel:'error'});
-  ({OfficeStudio,FOffice}=await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))},{timeout:60_000})
+  ({OfficeStudio,FOffice}=await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))},60_000)
 afterAll(async()=>{await vite?.close()})
 const area={startRow:0,endRow:79,startCol:0,endCol:79}
 function fixture(configure=()=>{}) {

@@ -20,11 +20,18 @@ async function historyState(page: Page): Promise<{ revision: number; undo: numbe
     return { revision: history.revision, undo: history.undo.length, redo: history.redo.length }
   })
 }
+async function calculationSettled(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as Runtime
+    await officeAPI.getActiveWorkbook()!.waitForCalculation()
+  })
+}
 async function visibleCellPoint(page: Page, row: number, column: number): Promise<{ x: number; y: number; hiddenHeights: number[] }> {
   return page.evaluate(async ({ row, column }) => {
     const resources = performance.getEntriesByType('resource')
     const loadedPath = (suffix: string): string => {
-      const path = resources.filter(entry => new URL(entry.name).pathname.endsWith(suffix)).at(-1)?.name
+      const path = resources.filter(entry => new URL(entry.name).pathname.replace(/\.ts$/, '').endsWith(suffix.replace(/\.ts$/, ''))).at(-1)?.name
       if (!path) throw new Error(`Expected a loaded editor module: ${suffix}`)
       return path
     }
@@ -42,6 +49,7 @@ async function visibleCellPoint(page: Page, row: number, column: number): Promis
   }, { row, column })
 }
 async function seed(page: Page): Promise<void> {
+  await page.addInitScript(() => performance.setResourceTimingBufferSize(10000))
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
   await page.evaluate(async () => {
@@ -58,12 +66,12 @@ async function open(page: Page, name: '筛选' | '自定义排序', choice: 'kee
   await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
   if (name === '筛选') {
     const filter = ribbon.locator('[data-ribbon-item="sheet.data.filter"]')
-    if (!(await snapshot(page)).sheets[0]!.autoFilter) await filter.getByRole('button', { name: '筛选', exact: true }).click()
+    if (!(await snapshot(page)).sheets[0]!.autoFilter) await filter.getByRole('button', { name: /^筛\s*选$/ }).click()
     await filter.getByRole('button', { name: '筛选选项', exact: true }).click()
     await page.getByRole('menuitem', { name: '筛选条件', exact: true }).click()
   }
   if (name === '自定义排序') {
-    await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序', exact: true }).click()
+    await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
     await page.getByRole('menuitem', { name, exact: true }).click()
     const reminder = page.getByRole('dialog', { name: '排序区域', exact: true })
     await expect(reminder).toBeVisible()
@@ -75,7 +83,11 @@ async function open(page: Page, name: '筛选' | '自定义排序', choice: 'kee
   return panel
 }
 async function option(page: Page, control: Locator, label: string): Promise<void> {
-  await control.click(); await page.locator('.ant-select-item-option').filter({ hasText: label }).click()
+  await control.click()
+  const id = await control.getAttribute('aria-controls')
+  if (!id) throw new Error('The select does not identify its option list')
+  const popup = page.locator('.ant-select-dropdown').filter({ has: page.locator(`[id="${id}"]`) })
+  await popup.locator('.ant-select-item-option-content').getByText(label, { exact: true }).click()
 }
 
 test('toolbar value filtering, clearing, undo and snapshot reopening use the live worksheet', async ({ page }) => {
@@ -109,7 +121,7 @@ test('toolbar value filtering, clearing, undo and snapshot reopening use the liv
   await panel.locator('.ant-modal-close').click()
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([1, 2, 3, 4])
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
@@ -179,7 +191,7 @@ test('value search limits submission and select-all while draft choices leave hi
   const filtered = await snapshot(page)
   const filteredHistory = await historyState(page)
   await search.fill('西')
-  await panel.getByRole('button', { name: '全选', exact: true }).click()
+  await panel.getByRole('button', { name: /^全\s*选$/ }).click()
   await search.fill('')
   await expect(panel.getByRole('checkbox', { name: '东', exact: true })).not.toBeChecked()
   await expect(panel.getByRole('checkbox', { name: '西', exact: true })).toBeChecked()
@@ -194,9 +206,9 @@ test('value search limits submission and select-all while draft choices leave hi
   await panel.locator('.ant-modal-close').click()
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([2, 4])
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([1, 3])
 })
 
@@ -205,7 +217,7 @@ test('condition filtering rejects invalid numeric input without mutating content
   const panel = await open(page, '筛选')
   await option(page, panel.getByRole('combobox', { name: /筛选字段/ }), 'B · 销售')
   await option(page, panel.getByRole('combobox', { name: /筛选方式/ }), '按条件筛选')
-  await option(page, panel.getByRole('combobox', { name: /筛选条件/ }), '大于或等于')
+  await option(page, panel.getByRole('combobox', { name: '条件', exact: true }), '大于或等于')
   await option(page, panel.getByRole('combobox', { name: /比较值类型/ }), '数值或日期序号')
   await panel.getByRole('textbox', { name: '筛选比较值', exact: true }).fill('invalid')
   const before = await snapshot(page)
@@ -234,11 +246,11 @@ test('the custom two-condition form applies AND and OR atomically and preserves 
   const panel = await open(page, '筛选')
   await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'B · 销售')
   await option(page, panel.getByRole('combobox', { name: '筛选方式', exact: true }), '自定义复合条件')
-  await option(page, panel.getByRole('combobox', { name: '自定义条件 1', exact: true }), '大于')
-  await option(page, panel.getByRole('combobox', { name: '自定义比较值 1 类型', exact: true }), '数值或日期序号')
+  await option(page, panel.getByRole('combobox', { name: '条件 1', exact: true }), '大于')
+  await option(page, panel.getByRole('combobox', { name: '比较值 1 类型', exact: true }), '数值或日期序号')
   await panel.getByRole('textbox', { name: '自定义比较值 1', exact: true }).fill('15')
-  await option(page, panel.getByRole('combobox', { name: '自定义条件 2', exact: true }), '小于')
-  await option(page, panel.getByRole('combobox', { name: '自定义比较值 2 类型', exact: true }), '数值或日期序号')
+  await option(page, panel.getByRole('combobox', { name: '条件 2', exact: true }), '小于')
+  await option(page, panel.getByRole('combobox', { name: '比较值 2 类型', exact: true }), '数值或日期序号')
   await panel.getByRole('textbox', { name: '自定义比较值 2', exact: true }).fill('invalid')
   const before = await snapshot(page), history = await historyState(page)
   await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
@@ -282,7 +294,7 @@ test('date tree group checks preserve both timestamps and cancellation leaves mo
   await open(page, '筛选')
   await option(page, panel.getByRole('combobox', { name: '筛选字段', exact: true }), 'B · 销售')
   await panel.getByRole('textbox', { name: '搜索筛选值', exact: true }).fill('2024-01-01')
-  await panel.getByRole('button', { name: '全选', exact: true }).click()
+  await panel.getByRole('button', { name: /^全\s*选$/ }).click()
   await panel.getByRole('button', { name: '应用筛选', exact: true }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.columns[1]).toEqual({ kind: 'values', selectedItems: [45292, 45292.5] })
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([3, 4])
@@ -293,13 +305,13 @@ test('composition keeps the custom filter draft and disables changing its rule o
   await seed(page)
   const panel = await open(page, '筛选')
   await option(page, panel.getByRole('combobox', { name: '筛选方式', exact: true }), '自定义复合条件')
-  await option(page, panel.getByRole('combobox', { name: '自定义条件 1', exact: true }), '包含')
+  await option(page, panel.getByRole('combobox', { name: '条件 1', exact: true }), '包含')
   const input = panel.getByRole('textbox', { name: '自定义比较值 1', exact: true })
   await input.fill('东')
   const before = await snapshot(page), history = await historyState(page)
   await input.dispatchEvent('compositionstart', { data: '' })
-  await expect(panel.getByRole('combobox', { name: '自定义条件 1', exact: true })).toBeDisabled()
-  await expect(panel.getByRole('combobox', { name: '自定义条件 2', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('combobox', { name: '条件 1', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('combobox', { name: '条件 2', exact: true })).toBeDisabled()
   await expect(panel.getByRole('button', { name: '应用筛选', exact: true })).toBeDisabled()
   await input.press('Enter')
   await expect(input).toHaveValue('东')
@@ -325,10 +337,10 @@ test('custom multi-key sorting keeps headers and complete rows and is one revers
   await panel.locator('.ant-modal-close').click()
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['1:2']?.value).toBe('a')
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['1:2']?.value).toBe('c')
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(sorted.sheets[0]!.cells)
 })
@@ -339,12 +351,12 @@ test('custom range cancellation leaves content/history/selection unchanged and e
   await name.fill('B2'); await name.press('Enter')
   const before = await snapshot(page), depth = await historyState(page), ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
   await page.getByRole('menuitem', { name: '自定义排序', exact: true }).click()
   const reminder = page.getByRole('dialog', { name: '排序区域', exact: true })
   await expect(reminder).toBeVisible(); await reminder.getByRole('radio', { name: '扩展选定区域', exact: true }).check()
   expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
-  await reminder.getByRole('button', { name: '取消', exact: true }).click(); await expect(reminder).toBeHidden()
+  await reminder.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(reminder).toBeHidden()
   await expect(name).toHaveValue('B2'); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   const panel = await open(page, '自定义排序', 'extend')
   await expect(panel.getByRole('textbox', { name: '排序筛选数据区域', exact: true })).toHaveValue('A1:C5')
@@ -363,7 +375,7 @@ test('a single-row smart filter extends downward without absorbing adjacent colu
   await name.fill('A1:B1'); await name.press('Enter')
   const ribbon = page.getByTestId('workbench-ribbon')
   await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: '筛选', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: /^筛\s*选$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.range).toEqual({ startRow: 0, endRow: 4, startCol: 0, endCol: 1 })
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
@@ -411,7 +423,7 @@ test('table sorting starts on the active column and keeps title/totals with one 
   await name.fill('D4'); await name.press('Enter')
   const before = await snapshot(page), depth = await historyState(page)
   await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.menu.sort"]').getByRole('button', { name: '排序和筛选', exact: true }).click()
   await page.getByRole('menuitem', { name: '自定义排序', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
   await expect(panel).toBeVisible(); await expect(page.getByRole('dialog', { name: '排序区域', exact: true })).toHaveCount(0)
@@ -427,7 +439,7 @@ test('table sorting starts on the active column and keeps title/totals with one 
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   await panel.locator('.ant-modal-close').click()
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
   expect((await snapshot(page)).tables![0]!.sortInfo).toBeUndefined()
 })
@@ -450,7 +462,7 @@ test('table filter button visibility preserves criteria and draft cancellation p
   expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 6])
   const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
   await name.fill('C4'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
-  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: '筛选', exact: true }).click()
+  await ribbon.locator('[data-ribbon-item="sheet.data.filter"]').getByRole('button', { name: /^筛\s*选$/ }).click()
   await expect(page.locator('[data-filter-table="orders"][data-filter-column="2"]')).toBeVisible()
   expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([4, 6])
   expect((await snapshot(page)).sheets[0]!.autoFilter).toEqual(before.sheets[0]!.autoFilter)
@@ -519,6 +531,7 @@ test('structured condition form applies average/top-N over data only and restore
 
 test('nested condition Form edits real AND/OR predicates and preserves them through undo/redo', async ({ page }) => {
   await seedStructuredTable(page)
+  const initialFilter = (await snapshot(page)).tables![0]!.autoFilter
   const panel = await openStructuredCondition(page)
   await option(page, panel.getByRole('combobox', { name: '表格条件 1 类型', exact: true }), '逻辑组合')
   await option(page, panel.getByRole('combobox', { name: '表格条件 1.1 类型', exact: true }), '数字')
@@ -537,9 +550,9 @@ test('nested condition Form edits real AND/OR predicates and preserves them thro
   expect((await historyState(page)).undo).toBe(before.undo + 1)
   await panel.locator('.ant-modal-close').click()
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
-  expect((await snapshot(page)).tables![0]!.autoFilter).toBeUndefined()
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
+  expect((await snapshot(page)).tables![0]!.autoFilter).toEqual(initialFilter)
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   expect((await snapshot(page)).tables![0]!.autoFilter).toEqual(filtered.tables![0]!.autoFilter)
 })
 
@@ -587,9 +600,9 @@ test('table left-column insertion shifts the trailing row band, closes the old o
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('C3')
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   expect((await snapshot(page)).tables![0]!.columns.map(column => column.id)).toEqual(table.columns.map(column => column.id))
 })
 
@@ -633,14 +646,14 @@ test('table-column partial merge confirmation cancels without mutation and confi
   await panel.getByRole('button', { name: '在左侧插入表格列', exact: true }).click()
   const confirmation = page.getByRole('dialog', { name: '拆分合并并移动表格列', exact: true })
   await expect(confirmation).toBeVisible(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
-  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+  await confirmation.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(confirmation).toBeHidden(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   await panel.getByRole('button', { name: '在左侧插入表格列', exact: true }).click()
   await confirmation.getByRole('button', { name: '确认拆分并继续', exact: true }).click()
   await expect(confirmation).toBeHidden(); await expect(panel).toBeHidden()
   expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual([]); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual(before.sheets[0]!.mergedRanges)
   expect((await snapshot(page)).tables).toEqual(before.tables)
 })
@@ -664,9 +677,9 @@ test('table row controls insert several data rows through the column band and ke
   expect(inserted.sheets[0]!.cells['11:1']?.value).toBe('left'); expect(inserted.sheets[0]!.cells['9:2']?.value).toBe('TOTAL')
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(inserted.tables)
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click(); expect((await snapshot(page)).tables).toEqual(inserted.tables)
 })
 
 test('table calculated-column form fills data only, appends before totals and stopping retains existing formula values', async ({ page }) => {
@@ -707,7 +720,7 @@ test('table-row split-merge confirmation cancels unchanged and commits the confi
   const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }), before = await snapshot(page), depth = await historyState(page)
   await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click()
   const confirm = page.getByRole('dialog', { name: '拆分合并并移动表格行', exact: true })
-  await confirm.getByRole('button', { name: '取消', exact: true }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await confirm.getByRole('button', { name: /^取\s*消$/ }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   await panel.getByRole('button', { name: '在表末追加数据行', exact: true }).click()
   await confirm.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(panel).toBeHidden()
   expect((await snapshot(page)).sheets[0]!.mergedRanges).toEqual([]); expect((await historyState(page)).undo).toBe(depth.undo + 1)
@@ -718,7 +731,7 @@ test('table context menu exposes the fixed insert/remove groups and uses the sel
   const name = page.getByRole('textbox', { name: '名称框', exact: true })
   await name.fill('C5'); await name.press('Enter')
   const point = await visibleCellPoint(page, 4, 2), before = await snapshot(page), depth = await historyState(page)
-  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('grid', { name: '工作表画布', exact: true }).click({ position: { x: point.x, y: point.y }, button: 'right' })
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).hover()
   await page.getByRole('menuitem', { name: '在上方插入表格行', exact: true }).click()
   expect((await snapshot(page)).tables![0]!.range.endRow).toBe(before.tables![0]!.range.endRow + 1)
@@ -740,6 +753,7 @@ test('table settings keep fixed action order and rename formulas with one undo i
     const { officeAPI } = await import(path) as Runtime
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
+  await calculationSettled(page)
   const before = await snapshot(page), depth = await historyState(page)
   const modal = await openTableConfig(page, '重命名表格', '重命名表格')
   const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
@@ -751,9 +765,9 @@ test('table settings keep fixed action order and rename formulas with one undo i
   expect(renamed.tables![0]!.name).toBe('Revenue'); expect(renamed.sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Revenue[Sales])')
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
-  await ribbon.getByRole('button', { name: '重做', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
     const { officeAPI } = await import(path) as Runtime
@@ -789,7 +803,7 @@ test('choosing a table theme reaches actual Canvas styles and survives theme-ind
   expect(after.tables![0]!.styleName).toBe('table-default-2'); expect(after.sheets[0]!.cells['2:3']?.style.fill).toBe('#31C48D')
   expect(after.sheets[0]!.cells['3:3']?.value).toBe(before.sheets[0]!.cells['3:3']?.value); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const painted = await page.evaluate(async () => {
-    const loaded = performance.getEntriesByType('resource'), resolve = (suffix: string) => loaded.filter(entry => new URL(entry.name).pathname.endsWith(suffix)).at(-1)!.name
+    const loaded = performance.getEntriesByType('resource'), resolve = (suffix: string) => loaded.filter(entry => new URL(entry.name).pathname.replace(/\.ts$/, '').endsWith(suffix.replace(/\.ts$/, ''))).at(-1)!.name
     const { studio } = await import(resolve('/src/runtime.ts')) as Runtime
     const { toExcelWorkbookView } = await import(resolve('/services/excelViewAdapter.ts')) as ViewAdapter
     return toExcelWorkbookView(studio.getWorkbookModel(studio.activeWorkbookId)!).sheets[0]!.cells.D3!.background
@@ -807,6 +821,7 @@ test('settings combine header/filter flags and CSE calculation over the final re
   await modal.getByRole('textbox', { name: '配置计算列公式', exact: true }).fill('=1+1')
   await modal.getByRole('checkbox', { name: '每行使用单格数组公式', exact: true }).check()
   await modal.getByRole('button', { name: '应用表格配置', exact: true }).click(); await expect(modal).toBeHidden()
+  await calculationSettled(page)
   const after = await snapshot(page)
   expect(after.tables![0]!.showHeaderRow).toBe(false); expect(after.tables![0]!.showAutoFilter).toBe(false)
   expect(after.sheets[0]!.cells['2:3']?.formula).toBe('=1+1'); expect(after.sheets[0]!.cells['2:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=1+1' })
@@ -821,9 +836,10 @@ test('deleting a table cancels unchanged then preserves data, invalidates refere
     const { officeAPI } = await import(path) as Runtime
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
+  await calculationSettled(page)
   const before = await snapshot(page), depth = await historyState(page)
   let modal = await openTableConfig(page, '删除表格定义', '删除表格定义')
-  await modal.getByRole('button', { name: '取消', exact: true }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
   await panel.getByRole('button', { name: '删除表格定义', exact: true }).click(); modal = page.getByRole('dialog', { name: '删除表格定义', exact: true })
   await modal.getByRole('button', { name: '确认删除表格', exact: true }).click(); await expect(modal).toBeHidden(); await expect(panel).toBeHidden()
@@ -832,7 +848,7 @@ test('deleting a table cancels unchanged then preserves data, invalidates refere
   for (const key of ['2:2', '3:3', '7:3']) expect(after.sheets[0]!.cells[key]?.value).toBe(before.sheets[0]!.cells[key]?.value)
   await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon')
-  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
 })
 
@@ -841,7 +857,7 @@ test('configuration modal blocks composition submission and rejects a document r
   const modal = await openTableConfig(page, '重命名表格', '重命名表格'), input = modal.getByRole('textbox', { name: '表格名称', exact: true })
   await input.fill('Revenue'); await input.dispatchEvent('compositionstart')
   await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeDisabled()
-  await expect(modal.getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(modal.getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   await input.dispatchEvent('compositionend'); await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeEnabled()
   await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
@@ -890,7 +906,7 @@ test('typing below a table grows it with missing calculated peers and one undo i
   expect(after.sheets[0]!.cells['7:3']?.metadata?.nativeFormula).toEqual({ type: 'array', formula: '=1+1' })
   expect(after.sheets[0]!.cells['11:2']?.value).toBe('tail'); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
 })
 
@@ -925,7 +941,7 @@ test('editing the last table data cell and Tab append input plus totals/tail mov
   expect(after.sheets[0]!.cells['12:2']?.value).toBe('tail'); expect(after.sheets[0]!.cells['7:3']?.formula).toBe('=1+1')
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells); await expect(page.getByRole('textbox', { name: '名称框', exact: true })).toHaveValue('E7')
 })
 
@@ -944,7 +960,7 @@ test('Tab split-merge confirmation cancels with the editor draft intact and conf
   await grid.press('F2'); const editor = page.locator('.canvas-cell-input input'); await editor.fill('uncommitted Tab input'); await editor.press('Tab')
   const modal = page.getByRole('dialog', { name: '拆分合并并继续输入', exact: true }); await expect(modal).toBeVisible()
   expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
-  await modal.getByRole('button', { name: '取消', exact: true }).click(); await expect(modal).toBeHidden()
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(modal).toBeHidden()
   await expect(editor).toHaveValue('uncommitted Tab input'); await expect(editor).toBeFocused(); expect(await historyState(page)).toEqual(depth)
   await editor.press('Tab'); await modal.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(modal).toBeHidden()
   const after = await snapshot(page)
@@ -960,7 +976,7 @@ test('custom table theme can be created and canceled without catalog or history 
   let modal = await openTableConfig(page, '表格样式', '表格样式')
   await modal.getByRole('button', { name: '新建自定义表格主题', exact: true }).click()
   await expect(modal.locator('.ant-color-picker-trigger')).toHaveCount(4)
-  await modal.getByRole('button', { name: '取消', exact: true }).click()
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click()
   expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   await page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }).getByRole('button', { name: '表格样式', exact: true }).click()
   modal = page.getByRole('dialog', { name: '表格样式', exact: true })
@@ -983,7 +999,7 @@ test('custom table theme color controls persist changed header and automatic tex
   expect(definition?.headerRowStyle?.fill?.toLowerCase()).toBe('#123456'); expect(definition?.headerRowStyle?.font?.color).toBe('#ffffff')
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
   expect((await snapshot(page)).rangeThemes).toEqual(before.rangeThemes)
 })
 
@@ -1002,7 +1018,7 @@ test('deleting a custom table theme uses a default fallback and a single undo re
   expect(after.rangeThemes?.['table-custom-1']).toBeUndefined(); expect(after.tables![0]!.styleName).toBe('table-default-0')
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).rangeThemes).toEqual(before.rangeThemes); expect((await snapshot(page)).tables).toEqual(before.tables)
 })
 
@@ -1029,9 +1045,10 @@ test('converting a table cancels untouched, then preserves data/totals/formattin
     const { officeAPI } = await import(path) as Runtime
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
+  await calculationSettled(page)
   const before = await snapshot(page), depth = await historyState(page)
   let modal = await openTableConfig(page, '转换为普通区域', '将表格转换为普通区域')
-  await modal.getByRole('button', { name: '取消', exact: true }).click()
+  await modal.getByRole('button', { name: /^取\s*消$/ }).click()
   expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
   await page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true }).getByRole('button', { name: '转换为普通区域', exact: true }).click()
   modal = page.getByRole('dialog', { name: '将表格转换为普通区域', exact: true })
@@ -1043,7 +1060,7 @@ test('converting a table cancels untouched, then preserves data/totals/formattin
   expect(after.sheets[0]!.cells['2:2']?.authoredStyle?.fill).toBeTruthy(); expect(after.sheets[0]!.cells['3:3']?.authoredStyle).toBeTruthy()
   await expect(page.locator('[data-filter-table="orders"]')).toHaveCount(0); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
 })
 
@@ -1072,6 +1089,7 @@ test('table conversion obeys final dependent-cell permissions rather than removi
       editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 0, endRow: 0, startCol: 9, endCol: 9 }] }]
     officeAPI.createWorkbook({ ...saved, id: 'toolbar-protected-convert' })
   })
+  await calculationSettled(page)
   const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '转换为普通区域', '将表格转换为普通区域')
   await modal.getByRole('button', { name: '确认转换为普通区域', exact: true }).click()
   await expect(modal.getByRole('alert')).toContainText(/保护|权限/)
@@ -1092,6 +1110,7 @@ test('public table creation applies configured captions, calculated arrays, filt
         compareType: E.TableNumberCompareTypeEnum.GreaterThan, expectedValue: 20 } }],
     })
     if (!id) throw new Error('Public table was not created')
+    await book.waitForCalculation()
     return { info: book.getTableInfo(id), cell: sheet.getTableByCell(3, 2), tables: sheet.getSubTableInfos() }
   })
   const after = await snapshot(page)
@@ -1101,7 +1120,7 @@ test('public table creation applies configured captions, calculated arrays, filt
   expect(after.sheets[0]!.cells['3:2']?.metadata?.nativeFormula).toMatchObject({ type: 'array' })
   await expect(page.locator('[data-filter-table="public-orders"]')).toHaveCount(2); expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click(); expect((await snapshot(page)).tables).toEqual(before.tables)
   expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
 })
 
@@ -1142,7 +1161,7 @@ test('table design applies totals, aggregate and row/column style switches toget
   expect(after.sheets[0]!.cells['6:4']?.value).toBe(before.sheets[0]!.cells['6:4']?.value)
   expect((await historyState(page)).undo).toBe(depth.undo + 1)
   const ribbon = page.getByTestId('workbench-ribbon'); await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
-  await ribbon.getByRole('button', { name: '撤销', exact: true }).click()
+  await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells).toEqual(before.sheets[0]!.cells)
 })
 
@@ -1153,7 +1172,7 @@ test('table design merge confirmation cancels without applying the draft and ret
   await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
   const confirmation = page.getByRole('dialog', { name: '拆分合并并更新表格设计', exact: true })
   await expect(confirmation).toBeVisible(); expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
-  await confirmation.getByRole('button', { name: '取消', exact: true }).click(); await expect(confirmation).toBeHidden()
+  await confirmation.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(confirmation).toBeHidden()
   await expect(modal.getByRole('checkbox', { name: '显示表格汇总行', exact: true })).toBeChecked()
   await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
   await confirmation.getByRole('button', { name: '确认拆分并继续', exact: true }).click(); await expect(modal).toBeHidden()

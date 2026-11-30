@@ -56,8 +56,11 @@ export type PivotChartReportEdit =
   | { type: 'refresh' }
 
 export class PivotChartEditError extends Error {
-  constructor(readonly code: 'invalid-resource' | 'invalid-edit' | 'field-connected', message: string) {
-    super(message); this.name = 'PivotChartEditError'
+  readonly code: 'invalid-resource' | 'invalid-edit' | 'field-connected';
+  constructor(code: 'invalid-resource' | 'invalid-edit' | 'field-connected', message: string) {
+    super(message);
+    this.code = code;
+     this.name = 'PivotChartEditError'
   }
 }
 
@@ -193,6 +196,10 @@ export function applyPivotChartEdit(workbook: WorkbookModel, chart: ChartModel, 
     const output = staged.sheets.find(sheet => sheet.id === outputId)!, target = workbook.sheets.find(sheet => sheet.id === outputId)!
     target.cells = output.cells
   }
+  // Preserve the live report identity while publishing removals as well as
+  // values. Cleared hierarchy/grouping options must not survive from an old
+  // report merely because the staged model no longer owns those properties.
+  for (const key of Object.keys(current)) if (!own(draft, key)) Reflect.deleteProperty(current, key)
   Object.assign(current, draft)
   if (chart.ownedPivot) {
     delete current.outputRange; delete current.generatedCellKeys; delete current.drillDownMap; delete current.axisOutput

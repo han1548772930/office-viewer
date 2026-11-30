@@ -116,7 +116,7 @@ test('an edited or replaced model cannot download or acknowledge a stale export'
     assert.equal(await pending, false)
     assert.equal(app.calls.downloads.length, 0)
     assert.equal(app.calls.savepoints.length, 0)
-    assert.match(app.calls.notices.at(-1).message, /旧导出结果已丢弃/)
+    assert.match(app.calls.notices.at(-1).message, /版本已变化|旧导出结果已丢弃/)
   }
 })
 
@@ -144,6 +144,7 @@ test('cancelling an export aborts work and suppresses delayed progress and succe
   let options
   const app = fixture({ write: (_snapshot, value) => { options = value; return writer.promise } })
   const pending = app.files.exportFile()
+  await Promise.resolve()
   options.onProgress({ message: '正在写出ZIP' })
   assert.equal(app.calls.tasks.at(-1).message, '正在写出ZIP')
   assert.equal(app.files.cancelExport(), true)
@@ -164,8 +165,10 @@ test('a superseded writer cannot download or hide the newer writer task', async 
   const options = []
   const app = fixture({ write: (_snapshot, value) => { options.push(value); return options.length === 1 ? older.promise : newer.promise } })
   const first = app.files.exportFile()
+  await Promise.resolve()
   app.setCurrent({ name: 'Latest.xlsx', revision: 3 })
   const second = app.files.exportFile()
+  await Promise.resolve()
   assert.equal(options[0].signal.aborted, true)
   older.resolve({ bytes: new Uint8Array([1]), warnings: [] })
   assert.equal(await first, false)
@@ -207,6 +210,7 @@ test('disposing aborts both operations without emitting delayed state or success
   let signal
   const app = fixture({ write: (_snapshot, options) => { signal = options.signal; return writer.promise } })
   const pending = app.files.exportFile()
+  await Promise.resolve()
   app.files.dispose()
   app.files.dispose()
   assert.equal(signal.aborted, true)

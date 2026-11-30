@@ -500,7 +500,7 @@ test('linked pivot charts follow pivot fields and filtering, and become availabl
   assert.deepEqual(chartEngine.readChartData(exported, exported.charts.find((item) => item.id === chart.getChartId())).categories, ['West'])
   const chartId = chart.getChartId()
   await pivot.remove()
-  assert.throws(() => chart.getData(), /Pivot table not found/)
+  assert.throws(() => chart.getData(), error => error.code === 'COMPUTE_INVALID_INPUT' && /源数据或输出/.test(error.message))
   workbook.undo()
   assert.deepEqual(target.getChartById(chartId).getData().categories, ['West'])
   studio.dispose()

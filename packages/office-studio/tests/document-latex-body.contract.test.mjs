@@ -47,7 +47,7 @@ test('whitespace and source line breaks inside a formula do not create extra edi
 })
 
 test('unsupported imported syntax retains its raw source and displays a repairable error without a parser-based import rejection', () => {
-  const source = sourceFor('  \\begin{matrix}a&b\\end{matrix}'), decoded = decodeDocumentBody(source.body)
+  const source = sourceFor('  \\unknownOfficeFormula{x}'), decoded = decodeDocumentBody(source.body)
   const item = getLatexFormulas({ blocks: decoded.content.blocks })[0]
   assert.equal(item.formula.latex, source.body.dataStream.slice(2, source.body.customRanges[0].endIndex + 1))
   const glyph = wrapRuns(item.run ? [item.run] : [], 1000, { measure: text => text.length * 8 })[0].glyphs[0]

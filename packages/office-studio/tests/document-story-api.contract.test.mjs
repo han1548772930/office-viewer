@@ -19,7 +19,7 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const range = (blockId, start = 0, end = start) => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })
 const history = (studio, id) => ({ undo: studio.editor.history.units[id]?.undo.length ?? 0, redo: studio.editor.history.units[id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(id) })
 const readSection = document => sections.resolveSectionHeaderFooter(document.getModel(), 'first')
@@ -70,7 +70,7 @@ test('facade story clear, edit, undo, redo and save use one document history and
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), afterClear)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
   assert.equal(document.redo(), true); assert.equal(document.redo(), true)
-  const saved = document.save(), reopened = open(copy(saved))
+  const saved = document.saveModel(), reopened = open(copy(saved))
   assert.equal(saved.modified, false); assert.equal(history(studio, document.id).dirty, false)
   assert.deepEqual(reopened.document.getModel().sectionHeaderFooters, saved.sectionHeaderFooters)
   assert.deepEqual(reopened.document.getModel().defaultStyle, saved.defaultStyle)
@@ -84,7 +84,7 @@ test('story clear cancellation, section permissions, surrogate boundaries and lo
   const { studio, document, body } = open(), before = copy(document.getModel())
   const story = { sectionId: 'first', story: 'header', start: 5, end: 9 }
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.clear-formatting') event.cancel = true })
-  assert.throws(() => document.clearFormatting(body, story), /canceled/); cancel.dispose()
+  assert.equal(document.clearFormatting(body, story).changed, false); cancel.dispose()
   assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
   for (const kind of ['entity', 'section', 'surrogate', 'outside-word-lock']) {
     const model = sourceModel(kind), request = { ...story }
@@ -120,7 +120,7 @@ test('facade field clear retains cached run identities and hyperlinks through hi
   assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: true })
   document.undo(); assert.deepEqual(document.getModel(), before)
   document.redo(); assert.deepEqual(document.getModel(), cleared)
-  const saved = copy(document.save()), reopened = open(saved), reopenedCache = storyModel.documentStoryFieldCache(readSection(reopened.document).pageFields[0]).runs
+  const saved = copy(document.saveModel()), reopened = open(saved), reopenedCache = storyModel.documentStoryFieldCache(readSection(reopened.document).pageFields[0]).runs
   assert.deepEqual(reopenedCache, saved.sectionHeaderFooters.first.pageFields[0].metadata.officeStoryFieldCache.runs)
   assert.equal(reopenedCache[1].href, 'https://example.org/cache')
   assert.deepEqual(history(reopened.studio, reopened.document.id), { undo: 0, redo: 0, dirty: false })
@@ -182,7 +182,7 @@ test('partial code clear and subsequent insertion retain one code source through
   document.undo(); assert.deepEqual(document.getModel(), cleared)
   document.undo(); assert.deepEqual(document.getModel(), before)
   document.redo(); document.redo(); assert.deepEqual(document.getModel(), edited)
-  const reopened = open(copy(document.save()))
+  const reopened = open(copy(document.saveModel()))
   assert.equal(reopened.document.getModel().blocks[0].runs.find(run => run.text === 'let').metadata.codeSyntaxHighlight, false)
   assert.equal(reopened.document.getModel().blocks[0].metadata.codeBlock.source, code.metadata.codeBlock.source)
 })

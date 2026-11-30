@@ -37,6 +37,12 @@ export function isErrorData(value: unknown): value is ComputeErrorData {
 }
 export function normalizeComputeError(error: unknown, fallback: ComputeErrorCode = 'COMPUTE_FAILED'): ComputeError {
   if (error instanceof ComputeError) return error
+  // Numerical/source validators use RangeError too. Preserve their actionable
+  // messages instead of presenting an invalid date as a WASM allocation error.
+  if (error instanceof TypeError || error instanceof RangeError
+    && !/allocat|out of memory|memory.*(?:grow|limit|exhaust|fail)|array buffer|typed array length/iu.test(error.message)) {
+    return new ComputeError('COMPUTE_INVALID_INPUT', error.message)
+  }
   const value = serializeWasmError(error, { code: fallback, message: '计算未能完成' })
   if (isErrorData(value)) return new ComputeError(value.code, value.message, value.details)
   const code = BRIDGE_CODES[value.code] ?? fallback

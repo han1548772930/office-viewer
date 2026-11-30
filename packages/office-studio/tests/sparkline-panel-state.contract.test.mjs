@@ -22,7 +22,7 @@ function setup(value = sparklineWorkbook()) {
   const studio = new api.OfficeStudio({ workbook: value, currentUserId: 'local-user' }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
   const target = { workbookId: book.getId(), sheetId: 'data' }, sheet = book.getSheetBySheetId('data')
   return { studio, book, sheet, target, snapshot: (ranges = ['G1']) => panel.readSparklinePanelState(studio, target, ranges),
-    state: () => sparklineJson(book.save()), history: () => studio.editor.history.units[book.getId()]?.undo.length ?? 0, dispose: () => studio.dispose() }
+    state: () => sparklineJson(studio.getWorkbookModel(book.getId())), history: () => studio.editor.history.units[book.getId()]?.undo.length ?? 0, dispose: () => studio.dispose() }
 }
 const rule = (address, viewState = 'othersCanView') => ({ id: 'peer-rule', permissionId: 'peer-rule', ownerUserId: 'peer',
   allowedUserIds: [], editState: 'onlyMe', viewState, ranges: [parseSparklineReference(address).range], description: 'Deferred permission fixture' })
@@ -184,7 +184,7 @@ for (const kind of ['source-sheet', 'source-range', 'new-target']) test(`the pan
     const snapshot = f.snapshot(), before = f.state()
     const request = kind === 'new-target' ? { kind: 'change-source', ranges: ['G1'], resetType: 'item', sourceRanges: ['B1:E1'], targetRanges: ['I3'] }
       : { kind: 'settings', ranges: ['G1'], settings: { lineWidth: 4 } }
-    assert.throws(() => panel.assertSparklinePanelMutation(snapshot.owner, request), /权限|受保护/)
+    assert.throws(() => panel.assertSparklinePanelMutation(snapshot.owner, request), /权限|受保护|无权查看/)
     assert.deepEqual(f.state(), before); assert.equal(f.history(), 0)
   } finally { f.dispose() }
 })

@@ -37,7 +37,7 @@ export function preparedSheetImages(api: OfficeStudio, unitId: string, sheetId: 
 
 /** The builder prepares detached image data. Only insert/update commands can publish it. */
 export class FOverGridImageBuilder {
-  private id = crypto.randomUUID()
+  private id: string = crypto.randomUUID()
   private resource?: SheetImageResource
   private source = ''
   private sourceType: SheetImageSourceType = 'URL'
@@ -59,7 +59,12 @@ export class FOverGridImageBuilder {
   private flipX = false
   private flipY = false
   private metadata?: Record<string, unknown>
-  constructor(private readonly api: OfficeStudio, private unitId: string, private sheetId: string) {}
+  private readonly api: OfficeStudio;
+  private unitId: string;
+  private sheetId: string;
+  constructor(api: OfficeStudio, unitId: string, sheetId: string) {
+    this.api = api; this.unitId = unitId; this.sheetId = sheetId;
+    }
   setImage(value: SheetFloatingImage | UniverSheetImageDrawing): this {
     const raw = sheetImageRecord(value), { workbook, sheet } = target(this.api, this.unitId, this.sheetId)
     this.placement = undefined; this.explicitPlacement = false; this.crop = undefined; this.rotation = 0; this.flipX = false; this.flipY = false
@@ -179,7 +184,13 @@ export class FOverGridImageBuilder {
 
 /** Every read resolves the current authoritative model; wrappers do not retain a second drawing snapshot. */
 export class FOverGridImage {
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string, private readonly sheetId: string, private readonly id: string) {}
+  private readonly api: OfficeStudio;
+  private readonly unitId: string;
+  private readonly sheetId: string;
+  private readonly id: string;
+  constructor(api: OfficeStudio, unitId: string, sheetId: string, id: string) {
+    this.api = api; this.unitId = unitId; this.sheetId = sheetId; this.id = id;
+    }
   getId(): string { return this.id }
   getUnitId(): string { return this.unitId }
   getSubUnitId(): string { return this.sheetId }

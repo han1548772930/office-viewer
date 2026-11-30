@@ -5,7 +5,7 @@ import { DEFAULT_CHART_HISTOGRAM_BIN_COUNT, DEFAULT_CHART_HISTOGRAM_BIN_GAP, DEF
   MAX_CHART_HISTOGRAM_BINS, MAX_CHART_HISTOGRAM_BIN_GAP } from './chart-histogram'
 
 type HistogramKey = keyof NonNullable<ChartSemanticOptions['histogram']>
-function resetField(control: ChartSettingControl, key: HistogramKey): ChartSettingControl {
+function resetField<T extends ChartSettingControl>(control: T, key: HistogramKey): T {
   return { ...control, canReset: config => config.options?.histogram?.[key] !== undefined,
     reset: config => { if (config.options?.histogram) config.options.histogram[key] = undefined } }
 }

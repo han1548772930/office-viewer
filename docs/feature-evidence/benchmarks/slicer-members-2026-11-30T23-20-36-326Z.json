@@ -1,0 +1,2945 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-30T23:20:36.326Z",
+  "environment": {
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "browserBrands": [
+      {
+        "brand": "Chromium",
+        "version": "158"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "24"
+      },
+      {
+        "brand": "Microsoft Edge",
+        "version": "158"
+      }
+    ],
+    "hardwareConcurrency": 16,
+    "deviceMemoryGiB": 32,
+    "viewport": {
+      "width": 1440,
+      "height": 900,
+      "devicePixelRatio": 1
+    },
+    "crossOriginIsolated": false,
+    "secureContext": true,
+    "locale": "en-US",
+    "timezone": "Asia/Shanghai",
+    "longTaskObserverAvailable": true,
+    "mainJSHeapBeforeBytes": 140326272,
+    "userAgentMemoryBefore": null,
+    "renderingBackend": "requestAnimationFrame probe; no office Canvas mounted",
+    "mainJSHeapAfterBytes": 336568633,
+    "userAgentMemoryAfter": null,
+    "browserVersion": "158.0.4370.45",
+    "browserChannel": "msedge"
+  },
+  "methodology": {
+    "datasetVersion": "typed-members-v1-lcg-1664525-1013904223",
+    "seed": 5315810,
+    "iterations": 3,
+    "memoryBudgetBytes": 268435456,
+    "baseline": "Items: existing complete main-thread typed scan/Map/dedup/Intl/sort/availability projection, then bounded slice. Canvas: that projection plus the original all-source checked/partial scan and global caption fold, then slice. Metadata: explicit same-typed-Date source scan.",
+    "worker": "Real service includes source read, availability predicate, dictionary packing, queue/startup, real Worker Intl ranks, Rust index/Date scan, output transfer and bounded model projection.",
+    "sourceModelConstruction": "Outside sample timing; every regime receives the same unchanged workbook and native Region availability filter.",
+    "coldDefinition": "Fresh client and Worker per query. Browser/Vite/network caches may be warm; this is not guaranteed disk-cold startup.",
+    "warmDefinition": "One real Worker/module reused after discarded items, Canvas and metadata warmup.",
+    "transportAccounting": "Source packed bytes, all seven input transfers/copies and only requested indices/hasData output copies/transfers are recorded by real compute metrics.",
+    "memoryLimitations": [
+      "Main-thread usedJSHeapSize is optional and GC-sensitive; it does not measure Worker resident/WASM memory.",
+      "User-agent-specific memory is optional and requires secure cross-origin isolation; default fixture may return null.",
+      "estimatedPeakBytes is conservative admission accounting, not measured peak memory; source model heap is excluded.",
+      "Worker linear/resident memory, peak memory and sustained large Office Canvas workloads require separate validation."
+    ],
+    "frameLimitations": "Frame intervals and long tasks measure this query fixture only. Office first paint, scroll, edit and zoom are unmeasured.",
+    "cancellation": "Triggered by the first real Worker progress packet; rejection, real cancelled acknowledgement and next query completion are separate clocks."
+  },
+  "workloads": [
+    {
+      "rowCount": 65536,
+      "seed": 5315810,
+      "datasetVersion": "typed-members-v1-lcg-1664525-1013904223",
+      "fingerprint": "20d236b6",
+      "request": {
+        "start": 17,
+        "count": 200
+      },
+      "sourceOptions": {
+        "sortOrder": "descending",
+        "customListSort": true,
+        "crossFilter": "showItemsWithDataAtTop",
+        "hideItemsWithNoData": false
+      },
+      "reusedWorkerCount": 1,
+      "samples": [
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 355,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 354.8999999999978,
+            "p95Ms": 354.8999999999978,
+            "maxMs": 354.8999999999978
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 355,
+            "maxMs": 355
+          },
+          "mainJSHeapBeforeBytes": 237683993,
+          "mainJSHeapAfterBytes": 249241541,
+          "mainJSHeapDeltaBytes": 11557548,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 825,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 168,
+            "p50Ms": 3,
+            "p95Ms": 10.799999999999272,
+            "maxMs": 112.79999999999927
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 249241541,
+          "mainJSHeapAfterBytes": 189215421,
+          "mainJSHeapDeltaBytes": -60026120,
+          "sourcePreparationMs": 673.2000000178814,
+          "queryTotalMs": 824.7000000178814,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 63.900000005960464,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 86.90000000596046,
+            "totalMs": 151.2999999821186,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 602.9000000059605,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 133,
+            "p50Ms": 3,
+            "p95Ms": 12,
+            "maxMs": 14.599999999998545
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 189215421,
+          "mainJSHeapAfterBytes": 210850093,
+          "mainJSHeapDeltaBytes": 21634672,
+          "sourcePreparationMs": 551.8000000119209,
+          "queryTotalMs": 602.8000000119209,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 50.400000005960464,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 50.70000001788139,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 751.4000000059605,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 175,
+            "p50Ms": 3,
+            "p95Ms": 12.200000000000728,
+            "maxMs": 18.30000000000291
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 210850093,
+          "mainJSHeapAfterBytes": 207088677,
+          "mainJSHeapDeltaBytes": -3761416,
+          "sourcePreparationMs": 568.2999999821186,
+          "queryTotalMs": 751.2999999821186,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 83.10000002384186,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 98.89999997615814,
+            "totalMs": 182.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 679.1999999880791,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 137,
+            "p50Ms": 3,
+            "p95Ms": 13.399999999997817,
+            "maxMs": 16.400000000001455
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 207088677,
+          "mainJSHeapAfterBytes": 227631357,
+          "mainJSHeapDeltaBytes": 20542680,
+          "sourcePreparationMs": 607.0999999940395,
+          "queryTotalMs": 679,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 71.19999998807907,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 71.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 352.30000001192093,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 350.40000000000146,
+            "p95Ms": 350.40000000000146,
+            "maxMs": 350.40000000000146
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 352,
+            "maxMs": 352
+          },
+          "mainJSHeapBeforeBytes": 227631357,
+          "mainJSHeapAfterBytes": 240947993,
+          "mainJSHeapDeltaBytes": 13316636,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 617.9000000059605,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 135,
+            "p50Ms": 3,
+            "p95Ms": 12,
+            "maxMs": 15.30000000000291
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 240947993,
+          "mainJSHeapAfterBytes": 237219977,
+          "mainJSHeapDeltaBytes": -3728016,
+          "sourcePreparationMs": 561.5999999940395,
+          "queryTotalMs": 617.7999999821186,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 55.69999998807907,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 56.099999994039536,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 305.09999999403954,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 304.2000000000007,
+            "p95Ms": 304.2000000000007,
+            "maxMs": 304.2000000000007
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 305,
+            "maxMs": 305
+          },
+          "mainJSHeapBeforeBytes": 237219977,
+          "mainJSHeapAfterBytes": 249373633,
+          "mainJSHeapDeltaBytes": 12153656,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 821.5,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30888,
+          "frameIntervals": {
+            "count": 196,
+            "p50Ms": 3,
+            "p95Ms": 11.400000000001455,
+            "maxMs": 14.399999999997817
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 249373633,
+          "mainJSHeapAfterBytes": 269598201,
+          "mainJSHeapDeltaBytes": 20224568,
+          "sourcePreparationMs": 539.2000000178814,
+          "queryTotalMs": 821.5,
+          "sourcePackedBytes": 1315552,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 83.10000002384186,
+            "inputBytes": 1315552,
+            "estimatedPeakBytes": 22185256,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1315552,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1315552,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 198.2999999821186,
+            "totalMs": 282.09999999403954,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 456.90000000596046,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 464.2999999999993,
+            "p95Ms": 464.2999999999993,
+            "maxMs": 464.2999999999993
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 457,
+            "maxMs": 457
+          },
+          "mainJSHeapBeforeBytes": 262353517,
+          "mainJSHeapAfterBytes": 276611713,
+          "mainJSHeapDeltaBytes": 14258196,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 837.2000000178814,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 207,
+            "p50Ms": 3,
+            "p95Ms": 11.899999999997817,
+            "maxMs": 15.399999999997817
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 276611713,
+          "mainJSHeapAfterBytes": 297016113,
+          "mainJSHeapDeltaBytes": 20404400,
+          "sourcePreparationMs": 633.6000000238419,
+          "queryTotalMs": 837,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 117.80000001192093,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 85,
+            "totalMs": 203.2999999821186,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 758.4000000059605,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 169,
+            "p50Ms": 3,
+            "p95Ms": 11.80000000000291,
+            "maxMs": 15.299999999999272
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 297016113,
+          "mainJSHeapAfterBytes": 299143057,
+          "mainJSHeapDeltaBytes": 2126944,
+          "sourcePreparationMs": 629.8000000119209,
+          "queryTotalMs": 758.4000000059605,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 128.2000000178814,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 128.5,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 920.5,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 211,
+            "p50Ms": 3,
+            "p95Ms": 13.299999999999272,
+            "maxMs": 17.5
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 299143057,
+          "mainJSHeapAfterBytes": 323795057,
+          "mainJSHeapDeltaBytes": 24652000,
+          "sourcePreparationMs": 686.1999999880791,
+          "queryTotalMs": 920.5,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 139.40000000596046,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 94.10000002384186,
+            "totalMs": 234,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 771.1999999880791,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 167,
+            "p50Ms": 3,
+            "p95Ms": 13.700000000000728,
+            "maxMs": 16.599999999998545
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 323795057,
+          "mainJSHeapAfterBytes": 322434973,
+          "mainJSHeapDeltaBytes": -1360084,
+          "sourcePreparationMs": 675.3000000119209,
+          "queryTotalMs": 771.1999999880791,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 95.40000000596046,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 95.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 390.59999999403954,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 390.7000000000007,
+            "p95Ms": 390.7000000000007,
+            "maxMs": 390.7000000000007
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 390,
+            "maxMs": 390
+          },
+          "mainJSHeapBeforeBytes": 322434973,
+          "mainJSHeapAfterBytes": 337223057,
+          "mainJSHeapDeltaBytes": 14788084,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 746.5999999940395,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 168,
+            "p50Ms": 3,
+            "p95Ms": 12.099999999998545,
+            "maxMs": 15.299999999999272
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 337223057,
+          "mainJSHeapAfterBytes": 359379473,
+          "mainJSHeapDeltaBytes": 22156416,
+          "sourcePreparationMs": 637.2000000178814,
+          "queryTotalMs": 746.5,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 108.90000000596046,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 109.09999999403954,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 409.90000000596046,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 408.1999999999971,
+            "p95Ms": 408.1999999999971,
+            "maxMs": 408.1999999999971
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 410,
+            "maxMs": 410
+          },
+          "mainJSHeapBeforeBytes": 359379473,
+          "mainJSHeapAfterBytes": 373210013,
+          "mainJSHeapDeltaBytes": 13830540,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 863.7999999821186,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 30887,
+          "frameIntervals": {
+            "count": 216,
+            "p50Ms": 3,
+            "p95Ms": 12.099999999998545,
+            "maxMs": 18
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 373210013,
+          "mainJSHeapAfterBytes": 363197457,
+          "mainJSHeapDeltaBytes": -10012556,
+          "sourcePreparationMs": 650.1999999880791,
+          "queryTotalMs": 863.6999999880791,
+          "sourcePackedBytes": 1920170,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 122,
+            "inputBytes": 1920170,
+            "estimatedPeakBytes": 26548320,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 1920170,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 1920170,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 90.5,
+            "totalMs": 213.2000000178814,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 46.599999994039536,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 47.60000000000218,
+            "p95Ms": 47.60000000000218,
+            "maxMs": 47.60000000000218
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 363197457,
+          "mainJSHeapAfterBytes": 357877769,
+          "mainJSHeapDeltaBytes": -5319688,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 288.59999999403954,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 99,
+            "p50Ms": 3,
+            "p95Ms": 4.700000000000728,
+            "maxMs": 6.700000000000728
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 357877769,
+          "mainJSHeapAfterBytes": 368549213,
+          "mainJSHeapDeltaBytes": 10671444,
+          "sourcePreparationMs": 170.19999998807907,
+          "queryTotalMs": 288.59999999403954,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.5999999940395355,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 116,
+            "totalMs": 118.30000001192093,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 155.59999999403954,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 54,
+            "p50Ms": 3,
+            "p95Ms": 3.100000000002183,
+            "maxMs": 3.5
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 368549213,
+          "mainJSHeapAfterBytes": 379207749,
+          "mainJSHeapDeltaBytes": 10658536,
+          "sourcePreparationMs": 154.19999998807907,
+          "queryTotalMs": 155.59999999403954,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 1.4000000059604645,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 264.40000000596046,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 95,
+            "p50Ms": 3,
+            "p95Ms": 3,
+            "maxMs": 3.100000000002183
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 379207749,
+          "mainJSHeapAfterBytes": 364064169,
+          "mainJSHeapDeltaBytes": -15143580,
+          "sourcePreparationMs": 163.59999999403954,
+          "queryTotalMs": 264.2999999821186,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.7999999821186066,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 98.5,
+            "totalMs": 100.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 165.19999998807907,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 62,
+            "p50Ms": 2.900000000001455,
+            "p95Ms": 3.099999999998545,
+            "maxMs": 3.2000000000007276
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 364064169,
+          "mainJSHeapAfterBytes": 374686709,
+          "mainJSHeapDeltaBytes": 10622540,
+          "sourcePreparationMs": 163.19999998807907,
+          "queryTotalMs": 165.19999998807907,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.699999988079071,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.20000001788139343,
+            "totalMs": 2,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 27.799999982118607,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 27.599999999998545,
+            "p95Ms": 27.599999999998545,
+            "maxMs": 27.599999999998545
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 374686709,
+          "mainJSHeapAfterBytes": 374686709,
+          "mainJSHeapDeltaBytes": 0,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 168.59999999403954,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 64,
+            "p50Ms": 2.5,
+            "p95Ms": 3.099999999998545,
+            "maxMs": 9.599999999998545
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 374686709,
+          "mainJSHeapAfterBytes": 366650389,
+          "mainJSHeapDeltaBytes": -8036320,
+          "sourcePreparationMs": 167.5,
+          "queryTotalMs": 168.59999999403954,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 0.7000000178813934,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 1,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 24,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 24,
+            "p95Ms": 24,
+            "maxMs": 24
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 366650389,
+          "mainJSHeapAfterBytes": 366650389,
+          "mainJSHeapDeltaBytes": 0,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 286.40000000596046,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 99,
+            "p50Ms": 3,
+            "p95Ms": 3.099999999998545,
+            "maxMs": 3.599999999998545
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 366650389,
+          "mainJSHeapAfterBytes": 359392305,
+          "mainJSHeapDeltaBytes": -7258084,
+          "sourcePreparationMs": 165.2000000178814,
+          "queryTotalMs": 286.40000000596046,
+          "sourcePackedBytes": 917508,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.7000000178813934,
+            "inputBytes": 917508,
+            "estimatedPeakBytes": 18612232,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 917508,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 917508,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 118.90000000596046,
+            "totalMs": 121.19999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        }
+      ],
+      "summaries": [
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 352.30000001192093,
+            "p95Ms": 352.30000001192093,
+            "maxMs": 355
+          }
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 821.5,
+            "p95Ms": 821.5,
+            "maxMs": 825
+          }
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 617.9000000059605,
+            "p95Ms": 617.9000000059605,
+            "maxMs": 679.1999999880791
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 409.90000000596046,
+            "p95Ms": 409.90000000596046,
+            "maxMs": 456.90000000596046
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 863.7999999821186,
+            "p95Ms": 863.7999999821186,
+            "maxMs": 920.5
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 758.4000000059605,
+            "p95Ms": 758.4000000059605,
+            "maxMs": 771.1999999880791
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 27.799999982118607,
+            "p95Ms": 27.799999982118607,
+            "maxMs": 46.599999994039536
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 286.40000000596046,
+            "p95Ms": 286.40000000596046,
+            "maxMs": 288.59999999403954
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 165.19999998807907,
+            "p95Ms": 165.19999998807907,
+            "maxMs": 168.59999999403954
+          }
+        }
+      ]
+    },
+    {
+      "rowCount": 262144,
+      "seed": 5315810,
+      "datasetVersion": "typed-members-v1-lcg-1664525-1013904223",
+      "fingerprint": "7d218ee4",
+      "request": {
+        "start": 17,
+        "count": 200
+      },
+      "sourceOptions": {
+        "sortOrder": "descending",
+        "customListSort": true,
+        "crossFilter": "showItemsWithDataAtTop",
+        "hideItemsWithNoData": false
+      },
+      "reusedWorkerCount": 1,
+      "samples": [
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 1575.0999999940395,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1584.300000000003,
+            "p95Ms": 1584.300000000003,
+            "maxMs": 1584.300000000003
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1575,
+            "maxMs": 1575
+          },
+          "mainJSHeapBeforeBytes": 541394405,
+          "mainJSHeapAfterBytes": 591504069,
+          "mainJSHeapDeltaBytes": 50109664,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 2644.5,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 625,
+            "p50Ms": 3,
+            "p95Ms": 10.89999999999418,
+            "maxMs": 16.19999999999709
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 591504069,
+          "mainJSHeapAfterBytes": 625508321,
+          "mainJSHeapDeltaBytes": 34004252,
+          "sourcePreparationMs": 2266.300000011921,
+          "queryTotalMs": 2644.4000000059605,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 292.5,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 84.69999998807907,
+            "totalMs": 377.7999999821186,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 2681.5,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 614,
+            "p50Ms": 3,
+            "p95Ms": 12,
+            "maxMs": 15.200000000004366
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 625508321,
+          "mainJSHeapAfterBytes": 664715013,
+          "mainJSHeapDeltaBytes": 39206692,
+          "sourcePreparationMs": 2327.600000023842,
+          "queryTotalMs": 2681.4000000059605,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 353.30000001192093,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 353.59999999403954,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 2577.699999988079,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 588,
+            "p50Ms": 3,
+            "p95Ms": 12,
+            "maxMs": 18
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 664715013,
+          "mainJSHeapAfterBytes": 703953909,
+          "mainJSHeapDeltaBytes": 39238896,
+          "sourcePreparationMs": 2296,
+          "queryTotalMs": 2577.699999988079,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 208.40000000596046,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 72.5,
+            "totalMs": 281.40000000596046,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 2363.199999988079,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 574,
+            "p50Ms": 3,
+            "p95Ms": 9.200000000004366,
+            "maxMs": 13.60000000000582
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 703953909,
+          "mainJSHeapAfterBytes": 743242565,
+          "mainJSHeapDeltaBytes": 39288656,
+          "sourcePreparationMs": 2135.699999988079,
+          "queryTotalMs": 2363.199999988079,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 226.89999997615814,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 227.30000001192093,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 1185.3999999761581,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1184.7999999999956,
+            "p95Ms": 1184.7999999999956,
+            "maxMs": 1184.7999999999956
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1185,
+            "maxMs": 1185
+          },
+          "mainJSHeapBeforeBytes": 743242565,
+          "mainJSHeapAfterBytes": 794036513,
+          "mainJSHeapDeltaBytes": 50793948,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 3473.5999999940395,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 568,
+            "p50Ms": 3,
+            "p95Ms": 11.5,
+            "maxMs": 823.5999999999985
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 794036513,
+          "mainJSHeapAfterBytes": 292762126,
+          "mainJSHeapDeltaBytes": -501274387,
+          "sourcePreparationMs": 3211.9000000059605,
+          "queryTotalMs": 3473.5999999940395,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 261,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 261.40000000596046,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 1253.800000011921,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1253.0999999999985,
+            "p95Ms": 1253.0999999999985,
+            "maxMs": 1253.0999999999985
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1254,
+            "maxMs": 1254
+          },
+          "mainJSHeapBeforeBytes": 292762126,
+          "mainJSHeapAfterBytes": 347721282,
+          "mainJSHeapDeltaBytes": 54959156,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 2478.7000000178814,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124125,
+          "frameIntervals": {
+            "count": 584,
+            "p50Ms": 3,
+            "p95Ms": 10.5,
+            "maxMs": 14.80000000000291
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 347721282,
+          "mainJSHeapAfterBytes": 381489121,
+          "mainJSHeapDeltaBytes": 33767839,
+          "sourcePreparationMs": 2191.2000000178814,
+          "queryTotalMs": 2478.600000023842,
+          "sourcePackedBytes": 5316916,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 204.5,
+            "inputBytes": 5316916,
+            "estimatedPeakBytes": 63845944,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 5316916,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 5316916,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 82.09999999403954,
+            "totalMs": 287.19999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 1510.7999999821186,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1512.3999999999942,
+            "p95Ms": 1512.3999999999942,
+            "maxMs": 1512.3999999999942
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1510,
+            "maxMs": 1510
+          },
+          "mainJSHeapBeforeBytes": 443910197,
+          "mainJSHeapAfterBytes": 533270321,
+          "mainJSHeapDeltaBytes": 89360124,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 3041.4000000059605,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 784,
+            "p50Ms": 3,
+            "p95Ms": 9.19999999999709,
+            "maxMs": 18.30000000000291
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 533270321,
+          "mainJSHeapAfterBytes": 552572689,
+          "mainJSHeapDeltaBytes": 19302368,
+          "sourcePreparationMs": 2472.7000000178814,
+          "queryTotalMs": 3041.2000000178814,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 493.19999998807907,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 74.69999998807907,
+            "totalMs": 568.2999999821186,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 2977.199999988079,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 754,
+            "p50Ms": 3,
+            "p95Ms": 10.10000000000582,
+            "maxMs": 15.19999999999709
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 552572689,
+          "mainJSHeapAfterBytes": 607563525,
+          "mainJSHeapDeltaBytes": 54990836,
+          "sourcePreparationMs": 2460.9000000059605,
+          "queryTotalMs": 2977.199999988079,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 515.5999999940395,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 516.0999999940395,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 3032.199999988079,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 764,
+            "p50Ms": 3,
+            "p95Ms": 10.39999999999418,
+            "maxMs": 15.60000000000582
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 607563525,
+          "mainJSHeapAfterBytes": 641997225,
+          "mainJSHeapDeltaBytes": 34433700,
+          "sourcePreparationMs": 2490.2999999821186,
+          "queryTotalMs": 3032.199999988079,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 442.09999999403954,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 99.09999999403954,
+            "totalMs": 541.5999999940395,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 2919.5999999940395,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 735,
+            "p50Ms": 3,
+            "p95Ms": 10.19999999999709,
+            "maxMs": 15
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 641997225,
+          "mainJSHeapAfterBytes": 696948209,
+          "mainJSHeapDeltaBytes": 54950984,
+          "sourcePreparationMs": 2473.5999999940395,
+          "queryTotalMs": 2919.5999999940395,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 445.5,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 445.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 1521.2000000178814,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1520.7000000000116,
+            "p95Ms": 1520.7000000000116,
+            "maxMs": 1520.7000000000116
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1521,
+            "maxMs": 1521
+          },
+          "mainJSHeapBeforeBytes": 696948209,
+          "mainJSHeapAfterBytes": 742414377,
+          "mainJSHeapDeltaBytes": 45466168,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 2901.2999999821186,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 744,
+            "p50Ms": 3,
+            "p95Ms": 9.900000000008731,
+            "maxMs": 16
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 742414377,
+          "mainJSHeapAfterBytes": 795921133,
+          "mainJSHeapDeltaBytes": 53506756,
+          "sourcePreparationMs": 2412.199999988079,
+          "queryTotalMs": 2901.2999999821186,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 488.39999997615814,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 488.80000001192093,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 1497.2000000178814,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 1496.699999999997,
+            "p95Ms": 1496.699999999997,
+            "maxMs": 1496.699999999997
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 1497,
+            "maxMs": 1497
+          },
+          "mainJSHeapBeforeBytes": 795921133,
+          "mainJSHeapAfterBytes": 879284077,
+          "mainJSHeapDeltaBytes": 83362944,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 3994.699999988079,
+          "parity": true,
+          "returnedMembers": 200,
+          "totalMembers": 124124,
+          "frameIntervals": {
+            "count": 767,
+            "p50Ms": 3,
+            "p95Ms": 11.099999999991269,
+            "maxMs": 807.6000000000058
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 154,
+            "maxMs": 154
+          },
+          "mainJSHeapBeforeBytes": 879284077,
+          "mainJSHeapAfterBytes": 322728785,
+          "mainJSHeapDeltaBytes": -556555292,
+          "sourcePreparationMs": 3413.7999999821186,
+          "queryTotalMs": 3994.5999999940395,
+          "sourcePackedBytes": 7791954,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 491.7999999821186,
+            "inputBytes": 7791954,
+            "estimatedPeakBytes": 81549520,
+            "boundary": {
+              "inputCopies": 7,
+              "inputBytes": 7791954,
+              "outputCopies": 2,
+              "outputBytes": 1000,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 7791954,
+              "outputTransfers": 2,
+              "outputBytes": 1000,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 88.40000000596046,
+            "totalMs": 580.5999999940395,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 106.69999998807907,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 108.10000000000582,
+            "p95Ms": 108.10000000000582,
+            "maxMs": 108.10000000000582
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 107,
+            "maxMs": 107
+          },
+          "mainJSHeapBeforeBytes": 327680281,
+          "mainJSHeapAfterBytes": 329687629,
+          "mainJSHeapDeltaBytes": 2007348,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 773.2999999821186,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 277,
+            "p50Ms": 3,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 8.19999999999709
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 329687629,
+          "mainJSHeapAfterBytes": 345651221,
+          "mainJSHeapDeltaBytes": 15963592,
+          "sourcePreparationMs": 685.4000000059605,
+          "queryTotalMs": 773.0999999940395,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 2.9000000059604645,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 84.39999997615814,
+            "totalMs": 87.69999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 0,
+          "wallMs": 681.2999999821186,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 240,
+            "p50Ms": 3,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 7.899999999994179
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 345651221,
+          "mainJSHeapAfterBytes": 333411417,
+          "mainJSHeapDeltaBytes": -12239804,
+          "sourcePreparationMs": 679.4000000059605,
+          "queryTotalMs": 681.1999999880791,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.4000000059604645,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.19999998807907104,
+            "totalMs": 1.7999999821186066,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 768.7999999821186,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 262,
+            "p50Ms": 3,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 3.5
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 333411417,
+          "mainJSHeapAfterBytes": 322806873,
+          "mainJSHeapDeltaBytes": -10604544,
+          "sourcePreparationMs": 682.5,
+          "queryTotalMs": 768.7999999821186,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 3,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 82.7999999821186,
+            "totalMs": 86.19999998807907,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 682.6999999880791,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 258,
+            "p50Ms": 2.900000000008731,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 3.1000000000058208
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 322806873,
+          "mainJSHeapAfterBytes": 338803133,
+          "mainJSHeapDeltaBytes": 15996260,
+          "sourcePreparationMs": 680.2999999821186,
+          "queryTotalMs": 682.5999999940395,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 2,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 2.300000011920929,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 1,
+          "wallMs": 72.2000000178814,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 70.70000000001164,
+            "p95Ms": 70.70000000001164,
+            "maxMs": 70.70000000001164
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 72,
+            "maxMs": 72
+          },
+          "mainJSHeapBeforeBytes": 338803133,
+          "mainJSHeapAfterBytes": 340377501,
+          "mainJSHeapDeltaBytes": 1574368,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 682.6999999880791,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 238,
+            "p50Ms": 3,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 3.6999999999970896
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 340377501,
+          "mainJSHeapAfterBytes": 329491933,
+          "mainJSHeapDeltaBytes": -10885568,
+          "sourcePreparationMs": 681,
+          "queryTotalMs": 682.6999999880791,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 1.4000000059604645,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 0.09999999403953552,
+            "totalMs": 1.5999999940395355,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 69.30000001192093,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 1,
+            "p50Ms": 67.60000000000582,
+            "p95Ms": 67.60000000000582,
+            "maxMs": 67.60000000000582
+          },
+          "longTasks": {
+            "count": 1,
+            "totalMs": 69,
+            "maxMs": 69
+          },
+          "mainJSHeapBeforeBytes": 329491933,
+          "mainJSHeapAfterBytes": 331058385,
+          "mainJSHeapDeltaBytes": 1566452,
+          "sourcePreparationMs": null,
+          "queryTotalMs": null,
+          "sourcePackedBytes": null,
+          "engineVersion": null,
+          "compute": null,
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "rowCount": 262144,
+          "sample": 2,
+          "wallMs": 758.5,
+          "parity": true,
+          "returnedMembers": 0,
+          "totalMembers": null,
+          "frameIntervals": {
+            "count": 264,
+            "p50Ms": 3,
+            "p95Ms": 3.1000000000058208,
+            "maxMs": 4.69999999999709
+          },
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "mainJSHeapBeforeBytes": 331058385,
+          "mainJSHeapAfterBytes": 319890893,
+          "mainJSHeapDeltaBytes": -11167492,
+          "sourcePreparationMs": 675.4000000059605,
+          "queryTotalMs": 758.4000000059605,
+          "sourcePackedBytes": 3670020,
+          "engineVersion": "0.1.0",
+          "compute": {
+            "elapsedMs": 3,
+            "inputBytes": 3670020,
+            "estimatedPeakBytes": 49283080,
+            "boundary": {
+              "inputCopies": 5,
+              "inputBytes": 3670020,
+              "outputCopies": 0,
+              "outputBytes": 0,
+              "rustBufferClones": 0,
+              "controlDtoConversions": 2,
+              "jsonConversions": 0
+            },
+            "transport": {
+              "inputTransfers": 7,
+              "inputBytes": 3670020,
+              "outputTransfers": 2,
+              "outputBytes": 0,
+              "structuredResultMessages": 1
+            },
+            "queueMs": 79.59999999403954,
+            "totalMs": 83,
+            "preparedInputCopies": 0,
+            "preparedInputBytes": 0,
+            "ownershipTransfers": 7
+          },
+          "workerLinearMemoryBytes": null,
+          "workerResidentMemoryBytes": null
+        }
+      ],
+      "summaries": [
+        {
+          "mode": "items",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 1253.800000011921,
+            "p95Ms": 1253.800000011921,
+            "maxMs": 1575.0999999940395
+          }
+        },
+        {
+          "mode": "items",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 2577.699999988079,
+            "p95Ms": 2577.699999988079,
+            "maxMs": 2644.5
+          }
+        },
+        {
+          "mode": "items",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 2681.5,
+            "p95Ms": 2681.5,
+            "maxMs": 3473.5999999940395
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 1510.7999999821186,
+            "p95Ms": 1510.7999999821186,
+            "maxMs": 1521.2000000178814
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 3041.4000000059605,
+            "p95Ms": 3041.4000000059605,
+            "maxMs": 3994.699999988079
+          }
+        },
+        {
+          "mode": "canvas",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 2919.5999999940395,
+            "p95Ms": 2919.5999999940395,
+            "maxMs": 2977.199999988079
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "main-thread-js",
+          "wall": {
+            "count": 3,
+            "p50Ms": 72.2000000178814,
+            "p95Ms": 72.2000000178814,
+            "maxMs": 106.69999998807907
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "new-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 768.7999999821186,
+            "p95Ms": 768.7999999821186,
+            "maxMs": 773.2999999821186
+          }
+        },
+        {
+          "mode": "metadata",
+          "regime": "reused-worker-wasm",
+          "wall": {
+            "count": 3,
+            "p50Ms": 682.6999999880791,
+            "p95Ms": 682.6999999880791,
+            "maxMs": 682.6999999880791
+          }
+        }
+      ]
+    }
+  ],
+  "cancellation": {
+    "triggered": true,
+    "rejected": {
+      "code": "COMPUTE_CANCELLED",
+      "name": "ComputeError",
+      "message": "计算已取消"
+    },
+    "workerCount": 1,
+    "recovered": {
+      "kind": "slicerMembers",
+      "indices": [
+        0,
+        10,
+        1,
+        13,
+        2,
+        12,
+        8,
+        7,
+        3,
+        5,
+        4,
+        6
+      ],
+      "hasData": [
+        0,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1,
+        0
+      ],
+      "total": 12,
+      "dateCount": 3,
+      "minDate": -2.25,
+      "maxDate": 5.5
+    },
+    "engineVersion": "0.1.0",
+    "rowCount": 65536,
+    "seed": 5315810,
+    "datasetVersion": "typed-members-v1-lcg-1664525-1013904223",
+    "preparationMs": 196.09999999403954,
+    "inputBytes": 1315552,
+    "estimatedPeakBytes": 22184256,
+    "recoveredMetrics": {
+      "elapsedMs": 0.30000001192092896,
+      "inputBytes": 250,
+      "estimatedPeakBytes": 8391716,
+      "boundary": {
+        "inputCopies": 7,
+        "inputBytes": 250,
+        "outputCopies": 2,
+        "outputBytes": 60,
+        "rustBufferClones": 0,
+        "controlDtoConversions": 2,
+        "jsonConversions": 0
+      },
+      "transport": {
+        "inputTransfers": 7,
+        "inputBytes": 250,
+        "outputTransfers": 2,
+        "outputBytes": 60,
+        "structuredResultMessages": 1
+      },
+      "queueMs": 1.0999999940395355,
+      "totalMs": 1.5,
+      "preparedInputCopies": 0,
+      "preparedInputBytes": 0,
+      "ownershipTransfers": 7
+    },
+    "rejectionMs": 0.09999999403953552,
+    "acknowledgementMs": 1.0999999940395355,
+    "recoveryMs": 1.5999999940395355
+  },
+  "officeCanvasMetrics": {
+    "firstPaintMs": null,
+    "scroll": null,
+    "edit": null,
+    "zoom": null,
+    "status": "未验收；本夹具未挂载工作台 Canvas"
+  }
+}

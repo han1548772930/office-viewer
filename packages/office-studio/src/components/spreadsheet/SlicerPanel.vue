@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip, theme } from 'antdv-next'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { Alert, Button, Checkbox, CheckboxGroup, Drawer, Form, FormItem, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip, theme } from 'antdv-next'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { CellRange, SlicerModel, SlicerType } from '../../domain/model'
@@ -43,6 +43,7 @@ const emit = defineEmits<{
 }>()
 
 const snapshot = shallowRef<SlicerPanelSnapshot | null>(null)
+const controlId = `slicer-panel-${useId()}`
 const fieldId = ref('')
 const sourceId = ref('')
 const busy = ref(false)
@@ -208,7 +209,7 @@ watch(() => props.studio, (studio) => {
   unsubscribe = () => { subscriptions.forEach((subscription) => subscription.dispose()); stop() }
   refresh()
 }, { immediate: true })
-watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => props.sourceRange, () => props.initialKind, () => props.initialSection], () => {
+watch([() => props.open, () => props.studio, () => props.workbookId, () => props.sheetId, () => JSON.stringify(props.sourceRange), () => props.initialKind, () => props.initialSection], () => {
   requestGeneration += 1
   connectionGeneration += 1
   busyGeneration += 1
@@ -501,12 +502,12 @@ async function saveConnections(): Promise<void> {
 <template>
   <Modal :open="open && !settingsId && !connectionsOpen" :focus-trigger-after-close="false" :title="initialKind === 'timeline' ? '插入时间线' : '插入切片器'" :root-style="panelStyle" :width="400" :footer="null" :mask="{ closable: false }" destroy-on-hidden @cancel="close">
     <Form class="slicer-insert" :style="panelStyle" layout="vertical" @submit.prevent="insert">
-      <FormItem label="来源"><Select v-model:value="sourceId" :options="sourceOptions" aria-label="切片器来源" placeholder="选择报表或表格" :disabled="busy || !sourceOptions.length" /></FormItem>
-      <FormItem label="字段"><Select v-model:value="fieldId" :options="fieldOptions" aria-label="字段" placeholder="选择字段" :disabled="busy || !insertionSource" /></FormItem>
+      <FormItem label="切片器来源" name="slicer-source" :html-for="`${controlId}-source`"><Select :id="`${controlId}-source`" v-model:value="sourceId" :options="sourceOptions" aria-label="切片器来源" placeholder="选择报表或表格" :disabled="busy || !sourceOptions.length" /></FormItem>
+      <FormItem label="字段" name="slicer-field" :html-for="`${controlId}-field`"><Select :id="`${controlId}-field`" v-model:value="fieldId" :options="fieldOptions" aria-label="字段" placeholder="选择字段" :disabled="busy || !insertionSource" /></FormItem>
       <p v-if="!insertionSource" class="slicer-muted">请选择数据透视表或表格中的单元格</p>
       <p v-else-if="!fieldOptions.length" class="slicer-muted">当前选区没有可用字段</p>
       <Alert v-if="error" :title="error" type="error" show-icon />
-      <div class="slicer-actions"><Button @click="close">取消</Button><Button type="primary" :loading="busy" :disabled="!fieldId || busy" @click="insert">确定</Button></div>
+      <div class="slicer-actions"><Button @click="close">取消</Button><Button type="primary" aria-label="确定" :loading="busy" :disabled="!fieldId || busy" @click="insert">确定</Button></div>
     </Form>
   </Modal>
 
@@ -542,8 +543,8 @@ async function saveConnections(): Promise<void> {
             <FormItem :label="null"><Button html-type="button" size="small" :disabled="settingsDisabled" @click="resetDisplayDefaults">还原显示默认值</Button></FormItem>
           </template>
           <template v-else>
-            <FormItem label="时间级别"><Select :value="toTimelinePublicLevel(draft.level ?? 'month')" :options="timelineLevels" aria-label="时间级别" :disabled="settingsDisabled" @update:value="setTimelineLevel('level', $event)" /></FormItem>
-            <FormItem label="选择级别"><Select :value="toTimelinePublicLevel(draft.selectionLevel ?? 'month')" :options="timelineLevels" aria-label="选择级别" :disabled="settingsDisabled" @update:value="setTimelineLevel('selectionLevel', $event)" /></FormItem>
+            <FormItem label="时间级别" :html-for="`${controlId}-level`"><Select :id="`${controlId}-level`" :value="toTimelinePublicLevel(draft.level ?? 'month')" :options="timelineLevels" aria-label="时间级别" :disabled="settingsDisabled" @update:value="setTimelineLevel('level', $event)" /></FormItem>
+            <FormItem label="选择级别" :html-for="`${controlId}-selection-level`"><Select :id="`${controlId}-selection-level`" :value="toTimelinePublicLevel(draft.selectionLevel ?? 'month')" :options="timelineLevels" aria-label="选择级别" :disabled="settingsDisabled" @update:value="setTimelineLevel('selectionLevel', $event)" /></FormItem>
             <TimelineDateInput :key="`${draftGeneration}:timeline-navigation`" :value="draft.scrollPosition" :date1904="snapshot?.date1904 ?? false" label="导航日期" aria-label="时间线导航日期" :disabled="textDisabled" :actions-disabled="settingsDisabled" @update:value="setTimelineNavigation" />
             <FormItem :label="null"><Checkbox :checked="draft.showSelectionLabel ?? true" :disabled="settingsDisabled" @update:checked="draft.showSelectionLabel = $event">显示选择标签</Checkbox></FormItem>
             <FormItem :label="null"><Checkbox :checked="draft.showTimeLevel ?? true" :disabled="settingsDisabled" @update:checked="draft.showTimeLevel = $event">显示时间级别</Checkbox></FormItem>
@@ -574,7 +575,7 @@ async function saveConnections(): Promise<void> {
           <FormItem class="slicer-number" layout="horizontal" label="垂直位置"><InputNumber v-model:value="draft.layout!.top" :min="0" :max="1000000" :precision="0" aria-label="垂直位置" :disabled="settingsDisabled || draft.lockedPosition" /></FormItem>
           <FormItem class="slicer-number" layout="horizontal" label="宽度"><InputNumber v-model:value="draft.layout!.width" :min="80" :max="100000" :precision="0" aria-label="宽度" :disabled="settingsDisabled || draft.lockedPosition" @change="updateSizeDimension('width', $event)" /></FormItem>
           <FormItem class="slicer-number" layout="horizontal" label="高度"><InputNumber v-model:value="draft.layout!.height" :min="48" :max="100000" :precision="0" aria-label="高度" :disabled="settingsDisabled || draft.lockedPosition" @change="updateSizeDimension('height', $event)" /></FormItem>
-          <FormItem label="锚定方式"><Select :value="draft.drawing?.anchorType ?? 'position'" :options="[
+          <FormItem label="锚定方式" :html-for="`${controlId}-anchor`"><Select :id="`${controlId}-anchor`" :value="draft.drawing?.anchorType ?? 'position'" :options="[
             { value: 'both', label: '随单元格移动并调整大小' },
             { value: 'position', label: '随单元格移动，不调整大小' },
             { value: 'none', label: '不随单元格移动或调整大小' },
@@ -591,7 +592,7 @@ async function saveConnections(): Promise<void> {
       </template>
       <Alert v-if="settingsValidationError" :title="settingsValidationError" type="warning" show-icon />
       <Alert v-if="error" :title="error" type="error" show-icon />
-      <div class="slicer-actions"><span /><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :loading="busy" :disabled="settingsDisabled || !settingsValid || !settingsDirty" @click="saveSettings">确定</Button></div>
+      <div class="slicer-actions"><span /><Button :disabled="composing" @click="close">取消</Button><Button type="primary" aria-label="确定" :loading="busy" :disabled="settingsDisabled || !settingsValid || !settingsDirty" @click="saveSettings">确定</Button></div>
     </Form>
   </Drawer>
 
@@ -601,17 +602,17 @@ async function saveConnections(): Promise<void> {
       <Alert v-if="connectionsStale" title="连接列表已过期，请重新读取后再保存。" type="warning" show-icon />
       <Alert v-if="connectionsError" :title="connectionsError" type="error" show-icon />
       <FormItem label="连接的报表">
-        <Checkbox.Group v-if="connectionsSnapshot" v-model:value="connectionKeys" class="slicer-connection-list" aria-label="连接的报表" :disabled="busy || connectionsLoading || connectionsStale || !setting?.canConfigure">
+        <CheckboxGroup v-if="connectionsSnapshot" v-model:value="connectionKeys" class="slicer-connection-list" aria-label="连接的报表" :disabled="busy || connectionsLoading || connectionsStale || !setting?.canConfigure">
           <Checkbox v-for="option in connectionsSnapshot.options" :key="slicerConnectionKey(option)" :value="slicerConnectionKey(option)">
             <span class="slicer-connection-name">{{ option.name }}</span><span class="slicer-connection-detail">{{ option.sheetName }} · {{ option.kind === 'ownedPivotChart' ? '透视图' : '数据透视表' }}</span>
           </Checkbox>
-        </Checkbox.Group>
+        </CheckboxGroup>
         <p v-if="connectionsSnapshot && !connectionsSnapshot.options.length" class="slicer-muted">当前工作簿没有兼容的报表。</p>
       </FormItem>
       <div class="slicer-actions">
         <Button html-type="button" :loading="connectionsLoading" :disabled="busy || connectionsLoading" @click="loadConnections">重新读取</Button><span />
         <Button html-type="button" @click="closeConnections">取消</Button>
-        <Button html-type="button" type="primary" :loading="busy" :disabled="busy || connectionsLoading || connectionsStale || !connectionsDirty || !setting?.canConfigure" @click="saveConnections">确定</Button>
+        <Button html-type="button" type="primary" aria-label="确定" :loading="busy" :disabled="busy || connectionsLoading || connectionsStale || !connectionsDirty || !setting?.canConfigure" @click="saveConnections">确定</Button>
       </div>
     </Form>
   </Modal>

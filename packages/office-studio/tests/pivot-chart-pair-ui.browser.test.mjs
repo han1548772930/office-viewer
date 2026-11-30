@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { pivotChartUIIds as ids } from './fixtures/pivot-chart-ui-fixture.mjs'
 
 // Independent paired-creation and presentation drafts reuse the real existing Ant/Canvas/Facade fixture.
@@ -10,14 +11,14 @@ import { pivotChartUIIds as ids } from './fixtures/pivot-chart-ui-fixture.mjs'
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-chart-pair-ui', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotChartUIFixture?.state().model.charts.length === 3)
@@ -28,7 +29,7 @@ afterEach(async () => {
 })
 afterAll(async () => { await browser?.close(); await server?.close() })
 const state = () => page.evaluate(() => window.pivotChartUIFixture.state())
-const dialog = () => page.getByRole('dialog', { name: '透视图', exact: true })
+const dialog = () => page.getByRole('dialog', { name: /^(?:数据)?透视图$/ })
 const create = paired => dialog().getByRole('button', { name: paired ? '同时创建透视表和透视图' : '创建透视图', exact: true })
 const apply = () => dialog().getByRole('button', { name: '应用透视图', exact: true })
 const dropdown = () => page.locator('.ant-select-dropdown:visible')
@@ -36,7 +37,7 @@ const report = (value, chartId) => value.model.charts.find(chart => chart.id ===
   ?? value.model.pivotTables.find(pivot => pivot.id === value.model.charts.find(chart => chart.id === chartId)?.pivotTableId)
 const sourceCells = value => value.model.sheets.find(sheet => sheet.id === ids.source).cells
 async function choose(name, label) {
-  await dialog().getByRole('combobox', { name, exact: true }).click(); await dropdown().getByText(label, { exact: true }).click()
+  await chooseAntSelect(page, dialog().getByRole('combobox', { name, exact: true }), label)
 }
 async function appearance() { await dialog().getByRole('tab', { name: '图表设置', exact: true }).click() }
 async function fieldsTab() { await dialog().getByRole('tab', { name: '字段', exact: true }).click() }
@@ -44,7 +45,7 @@ async function fresh(options = {}) {
   await page.evaluate(options => window.pivotChartUIFixture.mount({ existing: false, ...options }), options)
   await page.evaluate(() => window.pivotChartUIFixture.selectSourceRange())
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  const trigger = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '透视图', exact: true })
+  const trigger = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: /^(?:数据)?透视图$/ })
   await expect(trigger).toBeEnabled(); await trigger.click(); await expect(dialog()).toBeVisible()
   await choose('添加轴（类别）字段', 'Region'); await choose('添加值字段', 'Amount')
   for (const label of ['显示行总计', '显示列总计', '显示行小计', '显示列小计']) await dialog().getByRole('checkbox', { name: label, exact: true }).uncheck()
@@ -68,7 +69,7 @@ test.each(['classic', 'grid'].flatMap(variant => [false, true].map(paired => [va
     await fresh({ variant }); const before = await state()
     await dialog().getByRole('combobox', { name: '透视图创建方式', exact: true }).click()
     assert.deepEqual(await dropdown().locator('.ant-select-item-option-content').allTextContents(), ['仅创建透视图', '同时创建透视表和透视图'])
-    await dropdown().getByText(paired ? '同时创建透视表和透视图' : '仅创建透视图', { exact: true }).click()
+    await dropdown().getByText(paired ? '同时创建透视表和透视图' : '仅创建透视图', { exact: true }).filter({ visible: true }).click()
     if (paired) { await choose('配对透视表放置工作表', 'Dashboard'); await dialog().getByRole('textbox', { name: '配对透视表起始单元格', exact: true }).fill('B9') }
     await expect(create(paired)).toBeEnabled(); await create(paired).click(); await waitHistory(before.history.undo + 1)
     const after = await state(), chart = after.model.charts[0]
@@ -169,10 +170,14 @@ test('paired creation includes presentation choices and restores them through hi
   await fresh(); await pair(); await setControls(false, false); const before = await state()
   await expect(create(true)).toBeEnabled(); await create(true).click(); await waitHistory(before.history.undo + 1)
   const added = (await state()).model.charts[0]; assert.deepEqual(added.controls, { showFieldButtons: false, showExpandCollapseButtons: false })
-  await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect(dialog()).not.toBeVisible()
+  await dialog().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await expect(dialog()).not.toBeVisible()
   await page.evaluate(() => window.pivotChartUIFixture.undo()); assert.equal((await state()).model.charts.length, 0); assert.equal((await state()).model.pivotTables.length, 0)
   await page.evaluate(() => window.pivotChartUIFixture.redo()); assert.equal((await state()).model.pivotTables.length, 1)
+  assert.deepEqual((await state()).model.charts[0].controls, added.controls, 'paired controls after redo')
+  const publicSnapshot = await page.evaluate(() => window.pivotChartUIFixture.save())
+  assert.deepEqual(publicSnapshot.charts[0].controls, added.controls, 'paired controls in public save')
   await page.evaluate(() => window.pivotChartUIFixture.reopen()); await page.evaluate(chartId => window.pivotChartUIFixture.open(chartId), added.id)
+  assert.deepEqual((await state()).model.charts[0].controls, added.controls, 'paired controls after public reopen')
   await expect(dialog()).toBeVisible(); await appearance()
   await expect(dialog().getByRole('switch', { name: '显示字段按钮', exact: true })).not.toBeChecked()
   await expect(dialog().getByRole('switch', { name: '显示展开折叠按钮', exact: true })).not.toBeChecked()
@@ -196,7 +201,7 @@ test.each(['classic', 'grid'])('%s theme and synthetic anchor composition preser
 })
 
 test('closing an uncommitted paired draft leaves neither resource and returns to workbench Canvas focus', async () => {
-  await fresh(); await pair(); const before = await state(); await dialog().getByRole('button', { name: '关闭', exact: true }).click()
+  await fresh(); await pair(); const before = await state(); await dialog().getByRole('button', { name: /^关\s*闭$/ }).last().click()
   await expect(dialog()).not.toBeVisible(); await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
   assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
 })

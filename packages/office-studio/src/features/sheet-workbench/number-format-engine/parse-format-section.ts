@@ -134,7 +134,7 @@ function add(token: string | RenderToken, tokens: RenderToken[]): void {
     }
 }
 
-function isNumOp(token: FormatToken | undefined, activePattern: NumberPatternName): boolean {
+function isNumOp(token: FormatToken | undefined, activePattern: NumberPatternName): token is import('./types').FormatStringToken & { type: 'hash' | 'zero' | 'qmark' | 'digit' } {
     const type = token?.type;
     return (
         type === TOKEN_HASH ||
@@ -203,10 +203,9 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
 
     while (++index < inputTokens.length && !partOver) {
         const token = inputTokens[index];
-        const type = token.type || TOKEN_ERROR;
         patternSource += token.raw;
 
-        if (type === TOKEN_GENERAL) {
+        if (token.type === TOKEN_GENERAL) {
             part.general = true;
             add(token, outputTokens);
         } else if (isNumOp(token, currentPattern)) {
@@ -220,15 +219,15 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
                 lastNumberChunk = { type: currentPattern, num: token.value };
                 add(lastNumberChunk, outputTokens);
             }
-        } else if (type === TOKEN_PAREN) {
+        } else if (token.type === TOKEN_PAREN) {
             if (token.value === '(') {
                 part.parens = true;
             }
             add(token.value, outputTokens);
-        } else if (type === TOKEN_DIGIT) {
+        } else if (token.type === TOKEN_DIGIT) {
             // just print it
             add(token.value, outputTokens);
-        } else if (type === TOKEN_SLASH) {
+        } else if (token.type === TOKEN_SLASH) {
             // vulgar fractions
             haveSlash = true;
             const pattern = getNumberPattern(part, currentPattern);
@@ -250,12 +249,12 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
             } else {
                 add(token.value, outputTokens);
             }
-        } else if (type === TOKEN_COMMA) {
+        } else if (token.type === TOKEN_COMMA) {
             add(',', outputTokens);
-        } else if (type === TOKEN_SCALE) {
+        } else if (token.type === TOKEN_SCALE) {
             part.scale = 0.001 ** token.raw.length;
             part.scaleExponent = -3 * token.raw.length;
-        } else if (type === TOKEN_GROUP) {
+        } else if (token.type === TOKEN_GROUP) {
             if (currentPattern === 'int') {
                 part.grouping = true;
             }
@@ -263,17 +262,17 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
                 throw new SyntaxError('Cannot group denominator digits');
             }
             // else we just ignore it!
-        } else if (type === TOKEN_SPACE) {
+        } else if (token.type === TOKEN_SPACE) {
             add(token, outputTokens);
-        } else if (type === TOKEN_BREAK) {
+        } else if (token.type === TOKEN_BREAK) {
             partOver = true;
             break; // leave the ";" hanging
-        } else if (type === TOKEN_TEXT) {
+        } else if (token.type === TOKEN_TEXT) {
             part.text = true;
             add(token, outputTokens);
-        } else if (type === TOKEN_PLUS || type === TOKEN_MINUS) {
+        } else if (token.type === TOKEN_PLUS || token.type === TOKEN_MINUS) {
             add(token, outputTokens);
-        } else if (type === TOKEN_DURATION) {
+        } else if (token.type === TOKEN_DURATION) {
             // [h] [m] [s]
             const tokenValue = token.value.toLowerCase();
             const startsWith = tokenValue[0];
@@ -292,7 +291,7 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
             part.date = part.date | bit.size;
             dateChunks.push(bit);
             add(bit, outputTokens);
-        } else if (part.date && type === TOKEN_POINT && inputTokens[index + 1]?.type === TOKEN_ZERO) {
+        } else if (part.date && token.type === TOKEN_POINT && inputTokens[index + 1]?.type === TOKEN_ZERO) {
             // In locales where decimal symbol is set to "," Excel will expect
             // "," rather than a ".". The pattern must be re-localized first.
             let decimals = 1;
@@ -317,7 +316,7 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
                 decimals,
                 date: 1,
             }, outputTokens);
-        } else if (type === TOKEN_CALENDAR) {
+        } else if (token.type === TOKEN_CALENDAR) {
             // signal date system (ignored if defined with [$-xxx])
             if (!haveLocale) {
                 if (token.value === 'B2' || token.value === 'b2') {
@@ -327,7 +326,7 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
                     part.date_system = EPOCH_1900;
                 }
             }
-        } else if (type === TOKEN_DATETIME) {
+        } else if (token.type === TOKEN_DATETIME) {
             // hh:mm:ss YYYY-MM-DD
             const bit: IDateChunkToken = { type: '', size: 0, date: 1 };
             const value = token.value.toLowerCase();
@@ -410,17 +409,17 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
             part.date_eval = true;
             dateChunks.push(bit);
             add(bit, outputTokens);
-        } else if (type === TOKEN_AMPM) {
+        } else if (token.type === TOKEN_AMPM) {
             part.clock = 12;
             part.date = part.date | u_HOUR;
             part.date_eval = true;
             token.short = token.value === 'A/P';
             add(token, outputTokens);
-        } else if (type === TOKEN_STRING || type === TOKEN_ESCAPED || type === TOKEN_CHAR) {
+        } else if (token.type === TOKEN_STRING || token.type === TOKEN_ESCAPED || token.type === TOKEN_CHAR) {
             add(token.value, outputTokens);
-        } else if (type === TOKEN_CONDITION) {
+        } else if (token.type === TOKEN_CONDITION) {
             part.condition = [token.value[0], Number.parseFloat(token.value[1])];
-        } else if (type === TOKEN_LOCALE) {
+        } else if (token.type === TOKEN_LOCALE) {
             const bits = token.value.split('-');
             const code = bits.length < 2 ? '' : bits.slice(1).join('-');
 
@@ -442,7 +441,7 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
             }
 
             haveLocale = true; // ignore any B2 & B1 tokens
-        } else if (type === TOKEN_COLOR) {
+        } else if (token.type === TOKEN_COLOR) {
             const normalizedColor: string = token.value.toLowerCase();
             let color: string | number = normalizedColor;
             const colorMatch = /^color\s*(\d+)$/i.exec(normalizedColor);
@@ -450,30 +449,30 @@ export function parseFormatSection(inputTokens: FormatToken[]): ParsedFormatSect
                 color = Number.parseInt(colorMatch[1], 10);
             }
             part.color = color;
-        } else if (type === TOKEN_PERCENT) {
+        } else if (token.type === TOKEN_PERCENT) {
             part.scale = 100;
             part.scaleExponent = 2;
             part.percent = true;
             add('%', outputTokens);
-        } else if (type === TOKEN_POINT) {
+        } else if (token.type === TOKEN_POINT) {
             add(token, outputTokens);
             if (!part.date) {
                 part.dec_fractions = true;
                 currentPattern = 'frac';
             }
-        } else if (type === TOKEN_EXP) {
+        } else if (token.type === TOKEN_EXP) {
             part.exponential = true;
             part.exp_plus = token.value.includes('+');
             currentPattern = 'man';
             add({ type: 'exp', plus: part.exp_plus }, outputTokens);
-        } else if (type === TOKEN_SKIP || type === TOKEN_FILL) {
+        } else if (token.type === TOKEN_SKIP || token.type === TOKEN_FILL) {
             add(token, outputTokens);
-        } else if (type === TOKEN_DBNUM || type === TOKEN_NATNUM) {
+        } else if (token.type === TOKEN_DBNUM || token.type === TOKEN_NATNUM) {
             // Unsupported upstream numeric modifiers are deliberately ignored.
-        } else if (type === TOKEN_ERROR) {
+        } else if (token.type === TOKEN_ERROR) {
             throw new SyntaxError(`Illegal character: ${patternSource}`);
         } else {
-            throw new SyntaxError(`Unknown token ${type} in ${patternSource}`);
+            throw new SyntaxError(`Unknown token ${token.type} in ${patternSource}`);
         }
 
         // advance parser

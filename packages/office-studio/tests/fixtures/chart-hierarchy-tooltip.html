@@ -21,7 +21,9 @@ import '/packages/office-studio/src/style.css'
 // fixture is not the complete Workbench or a WebGPU/Office-file acceptance run.
 const surfaces = new Map(), originalRender = EChartsCanvasRenderer.prototype.render
 EChartsCanvasRenderer.prototype.render = function (id, ...args) {
-  const frame = originalRender.call(this, id, ...args)
+  let frame
+  try { frame = originalRender.call(this, id, ...args) }
+  catch (error) { console.error(error.stack); throw error }
   surfaces.set(id, { renderer: this, frame, instance: getInstanceByDom(frame.source) })
   return frame
 }

@@ -39,7 +39,7 @@ test('numeric Direction, mixed UI refs and Facade share one timed history with e
     for (const item of oldScene.objects.filter(object => selection.some(ref => ref.kind === object.ref.kind && ref.id === object.ref.id))) {
       const current = matrix(f, item.ref.kind, item.ref.id)
       assert.equal(current.e, item.geometry.matrix.e - 9); assert.equal(current.f, item.geometry.matrix.f + 1)
-      for (const name of ['a', 'b', 'c', 'd']) assert.equal(current[name], item.geometry.matrix[name])
+      for (const name of ['a', 'b', 'c', 'd']) assert.equal(current[name] + 0, item.geometry.matrix[name] + 0)
     }
     const after = json(f.book.save())
     assert.deepEqual(after.charts[0].size, before.charts[0].size); assert.deepEqual(after.charts[0].source, before.charts[0].source)

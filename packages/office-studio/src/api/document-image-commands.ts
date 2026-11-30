@@ -136,7 +136,8 @@ export function registerDocumentImageCommands(api: OfficeStudio): void {
       return document.executeCommand({ id: 'doc.command.arrange-images', imageIds: ids, zOrder: input.zOrder, ...(host ? { host } : {}) }, selection).changed
     }
     // Univer core ArrangeTypeEnum: forward=0, backward=1, front=2, back=3.
-    const arrange = (['forward', 'backward', 'front', 'back'] as const)[input.arrangeType ?? -1]
+    const types: readonly ('forward' | 'backward' | 'front' | 'back')[] = ['forward', 'backward', 'front', 'back']
+    const arrange = typeof input.arrangeType === 'number' ? types[input.arrangeType] : undefined
     if (!arrange) throw new TypeError('图片排列动作无效。')
     return document.executeCommand({ id: 'doc.command.arrange-images', imageIds: ids, arrange, ...(host ? { host } : {}) }, selection).changed
   })

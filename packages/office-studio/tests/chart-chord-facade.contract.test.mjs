@@ -155,7 +155,7 @@ test('invalid live mapping/style/type inputs preserve model, revision, history a
 test('worksheet edit protection blocks all eleven Chord operations and the direct chart command before Worker allocation', async () => {
   const {studio,workbook,sheet,chart}=await setup();let visitor
   try {
-    studio.executeCommandSync('sheet.command.add-worksheet-protection',{unitId:workbook.getId(),sheetId:sheet.getSheetId(),rule:{id:'chord-protection',permissionId:'chord-permission',unitType:'worksheet',ownerUserId:'owner',editState:'onlyMe',viewState:'othersCanView',allowedUserIds:[]}})
+    studio.executeCommandSync('sheet.command.add-worksheet-protection',{unitId:workbook.getId(),sheetId:sheet.getSheetId(),rule:{id:'chord-protection',permissionId:'chord-permission',unitType:'worksheet',ownerUserId:studio.currentUserId,editState:'onlyMe',viewState:'othersCanView',allowedUserIds:[]}})
     const compute=chartChordGoldenTransport();visitor=new api.OfficeStudio({workbook:json(workbook.save()),currentUserId:'visitor',computeClient:compute})
     const targetWorkbook=api.FOffice.newAPI(visitor).getActiveWorkbook(),target=targetWorkbook.getActiveSheet().getChartById(chart.getChartId())
     const before=json(target.getInfo()),history=visitor.editor.history.captureSavepoint(targetWorkbook.getId())

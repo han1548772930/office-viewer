@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { Alert, Button, ColorPicker, FormItem, Input, InputNumber, Select, Switch, theme } from 'antdv-next'
 import type { ChartConfig } from '../chart-engine'
 import type { ChartSettingControl } from '../chart-settings-controls'
@@ -8,10 +8,12 @@ import { validateChartColor } from '../chart-color'
 import { supportsChartExplicitGradient } from '../chart-gradient'
 import { resolveChartChordColor } from '../chart-chord-color'
 import ChartColorInput from './ChartColorInput.vue'
+import { chartNumberInput } from '../chart-number-input.ts'
 
 const props = defineProps<{ config: ChartConfig; controls: readonly ChartSettingControl[]; fields?: ChartSettingsField[]; categories?: string[]; fieldCount?: number; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
 const error = ref('')
+const fieldId = `chart-option-${useId()}`
 const { token } = theme.useToken()
 const visibleControls = computed(() => props.controls.filter(control => control.visible?.(props.config) !== false))
 
@@ -55,7 +57,7 @@ function setValue(control: ChartSettingControl, value: unknown): void {
     } else if (control.kind === 'chart-color') {
       if (value !== undefined) validateChartColor(value)
       control.write(config, value)
-    } else control.write(config, typeof value === 'string' && value !== '' ? value : undefined)
+    } else if (control.kind === 'text' || control.kind === 'color' || control.kind === 'select') control.write(config, typeof value === 'string' && value !== '' ? value : undefined)
     emit('update:config', config)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法更新图表配置。' }
 }
@@ -80,18 +82,18 @@ function resetValue(control: ChartSettingControl): void {
 
 <template>
   <div class="chart-option-fields">
-    <FormItem v-for="control in visibleControls" :key="control.key" :label="control.label" :extra="control.extra" :data-chart-option-key="control.key" :class="{ 'chart-option-color-field': control.kind === 'chart-color' }">
-      <Switch v-if="control.kind === 'switch'" :checked="control.read(config) ?? control.fallback ?? false" :aria-label="control.label" :disabled="disabled" @update:checked="setValue(control, $event)" />
-      <InputNumber v-else-if="control.kind === 'number'" :value="numericValue(control)" :min="control.min" :max="control.max" :step="control.step ?? (control.max === 1 ? 0.05 : 1)" :precision="control.precision" :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+    <FormItem v-for="control in visibleControls" :key="control.key" :label="control.label" :html-for="control.kind === 'color' || control.kind === 'chart-color' ? undefined : `${fieldId}-${control.key}`" :extra="control.extra" :data-chart-option-key="control.key" :class="{ 'chart-option-color-field': control.kind === 'chart-color' }">
+      <Switch v-if="control.kind === 'switch'" :id="`${fieldId}-${control.key}`" :checked="control.read(config) ?? control.fallback ?? false" :aria-label="control.label" :disabled="disabled" @update:checked="setValue(control, $event)" />
+      <InputNumber v-else-if="control.kind === 'number'" :id="`${fieldId}-${control.key}`" :value="chartNumberInput(numericValue(control))" :min="chartNumberInput(control.min)" :max="chartNumberInput(control.max)" string-mode :step="control.step ?? (control.max === 1 ? 0.05 : 1)" :precision="control.precision" :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
       <ColorPicker v-else-if="control.kind === 'color'" :value="colorValue(control)" format="hex" value-format="rgb" allow-clear show-text :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" @clear="setValue(control, undefined)" />
       <ChartColorInput v-else-if="control.kind === 'chart-color'" :value="control.read(config)" :fallback="control.fallback?.(config)" :label="control.label" :gradient-allowed="supportsChartExplicitGradient(config.type, control.target)" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <Input v-else-if="control.kind === 'text'" :value="textValue(control)" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <Select v-else-if="control.kind === 'select'" :value="textValue(control) ?? control.fallback" :options="control.choices" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <Select v-else-if="control.kind === 'multiselect'" :value="selectionValue(control)" :options="control.choices" mode="multiple" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <Select v-else-if="control.kind === 'field' && choices(control).length" :value="numericValue(control)" :options="choices(control)" allow-clear show-search :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <InputNumber v-else-if="control.kind === 'field'" :value="numericValue(control) === undefined ? undefined : numericValue(control)! + 1" :min="1" :max="fieldCount" :precision="0" :aria-label="control.label" placeholder="字段序号，从 1 开始" :disabled="disabled" @update:value="setIndex(control, $event)" />
-      <Select v-else-if="choices(control).length" :value="fieldList(control)" :options="choices(control)" mode="multiple" show-search :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
-      <Input v-else :value="fieldList(control).map(index => index + 1).join(', ')" :aria-label="control.label" placeholder="序号从 1 开始，用逗号分隔" :disabled="disabled" @update:value="setIndexes(control, $event)" />
+      <Input v-else-if="control.kind === 'text'" :id="`${fieldId}-${control.key}`" :value="textValue(control)" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <Select v-else-if="control.kind === 'select'" :id="`${fieldId}-${control.key}`" :value="textValue(control) ?? control.fallback" :options="control.choices" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <Select v-else-if="control.kind === 'multiselect'" :id="`${fieldId}-${control.key}`" :value="selectionValue(control)" :options="control.choices" mode="multiple" allow-clear :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <Select v-else-if="control.kind === 'field' && choices(control).length" :id="`${fieldId}-${control.key}`" :value="numericValue(control)" :options="choices(control)" allow-clear show-search :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <InputNumber v-else-if="control.kind === 'field'" :id="`${fieldId}-${control.key}`" :value="numericValue(control) === undefined ? undefined : numericValue(control)! + 1" :min="1" :max="fieldCount" :precision="0" :aria-label="control.label" placeholder="字段序号，从 1 开始" :disabled="disabled" @update:value="setIndex(control, $event)" />
+      <Select v-else-if="choices(control).length" :id="`${fieldId}-${control.key}`" :value="fieldList(control)" :options="choices(control)" mode="multiple" show-search :aria-label="control.label" :disabled="disabled" @update:value="setValue(control, $event)" />
+      <Input v-else :id="`${fieldId}-${control.key}`" :value="fieldList(control).map(index => index + 1).join(', ')" :aria-label="control.label" placeholder="序号从 1 开始，用逗号分隔" :disabled="disabled" @update:value="setIndexes(control, $event)" />
       <Button v-if="control.reset" type="link" size="small" class="chart-option-reset" :aria-label="`${control.label}恢复默认`" :disabled="disabled || control.canReset?.(config) === false" @click="resetValue(control)">{{ control.resetLabel ?? '恢复默认' }}</Button>
     </FormItem>
     <Alert v-if="error" type="error" :message="error" show-icon class="chart-field-error" />

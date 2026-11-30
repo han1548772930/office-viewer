@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Button, Collapse, CollapsePanel, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartConfig, ChartData } from '../chart-engine'
 import { chartColorControl, chartFillPatternControls, chartSeriesControls, colorControl, fieldControl, numberControl, selectControl, seriesStyleGroup, type ChartSettingControl } from '../chart-settings-controls'
@@ -14,6 +14,7 @@ import ChartOptionFields from './ChartOptionFields.vue'
 
 const props = defineProps<{ config: ChartConfig; fields: ChartSettingsField[]; sourceFields: ChartSettingsField[]; categories: string[]; data?: ChartData; routeSeriesTarget?: string; routeKey?: number; combination?: boolean; secondaryAxis?: boolean; horizontal?: boolean; scatter?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-series-${useId()}`
 const selectedTarget = ref<string>(), selectedPoint = ref<number>()
 const sampleError = ref<string>()
 const routeError = ref<string>()
@@ -27,7 +28,7 @@ function chooseRequestedTarget(items: ReturnType<typeof chartSeriesSettingTarget
       routeError.value = props.data ? '指定系列不存在或源名称重复，请重新定位系列。' : undefined
       return
     }
-    selectedTarget.value = match.value; requestedTarget = undefined; routeError.value = undefined
+    selectedTarget.value = match.value; routeError.value = undefined
   } else if (!items.some(item => item.value === selectedTarget.value)) selectedTarget.value = items.find(item => !item.disabled)?.value
 }
 watch(targets, chooseRequestedTarget, { immediate: true })
@@ -92,13 +93,13 @@ function resetPoint(): void {
 </script>
 
 <template>
-  <div data-chart-route-series :data-chart-selected-series="selectedTarget"><FormItem label="选择系列" extra="字段样式应用到该字段的全部分组，名称样式可单独设置一组。" :validate-status="routeError ? 'error' : undefined" :help="routeError"><Select v-model:value="selectedTarget" :options="targets" show-search option-filter-prop="label" aria-label="选择图表系列" :disabled="disabled" @update:value="selectSeries" /></FormItem></div>
+  <div data-chart-route-series :data-chart-selected-series="selectedTarget"><FormItem label="选择图表系列" :html-for="`${fieldId}-series`" extra="字段样式应用到该字段的全部分组，名称样式可单独设置一组。" :validate-status="routeError ? 'error' : undefined" :help="routeError"><Select :id="`${fieldId}-series`" v-model:value="selectedTarget" :options="targets" show-search option-filter-prop="label" aria-label="选择图表系列" :disabled="disabled" @update:value="selectSeries" /></FormItem></div>
   <ChartOptionFields :config="config" :controls="scatterControl" :fields="sourceFields" :disabled="disabled" @update:config="change" />
   <ChartOptionFields :config="config" :controls="controls" :disabled="disabled || target?.ambiguous" @update:config="change" />
   <Button v-if="target" :disabled="disabled" @click="resetSeries">恢复该系列默认样式</Button>
   <Collapse class="chart-point-settings">
     <CollapsePanel key="point" :header="config.type === 'boxplot' ? '单个原始样本' : '单个数据项目'">
-      <FormItem label="选择数据项目" :extra="config.type === 'boxplot' ? '选择一个原始样本；成为异常点时显示所设样式。' : undefined"><Select v-model:value="selectedPoint" :options="pointOptions" show-search option-filter-prop="label" allow-clear aria-label="选择数据项目" :disabled="disabled || target?.ambiguous" @update:value="sampleError = undefined" /></FormItem>
+      <FormItem label="选择数据项目" :html-for="`${fieldId}-point`" :extra="config.type === 'boxplot' ? '选择一个原始样本；成为异常点时显示所设样式。' : undefined"><Select :id="`${fieldId}-point`" v-model:value="selectedPoint" :options="pointOptions" show-search option-filter-prop="label" allow-clear aria-label="选择数据项目" :disabled="disabled || target?.ambiguous" @update:value="sampleError = undefined" /></FormItem>
       <FormItem :label="config.type === 'boxplot' ? '原始样本序号' : '数据项目序号'" :extra="config.type === 'boxplot' ? '输入样本序号，可定位长列表中的原始样本。' : '输入项目序号，可定位长列表中的数据项目。'" :validate-status="sampleError ? 'error' : undefined" :help="sampleError"><InputNumber :value="selectedPoint === undefined ? undefined : selectedPoint + 1" :min="1" :max="pointCount || undefined" :precision="0" :aria-label="config.type === 'boxplot' ? '原始样本序号' : '数据项目序号'" :disabled="disabled || target?.ambiguous || pointCount === 0" @update:value="selectPointNumber" /></FormItem>
       <ChartOptionFields :config="config" :controls="pointControls" :disabled="disabled || target?.ambiguous" @update:config="change" />
       <Button v-if="selectedPoint !== undefined" :disabled="disabled || target?.ambiguous" @click="resetPoint">恢复项目默认样式</Button>

@@ -11,6 +11,7 @@ export interface RibbonItem {
   id: string
   type: 'button' | 'select' | 'menu' | 'split'
   title: string
+  titleKey?: string
   tooltip?: string
   icon?: Component
   iconColor?: string

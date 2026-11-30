@@ -101,7 +101,7 @@ test.each(['inputCopies', 'inputBytes', 'outputCopies', 'outputBytes', 'rustBuff
 })
 
 test.each(['copy', 'transfer'])('the real client keeps %s ownership/copy/transfer accounting distinct from WASM boundary copies', async ownership => {
-  const worker = new WorkerPort(), client = new OfficeComputeClient({ workerFactory: () => worker }), input = task()
+  const worker = new WorkerPort(), client = new OfficeComputeClient({ wasmModuleUrl: new URL('../../../public/compute/office_compute.js', import.meta.url).href, workerFactory: () => worker }), input = task()
   try {
     const job = client.submit(input, { documentId: 'book', modelRevision: 4, ownership }); worker.ready()
     const request = worker.messages.find(message => message.type === 'run')
@@ -116,7 +116,7 @@ test.each(['copy', 'transfer'])('the real client keeps %s ownership/copy/transfe
 })
 
 test.each(['abort', 'revision', 'close'])('the actual client rejects %s while queued and cannot publish a late list window', async change => {
-  const worker = new WorkerPort(), client = new OfficeComputeClient({ workerFactory: () => worker }), controller = new AbortController()
+  const worker = new WorkerPort(), client = new OfficeComputeClient({ wasmModuleUrl: new URL('../../../public/compute/office_compute.js', import.meta.url).href, workerFactory: () => worker }), controller = new AbortController()
   try {
     const job = client.submit(task(), { documentId: 'book', modelRevision: 4, ownership: 'copy', signal: controller.signal })
     const rejection = assert.rejects(job.promise, error => error.code === (change === 'abort' ? 'COMPUTE_CANCELLED' : 'COMPUTE_STALE_RESULT'))

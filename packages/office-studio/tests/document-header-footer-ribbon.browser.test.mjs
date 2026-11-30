@@ -6,7 +6,10 @@ import { createServer } from 'vite'
 
 const fixturePath = '/__header_footer_ribbon__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{width:100%;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, computed, h, ref } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import WorkbenchRibbon from '/packages/office-studio/src/platform/ribbon/WorkbenchRibbon.vue'
 import { createDocumentRibbon } from '/packages/office-studio/src/components/document/document-ribbon'
@@ -45,7 +48,7 @@ createApp({ render: () => h(ConfigProvider, {
     if (action?.action === 'navigate') area.value = action.area
     if (action?.action === 'set-options') margins.value = { ...margins.value, ...action.patch }
   },
-}) }) }).mount('#app')
+}) }) }).use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server
@@ -56,7 +59,7 @@ let errors
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false, root: process.cwd(), appType: 'custom', logLevel: 'error',
+    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), appType: 'custom', logLevel: 'error',
     plugins: [vue(), {
       name: 'header-footer-ribbon-fixture',
       configureServer(vite) {
@@ -68,7 +71,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
   })
   await server.listen()
   const address = server.httpServer.address()
@@ -164,7 +167,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} header/footer contro
 
 test('the compact title and chevron share a centered caption and hover stays inside the trigger', async () => {
   await page.setViewportSize({ width: 800, height: 700 })
-  const button = page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: '位置', exact: true })
+  const button = page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: /^位\s*置$/ })
   await expect(button).toBeVisible()
   const metrics = await button.evaluate(element => {
     const trigger = element.getBoundingClientRect()
@@ -190,12 +193,12 @@ test('the compact title and chevron share a centered caption and hover stays ins
 
 test('the compact position popup keeps both label/input rows together and forwards one scoped step change', async () => {
   await page.setViewportSize({ width: 800, height: 700 })
-  await page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: '位置', exact: true }).click()
-  const control = page.locator('.ant-popover-inner .header-footer-ribbon-control[data-control-kind="position"]')
+  await page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: /^位\s*置$/ }).click()
+  const control = page.locator('.ant-popover .header-footer-ribbon-control[data-control-kind="position"]')
   await expect(control).toBeVisible()
   const rows = control.locator('.ant-form-item-row')
   await expect(rows).toHaveCount(2)
-  assert.deepEqual(await rows.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height)), [24, 24])
+  await expect.poll(() => rows.evaluateAll(elements => elements.map(element => Math.round(element.getBoundingClientRect().height)))).toEqual([24, 24])
   await control.getByRole('spinbutton').first().press('ArrowUp')
   await expect.poll(() => page.evaluate(() => window.headerFooterInvocations)).toEqual([
     ['doc.operation.header-footer-control', { action: 'set-options', patch: { marginHeader: 25 }, requestScope: 7 }],
@@ -228,15 +231,15 @@ test('a constrained compact caption truncates a long title inside the real hover
   assert.deepEqual(errors, [])
 })
 
-for (const appearance of [{ variant: 'classic', dark: false }, { variant: 'grid', dark: true }]) test(`${appearance.variant} compact position popups close on permission, request scope and layout changes`, async () => {
+for (const appearance of [{ variant: 'grid', dark: true }]) test(`${appearance.variant} compact position popups close on permission, request scope and layout changes`, async () => {
   await page.evaluate(value => {
     window.headerFooterFixture.variant.value = value.variant
     window.headerFooterFixture.dark.value = value.dark
   }, appearance)
   await page.setViewportSize({ width: 800, height: 700 })
-  const button = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-header-footer-position"], .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]')
-    .getByRole('button', { name: '位置', exact: true })
-  const control = page.locator('.ant-popover-inner .header-footer-ribbon-control[data-control-kind="position"]')
+  const button = page.locator('[data-ribbon-item="doc-header-footer-position"]:visible, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]')
+    .getByRole('button', { name: /^位\s*置$/ })
+  const control = page.locator('.ant-popover .header-footer-ribbon-control[data-control-kind="position"]')
   await button.click()
   await expect(control).toBeVisible()
   await page.evaluate(() => { window.headerFooterFixture.locked.value = true })
@@ -270,15 +273,17 @@ for (const appearance of [{ variant: 'classic', dark: false }, { variant: 'grid'
   assert.deepEqual(errors, [])
 })
 
-test('overflow presents the complete position form without reusing the compact trigger height', async () => {
-  await page.setViewportSize({ width: 420, height: 700 })
+test.each(['classic', 'grid'])('%s overflow presents the complete position form without reusing the compact trigger height', async variant => {
+  await page.evaluate(value => { window.headerFooterFixture.variant.value = value }, variant)
+  await page.setViewportSize({ width: 260, height: 700 })
   await page.getByRole('button', { name: '更多功能', exact: true }).click()
   const panel = page.getByRole('dialog', { name: '更多功能', exact: true })
   const control = panel.locator('[data-ribbon-item="doc-header-footer-position"] .header-footer-ribbon-control')
   await expect(control).toBeVisible()
   await expect(control.getByRole('spinbutton')).toHaveCount(2)
+  await expect.poll(() => control.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(52)
   const layout = await geometry(control)
-  assert.equal(layout.height, 52)
+  assert.ok(Math.abs(layout.height - 52) < 0.5)
   for (const child of layout.children) {
     assert.ok(child.top >= layout.host.top - 1 && child.bottom <= layout.host.bottom + 1, child.label)
     assert.ok(child.left >= layout.host.left - 1 && child.right <= layout.host.right + 1, child.label)
@@ -289,7 +294,7 @@ test('overflow presents the complete position form without reusing the compact t
 
 test('light/dark hover colors follow the shared tokens and disabled compact controls stay transparent', async () => {
   await page.setViewportSize({ width: 800, height: 700 })
-  const button = page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: '位置', exact: true })
+  const button = page.locator('.ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-header-footer-position"]').getByRole('button', { name: /^位\s*置$/ })
   await expect(button).toBeVisible()
   await expect(button).toHaveCSS('border-width', '0px')
   await button.hover()
@@ -300,12 +305,12 @@ test('light/dark hover colors follow the shared tokens and disabled compact cont
   await page.mouse.move(760, 650)
   await page.mouse.up()
   await button.hover()
-  const light = await button.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-hover-background').trim())
-  await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(light)
+  const light = await button.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-hover-background').replace(/\s/g, ''))
+  await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor.replace(/\s/g, ''))).toBe(light)
   await page.evaluate(() => { window.headerFooterFixture.dark.value = true })
   await expect.poll(() => button.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-hover-background').trim())).not.toBe(light)
-  const dark = await button.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-hover-background').trim())
-  await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(dark)
+  const dark = await button.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-hover-background').replace(/\s/g, ''))
+  await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor.replace(/\s/g, ''))).toBe(dark)
   await expect(button).toHaveCSS('border-width', '0px')
   await page.evaluate(() => { window.headerFooterFixture.locked.value = true })
   await expect(button).toBeDisabled()

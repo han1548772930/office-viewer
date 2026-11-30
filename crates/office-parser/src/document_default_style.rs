@@ -70,17 +70,53 @@ pub(crate) fn canonical_resource(xml: &str, expected: &str) -> Result<String, St
     String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
 }
 
+pub(crate) fn resolve_word_theme_colors(xml: &str, colors: &HashMap<String, String>) -> Result<String, String> {
+    fn resolve(node: &mut office_io_common::conditional_format_xml::Element, colors: &HashMap<String, String>) {
+        if node.is(WORD, "color") {
+            let key = node.attribute_ns(WORD, "themeColor").map(|key| match key { "dark1" => "dk1", "light1" => "lt1", "dark2" => "dk2", "light2" => "lt2", key => key });
+            if let Some(color) = key.and_then(|key| colors.get(key)).map(|color| color.trim_start_matches('#')).filter(|color| color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+                let tint = node.attribute_ns(WORD, "themeTint").and_then(|value| u8::from_str_radix(value, 16).ok());
+                let shade = node.attribute_ns(WORD, "themeShade").and_then(|value| u8::from_str_radix(value, 16).ok());
+                let value = (0..3).map(|index| {
+                    let mut channel = u8::from_str_radix(&color[index * 2..index * 2 + 2], 16).unwrap_or(0) as f64;
+                    if let Some(shade) = shade { channel *= shade as f64 / 255.0; }
+                    if let Some(tint) = tint { channel = 255.0 - (255.0 - channel) * tint as f64 / 255.0; }
+                    format!("{:02X}", channel.round().clamp(0.0, 255.0) as u8)
+                }).collect::<String>();
+                node.set_attr_ns(WORD, "w:val", value);
+            }
+        }
+        for child in &mut node.children { resolve(child, colors); }
+    }
+    let mut parsed = office_io_common::conditional_format_xml::parse(xml)?;
+    resolve(&mut parsed, colors); Ok(parsed.render())
+}
+
 pub(crate) fn read_document_style_sheet(source: Option<&DocumentOfficeSourcePayload>) -> Result<ParsedStyleSheet, String> {
     if let Some(error) = source.and_then(|source| source.resource_errors.first()) { return Err(error.clone()); }
-    let styles = source.and_then(|source| source.styles.as_ref()).map(|part| canonical_resource(&part.xml, "w:styles")).transpose()?
+    let mut styles = source.and_then(|source| source.styles.as_ref()).map(|part| canonical_resource(&part.xml, "w:styles")).transpose()?
         .unwrap_or_else(|| format!("<w:styles xmlns:w=\"{WORD}\"/>"));
+    let mut theme_colors = HashMap::new();
+    if let Some(theme) = source.and_then(|source| source.theme.as_ref()) {
+        let theme = office_io_common::conditional_format_xml::parse(&theme.xml)?;
+        if let Some(scheme) = theme.descendants("clrScheme").into_iter().find(|node| node.namespace == DRAWING) {
+            let colors = scheme.children.iter().filter_map(|entry| {
+                let color = entry.children.first()?;
+                let value = color.attribute_ns("", if color.name == "sysClr" { "lastClr" } else { "val" })?;
+                (value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| (entry.name.clone(), value.to_owned()))
+            }).collect::<HashMap<_, _>>();
+            styles = resolve_word_theme_colors(&styles, &colors)?;
+            theme_colors = colors;
+        }
+    }
     let mut parts = HashMap::new();
     parts.insert("word/styles.xml".into(), OoxmlPart { name: "word/styles.xml".into(), content: styles });
     if let Some(theme) = source.and_then(|source| source.theme.as_ref()) {
         parts.insert("word/theme/theme1.xml".into(), OoxmlPart { name: "word/theme/theme1.xml".into(), content: canonical_resource(&theme.xml, "a:theme")? });
     }
     // Only styles and theme are needed; do not reopen or clone the entire Office package.
-    Ok(parse_style_sheet(&OoxmlPackage { parts, binary_assets: HashMap::new(), warnings: Vec::new() }))
+    let mut sheet = parse_style_sheet(&OoxmlPackage { parts, binary_assets: HashMap::new(), warnings: Vec::new() });
+    sheet.theme_colors.extend(theme_colors); Ok(sheet)
 }
 
 pub(crate) fn read_document_default_style(source: Option<&DocumentOfficeSourcePayload>, wrap: &ParagraphWordWrap) -> Result<DocumentDefaultStylePayload, String> {
@@ -94,6 +130,19 @@ pub(crate) fn read_document_default_style(source: Option<&DocumentOfficeSourcePa
 mod tests {
     use super::*;
     use crate::model::DocumentOfficeXmlPartPayload;
+
+    #[test]
+    fn native_theme_tint_and_shade_resolve_for_computation_without_replacing_the_binding() {
+        let colors = HashMap::from([("accent1".to_owned(), "204060".to_owned())]);
+        for (effect, expected) in [("", "204060"), (" w:themeTint=\"80\"", "8F9FAF"), (" w:themeShade=\"80\"", "102030")] {
+            let original = format!("<w:rPr xmlns:w=\"{WORD}\"><w:color w:val=\"FF0000\" w:themeColor=\"accent1\"{effect}/></w:rPr>");
+            let resolved = resolve_word_theme_colors(&original, &colors).unwrap();
+            let parsed = office_io_common::conditional_format_xml::parse(&resolved).unwrap();
+            assert_eq!(parsed.children[0].attribute_ns(WORD, "val"), Some(expected));
+            assert_eq!(parsed.children[0].attribute_ns(WORD, "themeColor"), Some("accent1"));
+            assert!(original.contains("FF0000"));
+        }
+    }
 
     #[test]
     fn defaults_resolve_based_on_and_theme_fonts_without_changing_source_xml() {

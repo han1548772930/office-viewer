@@ -151,10 +151,10 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
 
     <Form v-else layout="horizontal" size="small" :colon="false" class="header-footer-ribbon-control__form" @submit.prevent>
       <FormItem label="页眉距顶端">
-        <InputNumber :value="state.marginHeader" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginHeader: Number($event ?? 0) })" />
+        <InputNumber :value="state.marginHeader" aria-label="页眉距顶端" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginHeader: Number($event ?? 0) })" />
       </FormItem>
       <FormItem label="页脚距底端">
-        <InputNumber :value="state.marginFooter" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginFooter: Number($event ?? 0) })" />
+        <InputNumber :value="state.marginFooter" aria-label="页脚距底端" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginFooter: Number($event ?? 0) })" />
       </FormItem>
     </Form>
   </div>

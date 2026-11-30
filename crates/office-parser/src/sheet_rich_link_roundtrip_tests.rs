@@ -84,3 +84,33 @@ fn external_cell_text_or_native_link_edits_leave_current_xlsx_content_authoritat
     assert_eq!(cells[1]["hyperlink"], "https://example.test/native-edit");
     assert!(cells[1]["richText"][0]["hyperlink"].is_null(), "external hyperlink relationship wins over outdated project metadata");
 }
+
+#[test]
+fn named_links_have_native_targets_and_runtime_unit_links_remain_guarded_author_data() {
+    let input = json!({"kind":"workbook", "metadata":{"definedNames":[
+        {"id":"report-name", "name":"Report", "refersTo":"Links!$B$2:$D$4"}
+    ]}, "sheets":[{"id":"links", "name":"Links", "cells":{
+        "A1":{"value":"Named report", "hyperlink":"#rangeid=report-name"},
+        "A2":{"value":"partial report", "richText":[
+            {"text":"partial "}, {"text":"report", "hyperlink":"#rangeid=report-name", "hyperlinkId":"named"}
+        ]},
+        "A3":{"value":"Remote", "hyperlink":"#gid=remote&range=B2&unitid=other-unit", "metadata":{"hyperlinkTooltip":"Open remote"}}
+    }}]});
+    let (bytes, warnings) = office_writer::export_xlsx_bytes(&input.to_string())
+        .expect("write native named links and author runtime targets");
+    let xml = worksheet(&bytes);
+    assert!(xml.contains("<hyperlink ref=\"A1\" location=\"Report\""),
+        "native Excel location uses the exported defined name, not the opaque runtime ID");
+    assert!(!xml.contains("<hyperlink ref=\"A3\""),
+        "a runtime unit ID cannot be misrepresented as an external file path");
+    assert!(warnings.iter().any(|warning| warning.code == "RICH_CELL_HYPERLINK_PROJECTION"),
+        "native projection limits remain visible to the export caller");
+    let data = parsed(&bytes);
+    let cells = data["payload"]["data"]["sheets"][0]["cells"].as_array().expect("parsed cells");
+    assert_eq!(cells[0]["hyperlink"], "#Report", "the native name remains the link target");
+    assert_eq!(cells[1]["richText"][1]["hyperlink"], "#Report", "the partial named span stays separate");
+    assert_eq!(cells[2]["richText"][0]["hyperlink"], "#gid=remote&range=B2&unitid=other-unit",
+        "the guarded author link can still navigate when its target unit is reopened");
+    assert_eq!(cells[2]["richText"][0]["hyperlinkTooltip"], "Open remote",
+        "the tooltip follows the preserved span");
+}

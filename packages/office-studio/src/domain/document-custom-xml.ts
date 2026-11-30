@@ -9,8 +9,12 @@ export const DOCUMENT_CUSTOM_XML_MAX_DEPTH = 128
 export const DOCUMENT_CUSTOM_XML_MAX_XPATH_LENGTH = 8192
 
 export class DocumentCustomXmlError extends Error {
-  constructor(readonly code: string, message: string, readonly details?: string) {
+  readonly code: string;
+  readonly details?: string;
+  constructor(code: string, message: string, details?: string) {
     super(message)
+    this.code = code; this.details = details;
+    
     this.name = 'DocumentCustomXmlError'
   }
 }

@@ -64,7 +64,7 @@ export function registerSheetDefaultStyleCommands(api: OfficeStudio): Disposable
         else next[input.index!] = style!
         target[key] = Object.keys(next).length ? next : undefined
       }
-    }, { recalculate: false })
+    })
   }))
   return { dispose: () => registrations.forEach(item => item.dispose()) }
 }

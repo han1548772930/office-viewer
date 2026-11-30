@@ -10,6 +10,7 @@ import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/doc
 import type { LatexFormula, LatexFormulaMode } from './latex-types'
 import { readLatexNativeSource } from './latex-types'
 import { compileDocumentMath } from './latex-mathjax'
+import { assertLatexFormulaSource } from './latex-parser'
 export type { LatexFormula, LatexFormulaMode, LatexNode, LatexTextStyle, LatexAccent, LatexMetrics, LatexPrimitive, LatexLayout } from './latex-types'
 export { assertLatexFormulaSource, LatexFormulaError, parseLatexFormula } from './latex-parser'
 export { layoutLatexFormula, latexFormulaDrawCommands, type LatexLayoutOptions } from './latex-layout'
@@ -122,6 +123,7 @@ export function assertLatexFormulaSelectionEditable(model: DocumentModel, select
 }
 
 export function updateLatexFormula(model: DocumentModel, runId: string, latex: string): boolean {
+  assertLatexFormulaSource(latex)
   const item = getLatexFormulas(model).find(item => item.runId === runId)
   if (!item) return false
   assertLatexFormulaSelectionEditable(model, { anchor: { ...item.target, offset: item.startOffset }, focus: { ...item.target, offset: item.endOffset } })

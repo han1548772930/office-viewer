@@ -41,7 +41,7 @@ function decode(value: string): Uint8Array {
 }
 async function digest(bytes: Uint8Array): Promise<string> {
   if (!globalThis.crypto?.subtle) throw new DocumentFontAssetError('DOC_FONT_PLATFORM', '字体资源需要浏览器 SHA-256 支持。')
-  const value = await crypto.subtle.digest('SHA-256', bytes)
+  const value = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer)
   return Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 export async function createDocumentFontAsset(bytes: Uint8Array, family: string, options: Partial<Pick<DocumentFontAsset, 'weight' | 'style' | 'faceIndex' | 'features' | 'variations' | 'language'>> = {}): Promise<DocumentFontAsset> {
@@ -77,7 +77,10 @@ export class DocumentFontRegistry {
   private generation = 0
   private active?: AbortController
   private disposed = false
-  constructor(private readonly host: Document) {}
+  private readonly host: Document;
+  constructor(host: Document) {
+    this.host = host;
+    }
   async prepare(model: DocumentModel, options: DocumentFontPreparationOptions = {}): Promise<DocumentLoadedFontSet> {
     assertCurrent(options)
     if (this.disposed || !this.host.fonts) throw new DocumentFontAssetError('DOC_FONT_PLATFORM', '文档字体宿主不可用或已释放。')
@@ -109,7 +112,7 @@ export class DocumentFontRegistry {
         families.set(familyKey, cssFamily)
         const faceBytes = extractDocumentFontFace(input, asset.faceIndex), Font = this.host.defaultView?.FontFace ?? globalThis.FontFace
         if (!Font) throw new DocumentFontAssetError('DOC_FONT_PLATFORM', '浏览器不支持文档字体加载。')
-        const face = new Font(cssFamily, faceBytes,
+        const face = new Font(cssFamily, new Uint8Array(faceBytes).buffer,
           { style: asset.style, weight: String(asset.weight), ...(asset.variations?.length ? { variationSettings: asset.variations.map(value => `"${value.tag}" ${value.value}`).join(', ') } : {}) })
         await waitForFontPreparation(face.load(), options); assertCurrent(options)
         loaded = { asset, bytes: faceBytes, face, cssFamily }; stagedBytes += faceBytes.byteLength

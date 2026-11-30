@@ -95,6 +95,15 @@ test('the seven catalog groups cover every recorded family and actual sequence w
   }
 })
 
+test('changing a chosen skin tone retains its family DOM key and variant focus target', () => {
+  const normal = characters.documentEmojiItem(characters.documentEmojiVariant('🤝'), undefined, 'search')
+  const uniform = characters.documentEmojiItem(characters.documentEmojiVariant('🤝🏽'), undefined, 'search')
+  const mixed = characters.documentEmojiItem(characters.documentEmojiVariant('🫱🏻‍🫲🏿'), undefined, 'search')
+  assert.equal(normal.key, uniform.key); assert.equal(uniform.key, mixed.key)
+  assert.notEqual(mixed.key, characters.documentEmojiItem(characters.documentEmojiVariant('🫱🏻‍🫲🏿'), undefined, 'recent').key)
+  assert.equal(mixed.value, '🫱🏻‍🫲🏿'); assert.ok(mixed.variants.some(item => item.emoji === '🤝🏽'))
+})
+
 test('uniform tones always select an existing family sequence and the full mixed-tone list stays available', () => {
   const known = new Set(characters.documentEmojiVariants().map(item => item.emoji))
   for (const family of characters.documentEmojiFamilies()) for (const tone of catalog.DOCUMENT_EMOJI_SKIN_TONES) {

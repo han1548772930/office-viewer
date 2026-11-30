@@ -28,7 +28,7 @@ fn paragraph_style(raw: &Value) -> Value {
 fn editable_model(payload: &DocumentPayload) -> Value {
     let data = serde_json::to_value(payload).unwrap();
     let defaults = json!({ "version": 1, "text": text_style(&data["defaultStyle"]["text"]), "paragraph": paragraph_style(&data["defaultStyle"]["paragraph"]) });
-    let blocks = data["blocks"].as_array().unwrap().iter().filter(|block| block["type"] == "paragraph").enumerate().map(|(index, raw)| {
+    let blocks = data["blocks"].as_array().unwrap().iter().filter(|block| block["details"]["kind"] == "paragraph" && block["sourceRefs"].as_array().is_none_or(|refs| refs.iter().all(|reference| reference["story"] == "body"))).enumerate().map(|(index, raw)| {
         let inlines = raw["details"]["inlines"].as_array().unwrap();
         let runs = inlines.iter().enumerate().map(|(run_index, inline)| {
             let mut run = text_style(&inline["style"]);
@@ -53,7 +53,7 @@ fn exported_origins(bytes: &[u8]) -> Vec<DocumentOfficeSourceOriginPayload> {
 
 fn two_docx_rounds(payload: DocumentPayload) {
     let original = payload.office_source.as_ref().unwrap().origin.as_ref().unwrap().clone();
-    let expected_texts = payload.document.blocks.iter().filter(|block| !block.content.is_empty()).map(|block| block.content.clone()).collect::<Vec<_>>();
+    let expected_texts = payload.document.blocks.iter().filter(|block| !block.content.is_empty() && block.source_refs.iter().all(|reference| reference.story == "body")).map(|block| block.content.clone()).collect::<Vec<_>>();
     let expected_size = payload.default_style.as_ref().unwrap().text.as_ref().unwrap().font_size_pt;
     let mut model = editable_model(&payload);
     for _ in 0..2 {
@@ -67,7 +67,7 @@ fn two_docx_rounds(payload: DocumentPayload) {
         assert_eq!(source.legacy_origins, [original.clone()]);
         assert!(source.styles.as_ref().unwrap().xml.contains("w:styles"));
         assert_eq!(reopened.default_style.as_ref().unwrap().text.as_ref().unwrap().font_size_pt, expected_size);
-        assert_eq!(reopened.document.blocks.iter().filter(|block| !block.content.is_empty()).map(|block| block.content.clone()).collect::<Vec<_>>(), expected_texts);
+        assert_eq!(reopened.document.blocks.iter().filter(|block| !block.content.is_empty() && block.source_refs.iter().all(|reference| reference.story == "body")).map(|block| block.content.clone()).collect::<Vec<_>>(), expected_texts);
         model = editable_model(&reopened);
     }
 }

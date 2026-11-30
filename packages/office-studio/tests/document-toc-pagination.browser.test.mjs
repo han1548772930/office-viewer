@@ -8,7 +8,10 @@ import vue from '@vitejs/plugin-vue'
 // notifications verify lifecycle wiring; they do not claim real font/IME coverage.
 const fixturePath = '/__document-toc-pagination__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -52,38 +55,38 @@ const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: da
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.undo(), onRedo: () => api.redo(),
   }) : null }),
 }) })
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { stop(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'toc-pagination-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a fixture port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect.poll(() => page.evaluate(() => window.tocFixture?.ready())).toBe(true)
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { await page?.close() })
 
 test.each(['classic', 'grid'])('the %s automatic TOC menu reflows real page labels in one undo entry', async variant => {
   await page.evaluate(value => window.tocFixture.appearance(value === 'grid', value), variant)
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.getByRole('button', { name: '插入目录', exact: true }).click()
   await page.getByRole('menuitem', { name: '自动目录', exact: true }).click()
   assert.equal((await page.evaluate(() => window.tocFixture.settle())).status, 'settled')
@@ -125,8 +128,8 @@ test.each(['classic', 'grid'])('the %s update dialog and remove command share th
   await page.getByRole('button', { name: '更新目录', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '更新目录', exact: true })
   await dialog.getByRole('combobox').click()
-  await page.getByRole('option', { name: '更新整个目录', exact: true }).click()
-  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: /^更新整个目录$/ }).click()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(dialog).toBeHidden()
   assert.equal((await page.evaluate(() => window.tocFixture.settle())).status, 'settled')
   await expect.poll(() => page.evaluate(() => window.tocFixture.tocText()[0]?.startsWith('新标题 '))).toBe(true)
@@ -150,7 +153,7 @@ test('the fixed public dialog operation opens the Ant dialog and releases its ow
   assert.equal(await page.evaluate(() => window.tocFixture.openDialog()), true)
   const dialog = page.getByRole('dialog', { name: '更新目录', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden()
   assert.deepEqual(await page.evaluate(() => window.tocFixture.history()), before)
   await page.evaluate(() => window.tocFixture.show(false))

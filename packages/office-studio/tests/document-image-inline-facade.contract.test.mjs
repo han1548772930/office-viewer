@@ -110,14 +110,16 @@ test('header and note atom images keep separate segment commands, source ranges 
   const noteParagraph = paragraph('note-p'); noteParagraph.runs = [modelUtils.createRun('N'), atom('note-image')]
   const noteId = document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [noteParagraph], runs: [], paragraphs: [], metadata: {} }))
   assert.ok(segmentId); assert.ok(noteId)
+  const noteImageId = document.getImages(noteId)[0].getId()
+  assert.notEqual(noteImageId, 'note-image')
   assert.equal(document.getImage('header-image', segmentId).setFlipX(true), true)
-  assert.equal(document.getImage('note-image', noteId).setFlipY(true), true)
+  assert.equal(document.getImage(noteImageId, noteId).setFlipY(true), true)
   assert.equal(document.getImage('header-image'), null)
   assert.throws(() => studio.executeCommandSync(commands.DOCUMENT_IMAGE_PUBLIC_COMMANDS.transform, { unitId: document.id, segmentId,
-    drawings: [{ drawingId: 'note-image', key: 'flipX', value: true }] }))
+    drawings: [{ drawingId: noteImageId, key: 'flipX', value: true }] }))
   const reopened = open(copy(document.save())).document
   assert.equal(reopened.getImage('header-image', segmentId).getFlipX(), true)
-  assert.equal(reopened.getImage('note-image', noteId).getFlipY(), true)
+  assert.equal(reopened.getImage(noteImageId, noteId).getFlipY(), true)
   assert.equal(reopened.getImage('body-image').getFlipX(), false)
   assert.equal(imageModel.documentImageEntries(reopened.getSegmentModel(segmentId))[0].inline.startOffset, 1)
 })

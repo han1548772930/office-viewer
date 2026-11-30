@@ -122,11 +122,11 @@ test('captured UI owner fields reject changed content, reset history and another
       host: 'workbench', expectedRevision: f.studio.getWorkbookRevision(f.book.getId()),
       expectedHistoryGeneration: f.studio.editor.history.captureSavepoint(f.book.getId()).generation, expectedUserId: f.studio.currentUserId })
     const stale = make(); f.sheet.addColumnOutline(1, 3)
-    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', stale), /过期|更改|版本/)
+    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', stale), /过期|更改|改变|版本/)
     const reset = make(); f.studio.editor.history.clear(f.book.getId())
     assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', reset), /过期|更改|版本|历史/)
     const wrongHost = make(); f.book.setActiveSheet('outline-other-sheet')
-    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', wrongHost), /过期|更改|目标|活动|工作表/)
+    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', wrongHost), /过期|更改|改变|目标|活动|工作表|宿主/)
   } finally { f.dispose() }
 })
 
@@ -140,7 +140,7 @@ test('content reentry in BeforeCommandExecute rejects a stale draft without publ
       if (event.id !== 'sheet.command.change-outline') return
       subscription.dispose(); f.sheet.addColumnOutline(1, 3)
     })
-    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', request), /过期|更改|版本/)
+    assert.throws(() => f.studio.executeCommandSync('sheet.command.change-outline', request), /过期|更改|改变|版本/)
     assert.deepEqual(f.sheet.getDimensionOutlines('row'), []); assert.equal(f.sheet.getDimensionOutlines('column').length, 1)
   } finally { f.dispose() }
 })

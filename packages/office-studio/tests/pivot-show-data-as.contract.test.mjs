@@ -208,12 +208,12 @@ test('moving values to rows preserves show rules and original drill-down source 
   assert.equal(getPivotShowDataAs(report(workbook), 'amount-value').type, 'percentOfGrandTotal')
 })
 
-test('base-item query returns actual grouped labels and remains distinct from raw label-filter members', () => {
+test('base-item and configured checklist queries return the actual grouped labels', () => {
   const workbook = pivotShowDataAsWorkbook()
   edit(workbook, { type: 'setManualGroups', fieldId: 'product-label', groups: [{ name: 'Mix', members: ['A', 'B'] }] })
   assert.deepEqual(getPivotShowDataAsBaseItems(workbook, report(workbook), 'product-label'), ['Mix', 'C', 'D'])
   assert.deepEqual(getPivotChartShowDataAsBaseItems(workbook, chart(workbook), 'product-data'), ['Mix', 'C', 'D'])
-  assert.deepEqual(getPivotChartFieldItems(workbook, chart(workbook), 'product-data'), ['A', 'B', 'C', 'D'])
+  assert.deepEqual(getPivotChartFieldItems(workbook, chart(workbook), 'product-data'), ['Mix', 'C', 'D'])
   set(workbook, rule('percentOf', 'product-label', 'Mix'))
   const before = clone(workbook); assert.throws(() => set(workbook, rule('percentOf', 'product-label', 'A')), invalid); assert.deepEqual(workbook, before)
 })
@@ -340,7 +340,7 @@ test('normalizer accepts only meaningful base parameters and resolves member sou
   const workbook = pivotShowDataAsWorkbook(), current = report(workbook), before = clone(current)
   assert.deepEqual(normalizePivotShowDataAs(current, rule('runningTotal', 'product-data')), rule('runningTotal', 'product-label'))
   assert.equal(normalizePivotShowDataAs(current, rule('normal')), undefined)
-  assert.throws(() => normalizePivotShowDataAs(current, rule('percentOf', 'product-label', '1'), () => [1, '1']))
+  assert.deepEqual(normalizePivotShowDataAs(current, rule('percentOf', 'product-label', '1'), () => [1, '1']), rule('percentOf', 'product-label', '1'))
   assert.deepEqual(current, before)
 })
 
@@ -360,7 +360,7 @@ test('linked output conflict rolls back a combined show-rule/field expansion and
 })
 
 test('snapshot reopening retains independent show rules without source or getter aliases', () => {
-  const workbook = pivotShowDataAsWorkbook(); set(workbook, rule('percentDifferenceFrom', 'product-label', 'B'))
+  const workbook = workbookFromInput(pivotShowDataAsWorkbook()); set(workbook, rule('percentDifferenceFrom', 'product-label', 'B'))
   const saved = JSON.parse(JSON.stringify(workbook)), reopened = workbookFromInput(saved), read = getPivotShowDataAs(report(reopened), 'amount-value')
   assert.deepEqual(read, rule('percentDifferenceFrom', 'product-label', 'B')); close(valueAt(reopened), -2 / 3)
   read.baseItem = 'A'; assert.equal(getPivotShowDataAs(report(reopened), 'amount-value').baseItem, 'B')

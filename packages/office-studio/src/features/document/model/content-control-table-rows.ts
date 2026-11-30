@@ -260,6 +260,7 @@ export function reanchorDocumentContentControlTableRows(model: DocumentModel, co
 export function reconcileDocumentContentControlTableRows(before: DocumentModel, after: DocumentModel): void {
   const previous = new Map(before.contentControls?.filter(control => control.tableRowRange).map(control => [control.id, control]))
   const removing = new Set<string>()
+  const contentChecks: DocumentContentControl[] = []
   for (const control of after.contentControls ?? []) {
     if (!control.tableRowRange) continue
     const source = previous.get(control.id), block = findDocumentBlock(after, control.tableRowRange.tableId), table = block && tableForBlock(block)
@@ -282,7 +283,7 @@ export function reconcileDocumentContentControlTableRows(before: DocumentModel, 
     reanchorDocumentContentControlTableRows(after, control)
     if (source?.tableRowRange && ['contentLocked', 'sdtContentLocked'].includes(source.lock ?? '')
       && documentContentControlTableRowContentSignature(before, source.tableRowRange) !== documentContentControlTableRowContentSignature(after, control.tableRowRange)) {
-      if (!documentContentControlGroupEditAllowed(before, after, source)) throw new RangeError('表格编辑不能改变锁定的内容控件行内容。')
+      contentChecks.push(source)
     }
     if (source?.type === 'repeatingSection' && source.repeatingSection?.doNotAllowInsertDelete
       && JSON.stringify(source.tableRowRange?.rowIds) !== JSON.stringify(control.tableRowRange.rowIds)) throw new RangeError('此重复节禁止通过表格命令增加或删除项目行。')
@@ -299,4 +300,10 @@ export function reconcileDocumentContentControlTableRows(before: DocumentModel, 
     if (control && ['controlLocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(control.lock ?? '')) throw new RangeError('表格编辑不能移除锁定的内容控件行范围。')
   }
   if (removing.size) after.contentControls = after.contentControls?.filter(control => !removing.has(control.id))
+  // Every child must first receive its current row and fallback geometry. A
+  // group can otherwise inspect a descendant whose deleted rows are still in
+  // its range and reject a valid repeating-item deletion.
+  for (const source of contentChecks) {
+    if (!documentContentControlGroupEditAllowed(before, after, source)) throw new RangeError('表格编辑不能改变锁定的内容控件行内容。')
+  }
 }

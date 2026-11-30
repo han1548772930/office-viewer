@@ -6,9 +6,12 @@ import { normalizeSheetImageResource } from '../sheet-images/sheet-image-model.t
 export const SHEET_SHAPE_MAX_BYTES = 32 * 1024 * 1024
 export const SHEET_SHAPE_MAX_OBJECTS = 10000
 export class SheetShapeError extends Error {
-  constructor(readonly code: string, message: string) { super(`${code}: ${message}`); this.name = 'SheetShapeError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(`${code}: ${message}`);
+    this.code = code;
+     this.name = 'SheetShapeError' }
 }
-const fail = (message = '形状数据无效。'): never => { throw new SheetShapeError('SHEET_SHAPE_INVALID', message) }
+function fail(message = '形状数据无效。'): never { throw new SheetShapeError('SHEET_SHAPE_INVALID', message) }
 type RecordValue = Record<string, unknown>
 export function assertSheetShapeJson(value: unknown): void {
   let nodes = 0, bytes = 0; const active = new Set<object>()
@@ -229,7 +232,7 @@ function legacyData(value: RecordValue): SheetShapeData | undefined {
   if (value.style === undefined && value.text === undefined) return undefined
   const result: SheetShapeData = { version: 1 }, style = value.style && typeof value.style === 'object' ? value.style as RecordValue : {}
   const resolveColor = (value: unknown) => typeof value === 'string' ? value : value && typeof value === 'object' && 'color' in value && typeof value.color === 'string' ? value.color : undefined
-  const color = resolveColor(style.fill ?? style.background), stroke = resolveColor(style.stroke ?? style.color)
+  const color = resolveColor(style.fill ?? style.background), stroke = resolveColor(style.stroke ?? style.line ?? style.color)
   if (color) result.fill = color === 'none' ? { kind: 'none' } : { kind: 'solid', color, ...(typeof style.opacity === 'number' ? { opacity: style.opacity } : {}) }
   if (stroke) result.stroke = { fill: stroke === 'none' ? { kind: 'none' } : { kind: 'solid', color: stroke }, width: typeof style.strokeWidth === 'number' ? style.strokeWidth : 1 }
   if (value.text !== undefined) {

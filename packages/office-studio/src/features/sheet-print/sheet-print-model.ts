@@ -16,9 +16,12 @@ export const SHEET_PRINT_DEFAULT_LAYOUT: Readonly<SheetPrintLayoutConfig> = Obje
 export const SHEET_PRINT_DEFAULT_RENDER: Readonly<SheetPrintRenderConfig> = Object.freeze<SheetPrintRenderConfig>({ gridlines: true, hAlign: 'Middle', vAlign: 'Start', headerFooter: [],
   headerFooterSetting: { ...SHEET_PRINT_EMPTY_HEADER_FOOTER }, isCustomHeaderFooter: false, rowColumnHeadings: false, includeHiddenRows: false, includeHiddenColumns: false })
 export class SheetPrintError extends Error {
-  constructor(readonly code: string, message: string) { super(`${code}: ${message}`); this.name = 'SheetPrintError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(`${code}: ${message}`);
+    this.code = code;
+     this.name = 'SheetPrintError' }
 }
-const invalid = (message = '打印设置无效。'): never => { throw new SheetPrintError('SHEET_PRINT_INVALID', message) }
+function invalid(message = '打印设置无效。'): never { throw new SheetPrintError('SHEET_PRINT_INVALID', message) }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 function object(value: unknown, allowed?: readonly string[]): asserts value is Record<string, unknown> {
   if (!record(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value)) || Object.getOwnPropertySymbols(value).length

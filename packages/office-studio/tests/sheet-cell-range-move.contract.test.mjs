@@ -122,11 +122,12 @@ test('references moved beyond the worksheet bounds become reference errors', () 
 })
 
 test('protected ranges anywhere in the trailing move band reject each direction before changing data', () => {
-  const protectedSheet = sheet({ rangeProtectionRules: [{ ranges: [{ startRow: 0, endRow: 0, startCol: 3, endCol: 3 }] }], cells: { B1: { value: 'keep' } } })
+  const protection = { id: 'locked', permissionId: 'locked', ownerUserId: 'owner', editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [] }
+  const protectedSheet = sheet({ rangeProtectionRules: [{ ...protection, ranges: [{ startRow: 0, endRow: 0, startCol: 3, endCol: 3 }] }], cells: { B1: { value: 'keep' } } })
   for (const direction of ['right', 'left']) assert.equal(moveSheetCellRange(protectedSheet, range(0, 1, 0, 1), direction).status, 'invalid')
-  const vertical = sheet({ rangeProtectionRules: [{ ranges: [{ startRow: 3, endRow: 3, startCol: 1, endCol: 1 }] }] })
+  const vertical = sheet({ rangeProtectionRules: [{ ...protection, ranges: [{ startRow: 3, endRow: 3, startCol: 1, endCol: 1 }] }] })
   for (const direction of ['down', 'up']) assert.equal(moveSheetCellRange(vertical, range(0, 1, 0, 1), direction).status, 'invalid')
-  const beyondCanvas = sheet({ rangeProtectionRules: [{ ranges: [{ startRow: 0, endRow: 0, startCol: 100, endCol: 100 }] }] })
+  const beyondCanvas = sheet({ rangeProtectionRules: [{ ...protection, ranges: [{ startRow: 0, endRow: 0, startCol: 100, endCol: 100 }] }] })
   assert.equal(moveSheetCellRange(beyondCanvas, range(0, 1, 0, 1), 'right').status, 'invalid')
   assert.equal(moveSheetCellRange(protectedSheet, range(1, 1, 1, 1), 'right').status, 'applied')
   assert.equal(protectedSheet.cells.B1.value, 'keep')

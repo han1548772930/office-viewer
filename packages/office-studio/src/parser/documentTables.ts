@@ -201,8 +201,8 @@ function authoredTypes(value: unknown, count: number): Record<number, DocumentTa
   if (value === undefined || value === null) return undefined
   if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('文档表格列类型集合无效')
   const result: Record<number, DocumentTableColumnTypeConfig> = {}
-  for (const [column, value] of Object.entries(value)) {
-    const index = Number(column), raw = record(value)
+  for (const [column, entry] of Object.entries(value)) {
+    const index = Number(column), raw = record(entry)
     if (!Number.isSafeInteger(index) || index < 0 || index >= count || String(index) !== column) throw new RangeError('文档表格列类型超出逻辑网格')
     const type = raw.type
     if (type !== 'text' && type !== 'number' && type !== 'date' && type !== 'checkbox' && type !== 'dropdown') throw new TypeError('文档表格列类型无效')

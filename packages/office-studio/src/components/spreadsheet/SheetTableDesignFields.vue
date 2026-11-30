@@ -44,11 +44,11 @@ function update(patch: Partial<SheetTableDesignColumnInput>): void {
     <FormItem :label="null"><Checkbox :checked="modelValue.showRowStripes !== false" :disabled="disabled" @update:checked="toggle('showRowStripes', $event)">表格交替行底纹</Checkbox></FormItem>
     <FormItem :label="null"><Checkbox :checked="modelValue.showColumnStripes === true" :disabled="disabled" @update:checked="toggle('showColumnStripes', $event)">表格交替列底纹</Checkbox></FormItem>
     <template v-if="totals">
-      <FormItem label="汇总字段"><Select v-model:value="selectedColumn" :options="columns" :disabled="disabled" aria-label="汇总字段" /></FormItem>
-      <FormItem label="汇总方式"><Select :value="current.function" :options="options" :disabled="disabled" aria-label="汇总方式" @update:value="update({ function: $event })" /></FormItem>
-      <FormItem v-if="current.function === 'custom'" label="汇总公式"><Input.TextArea :value="current.formula ?? ''" :rows="2" :maxlength="32768" :disabled="disabled" aria-label="汇总公式" placeholder="=SUBTOTAL(109,Table1[Amount])" @update:value="update({ formula: $event })" /></FormItem>
+      <FormItem label="汇总字段" name="table-totals-column"><Select v-model:value="selectedColumn" :options="columns" :disabled="disabled" aria-label="汇总字段" /></FormItem>
+      <FormItem label="汇总方式" name="table-totals-function"><Select :value="current.function" :options="options" :disabled="disabled" aria-label="汇总方式" @update:value="value => { if (SHEET_TABLE_TOTALS_FUNCTIONS.some(item => item === value)) update({ function: value as SheetTableTotalsFunction }) }" /></FormItem>
+      <FormItem v-if="current.function === 'custom'" label="汇总公式"><Input.TextArea :value="current.formula ?? ''" :rows="2" :maxlength="32768" :disabled="disabled" aria-label="汇总公式" placeholder="=SUBTOTAL(109,Table1[Amount])" @update:value="update({ formula: String($event ?? '') })" /></FormItem>
       <FormItem v-if="current.function === 'custom'" :label="null"><Checkbox :checked="current.formulaIsArray === true" :disabled="disabled" @update:checked="update({ formulaIsArray: $event })">汇总格使用单格数组公式</Checkbox></FormItem>
-      <FormItem v-if="current.function === 'none'" label="汇总标签"><Input :value="current.label ?? ''" :maxlength="32768" :disabled="disabled" aria-label="汇总标签" @update:value="update({ label: $event })" /></FormItem>
+      <FormItem v-if="current.function === 'none'" label="汇总标签"><Input :value="current.label ?? ''" :maxlength="32768" :disabled="disabled" aria-label="汇总标签" @update:value="update({ label: String($event ?? '') })" /></FormItem>
     </template>
   </div>
 </template>

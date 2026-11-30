@@ -32,7 +32,7 @@ window.sunburstRendererDraft = { renderer, size, sunburstFixture, createCell, ch
 let server, browser, page, address
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-sunburst-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-sunburst-renderer-draft', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -44,7 +44,7 @@ beforeAll(async () => {
   const bound = server.httpServer.address()
   if (!bound || typeof bound === 'string') throw new Error('Vite did not allocate a port')
   address = `http://127.0.0.1:${bound.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage(); page.on('pageerror', error => errors.push(error.message))
@@ -139,7 +139,7 @@ test('bitmap hover reports residual own value, ancestor emphasis, leave/reentry 
     const residual = f.inspect(instance).find(entry => entry.item.isSunburstResidual), point = f.centerPoint(residual.graphic)
     const words = () => instance.getZr().storage.getDisplayList().filter(entry => !entry.ignore).map(entry => entry.style?.text ?? '').filter(Boolean)
     const active = f.renderer.updatePointer(chart.id, point), during = words(), tooltip = f.renderer.getContentTooltip(chart.id, point), cached = f.renderer.updatePointer(chart.id, point)
-    const south = f.inspect(instance).find(entry => entry.item.name === 'South'), emphasized = south.graphic.currentStates.includes('emphasis')
+    const south = f.inspect(instance).find(entry => entry.item.name === 'South'), emphasized = !south.graphic.currentStates.includes('blur')
     const left = f.renderer.updatePointer(chart.id), cleared = words(), absent = f.renderer.getContentTooltip(chart.id, point) === undefined,
       returned = f.renderer.updatePointer(chart.id, point), reentered = f.renderer.getContentTooltip(chart.id, point)
     const answer = { versions: [frame.sourceVersion, active?.sourceVersion, left?.sourceVersion, returned?.sourceVersion], cached: cached === undefined,

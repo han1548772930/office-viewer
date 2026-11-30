@@ -26,6 +26,33 @@ function setup(t, options = {}) {
 }
 const sum = chart => chart.getData().series[0].values.reduce((total, value) => total + Number(value ?? 0), 0)
 
+test('source dimension retirement moves authored measure styles and auxiliary bindings with their real fields', async t => {
+  const f = setup(t)
+  for (const chart of f.model().charts) {
+    chart.seriesToCategory = { 2: [1], 3: [1] }
+    chart.options = { series: { 2: { color: '#123456' }, 3: { color: '#abcdef' } }, mapping: { categoryIndexes: [1] },
+      trendlines: [{ seriesIndex: 2, type: 'linear' }],
+      errorBars: [{ seriesIndex: 2, direction: 'y', type: 'both', valueType: 'cust', plusIndex: 3, minusIndex: 3 }] }
+  }
+  const before = json(f.book.save()), depth = f.history()
+  assert.equal(await f.command('sheet.command.remove-col', { start: 3, count: 1 }), true)
+  for (const chart of f.model().charts) {
+    assert.deepEqual(chart.valueFields, [1, 2])
+    assert.deepEqual(chart.seriesToCategory, { 1: [0], 2: [0] })
+    assert.deepEqual(chart.options.series, { 1: { color: '#123456' }, 2: { color: '#abcdef' } })
+    assert.deepEqual(chart.options.mapping.categoryIndexes, [0])
+    assert.equal(chart.options.trendlines[0].seriesIndex, 1)
+    assert.equal(chart.options.errorBars[0].plusIndex, 2)
+    assert.equal(chart.options.errorBars[0].minusIndex, 2)
+    assert.equal(sum(f.book.getPivotChartById(chart.id)), 100)
+  }
+  assert.equal(f.history(), depth + 1)
+  const changed = json(f.book.save()); f.book.undo(); assert.deepEqual(json(f.book.save()), before)
+  f.book.redo(); assert.deepEqual(json(f.book.save()), changed)
+  const reopened = new api.OfficeStudio({ workbook: changed }); t.onTestFinished(() => reopened.dispose())
+  assert.equal(sum(api.FOffice.newAPI(reopened).getActiveWorkbook().getPivotChartById('owned-chart')), 100)
+})
+
 for (const [command, input, total] of [
   ['sheet.command.insert-col', { start: 5, count: 1 }, 100],
   ['sheet.command.remove-col', { start: 3, count: 1 }, 100],

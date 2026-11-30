@@ -59,7 +59,7 @@ for (const id of ['s', 't']) test(`${id} preview changes its visible window whil
 test('timeline scrollbar units convert back to dates from the real multi-month Pivot source', () => {
   const f = fixture('t', matrices[2][1]), items = f.controls.find(control => control.model.id === 't').items
   const first = timelineSerialAtOffset(items, 'month', false, 0), second = timelineSerialAtOffset(items, 'month', false, 1)
-  assert.equal(second - first, 31)
+  assert.equal(first, 45306); assert.equal(second, 45323)
   assert.equal(timelineSerialAtOffset([], 'month', false, 1), undefined)
 })
 

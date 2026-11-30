@@ -1,10 +1,10 @@
 import type { ChartModel, PivotChartControls, PivotTableModel, WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
-import { createChartDefinition, updateChartDefinition, type ChartConfig } from '../features/charts/chart-engine.ts'
-import { pruneChartImageResources } from '../features/charts/chart-image-resources.ts'
+import { createChartDefinition, updateChartDefinition, type ChartConfig, type ChartUpdatePatch } from '../features/charts/chart-engine.ts'
+import { cloneOptionValue } from '../features/charts/chart-options.ts'
 import { assertChartReadPermission, type ChartAuthoringPlan } from '../features/charts/services/chart-statistics-service.ts'
-import { sheetDrawingRefAffectedRanges } from '../features/sheet-drawings/sheet-drawing-host.ts'
+import { removeSheetDrawings, sheetDrawingRefAffectedRanges } from '../features/sheet-drawings/sheet-drawing-host.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
 import { applyPivotChartEdit, createPivotChartReport, getPivotChartReport, PivotChartEditError,
   type PivotChartReportEdit } from '../features/pivot/services/pivot-chart-engine.ts'
@@ -80,12 +80,15 @@ function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook:
   if (input.host !== undefined && input.host !== 'workbench') throw new TypeError('透视图交互宿主无效。')
   if (input.expectedRevision !== undefined && (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
     || input.expectedHistoryGeneration !== undefined && (!Number.isSafeInteger(input.expectedHistoryGeneration) || input.expectedHistoryGeneration <= 0)
+    || input.expectedNavigationGeneration !== undefined && (!Number.isSafeInteger(input.expectedNavigationGeneration) || input.expectedNavigationGeneration < 0)
     || input.expectedUserId !== undefined && !identity(input.expectedUserId)) throw new TypeError('透视图内容、历史或用户上下文无效。')
   const workbook = studio.getWorkbookModel(input.unitId)
   if (!workbook || !workbook.sheets.some(sheet => sheet.id === input.sheetId)) throw new PivotChartEditError('invalid-resource', '透视图工作簿或宿主不可用。')
-  const revision = studio.getWorkbookRevision(input.unitId), userId = studio.currentUserId,
+  const revision = studio.getWorkbookRevision(input.unitId), userId = studio.currentUserId, navigation = studio.workbenchNavigationGeneration,
     history = studio.editor.history.captureSavepoint(input.unitId), signature = contentSignature(workbook)
   const assertCurrent = (): void => {
+    if (input.host === 'workbench' && studio.workbenchNavigationGeneration !== navigation
+      || input.expectedNavigationGeneration !== undefined && studio.workbenchNavigationGeneration !== input.expectedNavigationGeneration) throw new Error('透视图工作台宿主已切换。')
     const current = studio.getWorkbookModel(input.unitId), currentHistory = studio.editor.history.captureSavepoint(input.unitId)
     if (studio.isDisposed || current !== workbook || studio.getWorkbookRevision(input.unitId) !== revision
       || contentSignature(workbook) !== signature || studio.currentUserId !== userId
@@ -93,7 +96,7 @@ function targetGuard(studio: OfficeStudio, input: PivotChartTarget): { workbook:
       || input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== history.generation
       || input.expectedUserId !== undefined && input.expectedUserId !== userId) throw new Error('透视图目标内容、历史或用户已更改。')
-    if (input.host === 'workbench' && (studio.editor.state.activeKind !== 'workbook'
+    if (input.host === 'workbench' && (studio.workbenchNavigationGeneration !== navigation || studio.editor.state.activeKind !== 'workbook'
       || studio.activeWorkbookId !== input.unitId || current.activeSheetId !== input.sheetId)) throw new Error('透视图工作台宿主已切换。')
   }
   assertCurrent()
@@ -181,11 +184,12 @@ function createDefinition(workbook: WorkbookModel, input: PivotChartTarget, info
       config = { ...visual, pivotTableId: report.id, source: { sheetId: report.anchor.subUnitId, range: cloneModel(range), orientation: 'columns' } }
     } else throw new TypeError('透视图来源类型无效。')
   } else {
-    if (!identity(info.pivotTableId) || info.ownedPivot) throw new TypeError('关联透视图须引用一个透视表。')
-    const report = workbook.pivotTables?.find(candidate => candidate.id === info.pivotTableId)
+    const legacy: unknown = info
+    if (!record(legacy) || !identity(legacy.pivotTableId) || legacy.ownedPivot) throw new TypeError('关联透视图须引用一个透视表。')
+    const report = workbook.pivotTables?.find(candidate => candidate.id === legacy.pivotTableId)
     if (!report) throw new PivotChartEditError('invalid-resource', '关联透视表不存在。')
     const range = report.outputRange ?? { startRow: report.anchor.row, endRow: report.anchor.row, startCol: report.anchor.col, endCol: report.anchor.col }
-    config = { ...info, source: { sheetId: report.anchor.subUnitId, range: cloneModel(range), orientation: 'columns' } }
+    config = { ...legacy, source: { sheetId: report.anchor.subUnitId, range: cloneModel(range), orientation: 'columns' } } as ChartConfig
   }
   const chart = createChartDefinition(workbook, input.sheetId, config, input.pivotChartId)
   workbook.charts ??= []
@@ -254,17 +258,18 @@ export function registerPivotChartCommands(studio: OfficeStudio): void {
   studio.registerCommand<PivotChartTargetInput & { controls: Partial<PivotChartControls> }, Promise<boolean>>(PIVOT_CHART_COMMANDS.setControls, raw => {
     const input = resolvePivotChartTarget(raw)
     normalizePivotChartControls(input.controls)
-    return commitExisting(studio, input, PIVOT_CHART_COMMANDS.setControls, (_candidate, chart) => {
+    return commitExisting(studio, input, PIVOT_CHART_COMMANDS.setControls, (_candidate, chart, authoring) => {
       const controls = normalizePivotChartControls({ ...pivotChartControls(chart), ...input.controls })
       if (equivalentModelData(pivotChartControls(chart), controls)) return
       chart.controls = controls; chart.revision += 1
+      authoring.patch = { controls }
     }, false)
   }, { asynchronous: true })
   studio.registerCommand<PivotChartTarget & PivotChartConfigureInput, Promise<boolean>>(PIVOT_CHART_COMMANDS.configure, raw => {
-    const input = cloneModel(raw)
+    const input = { ...cloneModel(raw), patch: cloneOptionValue(raw.patch) as ChartUpdatePatch }
     return commitExisting(studio, input, PIVOT_CHART_COMMANDS.configure, (candidate, chart, authoring) => {
       if (!record(input.patch)) throw new TypeError('透视图作者设置无效。')
-      const patch = cloneModel(input.patch), originalRevision = chart.revision
+      const patch = cloneOptionValue(input.patch) as ChartUpdatePatch, originalRevision = chart.revision
       for (const key of ['source', 'pivotTableId', 'ownedPivot'] as const) {
         if (Object.hasOwn(patch, key) && !equivalentModelData(patch[key], chart[key])) throw new TypeError('作者设置不能替换透视图报告来源或归属。')
         delete patch[key]
@@ -285,8 +290,7 @@ export function registerPivotChartCommands(studio: OfficeStudio): void {
     assertCurrent()
     const changed = studio.commitWorkbook(input.unitId, '删除透视图', candidate => {
       assertCurrent()
-      candidate.charts = candidate.charts?.filter(target => target.id !== input.pivotChartId)
-      pruneChartImageResources(candidate)
+      removeSheetDrawings(candidate, chart.sheetId, [{ kind: 'chart', id: input.pivotChartId }])
     }, { expectedRevision: studio.getWorkbookRevision(input.unitId), expectedHistoryGeneration: studio.editor.history.captureSavepoint(input.unitId).generation })
     if (changed) publishRelated(studio, workbook, studio.getWorkbookModel(input.unitId)!)
     return changed

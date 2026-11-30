@@ -48,8 +48,8 @@ function message(value: unknown): DocumentCommentMessage {
 }
 function comments(value: unknown): Record<string, DocumentThreadComment> {
   const result: Record<string, DocumentThreadComment> = {}
-  for (const [id, value] of Object.entries(publicDocumentRecord(value, 'officeStudio.comments'))) {
-    const raw = publicDocumentRecord(value, `评论 ${id}`)
+  for (const [id, entry] of Object.entries(publicDocumentRecord(value, 'officeStudio.comments'))) {
+    const raw = publicDocumentRecord(entry, `评论 ${id}`)
     if (documentBodyIdentity(raw.id, '评论') !== id || typeof raw.resolved !== 'boolean') throw new TypeError('快照评论身份或解决状态无效。')
     const messages = list(raw.messages, '评论消息').map(message), ids = new Set(messages.map(message => message.id))
     if (ids.size !== messages.length) throw new TypeError('同一评论中的消息身份重复。')

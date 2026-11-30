@@ -29,7 +29,7 @@ function setup(options = { ownership: 'none' }) {
   return { studio, office, book, unitId, data: book.getSheetBySheetId('data'), host: book.getSheetBySheetId('reports'),
     dashboard: book.getSheetBySheetId('dashboard'), chart: book.getPivotChartById('chart-a'), dispose: () => studio.dispose() }
 }
-const rangeInfo = f => f.host.newPivotChart('column').setSource(f.data.getRange('D3:H7'))
+const rangeInfo = f => f.host.newPivotChart('column').setSource(fixture.pivotChartSourceInput)
   .setAbsolutePosition(300, 40).setSize(240, 160)
 const context = f => ({ expectedRevision: f.studio.getWorkbookRevision(f.unitId),
   expectedHistoryGeneration: f.studio.editor.history.captureSavepoint(f.unitId).generation,
@@ -147,6 +147,24 @@ test('an empty owned report exposes actual unconfigured source members and can b
   } finally { f.dispose() }
 })
 
+test('FRange creation reads its actual cache field identities before configuring a live owned report', async () => {
+  const f = setup()
+  try {
+    const before = cells(f)
+    const chart = await f.host.insertPivotChart(f.host.newPivotChart('column').setSource(f.data.getRange('D3:H7')).build())
+    const metadata = chart.getSourceFieldsInfo()
+    assert.deepEqual(metadata.map(field => field.sourceColumn), [3, 4, 5, 6, 7])
+    assert.deepEqual(chart.getFieldItems(metadata[0].id), ['North', 'South', 'West'])
+    const fields = [
+      { id: 'range-region', sourceFieldId: metadata[0].id, sourceColumn: metadata[0].sourceColumn, name: metadata[0].name, area: 'row', position: 0 },
+      { id: 'range-amount', sourceFieldId: metadata[1].id, sourceColumn: metadata[1].sourceColumn, name: metadata[1].name, area: 'value', position: 0, aggregation: 'sum' },
+    ]
+    await chart.setFieldsConfig({ fields, options: fixture.pivotChartReportOptions })
+    assert.deepEqual(chart.getData().series[0].values, [40, 20, 40]); assert.deepEqual(cells(f), before)
+    assert.equal(chart.getFieldSetting('range-region').sourceFieldId, metadata[0].id)
+  } finally { f.dispose() }
+})
+
 test('string, FRange and fully qualified source builders resolve the same cross-sheet source', async () => {
   const f = setup()
   try {
@@ -234,6 +252,23 @@ test.each(['owned', 'linked'])('configure combines report and visual edits for %
     else assert.equal(f.book.getPivotChartById('chart-b').getFieldSetting('amount-local').aggregation, 'count')
     const after = json(model(f)); f.book.undo(); assert.deepEqual(json(model(f)), before)
     f.book.redo(); assert.deepEqual(json(model(f)), after)
+  } finally { f.dispose() }
+})
+
+test.each(['owned', 'linked'])('configure resets an explicit optional %s chart value through history and reopening', async ownership => {
+  const f = setup({ ownership, configured: true })
+  try {
+    await f.chart.configure({ patch: { subtitle: 'Optional subtitle' } })
+    const before = json(model(f)), depth = history(f), fields = json(f.chart.getFieldsConfig())
+    const patch = { subtitle: undefined }
+    assert.equal(await f.chart.configure({ patch }), true)
+    assert.equal(f.chart.getInfo().subtitle, undefined)
+    assert.equal(history(f), depth + 1); assert.deepEqual(f.chart.getFieldsConfig(), fields)
+    assert.equal(Object.hasOwn(patch, 'subtitle'), true)
+    const after = json(model(f)); f.book.undo(); assert.deepEqual(json(model(f)), before)
+    f.book.redo(); assert.deepEqual(json(model(f)), after)
+    const reopened = f.office.createWorkbook({ ...f.book.save(), id: `reset-pivot-${ownership}` })
+    assert.equal(reopened.getPivotChartById(f.chart.getId()).getInfo().subtitle, undefined)
   } finally { f.dispose() }
 })
 
@@ -422,7 +457,7 @@ test('owned chart filters synchronize connected reports and views through the co
     await book.getPivotChartById(ids.owned).setLabelManualFilter('0', ['North'])
     assert.equal(studio.editor.history.units[book.getId()].undo.length, baseline + 1)
     for (const id of [ids.primary, ids.secondary, ids.owned]) assert.deepEqual(connections.connectionReportSelection(studio.getWorkbookModel(book.getId()), id), ['North'])
-    assert.deepEqual(control.getInfo().selectedItems, ['North']); assert.deepEqual(book.getSlicer(ids.shared).getInfo().selectedItems, ['North'])
+    assert.deepEqual(control.getSelectedItems(), ['North']); assert.deepEqual(book.getSlicer(ids.shared).getSelectedItems(), ['North'])
     assert.deepEqual(book.getPivotChartById(ids.owned).getData().series[0].values, [40])
     book.undo(); assert.deepEqual(json(book.save()), before)
   } finally { studio.dispose() }
@@ -436,7 +471,7 @@ test('removing a connected owned chart retains surviving report connections and 
     await control.setConnections({ pivotTables: [linked], ownedPivotCharts: [{ subUnitId: ids.host, pivotChartId: ids.owned }] })
     const before = json(book.save()), baseline = studio.editor.history.units[book.getId()].undo.length
     await book.getPivotChartById(ids.owned).remove()
-    assert.equal(book.getPivotChartById(ids.owned), null); assert.deepEqual(control.getConnections(), { pivotTables: [linked] })
+    assert.equal(book.getPivotChartById(ids.owned), null); assert.deepEqual(control.getConnections(), { pivotTables: [linked], ownedPivotCharts: [] })
     assert.equal(studio.editor.history.units[book.getId()].undo.length, baseline + 1)
     assert.equal(studio.getWorkbookModel(book.getId()).pivotTables.length, before.pivotTables.length)
     book.undo(); assert.deepEqual(json(book.save()), before)

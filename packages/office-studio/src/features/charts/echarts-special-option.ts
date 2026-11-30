@@ -1,14 +1,14 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { BoxplotSeriesOption, FunnelSeriesOption, GaugeSeriesOption, HeatmapSeriesOption, ScatterSeriesOption } from 'echarts/charts'
-import type { ChartModel } from '../../domain/model'
+
 import type { ChartDateAxis } from './chart-date-axis'
 import type { ChartData } from './chart-engine'
 import type { ChartDerivedData } from './chart-derived'
 import type { ChartEChartsOption } from './echarts-option'
 import { chartHeatmapExtent, chartHeatmapPointStyle, chartPointStyle } from './chart-derived'
 import { chartSeriesStyle } from './chart-options'
-import { chartEChartsAxisStyle, chartEChartsFont, chartEChartsItemStyle, chartEChartsMarkerStyle, chartEChartsPointLabel } from './echarts-style'
-import { chartColorOpacity, chartLabelText, formatChartNumber } from './chart-geometry'
+import { chartEChartsAxisStyle, chartEChartsFont, chartEChartsItemStyle, chartEChartsPointLabel } from './echarts-style';
+import { chartColorOpacity, formatChartNumber } from './chart-geometry';
 import { chartGaugeTiles } from './chart-pie-layout'
 import { chartGaugeAxisLabelRadius, chartGaugeColorStops, chartGaugeDetailText, chartGaugePointerIcon, chartGaugeRatio, chartGaugeSweep, resolveChartGaugeOptions } from './chart-gauge'
 import { chartBoxplotAxis, chartBoxplotEChartsStyle, chartBoxplotOutliers, chartBoxplotOutlierStyle, chartBoxplotStyle, chartBoxplotSummaryDrawable, chartBoxplotValueDrawable } from './chart-boxplot'
@@ -103,7 +103,7 @@ export function chartSpecialEChartsOption(data: ChartData, derived: ChartDerived
       const outliers: ScatterSeriesOption = { type: 'scatter', id: chartCanvasBoxplotRuntimeId(chart.id, 'outliers'), name: '异常值', data: boxes.flatMap((box, index) => {
         if (chart.options?.boxplot?.showOutliers === false) return []
         const style = chartBoxplotStyle(chart, box, index, palette), axis = chartBoxplotAxis(chart, style)
-        const items: NonNullable<ScatterSeriesOption['data']> = []
+        const items: Exclude<NonNullable<ScatterSeriesOption['data']>, ArrayLike<number>> = []
         for (const outlier of chartBoxplotOutliers(box)) {
           const pointStyle = chartBoxplotOutlierStyle(style, outlier.sourceIndex), size = pointStyle.point?.size ?? 4, shape = pointStyle.point?.shape ?? 'circle'
           if (!chartBoxplotValueDrawable(outlier.value, axis) || size <= 0 || shape === 'none') continue

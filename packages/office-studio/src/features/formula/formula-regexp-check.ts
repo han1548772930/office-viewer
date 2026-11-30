@@ -17,28 +17,29 @@
 // Adapted from Univer v1.6.0, engine/utils/regexp-check.ts, fixed commit
 // eaf4cfa04fabdbcfc922c692f3450459f8a29546. This is its observable admission
 // policy, not a proof of bounded execution for every JavaScript expression.
-enum CharTypes {
-    ROOT,
-    GROUP,
-    POSITION,
-    SET,
-    RANGE,
-    REPETITION,
-    REFERENCE,
-    CHAR,
-};
+const CharTypes = {
+    ROOT: 0,
+    GROUP: 1,
+    POSITION: 2,
+    SET: 3,
+    RANGE: 4,
+    REPETITION: 5,
+    REFERENCE: 6,
+    CHAR: 7,
+} as const;
+type CharTypes = typeof CharTypes[keyof typeof CharTypes];
 
 type CharRange = {
-    type: CharTypes.RANGE;
+    type: typeof CharTypes.RANGE;
     from: number;
     to: number;
 } | {
-    type: CharTypes.CHAR;
+    type: typeof CharTypes.CHAR;
     value: number;
 };
 
 interface ICharSet {
-    type: CharTypes.SET;
+    type: typeof CharTypes.SET;
     set: CharRange[];
     not: boolean;
 }

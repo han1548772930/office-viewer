@@ -1,6 +1,6 @@
 import type { SpreadsheetCell, WorkbookModel } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
+import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { applyExcelCellView, cellKey, parseCellKey, sheetModelCellViewAt } from '../../services/excelViewAdapter.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties } from './sheet-style-inheritance.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
@@ -211,7 +211,8 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
   }
   cell.style = resolveSheetCellStyle(sheet, position.row, position.column, cell, workbook)
   const formattingOnly = Boolean(input.inlineFormats?.length && previous && Object.is(previous.value, cell.value)
-    && previous.formula === cell.formula && normalizeSheetCellValueType(previous.dataType) === normalizeSheetCellValueType(cell.dataType))
+    && previous.formula === cell.formula && (normalizeSheetCellValueType(previous.dataType) ?? inferSheetCellValueType(previous.value))
+      === (normalizeSheetCellValueType(cell.dataType) ?? inferSheetCellValueType(cell.value)))
   if (!formattingOnly && cell.metadata) {
     delete cell.metadata.formulaSpill; delete cell.metadata.formulaSpillOwner; delete cell.metadata.formulaPresentation
     delete cell.metadata.nativeFormula; delete cell.metadata.tableCalculatedColumn; delete cell.metadata.unresolvedNativeFormula

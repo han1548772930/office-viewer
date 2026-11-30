@@ -14,6 +14,22 @@ use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+#[wasm_bindgen_test]
+fn nested_control_dtos_reject_unknown_fields_without_json_staging() {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Settings { enabled: bool }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Envelope { rows: Vec<Settings> }
+    let input = to_control(&serde_json::json!({"rows":[{"enabled":true}]})).unwrap();
+    let decoded: Envelope = from_control(input).unwrap();
+    assert!(decoded.rows[0].enabled, "valid nested controls must retain their typed payload");
+    for input in [serde_json::json!({"rows":[{"enabled":true,"unknown":1}]}), serde_json::json!({"rows":[],"unknown":1})] {
+        assert!(from_control::<Envelope>(to_control(&input).unwrap()).is_err(), "unknown control fields must fail at every object level");
+    }
+}
+
 fn error_code(error: JsValue) -> String {
     let detail = Reflect::get(&error, &JsValue::from_str("error")).unwrap();
     Reflect::get(&detail, &JsValue::from_str("code")).unwrap().as_string().unwrap()

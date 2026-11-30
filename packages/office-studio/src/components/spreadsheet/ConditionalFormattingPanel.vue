@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
+import { computed, inject, ref, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, ColorPicker, Drawer, Form, FormItem, Input, InputNumber, Select, Tooltip } from 'antdv-next'
 import { ArrowDown, ArrowLeft, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-vue-next'
 import type { CellRange, SheetConditionalFormatFormulaAnchor, SheetConditionalFormatRule, SheetConditionalFormatType, SheetConditionalFormatValueConfig } from '../../domain/model.ts'
@@ -10,7 +10,7 @@ import { conditionalFormatAverageEditorOperator, conditionalFormatAverageRuleOpe
 import { assertSheetConditionalFormatRuleSnapshot, type SheetConditionalFormatSubmitResult } from '../../features/conditional-formatting/conditional-format-command.ts'
 import { QUICK_CONDITIONAL_DATA_BAR, type ConditionalFormatPanelInitialType } from '../../features/conditional-formatting/quick-conditional-formatting.ts'
 import { conditionalIconPresets } from '../../features/conditional-formatting/conditional-icon-presets.ts'
-import { conditionalIconSequence, createConditionalIconConfig, EMPTY_CONDITIONAL_ICON_TYPE, validateConditionalIconConfig, validateConditionalThreshold } from '../../features/conditional-formatting/icon-set-config.ts'
+import { conditionalIconSequence, createConditionalIconConfig, validateConditionalIconConfig, validateConditionalThreshold } from '../../features/conditional-formatting/icon-set-config.ts';
 import ConditionalIcon from './ConditionalIcon.vue'
 import ConditionalThresholdInput from './ConditionalThresholdInput.vue'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
@@ -23,6 +23,7 @@ const props = defineProps<{ open: boolean; rules: SheetConditionalFormatRule[]; 
 const emit = defineEmits<{ 'update:open': [value: boolean]; closed: []; preview: [ranges: readonly CellRange[]] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const themeStyle = useRibbonTheme()
+const controlId = useId()
 const draftId = ref<string | null>(null)
 const editing = ref(false)
 const ruleType = ref<SheetConditionalFormatType>('highlightCell')
@@ -453,8 +454,8 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
     <div class="conditional-panel" :style="themeStyle" @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @keydown.capture="panelKeydown">
       <aside v-if="!editing" class="conditional-rule-list" :aria-label="t('conditional.rules', '规则')">
         <Form layout="vertical" class="conditional-rule-scope" @submit.prevent>
-          <FormItem :label="t('conditional.scope.label', '显示规则范围')">
-            <Select v-model:value="ruleListScope" :disabled="actionsDisabled" :aria-label="t('conditional.scope.label', '显示规则范围')" :options="ruleListScopeOptions" />
+          <FormItem :label="t('conditional.scope.label', '显示规则范围')" :html-for="`${controlId}-scope`">
+            <Select :id="`${controlId}-scope`" v-model:value="ruleListScope" :disabled="actionsDisabled" :aria-label="t('conditional.scope.label', '显示规则范围')" :options="ruleListScopeOptions" />
           </FormItem>
         </Form>
         <div class="conditional-rule-actions">

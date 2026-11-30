@@ -19,7 +19,7 @@ export function readChartRecordsAsync(workbook: WorkbookModel, chart: ChartRecor
  * worksheet matrix or additional transpose is retained during preparation. */
 export function* readChartRecordSteps(workbook: WorkbookModel, chart: ChartRecordSource, context: ChartComputePreparationContext = {}): Generator<void, ChartRecords, void> {
   assertChartSourcePresent(workbook, chart)
-  const retainFormatting = chart.type === 'heatmap' || chart.type === 'treemap' || chart.type === 'sunburst'
+  const retainFormatting = chart.type === 'heatmap' || chart.type === 'treemap' || chart.type === 'sunburst' || chart.type === 'chord'
   if (chart.pivotTableId || chart.ownedPivot) {
     if (chart.pivotTableId && chart.ownedPivot) throw new ComputeError('COMPUTE_INVALID_INPUT', '透视图表不能同时拥有链接和独立报告。')
     const source = chart.ownedPivot ? readOwnedPivotChartSource(workbook, chart.ownedPivot, retainFormatting) : readPivotChartSource(workbook, chart.pivotTableId!, retainFormatting)

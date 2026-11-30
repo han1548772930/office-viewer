@@ -5,10 +5,10 @@ import type { SlicerType } from '../../domain/model'
 import { getSlicerStyle, listSlicerStyleNames, type SlicerStyleOwner } from '../../features/slicer/slicer-style-catalog'
 import { resolveSlicerRenderProfile, slicerRenderRegionCss } from '../../features/slicer/slicer-style-rendering'
 
-const props = defineProps<{ slicerId: string; kind: SlicerType; style?: string; styleOwner?: SlicerStyleOwner; expectedRevision: number; disabled?: boolean }>()
+const props = defineProps<{ slicerId: string; kind: SlicerType; styleName?: string; styleOwner?: SlicerStyleOwner; expectedRevision: number; disabled?: boolean }>()
 const emit = defineEmits<{ insert: [input: { slicerId: string; expectedRevision: number; patch: { style: string | undefined } }] }>()
 const { token } = theme.useToken()
-const activeStyle = computed(() => getSlicerStyle(props.styleOwner ?? {}, props.kind, props.style).name)
+const activeStyle = computed(() => getSlicerStyle(props.styleOwner ?? {}, props.kind, props.styleName).name)
 const styles = computed(() => ['', ...listSlicerStyleNames(props.styleOwner ?? {}, props.kind)].map(name => ({
   name,
   profile: resolveSlicerRenderProfile(props.styleOwner ?? {}, props.kind, name || undefined, {

@@ -12,6 +12,8 @@ export function conditionalFormatFormulaAnchor(rule: Pick<SheetConditionalFormat
 function hasStandardPredicate(rule: SheetConditionalFormatRule): boolean {
   if (rule.type === 'office' || !rule.formula1.trim()) return false
   const text = rule.subType === 'text' || ['containsText', 'notContainsText', 'beginsWith', 'endsWith'].includes(rule.type)
+  if (['timePeriod', 'top10', 'aboveAverage', 'duplicateValues', 'uniqueValues'].includes(rule.type)
+    && !/[()=<>+\-*/^&]/.test(rule.formula1)) return false
   if (!text) return true
   if (['containsBlanks', 'notContainsBlanks', 'containsErrors', 'notContainsErrors'].includes(rule.operator)) return true
   return rule.value !== undefined && String(rule.value) !== rule.formula1

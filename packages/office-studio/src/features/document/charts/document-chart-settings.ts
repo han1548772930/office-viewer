@@ -62,7 +62,10 @@ export class DocumentChartSettingsComputer {
   private client?: OfficeComputeClient
   private generation = 0
   private disposed = false
-  constructor(private readonly memoryBudgetBytes?: number) {}
+  private readonly memoryBudgetBytes?: number;
+  constructor(memoryBudgetBytes?: number) {
+    this.memoryBudgetBytes = memoryBudgetBytes;
+    }
   async prepare(chart: DocumentDrawingChartDTO, signal: AbortSignal, assertCurrent: () => void): Promise<ChartSettingsProjection> {
     if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '图表设置计算已释放。')
     const revision = ++this.generation, documentId = 'document-chart-settings', client = this.client ??= new OfficeComputeClient({ maxPendingTasks: 2, memoryBudgetBytes: this.memoryBudgetBytes }),

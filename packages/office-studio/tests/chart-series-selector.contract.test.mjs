@@ -141,7 +141,7 @@ test('settings expose independent source names, retain inactive targets and limi
   assert.equal(settings.chartSeriesSettingPoints(model, { name: 'Absent' }, data.categories, fields, data).length, 0)
   const north = targets.find(target => target.selector.name === 'North')
   const fieldsForNorth = controls.chartSeriesControls(north.selector, false, true, false, north.source)
-  assert.equal(fieldsForNorth.find(control => control.key.endsWith('.color')).read(model), 'blue')
+  assert.equal(fieldsForNorth.find(control => control.key.endsWith('.color')).fallback(model), 'blue')
   fieldsForNorth.find(control => control.key.endsWith('.point.size')).write(model, 16)
   assert.equal(selectors.chartSeriesOverride(model.options, { name: 'North' }).point.size, 16)
   assert.equal(model.options.series[1].point.size, 8)
@@ -190,7 +190,7 @@ test('named solid colors survive specialized color transforms and Gauge controls
   assert.equal(derived.chartCandlestickPointStyle(candle, 1, 0, true, palette, 'Weight').color, 'purple')
   const waterfall = chart('waterfall', { ...authored, waterfall: { useSubtotal: false } }), values = { categories: ['A', 'B', 'C'], series: [{ field: 1, name: 'Weight', values: [2, -1, 4] }] }
   const waterfallScene = draw.drawDerivedChartData(derived.deriveChartData(values, waterfall, waterfallComputedFixture(values, 'named-changes')), waterfall)
-  assert.equal(waterfallScene.filter(command => command.kind === 'rect' && command.fill === 'rgba(128, 0, 128, 1)').length, 3)
+  assert.equal(waterfallScene.filter(command => command.kind === 'rect' && command.chartCanvasElement?.directEdit?.kind === 'waterfallStyle' && command.fill === 'rgba(128, 0, 128, 1)').length, 3)
   const gauge = chart('gauge', { appearance: { font: { family: 'Aptos', fontSize: 16 } }, series: { 1: { label: { color: 'blue' } } },
     namedSeries: [{ name: 'Weight', style: { label: { family: 'Georgia', fontSize: 22, color: 'purple' } } }] })
   const read = (key) => gaugeControls.chartGaugeSettingsControls(gauge, 5, 'Weight').find(control => control.key === key).read(gauge)

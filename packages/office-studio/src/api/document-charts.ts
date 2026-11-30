@@ -1,6 +1,6 @@
 import { ChartStyleBuilder, ChartStyleFacade, type ChartStyleDraft, type ChartStylePatch } from './chart-style'
 import type { FDocument } from './facade'
-import type { CellScalar, ChartType } from '../domain/model'
+import type { CellScalar, ChartType, ChartRelationLayout } from '../domain/model'
 import type { DocumentDrawingChartDTO } from '../domain/document-charts'
 import type { DocumentShapeParagraphAnchorInput, DocumentShapePlacement } from '../domain/document-shapes'
 import { cloneModel } from '../domain/serialization'
@@ -84,7 +84,8 @@ export class DocumentChartBuilder extends ChartStyleBuilder<DocumentChartDraft> 
   setSize(width: number, height: number): this { this.value = { ...this.value, size: size(width, height) }; return this }
   setInline(): this { this.value = { ...this.value, layoutType: 0 }; return this }
   setFloating(): this { this.value = { ...this.value, layoutType: 3 }; return this }
-  setLayout(layout: DocumentChartLayoutSpec): this {
+  setLayout(layout: DocumentChartLayoutSpec | ChartRelationLayout): this {
+    if (typeof layout === 'string') return super.setLayout(layout)
     assertDocumentWatermarkJson(layout)
     const type = layout.layoutType ?? this.value.layoutType; wrapping(type)
     this.value = { ...this.value, layoutType: type, size: size(layout.width ?? this.value.size.width, layout.height ?? this.value.size.height),
@@ -112,7 +113,11 @@ function execute(document: FDocument, chart: DocumentDrawingChartDTO, command: P
 }
 export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   readonly unitId: string
-  constructor(private readonly document: FDocument, private readonly drawingId: string) { super(); this.unitId = document.id }
+  private readonly document: FDocument;
+  private readonly drawingId: string;
+  constructor(document: FDocument, drawingId: string) { super();
+    this.document = document; this.drawingId = drawingId;
+     this.unitId = document.id }
   protected model(): DocumentDrawingChartDTO { return read(this.document, this.drawingId) }
   getId(): string { return documentChartResourceIds(this.model()).chartId }
   getChartId(): string { return this.getId() }
@@ -132,9 +137,15 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   toBuilder(type: ChartType = this.getType()): DocumentChartBuilder { return new DocumentChartBuilder(type, this.getInfo()) }
   async update(info: ChartStylePatch | DocumentChartInfo): Promise<this> {
     assertDocumentWatermarkJson(info, true, 32 * 1024 * 1024)
-    const chart = this.model(), patch: DocumentChartPatch = 'config' in info ? { ...info.config, data: documentChartDataFromValues(info.dataSource.values),
+    const chart = this.model(), patch: DocumentChartPatch = 'config' in info ? { ...info.config,
+      legend: { ...chart.legend, ...info.config.legend },
+      xAxis: { ...chart.xAxis, ...info.config.xAxis }, yAxis: { ...chart.yAxis, ...info.config.yAxis },
+      data: documentChartDataFromValues(info.dataSource.values),
       ...(info.size ? { geometry: { ...chart.geometry, ...size(info.size.width, info.size.height) } } : {}),
-      ...(info.layoutType !== undefined || info.position ? { placement: this.placementPatch(chart, { layoutType: info.layoutType, position: info.position }) } : {}) } : info
+      ...(info.layoutType !== undefined || info.position ? { placement: this.placementPatch(chart, { layoutType: info.layoutType, position: info.position }) } : {}) }
+      : { ...info, ...(info.legend ? { legend: { ...chart.legend, ...info.legend } } : {}),
+        xAxis: { ...chart.xAxis, ...info.xAxis }, yAxis: { ...chart.yAxis, ...info.yAxis },
+        legend: { ...chart.legend, ...info.legend } }
     execute(this.document, chart, { id: 'doc.command.update-chart', chartId: chart.id, ...encodeDocumentChartPatch(patch) }); return this
   }
   async setDataSource(values: CellScalar[][] | { values: CellScalar[][] }, options: { mode?: DocumentChartDataEditMode } = {}): Promise<this> {
@@ -148,7 +159,8 @@ export class FDocumentChart extends ChartStyleFacade<DocumentDrawingChartDTO> {
   async setAbsolutePosition(x: number, y: number): Promise<this> { return this.setLayout({ position: position(x, y) }) }
   async setInline(): Promise<this> { return this.setLayout({ layoutType: 0 }) }
   async setFloating(): Promise<this> { return this.setLayout({ layoutType: 3 }) }
-  async setLayout(layout: DocumentChartLayoutSpec): Promise<this> {
+  async setLayout(layout: DocumentChartLayoutSpec | ChartRelationLayout): Promise<this> {
+    if (typeof layout === 'string') return super.setLayout(layout)
     assertDocumentWatermarkJson(layout, true)
     const chart = this.model(), patch: DocumentChartPatch = { placement: this.placementPatch(chart, layout),
       ...(layout.width !== undefined || layout.height !== undefined ? { geometry: { ...chart.geometry, ...size(layout.width ?? chart.geometry.width, layout.height ?? chart.geometry.height) } } : {}) }

@@ -130,7 +130,7 @@ fn validate_resource(element: &Element, primary: &str) -> Result<(), String> {
     let extension = |namespace: &str| namespace.starts_with("http://schemas.microsoft.com/office/word/") || namespace.starts_with("http://schemas.microsoft.com/office/drawing/");
     if element.namespace != primary && !extension(&element.namespace) { return Err(format!("Source resource contains unsupported namespace {:?}.", element.namespace)); }
     for attribute in &element.attributes {
-        if !matches!(attribute.namespace.as_str(), "" | XML_NAMESPACE | XMLNS_NAMESPACE | "http://schemas.openxmlformats.org/markup-compatibility/2006") && attribute.namespace != primary && !extension(&attribute.namespace) {
+        if matches!(attribute.namespace.as_str(), "http://schemas.openxmlformats.org/officeDocument/2006/relationships" | "http://purl.oclc.org/ooxml/officeDocument/relationships") {
             return Err("Source style or theme depends on a relationship or extension resource that was not retained.".into());
         }
     }

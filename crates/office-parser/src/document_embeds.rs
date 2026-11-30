@@ -24,11 +24,32 @@ pub(crate) fn read_workbook(bytes: &[u8]) -> Result<BTreeMap<String, EmbeddedAnc
     read_registry(&mut archive, false)
 }
 
-fn read_registry(archive: &mut ZipArchive<Cursor<&[u8]>>, word: bool)
-    -> Result<BTreeMap<String, EmbeddedAnchor>, String>
-{
+fn read_registry(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    word: bool,
+) -> Result<BTreeMap<String, EmbeddedAnchor>, String> {
     let names = PackageNames::read(archive)?;
-    let owner = document_custom_xml::main_part(archive, &names)?;
+    let owner = if word {
+        document_custom_xml::main_part(archive, &names)?
+    } else {
+        let Some(bytes) =
+            document_custom_xml::bytes(archive, &names, "_rels/.rels", MAX_PART_BYTES)?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let (text, _, _) = opc::decode_xml(&bytes)?;
+        let links = opc::relationships(&text)?;
+        let mut mains = links
+            .iter()
+            .filter(|link| opc::relationship_is(&link.kind, "officeDocument"));
+        let Some(main) = mains.next() else {
+            return Ok(BTreeMap::new());
+        };
+        if main.external || mains.next().is_some() {
+            return Err("Invalid workbook root relationship.".into());
+        }
+        opc::resolve_target("", &main.target)?
+    };
     let Some((_, relationships)) = document_custom_xml::related(archive, &names, &owner)? else {
         return Ok(BTreeMap::new());
     };
@@ -54,8 +75,11 @@ fn read_registry(archive: &mut ZipArchive<Cursor<&[u8]>>, word: bool)
         let marker = element
             .attribute_ns("", "marker")
             .filter(|value| {
-                if !word { return !value.is_empty() && value.chars().count() <= 31
-                    && !value.chars().any(char::is_control); }
+                if !word {
+                    return !value.is_empty()
+                        && value.chars().count() <= 31
+                        && !value.chars().any(char::is_control);
+                }
                 value.len() <= 40
                     && value.strip_prefix(BOOKMARK_PREFIX).is_some_and(|suffix| {
                         !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())

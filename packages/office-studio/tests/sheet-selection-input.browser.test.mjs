@@ -9,7 +9,7 @@ const fixturePath = '/__sheet-selection-input-test__'
 const fixture = readFileSync(new URL('./fixtures/sheet-selection-input.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-selection-input', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-selection-input-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
@@ -17,20 +17,20 @@ beforeAll(async () => {
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
@@ -164,8 +164,8 @@ test('header Ctrl/Shift selection and frozen-pane pointer hits preserve the full
   const before = await history()
   let target = await point(3, 0, 'row'); await page.mouse.click(target.x, target.y)
   await page.keyboard.down('Control'); target = await point(5, 0, 'row'); await page.mouse.click(target.x, target.y); await page.keyboard.up('Control')
-  await page.keyboard.down('Shift'); target = await point(7, 0, 'row'); await page.mouse.click(target.x, target.y); await page.keyboard.up('Shift')
-  assert.deepEqual(rangeCoordinates(await selection()), [[3, 3, 0, 25], [5, 7, 0, 25]])
+  await page.keyboard.down('Control'); await page.keyboard.down('Shift'); target = await point(7, 0, 'row'); await page.mouse.click(target.x, target.y); await page.keyboard.up('Shift'); await page.keyboard.up('Control')
+  assert.deepEqual(rangeCoordinates(await selection()), [[3, 3, 0, 25], [5, 5, 0, 25], [6, 7, 0, 25]])
   assert.ok((await selection()).ranges.every(range => range.rangeType === 1))
   const frozen = await page.evaluate(() => window.selectionInputFixture.rect(0, 0))
   await page.locator('.canvas-scroll').evaluate(element => { element.scrollTop = 260; element.scrollLeft = 180; element.dispatchEvent(new Event('scroll')) })
@@ -193,7 +193,7 @@ test('a same-sheet observer selection survives input confirmation and a workbook
 
 test('rich-text edits retain source entities through undo/reopen and direct typing replaces those runs', async () => {
   const before = await snapshot(), input = await edit('A1')
-  await input.fill('aXcdef'); await input.press('Enter')
+  await input.evaluate(element => element.setSelectionRange(1, 2)); await input.pressSequentially('X'); await input.press('Enter')
   const saved = await snapshot(), runs = saved.sheets[0].cells['0:0'].richText
   assert.deepEqual(runs.map(run => [run.id, run.text]), [['first-run', 'aX'], ['empty-marker', ''], ['second-run', 'cd'], ['last-run', 'ef']])
   await grid().press('Control+z')
@@ -268,6 +268,7 @@ for (const kind of ['plain', 'multiline', 'rich']) {
 }
 
 test('editing handle commits the draft and fills on the same pointer, with separate undo entries and snapshot reopen', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [{ value: 5 }] }))
   const original = await snapshot(), input = await edit('A1')
   await input.fill('10'); await pressEditingFillHandle()
   await expect(editor()).toHaveCount(0); await expect(grid()).toBeFocused()
@@ -371,6 +372,7 @@ for (const rejection of ['validation', 'command-cancel', 'composition']) {
 }
 
 test('observer reselection during edit confirmation cancels the fill and preserves the observer selection', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [{ value: 5 }] }))
   const input = await edit('A1'); await input.fill('7')
   await page.evaluate(() => window.selectionInputFixture.observer('reselect'))
   await pressEditingFillHandle(); await moveFillTo(3, 0); await page.mouse.up()
@@ -382,6 +384,7 @@ test('observer reselection during edit confirmation cancels the fill and preserv
 })
 
 test('Escape cancels an active fill while preserving its already confirmed source edit', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [{ value: 5 }] }))
   const input = await edit('A1'); await input.fill('9'); await pressEditingFillHandle()
   await expect(editor()).toHaveCount(0); await moveFillTo(3, 0)
   await grid().press('Escape'); await page.mouse.up()
@@ -391,6 +394,7 @@ test('Escape cancels an active fill while preserving its already confirmed sourc
 })
 
 test('selection changes after a fill begins invalidate its pointer before destination writes', async () => {
+  await page.evaluate(() => window.selectionInputFixture.seed({ entries: [{ value: 5 }] }))
   const input = await edit('A1'); await input.fill('11'); await pressEditingFillHandle()
   await expect(editor()).toHaveCount(0)
   await page.evaluate(() => window.selectionInputFixture.select(['C7']))

@@ -13,7 +13,7 @@ export function useSheetValidationFeedback(state: () => SheetValidationFeedbackS
   const listCache = new SheetValidationListReadCache()
   if (getCurrentScope()) {
     watch(() => { const current = state(); return [current.studio, current.model.id, current.sheetId, current.userId, current.region, current.active] as const },
-      () => listCache.clear(), { flush: 'sync' })
+      (values, previous) => { if (!previous || values.some((value, index) => value !== previous[index])) listCache.clear() }, { flush: 'sync' })
     onScopeDispose(() => listCache.clear())
   }
   const source = computed(() => {
@@ -23,7 +23,7 @@ export function useSheetValidationFeedback(state: () => SheetValidationFeedbackS
   })
   function readCurrent<T>(positions: readonly SheetValidationPosition[], derive: (workbook: WorkbookModel, sheetId: string,
     positions: readonly SheetValidationPosition[], userId: string, region: string) => ReadonlyMap<string, T>, unblocked: boolean): ReadonlyMap<string, T> {
-    const current = state(), workbook = source.value, studio = current.studio, unitId = current.model.id
+    const current = { ...state() }, workbook = source.value, studio = current.studio, unitId = current.model.id
     if (!current.active || unblocked && current.blocked || !workbook || studio && (studio.isDisposed || studio.activeWorkbookId !== unitId
       || studio.editor.state.activeKind !== 'workbook' || workbook.activeSheetId !== current.sheetId)) return new Map()
     const revision = studio && unitId ? studio.getWorkbookRevision(unitId) : undefined

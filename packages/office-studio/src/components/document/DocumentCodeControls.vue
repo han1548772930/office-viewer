@@ -27,12 +27,12 @@ function apply() {
 
 <template>
   <Form :model="draft" layout="vertical" :disabled="disabled" class="document-code-controls" @finish="apply">
-    <FormItem v-if="kind === 'font'" label="等宽字体" name="fontFamily">
+    <FormItem v-if="kind === 'font'" label="代码块等宽字体" name="fontFamily">
       <Select v-model:value="draft.fontFamily" :options="fonts" show-search option-filter-prop="label" aria-label="代码块等宽字体">
-        <template #option="option"><span :style="{ fontFamily: `${option.value}, monospace` }">{{ option.label }}</span></template>
+        <template #optionRender="{ option }"><span :style="{ fontFamily: `${option.value}, monospace` }">{{ option.label }}</span></template>
       </Select>
     </FormItem>
-    <FormItem v-else label="代码语言" name="language"><Select v-model:value="draft.language" :options="languages" show-search option-filter-prop="label" aria-label="代码块语言" /></FormItem>
+    <FormItem v-else label="代码块语言" name="language"><Select v-model:value="draft.language" :options="languages" show-search option-filter-prop="label" aria-label="代码块语言" /></FormItem>
     <template v-if="kind === 'settings'">
       <FormItem label="自动换行" name="wrap"><Switch v-model:checked="draft.wrap" aria-label="代码块自动换行" /></FormItem>
       <FormItem label="显示行号" name="showLineNumbers"><Switch v-model:checked="draft.showLineNumbers" aria-label="代码块显示行号" /></FormItem>

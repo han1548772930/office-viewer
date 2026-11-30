@@ -116,7 +116,9 @@ export function sheetCellAuthoredStyle(cell: Pick<SpreadsheetCell, 'style' | 'au
 export function setSheetCellStyleProperties(cell: SpreadsheetCell, patch: SheetCellStylePatch): void {
   patch = coherentWrapPatch(patch)
   cell.authoredStyle = mergeSheetCellStylePatch(sheetCellAuthoredStyle(cell), patch)
-  cell.clearedStyleProperties = sheetStyleResetsAfterPatch(cell.clearedStyleProperties, patch)
+  const cleared = sheetStyleResetsAfterPatch(cell.clearedStyleProperties, patch)
+  if (cleared === undefined) delete cell.clearedStyleProperties
+  else cell.clearedStyleProperties = cleared
   cell.style = composeSheetCellStyles(cell.style, patch)
 }
 
@@ -156,6 +158,7 @@ export function clearSheetCellStyleProperties(cell: SpreadsheetCell, properties:
 /** Existing mutation services still edit the complete materialized style. Capture only their actual changes. */
 export function captureSheetCellStyleEdits(cell: SpreadsheetCell, previous?: SpreadsheetCell): void {
   if (cell.authoredStyle === undefined) return
+  if (!previous && cell.styleMaterialized) return
   if (cell.authoredStyleReference !== previous?.authoredStyleReference) return
   if (!previous && Object.keys(cell.authoredStyle).length) return
   const baseline = previous?.style ?? defaultCellStyle(), authored = sheetCellAuthoredStyle(cell)
@@ -268,8 +271,9 @@ export function refreshWorkbookCellStyles(workbook: WorkbookModel, previous?: Wo
 }
 
 /** Accept the project's typed style and the fixed Univer short-property public DTO. */
-export function normalizeSheetStyleInput(input: SheetStyleInput): SheetStyleSource {
-  if (input === null) return null
+export function normalizeSheetStyleInput(value: SheetStyleInput): SheetStyleSource {
+  if (value === null) return null
+  const input: unknown = value
   if (typeof input === 'string') {
     if (!input.trim()) throw new TypeError('样式 ID 不能为空。')
     return input

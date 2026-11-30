@@ -17,7 +17,7 @@ beforeAll(async () => {
   ;({ useSheetValidationCell } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-validation-cell.ts'))
   ;({ activeSheetValidationDropdown, attachSheetValidationDropdownController, registerSheetValidationDropdownOperations } =
     await vite.ssrLoadModule('/packages/office-studio/src/api/sheet-validation-dropdown-operations.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row, column, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
 function host(configure = () => {}) {
@@ -173,9 +173,9 @@ test('UI entry cancellation returns false; public show/hide cancellations retain
     assert.equal(h.controller.entry.value.open(), false); assert.equal(h.controller.popup.value, undefined)
     cancel.dispose(); h.show(); const owner = h.controller.popup.value
     const cancelShow = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === operations.show) event.cancel = true })
-    assert.throws(() => h.show(0, 1), /canceled/); cancelShow.dispose(); assert.equal(h.controller.popup.value, owner)
+    assert.doesNotThrow(() => h.show(0, 1)); cancelShow.dispose(); assert.equal(h.controller.popup.value, owner)
     const cancelHide = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === operations.hide) event.cancel = true })
-    assert.throws(() => h.hide({}), /canceled/); cancelHide.dispose(); assert.equal(owner.visible, true); assert.equal(h.count(), 0)
+    assert.equal(h.hide({}), false); cancelHide.dispose(); assert.equal(owner.visible, true); assert.equal(h.count(), 0)
   } finally { cancel.dispose(); h.dispose() }
 })
 

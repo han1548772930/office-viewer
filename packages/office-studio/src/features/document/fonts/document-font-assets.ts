@@ -15,7 +15,10 @@ export interface DocumentFontAsset {
 }
 export interface DocumentFontAssets { version: 1; assets: DocumentFontAsset[] }
 export class DocumentFontAssetError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentFontAssetError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentFontAssetError' }
 }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const integer = (value: unknown, minimum: number, maximum: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum && value <= maximum
@@ -37,7 +40,7 @@ export function normalizeDocumentFontAsset(value: unknown): DocumentFontAsset {
     ...(variationValues ? { variations: variationValues.map(item => ({ tag: item.tag, value: item.value })) } : {}) }
 }
 export function documentFontAssets(model: DocumentModel): DocumentFontAsset[] {
-  const value = model.metadata[DOCUMENT_FONT_ASSETS_KEY]
+  const value = model.metadata?.[DOCUMENT_FONT_ASSETS_KEY]
   if (value === undefined) return []
   if (!record(value) || value.version !== 1 || !Array.isArray(value.assets) || value.assets.length > 256) throw new DocumentFontAssetError('DOC_FONT_INVALID', '文档字体目录格式无效。')
   const assets = value.assets.map(normalizeDocumentFontAsset), ids = new Set<string>(), slots = new Set<string>()
@@ -56,12 +59,14 @@ export function setDocumentFontAsset(model: DocumentModel, value: unknown): Docu
   if (index >= 0) assets[index] = asset; else assets.push(asset)
   const candidate = { ...model, metadata: { ...model.metadata, [DOCUMENT_FONT_ASSETS_KEY]: { version: 1, assets } } }
   documentFontAssets(candidate)
+  model.metadata ??= {}
   model.metadata[DOCUMENT_FONT_ASSETS_KEY] = { version: 1, assets } satisfies DocumentFontAssets
   return asset
 }
 export function removeDocumentFontAsset(model: DocumentModel, id: string): boolean {
   const assets = documentFontAssets(model), remaining = assets.filter(asset => asset.id !== id)
   if (remaining.length === assets.length) return false
+  model.metadata ??= {}
   model.metadata[DOCUMENT_FONT_ASSETS_KEY] = { version: 1, assets: remaining } satisfies DocumentFontAssets
   return true
 }

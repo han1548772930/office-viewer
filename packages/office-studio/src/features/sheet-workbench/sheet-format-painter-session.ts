@@ -85,7 +85,10 @@ export class SheetFormatPainterSession {
   private mode: SheetFormatPainterMode = 'off'
   private applying = false
   private confirmation: SheetFormatPainterConfirmationRequest | null = null
-  constructor(private readonly changed: (state: SheetFormatPainterState) => void = () => {}) {}
+  private readonly changed: (state: SheetFormatPainterState) => void;
+  constructor(changed: (state: SheetFormatPainterState) => void = () => {}) {
+    this.changed = changed;
+    }
 
   getState(): SheetFormatPainterState {
     return { mode: this.mode, applying: this.applying, unitId: this.session?.unitId,

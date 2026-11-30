@@ -39,7 +39,8 @@ function enter(event: KeyboardEvent, replace = false) {
   if (props.disabled || props.busy || composing.value || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   if (replace) { if (props.canReplaceCurrent) emit('replace') }
-  else emit(event.shiftKey ? 'previous' : 'next')
+  else if (event.shiftKey) emit('previous')
+  else emit('next')
 }
 function escape(event: KeyboardEvent) {
   if (composing.value || event.isComposing || event.keyCode === 229) return

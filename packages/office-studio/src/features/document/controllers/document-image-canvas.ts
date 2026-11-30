@@ -35,7 +35,8 @@ export function documentImageCanvasCommandMatchesTarget(request: DocumentImageCa
 
 export function captureDocumentImageCanvasTarget(source: DocumentModel, imageId: string, selection: DocumentSelection,
   host?: DocumentAuxiliaryBlockHost, inputSession?: DocumentInputSession, imageIds?: readonly string[]): DocumentImageCanvasTarget {
-  return { source, imageId, ...(imageIds ? { imageIds: [...imageIds] } : {}), selection: cloneModel(selection), host: cloneModel(host), inputSession: cloneModel(inputSession) }
+  return { source, imageId, ...(imageIds ? { imageIds: [...imageIds] } : {}), selection: cloneModel(selection),
+    ...(host ? { host: cloneModel(host) } : {}), ...(inputSession ? { inputSession: cloneModel(inputSession) } : {}) }
 }
 export function documentImageCanvasTargetCurrent(target: DocumentImageCanvasTarget, current: {
   source: DocumentModel; model: DocumentModel; host?: DocumentAuxiliaryBlockHost; selection: DocumentSelection; imageIds?: readonly string[]; session?: DocumentInputSession; requireSession?: boolean; disabled?: boolean

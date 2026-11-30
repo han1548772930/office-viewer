@@ -13,7 +13,7 @@ import { layoutDocument } from '../src/features/document/layout/document-layout.
 import { findDocumentStoryPage } from '../src/features/document/layout/document-story-navigation.ts'
 
 // Deferred service/layout contracts, 2026-11-22. No validation has been run.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const snapshot = (section, story) => ({ text: section[story], content: section.storyContent?.[story], fields: section.pageFields?.filter(field => field.story === story) ?? [] })
 const measurer = { measure: text => Array.from(text).length * 8 }
 function sourceModel(withLocks = false) {

@@ -912,7 +912,8 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
   reconcileDocumentContentControlTableRows(before, model)
   reconcileDocumentContentControlBlockEdits(before, model, { selection, absorbAdjacentInsertions: false })
   if (result.structural) {
-    reconcileDocumentTableAnchors(before, model, result.selection, result.transformedFieldIds)
+    reconcileDocumentTableAnchors(before, model, result.selection, result.transformedFieldIds,
+      command.id === 'doc.command.table-set-cell-text' || command.id === 'doc.command.table-set-range-text')
   }
   const afterBlock = findDocumentBlock(model, target.blockId), afterGrid = afterBlock && tableForBlock(afterBlock) && documentTableGrid(tableForBlock(afterBlock)!)
   const afterTargets = afterGrid ? documentTablePermissionTargets(model, afterGrid, { blockId: target.blockId,

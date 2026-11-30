@@ -14,7 +14,7 @@ const editorFocusScope = inject(RibbonEditorFocusScopeKey, undefined)
 const options = computed(() => (props.item.options ?? []).map(option => ({ ...option, value: String(option.value), source: option.value })))
 const displayValue = computed(() => draft.value ?? options.value.find(o => o.source === props.item.value)?.label ?? String(props.item.value ?? ''))
 function reset() { draft.value = undefined; navigating.value = false }
-watch(() => [props.item.value, props.item.disabled, props.item.id], reset)
+watch([() => props.item.value, () => props.item.disabled, () => props.item.id], reset)
 function finish(value?: string | number) {
   reset(); emit('update:open', false)
   if (value !== undefined && !props.item.disabled && !props.measurement) emit('execute', value)

@@ -1,6 +1,6 @@
 import type { DocumentBlock, DocumentContentControl, DocumentModel, DocumentNote } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { createRun, documentId, runText, tableForBlock, type DocumentRun } from '../model/document-model'
+import { createRun, documentId, runText, tableForBlock } from '../model/document-model'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentNoteReferenceHosts } from '../notes/document-note-references'
 import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
@@ -143,7 +143,7 @@ export function assertDocumentRepeatingNoteContentRemovable(model: DocumentModel
     const content = current.note.content && migrateDocumentStoryBlocks(current.note.content, [],
       { kind: 'note', noteKind: current.kind === 'footnotes' ? 'footnote' : 'endnote', noteId: current.note.id }, defaults)
     const ids = documentTableDescendantIds(content?.blocks ?? [])
-    if (content?.locks?.some(lock => lock.lock !== 'unlocked') || model.contentControls?.some(control => ids.has(control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
+    if (!!content?.locks?.length || model.contentControls?.some(control => ids.has(control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId)
       && ['controlLocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(control.lock ?? ''))) {
       throw new RangeError('删除重复项目不能移除脚注或尾注中的锁定内容。')
     }
@@ -363,6 +363,10 @@ export function removeDeletedDocumentRepeatingNoteScopes(before: DocumentModel, 
       checked.add(key); changed = true
     }
   }
+  // Repeating-item deletion removes wholly owned comment anchors together with
+  // the copied paragraphs and note bodies. Retain threads with a live anchor.
+  const live = noteBlocksById(model)
+  for (const id of source.keys()) if (!live.has(id)) removed.add(id)
   if (!removed.size) return
   model.contentControls = model.contentControls?.filter(control => !removed.has(control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId))
   for (const [id, comment] of Object.entries(model.comments ?? {})) {

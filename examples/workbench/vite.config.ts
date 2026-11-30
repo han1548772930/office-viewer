@@ -15,5 +15,9 @@ export default defineConfig({
       { find: '@office-studio/office-studio', replacement: librarySource },
     ],
   },
-  server: { port: 5174 },
+  server: {
+    port: 5174,
+    hmr: process.env.OFFICE_BROWSER_TEST === '1' ? false : undefined,
+    watch: { ignored: ['**/target/**', '**/test-results/**', '**/.research.local/**'] },
+  },
 })

@@ -48,7 +48,8 @@ function readQualifier(source: string, start: number): Qualifier | undefined {
     if (matched) { end = start + matched[0].length - 1; text = matched[0].slice(0, -1) }
   }
   if (text === undefined) return undefined
-  const external = text.includes('['), withoutBook = text.slice(text.lastIndexOf(']') + 1)
+  const book = /^(?:[^\[]*[\\/])?\[[^\]\r\n]+\]/.exec(text)
+  const external = book !== null, withoutBook = book ? text.slice(book[0].length) : text
   return { text: source.slice(start, end + 1), sheetName: text, end: end + 1, external, threeDimensional: withoutBook.includes(':') }
 }
 function readCell(source: string, start: number): Address | undefined {

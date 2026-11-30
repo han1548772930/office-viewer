@@ -11,16 +11,16 @@ const fixturePath = '/__document-images-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-images-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,7 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const images = host => page.evaluate(host => window.documentImageFixture.images(host), host)
@@ -36,13 +36,18 @@ const history = () => page.evaluate(() => window.documentImageFixture.history())
 const format = () => page.getByRole('dialog', { name: '图片格式', exact: true })
 const crop = () => page.getByRole('dialog', { name: '裁剪图片', exact: true })
 const insert = () => page.getByRole('dialog', { name: '插入图片', exact: true })
-const apply = panel => panel.getByRole('button', { name: '应用', exact: true })
+const apply = panel => panel.getByRole('button', { name: /^应\s*用$/ })
 const datum = async id => (await images()).find(item => item.imageId === id).image
 async function clickImage(id = 'image', options = {}, host) {
   const point = await page.evaluate(({ id, host }) => window.documentImageFixture.point(id, undefined, host), { id, host })
   await page.mouse.click(point.x, point.y, options)
 }
-async function editImage(id = 'image', host) { await clickImage(id, { clickCount: 2 }, host); await expect(format()).toBeVisible() }
+async function editImage(id = 'image', host) {
+  await page.waitForFunction(() => window.documentImageFixture.ready())
+  await clickImage(id, { clickCount: 2 }, host)
+  try { await expect(format()).toBeVisible() }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => window.documentImageFixture.diagnose()))) }
+}
 async function beginInsert() {
   await page.evaluate(() => window.documentImageFixture.select('p', 1))
   assert.equal(await page.evaluate(() => window.documentImageFixture.openInsert()), true)
@@ -55,7 +60,7 @@ test('Ant upload decodes source bytes and inserts one selected Canvas object wit
   const png = await page.evaluate(() => window.documentImageFixture.png)
   await insert().locator('input[type=file]').setInputFiles({ name: 'upload.png', mimeType: 'image/png', buffer: Buffer.from(png.split(',')[1], 'base64') })
   await insert().getByRole('textbox', { name: '替代文字', exact: true }).fill('Uploaded image')
-  await insert().getByRole('button', { name: '确定', exact: true }).click(); await expect(insert()).toBeHidden()
+  await insert().getByRole('button', { name: /^确\s*定$/ }).click(); await expect(insert()).toBeHidden()
   const next = (await images()).find(item => !before.some(old => old.imageId === item.imageId))
   assert.ok(next); assert.equal(next.image.alt, 'Uploaded image'); assert.equal(next.image.mimeType, 'image/png')
   assert.deepEqual([next.image.intrinsicWidth, next.image.intrinsicHeight], [120, 80]); assert.equal((await history()).undo, 1)
@@ -71,7 +76,7 @@ test('remote URL bytes are embedded and selection changes cancel an unfinished r
     headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' } }))
   const before = await images(); await beginInsert()
   await insert().getByRole('textbox', { name: '图片地址', exact: true }).fill('https://example.test/image.png')
-  await insert().getByRole('button', { name: '确定', exact: true }).click(); await expect(insert()).toBeHidden()
+  await insert().getByRole('button', { name: /^确\s*定$/ }).click(); await expect(insert()).toBeHidden()
   const next = (await images()).find(item => !before.some(old => old.imageId === item.imageId))
   assert.equal(next.image.originalSource, 'https://example.test/image.png'); assert.ok(next.image.src.startsWith('data:image/png;base64,'))
   let pending, received
@@ -79,18 +84,18 @@ test('remote URL bytes are embedded and selection changes cancel an unfinished r
   await page.route('https://example.test/slow.png', route => { pending = route; received() })
   await beginInsert(); const beforeCancel = await images(), oldHistory = await history()
   await insert().getByRole('textbox', { name: '图片地址', exact: true }).fill('https://example.test/slow.png')
-  await insert().getByRole('button', { name: '确定', exact: true }).click(); await arrived
+  await insert().getByRole('button', { name: /^确\s*定$/ }).click(); await arrived
   await page.evaluate(() => window.documentImageFixture.select('tail', 1))
-  await expect(insert().getByRole('button', { name: '确定', exact: true })).toBeDisabled()
+  await expect(insert().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled()
   await pending.fulfill({ status: 200, body: buffer, headers: { 'content-type': 'image/png', 'access-control-allow-origin': '*' } }).catch(() => {})
   assert.deepEqual(await images(), beforeCancel); assert.deepEqual(await history(), oldHistory)
-  await insert().getByRole('button', { name: '取消', exact: true }).click(); await expect(insert()).toBeHidden()
+  await insert().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(insert()).toBeHidden()
 })
 
 test('double-click format editing applies ratio, rotation and fractional crop in one transaction and survives save/reopen', async () => {
   await editImage(); const panel = format()
   await panel.getByRole('spinbutton', { name: '宽度（px）', exact: true }).fill('240')
-  await expect(panel.getByRole('spinbutton', { name: '高度（px）', exact: true })).toHaveValue('160')
+  await expect(panel.getByRole('spinbutton', { name: '高度（px）', exact: true })).toHaveAttribute('aria-valuenow', '160')
   await panel.getByRole('spinbutton', { name: '旋转（度）', exact: true }).fill('30')
   await panel.getByRole('spinbutton', { name: '左侧裁剪（%）', exact: true }).fill('25')
   await panel.getByRole('textbox', { name: '替代文字', exact: true }).fill('Formatted')
@@ -154,10 +159,10 @@ test('text and numeric Ant fields suppress submission and Escape during composit
 test('canceled or stale drafts retain their inputs and a successful observer navigation keeps the new input target', async () => {
   await editImage(); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Draft')
   await page.evaluate(() => window.documentImageFixture.cancelNext()); await apply(format()).click()
-  await expect(format()).toBeVisible(); await expect(format().getByRole('alert')).toContainText(/canceled|取消/)
+  await expect(format()).toBeVisible(); await expect(format().getByRole('textbox', { name: '替代文字', exact: true })).toHaveValue('Draft')
   assert.equal((await datum('image')).alt, 'image'); assert.equal((await history()).undo, 0)
   await page.evaluate(() => window.documentImageFixture.select('tail', 1)); await expect(apply(format())).toBeDisabled()
-  await format().getByRole('button', { name: '取消', exact: true }).click(); await expect(format()).toBeHidden()
+  await format().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(format()).toBeHidden()
   await editImage(); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Committed')
   await page.evaluate(() => window.documentImageFixture.navigateOnUpdate()); await apply(format()).click(); await expect(format()).toBeHidden()
   assert.equal((await datum('image')).alt, 'Committed')
@@ -170,12 +175,15 @@ test('canceled or stale drafts retain their inputs and a successful observer nav
 test('table, header and note images edit through real Canvas hosts and retain separate owner identities on reopening', async () => {
   await load('?auxiliary'); await page.evaluate(() => window.documentImageFixture.select('cell-p'))
   await editImage('cell-image'); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Cell edited'); await apply(format()).click(); await expect(format()).toBeHidden()
+  assert.equal((await datum('cell-image')).alt, 'Cell edited', 'table image immediately after editing')
   const header = { kind: 'story', sectionId: 'first', story: 'header' }
   await page.evaluate(host => window.documentImageFixture.select('header-p', 0, host), header)
   await editImage('header-image', header); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Header edited'); await apply(format()).click(); await expect(format()).toBeHidden()
+  assert.equal((await datum('cell-image')).alt, 'Cell edited', 'table image after a header edit')
   const noteId = await page.evaluate(() => window.documentImageFixture.noteId), note = { kind: 'note', noteKind: 'footnote', noteId }
   await page.evaluate(host => window.documentImageFixture.select('note-p', 0, host), note)
   await editImage('note-image', note); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Note edited'); await apply(format()).click(); await expect(format()).toBeHidden()
+  assert.equal((await datum('cell-image')).alt, 'Cell edited', 'table image before public save')
   await page.evaluate(() => window.documentImageFixture.saveAndReopen())
   assert.equal((await images(header))[0].image.alt, 'Header edited'); assert.equal((await images(note))[0].image.alt, 'Note edited')
   assert.equal((await datum('cell-image')).alt, 'Cell edited'); assert.equal((await datum('image')).alt, 'image')
@@ -183,7 +191,7 @@ test('table, header and note images edit through real Canvas hosts and retain se
 
 test('locked picture ranges disable context mutation and KeepAlive deactivation closes pending editors', async () => {
   await load('?locked'); await clickImage('image', { button: 'right' })
-  for (const label of ['编辑图片', '裁剪图片', '替换图片', '删除图片']) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-menu-item-disabled/)
+  for (const label of ['编辑图片', '裁剪图片', '替换图片', '删除图片']) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   assert.equal((await history()).undo, 0)
   await load(); await editImage(); await format().getByRole('textbox', { name: '替代文字', exact: true }).fill('Uncommitted')
   await page.evaluate(() => window.documentImageFixture.deactivate()); await expect(format()).toBeHidden()

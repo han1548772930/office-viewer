@@ -14,7 +14,7 @@ function confirm() { if (props.request) emit('confirm', color.value ?? '') }
 </script>
 
 <template>
-  <Modal :open="Boolean(request)" :title="`标签颜色 · ${request?.name ?? ''}`" ok-text="确定" cancel-text="取消" :width="360" @ok="confirm" @cancel="emit('cancel')" @after-close="emit('closed')">
+  <Modal :open="Boolean(request)" :title="`标签颜色 · ${request?.name ?? ''}`" ok-text="确定" cancel-text="取消" :width="360" @ok="confirm" @cancel="emit('cancel')" :after-close="() => emit('closed')">
     <Form layout="vertical" :model="{ color }" @finish="confirm">
       <FormItem label="标签颜色" name="color">
         <ColorPicker v-model:value="color" value-format="hex" allow-clear show-text aria-label="工作表标签颜色" />

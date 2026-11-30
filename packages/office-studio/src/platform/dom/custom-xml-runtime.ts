@@ -89,7 +89,7 @@ function parseXml(value: string): XMLDocument {
   if (typeof DOMParser === 'undefined') invalid('DOC_CUSTOM_XML_PLATFORM_UNAVAILABLE', '当前环境没有 XML/XPath 平台适配。')
   const document = new DOMParser().parseFromString(value, 'application/xml')
   if (!document.documentElement || document.getElementsByTagNameNS('http://www.mozilla.org/newlayout/xml/parsererror.xml', 'parsererror').length
-    || document.documentElement.localName === 'parsererror' && document.documentElement.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+    || document.getElementsByTagNameNS('http://www.w3.org/1999/xhtml', 'parsererror').length) {
     invalid('DOC_CUSTOM_XML_INVALID_XML', '自定义 XML 部件不是有效的 XML。')
   }
   let elements = 0

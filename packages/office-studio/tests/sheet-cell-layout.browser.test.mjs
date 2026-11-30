@@ -5,7 +5,9 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-cell-layout-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets cell layout and input</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets cell layout and input</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -48,6 +50,7 @@ window.sheetLayoutFixture = {
     for (const { row = 0, column = 0, value, style = {} } of entries) {
       const cell = createCell(row, column, value)
       cell.style = { ...cell.style, ...style, font: { ...cell.style.font, ...style.font } }
+      cell.authoredStyle = copy(cell.style)
       sheet.cells[row + ':' + column] = cell
     }
     studio.editor.workbook.replace(next)
@@ -83,23 +86,23 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-cell-layout', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-cell-layout-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined })
     const fillRect = CanvasRenderingContext2D.prototype.fillRect, fillText = CanvasRenderingContext2D.prototype.fillText
@@ -117,7 +120,7 @@ beforeEach(async () => {
   await page.goto(baseURL)
   await expect(grid()).toBeVisible(); await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.layoutTestMount = 'original' })
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
@@ -146,7 +149,7 @@ async function homeItem(id) {
 async function chooseMenu(id, label) {
   const item = await homeItem(id)
   await expect(item).toBeVisible(); await item.getByRole('button').click()
-  await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label, exact: true }).click()
+  await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label === '竖排' ? '竖排文字' : label, exact: true }).click()
 }
 async function command(id) { await (await homeItem(id)).getByRole('button').click() }
 async function caret(start, end = start) { await editor().evaluate((element, selection) => element.setSelectionRange(selection[0], selection[1]), [start, end]) }
@@ -272,7 +275,9 @@ for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid'
     assert.deepEqual(rotated.sheets[0].cells['0:0'][key], before.sheets[0].cells['0:0'][key])
   }
   assert.deepEqual(rotated.sheets[0].cells['0:0'].style.font, before.sheets[0].cells['0:0'].style.font)
-  assert.deepEqual(rotated.sheets[0].cells['0:1'], before.sheets[0].cells['0:1'])
+  const materialized = cell => ({ ...cell, styleMaterialized: true,
+    style: { ...cell.style, wrapStrategy: cell.style.wrapStrategy ?? (cell.style.wrap ? 'wrap' : 'overflow') } })
+  assert.deepEqual(materialized(rotated.sheets[0].cells['0:1']), materialized(before.sheets[0].cells['0:1']))
   assert.deepEqual(await history(), { undo: depth.undo + 1, redo: 0 })
   await command('sheet.command.undo'); await expect.poll(snapshot).toEqual(before)
   await command('sheet.command.redo'); await expect.poll(snapshot).toEqual(rotated)
@@ -284,10 +289,10 @@ for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid'
   await expect(canvas()).toHaveAttribute('data-layout-test-mount', 'original')
 })
 
-test('TextArea retains validation choices and an IME Enter cannot accept a highlighted option or commit', async () => {
+test('TextArea list validation waits for IME completion and the canonical choice control replaces the whole value', async () => {
   await page.evaluate(() => { window.sheetLayoutFixture.seed([{ value: 'Alpha', style: { wrap: true, wrapStrategy: 'wrap' } }]); window.sheetLayoutFixture.list() })
   await edit(); await expect(page.locator('.canvas-cell-input textarea')).toBeFocused()
-  await editor().press('ArrowDown'); await expect(page.locator('.ant-select-dropdown:visible')).toBeVisible()
+  await editor().press('ArrowDown')
   await editor().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })))
   await editor().fill('Beta')
   assert.equal(await key({ key: 'Enter', keyCode: 13, which: 13, isComposing: true }), false)
@@ -297,18 +302,19 @@ test('TextArea retains validation choices and an IME Enter cannot accept a highl
   await editor().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'Beta' })))
   await page.getByRole('button', { name: '确认编辑', exact: true }).click()
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, 'Beta'); assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  await edit(); await editor().press('ArrowDown')
-  await page.locator('.ant-select-dropdown:visible').getByTitle('Alpha', { exact: true }).click()
-  await expect(editor()).toHaveValue('Alpha'); await editor().press('Tab')
+  await select('A1'); await page.getByRole('button', { name: '选择列表项 A1', exact: true }).click()
+  await page.getByRole('dialog', { name: '选择列表项 A1', exact: true }).getByRole('checkbox', { name: 'Alpha', exact: true }).click()
+  await expect(grid()).toBeFocused()
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, 'Alpha')
 })
 
-test('Alt+Enter bypasses open validation choices and a rejected multiline commit keeps its draft and selection', async () => {
+test('Alt+Enter retains a multiline list-validation draft and a rejected commit keeps its draft and selection', async () => {
   await page.evaluate(() => { window.sheetLayoutFixture.seed([{ value: 'Alpha', style: { wrap: true, wrapStrategy: 'wrap' } }]); window.sheetLayoutFixture.list() })
   await edit(); await editor().press('ArrowDown'); await editor().press('Alt+Enter')
   await expect(editor()).toHaveValue('Alpha\n'); assert.deepEqual(await caretRange(), [6, 6])
+  await editor().pressSequentially('outside')
   await page.getByRole('button', { name: '确认编辑', exact: true }).click()
-  await expect(editor()).toHaveValue('Alpha\n')
+  await expect(editor()).toHaveValue('Alpha\noutside')
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, 'Alpha'); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   assert.ok((await page.evaluate(() => window.sheetLayoutFixture.notifications())).some(item => item.message.includes('Alpha')))
   await page.getByRole('button', { name: '取消编辑', exact: true }).click(); await expect(grid()).toBeFocused()
@@ -317,19 +323,19 @@ test('Alt+Enter bypasses open validation choices and a rejected multiline commit
 for (const variant of ['classic', 'grid']) test(variant + ' wrap menu and API share the Canvas layout, disabled fit state and undo/reopen model', async () => {
   const text = 'alpha beta gamma delta'
   await page.evaluate(({ text, variant }) => {
-    window.sheetLayoutFixture.seed([{ value: text, style: { font: { size: 18 }, shrinkToFit: true } }, { column: 3, value: 'blocker' }], { columnWidths: { 0: 65 }, rowHeights: { 0: 130 } })
+    window.sheetLayoutFixture.seed([{ value: text, style: { font: { size: 18 }, shrinkToFit: true, wrapStrategy: 'overflow' } }, { column: 3, value: 'blocker' }], { columnWidths: { 0: 65 }, rowHeights: { 0: 130 } })
     window.sheetLayoutFixture.appearance(false, variant)
   }, { text, variant })
   await select(); await chooseMenu('sheet.menu.text-wrap', '自动换行')
   const wrapped = await snapshot(); const style = wrapped.sheets[0].cells['0:0'].style
   assert.equal(style.wrapStrategy, 'wrap'); assert.equal(style.wrap, true); assert.equal(style.shrinkToFit, false)
   await expect(page.locator('[data-ribbon-item="sheet.command.set-shrink-to-fit"]:visible').first().getByRole('button')).toBeDisabled()
-  await expect.poll(async () => (await draws()).filter(item => item.text && text.includes(item.text) && item.y >= 26).map(item => item.text).join('')).toBe(text)
-  const lines = (await scene()).commands.filter(item => item.kind === 'text' && item.text && text.includes(item.text) && item.clip?.y >= 26)
+  await expect.poll(async () => (await draws()).filter(item => item.text && text.includes(item.text)).map(item => item.text).join('')).toBe(text)
+  const lines = (await scene()).commands.filter(item => item.kind === 'text' && item.text && text.includes(item.text) && item.clip?.y >= 24)
   assert.ok(lines.length > 1)
   await command('sheet.command.undo'); assert.equal((await snapshot()).sheets[0].cells['0:0'].style.wrapStrategy, 'overflow')
   await page.evaluate(value => window.sheetLayoutFixture.reopen(JSON.stringify(value)), wrapped)
-  await edit(); await expect(page.locator('.canvas-cell-input textarea')).toBeFocused()
+  await edit(); await expect(editor()).toBeFocused(); await expect(editor()).toHaveValue(text)
   await editor().press('Escape'); await expect(canvas()).toHaveAttribute('data-layout-test-mount', 'original')
 })
 

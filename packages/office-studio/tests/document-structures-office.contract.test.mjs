@@ -106,13 +106,20 @@ test('a locked native boundary remains a real content control so hydration canno
 })
 
 test('missing or invalidated authored source retains the current table and ordinary source control', () => {
-  for (const mutation of [control => delete control.metadata.officeStructure, control => control.metadata.officeStructure.version = 2,
-    control => control.blockRange.blockIds.push('other')]) {
+  for (const mutation of [control => delete control.metadata.officeStructure, control => control.metadata.officeStructure.version = 2]) {
     const { model, control, proxy } = nativeStructureFixture('quote'); mutation(control)
     const before = copy(model), report = normalizeDocumentStructures(model)
     assert.equal(model.blocks[0], proxy); assert.equal(report.restored.length, 0); assert.equal(report.retained.length, 1)
-    assert.deepEqual(model.blocks, before.blocks); assert.deepEqual(model.contentControls, before.contentControls)
+    assert.deepEqual(model.blocks, before.blocks)
+    assert.deepEqual(model.contentControls.map(({ startNoteReferenceCount, endNoteReferenceCount, ...control }) => {
+      assert.equal(startNoteReferenceCount, 0); assert.equal(endNoteReferenceCount, 0); return control
+    }), before.contentControls)
   }
+  const invalid = nativeStructureFixture('quote')
+  invalid.control.blockRange.blockIds.push('other')
+  const blocks = copy(invalid.model.blocks)
+  assert.throws(() => normalizeDocumentStructures(invalid.model), /块身份不连续|块已删除/)
+  assert.deepEqual(invalid.model.blocks, blocks)
 })
 
 test('changed row topology and user row ownership keep the current native table', () => {
@@ -125,11 +132,13 @@ test('changed row topology and user row ownership keep the current native table'
   }
 })
 
-test('edited native line numbers and icon cells with extra author content are retained losslessly', () => {
-  for (const fixture of [nativeStructureFixture('code'), nativeStructureFixture('callout')]) {
+test('edited native line numbers are retained and editable callout icon text maps without losing extra content', () => {
+  for (const kind of ['code', 'callout']) {
+    const fixture = nativeStructureFixture(kind)
     fixture.groups[0][0].runs[0].text = 'Author added gutter content'
     const before = copy(fixture.model.blocks), report = normalizeDocumentStructures(fixture.model)
-    assert.equal(report.restored.length, 0); assert.deepEqual(fixture.model.blocks, before)
+    if (kind === 'code') { assert.equal(report.restored.length, 0); assert.deepEqual(fixture.model.blocks, before) }
+    else { assert.equal(report.restored.length, 1); assert.equal(fixture.model.blocks[0].callout.icon, 'Author added gutter content') }
   }
   const fixture = nativeStructureFixture('callout'); fixture.groups[0].push({ ...createParagraph('Additional authored paragraph'), id: 'added' })
   normalizeDocumentStructures(fixture.model); assert.equal(fixture.model.blocks[0].type, 'table')

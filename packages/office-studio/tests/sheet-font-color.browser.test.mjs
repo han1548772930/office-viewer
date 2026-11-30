@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-font-color-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets font and color commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets font and color commands</title><style>body{margin:0}#app{height:100vh;min-width:0;display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -13,7 +16,8 @@ import { FOffice } from '/packages/office-studio/src/api/facade'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
-import { initializeWorkbookCellStyles } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
+import { initializeWorkbookCellStyles, setSheetCellStyleProperties } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
+import { sheetViewCellAt } from '/packages/office-studio/src/services/excelViewAdapter'
 const copy = value => JSON.parse(JSON.stringify(value))
 const initial = createBlankWorkbook()
 initial.id = 'sheet-font-color-fixture'; initial.name = '字体与颜色'; initial.calculationMode = 'manual'
@@ -28,15 +32,16 @@ sheet.cells['2:0'].style.font.bold = true; sheet.cells['2:0'].style.font.color =
 sheet.cells['4:4'] = createCell(4, 4, 'outside')
 const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user' })
 const api = FOffice.newAPI(studio), view = ref(toExcelWorkbookView(studio.editor.workbook.model))
-const dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], notifications = []
+const dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], notifications = [], cancellations = []
 const direction = computed(() => ['ar-SA', 'fa-IR'].includes(studio.regionalSettings.locale.value) ? 'rtl' : 'ltr')
 watch(() => studio.editor.workbook.model, model => { view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('CommandExecuted', event => { commands.push(copy(event)) })
-studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && /set-(?:color|font-color|background)$/.test(event.id)) event.cancel = true })
+studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && /set-(?:color|font-color|background)$/.test(event.id)) { cancellations.push(event.id); event.cancel = true } })
 window.sheetColorFixture = {
   snapshot: () => copy(studio.editor.workbook.model),
   history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   commands: () => copy(commands), notifications: () => copy(notifications),
+  cancellations: () => copy(cancellations), styleAt: (row, col) => copy(sheetViewCellAt(view.value.sheets[0], row, col)),
   cancelColors: value => { canceled.value = value },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
@@ -51,7 +56,7 @@ window.sheetColorFixture = {
     initializeWorkbookCellStyles(next)
     studio.editor.workbook.replace(next)
   },
-  externalColor: value => { const next = copy(studio.editor.workbook.model); next.sheets[0].cells['0:0'].style.font.color = value; studio.editor.workbook.replace(next) },
+  externalColor: value => { const next = copy(studio.editor.workbook.model); setSheetCellStyleProperties(next.sheets[0].cells['0:0'], { font: { color: value } }); initializeWorkbookCellStyles(next); studio.editor.workbook.replace(next) },
   newWorkbook: () => { api.createWorkbook({ ...copy(initial), id: 'sheet-font-color-second' }) },
   activate: id => { studio.activateWorkbook(id) },
   reopen: snapshot => { api.createWorkbook({ ...JSON.parse(snapshot), id: 'sheet-font-color-reopened' }) },
@@ -67,32 +72,33 @@ window.sheetColorFixture = {
     studio.editor.workbook.replace(next)
   },
 }
-createApp({ render: () => h(ConfigProvider, {
+const app = createApp({ render: () => h(ConfigProvider, {
   direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } },
 }, { default: () => h(ExcelWorkbench, {
   modelValue: view.value, studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
   'onUpdate:modelValue': value => { studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
   onUndo: () => { api.getActiveWorkbook().undo() }, onRedo: () => { api.getActiveWorkbook().redo() },
   onNotify: value => { notifications.push(copy(value)) },
-}) }) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
+}) }) })
+app.mount('#app')
+window.addEventListener('pagehide', () => { app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'test-results/vite-cache/sheet-font-color', plugins: [vue(), {
     name: 'sheet-font-color-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
@@ -102,8 +108,21 @@ beforeEach(async () => {
   await expect(grid()).toBeVisible()
   await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.colorTestMount = 'original' })
-}, { timeout: 60_000 })
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+}, 60_000)
+afterEach(async context => {
+  try {
+    if (process.env.OFFICE_COLOR_DEBUG && page && !page.isClosed()) {
+      const directory = 'test-results/sheets-colors-debug'; fs.mkdirSync(directory, { recursive: true })
+      fs.writeFileSync(`${directory}/${context.task.name.replace(/[^a-z0-9]+/gi, '-').slice(0, 85)}.json`, JSON.stringify({
+        accessibility: await page.locator('body').ariaSnapshot(),
+        controls: await page.locator('.sheet-color-control, .sheet-color-panel').evaluateAll(elements => elements.map(element => ({
+          html: element.outerHTML, display: getComputedStyle(element).display, rect: element.getBoundingClientRect().toJSON(),
+        }))),
+      }, null, 2))
+    }
+    assert.deepEqual(errors, [])
+  } finally { await page?.close() }
+})
 
 const snapshot = () => page.evaluate(() => window.sheetColorFixture.snapshot())
 const history = () => page.evaluate(() => window.sheetColorFixture.history())
@@ -111,14 +130,14 @@ const commands = () => page.evaluate(() => window.sheetColorFixture.commands())
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const canvas = () => page.locator('.canvas-surface canvas')
 const cellEditor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
-const ribbonItem = id => page.locator('.ribbon-visible-groups [data-ribbon-item="' + id + '"]')
+const ribbonItem = id => page.locator('.ribbon-visible-groups [data-ribbon-item="' + id + '"], .ribbon-grid-groups [data-ribbon-item="' + id + '"]')
 const colors = (field, rows = [0]) => page.evaluate(({ field, rows }) => rows.map(row => { const cell = window.sheetColorFixture.snapshot().sheets[0].cells[row + ':0']; return field === 'background' ? cell?.style.fill : cell?.style.font.color }), { field, rows })
 const content = model => Object.entries(model.sheets[0].cells).map(([key, { value, formula, display, dataType, cachedDataType }]) => [key, { value, formula, display, dataType, cachedDataType }])
 async function homeItem(id) {
   const visible = ribbonItem(id)
   if (await visible.count() && await visible.isVisible()) return visible
   const overflow = page.locator('.ribbon-overflow-panel:visible')
-  if (!await overflow.isVisible()) await page.locator('.ribbon-more-button').click()
+  if (!await overflow.isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
   const result = overflow.locator('[data-ribbon-item="' + id + '"]')
   await expect(result).toBeVisible()
   return result
@@ -380,8 +399,13 @@ test('Ribbon resets override inherited colors and retain the sparse selection th
   await expect.poll(() => colors('background', [1])).toEqual([null])
   assert.deepEqual(content(await snapshot()), content(before))
   const panel = await openColor()
-  await expect(panel.locator('.sheet-color-state')).toHaveText('自动文字颜色')
-  await expect(panel.locator('.sheet-color-preset[aria-pressed="true"]')).toHaveCount(0)
+  await expect(panel.locator('.sheet-color-state')).toHaveText('混合')
+  assert.equal((await page.evaluate(() => window.sheetColorFixture.styleAt(1, 1))).color, '#3f83f8')
+  await panel.locator('.sheet-color-more button').press('Escape')
+  await selectRange('A2')
+  const singleCellPanel = await openColor()
+  await expect(singleCellPanel.locator('.sheet-color-state')).toHaveText('自动文字颜色')
+  await expect(singleCellPanel.locator('.sheet-color-preset[aria-pressed="true"]')).toHaveCount(0)
 })
 
 test('API colors update the remembered choice and reapplying the current color adds no history', async () => {
@@ -419,12 +443,13 @@ test('canceled color commands preserve cells, history and the previous remembere
   await page.evaluate(() => window.sheetColorFixture.cancelColors(true))
   const before = await snapshot(), swatch = await mainSwatch(), panel = await openColor()
   await panel.getByRole('button', { name: '#3F83F8', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => window.sheetColorFixture.notifications())).toHaveLength(1)
+  assert.deepEqual(await page.evaluate(() => window.sheetColorFixture.cancellations()), ['sheet.command.set-color'])
+  assert.deepEqual(await page.evaluate(() => window.sheetColorFixture.notifications()), [])
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   assert.equal(await mainSwatch(), swatch)
   assert.equal((await commands()).filter(event => event.id === 'sheet.command.set-color').length, 0)
-  await expect(ribbonItem('sheet.menu.text-color').locator('.sheet-color-arrow button')).toBeFocused()
+  await expect(grid()).toBeFocused()
 })
 
 test('permission changes close an open draft and disable every font or color entry', async () => {

@@ -1,0 +1,65 @@
+{
+  "timings": [
+    {
+      "name": "individual",
+      "elapsed": 127.2000000178814,
+      "nodes": 8493
+    },
+    {
+      "name": "batched",
+      "elapsed": 15.400000005960464,
+      "nodes": 61
+    }
+  ],
+  "differentFraction": 0.008043981481481482,
+  "meanAbsoluteError": 0.45503472222222224,
+  "hits": [
+    {
+      "kind": "dataPoint",
+      "binding": {
+        "selector": 1,
+        "seriesId": "field:1",
+        "field": 1,
+        "sourcePosition": 0,
+        "sourceName": "Units"
+      },
+      "dataIndex": 0
+    },
+    {
+      "kind": "dataPoint",
+      "binding": {
+        "selector": 1,
+        "seriesId": "field:1",
+        "field": 1,
+        "sourcePosition": 0,
+        "sourceName": "Units"
+      },
+      "dataIndex": 0
+    }
+  ],
+  "device": {
+    "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "platform": "Win32",
+    "concurrency": 16,
+    "devicePixelRatio": 1
+  },
+  "backend": "ECharts Canvas2D",
+  "source": {
+    "rows": 4,
+    "columns": 3,
+    "cells": 6,
+    "width": 180,
+    "height": 120,
+    "title": "",
+    "legendVisible": false
+  },
+  "longTasks": [],
+  "heapBefore": 159378745,
+  "heapAfter": 210247999,
+  "workerBytes": 0,
+  "wasmBytes": 0,
+  "host": {
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor           ",
+    "memoryBytes": 33878798336
+  }
+}

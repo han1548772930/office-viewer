@@ -24,7 +24,7 @@ test('rebases a populated and a previously blank cell through row insertion with
     { kind: 'set', path: cellPath('1:1'), value: cell(1, 1, 'new') }]
   const mapped = rebaseLiteralSheetCells(before, after, pending, syncEquivalent)
   const merged = applySyncMutations(after, mapped).sheets[0].cells
-  assert.deepEqual(merged, { '0:0': cell(0, 0, 'remote'), '1:0': cell(1, 0, 'client'), '2:1': cell(2, 1, 'new') })
+  assert.deepEqual(JSON.parse(JSON.stringify(merged)), { '0:0': cell(0, 0, 'remote'), '1:0': cell(1, 0, 'client'), '2:1': cell(2, 1, 'new') })
 })
 
 test('preserves offline intent when its stable row was removed or changed independently', () => {
@@ -53,5 +53,5 @@ test('moving a column preserves the original author and maps a pending clear to 
   ] })
   const pending = [{ kind: 'remove', path: cellPath('0:0') }]
   const mapped = rebaseLiteralSheetCells(before, after, pending, syncEquivalent)
-  assert.deepEqual(applySyncMutations(after, mapped).sheets[0].cells, { '0:0': cell(0, 0, 'another column') })
+  assert.deepEqual(JSON.parse(JSON.stringify(applySyncMutations(after, mapped).sheets[0].cells)), { '0:0': cell(0, 0, 'another column') })
 })

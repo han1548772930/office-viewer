@@ -11,16 +11,16 @@ const fixturePath = '/__document-image-batch-test__', ids = ['a', 'b', 'c']
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-image-batch-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,7 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '?multi') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
   await expect(input()).toBeAttached()
 }
 const input = () => page.getByRole('textbox', { name: '文档文字输入', exact: true })
@@ -71,10 +71,10 @@ test('the three multi-image roots and eight ordered alignment leaves remain avai
   await toolbar().getByRole('button', { name: '对齐与分布', exact: true }).click()
   const labels = ['左对齐', '水平居中', '右对齐', '顶部对齐', '垂直居中', '底部对齐', '水平分布', '垂直分布']
   assert.deepEqual(await page.getByRole('menuitem').allTextContents(), labels)
-  for (const label of labels.slice(-2)) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-menu-item-disabled/)
+  for (const label of labels.slice(-2)) await expect(page.getByRole('menuitem', { name: label, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   await page.keyboard.press('Escape'); await expect(input()).toBeFocused(); await clickImage('c', 'Control'); await count(3)
   await toolbar().getByRole('button', { name: '对齐与分布', exact: true }).click()
-  for (const label of labels) await expect(page.getByRole('menuitem', { name: label, exact: true })).not.toHaveClass(/ant-menu-item-disabled/)
+  for (const label of labels) await expect(page.getByRole('menuitem', { name: label, exact: true })).not.toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   await page.keyboard.press('Escape'); await expect(input()).toBeFocused(); assert.equal((await history()).undo, 0)
 })
 
@@ -99,7 +99,7 @@ test('each of the eight menu leaves changes real Canvas geometry once and undo r
     }
     await page.evaluate(() => window.documentImageFixture.undo()); assert.deepEqual(await images(), before)
   }
-}, { timeout: 90_000 })
+}, 90_000)
 
 test('a right-click inside a multi-selection preserves it and batch deletion uses one undo before save/reopen', async () => {
   await select(); const before = await images(); await clickImage('a', undefined, { button: 'right' }); await count(3)
@@ -197,6 +197,11 @@ test('copy and cut carry every selected IMG and rich paste creates new drawing i
   await expect.poll(async () => (await images()).length).toBe(6)
   const pasted = (await images()).filter(item => !before.some(old => old.imageId === item.imageId))
   assert.deepEqual(pasted.map(item => item.image.alt), ['c', 'a']); assert.ok(pasted.every(item => !['c', 'a'].includes(item.imageId)))
+  for (const item of pasted) {
+    const original = before.find(old => old.imageId === item.image.alt).image
+    assert.deepEqual([item.image.src, item.image.angle, item.image.crop, item.image.flipX, item.image.wrappingStyle],
+      [original.src, original.angle, original.crop, original.flipX, original.wrappingStyle])
+  }
   const next = await images(); await page.evaluate(() => window.documentImageFixture.saveAndReopen()); assert.deepEqual(await images(), next)
 })
 

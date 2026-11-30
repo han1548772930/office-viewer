@@ -35,12 +35,12 @@ function onKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <span class="sheet-checkbox-clip" :style="clipStyle" :data-sheet-checkbox-cell="entry.key">
+  <span class="sheet-checkbox-clip" :style="clipStyle" :data-sheet-checkbox-cell="entry.key"
+    @pointerdown="onPointerdown" @pointercancel="pressedEntry = undefined" @keydown="onKeydown">
     <Checkbox class="sheet-checkbox-control" :style="checkboxStyle" :checked="entry.checked" :disabled="entry.disabled"
       :tab-index="selectedKey === entry.key ? 0 : -1" :data-ribbon-editor-owner="entry.inputOwner"
       :aria-label="`${entry.key} ${translate('sheet.validation.checkbox', '复选框')}`" :skip-group="true"
-      @pointerdown="onPointerdown" @pointercancel="pressedEntry = undefined" @blur="pressedEntry = undefined"
-      @dblclick.stop @keydown="onKeydown" @change="onChange" />
+      @blur="pressedEntry = undefined" @dblclick.stop @change="onChange" />
   </span>
 </template>
 

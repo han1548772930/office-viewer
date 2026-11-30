@@ -56,7 +56,7 @@ export function restoreNativeSheetEmbedTabs(sheets: readonly SpreadsheetSheet[],
       const stored = readOfficeEmbeddedAnchor(object(rawRegistry)?.[sheet.name])
       if (stored && anchor && stored.embeddingId === anchor.embeddingId && stored.childId === anchor.childId
         && stored.parentUnitId === anchor.parentUnitId && stored.displayTarget?.subUnitId === anchor.displayTarget?.subUnitId) anchor = stored
-      if (anchor) sheet.metadata[OFFICE_EMBEDDED_SHEET_TAB] = anchor
+      if (anchor) (sheet.metadata ??= {})[OFFICE_EMBEDDED_SHEET_TAB] = anchor
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof DOMException)) throw error
     }

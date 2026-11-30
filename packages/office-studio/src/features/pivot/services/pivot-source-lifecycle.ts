@@ -1,4 +1,4 @@
-import type { CellRange, PivotCacheModel, PivotFieldModel, PivotTableModel, PivotTableSource, WorkbookModel } from '../../../domain/model.ts'
+import type { CellRange, PivotTableModel, PivotTableSource, WorkbookModel } from '../../../domain/model.ts';
 import { cloneModel } from '../../../domain/serialization.ts'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence.ts'
 import { retainPivotCollapseInfo } from './pivot-axis-state.ts'

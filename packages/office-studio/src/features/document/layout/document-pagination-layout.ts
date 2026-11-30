@@ -11,7 +11,7 @@ import { measureDocumentTable } from './document-table-measurement'
 
 export const DOCUMENT_KEEP_NEXT_SCAN_LIMIT = 32
 const EPSILON = 1e-6
-const textParagraph = (block: DocumentBlock | undefined): block is DocumentBlock => !!block && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)
+const textParagraph = (block: DocumentBlock | undefined): boolean => !!block && isDocumentTextBlock(block) && !isDocumentStructuredBlock(block)
 interface PaginationContext {
   markers: Map<string, ParagraphListMarker>
   measurer: LayoutMeasurer
@@ -31,7 +31,7 @@ function measureKeepChain(blocks: readonly DocumentBlock[], index: number, width
   const lines: RawLine[] = []
   for (let at = index; at < blocks.length && count < DOCUMENT_KEEP_NEXT_SCAN_LIMIT; at++) {
     const block = blocks[at]
-    if (!textParagraph(block)) break
+    if (!block || !textParagraph(block)) break
     const rules = flow.paragraphPagination(block.style)
     if (at > index && rules.pageBreakBefore) break
     const measured = measureDocumentParagraphLines(block, context.markers.get(block.id), width, context.measurer, context.display, context.code, 0, 0, flow.fullPageContentHeight)

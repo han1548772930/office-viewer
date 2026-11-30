@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, ConfigProvider, Form, FormItem, Input, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
+import { Alert, Button, ConfigProvider, Form, FormItem, Input, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
 import { UsersRound } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -149,9 +149,10 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 
     <Modal v-model:open="renameOpen" :title="t('workspace.rename-title')" :ok-text="t('workspace.confirm')" :cancel-text="t('workspace.cancel')" @ok="renameFile">
       <Form :model="{ name: renameValue }" layout="vertical" @finish="renameFile">
-        <FormItem name="name" :label="t('workspace.file-name')" :validate-status="renameError ? 'error' : undefined" :help="renameError || undefined">
-          <Input v-model:value="renameValue" :aria-label="t('workspace.file-name')" :maxlength="255" />
+        <FormItem name="name" :label="t('workspace.file-name')" :validate-status="renameError ? 'error' : undefined">
+          <Input v-model:value="renameValue" :aria-label="t('workspace.file-name')" :aria-invalid="!!renameError" :aria-describedby="renameError ? 'workspace-rename-error' : undefined" :maxlength="255" />
         </FormItem>
+        <Alert v-if="renameError" id="workspace-rename-error" type="error" :message="renameError" show-icon />
       </Form>
     </Modal>
     <OfficeServerPanel v-model:open="serviceOpen" :studio="studio" :unit-id="currentUnitId" />

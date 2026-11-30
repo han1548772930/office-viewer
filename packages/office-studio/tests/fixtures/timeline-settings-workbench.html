@@ -1,5 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Deferred Timeline settings workbench</title>
-<style>html,body,#app{height:100%;margin:0;overflow:hidden}</style></head><body><div id="app"></div><script type="module">
+<style>html,body,#app{height:100%;margin:0;overflow:hidden}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio, FOffice, FSheetTimeline } from '/packages/office-studio/src/index.ts'
@@ -20,7 +22,7 @@ const model = () => studio().getWorkbookModel(book().getId()), unitId = () => bo
 async function settled() { await nextTick(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await nextTick() }
 function state() {
   const value = model(), history = studio().editor.history.units[value.id], timelines = {}, controlErrors = []
-  for (const control of book().getTimelines()) {
+  for (const control of book().getSheetBySheetId(ids.host).getTimelines()) {
     const id = control.getId()
     timelines[id] = { settings: control.getSettings(), range: control.getDateRange(), condition: control.getDateCondition() }
     try { timelines[id].info = control.getInfo() }
@@ -58,7 +60,7 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display)
   app.mount('#app'); await settled(); return state()
 }
-window.timelineSettingsFixture = { ids, mount, state,
+const readyFixture = { ids, mount, state,
   async select(id = ids.primary) { const control = book().getTimeline(id).getModel(); setSheetDrawingSelection(studio(), unitId(), control.hostSheetId, [{ kind: 'timeline', id }]); await settled(); return state() },
   async clearSelection() { setSheetDrawingSelection(studio(), unitId(), model().activeSheetId, []); await settled(); return state() },
   async updateSettings(id, patch) { const accepted = await book().getTimeline(id).updateSettings(patch); await settled(); return { accepted, ...state() } },
@@ -93,4 +95,5 @@ window.timelineSettingsFixture = { ids, mount, state,
   async dispose() { await release() },
 }
 await mount()
+window.timelineSettingsFixture = readyFixture
 </script></body></html>

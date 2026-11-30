@@ -98,7 +98,8 @@ fn native_renaming_preserves_alias_keys_and_rewrites_targets_by_sheet_and_table_
         if !name.ends_with(".xml") { return Some((name, data)); }
         let xml = String::from_utf8(data).unwrap();
         let xml = if name == source::PART_NAME { xml } else { xml.replace("name=\"Data\"", "name=\"Renamed\"")
-            .replace("'Data'!", "'Renamed'!").replace("DataTable", "RenamedTable") };
+            .replace("'Data'!", "'Renamed'!").replace("&apos;Data&apos;!", "&apos;Renamed&apos;!")
+            .replace("DataTable", "RenamedTable") };
         Some((name, xml.into_bytes()))
     });
     let reopened = parsed(&bytes); let restored = &reopened["payload"]["data"]["formulaCalendarSource"]["sheets"][0];
@@ -136,7 +137,14 @@ fn changing_only_native_formula_caches_does_not_invalidate_the_calculation_graph
 fn office_edited_author_formula_stays_native_and_unused_fresh_helpers_can_be_reclaimed() {
     let bytes = export(&fixture()); let saved = manifest(&bytes);
     let projected = saved.sheets[0].cells.iter().find(|cell| cell.col == 1).unwrap().projected_formula.as_deref().unwrap().trim_start_matches('=');
-    let bytes = edit_xml(&bytes, "xl/worksheets/sheet1.xml", |xml| xml.replace(&format!("<f>{projected}</f>"), "<f>42+1</f>"));
+    let bytes = edit_xml(&bytes, "xl/worksheets/sheet1.xml", |xml| {
+        let mut tree = office_io_common::conditional_format_xml::parse(&xml).unwrap();
+        let formula = tree.child_mut("sheetData").unwrap().children.iter_mut()
+            .flat_map(|row| &mut row.children).find(|cell| cell.attribute_ns("", "r") == Some("B1"))
+            .unwrap().child_mut("f").unwrap();
+        assert_eq!(formula.text, projected);
+        formula.set_text("42+1"); tree.render()
+    });
     let reopened = parsed(&bytes); let sources = &reopened["payload"]["data"]["formulaCalendarSource"];
     assert!(sources["sheets"][0]["cells"].as_array().unwrap().iter().all(|cell| cell["col"] != 1));
     // A changed author no longer references the helper; other approved authors

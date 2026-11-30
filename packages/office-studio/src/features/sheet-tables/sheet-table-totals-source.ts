@@ -44,10 +44,10 @@ export function hydrateSheetTableTotalsStyleDependencies(workbook: WorkbookModel
       else if (aliasConflicts && Object.hasOwn(workbook.styles ?? {}, name) && JSON.stringify(workbook.styles![name]) !== serialized) {
         while (Object.hasOwn(workbook.styles ?? {}, target)) target = `${name}-footer-${index++}`
       }
-      workbook.styles ??= Object.create(null)
-      if (!Object.hasOwn(workbook.styles, target)) Object.defineProperty(workbook.styles, target, { value: cloneModel(definition), enumerable: true, configurable: true, writable: true })
+      const catalog = workbook.styles ??= {}
+      if (!Object.hasOwn(catalog, target)) Object.defineProperty(catalog, target, { value: cloneModel(definition), enumerable: true, configurable: true, writable: true })
       if (aliasConflicts && shared === undefined) { const entries = imported.get(name) ?? []; entries.push({ definition: serialized, target }); imported.set(name, entries) }
-      styles[target] = cloneModel(workbook.styles[target]!)
+      styles[target] = cloneModel(catalog[target]!)
       if (source.cell.authoredStyleReference === name) source.cell.authoredStyleReference = target
       if (source.cell.themeStyle === name) source.cell.themeStyle = target
     }

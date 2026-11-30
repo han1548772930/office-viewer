@@ -105,7 +105,13 @@ export class FDocumentColumnGroup extends FDocumentStructuredBlock {
 }
 
 export class FDocumentColumn {
-  constructor(private readonly document: FDocument, private readonly columnGroupId: string, private readonly columnId: string, private readonly segmentId = '') {}
+  private readonly document: FDocument;
+  private readonly columnGroupId: string;
+  private readonly columnId: string;
+  private readonly segmentId: string;
+  constructor(document: FDocument, columnGroupId: string, columnId: string, segmentId = '') {
+    this.document = document; this.columnGroupId = columnGroupId; this.columnId = columnId; this.segmentId = segmentId;
+    }
   getId(): string { return this.columnId }
   getColumnGroupId(): string { return this.columnGroupId }
   getIndex(): number { return this.group()?.columns.findIndex(column => column.id === this.columnId) ?? -1 }

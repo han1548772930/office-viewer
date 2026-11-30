@@ -70,8 +70,17 @@ export function replaceStoryRange(section: DocumentSectionHeaderFooter, story: S
   let text = ''
   for (let i = 0; i < updated.length; i++) {
     const field = i < a ? objects.get(i) : i >= a + char.length ? objects.get(i - char.length + b - a) : typeof insert === 'string' ? undefined : insert
-    if (field) fields.push({ ...field, story, offset: text.length,
-      ...(typeof insert !== 'string' && i >= a && i < a + char.length ? { textStyle: insert.textStyle ?? inputStyle } : {}) })
+    if (field) {
+      const inserted = typeof insert !== 'string' && i >= a && i < a + char.length
+      fields.push({ ...field, story, offset: text.length,
+        ...(inserted ? { textStyle: insert.textStyle ?? inputStyle } : {}),
+        // An inherited insertion style is a fallback for an existing rich
+        // cache. It must not flatten every cached run into the surrounding
+        // paragraph's color, bold and italic values.
+        ...(inserted && !insert.textStyle && insert.metadata?.officeStoryFieldCache && !insert.metadata.officeStoryStyleBaseline
+          ? { metadata: { ...insert.metadata, officeStoryStyleBaseline: { ...inputStyle } } } : {}),
+      })
+    }
     else text += updated[i]
   }
   let from = literalOffsets[a]!, to = literalOffsets[b]!, insertion = typeof insert === 'string' ? insert : ''

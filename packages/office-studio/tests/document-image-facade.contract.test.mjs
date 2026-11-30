@@ -192,8 +192,11 @@ test('header and note segment image ownership is isolated across APIs, commands 
   assert.throws(() => studio.executeCommandSync(commands.DOCUMENT_IMAGE_PUBLIC_COMMANDS.transform, { unitId: document.id, segmentId: '', drawings: [{ drawingId: 'header-image', key: 'angle', value: 45 }] }))
   assert.equal(document.getImage('header-image', headerId).setRotate(45), true)
   const noteId = document.insertFootnote(1, codec.encodeDocumentBody({ blocks: [paragraph('note-p'), picture('note-image')], runs: [], paragraphs: [], metadata: {} }))
-  assert.ok(noteId); assert.equal(document.getImage('note-image', noteId).setRotate(20), true)
+  assert.ok(noteId)
+  const noteImageId = document.getImages(noteId)[0].getId()
+  assert.notEqual(noteImageId, 'note-image')
+  assert.equal(document.getImage(noteImageId, noteId).setRotate(20), true)
   const reopened = open(document.save()).document
-  assert.equal(reopened.getImage('header-image', headerId).getAngle(), 45); assert.equal(reopened.getImage('note-image', noteId).getAngle(), 20)
+  assert.equal(reopened.getImage('header-image', headerId).getAngle(), 45); assert.equal(reopened.getImage(noteImageId, noteId).getAngle(), 20)
   assert.equal(reopened.getImage('body-image').getAngle(), 0)
 })

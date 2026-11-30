@@ -33,6 +33,36 @@ const options = (f, sheetId = 'reports') => ({ pivotTable: { pivotTableId: 'pair
 const context = f => ({ expectedRevision: f.studio.getWorkbookRevision(f.unitId), expectedUserId: f.studio.currentUserId,
   expectedHistoryGeneration: f.studio.editor.history.captureSavepoint(f.unitId).generation, host: 'workbench' })
 
+test.each(['worksheet', 'document'])('paired publication stays canceled after leaving and returning through a %s', async destination => {
+  const f = setup()
+  try {
+    f.book.setActiveSheet('reports')
+    const before = json(f.model()), revision = f.studio.getWorkbookRevision(f.unitId), baseline = f.history(),
+      navigation = f.studio.workbenchNavigationGeneration
+    const listener = f.studio.events.addEvent('BeforePivotChartChange', () => {
+      if (destination === 'worksheet') { f.book.setActiveSheet('data'); f.book.setActiveSheet('reports') }
+      else { f.studio.activateDocument(f.studio.activeDocumentId); f.studio.activateWorkbook(f.unitId) }
+    })
+    await assert.rejects(f.host.insertPivotChart(info(f), context(f), options(f)), /工作台宿主已切换/)
+    listener.dispose()
+    assert.ok(f.studio.workbenchNavigationGeneration > navigation)
+    assert.equal(f.studio.getWorkbookRevision(f.unitId), revision)
+    assert.deepEqual(json(f.model()), before); assert.equal(f.history(), baseline)
+  } finally { f.dispose() }
+})
+
+test('a captured UI navigation generation rejects work delayed before it reaches the Facade command', async () => {
+  const f = setup()
+  try {
+    f.book.setActiveSheet('reports')
+    const request = { ...context(f), expectedNavigationGeneration: f.studio.workbenchNavigationGeneration }, config = info(f),
+      before = json(f.model()), baseline = f.history()
+    f.book.setActiveSheet('data'); f.book.setActiveSheet('reports')
+    await assert.rejects(f.host.insertPivotChart(config, request, options(f)), /工作台宿主已切换/)
+    assert.deepEqual(json(f.model()), before); assert.equal(f.history(), baseline)
+  } finally { f.dispose() }
+})
+
 test.each([false, true])('paired creation with configured=%s publishes one report/chart transaction and reopens it', async configured => {
   const f = setup(); let reopened
   try {

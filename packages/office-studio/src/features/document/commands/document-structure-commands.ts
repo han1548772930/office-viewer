@@ -12,7 +12,7 @@ import { resolveDocumentContentControlBlocks } from '../model/content-control-bl
 import { validateDocumentContentControlRanges } from '../services/content-controls'
 import { assertDocumentParagraphPaginationChangesEditable, assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
 import { removeDeletedDocumentRepeatingNoteScopes } from '../services/repeating-content-control-copy'
-import { assertDocumentPermission, permissionTargetsForChangedBlocks, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { updateDocumentStructuredCodeBlock } from '../services/document-code-editing'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentFieldLocked, documentTextFieldParagraphs, documentTextFields } from '../model/document-text-fields'
@@ -421,7 +421,8 @@ export function executeDocumentStructureCommand(model: DocumentModel, selection:
   }
   reconcileDocumentContentControlBlockEdits(model, candidate, { selection: currentSelection, absorbAdjacentInsertions: false })
   validateDocumentContentControlRanges(candidate); validateDocumentStoryBlocks(candidate.blocks)
-  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
+  assertDocumentPermission(model.permissionRules ?? [], context, 'edit', [...permissionTargetsForChangedBlocks(model, candidate),
+    ...[...affectedIds].flatMap(id => [...permissionTargetsForBlock(model, id), ...permissionTargetsForBlock(candidate, id)])])
   candidate.wordCount = textTargets(candidate).reduce((count, target) => count + runText(runsForTarget(candidate, target)).replace(/\s/g, '').length, 0)
   const tableSelection = rebaseDocumentTableViewSelection(model, candidate, nextSelection.tableSelection, removedIds.size > 0)
   Object.assign(model, candidate)

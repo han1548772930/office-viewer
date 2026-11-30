@@ -25,6 +25,15 @@ const slots = computed(() => entry.value ? sheetFunctionArgumentSlots(entry.valu
 const entries = computed(() => props.category === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG
   : SHEET_FUNCTION_CATALOG.filter(value => props.category === null || value.category === props.category))
 const nameOptions = computed(() => entries.value.map(value => ({ value: value.name, label: `${value.name} · ${value.label}` })))
+function sortFunctionOptions(left: { value?: unknown }, right: { value?: unknown }, { searchValue }: { searchValue: string }): number {
+  const query = searchValue.trim().toUpperCase()
+  if (!query) return 0
+  const rank = (option: { value?: unknown }) => {
+    const name = String(option.value ?? '').toUpperCase()
+    return name === query ? 0 : name.startsWith(query) ? 1 : 2
+  }
+  return rank(left) - rank(right)
+}
 const categoryOptions = [{ value: '', label: '全部' }, { value: '常用与统计', label: '常用函数' },
   ...['财务', '日期与时间', '数学', '统计', '查找与引用', '数据库', '文本', '逻辑', '信息', '工程', '兼容', 'Web', '数组', '运算符']
     .filter(category => SHEET_FUNCTION_CATALOG.some(value => value.category === category)).map(value => ({ value, label: value }))]
@@ -34,6 +43,7 @@ const selectedCategory = computed({ get: () => props.category ?? '', set: value 
   if (!options.some(candidate => candidate.name === props.name) && options[0]) emit('update:name', options[0].name)
 } })
 const selectedName = computed({ get: () => props.name, set: value => emit('update:name', value) })
+const formModel = computed(() => ({ ...draft, name: selectedName.value, category: selectedCategory.value }))
 const preview = computed(() => {
   if (!entry.value) return ''
   try { return buildSheetFunctionFormula(entry.value.name, mode.value === 'text' ? draft.text : joinSheetFunctionArguments(entry.value, slots.value, draft.values)) }
@@ -80,10 +90,10 @@ async function confirm(): Promise<void> {
 <template>
   <Modal :open="open" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消" :ok-button-props="{ disabled }"
     @update:open="emit('update:open', $event)" @ok="confirm">
-    <Form ref="form" :model="draft" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent>
+    <Form ref="form" :model="formModel" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent>
       <div class="function-selectors">
-        <FormItem label="类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>
-        <FormItem label="函数"><Select v-model:value="selectedName" :options="nameOptions" aria-label="函数名称" show-search option-filter-prop="label" /></FormItem>
+        <FormItem name="category" label="函数类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>
+        <FormItem name="name" label="函数名称"><Select v-model:value="selectedName" :options="nameOptions" aria-label="函数名称" :show-search="{ optionFilterProp: 'label', filterSort: sortFunctionOptions }" /></FormItem>
       </div>
       <p v-if="entry" class="function-description" :style="{ color: token.colorTextSecondary }">{{ entry.description }}</p>
       <Tabs :active-key="mode" :items="[{ key: 'fields', label: '函数参数' }, { key: 'text', label: '参数表达式' }]" @change="changeMode" />

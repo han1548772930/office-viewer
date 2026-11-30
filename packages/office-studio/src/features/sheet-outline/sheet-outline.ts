@@ -153,7 +153,7 @@ export function getSheetOutlineUpdate(sheet: OutlineWorksheet, action: SheetOutl
   }
   const { axis } = action
   assertOutlineAxis(axis)
-  const count = axis === 'row' ? sheet.rowCount : sheet.columnCount
+  const count = axis === 'row' ? sheet.rowCount ?? 1_048_576 : sheet.columnCount ?? 16_384
   let after: SheetOutlineState
   let selection: OutlineRange[] = []
   switch (action.kind) {
@@ -277,8 +277,8 @@ export function validateSheetOutlineState(state: SheetOutlineState, extent?: She
   if (!state || !Array.isArray(state.groups) || typeof state.summaryAbove !== 'boolean' || typeof state.summaryLeft !== 'boolean') {
     throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Outline state is invalid')
   }
-  if (extent && (!Number.isSafeInteger(extent.rowCount) || extent.rowCount < 1 || extent.rowCount > 1_048_576
-    || !Number.isSafeInteger(extent.columnCount) || extent.columnCount < 1 || extent.columnCount > 16_384)) {
+  if (extent && (!Number.isSafeInteger(extent.rowCount ?? 1_048_576) || (extent.rowCount ?? 1_048_576) < 1 || (extent.rowCount ?? 1_048_576) > 1_048_576
+    || !Number.isSafeInteger(extent.columnCount ?? 16_384) || (extent.columnCount ?? 16_384) < 1 || (extent.columnCount ?? 16_384) > 16_384)) {
     throw new SheetOutlineError(DimensionOutlineErrorReason.OUT_OF_BOUNDS, 'Outline worksheet extent is invalid')
   }
   const ids = new Set<string>()
@@ -287,7 +287,7 @@ export function validateSheetOutlineState(state: SheetOutlineState, extent?: She
       throw new SheetOutlineError(DimensionOutlineErrorReason.INVALID_RANGE, 'Outline identity or collapsed state is invalid', group?.id)
     }
     assertOutlineAxis(group.axis)
-    validateRange(group.start, group.end, extent ? group.axis === 'row' ? extent.rowCount : extent.columnCount
+    validateRange(group.start, group.end, extent ? group.axis === 'row' ? extent.rowCount ?? 1_048_576 : extent.columnCount ?? 16_384
       : group.axis === 'row' ? 1_048_576 : 16_384)
     ids.add(group.id)
   }
@@ -336,8 +336,8 @@ function assertOutlineRangesEditable(sheet: OutlineWorksheet, ranges: readonly O
 
 function outlineCellRange(sheet: OutlineWorksheet, range: OutlineRange): CellRange {
   return range.axis === 'row'
-    ? { startRow: range.start, endRow: range.end, startCol: 0, endCol: sheet.columnCount - 1 }
-    : { startRow: 0, endRow: sheet.rowCount - 1, startCol: range.start, endCol: range.end }
+    ? { startRow: range.start, endRow: range.end, startCol: 0, endCol: (sheet.columnCount ?? 16_384) - 1 }
+    : { startRow: 0, endRow: (sheet.rowCount ?? 1_048_576) - 1, startCol: range.start, endCol: range.end }
 }
 
 function contains(outerStart: number, outerEnd: number, innerStart: number, innerEnd: number): boolean {

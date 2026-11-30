@@ -154,7 +154,7 @@ export function documentTextFieldParagraphs(model: Pick<DocumentModel, 'blocks'>
   return paragraphs
 }
 
-function rangesForParagraphs(paragraphs: readonly DocumentTextFieldParagraph[], planned?: ReadonlyMap<string, readonly DocumentTextField[]>): DocumentTextFieldRange[] {
+function rangesForParagraphs(paragraphs: readonly DocumentTextFieldParagraph[], planned?: ReadonlyMap<string, readonly DocumentTextField[]>, validateParents = true): DocumentTextFieldRange[] {
   assertDocumentNoteReferenceParagraphIds(paragraphs)
   const byId = new Map<string, DocumentTextFieldParagraph>()
   for (const paragraph of paragraphs) {
@@ -184,13 +184,18 @@ function rangesForParagraphs(paragraphs: readonly DocumentTextFieldParagraph[], 
         absoluteStart: paragraph.absoluteStart + field.startOffset, absoluteEnd: end.absoluteStart + field.endOffset, startNoteReferenceCount, endNoteReferenceCount })
     }
   }
-  documentTextFieldTopologyParents(ranges)
+  if (validateParents) documentTextFieldTopologyParents(ranges)
   return ranges
 }
 
 /** Validate the full result range rather than interpreting an end offset in the owning paragraph. */
 export function documentTextFieldRanges(model: Pick<DocumentModel, 'blocks'>): DocumentTextFieldRange[] {
   return rangesForParagraphs(documentTextFieldParagraphs(model))
+}
+
+/** Detached structural planners reconcile explicit parents before validating the final tree. */
+export function documentTextFieldRangesForMutation(model: Pick<DocumentModel, 'blocks'>): DocumentTextFieldRange[] {
+  return rangesForParagraphs(documentTextFieldParagraphs(model), undefined, false)
 }
 
 /** Includes empty collections and validates nested/cross-paragraph fields before a global refresh. */

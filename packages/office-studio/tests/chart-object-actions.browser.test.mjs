@@ -10,7 +10,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-object-actions.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -63,6 +63,7 @@ test('first insertion into a mounted empty workbook paints content, and undo plu
 test('single click selects and the fixed edit command opens the real Drawer; an authored title uses one history entry and reopens', async () => {
   const before = await state(); await select(); await expect(drawer()).toHaveCount(0)
   await openMenu('native-object', true)
+  assert.equal((await state()).history.undo, before.history.undo, 'Selecting a chart must not create a content mutation or invalidate the menu snapshot')
   const labels = await menu().getByRole('menuitem').allTextContents()
   assert.deepEqual(labels.map(text => text.replace(/F2|Ctrl\+C|Delete/g, '').trim()), ['编辑图表', '复制图表', '导出图片', '删除图表'])
   await page.keyboard.press('Escape'); await expect(hitbox()).toBeFocused()

@@ -20,12 +20,12 @@ fn spec() -> SeriesSpec {
 #[test]
 fn prepared_numeric_and_date_vectors_are_borrowed_from_the_same_source_owner() {
     let mut book = workbook();
-    book.charts[0].native_bindings = Some(NativeBindings {
+    book.charts.as_mut().unwrap()[0].native_bindings = Some(NativeBindings {
         vectors: BTreeMap::from([((1,false),NativeVector { formula:"'Data'!$B$2:$B$3".into(),values:vec![Some(10.0),None] })]),
         date_vectors: BTreeMap::from([(1,NativeVector { formula:"'Dates'!$B$2:$B$3".into(),values:vec![Some(1.0),Some(2.0)] })]),
         ..Default::default()
     });
-    let chart = &book.charts[0];
+    let chart = &book.charts.as_ref().unwrap()[0];
     let context = context(&book,chart).unwrap();
     let (formula, values) = bound_vector(&context,chart,&spec(),1,false).unwrap();
     let owner = &chart.native_bindings.as_ref().unwrap().vectors[&(1,false)];
@@ -41,7 +41,7 @@ fn prepared_numeric_and_date_vectors_are_borrowed_from_the_same_source_owner() {
 #[test]
 fn direct_numeric_vectors_own_only_numeric_data_and_zero_policy_keeps_source_cells_unchanged() {
     let book = workbook();
-    let chart = &book.charts[0];
+    let chart = &book.charts.as_ref().unwrap()[0];
     let context = context(&book,chart).unwrap();
     let (_, raw) = bound_vector(&context,chart,&spec(),1,false).unwrap();
     let (_, zero) = bound_vector(&context,chart,&spec(),1,true).unwrap();
@@ -94,7 +94,7 @@ fn numeric_caches_refuse_nonfinite_values_instead_of_writing_invalid_native_numb
 #[test]
 fn series_append_respects_the_shared_part_budget_instead_of_building_a_second_full_series() {
     let book = workbook();
-    let chart = &book.charts[0];
+    let chart = &book.charts.as_ref().unwrap()[0];
     let context = context(&book, chart).unwrap();
     let mut out = "x".repeat(chart_xml::MAX_XML_BYTES - 120);
     let error = append_series(&mut out, &context, chart, &spec(), 0).unwrap_err();

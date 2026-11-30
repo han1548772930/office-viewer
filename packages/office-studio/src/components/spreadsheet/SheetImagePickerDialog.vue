@@ -19,7 +19,7 @@ watch(() => props.request, () => { fileList.value = [] }, { flush: 'sync' })
 <template>
   <Modal :open="Boolean(request)" :title="title" :width="480" :confirm-loading="busy" :focus-trigger-after-close="false"
     :ok-button-props="{ disabled: !files.length || Boolean(fileError) }" ok-text="插入" cancel-text="取消" destroy-on-hidden
-    :mask="{ closable: false }" @ok="emit('confirm', files)" @cancel="emit('cancel')" @after-close="emit('closed')">
+    :mask="{ closable: false }" @ok="emit('confirm', files)" @cancel="emit('cancel')" :after-close="() => emit('closed')">
     <Form layout="vertical" :preserve="false" @submit.prevent>
       <FormItem label="图片文件" :validate-status="fileError ? 'error' : undefined" :help="fileError || 'PNG、JPEG、GIF、BMP、WebP、SVG；每张最多 8 MiB，本次总计最多 32 MiB。'">
         <Upload v-model:file-list="fileList" :accept="SHEET_IMAGE_ACCEPT" :multiple="request?.multiple" :max-count="request?.multiple ? 1000 : 1"

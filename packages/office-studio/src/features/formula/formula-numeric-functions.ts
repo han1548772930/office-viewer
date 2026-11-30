@@ -21,6 +21,8 @@ export function formulaMatrixKernel(context: Pick<FormulaFunctionContext, 'numer
       }
       return output
     }
+    if (operation === 'determinant' && rows === 1) return new Float64Array([task.left[0]!])
+    if (operation === 'determinant' && rows === 2) return new Float64Array([task.left[0]! * task.left[3]! - task.left[1]! * task.left[2]!])
     const matrix = task.left.slice(), output = new Float64Array(operation === 'inverse' ? rows * rows : 1)
     if (operation === 'inverse') for (let row = 0; row < rows; row++) output[row * rows + row] = 1
     let sign = 1, logDeterminant = 0
@@ -28,7 +30,7 @@ export function formulaMatrixKernel(context: Pick<FormulaFunctionContext, 'numer
       let pivot = column
       for (let row = column + 1; row < rows; row++) if (Math.abs(matrix[row * rows + column]!) > Math.abs(matrix[pivot * rows + column]!)) pivot = row
       const divisor = matrix[pivot * rows + column]!
-      if (divisor === 0) { if (operation === 'inverse') failFormula('#NUM!'); return new Float64Array([0]) }
+      if (divisor === 0 || operation === 'determinant' && rows >= 3 && Math.abs(divisor) <= 1e-11) { if (operation === 'inverse') failFormula('#NUM!'); return new Float64Array([0]) }
       sign *= Math.sign(divisor) * (pivot === column ? 1 : -1); logDeterminant += Math.log(Math.abs(divisor))
       if (pivot !== column) for (let col = 0; col < rows; col++) {
         const first = column * rows + col, second = pivot * rows + col

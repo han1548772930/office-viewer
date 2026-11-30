@@ -86,7 +86,7 @@ watch(draft, value => {
       <template v-if="draft.columnProperties">
         <template v-for="(column, index) in draft.columnProperties" :key="index">
           <FormItem :name="['columnProperties', index, 'width']" :label="`第 ${index + 1} 栏宽度 (px)`">
-            <InputNumber :value="column.width" :min="Number.MIN_VALUE" :max="1000000" :aria-label="`第 ${index + 1} 栏宽度`" @update:value="value => setColumnMeasure(index, 'width', value)" />
+            <InputNumber :value="column.width" :min="0.001" :max="1000000" :aria-label="`第 ${index + 1} 栏宽度`" @update:value="value => setColumnMeasure(index, 'width', value)" />
           </FormItem>
           <FormItem v-if="index + 1 < draft.columnProperties.length" :name="['columnProperties', index, 'paddingEnd']" :label="`第 ${index + 1} 栏后间距 (px)`">
             <InputNumber :value="column.paddingEnd" :min="0" :max="1000000" :aria-label="`第 ${index + 1} 栏后间距`" @update:value="value => setColumnMeasure(index, 'paddingEnd', value)" />

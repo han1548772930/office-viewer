@@ -77,7 +77,7 @@ test('legacy interpolated boxplot options retain IQR while an explicit full rang
   const full = statistics.chartBoxplot([1, 2, 3, 4, 100], { quartileMethod: 'inclusive', whiskerMethod: 'range' })
   assert.equal(full.max, 100); assert.deepEqual(full.outliers, [])
   assert.equal(statistics.chartBoxplot([7], { quartileMethod: 'inclusive' }).median, 7)
-  assert.throws(() => statistics.chartBoxplot([1, 2], { whiskerMethod: 'other' }), RangeError)
+  assert.throws(() => statistics.chartBoxplot([1, 2], { whiskerMethod: 'other' }), TypeError)
 })
 
 test('linear fits and R² remain finite when subtracting an original X mean would overflow', () => {

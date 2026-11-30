@@ -171,7 +171,8 @@ function timelineLayout(model: SlicerModel, items: readonly string[], rect: Rend
       period,
       rect: { x: slotX, y: bandY, width: TIMELINE_SLOT, height: groupHeight + labelHeight + trackHeight },
       selected: selection !== undefined ? period.endDate > selection.startDate && period.startDate < selection.endDate
-        : model.timelineDateCondition !== undefined && timelineConditionIntersectsPeriod(model.timelineDateCondition, period),
+        : model.timelineDateCondition !== undefined && timelineConditionIntersectsPeriod(model.timelineDateCondition,
+          { startDate: period.startDate, endDate: period.endDate }),
     }
   })
   const scrollTrack = scrollHeight ? { x: x + 5, y: y + height - scrollHeight, width: Math.max(0, width - 10), height: scrollHeight } : undefined

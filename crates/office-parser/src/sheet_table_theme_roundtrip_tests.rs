@@ -65,7 +65,7 @@ fn public_column_json_is_retained_by_native_identity_separately_from_cell_types(
     value["tables"][0]["columns"][1]["publicSource"] = json!({"dataType":"list","meta":{"items":["East","😀"]},"style":{"vendor":{"visible":false}}});
     let current = parsed(&encode(&value));
     assert_eq!(table(&current)["columns"][1]["publicSource"], value["tables"][0]["columns"][1]["publicSource"]);
-    assert_eq!(current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 1 && cell["col"] == 1).unwrap()["value"], 10);
+    assert_eq!(current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap().iter().find(|cell| cell["row"] == 1 && cell["col"] == 1).unwrap()["value"].as_f64(), Some(10.0));
     value["tables"][0]["columns"][1]["publicSource"]["dataType"] = json!("invalid"); assert!(office_writer::export_xlsx_bytes(&value.to_string()).is_err());
 }
 
@@ -143,7 +143,7 @@ fn last_row_projection_reopens_original_direct_styles_instead_of_freezing_the_ol
     let mut value = model("table-default-0");
     value["sheets"][0]["cells"]["3:0"] = json!({"row":3,"col":0,"value":"last","style":{"fill":null},"authoredStyle":{}});
     value["sheets"][0]["cells"]["3:1"] = json!({"row":3,"col":1,"value":42,"style":{"fill":"#123456"},"authoredStyle":{"fill":"#123456"}});
-    let current = parsed(&encode(&value)); let cells = current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
+    let bytes = encode(&value); let current = parsed(&bytes); let cells = current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
     let first = cells.iter().find(|cell| cell["row"] == 3 && cell["col"] == 0).unwrap();
     let second = cells.iter().find(|cell| cell["row"] == 3 && cell["col"] == 1).unwrap();
     assert_eq!(first["authoredStyle"], json!({})); assert_eq!(second["authoredStyle"], json!({"fill":"#123456"}));
@@ -155,9 +155,9 @@ fn last_row_projection_reopens_original_direct_styles_instead_of_freezing_the_ol
 fn sparse_last_row_uses_the_real_workbook_default_font_instead_of_an_independent_default() {
     let mut value = model("table-default-0"); value["defaultStyle"] = json!({"font":{"family":"Arial","size":20}});
     value["sheets"][0]["cells"]["3:1"] = json!({"row":3,"col":1,"value":42});
-    let current = parsed(&encode(&value)); let cells = current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
+    let bytes = encode(&value); let current = parsed(&bytes); let cells = current["payload"]["data"]["sheets"][0]["cells"].as_array().unwrap();
     for col in 0..=1 {
-        let cell = cells.iter().find(|cell| cell["row"] == 3 && cell["col"] == col).unwrap();
+        let cell = cells.iter().find(|cell| cell["row"] == 3 && cell["col"] == col).unwrap_or_else(|| panic!("missing last row col {col}: {:?}; {}", cells.iter().map(|cell| (&cell["row"], &cell["col"])).collect::<Vec<_>>(), part(&bytes, "xl/worksheets/sheet1.xml").render()));
         assert_eq!(cell["style"]["font"]["name"], "Arial"); assert_eq!(cell["style"]["font"]["sizePt"], 20);
         assert_eq!(cell["authoredStyle"], json!({}));
     }

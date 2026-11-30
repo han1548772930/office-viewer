@@ -1,5 +1,5 @@
 import { executeFormulaRegex, type FormulaRegexTask } from './formula-regex-runtime.ts'
-import { formulaError, isFormulaError, type FormulaValue } from './formula-types.ts'
+import { formulaError, isFormulaError } from './formula-types.ts';
 import { failFormula, formulaArity, formulaFinite, formulaInteger, formulaNumber, type FormulaFunctionContext, type FormulaFunctionResult } from './formula-function-context.ts'
 import { formatSheetValue } from '../sheet-workbench/sheet-number-format.ts'
 

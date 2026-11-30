@@ -107,7 +107,7 @@ test('deleting an unknown thread does not create an empty comments collection', 
 
   assert.equal(deleteDocumentThreadComment(model, 'missing', author), false)
   assert.equal(model.comments, undefined)
-  assert.equal(model.modified, undefined)
+  assert.equal(model.modified, false)
 })
 
 test('concern-me filtering includes comment authors and mentioned users', () => {

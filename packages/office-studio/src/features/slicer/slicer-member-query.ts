@@ -48,7 +48,10 @@ export type SlicerMemberQueryErrorCode = 'SLICER_RPC_ABORTED' | 'SLICER_RPC_DISP
   | 'SLICER_SOURCE_INVALIDATED' | 'SLICER_INVALID_MEMBER_WINDOW'
 
 export class SlicerMemberQueryError extends Error {
-  constructor(readonly code: SlicerMemberQueryErrorCode, message: string) { super(message); this.name = code === 'SLICER_RPC_ABORTED' ? 'AbortError' : 'SlicerMemberQueryError' }
+  readonly code: SlicerMemberQueryErrorCode;
+  constructor(code: SlicerMemberQueryErrorCode, message: string) { super(message);
+    this.code = code;
+     this.name = code === 'SLICER_RPC_ABORTED' ? 'AbortError' : 'SlicerMemberQueryError' }
 }
 
 export function normalizeSlicerMemberWindowRequest(request: ISheetSlicerItemsRequest = {}, maximum = 200): { start: number; count: number; signal?: AbortSignal } {

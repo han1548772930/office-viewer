@@ -25,7 +25,10 @@ export interface SheetTableDesignInput extends SheetTableFilterTarget {
 export type SheetTableDesignChanges = Pick<SheetTableDesignInput, 'showTotalsRow' | 'showFirstColumn' | 'showLastColumn' | 'showRowStripes' | 'showColumnStripes' | 'totalsColumns'>
 export interface SheetTableDesignPlan { workbook: WorkbookModel; edits: SheetCellShiftEdit[] }
 export class SheetTableDesignError extends Error {
-  constructor(readonly code: 'TABLE_DESIGN_STYLE_REQUIRED' | 'TABLE_TOTALS_SOURCE_REQUIRED', message: string) { super(message); this.name = 'SheetTableDesignError' }
+  readonly code: 'TABLE_DESIGN_STYLE_REQUIRED' | 'TABLE_TOTALS_SOURCE_REQUIRED';
+  constructor(code: 'TABLE_DESIGN_STYLE_REQUIRED' | 'TABLE_TOTALS_SOURCE_REQUIRED', message: string) { super(message);
+    this.code = code;
+     this.name = 'SheetTableDesignError' }
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const flags = ['showTotalsRow', 'showFirstColumn', 'showLastColumn', 'showRowStripes', 'showColumnStripes', 'dismantlePartialMerges'] as const

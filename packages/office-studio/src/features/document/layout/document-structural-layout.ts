@@ -9,7 +9,7 @@ import { documentQuoteLineColor } from '../model/document-structured-appearance'
 
 type AppendChildren = (blocks: DocumentBlock[], flow: DocumentSectionFlow, trailingInset?: number) => void
 type Positioned = LayoutRect & Partial<LayoutFlowLocation> & { page: number }
-const locationKey = (value: Positioned | (LayoutFlowLocation & { page: number })) => `${value.page}:${value.sectionFragment ?? 0}:${value.column ?? 0}`
+const locationKey = (value: Pick<Positioned, 'page' | 'sectionFragment' | 'column'>) => `${value.page}:${value.sectionFragment ?? 0}:${value.column ?? 0}`
 const cursorLocation = (flow: DocumentSectionFlow) => ({ ...flow.location, page: flow.page.index, cursor: flow.cursor })
 const offsets = (layout: DocumentLayout) => ({ lines: layout.lines.length, cells: layout.cells.length, images: layout.images.length,
   dividers: layout.dividers.length, fragments: layout.tableFragments?.length ?? 0, containers: layout.containers?.length ?? 0 })

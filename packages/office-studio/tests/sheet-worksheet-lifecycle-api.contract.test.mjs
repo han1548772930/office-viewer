@@ -72,6 +72,32 @@ test('hide/show/veryHidden, custom color and reordering use shared commands and 
   assert.equal(reopened.getSheetBySheetId('data').isSheetHidden(), false)
 })
 
+test('show history restores its explicit active sheet on redo after hiding the tab on undo', t => {
+  const { book, data } = runtime(t)
+  data.hideSheet()
+  assert.equal(book.getActiveSheet().getSheetId(), 'host')
+  data.showSheet()
+  assert.equal(book.getActiveSheet().getSheetId(), 'data')
+  book.undo()
+  assert.equal(data.isSheetHidden(), true)
+  assert.equal(book.getActiveSheet().getSheetId(), 'host')
+  book.redo()
+  assert.equal(data.isSheetHidden(), false)
+  assert.equal(book.getActiveSheet().getSheetId(), 'data')
+})
+
+test('ordinary cell history retains a later worksheet navigation on both undo and redo', t => {
+  const { book, data, host } = runtime(t)
+  data.getRange('A1').setValue(9)
+  book.setActiveSheet(host)
+  book.undo()
+  assert.equal(data.getRange('A1').getValue(), 7)
+  assert.equal(book.getActiveSheet().getSheetId(), 'host')
+  book.redo()
+  assert.equal(data.getRange('A1').getValue(), 9)
+  assert.equal(book.getActiveSheet().getSheetId(), 'host')
+})
+
 test('insert and remove share the registered lifecycle command and undo complete reference changes', t => {
   const { studio, api, book, data, host } = runtime(t)
   const inserted = book.insertSheet('Data', { index: 1 })

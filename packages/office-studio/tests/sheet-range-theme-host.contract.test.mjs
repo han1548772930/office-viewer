@@ -22,7 +22,7 @@ test('detached UI application publishes shared author rules once and restores fo
   const state = host()
   try {
     state.controller.openRangeThemeDialog(); assert.equal(state.controller.request.value.themeNames.length, 32)
-    (await state.controller.confirmRangeTheme('apply', 'default'))
+    ;(await state.controller.confirmRangeTheme('apply', 'default'))
     assert.equal(state.view.value.sheets[0].rangeThemeRules[0].themeName, 'default'); assert.equal(state.changes.length, 1)
     assert.equal(state.controller.request.value, null); assert.equal(state.focus.length, 0)
     state.controller.afterRangeThemeClose(); await nextTick(); assert.deepEqual(state.focus, ['detached'])
@@ -34,7 +34,7 @@ test('in-place changes after dialog capture reject application and retain the vi
   try {
     state.controller.openRangeThemeDialog(); const request = state.controller.request.value
     state.view.value.sheets[0].cells.A1 = { value: 'external', rawValue: 'external' }
-    (await state.controller.confirmRangeTheme('apply', 'default'))
+    ;(await state.controller.confirmRangeTheme('apply', 'default'))
     assert.equal(state.changes.length, 0); assert.equal(state.view.value.sheets[0].rangeThemeRules, undefined)
     assert.equal(state.controller.request.value, request); assert.match(state.controller.rangeThemeError.value, /已更改/)
   } finally { state.dispose() }
@@ -69,7 +69,7 @@ test('standalone removal checks protected cells across the full rule and leaves 
     const sheet = state.view.value.sheets[0]
     sheet.rangeThemeRules = [{ id: 'rule', themeName: 'default', range: range(0, 8) }]
     sheet.rangeProtectionRules = [{ id: 'protected', ranges: [range(8)], allowedUserIds: ['owner'] }]
-    (await assert.rejects(() => state.controller.runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { range: range(1), themeName: null }), /保护/))
+    ;(await assert.rejects(() => state.controller.runRangeThemeCommand(SHEET_RANGE_THEME_COMMANDS.set, { range: range(1), themeName: null }), /保护/))
     assert.equal(sheet.rangeThemeRules.length, 1); assert.equal(state.changes.length, 0)
   } finally { state.dispose() }
 })
@@ -80,7 +80,7 @@ test('an unresolved registered name remains removable from the UI without select
     state.view.value.sheets[0].rangeThemeRules = [{ id: 'gone', themeName: 'unregistered', range: range(0, 2) }]
     state.controller.openRangeThemeDialog()
     assert.equal(state.controller.request.value.initialTheme, 'default'); assert.equal(state.controller.request.value.canRemove, true)
-    (await state.controller.confirmRangeTheme('remove')); assert.deepEqual(state.view.value.sheets[0].rangeThemeRules, [])
+    ;(await state.controller.confirmRangeTheme('remove')); assert.deepEqual(state.view.value.sheets[0].rangeThemeRules, [])
   } finally { state.dispose() }
 })
 

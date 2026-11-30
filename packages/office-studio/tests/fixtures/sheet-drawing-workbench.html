@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Sheet drawing workbench fixture</title>
-<style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div>
+<style>body{margin:0}#app{height:100vh;display:flex;flex-direction:column}</style></head><body><div id="app"></div>
 <script type="module">
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
@@ -12,6 +12,8 @@ import { drawingGraph, drawingGroupFrame, drawingPaintOrder } from '/packages/of
 import { createSheetDrawingScene } from '/packages/office-studio/src/features/sheet-drawings/sheet-drawing-host.ts'
 import { sheetDrawingPaneLayouts } from '/packages/office-studio/src/features/sheet-drawings/sheet-drawing-viewport.ts'
 import { sheetImageWithFrame } from '/packages/office-studio/src/features/sheet-images/sheet-image-placement.ts'
+import { shapeEditControls, shapeEditHandleId } from '/packages/office-studio/src/features/sheet-shapes/shape-edit-handles.ts'
+import { resolveSheetShapeConnection } from '/packages/office-studio/src/features/sheet-shapes/sheet-shape-connectors.ts'
 import { sheetClipboardObjectAxes } from '/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { chartPlotAreaHandlePoints } from '/packages/office-studio/src/features/charts/chart-plot-area-interaction.ts'
 import { EChartsCanvasRenderer } from '/packages/office-studio/src/features/charts/echarts-renderer.ts'
@@ -61,7 +63,9 @@ function seed({ readonly = false, withSlicers = false, affine = true, scrollable
 }
 function state() {
   const value = model(), history = studio().editor.history.units[value.id]
-  return { model: json(value), selection: json(selected()), scene: json(scene()), order: json(drawingPaintOrder(scene())),
+  // Content comparisons exclude the model's legacy dirty mirror. The actual
+  // savepoint/dirty state is asserted independently below and in file tests.
+  return { model: json({ ...value, modified: false }), selection: json(selected()), scene: json(scene()), order: json(drawingPaintOrder(scene())),
     controls: json(slicerDrawingControls(value)), userId: studio().currentUserId,
     revision: studio().getWorkbookRevision(value.id), history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0,
       dirty: studio().editor.history.isDirty(value.id) }, commands: json(commands), notices: json(notices) }
@@ -128,8 +132,21 @@ function slicerControlPoint(id, kind, index = 0, requested, ratios = { x: 0.5, y
   const local = { x: target.x - layout.rect.x + target.width * ratios.x, y: target.y - layout.rect.y + target.height * ratios.y }
   return { ...visiblePoint(layout.geometry, local, requested), local, maxScrollOffset: layout.maxScrollOffset, scrollOffset: layout.scrollOffset }
 }
-window.sheetDrawingFixture = { mount, state, point, authorPoint, slicerControlPoint,
-  async presentation(id, patch, context) { await book().getSlicer(id).updatePresentation(patch, context); await settled(); return state() },
+const drawingFixture = { mount, state, point, authorPoint, slicerControlPoint,
+  shapeControlPoint(id, controlId) {
+    const current = state(), shapes = current.model.sheets[0].shapes.map(shape => ({ ...shape,
+      geometry: current.scene.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id).geometry })),
+      shape = shapes.find(shape => shape.id === id),
+      control = shapeEditControls(shape, { shapes }).find(control => shapeEditHandleId(control.handle) === controlId)
+    return point('shape', id, { x: control.local.x / shape.geometry.width, y: control.local.y / shape.geometry.height })
+  },
+  shapeConnectionPoint(id, connectionIndex) {
+    const shapes = model().sheets[0].shapes, shape = shapes.find(shape => shape.id === id),
+      site = resolveSheetShapeConnection(shape, connectionIndex, { shapes })
+    return point('shape', id, { x: (site.x - shape.geometry.matrix.e) / shape.geometry.width,
+      y: (site.y - shape.geometry.matrix.f) / shape.geometry.height })
+  },
+  async presentation(id, patch, context) { await (book().getSlicer(id) ?? book().getTimeline(id)).updatePresentation(patch, context); await settled(); return state() },
   async filter(id, items, context) { await book().getSlicer(id).setItems(items, context); await settled(); return state() },
   async switchUser(userId) { return mount({ model: json(book().save()), currentUserId: userId }) },
   async select(selection) { setSheetDrawingSelection(studio(), book().getId(), model().activeSheetId, selection); await settled(); return state() },
@@ -157,4 +174,5 @@ window.sheetDrawingFixture = { mount, state, point, authorPoint, slicerControlPo
   async dispose() { await release(); renderers.clear(); EChartsCanvasRenderer.prototype.render = originalRender },
 }
 await mount()
+window.sheetDrawingFixture = drawingFixture
 </script></body></html>

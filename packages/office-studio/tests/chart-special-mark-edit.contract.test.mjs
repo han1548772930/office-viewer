@@ -134,7 +134,7 @@ test('the Pie connector patch and Delete address both connection segments withou
   draft.options.pie.secondaryPlot.connector.opacity = 0.4; draft.options.pie.secondaryPlot.connector.dashType = 'dotted'
   draft.options.pie.secondaryPlot.gapWidth = 10; draft.options.pie.aggregateStyle.fillOpacity = 0.1
   const next = merged(chart, draft, element)
-  assert.deepEqual(next.pie.secondaryPlot.connector, { color: '#123456', width: 2, opacity: 0.4, dashType: 'dotted' })
+  assert.deepEqual(json(next.pie.secondaryPlot.connector), { color: '#123456', width: 2, opacity: 0.4, dashType: 'dotted' })
   assert.equal(next.pie.secondaryPlot.gapWidth, 70); assert.deepEqual(next.pie.secondaryPlot.split, chart.options.pie.secondaryPlot.split)
   assert.deepEqual(next.pie.aggregateStyle, chart.options.pie.aggregateStyle)
   const hidden = chartCanvasElementDeleteDraft(chart, element); assert.ok(chartCanvasElementHidden(hidden, element))

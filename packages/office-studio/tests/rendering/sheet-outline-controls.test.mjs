@@ -4,6 +4,8 @@ import { test } from 'vitest'
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene.ts'
 import { createSheetOutlineState, addSheetOutlineGroup, getCollapsedOutlineIndexes, setSheetOutlineCollapsed, setSheetOutlineLevel } from '../../src/features/sheet-outline/sheet-outline.ts'
+import { createBlankWorkbook } from '../../src/domain/model.ts'
+import { OfficeStudio } from '../../src/api/office-studio.ts'
 
 function geometryFor(outline) {
   return new SpreadsheetGeometry({
@@ -33,16 +35,19 @@ test('outline level buttons and bracket drawing commands are present for each gr
   outline = addSheetOutlineGroup(outline, 'row', 4, 6, 20, 'inner')
   outline = addSheetOutlineGroup(outline, 'column', 1, 4, 10, 'cols')
   const geometry = geometryFor(outline)
-  assert.deepEqual(geometry.hitTest(2, 3, viewport), { kind: 'outline-level', axis: 'row', level: 1 })
-  assert.deepEqual(geometry.hitTest(2, 15, viewport), { kind: 'outline-level', axis: 'column', level: 1 })
+  for (const control of geometry.outlineLevelRects()) {
+    assert.deepEqual(geometry.hitTest(control.x + control.width / 2, control.y + control.height / 2, viewport), {
+      kind: 'outline-level', axis: control.axis, level: control.level,
+    })
+  }
   const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'A1', selectedCells: [] })
   assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'row').length, 6)
   assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'column').length, 3)
   assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#8593a5'))
   assert.ok(!scene.commands.some(command => command.kind === 'rect' && command.width === 12 && command.height === 12))
   const canvas = readFileSync(new URL('../../src/components/spreadsheet/SpreadsheetCanvas.vue', import.meta.url), 'utf8')
-  assert.match(canvas, /<Button\s+v-for="control in outlineToggleRects"/)
-  assert.match(canvas, /<Button\s+v-for="control in outlineLevelButtons"/)
+  assert.match(canvas, /<Tooltip\s+v-for="control in outlineToggleRects"/)
+  assert.match(canvas, /<Tooltip\s+v-for="control in outlineLevelButtons"/)
   assert.match(canvas, /:aria-label="control\.label"/)
 })
 
@@ -60,11 +65,28 @@ test('level and plus/minus operations update the same persisted group state', ()
   assert.deepEqual([...getCollapsedOutlineIndexes({ count: 20, groups: outline.groups })], [])
 })
 
-test('Canvas hit results dispatch the group id and axis to the persisted workbench operations', () => {
-  const canvas = readFileSync(new URL('../../src/components/spreadsheet/SpreadsheetCanvas.vue', import.meta.url), 'utf8')
-  const workbench = readFileSync(new URL('../../src/components/ExcelWorkbench.vue', import.meta.url), 'utf8')
-  assert.match(canvas, /'sheet\.operation\.outline-toggle-group', \{ axis: hit\.axis, groupId: hit\.groupId \}/)
-  assert.match(canvas, /'sheet\.operation\.outline-set-level', \{ axis: hit\.axis, level: hit\.level \}/)
-  assert.match(workbench, /'sheet\.operation\.outline-toggle-group':\s*\(\)\s*=>/)
-  assert.match(workbench, /CHANGE_SHEET_OUTLINE_COMMAND/)
+test('Canvas group hits drive the public command and restore visible geometry through undo and redo', async () => {
+  const workbook = createBlankWorkbook()
+  const sheet = workbook.sheets[0]
+  sheet.rowCount = 20; sheet.columnCount = 10
+  sheet.outline = addSheetOutlineGroup(createSheetOutlineState(), 'row', 2, 4, 20, 'rows')
+  const studio = new OfficeStudio({ workbook })
+  const unitId = studio.activeWorkbookId
+  try {
+    const live = () => studio.getWorkbookModel(unitId).sheets[0]
+    const geometry = geometryFor(live().outline), control = geometry.outlineToggleRects(viewport)[0]
+    const hit = geometry.hitTest(control.x + control.width / 2, control.y + control.height / 2, viewport)
+    assert.equal(hit.kind, 'outline-toggle')
+    assert.equal(studio.executeCommandSync('sheet.command.set-dimension-outline-collapsed', {
+      unitId, subUnitId: sheet.id, outlineId: hit.groupId, collapsed: !hit.collapsed,
+    }), true)
+    assert.equal(live().outline.groups[0].collapsed, true)
+    assert.equal(geometryFor(live().outline).rows.size(2), 0)
+    await studio.undo('workbook', unitId)
+    assert.equal(live().outline.groups[0].collapsed, false)
+    assert.equal(geometryFor(live().outline).rows.size(2), 24)
+    await studio.redo('workbook', unitId)
+    assert.equal(live().outline.groups[0].collapsed, true)
+    assert.equal(geometryFor(live().outline).rows.size(2), 0)
+  } finally { studio.dispose() }
 })

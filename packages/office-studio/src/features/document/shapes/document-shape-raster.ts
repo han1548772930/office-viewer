@@ -26,8 +26,13 @@ export class DocumentShapeRasterOwner {
   private generation = 0
   private version = 0
   private disposed = false
-  constructor(private readonly changed: () => void = () => {}, private readonly failed: (message: string) => void = () => {},
-    private readonly maximumBytes = 96 * 1024 * 1024) {}
+  private readonly changed: () => void;
+  private readonly failed: (message: string) => void;
+  private readonly maximumBytes: number;
+  constructor(changed: () => void = () => {}, failed: (message: string) => void = () => {},
+    maximumBytes = 96 * 1024 * 1024) {
+    this.changed = changed; this.failed = failed; this.maximumBytes = maximumBytes;
+    }
   sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, permission?: DocumentPermissionContext, options: DocumentShapeRasterSyncOptions = {}): void {
     if (this.disposed) return
     const scale = viewport.zoom / 100, dpr = options.dpr ?? Math.max(1, Math.min(2, (globalThis.devicePixelRatio ?? 1) * scale)), visiblePages = options.pages ?? new Set(layout.pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64

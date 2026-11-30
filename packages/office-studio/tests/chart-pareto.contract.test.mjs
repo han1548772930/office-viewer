@@ -16,6 +16,7 @@ import { chartParetoBarControls, chartParetoDataPointControls, chartParetoLineCo
 import { chartConfigFromDraft, cloneChartDraftConfig, createChartSettingsDraft } from '../src/features/charts/chart-settings-draft.ts'
 import { chartPareto } from '../src/features/charts/chart-statistics.ts'
 import { chartEChartsOption } from '../src/features/charts/echarts-option.ts'
+import { chartCanvasCommandElement } from '../src/features/charts/chart-element-interaction.ts'
 
 // P17 implementation drafts. No test runner, renderer, server or benchmark has run.
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} ≈ ${expected}`)
@@ -229,8 +230,9 @@ test('native bars and cumulative line consume independent appearance and busines
   assert.deepEqual(option.yAxis.slice(1).map(axis => [axis.min, axis.max]), [[0, 100]])
   assert.deepEqual(option.legend.data, ['Count', CHART_PARETO_CUMULATIVE_NAME])
   const commands = drawChartData(source(), chart)
-  assert.equal(commands.filter(command => command.kind === 'text' && command.text === '50%').length, 3)
-  assert.equal(commands.filter(command => command.kind === 'text' && command.text === '100%').length, 1)
+  const pointLabels = commands.filter(command => { const element = chartCanvasCommandElement(command); return element?.kind === 'mark' && element.directEdit.kind === 'paretoStyle' })
+  assert.equal(pointLabels.filter(command => command.kind === 'text' && command.text === '50%').length, 3)
+  assert.equal(pointLabels.filter(command => command.kind === 'text' && command.text === '100%').length, 1)
 })
 
 test('percentage label number formats apply one percent scale and suffix to business and cumulative values', () => {
@@ -279,7 +281,7 @@ test('explicit bar gradients remain native while cumulative gradients and overri
   near(chartColorChannels(native.series[0].itemStyle.color.colorStops[0].color)[3], 0.4)
   chart.options.pareto.cumulativeLineStyle = { color: authored, opacity: 0.5, width: 3 }
   const graphic = optionForData(source(), chart), commands = drawChartData(source(), chart), elements = collectGraphic(graphic.graphic.elements)
-  assert.deepEqual(graphic.series ?? [], [])
+  assert.ok((graphic.series ?? []).every(series => series.silent && series.data.length === 0))
   assert.equal(elements.some(element => element.type === 'polygon'), true)
   assert.equal(new Set(elements.filter(element => element.type === 'polygon').map(element => element.style.fill)).size > 4, true)
   assert.deepEqual(elements.filter(element => element.type === 'polygon').map(element => element.style.fill), commands.filter(command => command.kind === 'polygon').map(command => command.fill))
@@ -307,7 +309,7 @@ test('materialized point indexes share aggregation/TopN preparation and keep pos
   assert.equal(commands.some(command => command.kind === 'polygon' && command.fill === normalizeChartColor('blue')), true)
   const reordered = source(['high', 'low', 'negative', 'high', 'zero'], [10, 2, -9, -1, 0])
   assert.deepEqual(drawChartData(reordered, chart), commands)
-  assert.deepEqual(optionForData(data, chart).series ?? [], [])
+  assert.ok((optionForData(data, chart).series ?? []).every(series => series.silent && series.data.length === 0))
   const aggregated = source(['A', 'A', 'B', 'C'], [6, -1, 4, 2]), original = structuredClone(aggregated)
   const limited = model({ aggregation: { aggregate: true, topN: { count: 1, includeOthers: true, othersLabel: '其他' } }, pareto: { includeZeroValues: true } })
   assert.deepEqual(deriveChartData(aggregated, limited).data.categories, ['其他', 'A'])

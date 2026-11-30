@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Alert, Button, FormItem, Input, InputNumber, Select, Switch, Upload } from 'antdv-next'
 import type { ChartWordCloudOptions } from '../../../domain/model'
 import type { ChartConfig } from '../chart-engine'
@@ -11,6 +11,7 @@ import { CHART_WORD_CLOUD_DEFAULTS, ChartWordCloudShapes } from '../chart-word-c
 
 const props = defineProps<{ config: ChartConfig; active?: boolean; sessionKey?: number | string; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig]; 'resource-loading': [value: boolean] }>()
+const fieldId = `chart-word-cloud-${useId()}`
 const options = computed(() => props.config.options?.wordCloud ?? {})
 const maskId = computed(() => options.value.maskImageId ?? options.value.maskImage)
 const builtinIds = new Set<string>(CHART_WORD_CLOUD_MASK_CHOICES.map(([id]) => id))
@@ -91,12 +92,12 @@ async function beforeUpload(file: File): Promise<false> {
 
 <template>
   <div class="chart-word-cloud-settings">
-    <FormItem label="轮廓来源"><Select :value="sourceMode" :options="sourceChoices" aria-label="词云轮廓来源" :disabled="unavailable" @update:value="sourceChanged" /></FormItem>
-    <FormItem v-if="sourceMode === 'shape'" label="词云形状">
-      <Select :value="options.shape ?? CHART_WORD_CLOUD_DEFAULTS.shape" :options="shapeChoices" aria-label="词云形状" :disabled="unavailable" @update:value="shapeChanged" />
+    <FormItem label="词云轮廓来源" :html-for="`${fieldId}-source`"><Select :id="`${fieldId}-source`" :value="sourceMode" :options="sourceChoices" aria-label="词云轮廓来源" :disabled="unavailable" @update:value="sourceChanged" /></FormItem>
+    <FormItem v-if="sourceMode === 'shape'" label="词云形状" :html-for="`${fieldId}-shape`">
+      <Select :id="`${fieldId}-shape`" :value="options.shape ?? CHART_WORD_CLOUD_DEFAULTS.shape" :options="shapeChoices" aria-label="词云形状" :disabled="unavailable" @update:value="shapeChanged" />
       <Button type="link" :disabled="unavailable || options.shape === undefined" @click="edit({ shape: undefined })">恢复默认形状</Button>
     </FormItem>
-    <FormItem v-if="sourceMode === 'builtin'" label="遮罩图形"><Select :value="maskId" :options="maskChoices" aria-label="词云内置遮罩" :disabled="unavailable" @update:value="maskChanged" /></FormItem>
+    <FormItem v-if="sourceMode === 'builtin'" label="词云内置遮罩" :html-for="`${fieldId}-mask`"><Select :id="`${fieldId}-mask`" :value="maskId" :options="maskChoices" aria-label="词云内置遮罩" :disabled="unavailable" @update:value="maskChanged" /></FormItem>
     <template v-if="sourceMode === 'resource'">
       <FormItem label="图片资源 ID 或地址" extra="可上传图片，或填写已注册的资源 ID、HTTP(S) 地址及明确的相对路径。">
         <Input :value="maskId ?? ''" aria-label="词云遮罩图片资源" :disabled="unavailable || loading" @update:value="maskChanged" />

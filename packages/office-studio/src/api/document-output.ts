@@ -14,6 +14,8 @@ import type { UniverDocumentData } from './document-snapshot-types'
 import { readDocumentPluginResources, refreshDocumentLatexPluginWrapper, writeDocumentPluginResources } from './document-plugin-resources'
 import { documentEffectiveZoomRatio } from '../features/document/services/document-zoom'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
+import { documentEffectiveSectionSetup, documentSectionSetup } from '../features/document/services/document-settings'
+import { documentSectionIds } from '../features/document/services/section-header-footer'
 import { documentShapeFieldsFromInput } from './document-shape-input'
 import { writeDocumentShapePublicSnapshot } from './document-shape-public'
 
@@ -30,10 +32,17 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     throw new RangeError('文档公开版本或累计编辑版本超出安全整数范围。')
   }
   const data = documentPublicBodyIndex(model).data, sections = data.body.sectionBreaks ?? []
+  for (const [index, sectionId] of documentSectionIds(model).entries()) {
+    const section = sections[index]
+    if (!section) continue
+    const setup = { ...documentSectionSetup(model, sectionId), pageNumberStart: documentEffectiveSectionSetup(model, sectionId).pageNumberStart }
+    Object.assign(section, documentSectionSetupToBody(setup, section))
+    if (setup.pageNumberStart === undefined) delete section.pageNumberStart
+  }
   const originalStyle = bodyRecord(source.documentStyle ?? model.metadata?.documentStyle)
   const modern = model.metadata?.documentFlavor === 2
   const style = documentSectionSetupToBody(modern ? { ...model.sectionSetup, ...model.page,
-    orientation: model.metadata.documentPageOrientation === 'landscape' ? 'landscape' : 'portrait' } : { ...model.page, ...model.sectionSetup }, originalStyle)
+    orientation: model.metadata?.documentPageOrientation === 'landscape' ? 'landscape' : 'portrait' } : { ...model.page, ...model.sectionSetup }, originalStyle)
   style.textStyle = documentRunStyleToBody(createRun('', { ...defaults.text, metadata: { univerTextStyle: bodyRecord(originalStyle.textStyle) } }))
   style.defaultParagraphStyle = documentParagraphStyleToBody(defaults.paragraph, originalStyle.defaultParagraphStyle)
   const flavor = model.metadata?.documentFlavor ?? originalStyle.documentFlavor ?? 1
@@ -53,7 +62,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     styles: model.metadata?.documentStyles ? cloneModel(bodyRecord(model.metadata.documentStyles)) as UniverDocumentData['styles'] : undefined,
     tableSource: data.tableSource, drawings: data.drawings, drawingsOrder: data.drawingsOrder, lists: data.lists,
     callouts: undefined, codes: undefined, latexFormulas: undefined,
-    resources: writeDocumentPluginResources(source, [data, ...Object.values(stories.headers), ...Object.values(stories.footers),
+    resources: writeDocumentPluginResources({ ...source, body: bodyRecord(model.metadata?.univerBodySource).body }, [data, ...Object.values(stories.headers), ...Object.values(stories.footers),
       ...Object.values(notes.notes), ...Object.values(notes.footnotes), ...Object.values(notes.endnotes)]),
     headers: Object.keys(stories.headers).length ? stories.headers : undefined, footers: Object.keys(stories.footers).length ? stories.footers : undefined,
     notes: Object.keys(notes.notes).length ? notes.notes : undefined,

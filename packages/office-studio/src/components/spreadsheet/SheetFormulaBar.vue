@@ -57,6 +57,10 @@ function onFormulaComposition(event: CompositionEvent, composing: boolean): void
   if (!(target instanceof HTMLTextAreaElement) || !target.closest('.formula-input')) return
   nativeInput.capture(event, composing ? 'compositionstart' : 'compositionend')
   changeFormulaComposition(composing)
+  if (!composing) {
+    const sessionId = inputSessionId(), selection = { start: target.selectionStart ?? 0, end: target.selectionEnd ?? 0 }
+    void nextTick(() => nativeInput.reconcile(target, sessionId, selection))
+  }
 }
 function onFormulaFocus(event: FocusEvent): void {
   const target = event.target
@@ -64,12 +68,17 @@ function onFormulaFocus(event: FocusEvent): void {
   emit('begin', { start: target.selectionStart ?? target.value.length, end: target.selectionEnd ?? target.value.length })
   nativeInput.capture(event, 'selection')
 }
-function onFormulaValue(value: string): void {
+function onFormulaValue(raw?: string | number): void {
+  const value = String(raw ?? '')
   if (!inputSessionId()) emit('update:value', value)
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || !(event.target instanceof HTMLElement) || !root.value?.contains(event.target)) return
+  if (formulaComposing.value || props.composing || event.isComposing || event.keyCode === 229) {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) event.preventDefault()
+    return
+  }
   emit('format-keydown', event)
   if (event.defaultPrevented) return
   const fontCommand = sheetFontFormatCommandForShortcut(event)
@@ -138,7 +147,7 @@ function formulaElement(): HTMLTextAreaElement | undefined {
   return element instanceof HTMLTextAreaElement ? element : undefined
 }
 function focus(selection?: { start: number; end: number }) {
-  editor.value?.focus({ preventScroll: true })
+  formulaElement()?.focus({ preventScroll: true })
   const element = formulaElement()
   if (element && selection && !formulaComposing.value && !props.composing) element.setSelectionRange(selection.start, selection.end)
   element?.dispatchEvent(new Event('select', { bubbles: true }))

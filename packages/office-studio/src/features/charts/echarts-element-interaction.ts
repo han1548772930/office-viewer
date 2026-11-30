@@ -4,6 +4,7 @@ import type SeriesModel from 'echarts/types/src/model/Series.js'
 import type ComponentModel from 'echarts/types/src/model/Component.js'
 import type ChartView from 'echarts/types/src/view/Chart.js'
 import type ComponentView from 'echarts/types/src/view/Component.js'
+import { chartGraphicElements } from './echarts-graphic-elements'
 import type { ChartVector } from './chart-geometry'
 import type { RenderRect } from '../../rendering/contracts'
 import { chartNativeLegendHit, chartNativeLegendNames } from './echarts-legend'
@@ -11,7 +12,7 @@ import { chartCanvasElementAsSeries, chartCanvasElementKey, clipChartCanvasPolyg
   type ChartCanvasElementRuntime, type ChartCanvasElementTarget } from './chart-element-interaction'
 
 type PaintedElement = ReturnType<ReturnType<ECharts['getZr']>['storage']['getDisplayList']>[number]
-type NativeElement = Parameters<Parameters<ReturnType<SeriesModel['getData']>['eachItemGraphicEl']>[0]>[0]
+interface NativeElement { parent?: NativeElement | null; __hostTarget?: NativeElement }
 interface NativeChartAccess {
   getModel(): GlobalModel
   getViewOfSeriesModel(model: SeriesModel): ChartView
@@ -47,14 +48,13 @@ function graphicElements(option: EChartsOption): Map<string, ChartCanvasElement>
     }
   }
   const graphic = option.graphic
-  if (Array.isArray(graphic)) for (const item of graphic) visit(item.elements)
-  else visit(graphic?.elements)
+  visit(chartGraphicElements({ graphic }))
   return result
 }
 function parentElement(element: NativeElement): NativeElement | undefined {
   return element.__hostTarget ?? element.parent ?? undefined
 }
-function transformedPolygon(element: NativeElement): ChartVector[] {
+function transformedPolygon(element: Pick<PaintedElement, 'getBoundingRect' | 'getComputedTransform'>): ChartVector[] {
   const box = element.getBoundingRect(), transform = element.getComputedTransform()
   const points = [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
     { x: box.x + box.width, y: box.y + box.height }, { x: box.x, y: box.y + box.height }]
@@ -98,7 +98,10 @@ export class ChartNativeElementIndex {
   private readonly descriptors = new WeakMap<object, ChartCanvasElement>()
   private readonly targets = new Map<string, ChartCanvasElementTarget>()
   private readonly seriesMarks = new Map<string, ChartCanvasElement>()
-  constructor(private readonly instance: ECharts, option: EChartsOption, runtime: ChartCanvasElementRuntime, width: number, height: number) {
+  private readonly instance: ECharts;
+  constructor(instance: ECharts, option: EChartsOption, runtime: ChartCanvasElementRuntime, width: number, height: number) {
+    this.instance = instance;
+    
     const native = nativeAccess(instance), model = native.getModel(), authoredGraphics = graphicElements(option)
     for (const entry of runtime.series) if ('binding' in entry && entry.seriesMark)
       this.seriesMarks.set(entry.binding.seriesId, { kind: 'mark', directEdit: entry.seriesMark })
@@ -111,7 +114,7 @@ export class ChartNativeElementIndex {
         const anid = 'anid' in element ? element.anid : undefined
         const descriptor: ChartCanvasElement | undefined = anid === 'line' ? { kind: 'axis', axisId: axis.axisId, part: 'line' }
           : typeof anid === 'string' && anid.startsWith('label_') ? { kind: 'axis', axisId: axis.axisId, part: 'label' }
-            : typeof anid === 'string' && anid.startsWith('tick_') ? { kind: 'tick', axisId: axis.axisId }
+            : typeof anid === 'string' && (anid.startsWith('tick_') || anid.startsWith('ticks_')) ? { kind: 'tick', axisId: axis.axisId }
               : typeof anid === 'string' && (anid.startsWith('line_') || anid.startsWith('minor_line_')) ? { kind: 'gridLine', axisId: axis.axisId } : undefined
         if (descriptor) this.tag(element, descriptor)
       })
@@ -202,9 +205,15 @@ export class ChartNativeElementIndex {
   }
   hit(point?: ChartVector, seriesOnly = false): ChartCanvasElementTarget | undefined {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return undefined
-    const painted = this.instance.getZr().findHover(point.x, point.y).topTarget
+    const hover = this.instance.getZr().findHover(point.x, point.y)
+    const painted = hover?.target && this.descriptor(hover.target)?.kind === 'legend' ? hover.target : hover?.topTarget
     const descriptor = painted && this.descriptor(painted)
     if (!descriptor) return undefined
+    // ECharts sets rectHover on compound grid/tick paths. Their bounding box
+    // spans the plot's empty interior; verify the painted contour before
+    // giving these decorations priority over the editable plot area.
+    if (painted && (descriptor.kind === 'axis' || descriptor.kind === 'tick' || descriptor.kind === 'gridLine')
+      && !painted.contain(point.x, point.y)) return undefined
     const element = seriesOnly ? chartCanvasElementAsSeries(descriptor) : descriptor, target = this.target(element)
     // One legend selection outlines the whole legend, but the actual item hit
     // still retains its native name rather than the last item in the union.

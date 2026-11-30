@@ -12,7 +12,7 @@ import type {
 } from '../../domain/model'
 import { getPivotSourceFields, getPivotSourceRecordSelection } from '../pivot/services/pivot-engine'
 import { compileSheetCellFilterCriteria, setAutoFilter, setFilterCriteria } from '../sheet-sort-filter/sort-filter-engine'
-import { parseTimelineDate } from './timeline-date'
+import './timeline-date';
 import { cloneModel } from '../../domain/serialization.ts'
 import { normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -21,7 +21,7 @@ import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-obj
 import { captureSlicerDrawing, resolveSlicerAnchorBounds, slicerBoundsInWorkbook, slicerGeometryWithBounds,
   slicerWithDrawingGeometry, validateSlicerDrawing, type SlicerAnchorType, type SlicerArrange } from './slicer-drawing'
 import { arrangeSlicer } from './slicer-arrangement.ts'
-import { ensureSlicerCache, findSlicerReportField, getSlicerCache, getSlicerConnectionReports, getSlicerSourceValues, getSlicerSourceRecordValues, getSlicerTableNativeFilter,
+import { ensureSlicerCache, findSlicerReportField, getSlicerCache, getSlicerConnectionReports, getSlicerSourceCellRange, getSlicerSourceValues, getSlicerSourceRecordValues, getSlicerTableNativeFilter,
   planSlicerConnections, resolvePivotCacheId, sourceFieldId, SlicerConnectionError } from './slicer-connections.ts'
 import type { SlicerConnectionReport } from './slicer-connections.ts'
 import { applySlicerReportFilter, sameSlicerSelection } from './slicer-report-filter.ts'
@@ -232,7 +232,7 @@ export function updateSlicerPresentation(slicer: SlicerModel, input: SlicerPrese
     if (slicer.drawingGeometry) next.drawingGeometry = slicerGeometryWithBounds(slicer.drawingGeometry, bounds)
     next.drawing = captureSlicerDrawing(workbook, next, bounds, anchorType ?? next.drawing?.anchorType ?? 'position')
   }
-  if (workbook && patch.drawingGeometry) {
+  if (workbook && patch.drawingGeometry && !equivalentModelData(slicer.drawingGeometry, patch.drawingGeometry)) {
     next = slicerWithDrawingGeometry(workbook, next, patch.drawingGeometry)
     bounds = next.layout
   }
@@ -299,8 +299,12 @@ function validateSlicerPresentation(patch: SlicerPresentationPatch): void {
 export function setSlicerItems(workbook: WorkbookModel, slicer: SlicerModel, selectedItems: string[] | null): void {
   if (slicer.type !== 'slicer') throw new Error('Timeline controls require a date range')
   const items = selectedItems == null ? null : normalizeItems(selectedItems)
-  if (items && items.some((item) => !getSlicerItems(workbook, slicer).includes(item))) throw new Error('Slicer selection contains an unknown item')
-  const selection = slicerRecordSelectionFromItems(getSlicerSourceValues(workbook, slicer), items)
+  const values = getSlicerSourceValues(workbook, slicer)
+  // No-data hiding only changes the gallery. A source-cache member remains a
+  // valid authored selection when another report filter hides its button.
+  const keys = new Set(values.map(value => String(value ?? '')))
+  if (items && items.some(item => !keys.has(item))) throw new Error('Slicer selection contains an unknown item')
+  const selection = slicerRecordSelectionFromItems(values, items)
   setSlicerRecordSelection(workbook, slicer, selection ?? null)
 }
 
@@ -397,6 +401,21 @@ export function getSlicer(workbook: WorkbookModel, slicerId: string): SlicerMode
 }
 
 /** Source filters also change through Pivot and Table commands outside Slicer views. */
+function slicerFilterInputsChanged(workbook: WorkbookModel, control: SlicerModel, cache: SlicerCacheModel, before?: WorkbookModel): boolean {
+  const previousControl = before?.slicers?.find(item => item.id === control.id)
+  if (!before || !previousControl || workbook.date1904 !== before.date1904) return true
+  try {
+    const previous = getSlicerCache(before, previousControl)
+    const filter = (item: SlicerCacheModel) => ({ source: item.source, connections: item.connections,
+      recordSelection: item.recordSelection, selectedItems: item.selectedItems, timelineRange: item.timelineRange,
+      timelineDateRange: item.timelineDateRange, timelineDateCondition: item.timelineDateCondition,
+      timelineLegacyMemberFilterPending: item.timelineLegacyMemberFilterPending })
+    if (!equivalentModelData(filter(cache), filter(previous))) return true
+    const source = getSlicerSourceCellRange(workbook, control), oldSource = getSlicerSourceCellRange(before, previousControl)
+    return source.sheet.id !== oldSource.sheet.id || !equivalentModelData(source.sheet.cells, oldSource.sheet.cells)
+  } catch (error) { if (error instanceof SlicerConnectionError) return true; throw error }
+}
+
 export function synchronizeSlicerSelections(workbook: WorkbookModel, before?: WorkbookModel): void {
   const visited = new Set<string>()
   for (const control of workbook.slicers ?? []) {
@@ -430,7 +449,7 @@ export function synchronizeSlicerSelections(workbook: WorkbookModel, before?: Wo
     if (!changed.length) {
       if (cache.recordSelection !== undefined) {
         const selected = normalizeSlicerRecordSelection(cache.recordSelection)
-        applySlicerReportFilter(workbook, reports, selected ?? null)
+        if (slicerFilterInputsChanged(workbook, control, cache, before)) applySlicerReportFilter(workbook, reports, selected ?? null)
         updateSharedSelection(workbook, control, slicerRecordSelectionItems(selected, getSlicerSourceValues(workbook, control), getSlicerSourceRecordValues(workbook, control)) ?? null,
           cache.timelineRange, selected)
       }
@@ -460,6 +479,7 @@ function synchronizeTimelineSelections(workbook: WorkbookModel, control: SlicerM
       return oldField !== undefined && !equivalentModelData(readTimelineReportFilterState(previous!, oldField.id), current)
     })
     const next = changed.length ? readTimelineReportFilterState(changed[0]!.pivot, changed[0]!.field.id) : state
+    if (!changed.length && !slicerFilterInputsChanged(workbook, control, cache, before)) return
     if (changed.some(report => !equivalentModelData(readTimelineReportFilterState(report.pivot, report.field.id), next))) {
       throw new SlicerConnectionError('invalid-target', '一次编辑为同一共享时间线指定了不同的报告日期筛选。')
     }

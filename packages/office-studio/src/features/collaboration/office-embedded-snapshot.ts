@@ -9,11 +9,19 @@ import type { OfficeEmbeddedView } from './office-server-plugin'
 export function canViewStoredOfficeEmbedding(studio: OfficeStudio, unitId: string): boolean {
   const document = studio.getDocumentModel(unitId)
   if (document) return resolveDocumentPermission(document.permissionRules ?? [], {
-    documentId: unitId, userId: studio.currentUserId, adminUserId: studio.permissionAdminUserId,
+    documentId: unitId, userId: studio.currentUserId, permissionAdminUserId: studio.permissionAdminUserId,
   }, 'view').allowed
   const workbook = studio.getWorkbookModel(unitId)
   const sheet = workbook?.sheets.find(sheet => sheet.id === workbook.activeSheetId)
   return !!sheet && canViewWorksheetProtection(sheet, studio.currentUserId)
+}
+
+export function canCopyStoredOfficeEmbedding(studio: OfficeStudio, unitId: string): boolean {
+  try { studio.assertCanCopyContent(unitId) } catch { return false }
+  const document = studio.getDocumentModel(unitId)
+  return !document || resolveDocumentPermission(document.permissionRules ?? [], {
+    documentId: unitId, userId: studio.currentUserId,
+  }, 'copy').allowed
 }
 
 /** The parent already owns this copy; opening it never reconnects the source. */
@@ -33,7 +41,8 @@ export async function openStoredOfficeEmbedding(studio: OfficeStudio, unitId: st
   signal?.addEventListener('abort', dispose, { once: true })
   try {
     const model = snapshot.model.kind === 'workbook'
-      ? await child.createWorkbookAsync(snapshot.model) : await child.createDocumentAsync(snapshot.model)
+      ? await child.createWorkbookAsync({ ...snapshot.model, kind: 'workbook' })
+      : await child.createDocumentAsync({ ...snapshot.model, kind: 'document' })
     signal?.throwIfAborted()
     if (!active.value || !canViewStoredOfficeEmbedding(studio, unitId)) throw new Error('嵌入快照的宿主已关闭或无法查看。')
     return { mode: 'snapshot', parentId: unitId, active, model, revision: snapshot.revision,

@@ -55,7 +55,11 @@ export class WorkbookFormulaCoordinator {
   private readonly generations = new Map<string, number>()
   private readonly failures = new Map<string, { context: WorkbookFormulaContext; error: ComputeError }>()
   private disposed = false
-  constructor(private readonly service: FormulaRecalculationPort, private readonly host: WorkbookFormulaHost) {}
+  private readonly service: FormulaRecalculationPort;
+  private readonly host: WorkbookFormulaHost;
+  constructor(service: FormulaRecalculationPort, host: WorkbookFormulaHost) {
+    this.service = service; this.host = host;
+    }
 
   request(documentId: string, options: { previous?: WorkbookModel; forceCalculation?: boolean;
     initialCalculation?: 'forced' | 'whenEmpty' } = {}): Promise<void> {

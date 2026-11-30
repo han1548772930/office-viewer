@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Select, Space, Tabs } from 'antdv-next'
+import { Alert, Button, Checkbox, Drawer, Form, FormItem, Input, InputNumber, Select, Space, Tabs , TextArea } from 'antdv-next'
 import type { CellScalar } from '../../domain/model'
 import type { DocumentDrawingChartDTO } from '../../domain/document-charts'
 import type { ChartSettingsDraft } from '../../features/charts/chart-settings-draft'
@@ -86,10 +86,10 @@ onDeactivated(()=>controller?.abort())
           <ChartSettingsFields v-if="tab.key==='style'" v-model:draft="settings" :projection="projection" :active="open" :session-key="session" panel-tab="style" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />
           <template v-else-if="tab.key==='data'">
             <FormItem label="字段"><Select v-model:value="field" :options="fieldOptions" /></FormItem>
-            <FormItem label="字段名称"><Input :value="draft.data.fields[field]" @change="event=>renameField(event.target.value)" /></FormItem>
+            <FormItem label="字段名称"><Input :value="draft.data.fields[field]" @change="event=>renameField(event.target.value ?? '')" /></FormItem>
             <FormItem label="数据行"><InputNumber :value="recordCount?row+1:0" :min="recordCount?1:0" :max="recordCount" :disabled="!recordCount||controlsDisabled" @update:value="value=>{if(typeof value==='number')row=Math.max(0,value-1)}" /></FormItem>
             <FormItem label="值类型"><Select v-model:value="scalarType" :options="[{value:'text',label:'文本'},{value:'number',label:'数值'},{value:'boolean',label:'布尔值'},{value:'empty',label:'空值'}]" /></FormItem>
-            <FormItem v-if="scalarType==='text'" label="文本"><Input.TextArea v-model:value="textValue" :rows="3" /></FormItem>
+            <FormItem v-if="scalarType==='text'" label="文本"><TextArea v-model:value="textValue" :rows="3" /></FormItem>
             <FormItem v-else-if="scalarType==='number'" label="数值"><InputNumber v-model:value="numberValue" /></FormItem>
             <FormItem v-else-if="scalarType==='boolean'"><Checkbox v-model:checked="booleanValue">真</Checkbox></FormItem>
             <Space wrap><Button :disabled="!recordCount||controlsDisabled" @click="setCell">写入当前值</Button><Button :disabled="controlsDisabled" @click="appendRow">添加数据行</Button><Button :disabled="!recordCount||controlsDisabled" @click="removeRow">删除数据行</Button><Button :disabled="controlsDisabled" @click="appendField">添加字段</Button></Space>
@@ -101,7 +101,7 @@ onDeactivated(()=>controller?.abort())
           <template v-else>
             <DocumentShapePlacementControl :placement="draft.placement" :disabled="controlsDisabled" @change="draft={...draft,placement:$event}" />
             <FormItem label="宽度"><InputNumber v-model:value="draft.geometry.width" :min="1" :max="100000" /></FormItem><FormItem label="高度"><InputNumber v-model:value="draft.geometry.height" :min="1" :max="100000" /></FormItem>
-            <FormItem label="名称"><Input v-model:value="draft.name" /></FormItem><FormItem label="替代文字"><Input.TextArea v-model:value="draft.description" :rows="2" /></FormItem>
+            <FormItem label="名称"><Input v-model:value="draft.name" /></FormItem><FormItem label="替代文字"><TextArea v-model:value="draft.description" :rows="2" /></FormItem>
           </template>
         </template>
       </Tabs>

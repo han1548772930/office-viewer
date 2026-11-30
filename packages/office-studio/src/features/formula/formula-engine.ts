@@ -57,7 +57,7 @@ const ERROR_CODES = new Set(['#DIV/0!', '#N/A', '#NAME?', '#NULL!', '#NUM!', '#R
 
 const ERROR_TYPE_NUMBERS = new Map([
   ['#NULL!', 1], ['#DIV/0!', 2], ['#VALUE!', 3], ['#REF!', 4], ['#NAME?', 5],
-  ['#NUM!', 6], ['#N/A', 7], ['#GETTING_DATA', 8], ['#SPILL!', 9], ['#CALC!', 14],
+  ['#NUM!', 6], ['#N/A', 7], ['#GETTING_DATA', 8], ['#CALC!', 14],
 ])
 
 const FORMULA_TOP_LEVEL_DOMAINS = [
@@ -552,7 +552,7 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
         yield
       }
     }
-    let rowCount = sheet.rowCount, columnCount = sheet.columnCount
+    let rowCount = sheet.rowCount ?? 1_048_576, columnCount = sheet.columnCount ?? 16_384
     for (const { address, array } of arrays.values()) if (address.sheetId === sheet.id) {
       rowCount = Math.max(rowCount, address.row + array.rows); columnCount = Math.max(columnCount, address.column + array.columns)
     }
@@ -1468,7 +1468,7 @@ function evaluateFunction(
           result = formulaError('#VALUE!')
           continue
         }
-        const total = result + squared
+        const total: number = result + squared
         result = Number.isFinite(total) ? total : formulaError('#NUM!')
       }
       if (isFormulaError(result)) return result
@@ -1527,7 +1527,7 @@ function evaluateFunction(
           result = formulaError('#VALUE!')
           continue
         }
-        const total = result + value
+        const total: number = result + value
         result = Number.isFinite(total) ? total : formulaError('#NUM!')
       }
       return result
@@ -3481,7 +3481,7 @@ function createFunctionContext(args: FormulaNode[], evaluate: (node: FormulaNode
     has: index => index < args.length && get(index) !== null,
     matrix: index => runtimeMatrix(get(index), resolve),
     scalar: (index, fallback = null) => index >= args.length || get(index) === null ? fallback : normalizeResult(get(index), resolve),
-    number: value => { const number = numericTextCoercion(value, workbook, evaluationTime, false); if (isFormulaError(number)) failFormula(number.code); return number },
+    number: (value, formatted = false) => { const number = numericTextCoercion(value, workbook, evaluationTime, formatted); if (isFormulaError(number)) failFormula(number.code); return number },
     text: value => { if (isFormulaError(value)) failFormula(value.code); return scalarToText(value) },
     truth: value => { if (isFormulaError(value)) failFormula(value.code); const truth = booleanCoercion(value); if (isFormulaError(truth)) failFormula(truth.code); return truth },
     *entries(index, skipHidden = false, skipSubtotals = false, skipFiltered = false) {

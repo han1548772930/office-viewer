@@ -228,7 +228,7 @@ const pivotAxis = usePivotChartAxis({
   chart: chartId => sheetCharts.value.find(chart => chart.id === chartId),
   target: (chartId, key) => chartRenderer.getPivotAxisTarget(chartId, key),
   frameRevision: chartId => snapshots.value[chartId]?.modelRevision,
-  busy: chartId => !!drag.value || !!titleCommit.value || !!plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || !!pending.value[chartId] || anyPivotFieldBusy.value,
+  busy: chartId => !!drag.value || !!titleCommit.value || !!plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || !!pending.value[chartId] || anyPivotFieldBusy.value,
   changed: queueOverlayFrame,
   focus: chartId => { if (props.restoreFocusAllowed) objectActions.restoreFocus(objectActions.capture(chartId)) },
 })
@@ -314,8 +314,14 @@ const plotAreaMenuStyle = computed(() => {
   return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
 })
 const selectedElementChart = computed(() => sheetCharts.value.find(chart => chart.id === selectedElement.value?.chartId))
-const selectedElementTarget = computed(() => selectedElement.value && renderedFrames.value[selectedElement.value.chartId]
-  ? chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element) : undefined)
+const selectedElementTarget = computed(() => {
+  const selection = selectedElement.value
+  if (!selection) return undefined
+  void renderedFrames.value[selection.chartId]
+  // Retain the measured anchor while this selection's author update prepares
+  // its next frame. Unmounting here would cancel its pending More navigation.
+  return chartRenderer.getElementTarget(selection.chartId, selection.element) ?? selection.target
+})
 const elementMenuApply = computed(() => {
   const selection = selectedElement.value
   return (draft: ChartConfig) => elementEditing.apply(selection, draft)
@@ -535,7 +541,7 @@ function closeTitleSelection(restoreFocus = false): void {
 async function applyTitleSpec(selection: TitleSelection | null, value: ChartTitleObjectSpec | undefined): Promise<void> {
   const chart = selection && sheetCharts.value.find(chart => chart.id === selection.chartId)
   if (!selection || selection !== selectedTitle.value || !selection.context || !props.studio || !chart || !canEditChart(chart)
-    || !titleSelectionIsCurrent(selection) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || anyPivotFieldBusy.value || drag.value) throw new Error('图表或权限已变更，请重新选择标题后编辑。')
+    || !titleSelectionIsCurrent(selection) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || anyPivotFieldBusy.value || drag.value) throw new Error('图表或权限已变更，请重新选择标题后编辑。')
   const patch = chartTitlePatch(value, selection.kind)
   if (!Object.keys(patch).length) return
   const live = FOffice.newAPI(props.studio).getWorkbook(selection.context.workbookId)?.getSheetBySheetId(selection.sheetId)?.getChartById(selection.chartId)
@@ -630,7 +636,7 @@ function closePlotAreaSelection(restoreFocus = false): void {
 async function applyPlotArea(selection: PlotAreaSelection | null, area: ChartPlotAreaOptions | undefined): Promise<void> {
   const chart = selection && sheetCharts.value.find(chart => chart.id === selection.chartId)
   if (!selection || selection !== selectedPlotArea.value || !selection.context || !props.studio || !chart || !canEditChart(chart)
-    || !supportsChartPlotArea(chart.type) || !chartElementSelectionIsCurrent(selection) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || anyPivotFieldBusy.value || drag.value)
+    || !supportsChartPlotArea(chart.type) || !chartElementSelectionIsCurrent(selection) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || anyPivotFieldBusy.value || drag.value)
     throw new Error('图表或权限已变更，请重新选择绘图区后编辑。')
   validateChartPlotArea(area)
   if (chartPlotAreasEqual(chart.options?.plotArea, area)) return
@@ -852,7 +858,7 @@ function removeChart(event: KeyboardEvent, chartId: string): void {
 
 function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resize' | 'plot-area', handle?: ChartPlotAreaResizeHandle): void {
   if (props.readOnly) return
-  if (event.button !== 0 || !mounted || !props.active || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || pivotAxis.busy.value || anyPivotFieldBusy.value) return
+  if (event.button !== 0 || !mounted || !props.active || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || pivotAxis.busy.value || anyPivotFieldBusy.value) return
   if (mode !== 'move' && !canEditChart(item.chart)) return
   event.preventDefault(); event.stopPropagation()
   clearChartPointer()
@@ -1012,6 +1018,7 @@ function onPointerMove(event: PointerEvent): void {
     publishOverlayCommands()
     return
   }
+  if (Math.hypot(point.x - active.originX, point.y - active.originY) <= 4 && !drafts.value[active.chartId]) return
   const position = active.mode === 'move'
     ? { x: Math.max(0, active.position.x + dx), y: Math.max(0, active.position.y + dy) }
     : active.position
@@ -1097,8 +1104,12 @@ function onPointerUp(event: PointerEvent): void {
   } else if (active.mode === 'sankey-node') {
     try { updatePointerFrame(active.chartId, chartRenderer.endContentDrag(active.chartId)); queueOverlayFrame() }
     catch (error) { pointerError.value = error instanceof Error ? error.message : '图表内容拖动结束失败' }
-  } else if (draft) emit('update-chart', { chartId: active.chartId,
-    patch: active.mode === 'resize' ? { size: draft.size } : { position: draft.position } })
+  } else if (draft && (active.mode === 'resize'
+    ? draft.size.width !== active.contentSize.width || draft.size.height !== active.contentSize.height
+    : draft.position.x !== active.position.x || draft.position.y !== active.position.y)) {
+    emit('update-chart', { chartId: active.chartId,
+      patch: active.mode === 'resize' ? { size: draft.size } : { position: draft.position } })
+  }
 }
 
 function onPointerCancel(event?: Event): void {
@@ -1141,7 +1152,7 @@ function resizeChartWithKeyboard(event: KeyboardEvent, item: ChartDisplay): void
     || event.ctrlKey || event.metaKey || event.altKey) return
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault(); event.stopPropagation()
-  if (!canEditChart(item.chart) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || anyPivotFieldBusy.value) return
+  if (!canEditChart(item.chart) || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || anyPivotFieldBusy.value) return
   if (drag.value) onPointerCancel()
   closeTitleSelection()
   closePlotAreaSelection()
@@ -1158,7 +1169,7 @@ function editPlotAreaWithKeyboard(event: KeyboardEvent, item: ChartDisplay, hand
     || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault(); event.stopPropagation()
   const target = chartRenderer.getPlotAreaTarget(item.chart.id)
-  if (!selection || !target || !canEditChart(item.chart) || !selection.context || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || objectActions.busy.value || anyPivotFieldBusy.value) return
+  if (!selection || !target || !canEditChart(item.chart) || !selection.context || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || anyPivotFieldBusy.value) return
   const step = event.shiftKey ? 10 : 1
   const area = chartPlotAreaDragLayout({ ...target, area: item.chart.options?.plotArea ?? target.area }, item.size, { x: event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0,
     y: event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0 }, handle)
@@ -1184,7 +1195,7 @@ function chartKeyDown(event: KeyboardEvent, item: ChartDisplay): void {
   if (event.defaultPrevented || selectedTitle.value || selectedPlotArea.value || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || anyPivotFieldBusy.value) return
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault(); event.stopPropagation()
-    if (!canEditChart(item.chart) || objectActions.busy.value) return
+    if (!canEditChart(item.chart) || Boolean(objectActions.busy.value)) return
     const direction = sheetDrawingMoveDirectionForKey(event.key)
     if (direction !== undefined) emit('drawing-command', SHEET_DRAWING_GROUP_COMMAND_IDS.move, {
       sheetId: props.activeSheetId, selection: [{ kind: 'chart', id: item.chart.id }],
@@ -1326,7 +1337,8 @@ function queueOverlayFrame(): void {
         publishOverlayCommands()
       }
     }
-    if (selectedElement.value && !elementEditing.busy.value && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
+    if (selectedElement.value && !elementEditing.busy.value && !pending.value[selectedElement.value.chartId]
+      && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
     pivotAxis.reconcile()
     emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()])
   })
@@ -1362,7 +1374,7 @@ watch([() => props.workbook, () => props.studio, () => props.zoom, chartTheme, s
   if (selectedPlotArea.value && !plotAreaCommit.value && !chartElementSelectionIsCurrent(selectedPlotArea.value)) closePlotAreaSelection()
   pivotAxis.reconcile()
 }, { deep: true, flush: 'sync' })
-watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { deep: true, flush: 'sync' })
+watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { flush: 'sync' })
 watch(() => props.active, active => {
   if (!active) { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
 }, { flush: 'sync' })
@@ -1534,7 +1546,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       :data-bitmap-height="renderedFrames[item.chart.id]?.height"
       :data-compute-revision="snapshots[item.chart.id]?.modelRevision"
       :data-source-diagnostic="diagnostics[item.chart.id]?.code"
-      :aria-busy="Boolean(pending[item.chart.id]) || titleCommit?.chartId === item.chart.id || plotAreaCommit?.chartId === item.chart.id || elementCommit?.chartId === item.chart.id || objectActions.busyChartId.value === item.chart.id || pivotAxis.commit.value?.chartId === item.chart.id || pivotFieldBusy[item.chart.id]"
+      :aria-busy="Boolean(pending[item.chart.id]) || titleCommit?.chartId === item.chart.id || plotAreaCommit?.chartId === item.chart.id || elementCommit?.chartId === item.chart.id || objectActions.busyChartId.value === item.chart.id || pivotAxis.commit.value?.chartId === item.chart.id || Boolean(pivotFieldBusy[item.chart.id])"
       :tabindex="chartSelectable(item.chart)?0:-1"
       @pointerdown="beginDrag($event, item, 'move')"
       @pointermove="hoverChart($event, item)"
@@ -1552,7 +1564,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
       </ChartObjectContextMenu>
       <PivotChartFieldButtons v-if="!readOnly && studio && workbook.id && (item.chart.ownedPivot || item.chart.pivotTableId)"
         :key="`${workbook.id}:${activeSheetId}:${item.chart.id}`" :studio="studio" :unit-id="workbook.id" :sheet-id="activeSheetId" :chart-id="item.chart.id"
-        :active="active && objectHostActive" :busy="Boolean(drag) || Boolean(titleCommit) || Boolean(plotAreaCommit) || elementEditing.busy.value || objectActions.busy.value || pivotAxis.busy.value || Boolean(pending[item.chart.id])"
+        :active="active && objectHostActive" :busy="Boolean(drag) || Boolean(titleCommit) || Boolean(plotAreaCommit) || elementEditing.busy.value || Boolean(objectActions.busy.value) || pivotAxis.busy.value || Boolean(pending[item.chart.id])"
         :open-settings="fieldId => openPivotFieldSettings(item.chart.id, fieldId)" :restore-focus="() => restorePivotFieldFocus(item.chart.id)"
         @pointerdown.capture="activatePivotFieldButtons(item.chart.id)" @focusin="activatePivotFieldButtons(item.chart.id)"
         @busy-change="setPivotFieldBusy(item.chart.id, $event)" />

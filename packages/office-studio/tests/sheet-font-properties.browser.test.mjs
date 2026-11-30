@@ -3,9 +3,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 
 const fixturePath = '/__sheet-font-properties-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets font family and size</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets font family and size</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -24,19 +27,20 @@ sheet.cells['2:0'] = { ...createCell(2, 0, '00123'), dataType: 'text' }
 for (const [row, size] of [[0, 9], [1, 19], [2, 30]]) { sheet.cells[row + ':0'].style.font.family = 'Courier New'; sheet.cells[row + ':0'].style.font.size = size }
 sheet.cells['4:4'] = createCell(4, 4, 'outside')
 const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user' }), api = FOffice.newAPI(studio)
-const view = ref(toExcelWorkbookView(studio.editor.workbook.model)), dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], notifications = []
+const view = ref(toExcelWorkbookView(studio.editor.workbook.model)), dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], notifications = [], cancellations = []
 const direction = computed(() => ['ar-SA', 'fa-IR'].includes(studio.regionalSettings.locale.value) ? 'rtl' : 'ltr')
 watch(() => studio.editor.workbook.model, model => { view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('CommandExecuted', event => commands.push(copy(event)))
-studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && ['sheet.command.set-font-family', 'sheet.command.set-font-size', 'sheet.command.increase-font-size', 'sheet.command.decrease-font-size'].includes(event.id)) event.cancel = true })
+studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && ['sheet.command.set-font-family', 'sheet.command.set-font-size', 'sheet.command.increase-font-size', 'sheet.command.decrease-font-size'].includes(event.id)) { cancellations.push(event.id); event.cancel = true } })
 window.sheetFontFixture = {
   snapshot: () => copy(studio.editor.workbook.model),
   history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
-  commands: () => copy(commands), notifications: () => copy(notifications),
+  commands: () => copy(commands), notifications: () => copy(notifications), cancellations: () => [...cancellations],
   cancel: value => { canceled.value = value },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   apiFont: (field, value, address = 'A1') => { const target = api.getActiveWorkbook().getActiveSheet().getRange(address); if (field === 'family') target.setFontFamily(value); else target.setFontSize(value) },
+  fullWorksheet: () => { const next = copy(studio.editor.workbook.model); next.sheets[0].rowCount = 1048576; next.sheets[0].columnCount = 16384; studio.editor.workbook.replace(next); studio.editor.history.clear(studio.activeWorkbookId) },
   newWorkbook: () => { api.createWorkbook({ ...copy(initial), id: 'sheet-font-properties-second' }) },
   activate: id => { studio.activateWorkbook(id) },
   reopen: snapshot => { api.createWorkbook({ ...JSON.parse(snapshot), id: 'sheet-font-properties-reopened' }) },
@@ -47,7 +51,7 @@ window.sheetFontFixture = {
   },
   filteredRows: () => {
     const next = copy(studio.editor.workbook.model)
-    next.sheets[0].autoFilter = { range: { startRow: 0, endRow: 2, startCol: 0, endCol: 0 }, columns: { 0: { kind: 'values', selectedItems: [7] } }, filteredRows: [1] }
+    next.sheets[0].autoFilter = { range: { startRow: 0, endRow: 2, startCol: 0, endCol: 0 }, columns: { 0: { kind: 'values', selectedItems: ['00123'] } }, filteredRows: [1] }
     next.sheets[0].hiddenRows = [2]; studio.editor.workbook.replace(next)
   },
 }
@@ -63,26 +67,26 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-font-properties', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-font-properties-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
   await expect(grid()).toBeVisible(); await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.fontTestMount = 'original' })
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
@@ -90,14 +94,15 @@ const canvas = () => page.locator('.canvas-surface canvas')
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
 const snapshot = () => page.evaluate(() => window.sheetFontFixture.snapshot())
 const history = () => page.evaluate(() => window.sheetFontFixture.history())
-const commands = () => page.evaluate(() => window.sheetFontFixture.commands())
+const commands = () => page.evaluate(() => window.sheetFontFixture.commands().filter(command => command.id !== 'sheet.operation.set-selections'))
 const fonts = async () => { const model = await snapshot(); return [0, 1, 2].map(row => { const font = model.sheets[0].cells[row + ':0'].style.font; return [font.family, font.size] }) }
 const content = model => Object.fromEntries(Object.entries(model.sheets[0].cells).map(([key, { value, formula, display, dataType, cachedDataType }]) => [key, { value, formula, display, dataType, cachedDataType }]))
 async function homeItem(id) {
-  const item = page.locator('.ribbon-visible-groups [data-ribbon-item="' + id + '"]')
+  const selector = '[data-ribbon-item="' + id + '"]'
+  const item = page.locator('.ribbon-visible-groups ' + selector + ', .ribbon-grid-group:not(.is-hidden) ' + selector)
   if (await item.count() && await item.isVisible()) return item
   const overflow = page.locator('.ribbon-overflow-panel:visible')
-  if (!await overflow.isVisible()) await page.locator('.ribbon-more-button').click()
+  if (!await overflow.isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
   const result = overflow.locator('[data-ribbon-item="' + id + '"]'); await expect(result).toBeVisible(); return result
 }
 const fontInput = async (field = 'family') => (await homeItem('sheet.command.set-font-' + field)).getByRole('combobox')
@@ -225,6 +230,7 @@ test('external API font edits synchronize selectors and discard uncommitted tool
 })
 
 test('API null resets retain sparse cells, content and default selector values over a full worksheet', async () => {
+  await page.evaluate(() => window.sheetFontFixture.fullWorksheet())
   await selectRange('A1')
   const before = await snapshot(), count = Object.keys(before.sheets[0].cells).length
   await page.evaluate(() => { window.sheetFontFixture.apiFont('family', null, 'A1:XFD1048576'); window.sheetFontFixture.apiFont('size', null, 'A1:XFD1048576') })
@@ -238,7 +244,8 @@ test('canceled property commands preserve model and controls become disabled whe
   await selectRange('A1')
   const before = await snapshot(); await page.evaluate(() => window.sheetFontFixture.cancel(true))
   await submitFont('family', 'Arial'); await submitFont('size', '24')
-  await expect.poll(() => page.evaluate(() => window.sheetFontFixture.notifications())).toHaveLength(2)
+  assert.deepEqual(await page.evaluate(() => window.sheetFontFixture.cancellations()), ['sheet.command.set-font-family', 'sheet.command.set-font-size'])
+  assert.deepEqual(await page.evaluate(() => window.sheetFontFixture.notifications()), [])
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await commands(), []); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await page.evaluate(() => window.sheetFontFixture.denyEdit())
   for (const field of ['family', 'size']) await expect(await fontInput(field)).toBeDisabled()
@@ -320,7 +327,7 @@ test('controlled composition drafts and font suggestion clicks each submit one s
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   const family = await fontInput('family')
   await family.focus(); await family.press('ArrowDown')
-  await page.locator('.ant-select-dropdown:visible').getByRole('option', { name: 'Arial', exact: true }).click()
+  await chooseAntSelect(page, family, 'Arial')
   await expect.poll(async () => (await fonts())[0]).toEqual(['Arial', 24])
   await expect(family).toHaveValue('Arial'); await expect(grid()).toBeFocused()
   assert.deepEqual((await commands()).map(event => event.id), ['sheet.command.set-font-size', 'sheet.command.set-font-family'])

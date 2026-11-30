@@ -39,7 +39,7 @@ window.axisTitleRendererFixture = { renderer, size, model, bounds, titleElements
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-axis-titles-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-axis-title-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -51,7 +51,7 @@ beforeAll(async () => {
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage()
@@ -95,12 +95,17 @@ test('native and graphic hover retain title glyphs, native content and Heatmap l
     const f = window.axisTitleRendererFixture, results = []
     for (const type of ['line', 'heatmap']) {
       const { workbook, chart } = f.model(type), author = JSON.stringify(chart), option = f.chartEChartsOption(workbook, chart), frame = f.renderer.render(chart.id, option, f.size)
-      const instance = f.getInstanceByDom(frame.source), titles = f.titleElements(instance), data = instance.getModel().getSeriesByIndex(0).getData(), content = data.getItemGraphicEl(0)
+      const instance = f.getInstanceByDom(frame.source), titles = f.titleElements(instance), data = instance.getModel().getSeriesByIndex(0).getData(), content = Array.from({ length: data.count() }, (_, index) => data.getItemGraphicEl(index)).find(Boolean)
+        ?? instance.getZr().storage.getDisplayList().find(element => element.type === 'rect' && element.style.fill && element.shape.width > 10 && element.shape.height > 10)
+      const contentFact = element => element && JSON.stringify({ type: element.type, shape: element.shape, x: element.x, y: element.y,
+        fill: element.style?.fill, stroke: element.style?.stroke, bounds: element.getBoundingRect() })
+      const originalContent = contentFact(content)
       const point = type === 'heatmap' ? { x: option.officeChartPointer.geometry.heatmap.legend.bar.x + option.officeChartPointer.geometry.heatmap.legend.bar.width / 2,
         y: option.officeChartPointer.geometry.heatmap.legend.bar.y + 6 } : { x: option.grid.left + 60, y: option.grid.top + 60 }
       const hover = f.renderer.updatePointer(chart.id, point), after = f.titleElements(instance), leave = f.renderer.updatePointer(chart.id)
       results.push({ type, count: after.length, retained: titles.every((element, index) => element === after[index]),
-        content: Boolean(content) && content === instance.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0),
+        content: Boolean(content) && [...Array.from({ length: data.count() }, (_, index) => instance.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(index)),
+          ...instance.getZr().storage.getDisplayList()].some(element => contentFact(element) === originalContent),
         newer: hover.sourceVersion > frame.sourceVersion && leave.sourceVersion > hover.sourceVersion, author: JSON.stringify(chart) === author,
         legend: type !== 'heatmap' || instance.getOption().graphic[0].elements.some(element => String(element.id).startsWith(chart.id + ':heatmap-legend')) })
       f.renderer.retain(new Set())

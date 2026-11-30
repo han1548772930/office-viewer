@@ -12,6 +12,7 @@ import { chartTitleAuthorContextMatches, type ChartTitleAuthorContext } from '..
 export interface ChartCanvasElementSelection {
   chartId: string
   element: ChartCanvasElement
+  target: ChartCanvasElementTarget
   key: string
   workbookId?: string
   sheetId: string
@@ -53,7 +54,7 @@ export function useChartElementEditing(host: ChartElementEditingHost) {
   function sameLifetime(selection: ChartCanvasElementSelection): boolean {
     const studio = host.studio(), workbookId = host.workbookId()
     return !disposed && host.active() && selection.studio === studio && selection.workbookId === workbookId && selection.sheetId === host.sheetId()
-      && (!studio || !!workbookId && studio.activeWorkbookId === workbookId && studio.editor.state.activeKind === 'workbook'
+      && (!studio || !studio.isDisposed && !!workbookId && studio.activeWorkbookId === workbookId && studio.editor.state.activeKind === 'workbook'
         && studio.getWorkbookModel(workbookId)?.activeSheetId === selection.sheetId)
   }
   function isCurrent(selection: ChartCanvasElementSelection): boolean {
@@ -66,7 +67,7 @@ export function useChartElementEditing(host: ChartElementEditingHost) {
     if (!chart || disposed || !host.active() || commit.value) return undefined
     const previous = selected.value
     if (previous?.chartId === chartId && previous.key === target.key && isCurrent(previous)) return previous
-    const selection: ChartCanvasElementSelection = { chartId, element: target.element, key: target.key, studio: host.studio(),
+    const selection: ChartCanvasElementSelection = { chartId, element: target.element, target, key: target.key, studio: host.studio(),
       workbookId: host.workbookId(), sheetId: host.sheetId(), snapshot: JSON.stringify(chart), context: context(chartId), editable: host.canEdit(chart), generation: ++generation }
     selected.value = selection; error.value = ''; host.changed()
     return selection
@@ -126,6 +127,22 @@ export function useChartElementEditing(host: ChartElementEditingHost) {
     }
   }
   async function more(selection = selected.value): Promise<boolean> {
+    if (selection && selected.value === selection && isCurrent(selection) && !commit.value && host.busy(selection.chartId)) {
+      // An author edit can finish while the corresponding prepared frame is
+      // still loading. Keep this navigation attached to that exact selection.
+      const ready = await new Promise<boolean>(resolve => {
+        let stop: (() => void) | undefined
+        const finish = (value: boolean): void => { stop?.(); clearTimeout(timer); resolve(value) }
+        const timer = setTimeout(() => finish(false), 30_000)
+        stop = watch([() => host.busy(selection.chartId), () => selected.value === selection && isCurrent(selection)], ([busy, current]) => {
+          if (!current) finish(false)
+          else if (!busy) finish(true)
+        }, { flush: 'post' })
+        if (selected.value !== selection || !isCurrent(selection)) finish(false)
+        else if (!host.busy(selection.chartId)) finish(true)
+      })
+      if (!ready) return false
+    }
     const chart = selection && host.chart(selection.chartId)
     if (!selection || selected.value !== selection || !chart || !isCurrent(selection) || !host.canEdit(chart)
       || commit.value || host.busy(selection.chartId)) return false
@@ -152,7 +169,8 @@ export function useChartElementEditing(host: ChartElementEditingHost) {
   })
   watch([host.studio, host.workbookId, host.sheetId, host.active, () => {
     const selection = selected.value, studio = host.studio(), workbookId = host.workbookId(), chart = selection && host.chart(selection.chartId)
-    return chart ? [chart, host.canEdit(chart), studio && workbookId ? studio.getWorkbookRevision(workbookId) : undefined,
+    const source = studio && workbookId ? studio.getWorkbookModel(workbookId) : undefined
+    return chart ? [chart, host.canEdit(chart), source && studio && workbookId ? studio.getWorkbookRevision(workbookId) : undefined,
       studio?.activeWorkbookId, studio?.editor.state.activeKind, studio && workbookId ? studio.getWorkbookModel(workbookId)?.activeSheetId : undefined] : undefined
   }], reconcile, { deep: true, flush: 'sync' })
   onScopeDispose(() => { disposed = true; close() })

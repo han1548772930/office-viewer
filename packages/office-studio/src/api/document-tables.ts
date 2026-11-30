@@ -115,7 +115,12 @@ export function insertDocumentTable(document: FDocument, rows: number | undefine
 export class FDocumentTable {
   private readonly host?: DocumentAuxiliaryBlockHost
   private cache?: { source: DocumentModel; revision: number; history: number; user: string; scope: DocumentTableApiScope; viewed: boolean }
-  constructor(private readonly document: FDocument, private readonly tableId: string, private readonly segmentId = '') {
+  private readonly document: FDocument;
+  private readonly tableId: string;
+  private readonly segmentId: string;
+  constructor(document: FDocument, tableId: string, segmentId = '') {
+    this.document = document; this.tableId = tableId; this.segmentId = segmentId;
+    
     const host = document.getSegmentHost(segmentId)
     this.host = host && { ...host }
   }
@@ -318,7 +323,11 @@ export class FDocumentTable {
 
 /** Stable cell ID follows moves; deletion or merge of another owner expires it. */
 export class FDocumentTableCell {
-  constructor(private readonly table: FDocumentTable, private readonly cellId: string) {}
+  private readonly table: FDocumentTable;
+  private readonly cellId: string;
+  constructor(table: FDocumentTable, cellId: string) {
+    this.table = table; this.cellId = cellId;
+    }
   getId(): string { return this.cellId }
   getTable(): FDocumentTable { return this.table }
   private owner() { return this.table.resolveCellId(this.cellId) }

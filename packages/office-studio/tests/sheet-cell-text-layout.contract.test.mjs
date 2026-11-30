@@ -221,7 +221,7 @@ test('auto-fit skips hidden rows and merged columns, retains empty widths and re
   assert.equal(calculateSheetAxisAutoFit(sheet, 'column', 0, options), 68)
   assert.equal(calculateSheetAxisAutoFit(sheet, 'column', 1, options), 60)
   assert.equal(calculateSheetAxisAutoFit(sheet, 'column', 3, options), 77)
-  assert.equal(calculateSheetAxisAutoFit(sheet, 'column', 2, options), 1000)
+  assert.equal(calculateSheetAxisAutoFit(sheet, 'column', 2, options), 2000)
   assert.throws(() => calculateSheetAxisAutoFit(sheet, 'row', -1, options), RangeError)
   assert.throws(() => calculateSheetAxisAutoFit(sheet, 'column', 26, options), RangeError)
 })

@@ -242,6 +242,10 @@ impl SourceStyles {
             (&["spacingRule", "lineHeight", "spaceBefore", "spaceAfter"][..], &["spacing"][..]),
             (&["wordWrap"][..], &["wordWrap"][..]), (&["snapToGrid"][..], &["snapToGrid"][..]),
         ] {
+            // Older snapshots did not expose direction in their paragraph DTO.
+            // An absent direction is then an unmapped source property, while
+            // removing a direction present in the baseline is an author edit.
+            if fields == ["direction"] && get(current, "direction").is_null() && get(baseline, "direction").is_null() { continue; }
             if baseline.is_null() || changed(current, baseline, fields) { overlay_properties(&mut result, &generated, properties); }
         }
         if let Some(mut mark) = result.child("rPr").cloned() {

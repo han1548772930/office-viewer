@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartAxisOptions, ChartLineOptions, ChartModel, ChartSeriesFillPattern } from '../../domain/model'
+import type { ChartAxisOptions, ChartLineOptions, ChartSeriesFillPattern, ChartPointShape } from '../../domain/model';
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import type { ChartData, ChartLayout, ChartPoint } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
@@ -19,7 +19,7 @@ import { chartGradientPointBounds, createChartMarkGradient } from './chart-gradi
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartLineSegment, type ChartLinePathPoint } from './chart-line-path'
 
-interface Chart3DFace { points: ChartVector3[]; color: string; border?: ChartLineOptions; pattern?: ChartSeriesFillPattern; gradient?: ChartAutomaticGradient; line?: boolean; marker?: { size: number; shape: string } }
+interface Chart3DFace { points: ChartVector3[]; color: string; border?: ChartLineOptions; pattern?: ChartSeriesFillPattern; gradient?: ChartAutomaticGradient; line?: boolean; marker?: { size: number; shape: ChartPointShape } }
 interface Chart3DSeriesPoint extends ChartLinePathPoint { value: number; base: number; baseY: number; sequenceIndex: number }
 export interface Chart3DScene { commands: DrawCommand[]; points: ChartPoint[][] }
 

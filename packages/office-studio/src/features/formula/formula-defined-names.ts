@@ -38,7 +38,7 @@ export function readFormulaDefinedNames(workbook: Pick<WorkbookModel, 'metadata'
           || value.localSheetId !== undefined && value.localSheetId !== 'AllDefaultWorkbook'
         // Missing explicit scope cannot silently rebind to the active sheet.
         const explicitGlobal = value.localSheetId === 'AllDefaultWorkbook' && !hasScope
-        const owner = declared ?? (hasScope ? `missing-scope:${String(value.localSheetId ?? value.sheet ?? value.sheetId ?? value.subUnitId)}`
+        const owner = declared !== undefined && sheetIds.has(declared) ? declared : (hasScope ? `missing-scope:${String(value.localSheetId ?? value.sheet ?? value.sheetId ?? value.subUnitId)}`
           : !explicitGlobal && (local || key === 'localDefinedNames') ? defaultOwner : undefined)
         const expression = typeof value.refersTo === 'string' ? value.refersTo : typeof value.formulaOrRefString === 'string' ? value.formulaOrRefString : undefined
         result.push({ name, owner, defaultOwner: owner ?? defaultOwner, key, record: value, identity: formulaDefinedNameIdentity(owner, name), expression })

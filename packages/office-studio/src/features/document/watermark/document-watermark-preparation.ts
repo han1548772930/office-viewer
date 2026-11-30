@@ -1,7 +1,10 @@
 import type { SheetWatermarkUser } from '../../../domain/sheet-watermark'
 
 export class DocumentWatermarkPreparationError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentWatermarkPreparationError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentWatermarkPreparationError' }
 }
 export interface DocumentWatermarkPreparationOptions {
   signal?: AbortSignal; deadline: number; isCurrent?: () => boolean; maxWorkingBytes: number; user?: SheetWatermarkUser

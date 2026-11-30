@@ -39,7 +39,7 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
       : applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region)
   })
   function entryAt(row: number, column: number): SheetCheckboxCellEntry | undefined {
-    const state = options.state(), workbook = sourceModel.value, sheet = workbook?.sheets.find(item => item.id === state.sheetId)
+    const state = { ...options.state() }, workbook = sourceModel.value, sheet = workbook?.sheets.find(item => item.id === state.sheetId)
     if (!state.active || !workbook || !sheet || stopped) return undefined
     const merge = sheet.mergedRanges.find(range => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol)
     row = merge?.startRow ?? row; column = merge?.startCol ?? column
@@ -95,7 +95,8 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
           let result: SheetCellInputCommandResult, afterModel: WorkbookModel | undefined, afterRevision = revision
           let publishedView: object | undefined
           if (studio && unitId) {
-            result = studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, input)
+            const response = studio.executeCommandSync<typeof input, SheetCellInputCommandResult | false>(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, input)
+            result = response === false ? reject('复选框操作已取消，原值已保留。') : response
             afterModel = studio.getWorkbookModel(unitId)
             afterRevision = (revision ?? 0) + (result.changed ? 1 : 0)
           } else {
@@ -121,8 +122,8 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
       } }
   }
   watch(() => { const state = options.state(); return [state.studio, state.model, state.model.id, state.sheetId, state.userId, state.active,
-    state.studio && state.model.id ? state.studio.getWorkbookRevision(state.model.id) : undefined,
-    state.studio && state.model.id ? state.studio.editor.history.captureSavepoint(state.model.id).generation : undefined] as const },
+    state.studio && state.model.id && state.studio.getWorkbookModel(state.model.id) ? state.studio.getWorkbookRevision(state.model.id) : undefined,
+    state.studio && state.model.id && state.studio.getWorkbookModel(state.model.id) ? state.studio.editor.history.captureSavepoint(state.model.id).generation : undefined] as const },
   () => { error.value = '' }, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; sequence++; error.value = '' })
   return { entryAt, error, clearError: () => { error.value = '' } }

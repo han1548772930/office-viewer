@@ -185,9 +185,12 @@ fn editable_story(story: &Value, story_key: &str) -> (Value, Vec<Value>) {
         let object = field.as_object_mut().unwrap(); object.remove("story"); object.remove("metadata"); field
     }).collect::<Vec<_>>();
     let locks = story.get("locks").cloned().unwrap_or_else(|| json!([]));
-    let rich = json!({ "runs": runs, "paragraphs": paragraphs, "locks": locks,
+    let mut rich = json!({ "runs": runs, "paragraphs": paragraphs, "locks": locks,
         "metadata": { "officeSource": { "version": 1, "xml": story["sourceXml"], "relationshipsXml": story["relationshipsXml"], "unsupportedFeatures": story["unsupportedFeatures"],
             "baseline": { "text": story["text"], "runs": baseline_runs, "paragraphs": baseline_paragraphs, "fields": baseline_fields, "locks": locks } } } });
+    if let Some(package) = story.get("nativePackage").filter(|value| value.is_object()) {
+        rich["metadata"]["officeSource"]["nativePackage"] = package.clone();
+    }
     (rich, fields)
 }
 
@@ -234,6 +237,37 @@ fn edit_other_word(model: &mut Value, before: &str, after: &str) {
     let run = section["storyContent"]["header"]["runs"].as_array_mut().unwrap().iter_mut().find(|run| run["text"] == before).unwrap();
     run["text"] = json!(after);
     assert_eq!(before.encode_utf16().count(), after.encode_utf16().count(), "the unrelated edit retains paragraph and lock offsets");
+}
+
+#[test]
+fn legacy_flat_story_retains_native_image_dependency_bytes_across_two_body_edits() {
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    let initial = json!({ "kind":"document", "name":"flat-story-image", "blocks":[{"id":"body","type":"paragraph","runs":[{"text":"Body"}]}],
+        "sectionHeaderFooters":{"first":{"header":"","storyContent":{"header":{"runs":[],"paragraphs":[],"blocks":[
+            {"id":"header-image","type":"image","runs":[],"metadata":{"image":{"src":image,"alt":"Retained native pixel","width":24,"height":18}}}
+        ]}}}}});
+    let mut data = reopen(&export(&initial));
+    let mut baseline = None;
+    for round in 0..2 {
+        let story = parsed_story(&data);
+        let package = &story["nativePackage"];
+        assert_eq!(package["version"], 1);
+        let resources = package["parts"].as_array().expect("legacy source retains its real OPC graph");
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["contentType"], "image/png");
+        let bytes = resources[0]["dataBase64"].clone();
+        if let Some(expected) = &baseline { assert_eq!(&bytes, expected); } else { baseline = Some(bytes); }
+        let mut model = editable_model(&data);
+        assert!(model["sectionHeaderFooters"]["first"]["storyContent"]["header"].get("blocks").is_none());
+        model["blocks"][0]["runs"][0]["text"] = json!(format!("Unrelated body edit {round}"));
+        let saved = export(&model);
+        let header = read_part(&saved, "word/header1.xml");
+        assert_eq!(header.matches("<a:blip ").count(), 1);
+        let relationships = read_part(&saved, "word/_rels/header1.xml.rels");
+        assert!(relationships.contains("/image\""));
+        data = reopen(&saved);
+        assert!(data["blocks"].to_string().contains("Retained native pixel"));
+    }
 }
 
 fn assert_mixed_cache(story: &Value) {

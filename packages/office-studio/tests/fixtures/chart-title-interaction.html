@@ -37,11 +37,11 @@ function syncView() { view.value = toExcelWorkbookView(studio().getWorkbookModel
 function bind(next) {
   for (const subscription of subscriptions) subscription.dispose()
   subscriptions = []; studioSlot.value = next; syncView()
-  subscriptions.push(next.events.on('CommandExecuted', event => {
+  subscriptions.push(next.events.addEvent('CommandExecuted', event => {
     if (event.id === 'sheet.command.update-chart') updates.push(event.params)
     syncView()
   }))
-  subscriptions.push(next.events.on('BeforeCommandExecute', event => {
+  subscriptions.push(next.events.addEvent('BeforeCommandExecute', event => {
     if (rejectNext && event.id === 'sheet.command.update-chart') { rejectNext = false; event.cancel = true }
   }))
 }
@@ -62,6 +62,7 @@ function protection() { return { id: 'readonly', permissionId: 'permission', uni
 async function mount({ readonly = false, position = 'top', rotate = 0, multiline = false, type = 'line', plotArea } = {}) {
   await release(); surfaces.clear(); commands = []; updates = []; fallbackUpdates = []; removals = []; rejectNext = false
   const model = createBlankWorkbook(), sheet = model.sheets[0]; model.id = 'title-interaction-book'
+  sheet.id = 'title-interaction-sheet'; model.activeSheetId = sheet.id
   const table = [['Region', 'Main'], ['North', 7], ['South', 4]]
   sheet.cells = Object.fromEntries(table.flatMap((row, r) => row.map((value, c) => [r + ':' + c, createCell(r, c, value)])))
   if (readonly) sheet.worksheetProtection = protection()
@@ -90,8 +91,13 @@ function plotPoint(id, body = false) {
   const selected = plotTarget(id), bounds = selected?.bounds
   if (!bounds) throw new Error('Visible plot area was not found: ' + id)
   const rect = [...document.querySelectorAll('.chart-hitbox')].find(node => node.dataset.chartId === id).getBoundingClientRect()
-  return { x: rect.left + (bounds.x + (body ? bounds.width / 2 : 0)) * zoom.value / 100,
-    y: rect.top + (bounds.y + bounds.height / 2) * zoom.value / 100 }
+  // Use an exposed painted edge/interior, avoiding series, ticks and gridlines.
+  const renderer = surfaces.get(id).renderer
+  for (const fraction of [0.37, 0.61, 0.23, 0.79, 0.47, 0.13, 0.89]) {
+    const point = { x: bounds.x + (body ? bounds.width * 0.53 : bounds.width), y: bounds.y + bounds.height * fraction }
+    if (!renderer.getElementHit(id, point) && !renderer.getTitleHit(id, point)) return { x: rect.left + point.x * zoom.value / 100, y: rect.top + point.y * zoom.value / 100 }
+  }
+  throw new Error('No exposed native plot target: ' + id)
 }
 function browserPoint(id, kind = 'title') {
   const selection = target(id, kind), polygon = selection?.polygons[0]
@@ -103,7 +109,7 @@ function browserPoint(id, kind = 'title') {
 function legendPoint(id) {
   const surface = surfaces.get(id), points = []
   for (const root of surface.instance.getZr().storage.getRoots()) root.traverse(element => {
-    if (element.type !== 'text') return
+    if (element.ignore) return
     const bounds = element.getBoundingRect().clone(), transform = element.getComputedTransform()
     if (transform) bounds.applyTransform(transform)
     const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }

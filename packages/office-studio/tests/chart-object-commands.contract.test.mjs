@@ -116,7 +116,7 @@ test('invalid/stale target parameters and a command veto leave author, history a
     await assert.rejects(studio.executeCommand(commands.CHART_OBJECT_COMMANDS.delete, { ...target(), expectedRevision: revision - 1 }), /内容已更新/)
     await assert.rejects(studio.executeCommand(commands.CHART_OBJECT_COMMANDS.delete, { ...target(), snapshot: '{}' }), /内容已更改/)
     veto = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.CHART_OBJECT_COMMANDS.copy) event.cancel = true })
-    await assert.rejects(studio.executeCommand(commands.CHART_OBJECT_COMMANDS.copy, target()), /canceled/)
+    assert.equal(await studio.executeCommand(commands.CHART_OBJECT_COMMANDS.copy, target()), false)
     assert.equal(store(studio).clipboard, undefined); assert.deepEqual(json(workbook.save()), before); assert.equal(history(studio, id), count); assert.equal(chart.getInfo().title, 'Original')
   } finally { veto?.dispose(); studio.dispose() }
 })

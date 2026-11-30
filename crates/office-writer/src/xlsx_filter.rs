@@ -110,7 +110,17 @@ pub(super) fn validate(sheet: &SheetInput) -> Result<(), ExportError> {
     let Some(filter) = &sheet.auto_filter else {
         return Ok(());
     };
-    validate_filter(filter, sheet.row_count, sheet.column_count, true)
+    validate_filter(filter, sheet.row_count, sheet.column_count, true)?;
+    let (first_row, first_col, last_row, last_col) = range_bounds(&filter.range)
+        .ok_or_else(|| ExportError::invalid("invalid AutoFilter range"))?;
+    for row in filter.filtered_rows.iter().filter(|row| **row > last_row) {
+        if !sheet.merged_ranges.iter().filter_map(range_bounds).any(|(top, left, bottom, right)| {
+            top > first_row && top <= last_row && bottom >= *row && left <= last_col && right >= first_col
+        }) {
+            return Err(ExportError::invalid("AutoFilter rows outside the reference require an intersecting merged group"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_filter(filter: &AutoFilterInput, row_count: Option<u32>, column_count: Option<u32>, require_data: bool) -> Result<(), ExportError> {

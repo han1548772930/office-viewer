@@ -43,8 +43,10 @@ test('mixed group shear publishes native geometry while retaining image resource
   for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(actualCrop[key] - expectedCrop[key]) < 1e-9)
   assert.deepEqual(chart.source, before.charts[0].source); assert.deepEqual(chart.options, before.charts[0].options)
   assert.deepEqual(chart.size, before.charts[0].size); assert.equal(chart.revision, before.charts[0].revision + 1)
-  assert.deepEqual(shape.source, before.sheets[0].shapes[0].source); assert.deepEqual(shape.style, before.sheets[0].shapes[0].style)
-  assert.deepEqual(shape.text, before.sheets[0].shapes[0].text); assert.deepEqual(workbook.sheets[0].images[1], before.sheets[0].images[1])
+  assert.deepEqual(shape.source, before.sheets[0].shapes[0].source)
+  assert.deepEqual(shape.metadata.legacyAppearanceSource, { style: before.sheets[0].shapes[0].style, text: before.sheets[0].shapes[0].text })
+  assert.equal(shape.shapeData.fill.color, '#00aa66'); assert.equal(shape.shapeData.stroke.fill.color, '#003322')
+  assert.equal(shape.shapeData.text.text, 'Keep shape text'); assert.deepEqual(workbook.sheets[0].images[1], before.sheets[0].images[1])
 })
 
 test('native forward/backward/forward restores the original guarded chart revision and reapplies the same transform', () => {

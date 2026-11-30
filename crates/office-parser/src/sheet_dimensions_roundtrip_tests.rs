@@ -68,7 +68,8 @@ fn exact_pixels_modes_zero_sizes_hidden_reasons_and_sparklines_survive_binary_ro
     });
     let bytes = export(source);
     let xml = part(&bytes, "xl/worksheets/sheet1.xml");
-    assert_eq!(xml.matches("<extLst>").count(), 1);
+    let root = office_io_common::conditional_format_xml::parse(&xml).unwrap();
+    assert_eq!(root.children.iter().filter(|node| node.is_main("extLst")).count(), 1);
     assert!(xml.contains("<x14:sparklineGroups"));
     assert!(xml.contains("<ov:axisDimensions"));
     assert!(xml.contains("ht=\"36.4688\" customHeight=\"0\""));
@@ -82,7 +83,7 @@ fn exact_pixels_modes_zero_sizes_hidden_reasons_and_sparklines_survive_binary_ro
     assert_eq!(sheet["rowHeights"], json!([{ "index": 7, "size": 31.123456789 }]));
     assert_eq!(sheet["columnWidths"], json!([{ "index": 9, "size": 14.125 }]));
     assert_eq!(sheet["rowAutoHeights"], json!([{ "index": 4, "size": 48.625 }]));
-    assert_eq!(sheet["rowHeightSpans"], json!([{ "start": 11, "end": 15, "value": 0 }]));
+    assert_eq!(sheet["rowHeightSpans"], json!([{ "start": 11, "end": 15, "value": 0.0 }]));
     assert_eq!(sheet["hiddenRows"], json!([10]));
     assert_eq!(sheet["hiddenColumns"], json!([6]));
     assert!(sheet["cells"].as_array().unwrap().iter().any(|cell| cell["sparkline"]["sourceRange"] == "B1:C1"));
@@ -98,7 +99,10 @@ fn whole_axis_manual_height_and_exceptions_are_compact_but_original_defaults_reo
     let xml = part(&bytes, "xl/worksheets/sheet1.xml");
     assert_eq!(xml.matches("<row ").count(), 1);
     assert!(xml.len() < 8_000);
-    assert!(xml.contains("defaultRowHeight=\"24.0938\" customHeight=\"1\""));
+    let tree = office_io_common::conditional_format_xml::parse(&xml).unwrap();
+    let format = tree.child("sheetFormatPr").unwrap();
+    assert_eq!(format.attrs.get("defaultRowHeight").map(String::as_str), Some("24.0938"));
+    assert_eq!(format.attrs.get("customHeight").map(String::as_str), Some("1"));
     let reopened = parsed(&bytes);
     let sheet = &reopened["payload"]["data"]["sheets"][0];
     assert_eq!(sheet["defaultRowHeight"], 20.125);
@@ -139,7 +143,7 @@ fn relocated_worksheet_parts_and_explicit_visible_rows_under_zero_defaults_round
         (renamed.to_owned(), xml)
     });
     let sheet = &parsed(&moved)["payload"]["data"]["sheets"][0];
-    assert_eq!(sheet["defaultRowHeight"], 0);
+    assert_eq!(sheet["defaultRowHeight"].as_f64(), Some(0.0));
     assert_eq!(sheet["hiddenRows"], json!([3]));
     assert_eq!(sheet["rowHeights"], json!([{ "index": 2, "size": 30.5 }]));
 }
@@ -173,8 +177,8 @@ fn hidden_spans_emit_standard_rows_columns_and_reopen_as_compact_manual_reasons(
     let sheet = &reopened["payload"]["data"]["sheets"][0];
     assert_eq!(sheet["hiddenRows"], json!([1, 2, 3, 10]));
     assert_eq!(sheet["hiddenColumns"], json!([2, 3, 4, 8]));
-    assert_eq!(sheet["rowHiddenSpans"], json!([]));
-    assert_eq!(sheet["columnHiddenSpans"], json!([]));
+    assert_eq!(sheet["rowHiddenSpans"], json!([{ "start": 1, "end": 3, "value": true }, { "start": 10, "end": 10, "value": true }]));
+    assert_eq!(sheet["columnHiddenSpans"], json!([{ "start": 2, "end": 4, "value": true }, { "start": 8, "end": 8, "value": true }]));
 }
 
 #[test]
@@ -209,8 +213,8 @@ fn external_unhide_takes_precedence_over_stale_project_hidden_spans() {
     let sheet = &reopened["payload"]["data"]["sheets"][0];
     assert_eq!(sheet["hiddenRows"], json!([2, 3, 10]));
     assert_eq!(sheet["hiddenColumns"], json!([8]));
-    assert_eq!(sheet["rowHiddenSpans"], json!([]));
-    assert_eq!(sheet["columnHiddenSpans"], json!([]));
+    assert_eq!(sheet["rowHiddenSpans"], json!([{ "start": 2, "end": 3, "value": true }, { "start": 10, "end": 10, "value": true }]));
+    assert_eq!(sheet["columnHiddenSpans"], json!([{ "start": 8, "end": 8, "value": true }]));
     assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning|
         warning.as_str().is_some_and(|text| text.contains("changed outside"))));
 }
@@ -238,7 +242,7 @@ fn manual_hidden_spans_and_filter_overlaps_remain_independent_even_after_externa
     let reopened = parsed(&resized);
     let sheet = &reopened["payload"]["data"]["sheets"][0];
     assert_eq!(sheet["hiddenRows"], json!([3, 4, 6]));
-    assert_eq!(sheet["rowHiddenSpans"], json!([]));
+    assert_eq!(sheet["rowHiddenSpans"], json!([{ "start": 3, "end": 4, "value": true }, { "start": 6, "end": 6, "value": true }]));
     assert_eq!(sheet["autoFilter"]["filteredRows"], json!([2, 3, 4, 5, 6, 7]));
     assert_eq!(sheet["sourceAxisDimensions"]["projectAutoFilterExtension"]["restored"], true);
     assert_eq!(sheet["sourceAxisDimensions"]["projectAutoFilterExtension"]["hiddenReasonsExact"], false);
@@ -263,7 +267,7 @@ fn hidden_records_outside_declared_axis_counts_are_refused_and_invalid_private_r
         let reopened = parsed(&invalid);
         let sheet = &reopened["payload"]["data"]["sheets"][0];
         assert_eq!(sheet["hiddenRows"], json!([1, 2, 3, 10]));
-        assert_eq!(sheet["rowHiddenSpans"], json!([]));
+        assert_eq!(sheet["rowHiddenSpans"], json!([{ "start": 1, "end": 3, "value": true }, { "start": 10, "end": 10, "value": true }]));
         assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning|
             warning.as_str().is_some_and(|text| text.contains("hidden indices") && text.contains("limit"))));
     }

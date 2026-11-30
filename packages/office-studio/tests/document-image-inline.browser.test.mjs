@@ -11,16 +11,16 @@ const fixturePath = '/__document-image-inline-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-image-inline-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,7 +28,7 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '?inline') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentImageFixture); await page.waitForFunction(() => window.documentImageFixture.ready())
   await expect(input()).toBeAttached()
 }
 const input = () => page.getByRole('textbox', { name: '文档文字输入', exact: true })
@@ -52,7 +52,7 @@ test('two Ant flip switches edit a paragraph atom in one history entry and retai
   const field = panel.getByRole('textbox', { name: '替代文字', exact: true }), light = await field.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.documentImageFixture.dark(true))
   await expect.poll(() => field.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
-  await panel.getByRole('button', { name: '应用', exact: true }).click(); await expect(panel).toBeHidden(); await expect(input()).toBeFocused()
+  await panel.getByRole('button', { name: /^应\s*用$/ }).click(); await expect(panel).toBeHidden(); await expect(input()).toBeFocused()
   assert.deepEqual([(await images())[0].image.flipX, (await images())[0].image.flipY], [true, true]); assert.equal((await history()).undo, 1)
   await page.evaluate(() => window.documentImageFixture.undo()); assert.equal((await images())[0].image.flipX ?? false, false)
   await page.evaluate(() => window.documentImageFixture.redo()); await page.evaluate(() => window.documentImageFixture.saveAndReopen())

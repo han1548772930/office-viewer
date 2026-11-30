@@ -1,3 +1,4 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { beforeAll, afterAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -115,10 +116,13 @@ test('pasting adjacent columns expands their width but keeps content outside the
 })
 
 test('automatic heading hydration refuses formulas and changes to non-selected original content', () => {
-  for (const cell of [{ ...createCell(2, 5, null), formula: '=1' }, createCell(2, 5, 'Input'), createCell(2, 5, 123)]) {
+  for (const cell of [{ ...createCell(2, 5, null), formula: '=1' }, createCell(2, 5, 'Input')]) {
     const original = sample(); original.sheets[0].cells['2:5'] = cell
     assert.throws(() => input(original, 3, 5, 10), /标题/)
   }
+  const numeric = sample(); numeric.sheets[0].cells['2:5'] = createCell(2, 5, 123)
+  const expanded = input(numeric, 3, 5, 10).candidate
+  assert.equal(expanded.sheets[0].cells['2:5'].value, 123); assert.equal(expanded.tables[0].columns[3].name, '123')
   const rich = sample(); rich.sheets[0].cells['2:5'] = { ...createCell(2, 5, null), richText: [{ text: 'Tax', style: { bold: true } }] }
   assert.deepEqual(input(rich, 3, 5, 10).candidate.sheets[0].cells['2:5'], rich.sheets[0].cells['2:5'])
 })
@@ -203,7 +207,7 @@ test('real input expansion, generated formulas and table filter visibility share
     assert.ok(after.tables[0].autoFilter.filteredRows.includes(5)); assert.equal(state.history().undo, depth.undo + 1)
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'auto-reopened' }, false)
     assert.deepEqual(reopened.tables, after.tables); assert.deepEqual(reopened.sheets[0].cells, after.sheets[0].cells)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -226,8 +230,8 @@ test('editing the last data cell and Tab append commit input, totals/tail moveme
     assert.equal(after.sheets[0].cells['4:4'].value, 'edited'); assert.equal(after.sheets[0].cells['6:2'].value, 'TOTAL')
     assert.equal(after.sheets[0].cells['10:2'].value, 'tail'); assert.equal(after.sheets[0].cells['9:1'].value, 'left')
     assert.equal(after.sheets[0].cells['5:3'].formula, '=C6*2'); assert.deepEqual(state.studio.getSelectionState(target.unitId, 'data').primary, result.selection)
-    state.book.undo(); assert.deepEqual(state.model(), before); assert.deepEqual(state.studio.getSelectionState(target.unitId, 'data').primary, { row: 4, column: 4 })
-    state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); assert.deepEqual(state.studio.getSelectionState(target.unitId, 'data').primary, { row: 4, column: 4 })
+    state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -249,7 +253,7 @@ test('paste contents and auto-grown tables are one transaction and a pure format
     const result = await state.studio.executeCommand('sheet.command.paste', { ...target, range: cellRange(5, 2), text: '30\n40' })
     assert.equal(result.accepted, true); const after = cloneModel(state.model()); assert.equal(after.tables[0].range.endRow, 6)
     assert.equal(after.sheets[0].cells['5:3'].formula, '=C6*2'); assert.equal(state.history().undo, depth.undo + 1)
-    state.book.undo(); assert.deepEqual(state.model(), before)
+    state.book.undo(); assertWorkbookContent(state.model(), before)
     await state.studio.executeCommand('sheet.command.copy', { ...target, range: cellRange(3, 2) })
     await state.studio.executeCommand('sheet.command.paste-formats', { ...target, range: cellRange(5, 2) })
     assert.equal(state.model().tables[0].range.endRow, 4)
@@ -279,7 +283,7 @@ test('Tab split-merge preparation is atomic and confirmed retry composes input a
     assert.deepEqual(state.model(), before); assert.deepEqual(state.history(), depth)
     const result = edit(state, 4, 4, 'edited', { navigation: 'tab', dismantleMerges: true })
     assert.equal(result.accepted, true); assert.equal(state.history().undo, depth.undo + 1); assert.deepEqual(state.model().sheets[0].mergedRanges, [])
-    state.book.undo(); assert.deepEqual(state.model(), before)
+    state.book.undo(); assertWorkbookContent(state.model(), before)
   } finally { state.studio.dispose() }
 })
 

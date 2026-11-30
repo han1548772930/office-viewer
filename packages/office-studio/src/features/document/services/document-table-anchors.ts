@@ -79,7 +79,7 @@ export function planDocumentTableFieldAnchors(before: DocumentModel, destination
   return fieldsByOwner
 }
 
-export function reconcileDocumentTableAnchors(before: DocumentModel, after: DocumentModel, selection: DocumentSelection, transformedFieldIds: ReadonlySet<string> = new Set()): void {
+export function reconcileDocumentTableAnchors(before: DocumentModel, after: DocumentModel, selection: DocumentSelection, transformedFieldIds: ReadonlySet<string> = new Set(), commentsTransformed = false): void {
   reconcileDocumentContentControlBlockEdits(before, after, { absorbAdjacentInsertions: false })
   const source = documentTextFieldParagraphs(before), destination = documentTextFieldParagraphs(after)
   const sourceById = new Map(source.map(paragraph => [paragraph.block.id, { paragraph }]))
@@ -102,7 +102,7 @@ export function reconcileDocumentTableAnchors(before: DocumentModel, after: Docu
     edits.set(id, { blockId: boundary.block.id, startOffset: 0, endOffset: sourceById.get(id)!.paragraph.text.length,
       insertedText: '', targetOffset: Math.max(0, Math.min(selection.focus.offset, boundary.text.length)) })
   }
-  transformDocumentCommentAnchorsForParagraphEdits(after, source, destination, edits)
+  if (!commentsTransformed) transformDocumentCommentAnchorsForParagraphEdits(after, source, destination, edits)
   reconcileDocumentNotesAfterStructure(after, removed)
   validateDocumentContentControlRanges(after)
   documentTextFieldRanges(after)

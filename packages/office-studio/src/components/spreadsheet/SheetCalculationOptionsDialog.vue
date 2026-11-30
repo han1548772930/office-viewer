@@ -33,7 +33,7 @@ function confirm(event?: KeyboardEvent): void {
 <template>
   <Modal :open="Boolean(settings)" title="计算选项" :width="420" :mask="{ closable: false }" :keyboard="!composing"
     ok-text="确定" cancel-text="取消" :ok-button-props="{ disabled: !editable || composing }" :focus-trigger-after-close="false"
-    @ok="confirm()" @cancel="() => { if (!composing) emit('cancel') }" @after-close="emit('closed')">
+    @ok="confirm()" @cancel="() => { if (!composing) emit('cancel') }" :after-close="() => emit('closed')">
     <Form :model="draft" layout="vertical" :disabled="!editable" @submit.prevent="confirm()">
       <p>这些设置应用于当前工作簿。</p>
       <FormItem>

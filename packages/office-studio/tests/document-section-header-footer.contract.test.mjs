@@ -78,7 +78,7 @@ test('page and total-page fields recalculate from the paginated document after c
   assert.equal(firstLayout.pageHeaderFooters[0].footer, ' 1 4')
   assert.equal(firstLayout.pageHeaderFooters.at(-1).footer, ' 4 4')
 
-  snapshot.blocks.splice(1, 0, { ...createParagraph(), type: 'pageBreak', runs: [] })
+  snapshot.blocks.splice(1, 0, { ...createParagraph(), type: 'pageBreak', runs: [] }, createParagraph('Additional physical page'))
   const expandedLayout = layoutDocument(snapshot, { measure: text => text.length * 7 })
   assert.equal(expandedLayout.pageHeaderFooters[0].footer, ' 1 5')
   assert.equal(expandedLayout.pageHeaderFooters.at(-1).footer, ' 5 5')

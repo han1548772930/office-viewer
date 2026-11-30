@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, Checkbox, DatePicker, FormItem, Input, Select } from 'antdv-next'
 import dayjs, { type Dayjs } from 'dayjs'
-import { computed, ref } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { PIVOT_CHART_DATE_CONDITIONS, PIVOT_CHART_LABEL_CONDITIONS, pivotChartDateConditionBetween,
   pivotChartFilterDateCalendarInput, pivotChartFilterDateCompatibilityDay, pivotChartFilterDateFromCalendarInput,
   pivotChartLabelConditionBetween, type PivotChartDateConditionDraft, type PivotChartFieldConditionsDraft,
@@ -10,7 +10,14 @@ import { PIVOT_CHART_DATE_CONDITIONS, PIVOT_CHART_LABEL_CONDITIONS, pivotChartDa
 const props = defineProps<{ kind: 'date' | 'label'; draft: PivotChartFieldConditionsDraft; disabled: boolean;
   actionsDisabled: boolean; popupContainer: (trigger: HTMLElement) => HTMLElement; subjectLabel?: string }>()
 const emit = defineEmits<{ 'date-change': [patch: Partial<PivotChartDateConditionDraft>]; 'label-change': [patch: Partial<PivotChartLabelConditionDraft>] }>()
+const fieldId = `pivot-condition-${useId()}`
 type Operand = 'first' | 'second'
+const calendarOpen = ref<Record<Operand, boolean>>({ first: false, second: false })
+const calendarEscapes = new WeakSet<KeyboardEvent>()
+function rememberCalendarEscape(event: KeyboardEvent, operand: Operand): void {
+  if (event.key === 'Escape' && calendarOpen.value[operand]) calendarEscapes.add(event)
+}
+function isolateCalendarEscape(event: KeyboardEvent): void { if (calendarEscapes.has(event)) event.stopPropagation() }
 const date1904 = computed(() => props.draft.capabilities.date1904)
 const subject = computed(() => props.subjectLabel ?? '透视图')
 // Ant's calendar uses real Gregorian dates and cannot represent Excel's serial day 60.
@@ -53,7 +60,7 @@ function wholeDay(value: unknown): void { if (typeof value === 'boolean') emit('
 <template>
   <div class="field-condition-editor" :data-pivot-filter-condition="kind">
     <template v-if="kind === 'date'">
-      <FormItem label="日期条件"><Select :value="draft.date.operator" :options="PIVOT_CHART_DATE_CONDITIONS" :aria-label="`${subject}日期条件`"
+      <FormItem :label="`${subject}日期条件`" :html-for="`${fieldId}-date`"><Select :id="`${fieldId}-date`" :value="draft.date.operator" :options="PIVOT_CHART_DATE_CONDITIONS" :aria-label="`${subject}日期条件`"
         :disabled="actionsDisabled" :get-popup-container="popupContainer" @update:value="dateOperator" /></FormItem>
       <FormItem v-for="operand in operands" :key="operand" :label="operands.length === 1 ? '日期' : operand === 'first' ? '开始日期' : '结束日期'">
         <template v-if="compatibility[operand]">
@@ -62,14 +69,17 @@ function wholeDay(value: unknown): void { if (typeof value === 'boolean') emit('
           <span class="compatibility-note">保留 Excel 1900-02-29 日期。</span>
           <Button type="link" size="small" :disabled="actionsDisabled" @click="chooseRealDate(operand)">选择其他日期</Button>
         </template>
-        <DatePicker v-else :value="pickerValue(operand)" :format="dateFormat" :show-time="draft.date.useWholeDay ? false : { format: 'HH:mm:ss' }"
+        <span v-else class="condition-calendar" @keydown.capture="rememberCalendarEscape($event, operand)" @keydown="isolateCalendarEscape">
+        <DatePicker :value="pickerValue(operand)" :format="dateFormat" :show-time="draft.date.useWholeDay ? false : { format: 'HH:mm:ss' }"
           :aria-label="`${subject}${operand === 'first' ? '筛选日期' : '筛选结束日期'}`" :disabled="disabled" :get-popup-container="popupContainer"
+          @open-change="calendarOpen[operand] = $event"
           :need-confirm="false" allow-clear @change="value => chooseDate(operand, value)" />
+        </span>
       </FormItem>
       <FormItem :label="null"><Checkbox :checked="draft.date.useWholeDay" :disabled="actionsDisabled" @update:checked="wholeDay">按整天比较</Checkbox></FormItem>
     </template>
     <template v-else>
-      <FormItem label="标签条件"><Select :value="draft.label.operator" :options="PIVOT_CHART_LABEL_CONDITIONS" :aria-label="`${subject}标签条件`"
+      <FormItem :label="`${subject}标签条件`" :html-for="`${fieldId}-label`"><Select :id="`${fieldId}-label`" :value="draft.label.operator" :options="PIVOT_CHART_LABEL_CONDITIONS" :aria-label="`${subject}标签条件`"
         :disabled="actionsDisabled" :get-popup-container="popupContainer" @update:value="labelOperator" /></FormItem>
       <FormItem label="比较标签"><Input :value="draft.label.first" :aria-label="`${subject}条件标签`" :disabled="disabled" allow-clear
         @update:value="emit('label-change', { first: $event })" /></FormItem>

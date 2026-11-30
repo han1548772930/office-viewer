@@ -18,7 +18,7 @@ beforeAll(async () => {
   hosts = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-host.ts')
 })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 const story = blocks => stories.projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
 const byId = (value, id) => value.contentControls.find(control => control.id === id)

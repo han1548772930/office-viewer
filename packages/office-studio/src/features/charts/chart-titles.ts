@@ -1,7 +1,7 @@
 import type { ChartFontOptions, ChartLegendOptions, ChartSemanticOptions, ChartSubtitleStyleOptions, ChartTextAlignment, ChartTitleManualLayout, ChartTitlePosition, ChartTitleStyleOptions } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import type { ChartUpdatePatch } from './chart-engine'
-import { chartFont } from './chart-geometry'
+import { chartColorOpacity, chartFont } from './chart-geometry'
 import { cloneChartOptions, definedChartStyleFields } from './chart-options'
 
 export const ChartTitlePositions = Object.freeze({ Top: 'top', Bottom: 'bottom', Left: 'left', Right: 'right', Hide: 'hide' } as const)
@@ -139,7 +139,7 @@ export function chartTitleCommands(chart: ChartTitleGeometrySource, color: strin
     const radians = entry.rotate * Math.PI / 180
     return entry.lines.flatMap((text, index) => text ? [{ kind: 'text' as const, x: x - Math.sin(radians) * (index + 0.5) * entry.lineHeight,
       y: y + Math.cos(radians) * (index + 0.5) * entry.lineHeight, text,
-      font: chartFont(entry.font, size), color: entry.font.color ?? color, align: vertical ? 'center' as const : entry.alignment,
+      font: chartFont(entry.font, size), color: chartColorOpacity(entry.font.color ?? color, 1), align: vertical ? 'center' as const : entry.alignment,
       baseline: 'middle' as const, ...(entry.manualLayout && !vertical ? {} : { maxWidth: Math.max(1, vertical ? size : frame.width - 24) }),
       ...(entry.rotate ? { rotation: entry.rotate } : {}), clip: frame,
       chartTitle: { kind: entry.kind, lineIndex: index, anchor: { x, y }, clip: frame, manual: !!entry.manualLayout, vertical, alignment: entry.alignment } }] : [])

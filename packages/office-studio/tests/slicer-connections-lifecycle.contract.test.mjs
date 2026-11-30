@@ -161,7 +161,7 @@ test('disconnected cache-only metadata still transforms when no report exists', 
   reconcileSlicerConnectionResources(original, next, { sheetId: 'data', range: range => ({ ...range, startCol: range.startCol + 3, endCol: range.endCol + 3 }), column: column => column + 3 })
   assert.equal(next.pivotCaches[0].source.range.startCol, 3)
   assert.deepEqual(next.pivotCaches[0].fields.map(field => field.sourceColumn), [3, 4, 5])
-  assert.deepEqual(next.slicerCaches[0].selectedItems, ['North'])
+  assert.deepEqual(next.slicerCaches[0].recordSelection, { mode: 'include', values: ['North'] })
 })
 
 test('deleting the actual bound source column removes its controls instead of retargeting them to the next column', () => {

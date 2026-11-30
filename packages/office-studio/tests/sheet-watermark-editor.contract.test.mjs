@@ -102,10 +102,10 @@ test('opening an author editor is a view operation and owner replacement is not 
 })
 
 test('a standalone confirmation publishes one detached author and restores focus after the modal closes', async () => {
-  const state = host(), before = copy(state.view.value.sheets)
+  const state = host(), before = applyExcelWorkbookView(createBlankWorkbook(), state.view.value).sheets
   await state.ui.run(commands.open); await state.ui.confirm(watermark())
   assert.equal(state.view.value.watermark.config.text.content, 'Author'); assert.equal(state.calls.changed.length, 1)
-  assert.deepEqual(state.view.value.sheets.map(sheet => sheet.cells), before.map(sheet => sheet.cells))
+  assert.deepEqual(copy(applyExcelWorkbookView(createBlankWorkbook(), state.view.value).sheets.map(sheet => sheet.cells)), copy(before.map(sheet => sheet.cells)))
   assert.equal(state.ui.request.value, null); state.ui.afterClose(); await nextTick(); assert.equal(state.calls.focused, 1)
 })
 

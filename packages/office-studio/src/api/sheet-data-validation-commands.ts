@@ -88,7 +88,7 @@ async function executeValidationCommandAsync(api: OfficeStudio, compute: Pick<Of
 export function registerSheetDataValidationCommands(api: OfficeStudio, compute: Pick<OfficeComputeClient, 'submit'>): Disposable {
   const subscriptions = Object.entries(SHEET_DATA_VALIDATION_COMMANDS).map(([action, id]) => api.registerCommand<unknown, boolean>(id,
     value => executeValidationCommand(api, action as SheetDataValidationAction, value)))
-  for (const [action, id] of Object.entries(SHEET_DATA_VALIDATION_ASYNC_COMMANDS)) subscriptions.push(api.registerCommand<unknown, boolean>(id,
+  for (const [action, id] of Object.entries(SHEET_DATA_VALIDATION_ASYNC_COMMANDS)) subscriptions.push(api.registerCommand<unknown, Promise<boolean>>(id,
     value => executeValidationCommandAsync(api, compute, action as 'set' | 'replace', value)))
   return { dispose: () => subscriptions.forEach(subscription => subscription.dispose()) }
 }

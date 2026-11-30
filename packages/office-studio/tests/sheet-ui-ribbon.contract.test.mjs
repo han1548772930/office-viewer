@@ -7,6 +7,7 @@ import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../src/fe
 import { QUICK_CONDITIONAL_FORMAT_COMMANDS as conditional } from '../src/features/conditional-formatting/quick-conditional-formatting.ts'
 import { frozenPaneCountsForSelection } from '../src/features/sheet-workbench/sheet-workbench.ts'
 import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
+import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../src/api/sheet-function-commands.ts'
 
 const state = {
   canUndo: false, canRedo: true, hasSheet: true, canMerge: false, canUnmerge: false, mergeActive: false,
@@ -34,9 +35,9 @@ test('the sheet Ribbon exposes only populated semantic categories and stable edi
   assert.ok(items.some(item => item.commandId === 'sheet.command.paste-formulas'))
   assert.ok(items.some(item => item.commandId === 'sheet.operation.open-range-protection'))
   const leafItems = items.filter(item => item.type !== 'menu')
-  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId)))
+  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', SHEET_INSERT_FUNCTION_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
   assert.ok(!items.some(item => item.title === '剪切' || item.title === '复制'))
-  assert.ok(!items.some(item => item.title === '打印'))
+  assert.ok(items.some(item => item.id === 'sheet.menu.print' && item.title === '打印'))
 })
 
 test('Home clear-format uses its range capability independently of text-format controls and retains its source position', () => {
@@ -64,11 +65,11 @@ test('Home content clear keeps its extension position and uses value-edit capabi
     const tools = createSheetRibbon({ ...state, ...context }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
     assert.deepEqual(tools.items.map(item => item.id), [
       'sheet.operation.open-range-protection', 'base-ui.operation.toggle-shortcut-panel',
-      'ui.operation.open-feature-search', 'sheet.command.clear-content', 'sheet.operation.open-range-theme',
+      'ui.operation.open-feature-search', 'sheet.menu.print', 'sheet.command.clear-content', 'sheet.operation.open-range-theme',
     ])
-    const clear = tools.items[3]
+    const clear = tools.items.find(item => item.id === 'sheet.command.clear-content')
     assert.equal(clear.disabled, context.disabled)
-    assert.deepEqual(clear.gridLayout, { row: 1, column: 3, rowSpan: 2, showLabel: true })
+    assert.deepEqual(clear.gridLayout, { row: 1, column: 5, rowSpan: 2, showLabel: true })
     assert.deepEqual(ribbonInvocation(clear), context.disabled ? undefined : { commandId: 'sheet.command.clear-content', params: undefined })
     assert.equal(flatten(createSheetRibbon({ ...state, ...context })).find(item => item.id === 'sheet.command.toggle-bold').disabled, !context.hasSheet || !context.fontEditable)
   }
@@ -107,9 +108,9 @@ test('Home range theme uses its input capability and keeps the existing extensio
     { rangeThemeEditable: true, hasSheet: false, disabled: true },
   ]) {
     const tools = createSheetRibbon({ ...state, ...context }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
-    const rangeTheme = tools.items[4]
+    const rangeTheme = tools.items.find(item => item.id === 'sheet.operation.open-range-theme')
     assert.equal(rangeTheme.id, 'sheet.operation.open-range-theme'); assert.equal(rangeTheme.disabled, context.disabled)
-    assert.deepEqual(rangeTheme.gridLayout, { row: 1, column: 4, rowSpan: 2, showLabel: true })
+    assert.deepEqual(rangeTheme.gridLayout, { row: 1, column: 6, rowSpan: 2, showLabel: true })
     assert.deepEqual(ribbonInvocation(rangeTheme), context.disabled ? undefined : { commandId: 'sheet.operation.open-range-theme', params: undefined })
     assert.equal(tools.items[0].disabled, !context.hasSheet)
   }
@@ -181,7 +182,7 @@ test('border input capability disables the split root and all fallback choices w
 test('the View tab groups display and visibility controls and binds zoom to the sheet view', () => {
   const view = createSheetRibbon(state).find(tab => tab.id === 'view')
   assert.deepEqual(view.groups.map(group => group.title), ['显示', '可见性'])
-  assert.deepEqual(view.groups[0].items.map(item => item.title), ['冻结窗格', '缩放', '十字高亮'])
+  assert.deepEqual(view.groups[0].items.map(item => item.title), ['冻结窗格', '背景图', '缩放', '水印', '十字高亮'])
   assert.deepEqual(view.groups[1].items.map(item => item.title), ['网格线', '全屏'])
   const crosshair = view.groups[0].items.find(item => item.id === 'sheet.operation.toggle-crosshair-highlight')
   assert.deepEqual(ribbonInvocation(crosshair), { commandId: 'sheet.operation.toggle-crosshair-highlight', params: undefined })
@@ -279,7 +280,7 @@ test('font changes carry their own scalar without overwriting the other format c
   const font = items.find(item => item.title === '字体')
   const size = items.find(item => item.title === '字号')
   assert.ok(font.options.some(option => option.value === 'Imported Face'))
-  assert.ok(size.options.some(option => option.value === 15))
+  assert.equal(size.value, 15); assert.deepEqual(ribbonInvocation(size, 15), { commandId: 'sheet.command.set-font-size', params: 15 })
   assert.deepEqual(ribbonInvocation(font, 'Arial'), { commandId: 'sheet.command.set-font-family', params: 'Arial' })
   assert.deepEqual(ribbonInvocation(size, 24), { commandId: 'sheet.command.set-font-size', params: 24 })
 })
@@ -316,7 +317,7 @@ test('history, single-cell merges and unavailable chart contexts cannot dispatch
 
 test('nested fill, merge and freeze controls share the same command contract as their main actions', () => {
   const items = flatten(createSheetRibbon({ ...state, canMerge: true, canUnmerge: true, frozen: true }))
-  assert.deepEqual(ribbonInvocation(items.find(item => item.id === 'sheet.menu.fill.#fff4cc')), { commandId: 'sheet.command.set-background', params: '#fff4cc' })
+  assert.deepEqual(ribbonInvocation(items.find(item => item.id === 'sheet.menu.fill.#000000')), { commandId: 'sheet.command.set-background', params: '#000000' })
   assert.deepEqual(ribbonInvocation(items.find(item => item.id === 'sheet.command.merge-all')), { commandId: 'sheet.command.merge', params: 'all' })
   assert.equal(items.find(item => item.title === '取消冻结').disabled, false)
   assert.equal(items.find(item => item.title === '网格线').activated, true)
@@ -415,7 +416,7 @@ test('formula capability and drawing focus disable insertion without disabling w
     assert.ok(categories.every(item => item.disabled && item.children.every(child => child.disabled)))
     assert.equal(ribbonInvocation(categories[0].children.at(-1)), undefined)
     const calculation = formulas.groups.find(group => group.id === 'calculation-options').items
-    assert.deepEqual(calculation.map(item => item.disabled), [false, true, false])
+    assert.deepEqual(calculation.map(item => item.disabled), [false, false, true, false])
   }
   const enabled = createSheetRibbon({ ...state, formulaEditable: true, fontEditable: false }).find(tab => tab.id === 'formulas')
   assert.ok(enabled.groups.find(group => group.id === 'formula-edit').items.every(item => !item.disabled))
@@ -470,7 +471,7 @@ test('conditional formatting management exposes the ten source actions with shar
     ...['highlightCell', 'top10', 'expression', 'colorScale', 'dataBar', 'iconSet', undefined, 'create'].map(params =>
       ({ commandId: 'sheet.operation.open-conditional-formatting', params })),
     { commandId: conditional.clear, params: {} },
-    { commandId: conditional.clearWorksheet, params: {} },
+    undefined,
   ])
   assert.equal(management.children.at(-2).disabled, false)
   assert.equal(management.children.at(-1).disabled, true)
@@ -499,7 +500,7 @@ test('data tools follow the source group order and row or column structure stays
   const data = tabs.find(tab => tab.id === 'data')
   assert.deepEqual(data.groups.map(group => group.id), ['organization', 'rules', 'pivot', 'data-tools'])
   assert.deepEqual(data.groups.map(group => group.title), ['数据整理', '规则', '分析', '工具'])
-  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '组合', '分组显示', '大纲设置'])
+  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '创建表格', '组合', '分组显示', '大纲设置'])
   assert.ok(data.groups.find(group => group.id === 'rules').items.some(item => item.id === 'sheet.operation.open-conditional-formatting'))
   assert.ok(!tabs.some(tab => tab.groups.some(group => group.items.some(item => /^sheet\.command\.(insert|delete)-(row|column)$/.test(item.commandId)))))
   assert.ok(insert.groups.some(group => group.items.some(item => item.commandId === 'sheet.operation.insert-chart')))
@@ -583,7 +584,7 @@ test('pivot chart is reachable from data analysis only when pivot tables are ava
     ['sheet.operation.open-pivot-chart', 2, 1, 1], ['sheet.operation.open-timeline', 2, 2, 1],
   ])
   const media = tabs.find(tab => tab.id === 'insert').groups.find(group => group.id === 'media')
-  assert.ok(media.items.some(item => item.commandId === 'sheet.operation.open-sparkline'))
+  assert.ok(media.items.some(item => item.commandId === 'sheet.operation.open-sparkline-selector'))
   const pivotChart = items.find(item => item.id === 'sheet.operation.open-pivot-chart')
   assert.equal(pivotChart.disabled, false)
   assert.deepEqual(ribbonInvocation(pivotChart), { commandId: 'sheet.operation.open-pivot-chart', params: undefined })

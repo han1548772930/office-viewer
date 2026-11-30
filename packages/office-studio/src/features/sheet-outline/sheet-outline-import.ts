@@ -1,4 +1,5 @@
-import type { OutlineAxis, SheetAxisSpan, SheetOutlineGroup, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
+import type { SheetAxisSpan } from '../../domain/sheet-axis.ts'
+import type { OutlineAxis, SheetOutlineGroup, SheetOutlineState, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { getSheetOutlineHiddenSpans, validateSheetOutlineState } from './sheet-outline.ts'
 import type { SheetOutlineExtent, SheetOutlineHiddenRange } from './sheet-outline-types.ts'
@@ -7,7 +8,7 @@ const MAX_ROWS = 1_048_576, MAX_COLUMNS = 16_384
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-export interface SheetOutlineImportResult extends SheetOutlineExtent {
+export interface SheetOutlineImportResult extends Required<SheetOutlineExtent> {
   outline?: SheetOutlineState
   officeSource?: Record<string, unknown>
   nativeSource: boolean
@@ -35,7 +36,7 @@ function extent(value: number, maximum: number, label: string): number {
 export function normalizeSheetOutlineImport(rawValue: unknown, initialExtent: SheetOutlineExtent): SheetOutlineImportResult {
   if (!object(rawValue)) throw new TypeError('大纲导入缺少工作表 DTO。')
   const raw = rawValue
-  let rowCount = extent(initialExtent.rowCount, MAX_ROWS, '行'), columnCount = extent(initialExtent.columnCount, MAX_COLUMNS, '列')
+  let rowCount = extent(initialExtent.rowCount ?? MAX_ROWS, MAX_ROWS, '行'), columnCount = extent(initialExtent.columnCount ?? MAX_COLUMNS, MAX_COLUMNS, '列')
   const sourceValue = raw.sourceOutline
   if (sourceValue !== undefined && sourceValue !== null && !object(sourceValue)) throw new TypeError('大纲来源必须是对象。')
   let officeSource: Record<string, unknown> | undefined

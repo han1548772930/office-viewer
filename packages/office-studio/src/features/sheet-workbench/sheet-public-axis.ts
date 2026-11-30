@@ -63,7 +63,7 @@ function sizePoints(input: unknown, maximum: number): Record<number, number> {
 function spans<T>(input: readonly SheetAxisSpan<T>[] | undefined, maximum: number, validate: (value: T) => unknown): SheetAxisSpan<T>[] {
   if (input === undefined) return []
   if (!Array.isArray(input)) throw new TypeError('行列属性范围必须是数组。')
-  const result = canonicalSheetAxisSpans(input.map(span => {
+  const result = canonicalSheetAxisSpans<T>(input.map((span: SheetAxisSpan<T>) => {
     if (!span || span.end >= maximum) throw new RangeError('行列属性范围越界。')
     validate(span.value); return cloneModel(span)
   }))

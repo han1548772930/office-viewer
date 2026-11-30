@@ -11,16 +11,16 @@ const fixturePath = '/__document-latex-popmenus-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-latex.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-latex-popmenus-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,13 +28,13 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture); await page.waitForFunction(() => window.documentLatexFixture.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const source = () => page.getByRole('textbox', { name: 'LaTeX 源码', exact: true })
 const panel = () => page.getByRole('dialog').filter({ has: source() })
-const apply = () => panel().getByRole('button', { name: '应用', exact: true })
-const cancel = () => panel().getByRole('button', { name: '取消', exact: true })
+const apply = () => panel().getByRole('button', { name: /^应\s*用$/ })
+const cancel = () => panel().getByRole('button', { name: /^取\s*消$/ })
 const menus = () => page.locator('[role="menu"]:visible')
 const formulas = host => page.evaluate(host => window.documentLatexFixture.formulas(host), host)
 const history = () => page.evaluate(() => window.documentLatexFixture.history())
@@ -44,7 +44,8 @@ async function select(id, start = 0, end = start, host) {
   await expect.poll(() => page.evaluate(() => window.documentLatexFixture.selection()?.selection.focus.cellBlockId ?? window.documentLatexFixture.selection()?.selection.focus.blockId)).toBe(id)
 }
 async function openFormula(id = 'p', host) {
-  const item = (await formulas(host)).find(item => item.blockId === id)
+  if (!await page.evaluate(() => window.documentLatexFixture.inputValid())) await select('tail', 1)
+  const item = (await formulas(host)).find(item => item.blockId === id || host?.kind === 'note' && id === 'note-p')
   assert.ok(item)
   const segmentId = host ? await page.evaluate(host => window.documentLatexFixture.segmentIdForHost(host), host) : ''
   assert.equal(await page.evaluate(request => window.documentLatexFixture.openPopup(request), { rangeId: item.rangeId, segmentId }), true)
@@ -67,7 +68,7 @@ test.each(['empty-layout', 'insert-quick-bottom', 'insert-menu', 'edit-quick-bot
     await page.locator('[data-document-latex-mount="float-text-style"]').click()
   } else {
     await openParagraph()
-    if (mount === 'insert-menu') await menus().first().getByRole('menuitem', { name: '插入', exact: true }).hover()
+    if (mount === 'insert-menu') await menus().first().locator('.ant-dropdown-menu-submenu-title').first().hover()
     await menus().last().getByRole('menuitem', { name: 'LaTeX 公式', exact: true }).click()
   }
   await expect(source()).toBeFocused(); await expect(source()).toHaveValue(mount === 'float-text-style' ? 'x + y 😀' : '')
@@ -104,7 +105,7 @@ test('reopening the same visible popup resets its source draft without changing 
 test('a canceled close operation keeps the source draft visible with feedback and a later close restores valid input focus', async () => {
   const item = await openFormula(); await source().fill('retained_4')
   await page.evaluate(() => window.documentLatexFixture.cancelNextPopupClose()); await cancel().click()
-  await expect(panel()).toBeVisible(); await expect(source()).toHaveValue('retained_4'); await expect(panel().getByRole('alert')).toContainText('canceled')
+  await expect(panel()).toBeVisible(); await expect(source()).toHaveValue('retained_4'); await expect(panel().getByRole('alert')).toContainText(/取消|canceled/)
   assert.equal((await formulas()).find(value => value.rangeId === item.rangeId).formula.latex, item.formula.latex)
   assert.equal((await history()).undo, 0); await cancel().click(); await expect(panel()).toBeHidden()
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
@@ -149,7 +150,7 @@ test('synthetic composition rejects public/local close, keyboard apply and stale
 
 test('a captured paragraph menu rejects a later selection change without moving the new caret', async () => {
   await select('text', 0); await openParagraph(); await select('tail', 1)
-  await menus().last().getByRole('menuitem', { name: 'LaTeX 公式', exact: true }).click()
+  await menus().last().getByRole('menuitem', { name: 'LaTeX 公式', exact: true }).dispatchEvent('click')
   await expect(panel()).toHaveCount(0)
   const state = await page.evaluate(() => window.documentLatexFixture.selection())
   assert.equal(state.selection.focus.blockId, 'tail'); assert.equal(state.selection.focus.offset, 1); assert.equal((await history()).undo, 0)

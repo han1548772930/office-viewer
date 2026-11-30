@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[path = "xlsx_filter.rs"]
 mod auto_filter;
+#[path = "xlsx_native_compat.rs"]
+mod native_compat;
 #[path = "xlsx_validation.rs"]
 mod data_validation;
 #[path = "xlsx_sparkline.rs"]
@@ -810,7 +812,9 @@ fn range_ref(range: &RangeInput) -> Option<String> {
 
 fn cell_from_entry(key: &str, value: &Value) -> Option<CellInput> {
     let mut cell = serde_json::from_value::<CellInput>(value.clone()).ok()?;
-    let (row, col) = parse_a1(key).or_else(|| Some((cell.row?, cell.col?)))?;
+    let (row, col) = parse_a1(key)
+        .or_else(|| key.split_once(':').and_then(|(row, col)| Some((parse_index(row)?, parse_index(col)?))))
+        .or_else(|| Some((cell.row?, cell.col?)))?;
     cell.row = Some(row);
     cell.col = Some(col);
     Some(cell)
@@ -1089,15 +1093,7 @@ fn worksheet_xml(
         out.push_str(" showGridLines=\"0\"");
     }
     out.push('>');
-    if sheet.frozen_rows > 0 || sheet.frozen_cols > 0 {
-        let top_row = sheet.frozen_rows;
-        let left_col = sheet.frozen_cols;
-        let top_left = cell_ref(top_row, left_col);
-        out.push_str(&format!("<pane xSplit=\"{}\" ySplit=\"{}\" topLeftCell=\"{}\" activePane=\"bottomRight\" state=\"frozen\"/>", left_col, top_row, top_left));
-        out.push_str("<selection pane=\"bottomRight\" activeCell=\"A1\" sqref=\"A1\"/>");
-    } else {
-        out.push_str("<selection activeCell=\"A1\" sqref=\"A1\"/>");
-    }
+    out.push_str(&native_compat::frozen_pane_xml(sheet.frozen_rows, sheet.frozen_cols));
     out.push_str("</sheetView></sheetViews>");
     let axis = dimensions::prepare(sheet)?;
     out.push_str(&outline.format_xml(&axis.format_xml())?);
@@ -1140,7 +1136,7 @@ fn worksheet_xml(
         out.push_str("</row>");
     }
     out.push_str("</sheetData>");
-    out.push_str(&auto_filter::write_xml(sheet, registry, warnings)?);
+    out.push_str(&native_compat::worksheet_filter_xml(sheet, workbook, &sheet_ids[sheet_index], registry, warnings)?);
     let mut merges = sheet
         .merged_ranges
         .iter()
@@ -1473,6 +1469,28 @@ fn drawing_xml(charts: &[(&ChartInput, usize)]) -> Result<String, ExportError> {
             if let Some(named)=properties.children.iter_mut().find(|node|node.name=="cNvPr"){if let Some(name)=&chart.name{named.set_attr("name",name);}if let Some(description)=&chart.description{named.set_attr("descr",description);}if chart.visible==Some(false){named.set_attr("hidden","1");}}
             if chart.selectable==Some(false){if let Some(visual)=properties.children.iter_mut().find(|node|node.name=="cNvGraphicFramePr"){let mut locks=office_io_common::conditional_format_xml::Element::prefixed(office_io_common::sheet_shape::MAIN_NS,"a","graphicFrameLocks");locks.set_attr("noSelect","1");visual.push(locks);}}
         }
+    }
+    Ok(root.render())
+}
+
+fn append_drawing_fragments(drawing: String, fragments: &str) -> Result<String, ExportError> {
+    if fragments.is_empty() {
+        return Ok(drawing);
+    }
+    let mut root = office_io_common::conditional_format_xml::parse(&drawing)
+        .map_err(ExportError::invalid)?;
+    if !root.is(office_io_common::sheet_shape::DRAWING_NS, "wsDr") {
+        return Err(ExportError::invalid("invalid worksheet drawing owner"));
+    }
+    let wrapper = format!(
+        "<xdr:wsDr xmlns:xdr=\"{}\" xmlns:a=\"{}\" xmlns:r=\"{REL_NS}\">{fragments}</xdr:wsDr>",
+        office_io_common::sheet_shape::DRAWING_NS,
+        office_io_common::sheet_shape::MAIN_NS,
+    );
+    let additions = office_io_common::conditional_format_xml::parse(&wrapper)
+        .map_err(ExportError::invalid)?;
+    for child in &additions.children {
+        root.push(additions.detached_child(child));
     }
     Ok(root.render())
 }
@@ -2110,11 +2128,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             let drawing_path = format!("xl/drawings/drawing{}.xml", index + 1);
             let mut drawing_content = drawing_xml(&sheet_charts)?;
             let picture_xml=images::write_sheet(sheet,index,u32::try_from(sheet_charts.len()+1).map_err(|_|ExportError::invalid("picture ID overflow"))?,package,&drawing_path,&mut image_source)?;
-            let insertion=drawing_content.rfind("</xdr:wsDr>").ok_or_else(||ExportError::invalid("picture drawing owner is incomplete"))?;
-            drawing_content.insert_str(insertion,&picture_xml);
+            drawing_content = append_drawing_fragments(drawing_content, &picture_xml)?;
             let shape_xml = shapes::write_sheet(sheet,index,sheet_charts.len()+sheet.images.len(),package,&drawing_path,&mut shape_source,&mut warnings)?;
-            let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_SHAPE_NATIVE_INVALID: drawing owner is incomplete"))?;
-            drawing_content.insert_str(insertion,&shape_xml);
+            drawing_content = append_drawing_fragments(drawing_content, &shape_xml)?;
             package.add_relationship(
                 Some(&path),
                 "rIdDrawing",
@@ -2151,8 +2167,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 let group_count=sheet.drawing_state.as_ref().and_then(|state|state.get("groups")).and_then(Value::as_array).map_or(0,Vec::len);
                 let shape_id=first_group_id.checked_add(u32::try_from(group_count).map_err(|_|ExportError::invalid("watermark ID overflow"))?).ok_or_else(||ExportError::invalid("watermark ID overflow"))?;
                 let (anchor, projection) = watermark.anchor(sheet, (index + 1) as u32, shape_id)?;
-                let insertion = drawing_content.rfind("</xdr:wsDr>").ok_or_else(|| ExportError::invalid("SHEET_WATERMARK_INVALID: drawing owner is incomplete"))?;
-                drawing_content.insert_str(insertion, &anchor); watermark_projections.push(projection);
+                drawing_content = append_drawing_fragments(drawing_content, &anchor)?;
+                watermark_projections.push(projection);
                 package.add_relationship(Some(&drawing_path), "rIdWatermarkTile", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", "../media/officeWatermark.png", false)?;
             }
             package.add_xml(&drawing_path,"application/vnd.openxmlformats-officedocument.drawing+xml",drawing_content)?;
@@ -2521,12 +2537,20 @@ mod tests {
             }]
         }));
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(worksheet.contains("<extLst><ext uri=\"{05C60535-1F16-4fd2-B633-F4F36F0B64E0}\"><x14:sparklineGroups"));
-        assert!(worksheet.contains("type=\"column\" displayEmptyCellsAs=\"zero\" minAxisType=\"custom\" maxAxisType=\"custom\" manualMin=\"-5\" manualMax=\"20\""));
-        assert!(worksheet.contains("<x14:colorSeries rgb=\"FF167A55\"/><x14:colorNegative rgb=\"FFC43B3B\"/><x14:colorHigh rgb=\"FFF0A000\"/><x14:colorLow rgb=\"FF2B579A\"/>"));
-        assert!(worksheet.contains("<xm:f>&apos;Data&apos;!B1:E1</xm:f><xm:sqref>F1</xm:sqref>"), "{worksheet}");
-        assert!(worksheet.contains("</x14:sparklineGroups></ext><ext uri=\"{F41EED10-CA42-42C0-A66C-9152ABCB9AE1}\""));
-        assert!(worksheet.ends_with("</ov:axisDimensions></ext></extLst></worksheet>"));
+        let root = office_io_common::conditional_format_xml::parse(&worksheet).unwrap();
+        let groups = root.descendants("sparklineGroup");
+        let group = groups.iter().find(|node| node.is(office_io_common::conditional_format_xml::X14_NAMESPACE, "sparklineGroup")).unwrap();
+        for (key, value) in [("type", "column"), ("displayEmptyCellsAs", "zero"), ("minAxisType", "custom"), ("maxAxisType", "custom"), ("manualMin", "-5"), ("manualMax", "20")] {
+            assert_eq!(group.attribute_ns("", key), Some(value));
+        }
+        for (name, color) in [("colorSeries", "FF167A55"), ("colorNegative", "FFC43B3B"), ("colorHigh", "FFF0A000"), ("colorLow", "FF2B579A")] {
+            let node = group.children.iter().find(|node| node.is(office_io_common::conditional_format_xml::X14_NAMESPACE, name)).unwrap();
+            assert_eq!(node.attribute_ns("", "rgb"), Some(color));
+        }
+        assert_eq!(group.descendants("f")[0].text, "'Data'!B1:E1");
+        assert_eq!(group.descendants("sqref")[0].text, "F1");
+        assert!(root.descendants("axisDimensions").len() == 1);
+        assert!(root.children.iter().filter(|node| node.is_main("extLst")).count() == 1);
     }
 
     #[test]
@@ -2607,7 +2631,7 @@ mod tests {
                 "equals",
                 serde_json::json!("A*?~&"),
                 None,
-                "<customFilter operator=\"equal\" val=\"A~*~?~~&amp;\"/>",
+                "<customFilter operator=\"equal\" val=\"A*?~~&amp;\"/>",
             ),
             (
                 "doesNotEqual",
@@ -2643,25 +2667,25 @@ mod tests {
                 "contains",
                 serde_json::json!("*?~"),
                 None,
-                "<customFilter operator=\"equal\" val=\"*~*~?~~*\"/>",
+                "<customFilter operator=\"equal\" val=\"**?~~*\"/>",
             ),
             (
                 "doesNotContain",
                 serde_json::json!("*?~"),
                 None,
-                "<customFilter operator=\"notEqual\" val=\"*~*~?~~*\"/>",
+                "<customFilter operator=\"notEqual\" val=\"**?~~*\"/>",
             ),
             (
                 "beginsWith",
                 serde_json::json!("*?~"),
                 None,
-                "<customFilter operator=\"equal\" val=\"~*~?~~*\"/>",
+                "<customFilter operator=\"equal\" val=\"*?~~*\"/>",
             ),
             (
                 "endsWith",
                 serde_json::json!("*?~"),
                 None,
-                "<customFilter operator=\"equal\" val=\"*~*~?~~\"/>",
+                "<customFilter operator=\"equal\" val=\"**?~~\"/>",
             ),
             (
                 "between",

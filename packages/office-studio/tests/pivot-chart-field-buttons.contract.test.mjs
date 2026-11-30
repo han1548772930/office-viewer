@@ -66,7 +66,7 @@ test('repeated source/value instances remain separate buttons in authored positi
     const values = buttons.readPivotChartFieldButtonsSnapshot(f.target).sections.find(section => section.area === 'value').fields
     assert.deepEqual(values.map(field => field.label), ['Amount', 'Amount average', 'Amount count'])
     assert.equal(new Set(values.map(field => field.fieldId)).size, 3); assert.equal(new Set(values.map(field => field.field.sourceColumn)).size, 1)
-    assert.deepEqual(values.map(field => field.field.aggregation), ['sum', 'avg', 'count'])
+    assert.deepEqual(values.map(field => field.field.aggregation), ['sum', 'average', 'count'])
   } finally { f.dispose() }
 })
 
@@ -268,7 +268,7 @@ test.each([false, true])('whole-day=%s preserves exact serial operands and compa
   const f = setup({ dateSerials: true })
   try {
     const serial = conditions.pivotChartFilterDateFromCalendarInput('2026-02-20', false)
-    f.book.getSheetBySheetId(ids.source).getRange('F3').setValue(serial); f.book.getSheetBySheetId(ids.source).getRange('F4').setValue(serial + .5)
+    f.book.getSheetBySheetId(ids.source).getRange('F4').setValue(serial); f.book.getSheetBySheetId(ids.source).getRange('F5').setValue(serial + .5)
     const draft = conditions.setPivotChartDateConditionDraft(conditionDraft(f), { first: serial, useWholeDay })
     assert.equal(await buttons.applyPivotChartFieldButtonAction(f.pivot(), f.field('Date').id, 'applyDateFilter', commandContext(f), undefined, draft), true)
     assert.equal(total(f), useWholeDay ? 60 : 40); assert.equal(f.pivot().getDateFilter(f.field('Date').id).expected, serial)
@@ -279,7 +279,7 @@ test.each([false, true])('date calendar adapter and field capability honor date1
   const f = setup({ date1904, dateSerials: true })
   try {
     const epoch = conditions.pivotChartFilterDateFromCalendarInput('1904-01-01', date1904); assert.equal(epoch, date1904 ? 0 : 1462)
-    assert.deepEqual(f.pivot().getFilterCapabilities(f.field('Date').id), { supportsDateFilter: true, date1904 })
+    assert.deepEqual(f.pivot().getFilterCapabilities(f.field('Date').id), { supportsDateFilter: true, supportsTimelineRange: true, date1904 })
     const first = conditions.pivotChartFilterDateFromCalendarInput('2026-02-02 00:00:00.000', date1904)
     const draft = conditions.setPivotChartDateConditionDraft(conditionDraft(f), { first })
     assert.equal(await buttons.applyPivotChartFieldButtonAction(f.pivot(), f.field('Date').id, 'applyDateFilter', commandContext(f), undefined, draft), true)
@@ -332,12 +332,13 @@ test.each(['date', 'label'])('clearing %s condition preserves other allowed filt
     const field = f.field('Date'), all = await memberDraft(f, 'Date')
     const selected = buttons.setPivotChartFilterSelection(all, '2026-01-15', false)
     await buttons.applyPivotChartFieldButtonAction(f.pivot(), field.id, 'applyFilter', commandContext(f), selected)
-    await f.pivot().setDateFilter(field.id, { operator: 'dateOlderThanOrEqual', expected: conditions.pivotChartFilterDateFromCalendarInput('2026-02-20', false) })
-    await f.pivot().setLabelConditionFilter(field.id, { operator: 'captionContains', expected: '2026-' })
+    if (kind === 'date') await f.pivot().setDateFilter(field.id, { operator: 'dateOlderThanOrEqual', expected: conditions.pivotChartFilterDateFromCalendarInput('2026-02-20', false) })
+    else await f.pivot().setLabelConditionFilter(field.id, { operator: 'captionContains', expected: '2026-' })
+    await f.pivot().setValueFilter(field.id, { operator: 'valueGreaterThan', expected: 0, valueFieldId: f.field('Amount', 'value').id })
     const before = json(f.book.save()), history = f.history()
     assert.equal(await buttons.applyPivotChartFieldButtonAction(f.pivot(), field.id, kind === 'date' ? 'clearDateFilter' : 'clearLabelCondition', commandContext(f)), true)
     assert.ok(f.field('Date').groupedItems); assert.equal(kind === 'date' ? f.field('Date').dateFilter : f.field('Date').labelFilter, undefined)
-    assert.ok(kind === 'date' ? f.field('Date').labelFilter : f.field('Date').dateFilter); assert.equal(f.history(), history + 1)
+    assert.ok(f.field('Date').valueFilter); assert.equal(f.history(), history + 1)
     f.book.undo(); assert.deepEqual(json(f.book.save()), before)
   } finally { f.dispose() }
 })

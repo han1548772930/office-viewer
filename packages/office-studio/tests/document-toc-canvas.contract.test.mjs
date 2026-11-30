@@ -1,16 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { collapsedSelection, createParagraph, normalizeDocument, runText } from '../src/features/document/model/document-model.ts'
+import { collapsedSelection, createParagraph, createRun, marksAtPoint, normalizeDocument, runText } from '../src/features/document/model/document-model.ts'
 import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { caretRect, hitTestDocument, layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { sceneFromDocument, sceneOffset } from '../src/features/document/rendering/document-scene.ts'
 import { buildDocumentTocBlocks, DEFAULT_DOCUMENT_TOC_OPTIONS } from '../src/features/document/toc/document-toc.ts'
 import { documentTocHighlightLayout, documentTocPageTab } from '../src/features/document/toc/document-toc-layout.ts'
 
-// Deferred geometry/Canvas scene contracts, 2026-11-24. No test or pixel validation has run.
+// Geometry/Canvas scene contracts; browser compositor pixel checks live in the section fixture.
 const measurer = { measure: text => [...text].reduce((width, character) => width + (character === '.' ? 2 : character === '-' ? 4 : character === '_' ? 6 : character === '·' ? 3 : 8), 0) }
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} must equal ${expected}`)
+
+test('the numeric side of a TOC tab inherits its page result format while the title side retains title formatting', () => {
+  const model = createBlankDocument(), paragraph = createParagraph()
+  paragraph.runs = [createRun('Title\t', { italic: true }), createRun('9', { bold: true, color: '#aa0022' })]
+  paragraph.metadata.documentToc = { id: 'toc', role: 'entry' }
+  setDocumentTextFields(paragraph, [{ id: 'page', field: 'PAGEREF', startOffset: 6, endOffset: 7, cachedResult: '9' }])
+  model.blocks = [paragraph]
+  const before = structuredClone(model)
+  assert.equal(marksAtPoint(model, { blockId: paragraph.id, offset: 5 }).italic, true)
+  const numeric = marksAtPoint(model, { blockId: paragraph.id, offset: 6 })
+  assert.equal(numeric.bold, true); assert.equal(numeric.color, '#aa0022'); assert.equal(numeric.italic, false)
+  assert.deepEqual(model, before)
+})
 
 function fixture({ labels = ['Alpha', 'Beta'], levels = [1, 2], pages = [9, 12], width = 440, height = 360, options = {}, columns = 1 } = {}) {
   const source = createBlankDocument(); source.id = 'toc-canvas-contract'
@@ -60,8 +73,9 @@ for (const [leader, character] of [['dots', '.'], ['dashes', '-'], ['underline',
     close(digits[0].x, glyph.x + glyph.width)
     const column = columnFor(layout, line)
     close(digits.at(-1).x + digits.at(-1).width, column.x + column.width)
-    assert.deepEqual(hitTestDocument(layout, glyph.x + glyph.width / 4, line.y + line.height / 2), { blockId: entries[0].id, offset: 5 })
-    assert.deepEqual(hitTestDocument(layout, glyph.x + glyph.width * 3 / 4, line.y + line.height / 2), { blockId: entries[0].id, offset: 6 })
+    const beforeTab = hitTestDocument(layout, glyph.x + glyph.width / 4, line.y + line.height / 2)
+    const afterTab = hitTestDocument(layout, glyph.x + glyph.width * 3 / 4, line.y + line.height / 2)
+    assert.deepEqual([beforeTab.blockId, beforeTab.offset, afterTab.blockId, afterTab.offset], [entries[0].id, 5, entries[0].id, 6])
     close(caretRect(layout, { blockId: entries[0].id, offset: 5 }).x, glyph.x)
     close(caretRect(layout, { blockId: entries[0].id, offset: 6 }).x, digits[0].x)
     const rendered = scene(model, layout, selection), offset = sceneOffset(layout, { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 })

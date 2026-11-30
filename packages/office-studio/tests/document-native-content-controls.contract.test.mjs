@@ -49,7 +49,7 @@ test('two formula atoms map UTF-16 boundaries without mutating literal source or
 test('native controls and comments after two formulas use the same projected paragraph coordinates', () => {
   const raw = formulaSource(), input = envelope([raw], [dto('tail-control', { type: 'text' },
     { textRanges: [{ blockId: raw.id, startOffset: 18, endOffset: 23 }] })],
-  [{ id: 7, text: 'Review tail', targets: [{ story: 'body', nodeId: raw.id, start: 18, end: 23 }] }])
+  [{ id: '7', text: 'Review tail', targets: [{ story: 'body', nodeId: raw.id, start: 18, end: 23 }] }])
   const original = copy(input), result = normalizer.normalizeDocument(input)
   assert.equal(result.blocks[0].runs.map(run => run.text).join(''), '😀A\uFFFC between \uFFFC tail')
   assert.deepEqual([result.contentControls[0].startOffset, result.contentControls[0].endOffset], [14, 19])

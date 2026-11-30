@@ -8,7 +8,7 @@ import { clampDocumentTextRange } from '../../features/document/model/document-s
 import { applySectionHeaderFooter, resolveSectionHeaderFooter } from '../../features/document/services/section-header-footer'
 import { editStoryBuffer, type StoryLocation } from '../../features/document/services/story-editor'
 
-interface StoryRange { start: number; end: number }
+export interface StoryRange { start: number; end: number }
 interface StoryInputProps {
   model: DocumentModel
   story?: StoryLocation
@@ -37,13 +37,13 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
   const inputValue = ref(props.storyValue ?? '')
   const composing = ref(false)
   const bridgeVersion = ref(0)
-  let composition: { scope: string; model: DocumentModel; value: string; element: HTMLTextAreaElement; range: StoryRange; marks: RunPatch; input?: Omit<DocumentStoryInputCommit, 'caret'> } | undefined
+  let composition: { scope: string; model: DocumentModel; value: string; element: HTMLTextAreaElement; range: StoryRange; draft?: { value: string; caret: number }; marks: RunPatch; input?: Omit<DocumentStoryInputCommit, 'caret'> } | undefined
   let blockedElement: HTMLTextAreaElement | null | undefined
   let inputRangeBeforeEdit: StoryRange | undefined
   let inputMarksBeforeEdit: RunPatch | undefined
   let inputSessionBeforeEdit: Omit<DocumentStoryInputCommit, 'caret'> | undefined
   let submitted: { scope: string; value: string; range?: StoryRange } | undefined
-  let committed: { scope: string; value: string } | undefined
+  let committed: { scope: string; value: string; caret: number } | undefined
   let pending: { scope: string; range?: StoryRange; focus: boolean } | undefined
   let scheduled = false
   let epoch = 0
@@ -85,6 +85,13 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
   }
   function syncStorySelection(event?: Event, preserveInputStyle = false) {
     if (!storyEventIsCurrent(event)) return
+    if (event?.type === 'select' && !event.isTrusted) committed = undefined
+    const saved = committed, element = host.element()
+    if (event?.type === 'select' && event.isTrusted && saved?.scope === scope() && saved.value === (props.storyValue ?? '') && element?.value === saved.value) {
+      if (element.selectionStart !== saved.caret || element.selectionEnd !== saved.caret) element.setSelectionRange(saved.caret, saved.caret)
+      host.draw(); return
+    }
+    if (composing.value) { host.draw(); return }
     const range = storyRange(), previous = props.storySelection
     if (!previous || previous.start !== range.start || previous.end !== range.end) host.select(range, preserveInputStyle || composing.value || inputRangeBeforeEdit !== undefined || submitted?.scope === scope())
     host.draw()
@@ -116,7 +123,8 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
       restoreValue(element)
       const wasRejected = submitted?.scope === task.scope && submitted.value !== element.value
       const rejected = wasRejected ? submitted?.range : undefined
-      const range = selectionFor(element.value, task.range ?? rejected ?? props.storySelection ?? storyRange())
+      const committedCaret = committed?.scope === task.scope && committed.value === element.value ? { start: committed.caret, end: committed.caret } : undefined
+      const range = selectionFor(element.value, task.range ?? rejected ?? committedCaret ?? props.storySelection ?? storyRange())
       submitted = undefined
       if (wasRejected) committed = undefined
       if (task.focus && document.activeElement !== element) element.focus({ preventScroll: true })
@@ -125,6 +133,7 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     })
   }
   function focusStory(offset?: number, end = offset, location = props.story) {
+    if (committed && offset !== undefined && (offset !== committed.caret || end !== committed.caret)) committed = undefined
     scheduleRestore(true, offset === undefined ? undefined : { start: offset, end: end ?? offset }, location)
   }
   function cancelStoryInput(refocus = true) {
@@ -151,20 +160,19 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
       && composition.model === props.model && composition.value === (props.storyValue ?? '') && composition.element === host.element()
       && inputSessionIsCurrent(composition.input)
   }
-  function commit(value: string, marks = inputMarksBeforeEdit ?? props.typingMarks ?? {}, source = inputSessionBeforeEdit, sourceRange = inputRangeBeforeEdit) {
+  function commit(value: string, marks = inputMarksBeforeEdit ?? props.typingMarks ?? {}, source = inputSessionBeforeEdit, sourceRange = inputRangeBeforeEdit, caret = storyRange().start) {
     if (!host.active() || !scope() || readOnly() || host.element() === blockedElement) { scheduleRestore(false); return }
     const key = scope()
     if ((value === (props.storyValue ?? '') && (!sourceRange || sourceRange.start === sourceRange.end)) || committed?.scope === key && committed.value === value) {
       inputRangeBeforeEdit = undefined; inputMarksBeforeEdit = undefined; inputSessionBeforeEdit = undefined
       return
     }
-    committed = { scope: key, value }
+    committed = { scope: key, value, caret }
     submitted = { scope: key, value, range: sourceRange }
     inputRangeBeforeEdit = undefined
     inputMarksBeforeEdit = undefined
     inputSessionBeforeEdit = undefined
     inputValue.value = value
-    const caret = storyRange().start
     try { host.edit(value, caret, marks, source ? { ...source, range: { ...source.range }, caret } : undefined, sourceRange) }
     catch (error) { host.notify(error instanceof Error ? error.message : String(error)) }
     // A command can be rejected without changing the prop. Restore both the
@@ -172,8 +180,9 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     scheduleRestore(false)
   }
   function storyValueChanged(value: unknown) {
-    syncStorySelection()
     const text = String(value ?? '')
+    if (!composing.value && committed?.scope === scope() && committed.value === text) { scheduleRestore(false); return }
+    syncStorySelection()
     if (!composing.value) { commit(text); return }
     if (!compositionIsCurrent()) { cancelStoryInput(); return }
     inputValue.value = text
@@ -225,11 +234,36 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     composing.value = true
     host.composing(true)
   }
+  function captureStoryCompositionEnd(event: CompositionEvent) {
+    const element = host.element()
+    if (composition && element && storyEventIsCurrent(event) && composition.draft?.value !== element.value) composition.draft = { value: element.value, caret: storyRange().start }
+  }
+  function captureNativeCompositionInput(event: Event) {
+    const element = host.element()
+    if (composition && element && storyEventIsCurrent(event)) composition.draft = { value: element.value, caret: storyRange().start }
+  }
+  function captureNativeSelectionKey(event: KeyboardEvent) {
+    if (!composing.value && !event.isComposing && (event.key.startsWith('Arrow') || ['Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
+      || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a')) committed = undefined
+  }
+  // Keep the native IME caret before the controlled Ant TextArea updates its
+  // buffer and emits its change/end callbacks.
+  watch(() => host.element(), (element, _previous, cleanup) => {
+    element?.addEventListener('input', captureNativeCompositionInput, true)
+    element?.addEventListener('compositionend', captureStoryCompositionEnd, true)
+    element?.addEventListener('keydown', captureNativeSelectionKey, true)
+    cleanup(() => {
+      element?.removeEventListener('input', captureNativeCompositionInput, true)
+      element?.removeEventListener('compositionend', captureStoryCompositionEnd, true)
+      element?.removeEventListener('keydown', captureNativeSelectionKey, true)
+    })
+  }, { flush: 'post' })
   function storyCompositionEnd(event?: CompositionEvent) {
     if (!storyEventIsCurrent(event)) return
     if (!composing.value) { scheduleRestore(false); return }
     if (!compositionIsCurrent()) { cancelStoryInput(); return }
     const value = host.element()?.value ?? inputValue.value
+    const caret = composition!.draft?.caret ?? storyRange().start
     const marks = composition!.marks
     const input = composition!.input
     const range = composition!.range
@@ -237,16 +271,21 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     composing.value = false
     host.composing(false)
     host.preview(null)
-    syncStorySelection()
-    commit(value, marks, input, range)
+    commit(value, marks, input, range, caret)
   }
   function storyFocused(event?: FocusEvent) {
     if (!storyEventIsCurrent(event)) return
     if (!composing.value) {
       const element = host.element()
-      if (element) restoreValue(element)
+      if (element) {
+        restoreValue(element)
+        if (props.storySelection) {
+          const range = selectionFor(element.value, props.storySelection)
+          element.setSelectionRange(range.start, range.end)
+        }
+      }
     }
-    syncStorySelection()
+    syncStorySelection(undefined, true)
   }
 
   watch([() => props.model, () => scope(), readOnly, () => props.storyValue], ([model, key, readonly, value], [previousModel, previousKey]) => {
@@ -254,11 +293,11 @@ export function useDocumentStoryInput(props: StoryInputProps, host: StoryInputHo
     if (key !== previousKey || readonly || model !== previousModel && committed?.value !== value) committed = undefined
     if (!composing.value) { inputValue.value = props.storyValue ?? ''; scheduleRestore(false) }
     host.draw()
-  }, { flush: 'sync' })
+  }, { flush: 'post' })
   watch(() => props.storySelection, () => { if (!composing.value) scheduleRestore(false); host.draw() })
   watch(() => props.captureInputSession?.(), () => {
     if (composition && !compositionIsCurrent()) cancelStoryInput(false)
   }, { flush: 'sync' })
 
-  return { inputValue, composing, bridgeVersion, storyRange, storyEventIsCurrent, syncStorySelection, focusStory, storyInputChanged, captureStoryInput, storyCompositionStart, storyCompositionEnd, storyFocused, cancelStoryInput }
+  return { inputValue, composing, bridgeVersion, storyRange, storyEventIsCurrent, syncStorySelection, focusStory, storyInputChanged, captureStoryInput, storyCompositionStart, captureStoryCompositionEnd, storyCompositionEnd, storyFocused, cancelStoryInput }
 }

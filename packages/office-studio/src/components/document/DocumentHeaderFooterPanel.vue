@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
-import { Button, Form, FormItem, Input, InputNumber, Modal, Switch } from 'antdv-next'
+import { Button, Form, FormItem, Input, InputNumber, Modal, Switch , TextArea } from 'antdv-next'
 import type { DocumentModel, DocumentSectionSetup } from '../../domain/model'
 import { DOCUMENT_STORY_KEYS, type DocumentStoryKey } from '../../features/document/model/document-story'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../../features/document/services/section-header-footer'
@@ -46,14 +46,14 @@ function clearUnlinkedStories() {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)" @after-close="emit('closed')">
+  <Modal :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
     <Form layout="horizontal" label-align="start" :colon="false" class="header-footer-panel">
       <FormItem class="header-footer-panel__row" :label="t('doc.header-footer.current-section', '当前节')"><Input :value="`${sections.indexOf(sectionId) + 1}`" readonly /></FormItem>
       <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-first', '首页不同')"><Switch :checked="section.differentFirstPage" :disabled="readOnly" @change="updateOption('differentFirstPage', $event)" /></FormItem>
       <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-odd-even', '奇偶页不同')"><Switch :checked="section.differentOddEven" :disabled="readOnly" @change="updateOption('differentOddEven', $event)" /></FormItem>
       <FormItem v-for="story in visibleStories" :key="story" :label="storyLabel(story)">
         <div class="header-footer-panel__story">
-          <Input.TextArea :value="section[story]" :disabled="!canEdit(story) || linked(story)" :auto-size="{ minRows: 1, maxRows: 4 }" @update:value="updateStory(story, $event)" />
+          <TextArea :value="section[story]" :disabled="!canEdit(story) || linked(story)" :auto-size="{ minRows: 1, maxRows: 4 }" @update:value="updateStory(story, $event)" />
           <div class="header-footer-panel__actions">
             <Switch :checked="linked(story)" :disabled="!canEdit(story) || sections.indexOf(sectionId) === 0" :aria-label="`${storyLabel(story)}：链接到前一节`" @change="setLinked(story, $event)" />
             <span>{{ t('doc.header-footer.link-previous', '链接到前一节') }}</span>

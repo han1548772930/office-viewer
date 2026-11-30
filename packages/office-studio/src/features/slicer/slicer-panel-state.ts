@@ -1,7 +1,7 @@
 import type { OfficeStudio } from '../../api/office-studio'
 import { FOffice, type FSheetSlicer } from '../../api/facade'
 import type { CellRange, CellScalar, PivotTableModel, SlicerModel, SlicerTimelineRange, SlicerType, TimelineLevel, WorkbookModel } from '../../domain/model'
-import { parseTimelineDate, timelineCalendarToSerial, timelineDateToInput } from './timeline-date'
+import { timelineCalendarToSerial, timelineDateToInput } from './timeline-date';
 import { sheetCellRecordValue } from '../sheet-workbench/sheet-record-value.ts'
 import type { SlicerCreateInput, SlicerPresentationPatch } from './slicer-engine'
 import { slicerBoundsInWorkbook } from './slicer-drawing'
@@ -209,7 +209,12 @@ export async function insertPanelSlicer(studio: OfficeStudio, target: SlicerPane
 }
 
 export async function applyPanelSlicerPresentation(studio: OfficeStudio, target: SlicerPanelTarget, slicerId: string, patch: SlicerPresentationPatch, context: SlicerCommandContext = {}): Promise<void> {
-  await requireControl(studio, target, slicerId).updatePresentation(patch, panelCommandContext(studio, target, context))
+  if (patch.arrange !== undefined && !readPanelSlicerArrangement(studio, target, slicerId)[patch.arrange]) {
+    throw new SlicerPanelError('SLICER_COMMAND_REFUSED', '当前权限、保护或层级位置不允许此排列操作。')
+  }
+  if (!await requireControl(studio, target, slicerId).updatePresentation(patch, panelCommandContext(studio, target, context))) {
+    throw new SlicerPanelError('SLICER_COMMAND_REFUSED', '切片器操作因权限、保护或宿主状态变化而未能提交。')
+  }
 }
 
 export async function applyPanelSlicerItems(studio: OfficeStudio, target: SlicerPanelTarget, slicerId: string, selectedItems: readonly string[], context: SlicerCommandContext = {}): Promise<void> {

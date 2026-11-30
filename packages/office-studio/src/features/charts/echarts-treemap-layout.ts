@@ -105,7 +105,9 @@ function labels(data: RuntimeData, overlapping: boolean, devicePixelRatio: numbe
         : { width: host.shape?.width ?? rect.width, height: host.shape?.height ?? rect.height }
       const raw = text.style?.padding, padding = typeof raw === 'number' ? [raw, raw, raw, raw] : raw ?? []
       const horizontal = padding.length === 1 ? 2 * padding[0]! : padding.length < 4 ? 2 * (padding[1] ?? 0) : padding[1]! + padding[3]!
-      text.beforeUpdate = undefined
+      // ZRender calls the inherited hook unconditionally. Removing Treemap's
+      // own clamp restores that hook instead of shadowing it with undefined.
+      delete text.beforeUpdate
       // ECharts' public label type accepts a string or image. The locked
       // zrender Text renderer also accepts gradients, so this marked adapter
       // supplies the real gradient directly after the normal label style.

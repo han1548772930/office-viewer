@@ -1,4 +1,4 @@
-import type { CellScalar, CellStyle, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
+import type { CellScalar, CellStyle, SpreadsheetSheet, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
 import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
@@ -164,9 +164,9 @@ export const toExcelCellView = (cell: SpreadsheetCell): ExcelCellView => ({
   hyperlink: cell.hyperlink ?? undefined,
   sparkline: cell.sparkline ? { ...cell.sparkline } : undefined,
   image: cell.image ? cloneModel(cell.image) : undefined,
-  richText: cell.richText ? structuredClone(cell.richText) : undefined,
-  styleMetadata: cell.style.metadata ? structuredClone(cell.style.metadata) : undefined,
-  metadata: cell.metadata ? structuredClone(cell.metadata) : undefined,
+  richText: cell.richText ? cloneModel(cell.richText) : undefined,
+  styleMetadata: cell.style.metadata ? cloneModel(cell.style.metadata) : undefined,
+  metadata: cell.metadata ? cloneModel(cell.metadata) : undefined,
   formulaCacheSource: formulaCellCacheSource(cell),
 })
 export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView {
@@ -179,7 +179,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
     defaultStyle: workbook.defaultStyle === undefined ? undefined : cloneModel(workbook.defaultStyle),
     styles: workbook.styles ? cloneModel(workbook.styles) : undefined,
     rangeThemes: workbook.rangeThemes ? cloneModel(workbook.rangeThemes) : undefined,
-    metadata: workbook.metadata ? structuredClone(workbook.metadata) : undefined,
+    metadata: workbook.metadata ? cloneModel(workbook.metadata) : undefined,
     charts: workbook.charts?.map(cloneChartModel),
     pivotTables: workbook.pivotTables?.map(clonePivotTableModel),
     pivotCaches: workbook.pivotCaches?.map(cache => cloneModel(cache)),
@@ -228,16 +228,16 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
         outlineHiddenColumnSpans: sheet.outline ? getSheetOutlineHiddenSpans(sheet.outline, 'column', columnCount) : [],
         filteredRows: [...new Set([...(sheet.autoFilter?.filteredRows ?? []), ...(workbook.tables ?? []).filter(table => table.sheetId === sheet.id).flatMap(table => {
           if (!table.autoFilter) return []
-          return refreshSheetTableFilter(sheet, structuredClone(table), workbook)
+          return refreshSheetTableFilter(sheet, cloneModel(table), workbook)
         })])],
-        autoFilter: sheet.autoFilter ? structuredClone(sheet.autoFilter) : undefined,
+        autoFilter: sheet.autoFilter ? cloneModel(sheet.autoFilter) : undefined,
         tableFilterHeaders: (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && table.showHeaderRow && table.showAutoFilter !== false)
           .map(table => ({ row: table.range.startRow, columns: table.columns.flatMap((column, index) => column.showFilterButton === false ? [] : [table.range.startCol + index]) })),
         showGridlines: sheet.showGridlines, visible: sheet.visible,
         defaultColumnWidth: sheet.defaultColumnWidth, defaultRowHeight: sheet.defaultRowHeight,
         defaultRowAutoHeight: sheet.defaultRowAutoHeight,
         date1904: workbook.date1904,
-        dataValidations: sheet.dataValidations?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })) })),
+        dataValidations: sheet.dataValidations ? cloneModel(sheet.dataValidations) : undefined,
         rangeProtectionRules: sheet.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })),
         worksheetProtection: sheet.worksheetProtection ? { ...sheet.worksheetProtection, allowedUserIds: [...sheet.worksheetProtection.allowedUserIds] } : undefined,
         conditionalFormats: sheet.conditionalFormats?.map(cloneConditionalFormatRule),
@@ -261,6 +261,15 @@ function rawValue(cell: ExcelCellView, original?: SpreadsheetCell): CellScalar {
   if (original && String(original.value ?? '') === cell.value) return original.value
   return parseSheetCellText(cell.value, cell.dataType ?? (isSheetTextNumberFormat(cell.rawNumberFormat) || cell.numberFormat === 'text' ? 'text' : undefined))
 }
+function retainsDomainFormulaCache(cell: ExcelCellView, previous?: SpreadsheetCell): boolean {
+  if (!cell.formula || cell.formula !== previous?.formula || cell.metadata === null) return false
+  if (!cell.formulaCacheSource) return !cell.metadata
+    || equivalentModelData(formulaDerivedMetadata(cell.metadata), formulaDerivedMetadata(previous.metadata))
+  return formulaCellCacheMatches(cell.formulaCacheSource, {
+    formula: cell.formula, value: cell.rawValue === undefined ? previous.value : cell.rawValue,
+    dataType: cell.dataType ?? previous.dataType, cachedDataType: cell.cachedDataType === undefined ? previous.cachedDataType : cell.cachedDataType,
+  }, cell.metadata)
+}
 export interface ExcelCellViewMappingOptions {
   date1904?: boolean
   previousDate1904?: boolean
@@ -271,6 +280,15 @@ export interface ExcelCellViewMappingOptions {
 export function applyExcelCellView(position: { row: number; col: number }, cell: ExcelCellView, previous?: SpreadsheetCell,
   options: ExcelCellViewMappingOptions = {}): SpreadsheetCell {
   const { date1904, previousDate1904, numberFormatLocale } = options
+  // A projected cache that has not changed since capture cannot replace a newer
+  // domain result. A computed view changes its provenance values or derived DTOs.
+  if (retainsDomainFormulaCache(cell, previous)) {
+    const metadata = cloneModel(cell.metadata ?? previous!.metadata ?? {})
+    for (const key of FORMULA_DERIVED_METADATA_KEYS) delete metadata[key]
+    Object.assign(metadata, formulaDerivedMetadata(previous!.metadata))
+    cell = { ...cell, rawValue: previous!.value, cachedValue: previous!.display, displayValue: previous!.display,
+      dataType: previous!.dataType, cachedDataType: previous!.cachedDataType, metadata: Object.keys(metadata).length ? metadata : undefined }
+  }
   const id = position.row + ':' + position.col
   const numberFormat = cell.rawNumberFormat ?? (cell.numberFormat ? SHEET_NUMBER_FORMATS[cell.numberFormat] : previous?.style.numberFormat) ?? 'General'
   const value = rawValue(cell, previous)
@@ -285,7 +303,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
   const display = preservedDisplay ?? (formula && value === null ? cell.displayValue ?? cell.cachedValue ?? (sameContent ? previous?.display : undefined) ?? formula
     : formatSheetValue(value, numberFormat, date1904, numberFormatLocale)
       ?? cell.displayValue ?? (formula ? cell.cachedValue ?? formula : sameContent ? previous?.display ?? cell.value : cell.value))
-  const metadata = cell.metadata === null ? undefined : cell.metadata ? structuredClone(cell.metadata) : previous?.metadata ? { ...previous.metadata } : undefined
+  const metadata = cell.metadata === null ? undefined : cell.metadata ? cloneModel(cell.metadata) : previous?.metadata ? { ...previous.metadata } : undefined
   const cacheMatches = formulaCellCacheMatches(cell.formulaCacheSource, { formula, value, dataType, cachedDataType }, metadata)
   const suppliedCalculation = !!cell.metadata && cell.rawValue !== undefined && !!(formula || readFormulaSpillOwner({ metadata: cell.metadata }))
     && !equivalentModelData(formulaDerivedMetadata(cell.metadata), formulaDerivedMetadata(previous?.metadata))
@@ -310,7 +328,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
     hyperlink: cell.hyperlink === undefined ? previous?.hyperlink ?? null : cell.hyperlink,
     sparkline: cell.sparkline ? { ...cell.sparkline } : undefined,
     image: cell.image === null ? undefined : cell.image ? cloneModel(cell.image) : sameContent ? previous?.image : undefined,
-    richText: cell.richText === null ? undefined : cell.richText ? structuredClone(cell.richText) : sameContent ? previous?.richText : undefined,
+    richText: cell.richText === null ? undefined : cell.richText ? cloneModel(cell.richText) : sameContent ? previous?.richText : undefined,
     display,
     style: {
       ...previous?.style,
@@ -338,7 +356,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
     ...workbook, id: view.id ?? workbook.id, name: view.name, activeSheetId: view.activeSheetId ?? workbook.activeSheetId, date1904,
     watermark: view.watermark === null ? undefined : view.watermark === undefined ? workbook.watermark : normalizeSheetWatermark(view.watermark),
     printSettings: view.printSettings === null ? undefined : view.printSettings === undefined ? workbook.printSettings : normalizeSheetPrintSettings(view.printSettings),
-    metadata: view.metadata ? structuredClone(view.metadata) : workbook.metadata,
+    metadata: view.metadata ? cloneModel(view.metadata) : workbook.metadata,
     defaultStyle: view.defaultStyle === undefined ? workbook.defaultStyle : cloneModel(view.defaultStyle),
     styles: view.styles ? cloneModel(view.styles) : workbook.styles,
     rangeThemes: view.rangeThemes === undefined ? workbook.rangeThemes : cloneModel(view.rangeThemes),
@@ -376,7 +394,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
         columnStyleSpans: source.columnStyleSpans === undefined ? original?.columnStyleSpans : cloneModel(source.columnStyleSpans),
         rowStylePriority: source.rowStylePriority ?? original?.rowStylePriority,
         rangeThemeRules: source.rangeThemeRules === undefined ? original?.rangeThemeRules : cloneModel(source.rangeThemeRules),
-        dataValidations: source.dataValidations?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })) })) ?? original?.dataValidations,
+        dataValidations: source.dataValidations ? cloneModel(source.dataValidations) : original?.dataValidations,
         conditionalFormats: (source.conditionalFormats ?? original?.conditionalFormats)?.map(cloneConditionalFormatRule),
         rangeProtectionRules: source.rangeProtectionRules?.map(rule => ({ ...rule, ranges: rule.ranges.map(range => ({ ...range })), allowedUserIds: [...rule.allowedUserIds] })) ?? original?.rangeProtectionRules,
         worksheetProtection: source.worksheetProtection ? { ...source.worksheetProtection, allowedUserIds: [...source.worksheetProtection.allowedUserIds] } : original?.worksheetProtection,
@@ -402,9 +420,9 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
           const last = parseCellKey(end ?? start ?? '') ?? first
           return { startRow:first.row,startCol:first.col,endRow:last.row,endCol:last.col }
         }) ?? [],
-        autoFilter: source.autoFilter ? structuredClone(source.autoFilter)
+        autoFilter: source.autoFilter ? cloneModel(source.autoFilter)
           : Object.hasOwn(source, 'autoFilter') ? undefined
-            : original?.autoFilter ? structuredClone(original.autoFilter) : undefined,
+            : original?.autoFilter ? cloneModel(original.autoFilter) : undefined,
       }
       if (next.autoFilter) {
         next.autoFilter = { ...next.autoFilter, columns: { ...next.autoFilter.columns }, filteredRows: [...next.autoFilter.filteredRows] }
@@ -450,7 +468,7 @@ export function sheetViewCellAt(sheet: ExcelSheetView, row: number, col: number,
   const result = toExcelCellView({ id: `${row}:${col}`, row, col, value: cell?.rawValue ?? null, formula: cell?.formula ?? null,
     display: cell?.displayValue ?? cell?.value ?? '', style, authoredStyle: cell ? cell.authoredStyle ?? (cell.authoredStyleReference ? {} : inherited) : {}, themeStyle: cell?.themeStyle,
     authoredStyleReference: cell?.authoredStyleReference ?? undefined, clearedStyleProperties: cell?.clearedStyleProperties ?? undefined })
-  return { ...result, ...cell, fontFamily: style.font.family, fontSize: style.font.size, bold: style.font.bold, italic: style.font.italic,
+  return { ...result, ...cell, rawValue: cell ? cell.rawValue : null, fontFamily: style.font.family, fontSize: style.font.size, bold: style.font.bold, italic: style.font.italic,
     underline: style.font.underline, strike: style.font.strike, color: style.font.color, background: style.fill, align: style.horizontal,
     vertical: style.vertical, rawNumberFormat: style.numberFormat, numberFormat: classifySheetNumberFormat(style.numberFormat) === 'custom' ? undefined
       : classifySheetNumberFormat(style.numberFormat) as SheetNumberFormat, wrap: style.wrap, wrapStrategy: style.wrapStrategy, border: style.border,

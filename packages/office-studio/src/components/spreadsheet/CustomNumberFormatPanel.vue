@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, nextTick, ref, useId, watch, watchPostEffect } from 'vue'
 import { Alert, Button, Card, Form, FormItem, Input, InputNumber, Menu, Select, Tooltip, theme } from 'antdv-next'
-import type { MenuInfo } from 'antdv-next'
+import type { MenuInfo, MenuRef } from 'antdv-next'
 import { X } from 'lucide-vue-next'
 import { previewCustomNumberFormat, validateCustomNumberFormat } from '../../features/sheet-workbench/custom-number-format.ts'
 import { renderSheetNumberFormat } from '../../features/sheet-workbench/number-format-render.ts'
@@ -32,7 +32,16 @@ const themeStyle = computed(() => ({ '--numfmt-border': token.value.colorBorderS
 const preferences = ref<SheetNumberFormatPreferences>({ history: [], currencies: [] })
 const draft = ref(createSheetNumberFormatDraft('', locale.value, region.value, []))
 const pristine = ref(true), composing = ref(false)
-const closeButton = ref<{ focus: (options?: FocusOptions) => void }>()
+const closeButton = ref<{ $el: HTMLElement }>()
+const fieldId = `sheet-number-format-${useId()}`
+const negativeMenu = ref<MenuRef>(), dateMenu = ref<MenuRef>(), customMenu = ref<MenuRef>()
+watchPostEffect(() => {
+  for (const [menu, label] of [[negativeMenu.value, t('sheet.number-format.negative', '负数类型')],
+    [dateMenu.value, t('sheet.number-format.date-type', '日期类型')], [customMenu.value, t('sheet.number-format.custom', '自定义格式')]] as const) {
+    const list = menu?.menu?.list
+    if (list) { list.setAttribute('aria-label', label); list.setAttribute('dir', direction.value) }
+  }
+})
 const storageFailed = ref(false)
 const applicationFailed = ref(false)
 const currencies = computed(() => orderNumberFormatPreferences(
@@ -139,7 +148,7 @@ function apply(): void {
   catch { emit('preference-error', t('sheet.number-format.preference-error', '格式已应用，但此浏览器未能保存格式偏好。')) }
   close()
 }
-watch(() => [props.open, props.currentPattern, props.selectionKey] as const, async ([open], previous, onCleanup) => {
+watch([() => props.open, () => props.currentPattern, () => props.selectionKey], async ([open], previous, onCleanup) => {
   let active = true
   onCleanup(() => { active = false })
   emit('preview', undefined)
@@ -153,7 +162,7 @@ watch(() => [props.open, props.currentPattern, props.selectionKey] as const, asy
   pristine.value = true
   if (previous?.[0]) return
   await nextTick()
-  if (active && props.open) closeButton.value?.focus({ preventScroll: true })
+  if (active && props.open) closeButton.value?.$el?.focus({ preventScroll: true })
 }, { immediate: true })
 watch(() => props.disabled, disabled => { if (disabled) emit('preview', undefined) })
 </script>
@@ -165,28 +174,28 @@ watch(() => props.disabled, disabled => { if (disabled) emit('preview', undefine
       <Tooltip :title="t('common.close', '关闭')"><Button ref="closeButton" type="text" size="small" :aria-label="t('common.close', '关闭')" @click="close"><X :size="16" aria-hidden="true" /></Button></Tooltip>
     </template>
     <div class="number-format-panel-body">
-      <Form layout="vertical" class="number-format-form" @submit.prevent>
-        <FormItem :label="t('sheet.number-format.type', '格式类型')">
-          <Select :value="draft.category" :options="categoryOptions" :disabled="disabled" :aria-label="t('sheet.number-format.type', '格式类型')" @change="changeCategory" />
+      <Form :model="draft" layout="vertical" class="number-format-form" @submit.prevent>
+        <FormItem :label="t('sheet.number-format.type', '格式类型')" :html-for="`${fieldId}-category`">
+          <Select :id="`${fieldId}-category`" :value="draft.category" :options="categoryOptions" :disabled="disabled" :aria-label="t('sheet.number-format.type', '格式类型')" @change="changeCategory" />
         </FormItem>
         <div v-if="currencyCategory || draft.category === 'grouped'" class="number-format-fields">
-          <FormItem :label="t('sheet.number-format.decimals', '小数位数')"><InputNumber :value="draft.decimals" :min="0" :max="20" :step="1" :precision="0" :disabled="disabled" :aria-label="t('sheet.number-format.decimals', '小数位数')" @change="changeDecimals" /></FormItem>
-          <FormItem v-if="currencyCategory" :label="t('sheet.number-format.currency-type', '货币类型')"><Select :value="draft.currency" :options="currencies" :disabled="disabled" :aria-label="t('sheet.number-format.currency-type', '货币类型')" @change="changeCurrency" /></FormItem>
+          <FormItem :label="t('sheet.number-format.decimals', '小数位数')" :html-for="`${fieldId}-decimals`"><InputNumber :id="`${fieldId}-decimals`" :value="draft.decimals" :min="0" :max="20" :step="1" :precision="0" :disabled="disabled" :aria-label="t('sheet.number-format.decimals', '小数位数')" @change="changeDecimals" /></FormItem>
+          <FormItem v-if="currencyCategory" :label="t('sheet.number-format.currency-type', '货币类型')" :html-for="`${fieldId}-currency`"><Select :id="`${fieldId}-currency`" :value="draft.currency" :options="currencies" :disabled="disabled" :aria-label="t('sheet.number-format.currency-type', '货币类型')" @change="changeCurrency" /></FormItem>
         </div>
         <FormItem v-if="draft.category === 'currency' || draft.category === 'grouped'" :label="t('sheet.number-format.negative', '负数类型')">
-          <Menu class="number-format-options" :items="negativeOptions" :selected-keys="[String(draft.negative)]" :aria-label="t('sheet.number-format.negative', '负数类型')" @click="chooseNegative">
+          <Menu ref="negativeMenu" class="number-format-options" :items="negativeOptions" :selected-keys="[String(draft.negative)]" :aria-label="t('sheet.number-format.negative', '负数类型')" @click="chooseNegative">
             <template #labelRender="item"><span class="number-format-choice" :style="{ color: negativeOptions.find(option => option.key === String(item.key))?.color }">{{ item.label }}</span></template>
           </Menu>
         </FormItem>
         <FormItem v-if="draft.category === 'date'" :label="t('sheet.number-format.date-type', '日期类型')">
-          <Menu class="number-format-options" :items="dateOptions" :selected-keys="[draft.pattern]" :aria-label="t('sheet.number-format.date-type', '日期类型')" @click="choosePattern" />
+          <Menu ref="dateMenu" class="number-format-options" :items="dateOptions" :selected-keys="[draft.pattern]" :aria-label="t('sheet.number-format.date-type', '日期类型')" @click="choosePattern" />
         </FormItem>
         <template v-if="draft.category === 'custom'">
-          <FormItem :label="t('sheet.number-format.custom', '自定义格式')" :validate-status="validation.error ? 'error' : undefined" :help="validation.error || undefined">
-            <Input :value="draft.pattern || (pristine ? currentPattern : '')" :disabled="disabled" :maxlength="255" :aria-label="t('sheet.number-format.pattern-aria', '自定义数字格式代码')"
+          <FormItem :label="t('sheet.number-format.custom', '自定义格式')" :html-for="`${fieldId}-custom`" :validate-status="validation.error ? 'error' : undefined" :help="validation.error || undefined">
+            <Input :id="`${fieldId}-custom`" :value="draft.pattern || (pristine ? currentPattern : '')" :disabled="disabled" :maxlength="255" :aria-label="t('sheet.number-format.pattern-aria', '自定义数字格式代码')"
               @update:value="changeCustomPattern" @blur="publishPreview" @press-enter="onCustomPatternEnter" @compositionstart="composing = true" @compositionend="composing = false" />
           </FormItem>
-          <Menu class="number-format-options number-format-custom-options" :items="customOptions" :selected-keys="[draft.pattern]" :aria-label="t('sheet.number-format.custom', '自定义格式')" @click="choosePattern" />
+          <Menu ref="customMenu" class="number-format-options number-format-custom-options" :items="customOptions" :selected-keys="[draft.pattern]" :aria-label="t('sheet.number-format.custom', '自定义格式')" @click="choosePattern" />
         </template>
         <p class="number-format-description">{{ description }}</p>
         <div class="number-format-preview" aria-live="polite"><span>{{ t('sheet.number-format.preview', '预览') }}</span><strong>{{ example ?? t('sheet.number-format.unavailable', '无法预览') }}</strong></div>

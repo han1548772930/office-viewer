@@ -1,5 +1,6 @@
 import type { ChartModel, WorkbookModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
+import { cloneOptionValue } from '../chart-options'
 import { OfficeComputeClient } from '../../../compute/client.ts'
 import type { ComputeMetrics, ComputeProgress } from '../../../compute/protocol.ts'
 import { COMPUTE_LIMITS } from '../../../compute/protocol.ts'
@@ -282,7 +283,7 @@ export class ChartStatisticsService {
     let resolve!: Entry['resolve'], reject!: Entry['reject']
     const promise = new Promise<ChartStatisticsSnapshot>((yes, no) => { resolve = yes; reject = no })
     const entry: Entry = { documentId: context.documentId, modelRevision: context.modelRevision, chartId: chart.id,
-      candidateId, sourceOnly, ...cloneModel(extra), signature: chartStatisticsSignature(chart), userId, controller, consumers: new Set(), promise, resolve, reject,
+      candidateId, sourceOnly, ...cloneOptionValue(extra) as Pick<Entry, 'settingsOnly' | 'authoring'>, signature: chartStatisticsSignature(chart), userId, controller, consumers: new Set(), promise, resolve, reject,
       startedAt, memoryBudget, priority: context.priority ?? 'interactive' }
     this.candidates.set(candidateId, entry)
     const scheduled = { workbook, chart: frozenChart, entry }, firstBackground = this.queue.findIndex(job => job.entry.priority === 'background')

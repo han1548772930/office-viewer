@@ -17,7 +17,7 @@ function sample(values, date1904 = false) {
   const model = createBlankWorkbook(), sheet = model.sheets[0]
   model.id = 'table-conditions'; model.activeSheetId = sheet.id = 'data'; model.calculationMode = 'manual'; model.date1904 = date1904
   sheet.rowCount = values.length + 20; sheet.columnCount = 10; sheet.cells['0:0'] = createCell(0, 0, 'Value')
-  values.forEach((value, index) => { if (value !== undefined) sheet.cells[`${index + 1}:0`] = createCell(index + 1, 0, value) })
+  values.forEach((value, index) => { if (value !== undefined) sheet.cells[`${index + 1}:0`] = { ...createCell(index + 1, 0, value), metadata: {} } })
   sheet.cells[`${values.length + 1}:0`] = createCell(values.length + 1, 0, 999999)
   model.tables = [{ id: 'data-table', sheetId: sheet.id, name: 'DataTable', range: { startRow: 0, endRow: values.length + 1, startCol: 0, endCol: 0 },
     columns: [{ id: 'value', name: 'Value' }], showHeaderRow: true, showTotalsRow: true, styleName: 'TableStyleMedium2' }]

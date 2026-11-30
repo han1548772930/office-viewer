@@ -7,10 +7,13 @@ import { sameDocumentBlockHost } from '../model/document-block-host'
 import { sheetShapeGeometry } from '../../sheet-shapes/sheet-shape-geometry'
 
 export class DocumentShapeError extends Error {
-  constructor(readonly code: string, message: string) { super(`${code}: ${message}`); this.name = 'DocumentShapeError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(`${code}: ${message}`);
+    this.code = code;
+     this.name = 'DocumentShapeError' }
 }
 export { normalizeDocumentDrawingState } from './document-drawing-state'
-const invalid = (message: string): never => { throw new DocumentShapeError('DOCUMENT_SHAPE_INVALID', message) }
+function invalid(message: string): never { throw new DocumentShapeError('DOCUMENT_SHAPE_INVALID', message) }
 function object(value: unknown, allowed?: readonly string[]): asserts value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || allowed && Object.keys(value).some(key => !allowed.includes(key))) invalid('文档形状字段或结构无效。')
 }

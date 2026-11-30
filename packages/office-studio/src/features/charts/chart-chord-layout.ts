@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartChordData, ChartChordLink, ChartChordNode } from './chart-chord-data'
 import { resolveChartChordLayout } from './chart-chord'

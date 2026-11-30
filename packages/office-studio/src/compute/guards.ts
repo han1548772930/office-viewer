@@ -88,8 +88,13 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     const output = task.kind === 'documentBidi' ? readDocumentBidiOutput(data.output, task.params) : readDocumentShapingOutput(data.output, task.params)
     if (!output) return null
     const outputViews = documentTextOutputViews(output), outputBytes = documentTextOutputBytes(output), inputs = taskViews(task)
+    // Inputs belong to the Worker after dispatch; their main-thread views may
+    // already be detached. Dimensions in the control DTO retain their values.
+    const inputCopies = task.kind === 'documentBidi'
+      ? Number(task.params.textUnits > 0) + 2 * Number(task.params.paragraphCount > 0)
+      : Number(task.params.textUnits > 0) + Number(task.params.segmentCount > 0) + Number(task.params.fontBytesLength > 0)
     if (new Set(outputViews.map(view => view.buffer)).size !== outputViews.length
-      || boundary.inputCopies !== inputs.filter(view => view.byteLength > 0).length || boundary.inputBytes !== memory.inputBytes
+      || boundary.inputCopies !== inputCopies || boundary.inputBytes !== memory.inputBytes
       || boundary.outputCopies !== outputViews.filter(view => view.byteLength > 0).length || boundary.outputBytes !== outputBytes
       || boundary.controlDtoConversions !== 2 || boundary.jsonConversions !== 0 || boundary.rustBufferClones !== 0
       || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== inputs.length || transport.outputBytes !== outputBytes

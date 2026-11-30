@@ -38,7 +38,7 @@ test('reference color edits retain the reference formula and source anchor witho
   assert.equal(next.formula1, previous.formula1); assert.equal(next.formula2, '#ff0000,#00ff00'); assert.deepEqual(next.formulaAnchor, previous.formulaAnchor)
   const number = { id: 'number', type: 'whole', operator: 'between', formula1: '1', formula2: '10', ranges }, converted = changeValidationType(validationPanelSettings(number), 'list')
   converted.listItems = [{ id: 'new', label: '1', color: '' }, { id: 'other', label: '=1+1', color: '' }]
-  const list = validationRuleFromPanel(converted, ranges, {}, number); assert.equal(list.formula1, '"1,=1+1"'); assert.equal(list.formula2, undefined)
+  const list = validationRuleFromPanel(converted, ranges, {}, number); assert.equal(list.formula1, '["1","=1+1"]'); assert.equal(list.formula2, undefined)
 })
 
 test('existing unsupported color strings survive unchanged, edited invalid colors reject, and an empty list cannot be saved', () => {

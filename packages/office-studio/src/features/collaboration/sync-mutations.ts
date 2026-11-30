@@ -200,6 +200,19 @@ const later = (a: SyncIdentity, b: SyncIdentity): boolean => compareIdentity(a.c
  * intersections stop publication and retain the original durable request. */
 export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: readonly SyncMutation[], localIdentity: SyncIdentity, remoteIdentity: SyncIdentity): SyncMutation[] {
   let transformed = incoming.map(decodeSyncMutation)
+  // Reorders retain their source successor, allowing an exact inverse without
+  // replacing author objects. Replay concurrent reorder transactions in one
+  // identity order, including when several moves constrain the same neighbour.
+  const reorderPath = incoming[0]?.path
+  if (reorderPath && incoming.length && remote.length && [...incoming, ...remote].every(item => item.kind === 'move'
+    && samePath(item.path, reorderPath) && samePath(item.fromPath ?? item.path, reorderPath))) {
+    if (later(localIdentity, remoteIdentity)) return transformed
+    const reverse: SyncMutation[] = [...remote].reverse().map(item => {
+      if (item.kind !== 'move') throw new Error('Reorder transaction changed during rebasing')
+      return { kind: 'move', path: item.path, id: item.id, beforeId: item.nextId ?? null }
+    })
+    return [...reverse, ...transformed, ...remote.map(decodeSyncMutation)]
+  }
   const remoteMoves = remote.filter((item): item is Extract<SyncMutation, { kind: 'move' }> => item.kind === 'move')
   for (const move of remoteMoves) transformed = transformSyncMoveSequence(transformed, move, later(localIdentity, remoteIdentity))
   const locatedRemote = remote.map(item => item.kind === 'move' ? item : { ...item,

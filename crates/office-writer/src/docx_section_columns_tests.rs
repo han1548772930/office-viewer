@@ -51,7 +51,10 @@ fn fitted_author_intent_records_real_host_and_native_baseline_without_nested_xml
     let mut input=model();input["sectionSetup"]=json!({"columnProperties":[{"width":400,"paddingEnd":40},{"width":600,"paddingEnd":10}],"columnSource":{"version":1,
       "xml":format!("<w:cols xmlns:w=\"{}\" xmlns:ovsc=\"urn:occupied\" xmlns:mc=\"urn:occupied-mc\" ovsc:flag=\"keep\"/>",source_xml::WORD_NAMESPACE)}});
     let first=Plan::new(&input).unwrap();let xml=native(&first);let author:Value=serde_json::from_str(xml.attribute_ns(AUTHOR_NAMESPACE,"author").unwrap()).unwrap();
-    assert_eq!(author["version"],1);assert_eq!(author["hostTwips"],7500);assert_eq!(author["native"],json!([[3000,0],[4500,150]]));assert_eq!(author["columns"],input["sectionSetup"]["columnProperties"]);
+    assert_eq!(author["version"],1);assert_eq!(author["hostTwips"],7500);assert_eq!(author["native"],json!([[3000,0],[4500,150]]));
+    for (actual, expected) in author["columns"].as_array().unwrap().iter().zip(input["sectionSetup"]["columnProperties"].as_array().unwrap()) {
+        for property in ["width", "paddingEnd"] { close(actual[property].as_f64().unwrap(), expected[property].as_f64().unwrap()); }
+    }
     assert!(author.get("xml").is_none());assert_eq!(xml.attribute_ns("urn:occupied","flag"),Some("keep"));
     input["sectionSetup"]["columnSource"]=json!({"version":1,"xml":first.sections[0].columns_xml()});
     let second=Plan::new(&input).unwrap();let again=native(&second);let next:Value=serde_json::from_str(again.attribute_ns(AUTHOR_NAMESPACE,"author").unwrap()).unwrap();assert_eq!(next,author);

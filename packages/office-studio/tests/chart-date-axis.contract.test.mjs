@@ -35,7 +35,7 @@ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8,
 
 test('stable chronological ordering retains duplicate rows, raw dates and per-source marker styles in both paths', () => {
   const data = source(), chart = model('line', { options: { mapping: { useDateAxis: true }, series: { 1: { point: { shape: 'circle' },
-    dataPoints: { 1: { color: 'red', point: { size: 9 } }, 3: { color: 'blue', point: { size: 13 } } } } } } })
+    dataPoints: { 1: { color: 'red', size: 9 }, 3: { color: 'blue', size: 13 } } } } } })
   const before = structuredClone({ data, chart }), { derived, layout } = geometry(data, chart)
   assert.deepEqual(layout.dateOrder, [1, 3, 2, 0])
   assert.deepEqual(layout.series[0].points.map(point => [point.categoryIndex, point.sequenceIndex, point.xValue, point.value]),
@@ -46,7 +46,7 @@ test('stable chronological ordering retains duplicate rows, raw dates and per-so
   assert.deepEqual(derived.data.categoryDateValues, data.categoryValues)
   const native = chartEChartsOption({ sheets: [] }, chart, {}, { preparedData: data }).series[0].data
   assert.deepEqual(native.map(point => point.id), [1, 3, 2, 0].map(index => `${chart.id}:series:0:point:${index}`))
-  assert.deepEqual(native.slice(0, 2).map(point => [point.name, point.symbolSize, point.itemStyle.color]),
+  assert.deepEqual(native.slice(0, 2).map(point => [point.name, point.symbolSize, normalizeChartColor(point.itemStyle.color)]),
     [['January row', 9, normalizeChartColor('red')], ['January duplicate', 13, normalizeChartColor('blue')]])
   assert.deepEqual({ data, chart }, before)
 })

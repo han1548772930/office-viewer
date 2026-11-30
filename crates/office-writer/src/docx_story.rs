@@ -64,6 +64,13 @@ fn preserve_source(context: &mut WriteContext<'_>, path: &str, content_type: &st
     let mut node = source_xml::parse_xml(xml, true).map_err(ExportError::invalid)?;
     if !node.is_word(root) && !(node.local == root && node.namespace == "http://purl.oclc.org/ooxml/wordprocessingml/main") { return Err(ExportError::invalid("页眉页脚来源 XML 根节点无效。")); }
     context.source_styles.restore_story(&mut node).map_err(ExportError::invalid)?;
+    if let Some(raw) = source.get("nativePackage") {
+        let package: office_io_common::document_drawing_package::Package = serde_json::from_value(raw.clone()).map_err(|error| ExportError::invalid(error.to_string()))?;
+        let mut native = office_io_common::conditional_format_xml::parse(&node.render(None)).map_err(ExportError::invalid)?;
+        context.with_relationship_owner(path, |context| super::shape_writer::bind_story_resources(context, &mut native, &package))?;
+        context.package.add_xml(path, content_type, format!("{}{}", xml::DECL, native.render()))?;
+        return Ok(true);
+    }
     let mut relationships = Vec::new();
     if let Some(xml) = get(source, "relationshipsXml").as_str() {
         let node = source_xml::parse_xml(xml, true).map_err(ExportError::invalid)?;
@@ -97,6 +104,13 @@ fn legacy_content(text: &str, defaults: &Value) -> Value {
         start = end + 1; paragraph
     }).collect::<Vec<_>>();
     json!({ "runs": [run], "paragraphs": paragraphs })
+}
+
+fn validate_text_style(style: &Value, defaults: &Value) -> Result<(), ExportError> {
+    let mut text = get(defaults, "text").as_object().cloned().unwrap_or_default();
+    let patch = style.as_object().ok_or_else(|| ExportError::invalid("页眉页脚字符格式必须为对象。"))?;
+    text.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
+    default_styles::validate(&json!({ "version": 1, "text": text, "paragraph": defaults["paragraph"] }))
 }
 
 struct Token<'a> { start: usize, end: usize, text: String, style: &'a Value, field: Option<&'a Value> }
@@ -183,7 +197,8 @@ fn field_cache_style(field: &Value, run: &Value, defaults: &Value) -> Result<Val
     for key in ["bold", "italic", "underline", "strike", "color", "fontFamily", "eastAsiaFontFamily", "fontSize", "highlight", "verticalAlign"] {
         // A clear marker removes source rPr; the materialized cache can then
         // receive local edits without becoming a new field-wide override.
-        if !baseline.is_null() && get(style, key) == get(baseline, key) { continue; }
+        if !baseline.is_null() && get(style, key) == get(baseline, key)
+            && !(cleared && style != baseline) { continue; }
         if let Some(value) = style.get(key) { result[key] = value.clone(); }
         else if let Some(object) = result.as_object_mut() { object.remove(key); }
         if key == "highlight" {
@@ -259,7 +274,7 @@ pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_ty
     let total = text.encode_utf16().count();
     let mut spans = Vec::new(); let mut offset_units = 0;
     for run in runs {
-        if !supplied.is_null() { default_styles::validate(&json!({ "version": 1, "text": run, "paragraph": defaults["paragraph"] }))?; }
+        if !supplied.is_null() { validate_text_style(run, &defaults)?; }
         let end = offset_units + get(run, "text").as_str().unwrap_or_default().encode_utf16().count();
         if slice_utf16(text, offset_units, end).is_none() { return Err(ExportError::invalid("页眉页脚字符格式边界无效。")); }
         spans.push((offset_units, end, run)); offset_units = end;
@@ -270,10 +285,10 @@ pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_ty
         if let Some(instruction) = field.get("instruction") {
             if !instruction.as_str().is_some_and(|value| value.trim().is_empty() || value.split_whitespace().next().is_some_and(|key| key.eq_ignore_ascii_case(name))) { return Err(ExportError::invalid("页眉页脚字段指令与类型不一致。")); }
         }
-        if !get(field, "textStyle").is_null() { default_styles::validate(&json!({ "version": 1, "text": field["textStyle"], "paragraph": defaults["paragraph"] }))?; }
+        if !get(field, "textStyle").is_null() { validate_text_style(&field["textStyle"], &defaults)?; }
         if field.get("cachedResult").is_some_and(|value| !value.is_string()) { return Err(ExportError::invalid("页眉页脚字段缓存无效。")); }
         if let Some(runs) = field_cached_runs(field)? {
-            for run in runs { default_styles::validate(&json!({ "version": 1, "text": run, "paragraph": defaults["paragraph"] }))?; }
+            for run in runs { validate_text_style(run, &defaults)?; }
         }
         field_cache::validate(field)?;
         let position = if field.get("offset").is_some() { offset(field, "offset")? } else { total };
@@ -286,7 +301,10 @@ pub(super) fn write_story(context: &mut WriteContext<'_>, path: &str, content_ty
         let part = slice_utf16(text, start, end).ok_or_else(|| ExportError::invalid("页眉页脚段落位置无效。"))?;
         if start != next || part.contains('\n') || index + 1 == paragraphs.len() && end != total
             || index + 1 < paragraphs.len() && slice_utf16(text, end, end + 1) != Some("\n") { return Err(ExportError::invalid("页眉页脚段落范围与文本不一致。")); }
-        default_styles::validate(&json!({ "version": 1, "text": defaults["text"], "paragraph": paragraph["style"] }))?;
+        let mut paragraph_style = get(&defaults, "paragraph").as_object().cloned().unwrap_or_default();
+        let patch = get(paragraph, "style").as_object().ok_or_else(|| ExportError::invalid("页眉页脚段落格式必须为对象。"))?;
+        paragraph_style.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
+        default_styles::validate(&json!({ "version": 1, "text": defaults["text"], "paragraph": paragraph_style }))?;
         next = end + 1;
     }
     let mut locks = Vec::new();

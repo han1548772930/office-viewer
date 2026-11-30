@@ -65,7 +65,7 @@ export function registerSheetTableCommands(api: OfficeStudio): Disposable {
         api.assertCanEditRange(target.unitId, target.sheetId, range)
       }
       assertRangeCurrent()
-      const translate = createOfficeTranslator(api.localeSettings.locale.value)
+      const translate = createOfficeTranslator(api.regionalSettings.locale.value)
       const candidate = createSheetTableCommandCandidate(target.workbook, target.sheetId, input,
         { tablePrefix: translate('sheet.table.name-prefix', 'Table'), columnPrefix: translate('sheet.table.column-prefix', 'Column') })
       refreshWorkbookCellStyles(candidate, undefined, false, api.regionalSettings.region.value)

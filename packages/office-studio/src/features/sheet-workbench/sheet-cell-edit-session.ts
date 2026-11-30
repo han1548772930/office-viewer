@@ -71,6 +71,7 @@ export function getSheetCellEditConflict(session: SheetCellEditSession, context:
   if (context.sheetId !== session.sheetId) return 'sheet'
   if (context.key.toUpperCase() !== session.key) return 'cell'
   if (context.date1904 !== session.date1904) return 'date-system'
+  if (!context.cell && (session.source.formula !== null || session.source.value !== null || session.source.text !== '')) return 'content'
   const content = editContent(context.cell)
   if (content.numberFormat !== session.source.numberFormat) return 'number-format'
   if (content.formula !== session.source.formula || !Object.is(content.value, session.source.value)

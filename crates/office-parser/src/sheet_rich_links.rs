@@ -90,6 +90,9 @@ fn restore_sheet(sheet: &mut SheetPayload, fragments: &[Element]) -> Vec<String>
     for cell in &mut sheet.cells {
         let address = (cell.row, cell.col);
         let native = links.native.remove(&address);
+        if let Some(location) = native.as_ref().and_then(|link| link.location.as_ref()) {
+            cell.hyperlink = Some(location.clone());
+        }
         if let Some(tooltip) = native.as_ref().and_then(|link| link.tooltip.as_deref()) {
             if cell.hyperlink.is_some() { cell.hyperlink_tooltip = Some(tooltip.to_owned()); }
         }

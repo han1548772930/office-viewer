@@ -16,7 +16,7 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const docOrigin = (offset = 32, dataHex = '00AbFF') => ({ format: 'doc', synthesized: true, resources: [{ kind: 'binary', streamName: '1Table', offset, dataHex }] })
 const odtStyles = '<?xml version="1.0"?><office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:extra="urn:test"><extra:unmodelled value="保留😀"/></office:document-styles>'
 const odtContent = '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body/></office:document-content>'
@@ -30,7 +30,9 @@ function envelope(format, officeSource, fontSize = format === 'odt' ? 18 : 16) {
       defaultStyle: { version: 1, text: { fontFamilyAscii: 'Georgia', fontFamilyEastAsia: '宋体', fontFamilyCs: 'Amiri', fontSizePt: fontSize, color: 'auto', bold: false, italic: true },
         paragraph: { align: 'right', indent: { leftTwips: 720 }, spacing: { beforeTwips: 0, afterTwips: 180, lineTwips: 288, lineRule: 'auto' } } },
       blocks: [{ id: 'leading', type: 'paragraph', content: 'First styled paragraph', details: { style: { align: 'center' }, inlines: [{ type: 'text', text: 'First styled paragraph',
-        style: { fontFamilyAscii: 'Courier New', fontSizePt: 42, color: '#FF0000', bold: true }, sourceFormat: { unmodelled: 'retained outside provenance schema' } }] } },
+        style: { fontFamilyAscii: 'Courier New', fontSizePt: 42, color: '#FF0000', bold: true }, sourceFormat: { version: 1,
+          propertiesXml: '<w:rPr><w:b/></w:rPr>', namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } },
+        unmodelled: 'retained outside provenance schema' }] } },
       { id: 'next', type: 'paragraph', content: 'Next paragraph', details: { style: { align: 'left' }, inlines: [{ type: 'text', text: 'Next paragraph', style: { fontSizePt: 20 } }] } }],
       unmodelledPayload: { original: 'retained' } } }, diagnostics: { warnings: [], errors: [], stats: {}, capabilities: ['documentDefaultStyle'] } }
 }
@@ -63,7 +65,7 @@ for (const format of ['doc', 'odt']) test(`${format} defaults drive public clear
   assert.equal(studio.editor.history.units[document.id].undo.length, 1)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), cleared)
-  const saved = document.save(), reopened = open(copy(saved))
+  const saved = document.saveModel(), reopened = open(copy(saved))
   assert.deepEqual(reopened.document.getModel().metadata.source.officeSource, originalSource)
   assert.deepEqual(reopened.document.getModel().defaultStyle, cleared.defaultStyle)
   assert.equal(reopened.document.executeCommand({ id: 'doc.command.clear-formatting' }, result.selection).changed, false)

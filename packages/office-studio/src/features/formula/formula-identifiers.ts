@@ -31,6 +31,12 @@ function identifierSpans(formula: string): IdentifierSpan[] {
       }
       continue
     }
+    // A table token ends immediately before '['. Consume the full specifier
+    // before the identifier-boundary guard so captions never become names.
+    if (formula[index] === '[' && !readFormulaSheetQualifier(formula, index)) {
+      index = readFormulaStructuredSpecifier(formula, index)?.end ?? formula.length
+      continue
+    }
     if (identifierCharacter(formula[index - 1])) { index++; continue }
     const area = readFormulaReferenceArea(formula, index)
     if (area) { index = area.end; continue }

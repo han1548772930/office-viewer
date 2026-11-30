@@ -58,7 +58,7 @@ test.each(['inputCopies','inputBytes','outputCopies','outputBytes','controlDtoCo
   assert.equal(readResult(packet,{requestId:'request',documentId:'book',modelRevision:4},control,input,estimateTaskMemory(input),2),null)
 })
 test('actual client dispatches the nonnumeric task, detaches all four inputs and accepts a matching one-use result', async () => {
-  const worker=new WorkerFixture(), client=new OfficeComputeClient({workerFactory:()=>worker}), input=task()
+  const worker=new WorkerFixture(), client=new OfficeComputeClient({wasmModuleUrl: new URL('../../../public/compute/office_compute.js', import.meta.url).href, workerFactory:()=>worker}), input=task()
   try {
     const job=client.submit(input,{documentId:'book',modelRevision:4,ownership:'transfer'}); worker.ready()
     assert.equal(input.ranges.buffer.byteLength,0); assert.equal(input.positions.buffer.byteLength,0)
@@ -69,7 +69,7 @@ test('actual client dispatches the nonnumeric task, detaches all four inputs and
   } finally {client.dispose()}
 })
 test.each(['abort','revision','close'])('actual queued client rejects %s and never accepts a stale bulk result', async reason => {
-  const worker=new WorkerFixture(), client=new OfficeComputeClient({workerFactory:()=>worker}), controller=new AbortController()
+  const worker=new WorkerFixture(), client=new OfficeComputeClient({wasmModuleUrl: new URL('../../../public/compute/office_compute.js', import.meta.url).href, workerFactory:()=>worker}), controller=new AbortController()
   try {
     const job=client.submit(task(),{documentId:'book',modelRevision:4,ownership:'transfer',signal:controller.signal})
     if(reason==='abort')controller.abort(); if(reason==='revision')client.setDocumentRevision('book',5); if(reason==='close')client.forgetDocument('book')

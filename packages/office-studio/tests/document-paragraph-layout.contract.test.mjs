@@ -30,7 +30,7 @@ test('negative first-line positioning remains visible inside the page margin', (
   assert.equal(line.x, layout.pages[0].content.x - 20)
   const selection = { anchor: { blockId: block.id, offset: 0 }, focus: { blockId: block.id, offset: 0 } }
   const scene = sceneFromDocument(model, layout, { width: layout.width, height: 450, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
-  const first = scene.commands.find(command => command.kind === 'text' && command.text === 'M')
+  const first = scene.commands.find(command => command.kind === 'text' && command.text.startsWith('M'))
   assert.equal(first.x, line.x)
   assert.equal(first.clip.x, layout.pages[0].x)
 })

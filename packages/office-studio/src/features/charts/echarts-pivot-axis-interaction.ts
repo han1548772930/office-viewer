@@ -3,6 +3,7 @@ import type { RenderRect } from '../../rendering/contracts.ts'
 import type { ChartVector } from './chart-geometry.ts'
 import { readPivotChartAxisLabelInfo, type PivotChartCategoryLabelInfo } from './chart-pivot-axis-layout.ts'
 import { transformedBounds } from './echarts-element-interaction.ts'
+import { chartGraphicElements } from './echarts-graphic-elements'
 
 type PaintedElement = ReturnType<ReturnType<ECharts['getZr']>['storage']['getDisplayList']>[number]
 export interface PivotChartCanvasAxisTarget { key: string; label: PivotChartCategoryLabelInfo; bounds: RenderRect }
@@ -19,8 +20,7 @@ export function pivotChartAxisGraphicLabels(option: EChartsOption): Map<string, 
       visit(element?.children)
     }
   }
-  if (Array.isArray(option.graphic)) for (const graphic of option.graphic) visit(graphic.elements)
-  else visit(option.graphic?.elements)
+  visit(chartGraphicElements(option))
   return labels
 }
 
@@ -28,7 +28,10 @@ export function pivotChartAxisGraphicLabels(option: EChartsOption): Map<string, 
 export class ChartNativePivotAxisIndex {
   private readonly descriptors = new WeakMap<object, PivotChartCategoryLabelInfo>()
   private readonly targets = new Map<string, PivotChartCanvasAxisTarget>()
-  constructor(private readonly instance: ECharts, labels: ReadonlyMap<string, PivotChartCategoryLabelInfo>, width: number, height: number) {
+  private readonly instance: ECharts;
+  constructor(instance: ECharts, labels: ReadonlyMap<string, PivotChartCategoryLabelInfo>, width: number, height: number) {
+    this.instance = instance;
+    
     for (const root of instance.getZr().storage.getRoots()) root.traverse(element => {
       const label = labels.get(String(element.id))
       if (label) this.descriptors.set(element, label)
@@ -59,7 +62,7 @@ export class ChartNativePivotAxisIndex {
   }
   hit(point?: ChartVector): PivotChartCanvasAxisTarget | undefined {
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return undefined
-    const painted = this.instance.getZr().findHover(point.x, point.y).topTarget
+    const painted = this.instance.getZr().findHover(point.x, point.y)?.topTarget
     const label = painted && this.descriptor(painted)
     return label && this.targets.get(label.key)
   }

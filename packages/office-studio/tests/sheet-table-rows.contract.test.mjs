@@ -1,3 +1,4 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import assert from 'node:assert/strict'
 import { beforeAll, afterAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -115,22 +116,22 @@ test('the public calculated config validates identities/flags and rejects ambigu
   assert.throws(() => prepareSheetTableCalculatedColumn(sample(), { ...target, calculatedColumn: { columnId: 'missing', formula: '=1' } }))
 })
 
-let server, api
-beforeAll(async () => {
+let server, api, formulaRecalculationOptions
+beforeAll(async () => { formulaRecalculationOptions = await nodeComputeWorkerOptions();
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
 function host(model = sample()) {
-  const studio = new api.OfficeStudio({ workbook: model }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), sheet = book.getActiveSheet(), table = sheet.getTableById('orders')
+  const studio = new api.OfficeStudio({ workbook: model, formulaRecalculationOptions }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), sheet = book.getActiveSheet(), table = sheet.getTableById('orders')
   return { studio, book, sheet, table, model: () => studio.getWorkbookModel(model.id), history: () => { const state = studio.editor.history.units[model.id]; return { undo: state.undo.length, redo: state.redo.length } } }
 }
 
-test('row Facade commands commit one undo entry and preserve stable identities, filter visibility and save/reopen state', () => {
+test('row Facade commands commit one undo entry and preserve stable identities, filter visibility and save/reopen state', async () => {
   const state = host()
   try {
     const before = cloneModel(state.model()), depth = state.history()
-    state.table.insertRowsAt(4, 2)
+    state.table.insertRowsAt(4, 2); await state.book.waitForCalculation()
     const after = cloneModel(state.model()); assert.equal(state.history().undo, depth.undo + 1)
     assert.deepEqual(after.tables[0].autoFilter.filteredRows, [4, 5, 6]); assert.equal(after.sheets[0].cells['4:3'].value, 0)
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'rows-reopened' }, false)
@@ -164,11 +165,11 @@ test('first-data insertion and deletion preserve the calculated A1 base for a la
   }
 })
 
-test('fixed Worksheet setTableColumnFormula fills data rows only and ordinary public config uses the same one-history chain', () => {
+test('fixed Worksheet setTableColumnFormula fills data rows only and ordinary public config uses the same one-history chain', async () => {
   const state = host()
   try {
     const before = cloneModel(state.model()), history = state.history()
-    assert.equal(state.sheet.setTableColumnFormula('orders', 'double', '[@Input]*3'), true)
+    assert.equal(state.sheet.setTableColumnFormula('orders', 'double', '[@Input]*3'), true); await state.book.waitForCalculation()
     const after = state.model(); assert.equal(state.history().undo, history.undo + 1)
     assert.equal(after.tables[0].columns[1].formula, '=[@Input]*3')
     assert.equal(after.sheets[0].cells['3:3'].formula, '=Orders[[#This Row],[Input]]*3'); assert.equal(after.sheets[0].cells['3:3'].value, 30)
@@ -273,13 +274,13 @@ test('STOP validation is checked on calculated fill and inserted formula cells b
   }
 })
 
-test('calculated-column permission checks allow editable data columns beside protected peer columns and still require complete table visibility', () => {
+test('calculated-column permission checks allow editable data columns beside protected peer columns and still require complete table visibility', async () => {
   const model = sample()
   model.sheets[0].rangeProtectionRules = [{ id: 'peer', permissionId: 'peer', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe',
     viewState: 'othersCanView', ranges: [{ startRow: 3, endRow: 4, startCol: 2, endCol: 2 }] }]
   const state = host(model)
   try {
-    assert.equal(state.sheet.setTableColumnFormula('orders', 'double', '=5'), true)
+    assert.equal(state.sheet.setTableColumnFormula('orders', 'double', '=5'), true); await state.book.waitForCalculation()
     assert.equal(state.model().sheets[0].cells['3:3'].value, 5); assert.equal(state.model().sheets[0].cells['3:2'].value, 10)
     const before = cloneModel(state.model()); assert.throws(() => state.table.setColumnFormula('input', '=1'), /保护/); assert.deepEqual(state.model(), before)
   } finally { state.studio.dispose() }

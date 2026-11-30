@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, useId } from 'vue'
 import { Button, ColorPicker, FormItem, Input, InputNumber, Select, theme } from 'antdv-next'
 import { SHEET_RANGE_THEME_SECTIONS, type SheetRangeThemeSection, type SheetRangeThemeStyle } from '../../domain/model.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
@@ -12,6 +12,7 @@ const props = defineProps<{ modelValue: SheetRangeThemeStyle }>()
 const emit = defineEmits<{ 'update:modelValue': [value: SheetRangeThemeStyle]; error: [message: string] }>()
 const tr = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
+const controlId = `range-theme-editor-${useId()}`
 const section = ref<SheetRangeThemeSection>('wholeStyle'), borderEdge = ref<SheetRangeThemeBorderEdge>('top')
 type Field = typeof SHEET_RANGE_THEME_EDITOR_FIELDS[number]
 const sections = computed(() => SHEET_RANGE_THEME_SECTIONS.map(value => ({ value,
@@ -68,27 +69,27 @@ function setBorder(property: 'style' | 'color', next: unknown): void {
 <template>
   <div data-sheet-range-theme-style-editor>
     <div :style="{ display: 'flex', alignItems: 'end', gap: `${token.marginSM}px` }">
-      <FormItem name="section" :label="tr('sheet.range-theme.section', '样式区段')" :style="{ flex: 1 }">
-        <Select v-model:value="section" :options="sections" :aria-label="tr('sheet.range-theme.section', '样式区段')" />
+      <FormItem name="section" :label="tr('sheet.range-theme.section', '样式区段')" :html-for="`${controlId}-section`" :style="{ flex: 1 }">
+        <Select :id="`${controlId}-section`" v-model:value="section" :options="sections" :aria-label="tr('sheet.range-theme.section', '样式区段')" />
       </FormItem>
       <FormItem><Button @click="update(() => resetSheetRangeThemeEditorSection(modelValue, section))">{{ tr('sheet.range-theme.clear-section', '清空区段') }}</Button></FormItem>
     </div>
     <p :style="{ color: token.colorTextSecondary }">{{ tr('sheet.range-theme.inherit-description', '继承会移除当前区段的该项设置；无颜色、关闭和无边框会覆盖较低区段的对应设置。') }}</p>
     <div :style="{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: `0 ${token.marginSM}px` }">
-      <FormItem v-for="field in SHEET_RANGE_THEME_EDITOR_FIELDS" :key="`${section}:${field.property}`" :name="[section, ...field.property.split('.')]" :label="label(field)">
-        <Input v-if="field.kind === 'text'" :value="textValue(field)" :aria-label="label(field)" :placeholder="inherit" allow-clear @update:value="setField(field, $event)" />
-        <InputNumber v-else-if="field.kind === 'number'" :value="numberValue(field)" :min="field.min" :max="field.max" :aria-label="label(field)" :placeholder="inherit" :style="{ width: '100%' }" @update:value="setField(field, $event)" />
-        <Select v-else-if="field.kind === 'toggle'" :value="toggleValue(field)" :options="toggleOptions" :aria-label="label(field)" @update:value="setToggle(field, $event)" />
-        <Select v-else-if="field.kind === 'enum'" :value="textValue(field) || undefined" :options="options(field)" :placeholder="inherit" allow-clear :aria-label="label(field)" @update:value="setField(field, $event)" />
+      <FormItem v-for="field in SHEET_RANGE_THEME_EDITOR_FIELDS" :key="`${section}:${field.property}`" :name="[section, ...field.property.split('.')]" :label="field.kind === 'color' ? `${label(field)} ${tr('sheet.range-theme.mode', '模式')}` : label(field)" :html-for="`${controlId}-${section}-${field.property}`">
+        <Input v-if="field.kind === 'text'" :id="`${controlId}-${section}-${field.property}`" :value="textValue(field)" :aria-label="label(field)" :placeholder="inherit" allow-clear @update:value="setField(field, $event)" />
+        <InputNumber v-else-if="field.kind === 'number'" :id="`${controlId}-${section}-${field.property}`" :value="numberValue(field)" :min="field.min" :max="field.max" :aria-label="label(field)" :placeholder="inherit" :style="{ width: '100%' }" @update:value="setField(field, $event)" />
+        <Select v-else-if="field.kind === 'toggle'" :id="`${controlId}-${section}-${field.property}`" :value="toggleValue(field)" :options="toggleOptions" :aria-label="label(field)" @update:value="setToggle(field, $event)" />
+        <Select v-else-if="field.kind === 'enum'" :id="`${controlId}-${section}-${field.property}`" :value="textValue(field) || undefined" :options="options(field)" :placeholder="inherit" allow-clear :aria-label="label(field)" @update:value="setField(field, $event)" />
         <div v-else :style="{ display: 'flex', gap: `${token.marginXS}px` }">
-          <Select :value="colorMode(field)" :options="colorOptions" :aria-label="`${label(field)} ${tr('sheet.range-theme.mode', '模式')}`" :style="{ flex: 1 }" @update:value="setColorMode(field, $event)" />
+          <Select :id="`${controlId}-${section}-${field.property}`" :value="colorMode(field)" :options="colorOptions" :aria-label="`${label(field)} ${tr('sheet.range-theme.mode', '模式')}`" :style="{ flex: 1 }" @update:value="setColorMode(field, $event)" />
           <ColorPicker v-if="colorMode(field) === 'custom'" :value="textValue(field)" value-format="rgb" format="hex" show-text allow-clear :aria-label="label(field)" @update:value="setField(field, $event)" @clear="setField(field, null)" />
         </div>
       </FormItem>
     </div>
     <div :style="{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: `${token.marginSM}px` }" data-sheet-range-theme-border-fields>
-      <FormItem name="borderEdge" :label="tr('sheet.range-theme.border-edge', '边框位置')"><Select v-model:value="borderEdge" :options="borderEdges" :aria-label="tr('sheet.range-theme.border-edge', '边框位置')" /></FormItem>
-      <FormItem :name="[section, 'border', borderEdge, 'style']" :label="tr('sheet.range-theme.border-style', '边框线型')"><Select :value="borderStyle" :options="borderStyles" :aria-label="tr('sheet.range-theme.border-style', '边框线型')" @update:value="setBorder('style', $event)" /></FormItem>
+      <FormItem name="borderEdge" :label="tr('sheet.range-theme.border-edge', '边框位置')" :html-for="`${controlId}-border-edge`"><Select :id="`${controlId}-border-edge`" v-model:value="borderEdge" :options="borderEdges" :aria-label="tr('sheet.range-theme.border-edge', '边框位置')" /></FormItem>
+      <FormItem :name="[section, 'border', borderEdge, 'style']" :label="tr('sheet.range-theme.border-style', '边框线型')" :html-for="`${controlId}-border-style`"><Select :id="`${controlId}-border-style`" :value="borderStyle" :options="borderStyles" :aria-label="tr('sheet.range-theme.border-style', '边框线型')" @update:value="setBorder('style', $event)" /></FormItem>
       <FormItem :name="[section, 'border', borderEdge, 'color']" :label="tr('sheet.range-theme.border-color', '边框颜色')"><ColorPicker :value="borderColor" value-format="rgb" format="hex" show-text allow-clear :disabled="!borderObject" :aria-label="tr('sheet.range-theme.border-color', '边框颜色')" @update:value="setBorder('color', $event)" @clear="setBorder('color', undefined)" /></FormItem>
     </div>
   </div>

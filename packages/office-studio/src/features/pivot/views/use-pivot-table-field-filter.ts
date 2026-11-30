@@ -152,8 +152,8 @@ export function usePivotTableFieldFilter(options: PivotTableFieldFilterOptions) 
     () => options.panelDraft, () => options.owner, () => options.sourceReady,
     () => options.panelDraft ? pivotTableFieldFilterPanelSignature(options.panelDraft) : '',
     () => options.studio?.currentUserId, () => options.studio?.activeWorkbookId, () => options.studio?.editor.state.activeKind,
-    () => options.studio?.getWorkbookModel(options.unitId)?.activeSheetId,
-    () => options.studio?.getWorkbookModel(options.unitId) ? options.studio.editor.history.captureSavepoint(options.unitId!).generation : -1],
+    () => options.unitId ? options.studio?.getWorkbookModel(options.unitId)?.activeSheetId : undefined,
+    () => options.unitId && options.studio?.getWorkbookModel(options.unitId) ? options.studio.editor.history.captureSavepoint(options.unitId!).generation : -1],
     synchronize, { flush: 'sync' })
   watch(() => options.studio, (studio, _previous, onCleanup) => {
     if (!studio) return

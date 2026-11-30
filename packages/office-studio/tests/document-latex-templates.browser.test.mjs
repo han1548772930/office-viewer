@@ -11,16 +11,16 @@ const fixturePath = '/__document-latex-templates-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-latex.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-latex-templates-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,14 +28,14 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture); await page.waitForFunction(() => window.documentLatexFixture.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const source = () => page.getByRole('textbox', { name: 'LaTeX 源码', exact: true })
 const panel = () => page.getByRole('dialog', { name: '编辑 LaTeX 公式', exact: true })
-const apply = () => panel().getByRole('button', { name: '应用', exact: true })
-const cancel = () => panel().getByRole('button', { name: '取消', exact: true })
-const formulaTab = () => page.getByRole('tab', { name: '公式', exact: true })
+const apply = () => panel().getByRole('button', { name: /^应\s*用$/ })
+const cancel = () => panel().getByRole('button', { name: /^取\s*消$/ })
+const formulaTab = () => page.getByRole('tab', { name: /^公\s*式$/ })
 const roots = () => page.locator('[data-ribbon-item^="docs-latex-ui.ribbon.menu."]:visible')
 const root = category => page.locator('[data-ribbon-item="docs-latex-ui.ribbon.menu.' + category + '"]:visible').getByRole('button').first()
 const popup = () => page.locator('.ribbon-component-popup:visible')
@@ -44,18 +44,18 @@ const sourceRange = () => source().evaluate(element => [element.selectionStart, 
 async function selectSource(start = 0, end) { await source().evaluate((element, range) => { element.focus(); element.setSelectionRange(range.start, range.end ?? element.value.length) }, { start, end }) }
 async function editFormula(id = 'p', host) {
   const point = await page.evaluate(({ id, host }) => window.documentLatexFixture.point(id, 0.5, host), { id, host })
-  await page.mouse.click(point.x, point.y, { clickCount: 2 }); await expect(source()).toBeFocused()
+  await page.mouse.click(point.x, point.y, { clickCount: 2 }); await expect(source(), `Formula editor for ${id} in ${host?.kind ?? 'body'}`).toBeFocused()
 }
 
 test('opening the formula editor activates all 11 contextual roots and closing restores the previous tab', async () => {
   await expect(formulaTab()).toHaveCount(0)
-  await page.getByRole('tab', { name: '插入', exact: true }).click(); await editFormula()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click(); await editFormula()
   await expect(formulaTab()).toHaveAttribute('aria-selected', 'true'); await expect(roots()).toHaveCount(11)
   assert.deepEqual(await roots().evaluateAll(elements => elements.map(element => element.dataset.ribbonItem)), [
     'fractions', 'scripts', 'radicals', 'integrals', 'large-operators', 'brackets', 'functions', 'accents', 'limits-logarithms', 'operators', 'matrices',
   ].map(category => 'docs-latex-ui.ribbon.menu.' + category))
   await cancel().click(); await expect(formulaTab()).toHaveCount(0)
-  await expect(page.getByRole('tab', { name: '插入', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: /^插\s*入$/ })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
 })
 
@@ -142,7 +142,7 @@ test('table, header and note Canvas hosts apply template drafts to stable formul
   for (const target of [{ id: 'cell-p' }, { id: 'header-p', host: header }, { id: 'note-p', host: note }]) {
     if (target.host) await page.evaluate(target => window.documentLatexFixture.select(target.id, 0, 1, target.host), target)
     await editFormula(target.id, target.host)
-    const original = await source().inputValue(), originalId = (await formulas(target.host)).find(item => item.blockId === target.id).rangeId
+    const original = await source().inputValue(), originalId = (await formulas(target.host)).find(item => item.blockId === target.id || target.host?.kind === 'note' && target.id === 'note-p').rangeId
     await selectSource(); assert.equal(await page.evaluate(() => window.documentLatexFixture.insertTemplate('radical-square')), true)
     const next = '\\sqrt{' + original + '}'
     await expect(source()).toHaveValue(next); await apply().click(); await expect(panel()).toBeHidden()

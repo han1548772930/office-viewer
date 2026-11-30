@@ -10,7 +10,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-element-direct-editing.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -59,11 +59,14 @@ async function choose(key, label) {
   await menu().locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
 }
 async function apply() {
+  const revision = (await state()).revision
   const button = menu().getByRole('button', { name: '应用图表元素修改', exact: true })
   await expect(button).toBeEnabled(); await button.click()
-  await page.waitForFunction(() => window.chartObjectFixture.state().pendingAuthors === 0
-    && document.querySelector('.chart-hitbox[data-chart-id="native-object"]')?.getAttribute('aria-busy') === 'false')
+  await page.waitForFunction(revision => window.chartObjectFixture.state().revision > revision && window.chartObjectFixture.state().pendingAuthors === 0
+    && document.querySelector('.chart-hitbox[data-chart-id="native-object"]')?.getAttribute('aria-busy') === 'false', revision)
   await frames()
+  await expect(hitbox()).toHaveAttribute('data-rendered', 'true')
+  await expect(hitbox()).toHaveAttribute('data-compute-revision', String((await state()).revision))
 }
 
 test('a measured Canvas axis title opens its Ant input and one scoped Apply follows canonical history/save/reopen', async () => {

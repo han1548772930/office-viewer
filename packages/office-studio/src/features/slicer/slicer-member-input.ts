@@ -23,9 +23,15 @@ export class SlicerMemberInputBuilder {
   private position = 0
   private finished = false
 
-  constructor(readonly rowCount: number, private readonly options: SlicerMemberInputOptions,
-    private readonly memoryBudgetBytes = COMPUTE_LIMITS.defaultMemoryBudget,
-    private readonly reserveMemory?: (estimatedPeakBytes: number) => void) {
+  readonly rowCount: number;
+  private readonly options: SlicerMemberInputOptions;
+  private readonly memoryBudgetBytes: number;
+  private readonly reserveMemory?: (estimatedPeakBytes: number) => void;
+  constructor(rowCount: number, options: SlicerMemberInputOptions,
+    memoryBudgetBytes = COMPUTE_LIMITS.defaultMemoryBudget,
+    reserveMemory?: (estimatedPeakBytes: number) => void) {
+    this.rowCount = rowCount; this.options = options; this.memoryBudgetBytes = memoryBudgetBytes; this.reserveMemory = reserveMemory;
+    
     if (!Number.isSafeInteger(rowCount) || rowCount < 0 || rowCount > COMPUTE_LIMITS.maxRows
       || !Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes <= 0 || memoryBudgetBytes > 0xffff_ffff) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '切片器来源行数或内存预算无效')

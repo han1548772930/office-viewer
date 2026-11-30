@@ -200,7 +200,7 @@ test('bounded sample options retain direct access to a valid sample beyond the l
 test('settings deletion of a sample override survives actual series collection replacement and calendar box ordering preserves sample identities', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0], table = [['First samples'], ...samples.map(value => [value])]
   sheet.cells = Object.fromEntries(table.flatMap((row, r) => row.map((value, c) => [r + ':' + c, createCell(r, c, value)])))
-  const model = createChart(workbook, sheet.id, { type: 'boxplot', source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: samples.length, endCol: 0 } },
+  const model = createChart(workbook, sheet.id, { type: 'boxplot', position: { x: 0, y: 0 }, size: { width: 520, height: 360 }, source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: samples.length, endCol: 0 } },
     valueFields: [0], size: { width: 560, height: 400 }, position: { x: 90, y: 70 }, legend: { visible: false, position: 'bottom' },
     options: { boxplot: { quartileMethod: 'inclusive', whiskerMethod: 'iqr' }, series: { 0: { color: 'green', dataPoints: { 0: pointPaint[0], 13: pointPaint[13] } } } } })
   const before = structuredClone(model), draft = createChartSettingsDraft(model)
@@ -237,7 +237,7 @@ test('fixed defaults use half medians and full-sample whiskers without activatin
 test('Boxplot controls resolve legacy IQR inheritance and independent resets through the real settings merge without losing sample author styles', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0], table = [['First samples'], ...samples.map(value => [value])]
   sheet.cells = Object.fromEntries(table.flatMap((row, r) => row.map((value, c) => [r + ':' + c, createCell(r, c, value)])))
-  const model = createChart(workbook, sheet.id, { type: 'boxplot', source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: samples.length, endCol: 0 } },
+  const model = createChart(workbook, sheet.id, { type: 'boxplot', position: { x: 0, y: 0 }, size: { width: 520, height: 360 }, source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: samples.length, endCol: 0 } },
     valueFields: [0], options: { boxplot: { quartileMethod: 'inclusive', whiskerMethod: 'iqr', whiskerMultiplier: 2, showOutliers: false },
       series: { 0: { color: 'green', dataPoints: { 0: pointPaint[0], 13: pointPaint[13] } } } } })
   const before = structuredClone(model), draft = createChartSettingsDraft(model), controls = chartTypeSettingsControls(draft.config)

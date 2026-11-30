@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Alert, Button, Form, FormItem, Modal, Select, theme } from 'antdv-next'
-import { computed, nextTick, onScopeDispose, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, useId, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { SheetSlicerCacheOptions } from '../../domain/model.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from './slicer-panel-owner.ts'
@@ -10,6 +10,7 @@ import { useSlicerCacheOptions } from './use-slicer-cache-options.ts'
 const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; slicerId: string }>()
 const emit = defineEmits<{ 'update:open': [open: boolean]; changed: [slicerId: string] }>()
 const { token } = theme.useToken()
+const controlId = `slicer-cache-options-${useId()}`
 const appearance = computed(() => ({ '--slicer-cache-text': token.value.colorText, '--slicer-cache-muted': token.value.colorTextSecondary }))
 let focusGeneration = 0, returnFocus: { element: HTMLElement; owner: SlicerPanelOwner } | undefined
 const controls = useSlicerCacheOptions({
@@ -47,17 +48,17 @@ function value(key: keyof SheetSlicerCacheOptions): string { const current = con
       <p class="slicer-cache-note">这些设置会同步到使用同一来源字段的切片器，保留当前筛选和报表连接。</p>
       <Alert v-if="controls.stale.value" title="排序设置已过期，请重新读取后再保存。" type="warning" show-icon />
       <Alert v-else-if="controls.snapshot.value && !controls.canConfigure.value" title="当前用户没有修改这些设置的权限。" type="info" show-icon />
-      <FormItem label="成员排序"><Select :value="value('sortOrder')" :options="sortOptions" aria-label="切片器成员排序" :disabled="disabled" @change="controls.set('sortOrder', $event)" /></FormItem>
-      <FormItem label="月份和星期自定义列表"><Select :value="value('customListSort')" :options="booleanOptions" aria-label="切片器自定义列表排序" :disabled="disabled" @change="controls.set('customListSort', $event)" /></FormItem>
-      <FormItem label="无数据项显示"><Select :value="value('crossFilter')" :options="crossOptions" aria-label="切片器无数据项显示" :disabled="disabled" @change="controls.set('crossFilter', $event)" /></FormItem>
-      <FormItem label="隐藏无数据项"><Select :value="value('hideItemsWithNoData')" :options="booleanOptions" aria-label="切片器隐藏无数据项" :disabled="disabled || controls.draft.value.crossFilter === 'none'" @change="controls.set('hideItemsWithNoData', $event)" /></FormItem>
+      <FormItem label="切片器成员排序" :html-for="`${controlId}-sort`"><Select :id="`${controlId}-sort`" :value="value('sortOrder')" :options="sortOptions" aria-label="切片器成员排序" :disabled="disabled" @change="controls.set('sortOrder', $event)" /></FormItem>
+      <FormItem label="切片器自定义列表排序" :html-for="`${controlId}-custom-list`"><Select :id="`${controlId}-custom-list`" :value="value('customListSort')" :options="booleanOptions" aria-label="切片器自定义列表排序" :disabled="disabled" @change="controls.set('customListSort', $event)" /></FormItem>
+      <FormItem label="切片器无数据项显示" :html-for="`${controlId}-cross`"><Select :id="`${controlId}-cross`" :value="value('crossFilter')" :options="crossOptions" aria-label="切片器无数据项显示" :disabled="disabled" @change="controls.set('crossFilter', $event)" /></FormItem>
+      <FormItem label="切片器隐藏无数据项" :html-for="`${controlId}-hide`"><Select :id="`${controlId}-hide`" :value="value('hideItemsWithNoData')" :options="booleanOptions" aria-label="切片器隐藏无数据项" :disabled="disabled || controls.draft.value.crossFilter === 'none'" @change="controls.set('hideItemsWithNoData', $event)" /></FormItem>
       <p v-if="controls.draft.value.crossFilter === 'none'" class="slicer-cache-note">不标记无数据项时，所有成员均可用；已有隐藏设置会保留。</p>
       <Alert v-if="controls.error.value" :title="controls.error.value" type="error" show-icon />
       <div class="slicer-cache-actions">
         <Button html-type="button" :disabled="controls.busy.value" @click="controls.read">重新读取</Button>
         <Button html-type="button" :disabled="disabled" @click="controls.reset">文档默认值</Button><span />
         <Button html-type="button" @click="controls.close">取消</Button>
-        <Button html-type="button" type="primary" :loading="controls.busy.value" :disabled="disabled || !controls.dirty.value" @click="controls.apply">确定</Button>
+        <Button html-type="button" type="primary" aria-label="确定" :loading="controls.busy.value" :disabled="disabled || !controls.dirty.value" @click="controls.apply">确定</Button>
       </div>
     </Form>
   </Modal>

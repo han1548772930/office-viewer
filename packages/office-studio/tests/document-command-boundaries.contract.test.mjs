@@ -116,12 +116,15 @@ test('replacement through a next-paragraph offset-zero boundary still preserves 
   assert.deepEqual(model.blocks.map((block) => [block.id, block.runs.map((run) => run.text).join('')]), [['one', 'AlXBeta'], ['three', 'Gamma']])
 })
 
-test('a replacement that relocates the boundary paragraph cannot bypass its content controls', () => {
+test('a replacement at a locked boundary relocates the unchanged protected content and retains its lock', () => {
   const model = documentWith([paragraph('one', 'Alpha'), paragraph('two', 'Beta')])
   model.contentControls = [{ id: 'boundary-control', type: 'text', blockId: 'two', startOffset: 0, endOffset: 4, lock: 'sdtContentLocked' }]
-  const before = structuredClone(model)
-  assert.throws(() => commands.executeDocumentCommand(model, selection('one', 2, 'two', 0), { id: 'doc.command.insert-text', text: 'X' }), /content control paragraphs/)
-  assert.deepEqual(model, before)
+  commands.executeDocumentCommand(model, selection('one', 2, 'two', 0), { id: 'doc.command.insert-text', text: 'X' })
+  assert.equal(model.blocks[0].runs.map(run => run.text).join(''), 'AlXBeta')
+  assert.deepEqual(model.contentControls.map(control => [control.blockId, control.startOffset, control.endOffset, control.lock]), [['one', 3, 7, 'sdtContentLocked']])
+  const relocated = structuredClone(model)
+  assert.throws(() => commands.executeDocumentCommand(model, selection('one', 4, 'one', 5), { id: 'doc.command.insert-text', text: 'X' }), /locked/)
+  assert.deepEqual(model, relocated)
 })
 
 test('section and column breaks split selected text into undoable body markers', () => {
@@ -235,7 +238,7 @@ test('paragraph range commands replay through the shared document history and re
 test('applying an existing character format or formatting only a paragraph break preserves run identities', () => {
   const model = documentWith([paragraph('one', 'Alpha'), paragraph('two', 'Beta')])
   const before = structuredClone(model)
-  commands.executeDocumentCommand(model, selection('one', 1, 'one', 4), { id: 'doc.command.format-text', patch: { bold: false, fontFamily: 'Arial' } })
+  commands.executeDocumentCommand(model, selection('one', 1, 'one', 4), { id: 'doc.command.format-text', patch: { bold: false, fontFamily: model.blocks[0].runs[0].fontFamily } })
   assert.deepEqual(model, before)
   commands.executeDocumentCommand(model, selection('one', 5, 'two', 0), { id: 'doc.command.format-text', patch: { bold: true } })
   assert.deepEqual(model, before)

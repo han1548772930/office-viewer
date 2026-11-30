@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createServer } from 'vite'
@@ -10,9 +11,9 @@ test('reset a sparse selection without affecting other color, other ranges, or c
   const sheet = workbook.sheets[0]
   for (const row of [0, 1, 3]) {
     const cell = createCell(row, 0, 'kept')
-    cell.style.font.color = '#123456'
-    cell.style.font.bold = true
-    cell.style.fill = '#ffffff'
+    setSheetCellStyleProperties(cell, { font: { color: '#123456' } })
+    setSheetCellStyleProperties(cell, { font: { bold: true } })
+    setSheetCellStyleProperties(cell, { fill: '#ffffff' })
     sheet.cells[`${row}:0`] = cell
   }
   const ranges = [0, 3].map(row => ({ startRow: row, endRow: row, startCol: 0, endCol: 16383 }))

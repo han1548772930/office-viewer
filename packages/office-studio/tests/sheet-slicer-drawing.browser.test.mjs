@@ -10,7 +10,8 @@ let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+    cacheDir: 'node_modules/.vite-drawing/sheet-slicer-drawing',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
@@ -56,16 +57,17 @@ async function drag(start, end, cancel = false) {
 
 test('Ant item pointer Ctrl and Shift apply filters without replacing the shared drawing selection', async () => {
   const before = await state()
+  const values = before.controls.find(control => control.model.id === 's').items
   await clickControl('s', 'item', 0); await waitHistory(before.history.undo + 1)
-  assert.deepEqual(owner(await state(), 's').selectedItems, ['North'])
+  assert.deepEqual(owner(await state(), 's').selectedItems, values.slice(0, 1))
   await clickControl('s', 'item', 1, 'Control'); await waitHistory(before.history.undo + 2)
-  assert.deepEqual(owner(await state(), 's').selectedItems, ['North', 'South'])
+  assert.deepEqual(owner(await state(), 's').selectedItems, values.slice(0, 2))
   await clickControl('s', 'item', 3, 'Shift'); await waitHistory(before.history.undo + 3)
   const after = await state()
-  assert.deepEqual(owner(after, 's').selectedItems, ['South', 'Region 03', 'Region 04'])
+  assert.deepEqual(owner(after, 's').selectedItems, values.slice(1, 4))
   assert.deepEqual(after.selection, [{ kind: 'slicer', id: 's' }])
   assert.deepEqual(geometry(after, 'slicer', 's'), geometry(before, 'slicer', 's'))
-  assert.equal(after.commands.filter(command => command.id === 'sheet.command.set-slicer-items').length, 3)
+  assert.equal(after.commands.filter(command => command.id === 'sheet.command.set-slicer-item-states').length, 3)
 })
 
 test('outer keys move the slicer while Enter switches to content navigation and Escape restores outer keys', async () => {
@@ -76,7 +78,7 @@ test('outer keys move the slicer while Enter switches to content navigation and 
   await grid().press('Enter'); await grid().press('ArrowDown')
   assert.equal((await state()).history.undo, moved.history.undo)
   await grid().press('Space'); await waitHistory(moved.history.undo + 1)
-  const filtered = await state(); assert.deepEqual(owner(filtered, 's').selectedItems, ['South'])
+  const filtered = await state(); assert.deepEqual(owner(filtered, 's').selectedItems, [before.controls.find(control => control.model.id === 's').items[1]])
   assert.deepEqual(geometry(filtered, 'slicer', 's'), geometry(moved, 'slicer', 's'))
   await grid().press('Escape'); await grid().press('ArrowRight'); await waitHistory(filtered.history.undo + 1)
   near(geometry(await state(), 'slicer', 's').matrix.e, geometry(filtered, 'slicer', 's').matrix.e + 1)
@@ -87,10 +89,11 @@ test('Ant multi-select and keyboard item activation share native filter and clea
   await clickControl('s', 'multiSelect'); assert.equal((await state()).history.undo, before.history.undo)
   const south = page.locator('[data-slicer-id="s"] [data-slicer-control="item"][data-slicer-index="1"]').first()
   await south.focus(); await south.press('Enter'); await waitHistory(before.history.undo + 1)
-  assert.deepEqual(owner(await state(), 's').selectedItems, ['North', 'South'])
+  const expected = before.controls.find(control => control.model.id === 's').items.slice(0, 2)
+  assert.deepEqual(owner(await state(), 's').selectedItems, expected)
   await clickControl('s', 'clear'); await waitHistory(before.history.undo + 2)
   const cleared = await state(); assert.equal(owner(cleared, 's').selectedItems, undefined)
-  await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual(owner(await state(), 's').selectedItems, ['North', 'South'])
+  await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual(owner(await state(), 's').selectedItems, expected)
 })
 
 test('a rotated timeline level menu commits one native entry and preserves affine geometry across undo and reopen', async () => {
@@ -104,7 +107,7 @@ test('a rotated timeline level menu commits one native entry and preserves affin
   assert.deepEqual(geometry(after, 'timeline', 't'), geometry(before, 'timeline', 't')); await expect(grid()).toBeFocused()
   await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.sheetDrawingFixture.redo()); await page.evaluate(() => window.sheetDrawingFixture.reopen())
-  assert.deepEqual((await state()).model, after.model)
+  assert.deepEqual((await state()).model, { ...after.model, modified: false })
 })
 
 test('timeline popups inherit theme, close outside the Canvas and restore Canvas focus only for Escape', async () => {
@@ -174,7 +177,7 @@ for (const steering of ['sheet', 'user', 'model', 'viewport']) test(`a native it
   else await page.evaluate(() => window.sheetDrawingFixture.zoom(125))
   const afterSteering = await state(); await page.mouse.up()
   assert.deepEqual((await state()).model, afterSteering.model); assert.equal((await state()).history.undo, afterSteering.history.undo)
-  assert.equal((await state()).commands.filter(command => command.id === 'sheet.command.set-slicer-items').length, 0)
+  assert.equal((await state()).commands.filter(command => command.id === 'sheet.command.set-slicer-item-states').length, 0)
 })
 
 test('a stale open timeline menu closes when the model changes and cannot replay its old grain command', async () => {

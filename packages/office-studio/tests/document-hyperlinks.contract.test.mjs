@@ -20,7 +20,9 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
+const scalarSelection = selection => ({ anchor: scalarPoint(selection.anchor), focus: scalarPoint(selection.focus) })
+const scalarPoint = point => Object.fromEntries(Object.entries(point).filter(([, value]) => value !== undefined))
 const range = (blockId, start = 0, end = start) => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })
 const paragraph = (id, text) => ({ ...modelUtils.createParagraph(text), id })
 const history = (studio, id) => studio.editor.history.units[id]?.undo.length ?? 0
@@ -62,7 +64,7 @@ test('the registered add command links the real half-open selection without chan
   const selected = range('p', 1, 3)
   assert.equal(document.executeCommand({ id: 'docs.command.add-hyper-link', payload: 'example.org' }, selected).changed, true)
   const link = links(document)[0]
-  assert.equal(link.label, '😀'); assert.equal(link.target, 'https://example.org'); assert.deepEqual(link.selection, selected)
+  assert.equal(link.label, '😀'); assert.equal(link.target, 'https://example.org'); assert.deepEqual(scalarSelection(link.selection), selected)
   assert.equal(document.getText(), 'A😀B\nTail')
   for (const run of document.getModel().blocks[0].runs) {
     assert.equal(run.color, '#883311'); assert.equal(run.underline, false); assert.equal(run.bold, true)
@@ -247,7 +249,7 @@ test('explicit public edit and click resolve the complete entity while the activ
     const resolved = publicBody.resolveDocumentHyperlinkOperation(source, id, params, context)
     assert.equal(resolved.kind, 'link'); assert.equal(resolved.source, source); assert.equal(resolved.model, source)
     assert.equal(resolved.link.id, 'imported-link'); assert.equal(resolved.link.label, 'AB\nCD')
-    assert.deepEqual(resolved.link.selection, { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'tail', offset: 2 } })
+    assert.deepEqual(scalarSelection(resolved.link.selection), { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'tail', offset: 2 } })
     assert.equal(resolved.host, undefined); assert.equal(resolved.segmentPage, undefined)
   }
   assert.deepEqual(document.getModel(), before); assert.deepEqual(document.getInputState(), input); assert.equal(history(studio, document.id), count)
@@ -295,7 +297,7 @@ test('public edit offsets count UTF-16, range delimiters and internal paragraph 
   assert.equal(index.data.body.dataStream.slice(current.startIndex, current.endIndex + 1).replace(/[\x1f\x1e]/g, ''), '😀\r\rBC')
   assert.deepEqual(publicBody.documentPublicRangeToFlat(index, current.startIndex, current.endIndex + 1), { startOffset: 1, endOffset: 7 })
   const resolved = publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.show-hyper-link-edit-popup', { link: request })
-  assert.deepEqual(resolved.link.selection, selected); assert.equal(resolved.link.label, '😀\n\nBC')
+  assert.deepEqual(scalarSelection(resolved.link.selection), selected); assert.equal(resolved.link.label, '😀\n\nBC')
   for (const patch of [{ endIndex: current.endIndex + 1 }, { startIndex: current.startIndex + 2 }, { startIndex: 1, endIndex: 6 }]) {
     assert.equal(publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.show-hyper-link-edit-popup', { link: { ...request, ...patch } }), undefined)
   }
@@ -313,7 +315,7 @@ test('public story IDs and local aliases resolve the actual host while segmentPa
   for (const segment of [segmentId, 'first:header']) for (const segmentPage of [0, 8]) {
     const resolved = publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.show-hyper-link-edit-popup', { link: { ...request, segmentId: segment, segmentPage } })
     assert.equal(resolved.kind, 'link'); assert.equal(resolved.source, source); assert.deepEqual(resolved.host, host); assert.equal(resolved.segmentPage, segmentPage)
-    assert.equal(resolved.model.blocks[0].id, 'header-p'); assert.deepEqual(resolved.link.selection, range('header-p', 0, 11))
+    assert.equal(resolved.model.blocks[0].id, 'header-p'); assert.deepEqual(scalarSelection(resolved.link.selection), range('header-p', 0, 11))
     assert.deepEqual(publicBody.documentHyperlinkTargetSelection(resolved.source, resolved.link.target), range('tail', 0))
   }
   const clicked = publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.click-hyper-link', { unitId: source.id, linkId: current.rangeId, segmentId })
@@ -354,7 +356,7 @@ test('native href runs share the first stable public range ID through complete-e
     const request = { unitId: source.id, linkId: current[0].rangeId, startIndex: current[0].startIndex, endIndex: current[0].endIndex }
     const resolved = publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.show-hyper-link-edit-popup', { link: request })
     assert.equal(resolved.link.id, current[0].rangeId); assert.equal(resolved.link.label, 'A😀\nZ')
-    assert.deepEqual(resolved.link.selection, { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'tail', offset: 1 } })
+    assert.deepEqual(scalarSelection(resolved.link.selection), { anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'tail', offset: 1 } })
   }
   assert.equal(publicBody.resolveDocumentHyperlinkOperation(source, 'doc.operation.click-hyper-link', { unitId: source.id, linkId: 'hyperlink:native-second' }), undefined)
   const reopened = publicModel(body)

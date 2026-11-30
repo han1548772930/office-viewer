@@ -49,7 +49,12 @@ impl Search<'_> {
                 let columns = block.get("columns")?.get("columns")?.as_array()?;
                 for column in columns {
                     let mut content = author.clone();
-                    content.extend([key("columns"), key("columns"), identity(column)?, key("blocks")]);
+                    content.extend([
+                        key("columns"),
+                        key("columns"),
+                        identity(column)?,
+                        key("blocks"),
+                    ]);
                     self.blocks(column.get("blocks")?, &content, cell)?;
                 }
             } else if let Some(children) = block.get("children") {
@@ -65,7 +70,10 @@ impl Search<'_> {
                 if self.found.is_some() {
                     self.ambiguous = true;
                 } else {
-                    self.found = Some(Paragraph { path: author, point });
+                    self.found = Some(Paragraph {
+                        path: author,
+                        point,
+                    });
                 }
             }
         }
@@ -79,8 +87,12 @@ impl Search<'_> {
             for (column, cell) in row.get("cells")?.as_array()?.iter().enumerate() {
                 let mut content = path.to_vec();
                 content.extend([
-                    key("metadata"), key("table"), key("rows"), identity(row)?,
-                    key("cells"), identity(cell)?,
+                    key("metadata"),
+                    key("table"),
+                    key("rows"),
+                    identity(row)?,
+                    key("cells"),
+                    identity(cell)?,
                 ]);
                 let host = Cell {
                     table: block.get("id")?.as_str()?.into(),
@@ -90,14 +102,18 @@ impl Search<'_> {
                 let mut primary = content.clone();
                 primary.push(key("blocks"));
                 self.blocks(cell.get("blocks")?, &primary, Some(&host))?;
-                if let Some(continuations) = cell.get("style")
+                if let Some(continuations) = cell
+                    .get("style")
                     .and_then(|style| style.get("nativeContinuationContent"))
                     .and_then(Value::as_object)
                 {
                     for (offset, continuation) in continuations {
                         let mut continued = content.clone();
                         continued.extend([
-                            key("style"), key("nativeContinuationContent"), key(offset), key("blocks"),
+                            key("style"),
+                            key("nativeContinuationContent"),
+                            key(offset),
+                            key("blocks"),
                         ]);
                         self.blocks(continuation.get("blocks")?, &continued, Some(&host))?;
                     }
@@ -109,13 +125,21 @@ impl Search<'_> {
 }
 
 pub(crate) fn find(model: &Value, root: &[Segment], owner: &str) -> Option<Paragraph> {
-    let mut search = Search { owner, remaining: 2_000_000, found: None, ambiguous: false };
+    let mut search = Search {
+        owner,
+        remaining: 2_000_000,
+        found: None,
+        ambiguous: false,
+    };
     search.blocks(mutations::read(model, root).ok()?, root, None)?;
     if search.ambiguous { None } else { search.found }
 }
 
 pub(crate) fn resolve(model: &Value, root: &[Segment], point: &Value) -> Option<Paragraph> {
-    let id = point.get("cellBlockId").or_else(|| point.get("blockId"))?.as_str()?;
+    let id = point
+        .get("cellBlockId")
+        .or_else(|| point.get("blockId"))?
+        .as_str()?;
     let paragraph = find(model, root, id)?;
     for field in ["blockId", "row", "col", "cellBlockId"] {
         if paragraph.point.get(field) != point.get(field) {

@@ -38,7 +38,10 @@ export class SyncUnitSession {
   private dirtyVersion = 0
   private durableVersion = 0
   private stateValue: SyncConnectionState
-  constructor(private readonly options: SyncUnitSessionOptions) { this.stateValue = { status: 'connecting', unitId: options.unitId, serverRevision: 0, pendingCount: 0, durable: false } }
+  private readonly options: SyncUnitSessionOptions;
+  constructor(options: SyncUnitSessionOptions) {
+    this.options = options;
+     this.stateValue = { status: 'connecting', unitId: options.unitId, serverRevision: 0, pendingCount: 0, durable: false } }
   get state(): SyncConnectionState { return { ...this.stateValue } }
   get blocked(): boolean { return ['conflict', 'error', 'closed'].includes(this.stateValue.status) }
   private current(): void {

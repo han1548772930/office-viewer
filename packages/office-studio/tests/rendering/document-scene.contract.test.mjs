@@ -45,9 +45,9 @@ function sceneAt(documentModel, scrollTop) {
 
 test('document scene emits Canvas commands for visible page text and caret', () => {
   const scene = sceneAt(model(), 0)
-  const text = scene.commands.filter(command => command.kind === 'text').map(command => command.text)
-  assert.ok(text.includes('F'))
-  assert.ok(!text.includes('S'))
+  const text = scene.commands.filter(command => command.kind === 'text').map(command => command.text).join('')
+  assert.ok(text.includes('First page text'))
+  assert.ok(!text.includes('Second page text'))
   assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#24569c'))
   assert.equal(scene.background, '#eef1f5')
 })
@@ -74,8 +74,9 @@ test('document scene switches page content with scroll without changing the mode
   const documentModel = model()
   const before = JSON.stringify(documentModel)
   const scene = sceneAt(documentModel, 1160)
-  const text = scene.commands.filter(command => command.kind === 'text').map(command => command.text)
-  assert.ok(text.includes('S'))
+  const text = scene.commands.filter(command => command.kind === 'text').map(command => command.text).join('')
+  assert.ok(text.includes('Second page text'))
+  assert.ok(!text.includes('First page text'))
   assert.equal(JSON.stringify(documentModel), before)
 })
 
@@ -104,7 +105,7 @@ test('section and column break types place following content on the required pag
   assert.equal(layout.lines.find(line => line.target.blockId === 'after-column').page, 1)
 })
 
-test('checklist state is laid out as a hit-testable Canvas control and changes only its scene commands', () => {
+test('checklist layout exposes hit-testable checked state while the Ant overlay owns the checkbox painting', () => {
   const documentModel = model()
   const checklist = paragraph('task', 'Review the changes')
   checklist.type = 'checklist'
@@ -116,11 +117,14 @@ test('checklist state is laid out as a hit-testable Canvas control and changes o
   assert.equal(line.checklist.checked, false)
   assert.equal(hitTestChecklist(layout, line.x - 15, line.y + line.height / 2), 'task')
   const scene = sceneFromDocument(documentModel, layout, { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#718096'))
+  assert.ok(scene.commands.some(command => command.kind === 'text' && command.text === 'Review the changes'))
   documentModel.blocks[0].checklist.checked = true
-  const checkedScene = sceneFromDocument(documentModel, layoutDocument(documentModel, { measure: text => text.length * 8 }), { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
-  assert.ok(checkedScene.commands.some(command => command.kind === 'rect' && command.stroke === '#28744b'))
-  assert.equal(checkedScene.commands.filter(command => command.kind === 'line' && command.color === '#28744b').length, 2)
+  const checkedLayout = layoutDocument(documentModel, { measure: text => text.length * 8 })
+  const checkedLine = checkedLayout.lines.find(candidate => candidate.target.blockId === 'task')
+  assert.equal(checkedLine.checklist.checked, true)
+  assert.equal(hitTestChecklist(checkedLayout, checkedLine.x - 15, checkedLine.y + checkedLine.height / 2), 'task')
+  const checkedScene = sceneFromDocument(documentModel, checkedLayout, { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
+  assert.deepEqual(checkedScene.commands, scene.commands, 'Canvas text stays stable; the Ant checkbox receives the changed layout state')
 })
 
 test('subscript and superscript use reduced glyph metrics and distinct Canvas baselines without changing line height', () => {

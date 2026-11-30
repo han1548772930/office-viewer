@@ -104,7 +104,7 @@ test('shared Cartesian line and area paths carry the same dedicated mark as nati
 test('native and shared Radar polygons bind seriesStyle to the original field or exact-name author instead of the native series position', () => {
   const prepared = source()
   for (const shared of [false, true]) {
-    const chart = model('radar', { series: { 1: { color: '#112233' } },
+    const chart = model('radar', { radar: { fill: true }, series: { 1: { color: '#112233' } },
       namedSeries: [{ name: 'Original', style: { color: '#abcdef', ...(shared ? { point: { shape: 'emptyPin', size: 9 } } : {}) } }] }),
       binding = chartCanvasSeriesBindings(prepared, chart.options)[0], value = render(option(chart, prepared))
     try {
@@ -174,7 +174,7 @@ test('ordinary Pie independent slice authors match native and shared sector hits
     measuredHit(native.index, target); measuredHit(native.index, { kind: 'dataPoint', binding, dataIndex: 0 })
     assert.equal(native.index.target({ kind: 'dataPoint', binding, dataIndex: 2 }), undefined)
     assert.equal(native.runtime.series[0].pieSliceMarks[2].sourcePointIndex, 2)
-    assert.match(native.option.series[0].data[2].itemStyle.color, /0\.4/); assert.equal(native.option.series[0].data[2].itemStyle.borderWidth, 2)
+    assert.equal(native.option.series[0].data[2].itemStyle.opacity, 0.4); assert.equal(native.option.series[0].data[2].itemStyle.borderWidth, 2)
     const runtime = { ...native.runtime, series: native.runtime.series.map(entry => ({ ...entry,
       ...(entry.pieSliceMarks ? { pieSliceMarks: { 2: { ...entry.pieSliceMarks[2], sourcePointIndex: 3, sourceName: 'Other source' } } } : {}),
     })) }, guarded = new ChartNativeElementIndex(native.instance, native.option, runtime, size.width, size.height)

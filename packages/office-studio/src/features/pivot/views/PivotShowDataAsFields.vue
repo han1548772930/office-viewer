@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Alert, Button, FormItem, Select } from 'antdv-next'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, useId, watch } from 'vue'
 import type { PivotShowDataAsInfo, PivotTableModel } from '../../../domain/model.ts'
 import { getPivotShowDataAsRule, type PivotShowDataAsBaseItemOption } from '../services/pivot-show-data-as.ts'
 import { changePivotShowDataAsBaseField, changePivotShowDataAsBaseItemType, changePivotShowDataAsType,
@@ -10,6 +10,7 @@ import { changePivotShowDataAsBaseField, changePivotShowDataAsBaseItemType, chan
 const props = defineProps<{ value?: PivotShowDataAsInfo | null; report?: PivotTableModel; labelPrefix?: string;
   loadBaseItems: PivotShowDataAsBaseItemsLoader; contextKey?: string; readable?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:value': [value: PivotShowDataAsInfo | null]; 'validity-change': [valid: boolean] }>()
+const fieldId = `pivot-show-as-${useId()}`
 const value = computed(() => createPivotShowDataAsDraft(props.value))
 const rule = computed(() => getPivotShowDataAsRule(value.value.type))
 const readable = computed(() => props.readable !== false && Boolean(props.report))
@@ -62,16 +63,16 @@ function changeItem(input: unknown): void {
 
 <template>
   <div class="pivot-show-data-as" data-testid="pivot-show-data-as">
-    <FormItem :label="`${prefix}值显示方式`"><Select :value="rule.compatibilityOnly ? undefined : value.type" :options="PIVOT_SHOW_DATA_AS_OPTIONS" :virtual="false"
+    <FormItem :label="`${prefix}值显示方式`" :html-for="`${fieldId}-type`"><Select :id="`${fieldId}-type`" :value="rule.compatibilityOnly ? undefined : value.type" :options="PIVOT_SHOW_DATA_AS_OPTIONS" :virtual="false"
       :aria-label="`${prefix}值显示方式`" :placeholder="rule.compatibilityOnly ? '保留导入的兼容方式' : '选择值显示方式'"
       :disabled="disabled || !readable" @change="changeType" /></FormItem>
     <Alert v-if="rule.compatibilityOnly" type="info" :title="`已保留导入的“${rule.label}”。可选择固定版本方式或恢复无计算。`" show-icon />
-    <FormItem v-if="rule.requiresParameters" :label="`${prefix}基准字段`"><Select :value="readable && selectedFieldValid ? value.baseFieldId : undefined" :options="fields"
+    <FormItem v-if="rule.requiresParameters" :label="`${prefix}基准字段`" :html-for="`${fieldId}-base-field`"><Select :id="`${fieldId}-base-field`" :value="readable && selectedFieldValid ? value.baseFieldId : undefined" :options="fields"
       :aria-label="`${prefix}基准字段`" placeholder="选择报告中的行或列字段" :disabled="disabled || !readable" @change="changeField" /></FormItem>
     <Alert v-if="rule.requiresParameters && !fields.length && readable" type="info" :title="rule.parentFieldOnly ? '此方式需要具有子层级的行或列字段。' : '此方式需要一个已配置的行或列字段。'" show-icon />
-    <FormItem v-if="rule.baseItemMode === 'item-or-relative'" :label="`${prefix}基准项类型`"><Select :value="value.baseItemType ?? 'item'" :options="relativeOptions"
+    <FormItem v-if="rule.baseItemMode === 'item-or-relative'" :label="`${prefix}基准项类型`" :html-for="`${fieldId}-base-kind`"><Select :id="`${fieldId}-base-kind`" :value="value.baseItemType ?? 'item'" :options="relativeOptions"
       :aria-label="`${prefix}基准项类型`" :disabled="disabled || !readable || !selectedFieldValid" @change="changeItemType" /></FormItem>
-    <FormItem v-if="hasMembers && explicitItem" :label="`${prefix}基准项`"><Select :value="readable && value.baseItem ? value.baseItem : undefined" :options="memberOptions"
+    <FormItem v-if="hasMembers && explicitItem" :label="`${prefix}基准项`" :html-for="`${fieldId}-base-item`"><Select :id="`${fieldId}-base-item`" :value="readable && value.baseItem ? value.baseItem : undefined" :options="memberOptions"
       :aria-label="`${prefix}基准项`" placeholder="选择真实来源成员" show-search option-filter-prop="label" :loading="loading"
       :disabled="disabled || !readable || !selectedFieldValid || loading" @change="changeItem" /></FormItem>
     <Alert v-if="validationError" type="warning" :title="validationError" show-icon />

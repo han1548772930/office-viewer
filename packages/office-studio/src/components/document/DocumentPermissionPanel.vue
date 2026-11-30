@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { Button, Form, FormItem, Input, Modal, Select } from 'antdv-next'
+import { Button, Form, FormItem, Modal, Select , TextArea } from 'antdv-next'
 import type { DocumentPermissionRule, DocumentPermissionScope } from '../../domain/model.ts'
 import { validateDocumentPermissionRules } from '../../features/document/permissions/document-permissions.ts'
 import { createDocumentPermissionRule, removeDocumentPermissionRule, upsertDocumentPermissionRule, type DocumentPermissionTargetOption } from '../../features/document/permissions/permission-rules.ts'
@@ -152,7 +152,7 @@ function ruleLabel(rule: DocumentPermissionRule): string {
           ]" :disabled="readOnly" />
         </FormItem>
         <FormItem :label="t('doc.permissions.users', 'User IDs')">
-          <Input.TextArea v-model:value="userIds" :disabled="readOnly" :placeholder="t('doc.permissions.users-placeholder', 'Leave empty to apply to all users')" :auto-size="{ minRows: 2, maxRows: 4 }" />
+          <TextArea v-model:value="userIds" :disabled="readOnly" :placeholder="t('doc.permissions.users-placeholder', 'Leave empty to apply to all users')" :auto-size="{ minRows: 2, maxRows: 4 }" />
         </FormItem>
         <p v-if="error" class="permission-error" role="alert">{{ error }}</p>
         <div class="permission-actions">

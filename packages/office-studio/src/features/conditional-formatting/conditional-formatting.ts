@@ -9,7 +9,7 @@ import type {
 import { cloneModel } from '../../domain/serialization.ts'
 import { conditionalIconSequence } from './icon-set-config.ts'
 import { conditionalFormatFormulaAnchor, reanchorConditionalFormatRule } from './conditional-format-formulas.ts'
-import { parseFormula } from '../formula/formula-parser.ts'
+import { parseFormula, readFormulaLexicalTokens } from '../formula/formula-parser.ts'
 
 export interface ConditionalFormatDraft {
   ranges: CellRange[]
@@ -356,8 +356,11 @@ function validRange(range: CellRange): boolean {
 function isFormulaOperand(value: string): boolean {
   if (typeof value !== 'string') return false
   const normalized = value.trim().replace(/^=/, '')
-  if (!normalized) return false
-  try { parseFormula(normalized); return true } catch { return false }
+  if (!normalized || /^[+-]?(?:Infinity|NaN)$/i.test(value.trim())) return false
+  try {
+    parseFormula(normalized)
+    return readFormulaLexicalTokens(normalized).every(token => token.kind !== 'number' || Number.isFinite(Number(token.text)))
+  } catch { return false }
 }
 
 function normalizeNumberFormula(value: string): string {

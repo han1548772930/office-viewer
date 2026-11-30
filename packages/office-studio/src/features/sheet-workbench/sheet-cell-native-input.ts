@@ -14,6 +14,7 @@ export function createSheetCellNativeInputBridge(options: {
   emit: (event: SheetCellNativeInputEvent) => void
 }) {
   const bindings = new WeakMap<HTMLInputElement | HTMLTextAreaElement, NativeBinding>()
+  const composing = new WeakSet<HTMLInputElement | HTMLTextAreaElement>()
   const elementFor = (target: EventTarget | null): HTMLInputElement | HTMLTextAreaElement | undefined => {
     if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !options.contains(target)) return undefined
     return target
@@ -41,12 +42,25 @@ export function createSheetCellNativeInputBridge(options: {
       : event.key === 'Delete' ? 'deleteContentForward' : undefined
       : event instanceof ClipboardEvent && event.type === 'paste' ? 'insertFromPaste' : undefined
     const value = element.value
+    if (phase === 'compositionstart') composing.add(element)
+    else if (phase === 'compositionend') composing.delete(element)
     options.emit({ sessionId: binding.sessionId, hostId: binding.hostId, host: options.host, phase, value,
       start: element.selectionStart ?? value.length, end: element.selectionEnd ?? value.length,
       ...(typeof input.inputType === 'string' && input.inputType ? { inputType: input.inputType } : impliedType ? { inputType: impliedType } : {}),
       ...('data' in event ? { data: (event as InputEvent | CompositionEvent).data } : {}),
       ...('isComposing' in event ? { composing: input.isComposing } : {}) })
     binding.value = value
+  }
+  const reconcile = (element: HTMLInputElement | HTMLTextAreaElement, sessionId: string | undefined, selection?: SheetCellInputSelection): void => {
+    if (!sessionId || options.sessionId() !== sessionId || bindings.get(element)?.sessionId !== sessionId
+      || !options.contains(element) || composing.has(element)) return
+    const value = options.value()
+    if (element.value === value) return
+    // A controlled library input can retain its last IME candidate when all
+    // candidate updates and cancellation are batched into one Vue render.
+    element.value = value
+    if (selection) element.setSelectionRange(Math.min(value.length, selection.start), Math.min(value.length, selection.end))
+    element.dispatchEvent(new Event('input', { bubbles: true }))
   }
   const replace = (element: HTMLInputElement | HTMLTextAreaElement, text: string,
     selection?: SheetCellInputSelection, inputType = 'insertReplacementText', before?: string) => {
@@ -62,5 +76,5 @@ export function createSheetCellNativeInputBridge(options: {
     binding.value = replacement.value
     return replacement
   }
-  return { capture, replace }
+  return { capture, replace, reconcile }
 }

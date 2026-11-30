@@ -8,9 +8,14 @@ export class DocumentNativeShaping {
   private readonly span?: HTMLSpanElement
   private bytes = 0
   private disposed = false
-  constructor(private readonly host: Document, private readonly context: CanvasRenderingContext2D | null,
-    private readonly maximumBytes = 16 * 1024 * 1024) {
-    if (host.createRange && host.body) {
+  private readonly host: Document;
+  private readonly context: CanvasRenderingContext2D | null;
+  private readonly maximumBytes: number;
+  constructor(host: Document, context: CanvasRenderingContext2D | null,
+    maximumBytes = 16 * 1024 * 1024) {
+    this.host = host; this.context = context; this.maximumBytes = maximumBytes;
+
+    if (host.body) {
       const span = this.span = host.createElement('span')
       span.setAttribute('aria-hidden', 'true')
       Object.assign(span.style, { position: 'fixed', insetInlineStart: '-100000px', top: '0', width: 'max-content',

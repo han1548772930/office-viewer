@@ -76,7 +76,7 @@ test('invalid ranges retain the draft and visible error; successful correction u
   const h = host()
   try {
     h.controller.openSelector(); const request = h.controller.request.value
-    assert.equal(h.controller.confirm('A1:B1'), false); assert.equal(h.controller.open.value, true)
+    assert.equal(h.controller.confirm('A0:B1'), false); assert.equal(h.controller.open.value, true)
     assert.equal(h.controller.request.value, request); assert.ok(h.controller.error.value); assert.equal(h.history(), 0)
     assert.equal(h.controller.confirm('A1:B3'), true); assert.equal(h.history(), 1); assert.equal(h.controller.error.value, '')
   } finally { h.dispose() }

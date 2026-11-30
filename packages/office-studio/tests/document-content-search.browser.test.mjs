@@ -7,18 +7,22 @@ import { createServer } from 'vite'
 // DOC-08/09 and detached history input drafts; no runtime acceptance is claimed.
 const fixturePath = '/__document-content-search__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}#preview{position:absolute;inset:0;background:white;z-index:100}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { createParagraph, normalizeDocument, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { createParagraph, createRun, normalizeDocument, runText } from '/packages/office-studio/src/features/document/model/document-model'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
 import { documentContentSearchHosts } from '/packages/office-studio/src/features/document/services/document-content-search'
 import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const paragraph = (id, text) => ({ ...createParagraph(text), id })
 const content = (id, text) => ({ blocks: [paragraph(id, text)], runs: [], paragraphs: [] })
 const initial = normalizeDocument({ ...createBlankDocument(), id: 'search-browser', name: '跨内容区查找', blocks: [paragraph('body', 'alpha body'), paragraph('reference', '1')] })
@@ -30,6 +34,15 @@ const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(ap
 const previewModel = copy(initial), previewSelection = ref({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } }), previewCommands = []
 const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
 let releaseMath
+let releaseSearch
+function holdSearch() {
+  const send = Worker.prototype.postMessage
+  Worker.prototype.postMessage = function(request, ...transfer) {
+    if (request?.type !== 'document-text-search') return send.call(this, request, ...transfer)
+    Worker.prototype.postMessage = send
+    releaseSearch = () => send.call(this, request, ...transfer)
+  }
+}
 function holdFormulaLayout() {
   const send = Worker.prototype.postMessage
   Worker.prototype.postMessage = function(request, ...transfer) {
@@ -37,9 +50,12 @@ function holdFormulaLayout() {
     Worker.prototype.postMessage = send
     releaseMath = () => send.call(this, request, ...transfer)
   }
-  const point = { blockId: 'body', offset: 0 }
-  const result = api.value.executeCommand({ id: 'doc.command.insert-latex-formula', latex: 'x^{37}+y_3', mode: 'inline' }, { anchor: point, focus: point })
-  if (!result.changed) throw new Error('The staged formula was not inserted')
+  const changed = api.value.mutate('导入待排版公式', 'doc.command.fixture-import-formula', candidate => {
+    const formula = createRun('\\uFFFC')
+    formula.metadata = { latexFormula: { latex: 'x^{37}+y_3', mode: 'inline', version: 1 } }
+    candidate.blocks.find(block => block.id === 'body').runs.unshift(formula)
+  })
+  if (!changed) throw new Error('The staged formula was not inserted')
 }
 window.documentContentSearchFixture = {
   toggle: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-find'),
@@ -51,29 +67,30 @@ window.documentContentSearchFixture = {
   select: (start, end = start) => api.value.setInputSelection({ anchor: { blockId: 'body', offset: start }, focus: { blockId: 'body', offset: end } }),
   preview: value => { preview.value = value }, previewSnapshot: () => copy(previewModel), previewCommands: () => copy(previewCommands),
   holdFormulaLayout, formulaLayoutHeld: () => !!releaseMath, releaseFormulaLayout: () => { releaseMath?.(); releaseMath = undefined },
+  holdSearch, searchHeld: () => !!releaseSearch, releaseSearch: () => { releaseSearch?.(); releaseSearch = undefined },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, { default: () => [
   h(KeepAlive, {}, { default: () => visible.value ? h(DocumentWorkbench, { key: 'editor', modelValue: model.value, documentApi: api.value,
     canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, 'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo() }) : h('div', { key: 'away' }, '暂时隐藏') }),
   preview.value ? h('div', { id: 'preview' }, [h(DocumentCanvasViewport, { model: previewModel, selection: previewSelection.value, zoom: 100,
     permissionContext: { documentId: previewModel.id, userId: 'local-user', readOnly: true },
-    onSelection: value => { previewSelection.value = value }, onCommand: value => previewCommands.push(value), onPaste: value => previewCommands.push(value) })]) : null,
+    onSelection: value => { previewSelection.value = value }, onCommand: value => previewCommands.push(value), onClipboardPaste: value => previewCommands.push(value) })]) : null,
 ] }) })
-app.mount('#app'); window.addEventListener('pagehide', () => { stop(); app.unmount(); studio.dispose() }, { once: true })
+app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehide', () => { stop(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'document-content-search-fixture', configureServer(vite) {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-content-search-fixture', configureServer(vite) {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
-  } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  } }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60000 })
+}, 60000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
@@ -101,7 +118,7 @@ test('the footer shows actual formula worker counts only after the layout delay'
   await page.evaluate(() => window.documentContentSearchFixture.releaseFormulaLayout())
   await expect(progress).toBeHidden({ timeout: 10_000 })
   await expect(trigger).toContainText('第 1 页')
-}, { timeout: 20_000 })
+}, 20_000)
 
 test('the statistics popover reads the current body and selection without editing content', async () => {
   const trigger = page.getByRole('button', { name: '文档统计', exact: true })
@@ -131,12 +148,14 @@ test('real Ant find controls navigate body/header/note results and replace all i
   assert.deepEqual(await page.evaluate(() => window.documentContentSearchFixture.text()), before.text)
   await page.evaluate(() => window.documentContentSearchFixture.redo())
   await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.text().filter(value => value.includes('beta')).length)).toBe(3)
-}, { timeout: 60000 })
+}, 60000)
 
 test('cancel and document replacement discard pending results while a later query can complete', async () => {
-  await open(); await query().fill('alpha')
+  await open(); await page.evaluate(() => window.documentContentSearchFixture.holdSearch()); await query().fill('alpha')
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.searchHeld())).toBe(true)
   await page.getByRole('button', { name: /取消查找/ }).click()
   await expect(page.getByText('查找已取消。', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.documentContentSearchFixture.releaseSearch())
   await query().fill('body'); await expect(count()).toHaveText('0 / 1')
   await query().fill('alpha'); await page.evaluate(() => window.documentContentSearchFixture.reopenOther())
   await expect(query()).toHaveCount(0)

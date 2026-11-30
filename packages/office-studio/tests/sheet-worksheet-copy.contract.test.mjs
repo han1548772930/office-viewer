@@ -19,7 +19,8 @@ function fixture() {
   }
   workbook.sheets.push({ ...structuredClone(source), id: 'other', name: '其他', cells: {} })
   workbook.tables = [{ id: 'table', name: 'Sales', sheetId: 'source', range: { startRow: 0, startCol: 0, endRow: 1, endCol: 0 },
-    columns: [{ id: 'column', name: '金额' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2' }]
+    columns: [{ id: 'column', name: '金额' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2',
+    autoFilter: { range: { startRow: 0, startCol: 0, endRow: 1, endCol: 0 }, columns: { 0: { kind: 'values', selectedItems: [7] } }, filteredRows: [] } }]
   workbook.pivotTables = [{ id: 'pivot', source: { unitId: workbook.id, subUnitId: 'source', sheetName: '数据', range: { startRow: 0, startCol: 0, endRow: 1, endCol: 0 } },
     anchor: { unitId: workbook.id, subUnitId: 'source', row: 10, col: 0 }, fields: [{ id: 'amount', sourceColumn: 0, name: '金额', area: 'value', position: 0, aggregation: 'sum' }],
     options: { repeatRowLabels: false, showRowGrandTotal: true, showColGrandTotal: true, showRowSubtotals: true, showColSubtotals: true, valuePosition: 'column' },
@@ -41,13 +42,15 @@ test('worksheet copy keeps sparse axes and complete resources with independent i
   assert.deepEqual(source, before)
   assert.equal(sheet.id, 'copy'); assert.equal(sheet.name, '数据 (2)'); assert.equal(next.activeSheetId, 'copy')
   assert.deepEqual(sheet.rowHiddenSpans, source.sheets[0].rowHiddenSpans)
-  assert.equal(sheet.rowCount, 1_048_576); assert.equal(Object.keys(sheet.cells).length, 3)
+  assert.equal(sheet.rowCount, 1_048_576)
+  assert.deepEqual(Object.keys(sheet.cells).filter(key => !sheet.cells[key].metadata?.pivotGenerated).sort(), Object.keys(source.sheets[0].cells).filter(key => !source.sheets[0].cells[key].metadata?.pivotGenerated).sort())
+  assert.equal(Object.values(sheet.cells).filter(cell => cell.metadata?.pivotGenerated).length, 2)
   assert.deepEqual(plan.resources, { tables: 1, pivotTables: 1, charts: 1, slicers: 1 })
   const table = next.tables[1], pivot = next.pivotTables[1], chart = next.charts[1], slicer = next.slicers[1]
   assert.notEqual(table.id, 'table'); assert.notEqual(table.columns[0].id, 'column'); assert.equal(table.name, 'Sales_2')
   assert.equal(sheet.cells['1:0'].formula, "=SUM('数据 (2)'!$A$1,Sales_2[金额])")
   assert.notEqual(pivot.id, 'pivot'); assert.equal(pivot.source.subUnitId, 'copy'); assert.equal(pivot.anchor.subUnitId, 'copy')
-  assert.equal(pivot.drillDownMap['10:0'].valueFieldId, pivot.fields[0].id)
+  assert.equal(pivot.drillDownMap['1:0'].valueFieldId, pivot.fields[0].id)
   assert.equal(sheet.cells['10:0'].metadata.pivotTableId, pivot.id)
   assert.equal(chart.pivotTableId, pivot.id); assert.equal(chart.source.sheetId, 'copy'); assert.deepEqual(chart.position, { x: 100, y: 200 })
   assert.equal(slicer.tableId, table.id); assert.equal(slicer.sourceFieldId, table.columns[0].id)

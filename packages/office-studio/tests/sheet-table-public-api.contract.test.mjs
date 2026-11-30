@@ -1,3 +1,5 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -125,14 +127,14 @@ test('large initial calculated columns fail the content/history materialization 
   assert.deepEqual(model, before)
 })
 
-let server, api
-beforeAll(async () => {
+let server, api, formulaRecalculationOptions
+beforeAll(async () => { formulaRecalculationOptions = await nodeComputeWorkerOptions();
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
 function host(workbook = sample()) {
-  const studio = new api.OfficeStudio({ workbook }), root = api.FOffice.newAPI(studio), book = root.getActiveWorkbook(), sheet = book.getActiveSheet()
+  const studio = new api.OfficeStudio({ workbook, formulaRecalculationOptions }), root = api.FOffice.newAPI(studio), book = root.getActiveWorkbook(), sheet = book.getActiveSheet()
   return { root, studio, book, sheet, model: () => studio.getWorkbookModel(unitId), depth: () => {
     const state = studio.editor.history.units[unitId]; return { undo: state.undo.length, redo: state.redo.length }
   } }
@@ -151,13 +153,13 @@ test('Workbook/Worksheet public creation commits headers, formulas, filters and 
   const state = host()
   try {
     const before = cloneModel(state.model()), depth = state.depth()
-    assert.equal(await state.book.addTable(sheetId, 'Orders', range, 'orders', configured), 'orders')
+    assert.equal(await state.book.addTable(sheetId, 'Orders', range, 'orders', configured), 'orders'); await state.book.waitForCalculation()
     const after = cloneModel(state.model()); assert.equal(state.depth().undo, depth.undo + 1)
     assert.equal(after.sheets[0].cells['3:3'].value, 30); assert.equal(after.sheets[0].cells['5:3'].value, 30)
     assert.equal(state.book.getTableInfo('orders').columns[0].id, 'units')
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'table-public-reopened' }, false)
     assert.deepEqual(reopened.tables, after.tables); assert.deepEqual(reopened.sheets[0].cells, after.sheets[0].cells)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -208,7 +210,7 @@ test('Workbook removal uses the fixed table deletion transaction and missing tar
     await state.sheet.addTable('Orders', range, 'orders'); const before = cloneModel(state.model()), depth = state.depth()
     assert.equal(await state.book.removeTable('missing'), false); assert.equal(await state.book.removeTable('orders'), true)
     assert.deepEqual(state.model().tables, []); assert.equal(state.depth().undo, depth.undo + 1)
-    state.book.undo(); assert.deepEqual(state.model(), before)
+    state.book.undo(); assertWorkbookContent(state.model(), before)
   } finally { state.studio.dispose() }
 })
 
@@ -246,7 +248,7 @@ test('read-only info APIs respect table View permissions without adding any hist
   try {
     await state.sheet.addTable('Orders', range, 'orders')
     state.studio.getWorkbookModel(unitId).sheets[0].rangeProtectionRules = [{ id: 'private', permissionId: 'private', ownerUserId: 'owner', allowedUserIds: [],
-      viewState: 'onlyMe', editState: 'onlyMe', ranges: [{ startRow: 2, endRow: 5, startCol: 2, endCol: 4 }] }]
+      viewState: 'noOneElseCanView', editState: 'onlyMe', ranges: [{ startRow: 2, endRow: 5, startCol: 2, endCol: 4 }] }]
     const depth = state.depth()
     for (const read of [() => state.book.getTableInfo('orders'), () => state.book.getTableList(), () => state.sheet.getSubTableInfos(), () => state.sheet.getTableByCell(3, 3)]) assert.throws(read, /查看|权限|保护/)
     assert.deepEqual(state.depth(), depth)

@@ -40,7 +40,7 @@ test('the six Pareto Builder operations chain, deep-merge detached styles and re
     assert.deepEqual(builder.build().options.pareto.cumulativeLineStyle.point, { size: 11, shape: 'emptyTriangle', color: 'green' })
     assert.equal(builder.build().options.pareto.barStyle.label.contentType, 30)
     builder.setCumulativeLineStyle({ width: -1 }).setCumulativeLineStyle({ width: null, point: { size: null } })
-    assert.equal(Object.hasOwn(builder.build().options.pareto.cumulativeLineStyle, 'width'), true)
+    assert.equal(Object.hasOwn(builder.build().options.pareto.cumulativeLineStyle, 'width'), false)
     assert.equal(builder.build().options.pareto.cumulativeLineStyle.width, undefined)
     const description = builder.describe({ fields: { 0: 'Cause', 1: 'Count' } })
     assert.deepEqual(description.pareto.barStyle.color, gradient())

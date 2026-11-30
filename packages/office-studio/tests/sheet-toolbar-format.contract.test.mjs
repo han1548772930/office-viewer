@@ -209,6 +209,7 @@ test('concrete function examples retain their scalar fixture results as the sour
     for (const [row, column, value] of fixtureValues) {
       cells[`${row}:${column}`] = createCell(row, column, value)
     }
+    if (entry.name === 'MDETERM') [[1, 2, 3], [0, 4, 5], [1, 0, 6]].forEach((row, r) => row.forEach((value, c) => { cells[`${r}:${c}`] = createCell(r, c, value) }))
     const cell = createCell(0, 6, null)
     cell.formula = buildSheetFunctionFormula(entry.name, entry.example)
     workbook.sheets[0].cells['0:6'] = cell
@@ -221,7 +222,8 @@ test('concrete function examples retain their scalar fixture results as the sour
     }
     assert.ok(!String(value).startsWith('#'), `${entry.name} should evaluate, received ${String(value)}`)
   }
-  assert.throws(() => buildSheetFunctionFormula('XLOOKUP', 'A1,B1:B2,C1:C2'), /当前函数目录/)
+  assert.equal(buildSheetFunctionFormula('XLOOKUP', 'A1,B1:B2,C1:C2'), '=XLOOKUP(A1,B1:B2,C1:C2)')
+  assert.throws(() => buildSheetFunctionFormula('UNSUPPORTED_FUNCTION_TEST', 'A1'), /当前函数目录/)
   assert.throws(() => buildSheetFunctionFormula('SUM', ''), /请输入/)
   assert.throws(() => buildSheetFunctionFormula('SUM', 'A1:A2)'), /语法无效/)
 })

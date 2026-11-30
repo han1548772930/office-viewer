@@ -86,7 +86,7 @@ export function useSheetWatermark(context: Context) {
       if (changed && valid()) context.changed({ current: valid, syncSelection: false })
     }
     else {
-      const model = applyExcelWorkbookView(createBlankWorkbook(host.view.name), host.view)
+      const model = applyExcelWorkbookView(createBlankWorkbook(), host.view)
       if (JSON.stringify(model.watermark) === JSON.stringify(watermark)) { closedCurrent = host.publishedCurrent(); return false }
       if (watermark) model.watermark = normalizeSheetWatermark(watermark); else delete model.watermark
       const view = toExcelWorkbookView(model); if (!host.view.id) delete view.id

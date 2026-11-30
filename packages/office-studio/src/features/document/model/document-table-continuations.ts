@@ -4,7 +4,7 @@ import type { DocumentCell, DocumentTable, DocumentTableContinuationContent } fr
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 function readEntries(cell: DocumentCell, ownerCellId = cell.id, checkGeometry = true): Array<{ offset: number; content: DocumentTableContinuationContent }> {
-  const mapping = cell.style.nativeContinuationContent
+  const mapping = cell.style?.nativeContinuationContent
   if (mapping === undefined) return []
   if (!record(mapping)) throw new TypeError('表格续格正文映射必须包含稳定身份与正文容器')
   const rowIds = new Set<string>()

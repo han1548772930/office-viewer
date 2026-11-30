@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { Button, Form, FormItem, Select, Tooltip, theme } from 'antdv-next'
 import SheetColorControl from './SheetColorControl.vue'
 import SheetBorderIcon from './SheetBorderIcon.vue'
@@ -8,6 +8,7 @@ import { sheetBorderLabels, sheetBorderStyleLabels, type SheetBorderOptions, typ
 import type { OfficeTranslator } from '../../i18n/office-i18n.ts'
 
 const presetOrder = Object.keys(sheetBorderLabels) as SheetBorderPreset[]
+const fieldId = `sheet-border-${useId()}`
 const styleOrder: SheetBorderStyle[] = [
   'thin', 'hair', 'dotted', 'dashed', 'dash-dot', 'dash-dot-dot', 'medium', 'medium-dashed', 'medium-dash-dot',
   'medium-dash-dot-dot', 'thick', 'double',
@@ -71,8 +72,8 @@ function apply(preset: SheetBorderPreset): void {
           <FormItem class="border-color-field" :label="translate('sheet.border.color', '边框颜色')">
             <SheetColorControl field="border" command-id="sheet.command.set-border-color" :title="translate('sheet.border.color', '边框颜色')" :last-color="selectedColor" :selected-color="props.selectedColor" :mixed="mixed" :disabled="disabled" :split="false" @execute="updateColor" />
           </FormItem>
-          <FormItem class="border-style-field" :label="translate('sheet.border.line-style', '边框样式')">
-            <Select :value="selectedStyle" :label-render="renderStyleLabel" :options="styleOptions" :disabled="disabled" :aria-label="translate('sheet.border.line-style', '边框样式')" size="small" @change="updateStyle" />
+          <FormItem class="border-style-field" :label="translate('sheet.border.line-style', '边框样式')" :html-for="`${fieldId}-style`">
+            <Select :id="`${fieldId}-style`" :value="selectedStyle" :label-render="renderStyleLabel" :options="styleOptions" :disabled="disabled" :aria-label="translate('sheet.border.line-style', '边框样式')" size="small" @change="updateStyle" />
           </FormItem>
         </Form>
       </section>

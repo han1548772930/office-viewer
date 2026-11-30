@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties, composeSheetCellStyles } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -21,7 +22,10 @@ const border = (sheet, row, col = 0) => sheet.cells[row + ':' + col]?.style.bord
 const edges = (sheet, merge, visible) => sheetMergedBorderSegments(merge, sourceFor(sheet).readBorder, visible)
 const keys = sheet => Object.fromEntries(Object.entries(sheet.cells).map(([key, cell]) => [key, Object.keys(cell.style.border ?? {}).sort()]).filter(([, sides]) => sides.length))
 const beforeWithoutBorders = sheet => Object.fromEntries(Object.entries(sheet.cells).map(([key, cell]) => {
-  const copy = structuredClone(cell); delete copy.style.border; return [key, copy]
+  const copy = structuredClone(cell); delete copy.style.border
+  setSheetCellStyleProperties(copy, composeSheetCellStyles(copy.style))
+  if (copy.authoredStyle) { delete copy.authoredStyle.border; if (!Object.keys(copy.authoredStyle).length) copy.authoredStyle = {} }
+  return [key, copy]
 }))
 const lock = target => ({ id: 'locked-border', permissionId: 'locked-border-permission', ranges: [target], ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', description: '' })
 function sample() {
@@ -132,8 +136,8 @@ test('No Border clears only known border keys over a sparse full-sheet range and
   const sheet = createBlankSheet()
   for (const row of [0, 500_000, 1_048_575]) {
     const cell = createCell(row, row === 1_048_575 ? 16_383 : 0, 'kept')
-    cell.style.border = { top: pen, bottom: pen, left: pen, right: pen, diagonal: pen, diagonalDown: pen, diagonalUp: pen,
-      topLeftBottomCenter: pen, topLeftMiddleRight: pen, middleLeftTopRight: pen, bottomCenterTopRight: pen, vendor: { source: row } }
+    setSheetCellStyleProperties(cell, { border: { top: pen, bottom: pen, left: pen, right: pen, diagonal: pen, diagonalDown: pen, diagonalUp: pen,
+      topLeftBottomCenter: pen, topLeftMiddleRight: pen, middleLeftTopRight: pen, bottomCenterTopRight: pen, vendor: { source: row } } })
     sheet.cells[cell.id] = cell
   }
   const original = beforeWithoutBorders(sheet)
@@ -168,7 +172,7 @@ test('adjacent and disjoint ranges use union topology independent of duplicates 
 
 test('planning never mutates the source and includes changed reverse neighbor edges', () => {
   const sheet = sample().sheets[0]
-  sheet.cells['0:1'].style.border = { left: pen, top: { style: 'double', color: '#123456' }, vendor: { id: 'kept' } }
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen, top: { style: 'double', color: '#123456' }, vendor: { id: 'kept' } } })
   const original = structuredClone(sheet)
   const plan = createSheetBorderPlan(sourceFor(sheet), [range(0)], 'right', { style: 'thick', color: '#ff0000' })
   assert.deepEqual(sheet, original)
@@ -182,7 +186,7 @@ test('planning never mutates the source and includes changed reverse neighbor ed
 
 test('a protected changed neighbor rejects the complete model and view plan atomically', () => {
   const book = sample(), sheet = book.sheets[0]
-  sheet.cells['0:1'].style.border = { left: pen }
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen } })
   sheet.rangeProtectionRules = [lock(range(0, 0, 1, 1))]
   const view = toExcelWorkbookView(book).sheets[0], oldModel = structuredClone(sheet), oldView = structuredClone(view)
   assert.throws(() => applySheetBorderFormatCommand(sheet, [range(0)], action('right'), 'guest'), /相邻|保护/)
@@ -193,7 +197,7 @@ test('a protected changed neighbor rejects the complete model and view plan atom
 
 test('an unchanged protected neighbor does not reject an otherwise editable border', () => {
   const book = sample(), sheet = book.sheets[0]
-  sheet.cells['0:1'].style.border = { top: pen, vendor: 'keep' }
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { top: pen, vendor: 'keep' } })
   sheet.rangeProtectionRules = [lock(range(0, 0, 1, 1))]
   const view = toExcelWorkbookView(book).sheets[0]
   assert.equal(applySheetBorderFormatCommand(sheet, [range(0)], action('right'), 'guest'), true)
@@ -240,7 +244,7 @@ test('clearing an imported main-cell segment materializes the other inherited se
   const sheet = createBlankSheet(), merge = range(0, 2, 1, 1)
   sheet.mergedRanges = [merge]
   sheet.cells['0:1'] = createCell(0, 1, 'imported')
-  sheet.cells['0:1'].style.border = { left: pen, right: { style: 'double', color: '#123456' }, vendor: { preserved: true } }
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen, right: { style: 'double', color: '#123456' }, vendor: { preserved: true } } })
   applySheetBorderFormatCommand(sheet, [range(0)], action('none'))
   assert.deepEqual(edges(sheet, merge).filter(segment => segment.side === 'left').map(segment => segment.edge), [null, pen, pen])
   assert.ok(edges(sheet, merge).filter(segment => segment.side === 'right').every(segment => segment.edge.style === 'double'))
@@ -251,7 +255,7 @@ test('clearing an imported main-cell segment materializes the other inherited se
 test('disjoint clears beside an imported merge leave gaps inheriting their original edge', () => {
   const sheet = createBlankSheet(), merge = range(0, 4, 1, 1)
   sheet.mergedRanges = [merge]
-  sheet.cells['0:1'] = createCell(0, 1); sheet.cells['0:1'].style.border = { left: pen }
+  sheet.cells['0:1'] = createCell(0, 1); setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen } })
   applySheetBorderFormatCommand(sheet, [range(1), range(3), range(1)], action('none'))
   assert.deepEqual(edges(sheet, merge).filter(segment => segment.side === 'left').map(segment => segment.edge), [pen, null, pen, null, pen])
   assert.equal(Object.keys(sheet.cells).length, 3)
@@ -261,7 +265,7 @@ test('disjoint clears beside an imported merge leave gaps inheriting their origi
 test('changing a primary fallback also checks permissions for all materialized inherited segments', () => {
   const book = sample(), sheet = book.sheets[0], merge = range(0, 2, 1, 1)
   sheet.mergedRanges = [merge]
-  sheet.cells['0:1'].style.border = { left: pen }
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen } })
   sheet.rangeProtectionRules = [lock(range(2, 2, 1, 1))]
   const view = toExcelWorkbookView(book).sheets[0], oldModel = structuredClone(sheet), oldView = structuredClone(view)
   assert.throws(() => applySheetBorderFormatCommand(sheet, [range(0)], action('none'), 'guest'), /相邻|保护/)
@@ -281,8 +285,8 @@ test('a partial merged range cannot bypass protection on the rest of its logical
 test('an explicit null segment blocks imported fallback and repeated neighbor clearing is a no-op', () => {
   const sheet = createBlankSheet(), merge = range(0, 2, 1, 1)
   sheet.mergedRanges = [merge]
-  sheet.cells['0:1'] = createCell(0, 1); sheet.cells['0:1'].style.border = { left: pen }
-  sheet.cells['1:1'] = createCell(1, 1); sheet.cells['1:1'].style.border = { left: null }
+  sheet.cells['0:1'] = createCell(0, 1); setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen } })
+  sheet.cells['1:1'] = createCell(1, 1); setSheetCellStyleProperties(sheet.cells['1:1'], { border: { left: null } })
   assert.equal(applySheetBorderFormatCommand(sheet, [range(1)], action('none')), false)
   assert.deepEqual(edges(sheet, merge).filter(segment => segment.side === 'left').map(segment => segment.edge), [pen, null, pen])
 })
@@ -300,7 +304,7 @@ test('the NONE pen clears a complete merged perimeter without reviving its main-
 test('the NONE diagonal pen clears the selected line group while preserving other diagonal types', () => {
   const sheet = createBlankSheet()
   sheet.cells['0:0'] = createCell(0, 0)
-  sheet.cells['0:0'].style.border = { diagonalDown: pen, topLeftBottomCenter: pen, topLeftMiddleRight: pen, diagonalUp: pen, vendor: 'kept' }
+  setSheetCellStyleProperties(sheet.cells['0:0'], { border: { diagonalDown: pen, topLeftBottomCenter: pen, topLeftMiddleRight: pen, diagonalUp: pen, vendor: 'kept' } })
   applySheetBorderFormatCommand(sheet, [range(0)], action('diagonal-down-triple', 'none'))
   assert.deepEqual(border(sheet, 0), { diagonalUp: pen, vendor: 'kept' })
 })
@@ -330,8 +334,8 @@ test('borders include filtered and manually hidden rows in both model and view a
 
 test('model, view and legacy four-argument paths preserve values, caches and unmodified metadata', () => {
   const book = sample(), sheet = book.sheets[0]
-  sheet.cells['0:0'].style.border = { vendor: { styleId: 7 } }; sheet.cells['0:0'].style.metadata = { parsed: true }
-  sheet.cells['0:1'].style.border = { left: pen, bottom: { style: 'double', color: '#123456' } }
+  setSheetCellStyleProperties(sheet.cells['0:0'], { border: { vendor: { styleId: 7 } } }); setSheetCellStyleProperties(sheet.cells['0:0'], { metadata: { parsed: true } })
+  setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen, bottom: { style: 'double', color: '#123456' } } })
   const view = structuredClone(toExcelWorkbookView(book).sheets[0]), legacy = structuredClone(view.cells), original = beforeWithoutBorders(sheet)
   const ranges = [range(0, 2)], gridRanges = ranges.map(({ startRow, endRow, startCol, endCol }) => ({ startRow, endRow, startColumn: startCol, endColumn: endCol }))
   applySheetBorderFormatCommand(sheet, ranges, action('right'))
@@ -354,7 +358,7 @@ test('model, view and legacy four-argument paths preserve values, caches and unm
 
 test('equivalent edge objects with different key order do not create content changes or empty cells', () => {
   const sheet = createBlankSheet()
-  sheet.cells['0:0'] = createCell(0, 0); sheet.cells['0:0'].style.border = { top: { color: '#aabbcc', style: 'thin' } }
+  sheet.cells['0:0'] = createCell(0, 0); setSheetCellStyleProperties(sheet.cells['0:0'], { border: { top: { color: '#aabbcc', style: 'thin' } } })
   assert.equal(applySheetBorderFormatCommand(sheet, [range(0)], action('top')), false)
   assert.equal(applySheetBorderFormatCommand(sheet, [range(2)], action('inside')), false)
   assert.equal(applySheetBorderFormatCommand(sheet, [range(3)], action('none')), false)
@@ -379,7 +383,7 @@ test('visible merged segments clip million-row perimeter reads while retaining t
 
 test('sparse No Border beside a huge imported merge touches only the adjacent selected segments', () => {
   const sheet = createBlankSheet(), merge = range(0, 1_048_575, 1, 1)
-  sheet.mergedRanges = [merge]; sheet.cells['0:1'] = createCell(0, 1); sheet.cells['0:1'].style.border = { left: pen }
+  sheet.mergedRanges = [merge]; sheet.cells['0:1'] = createCell(0, 1); setSheetCellStyleProperties(sheet.cells['0:1'], { border: { left: pen } })
   const source = sourceFor(sheet); let reads = 0
   const plan = createSheetBorderPlan({ ...source, readBorder: (row, col) => { reads += 1; return source.readBorder(row, col) } }, [range(700_000)], 'none', pen)
   assert.deepEqual(plan.patches, [{ row: 700_000, col: 1, border: { left: null } }])
@@ -401,11 +405,11 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
   ;({ createSheetRibbon } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run, initial = sample()) {
+async function withStudio(run, initial = sample()) {
   const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user' })
-  try { return run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
+  try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 const historySize = (studio, id) => studio.editor.history.units[id]?.undo.length ?? 0
 
@@ -491,13 +495,13 @@ test('canceled, invalid and protected API requests preserve pen, model, events a
   studio.events.addEvent('CommandExecuted', event => events.push(event.id))
   studio.events.addEvent('SheetBorderFormatStateChanged', event => states.push(event))
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.basic) event.cancel = true })
-  assert.throws(() => sheet.getRange('A1').setBorder('right', 'thick', '#ff0000'), /canceled/)
+  assert.doesNotThrow(() => sheet.getRange('A1').setBorder('right', 'thick', '#ff0000'))
   cancel.dispose()
   assert.throws(() => sheet.getRange('A1').setBorder('right', 'thick', ''), TypeError)
   assert.throws(() => studio.executeCommandSync(commands.basic, { ranges: null, value: { type: 'right', style: 1 } }), TypeError)
   assert.deepEqual(studio.getWorkbookModel(workbook.getId()), initial)
   const protectedModel = structuredClone(initial)
-  protectedModel.sheets[0].cells['0:1'].style.border = { left: pen }
+  setSheetCellStyleProperties(protectedModel.sheets[0].cells['0:1'], { border: { left: pen } })
   protectedModel.sheets[0].rangeProtectionRules = [lock(range(0, 0, 1, 1))]
   studio.editor.workbook.replace(protectedModel)
   assert.throws(() => sheet.getRange('A1').setBorder('right', 'thick', '#ff0000'), /相邻|保护|permission/i)

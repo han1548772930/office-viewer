@@ -25,7 +25,7 @@ const inside = (polygon, point) => {
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-7, `${a} !== ${b}`)
 function fixture({ freeze, id = 's', matrix } = {}) {
   const workbook = slicerDrawingWorkbook(), model = workbook.slicers.find(control => control.id === id)
-  if (freeze) workbook.sheets[0].freeze = freeze
+  if (freeze) { workbook.sheets[0].frozenRows = freeze.rows; workbook.sheets[0].frozenCols = freeze.columns }
   if (matrix) updateSlicerPresentation(model, { anchorType: 'none', drawingGeometry: { ...model.drawingGeometry, matrix } }, workbook)
   const grid = new SpreadsheetGeometry(toExcelWorkbookView(workbook).sheets[0]),
     layout = slicerObjectLayouts(grid, slicerDrawingControls(workbook), false).find(layout => layout.id === id),

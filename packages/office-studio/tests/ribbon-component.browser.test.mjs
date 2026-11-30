@@ -3,6 +3,7 @@ import { beforeAll, afterAll, beforeEach, test } from 'vitest'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { chromium, expect } from '@playwright/test'
+import { resolve } from 'node:path'
 
 let server
 let browser
@@ -150,8 +151,10 @@ beforeAll(async () => {
   server = await createServer({
     configFile: false,
     root: process.cwd(),
+    resolve: { alias: { dayjs: resolve('packages/office-studio/node_modules/dayjs') } },
     cacheDir: 'node_modules/.vite-ribbon-contract',
-    optimizeDeps: { noDiscovery: true, include: ['vue', 'antdv-next', 'lucide-vue-next'] },
+    optimizeDeps: { noDiscovery: true, include: ['vue', 'antdv-next', 'lucide-vue-next', 'dayjs',
+      ...['ar', 'ca', 'de', 'es', 'fa', 'fr', 'id', 'it', 'ja', 'ko', 'pl', 'pt-br', 'ru', 'sk', 'vi', 'zh-cn', 'zh-hk', 'zh-tw'].map(locale => `dayjs/locale/${locale}`)] },
     plugins: [vue(), {
       name: 'ribbon-browser-fixture',
       resolveId(id) { if (id === '/__ribbon_fixture.ts') return '\0ribbon-fixture' },
@@ -165,7 +168,7 @@ beforeAll(async () => {
     }],
     appType: 'custom',
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
   })
   await server.listen()
   const address = server.httpServer.address()
@@ -184,9 +187,9 @@ beforeEach(async () => {
   await page?.close()
   page = await browser.newPage({ viewport: { width: 1200, height: 700 } })
   errors.length = 0
-  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('pageerror', (error) => { errors.push(error.message); console.error('Ribbon fixture:', error.message) })
   await page.goto(`${baseURL}/__ribbon_contract/`)
-  await page.getByRole('tab', { name: '开始', exact: true }).waitFor()
+  await page.getByRole('tab', { name: '开始', exact: true }).waitFor({ timeout: 10_000 })
 }, 60_000)
 
 test('classic geometry, hidden categories and keyboard navigation use a single roving tab stop', async () => {
@@ -264,14 +267,15 @@ test('grid variant is opt-in and uses two-row placements with large controls spa
   await toolbar.waitFor()
   const geometry = await page.evaluate(() => {
     const tabs = document.querySelector('.workbench-ribbon-tabs').getBoundingClientRect()
-    const toolbar = document.querySelector('.workbench-ribbon-toolbar').getBoundingClientRect()
+    const toolbarElement = document.querySelector('.workbench-ribbon-toolbar')
+    const toolbar = toolbarElement.getBoundingClientRect()
     const menu = document.querySelector('[role="tab"][aria-selected="true"]')
     const largeCell = document.querySelector('[data-ribbon-item="undo"]').closest('.ribbon-grid-cell')
     const cells = document.querySelector('.ribbon-grid-cells')
     return {
       tabsHeight: tabs.height,
       toolbarHeight: toolbar.height,
-      toolbarInlinePadding: getComputedStyle(toolbar).paddingInlineStart,
+      toolbarInlinePadding: getComputedStyle(toolbarElement).paddingInlineStart,
       rowTracks: getComputedStyle(cells).gridTemplateRows,
       rowGap: getComputedStyle(cells).rowGap,
       verticalPadding: getComputedStyle(cells).paddingBlock,
@@ -379,7 +383,7 @@ test('grid overflow preserves selector params and split main/dropdown commands',
   await popup.waitFor()
   const dropdown = popup.getByRole('button', { name: '列表选项', exact: true })
   await dropdown.click()
-  const numbered = page.getByRole('menu', { name: '列表', exact: true }).getByRole('button', { name: '有序列表', exact: true })
+  const numbered = page.getByRole('menu', { name: '列表', exact: true }).getByRole('menuitem', { name: '有序列表', exact: true })
   await numbered.click()
   await page.waitForFunction(() => window.ribbonInvocations.some(([id]) => id === 'doc.command.set-block-type'))
   assert.deepEqual(await page.evaluate(() => window.ribbonInvocations.at(-1)), ['doc.command.set-block-type', { type: 'numbered' }])
@@ -391,6 +395,16 @@ test('grid overflow preserves selector params and split main/dropdown commands',
   })
   assert.ok(splitBounds.rightmost <= splitBounds.parentRight + 1, JSON.stringify(splitBounds))
   assert.deepEqual(errors, [])
+})
+
+test('editable font drafts survive a Ribbon item rebuild with the same content value', async () => {
+  await page.evaluate(() => { window.ribbonFixture.geometryTools.value = true; window.ribbonFixture.active.value = 'geometry-tools' })
+  const font = page.getByRole('combobox', { name: '编辑字体', exact: true })
+  await font.fill('Ari')
+  await page.evaluate(() => { window.ribbonFixture.longCaptions.value = true })
+  await expect(font).toHaveValue('Ari')
+  await font.press('Enter')
+  await expect.poll(() => page.evaluate(() => window.ribbonInvocations)).toEqual([['doc.command.font', 'Arial']])
 })
 
 test('selectors and activated/disabled buttons reflect editor state and dispatch real command parameters', async () => {
@@ -427,7 +441,7 @@ test('narrow toolbar exposes overflow controls, nested menus and selectors witho
   await expect(popup).toBeVisible()
   await popup.getByRole('button', { name: '字体颜色', exact: true }).click()
   const colors = page.getByRole('menu', { name: '字体颜色', exact: true })
-  await colors.getByRole('button', { name: '红色', exact: true }).click()
+  await colors.getByRole('menuitem', { name: '红色', exact: true }).click()
   await page.waitForFunction(() => window.ribbonInvocations.some(([id, value]) => id === 'doc.command.color' && value === '#ef4444'))
   await expect(popup).toBeVisible()
   await popup.getByRole('combobox', { name: '字体', exact: true }).click()
@@ -577,9 +591,9 @@ test('split dropdown keyboard navigation returns Escape focus to the arrow trigg
   const arrow = page.getByRole('button', { name: '分离菜单选项', exact: true })
   await arrow.focus()
   await arrow.press('ArrowUp')
-  await expect(page.getByRole('button', { name: '最后选项', exact: true })).toBeFocused()
+  await expect(page.getByRole('menuitem', { name: '最后选项', exact: true })).toBeFocused()
   await page.keyboard.press('Home')
-  await expect(page.getByRole('button', { name: '第一选项', exact: true })).toBeFocused()
+  await expect(page.getByRole('menuitem', { name: '第一选项', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(arrow).toBeFocused()
   await expect(page.getByRole('menu', { name: '分离菜单', exact: true })).toBeHidden()
@@ -614,14 +628,16 @@ test('ConfigProvider theme and direction reach Ribbon controls and portaled comm
   await page.getByRole('button', { name: '字体颜色', exact: true }).click()
   const menu = page.getByRole('menu', { name: '字体颜色', exact: true })
   assert.equal(await menu.getAttribute('dir'), 'rtl')
-  const red = menu.getByRole('button', { name: '红色', exact: true })
+  const red = menu.getByRole('menuitem', { name: '红色', exact: true })
   assert.equal(await red.evaluate(element => getComputedStyle(element).color), darkText)
   await page.evaluate(() => { window.ribbonFixture.dark.value = false })
   await expect.poll(() => red.evaluate(element => getComputedStyle(element).color)).toBe(light.text)
   assert.deepEqual(errors, [])
 })
 
-function measureRibbonButtons(buttons) {
+async function measureRibbonButtons(buttons) {
+  await Promise.all(document.getAnimations().filter(animation => Number.isFinite(animation.effect?.getComputedTiming().iterations))
+    .map(animation => animation.finished.catch(() => {})))
   return buttons.map(button => {
     const bounds = button.getBoundingClientRect()
     const style = getComputedStyle(button)
@@ -753,7 +769,7 @@ test.each(['ltr', 'rtl'])('data grid %s aligns the main action to the start and 
   assertRibbonButtonGeometry(await item.locator('button').evaluateAll(measureRibbonButtons))
   const main = item.getByRole('button', { name: '数据拆分', exact: true })
   const arrow = item.getByRole('button', { name: '数据拆分选项', exact: true })
-  assert.equal(await main.evaluate(element => getComputedStyle(element).justifyContent), 'flex-start')
+  assert.match(await main.evaluate(element => getComputedStyle(element).justifyContent), /(?:flex|flow)-start/)
   assert.equal(await arrow.evaluate(element => getComputedStyle(element).justifyContent), 'center')
   assert.equal((await arrow.boundingBox()).width, 16)
   assert.equal((await arrow.boundingBox()).height, 24)
@@ -790,11 +806,22 @@ test.each([['classic', 'ltr', 1200], ['classic', 'rtl', 200], ['grid', 'rtl', 12
     for (const dark of [false, true]) {
       await page.evaluate(value => { window.ribbonFixture.dark.value = value }, dark)
       await page.mouse.move(0, 650)
+      await panel.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        await Promise.all(document.getAnimations().filter(animation => Number.isFinite(animation.effect?.getComputedTiming().iterations))
+          .map(animation => animation.finished.catch(() => {})))
+      })
       const bounds = await presets.first().boundingBox()
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, JSON.stringify({ product, width, bounds,
+        parents: await presets.first().evaluate(element => {
+          const result = []; for (let node = element; node && result.length < 6; node = node.parentElement) {
+            const rect = node.getBoundingClientRect(); result.push({ cls: node.className, x: rect.x, width: rect.width })
+          } return result
+        }) }))
       const background = await presets.first().evaluate(element => getComputedStyle(element).backgroundColor)
       await presets.first().hover()
       await expect.poll(() => presets.first().evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(background)
-      await expect(page.locator('.ant-tooltip-inner:visible')).toHaveText(firstColor)
+      await expect(page.locator('.ant-tooltip-container:visible')).toHaveText(firstColor)
       assert.deepEqual(await presets.first().boundingBox(), bounds)
       const geometry = await presets.evaluateAll(buttons => buttons.map(button => {
         const bounds = button.getBoundingClientRect()
@@ -821,9 +848,10 @@ test.each([['classic', 'ltr', 1200], ['classic', 'rtl', 200], ['grid', 'rtl', 12
       }
       await page.mouse.move(0, 650)
       await presets.first().focus()
-      await expect(page.locator('.ant-tooltip-inner:visible')).toHaveText(firstColor)
+      await expect(page.locator('.ant-tooltip-container:visible')).toHaveText(firstColor)
       await presets.first().evaluate(button => button.blur())
     }
+    await presets.first().focus()
     await page.keyboard.press('Escape')
     await expect(panel).toHaveCount(0)
   }
@@ -889,6 +917,11 @@ test.each(['classic', 'grid'])('%s disabled editable and standard selectors keep
   const toolbar = page.getByRole('toolbar', { name: '控件尺寸', exact: true })
   for (const dark of [false, true]) {
     await page.evaluate(value => { window.ribbonFixture.dark.value = value }, dark)
+    await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      await Promise.all(document.getAnimations().filter(animation => Number.isFinite(animation.effect?.getComputedTiming().iterations))
+        .map(animation => animation.finished.catch(() => {})))
+    })
     for (const id of ['editable-font', 'row-zoom']) {
       const selector = toolbar.locator('[data-ribbon-item="' + id + '"] .ribbon-select')
       await page.mouse.move(0, 650)
@@ -922,7 +955,7 @@ test.each([['classic', 'ltr', false], ['classic', 'rtl', true], ['grid', 'ltr', 
   const hoverBackground = await more.evaluate(element => getComputedStyle(element).backgroundColor)
   const moreBounds = await more.boundingBox()
   assert.deepEqual(moreBounds, normalBounds)
-  const tooltip = page.getByRole('tooltip', { name: '更多功能', exact: true })
+  const tooltip = page.locator('.ant-tooltip-container').filter({ hasText: '更多功能' })
   await expect(tooltip).toBeVisible()
   assertRibbonButtonGeometry(await more.evaluateAll(measureRibbonButtons))
   assert.deepEqual((await more.evaluateAll(measureRibbonButtons))[0].borders, ['0px', '0px', '0px', '0px'])

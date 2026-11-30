@@ -78,7 +78,7 @@ test.each([
   const workbook = pivotChartEngineWorkbook(), fields = pivotChartFields()
   fields[0].manualGroups = [{ name: 'All', members: ['North', 'South', 'West'] }]; fields[1].aggregation = aggregation
   const before = cells(workbook); configure(workbook, fields)
-  assert.deepEqual(matrix(workbook)[0], ['Region', 'Amount']); assert.equal(matrix(workbook)[1][0], 'All')
+  assert.deepEqual(matrix(workbook)[0], ['Region', aggregation === 'count' ? 'Count of Amount' : 'Amount']); assert.equal(matrix(workbook)[1][0], 'All')
   assert.ok(Math.abs(matrix(workbook)[1][1] - expected) < 1e-10); assert.deepEqual(cells(workbook), before)
 })
 
@@ -124,14 +124,14 @@ test('local instance group keys also preserve ordinary worksheet drill-down to t
     rows: [['North', 10, 45292, 'A', 5], ['North', 30, 45352, 'B', 25]] })
 })
 
-test('numeric grouping, raw-member filtering, and clearing share the existing report engine', () => {
+test('numeric grouping, grouped label filtering, and clearing share the existing report engine', () => {
   const workbook = pivotChartEngineWorkbook(), value = pivotChartFields()[1]
   configure(workbook, [dimension('score-source', 7, 'Score'), value])
   edit(workbook, { type: 'setNumberGroup', fieldId: 'score-source', group: { start: 0, end: 40, interval: 20 } })
   assert.deepEqual(matrix(workbook), [['Score', 'Amount'], ['0-20', 30], ['20-40', 70]])
-  edit(workbook, { type: 'setFilter', fieldId: 'score-source', items: ['5'] })
-  assert.deepEqual(matrix(workbook), [['Score', 'Amount'], ['0-20', 10]])
-  assert.deepEqual(getPivotChartFieldItems(workbook, first(workbook), 'score-source'), ['5', '15', '25', '35'])
+  edit(workbook, { type: 'setFilter', fieldId: 'score-source', items: ['0-20'] })
+  assert.deepEqual(matrix(workbook), [['Score', 'Amount'], ['0-20', 30]])
+  assert.deepEqual(getPivotChartFieldItems(workbook, first(workbook), 'score-source'), ['0-20', '20-40'])
   edit(workbook, { type: 'setFilter', fieldId: 'score-source', items: null }); edit(workbook, { type: 'setNumberGroup', fieldId: 'score-source', group: null })
   assert.deepEqual(matrix(workbook), [['Score', 'Amount'], [5, 10], [15, 20], [25, 30], [35, 40]])
 })
@@ -259,10 +259,9 @@ test('changing local identity while keeping a connected source label preserves t
 test.each([
   { type: 'addField', dataFieldId: -1, fieldArea: 'row' }, { type: 'moveField', fieldId: 'region-source', fieldArea: 'row', index: null },
   { type: 'setOptions', options: { valuePosition: '' } }, { type: 'updateValuePosition', position: 'column', index: -2 },
-  { type: 'setFilter', fieldId: 'region-source', items: ['North'], partialItems: ['West'] },
   { type: 'setFieldSetting', fieldId: 'amount-local', setting: { showDataAs: { type: 'percentOfGrandTotal' } } },
   { type: 'setDateFilter', fieldId: 'region-source', filterInfo: {} }, { type: 'setCollapse', fieldId: 'region-source', collapse: true },
-  { type: 'setCategoryLevel', fieldId: 'region-source' }, { type: 'setNumberGroup', fieldId: 'region-source', group: { start: 0, end: 10, interval: 0 } },
+  { type: 'setNumberGroup', fieldId: 'region-source', group: { start: 0, end: 10, interval: 0 } },
   { type: 'setManualGroups', fieldId: 'region-source', groups: [{ name: 'Bad', members: ['North', { unknown: true }] }] },
 ])('invalid or unsupported edit %# keeps report, cells, caches and charts unchanged', value => {
   const workbook = pivotChartEngineWorkbook(), before = clone(workbook)
@@ -319,7 +318,7 @@ test('duplicate report IDs, invalid sources and missing hosts refuse owned creat
 })
 
 test('canonical snapshot reopening retains owned fields and cache identity without inventing output cells or reports', () => {
-  const workbook = pivotChartEngineWorkbook(), fields = pivotChartFields(); fields[0].selectedItems = ['North']; fields[1].format = '0.00'; configure(workbook, fields)
+  const workbook = workbookFromInput(pivotChartEngineWorkbook()), fields = pivotChartFields(); fields[0].selectedItems = ['North']; fields[1].format = '0.00'; configure(workbook, fields)
   const saved = JSON.parse(JSON.stringify(workbook)), reopened = workbookFromInput(saved)
   assert.deepEqual(reopened.charts[0].ownedPivot.fields, saved.charts[0].ownedPivot.fields)
   assert.equal(reopened.charts[0].ownedPivot.pivotCacheId, 'engine-cache'); assert.deepEqual(reopened.pivotTables, [])

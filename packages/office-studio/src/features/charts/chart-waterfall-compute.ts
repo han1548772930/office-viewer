@@ -7,7 +7,7 @@ import { CHART_WATERFALL_GLOBAL_SERIES, type WaterfallLayoutData, type Waterfall
 type WaterfallJob = Extract<ChartStatisticsJob, { kind: 'waterfallLayout' }>
 type Segment = ChartStatisticsOutput['segments'][number]
 
-const reject = (message: string): never => { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
+function reject(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
 const same = (left: number, right: number): boolean => Number.isFinite(left) && Number.isFinite(right)
   && Math.abs(left - right) <= Number.EPSILON * 8 * Math.max(1, Math.abs(left), Math.abs(right))
 

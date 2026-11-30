@@ -1,3 +1,4 @@
+import { tableForBlock } from '../model/document-model'
 import type { DocumentModel, DocumentPermissionRule, DocumentPermissionScope } from '../../../domain/model.ts'
 import { validateDocumentPermissionRules } from './document-permissions.ts'
 import { findDocumentParagraphs } from '../services/document-facade.ts'
@@ -124,7 +125,7 @@ function permissionEntities(blocks: DocumentModel['blocks']): DocumentModel['blo
   const result: DocumentModel['blocks'] = []
   for (const block of blocks) {
     if (['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type)) result.push(block)
-    const table = block.metadata.table as { rows?: Array<{ cells?: Array<{ blocks?: DocumentModel['blocks'] }> }> } | undefined
+    const table = tableForBlock(block)
     for (const row of table?.rows ?? []) for (const cell of row.cells ?? []) result.push(...permissionEntities(documentTableCellBlocks(cell)))
   }
   return result

@@ -12,6 +12,8 @@ import { executeDocumentCommand } from '../src/features/document/commands/docume
 import { captureDocumentImageCanvasTarget, documentImageAtRotationHandle, documentImageBatchGestureResult, documentImageCanvasCommandMatchesTarget,
   documentImageCanvasTargetCurrent, documentImageGestureResult } from '../src/features/document/controllers/document-image-canvas.ts'
 import { documentImagesClipboardData } from '../src/features/document/services/document-clipboard.ts'
+import { DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE, readDocumentRichClipboardPayload } from '../src/features/document/services/document-clipboard-payload.ts'
+import { copyDocumentBlocksForPaste } from '../src/features/document/services/document-block-paste.ts'
 import { createDocumentContentControl } from '../src/features/document/services/content-controls.ts'
 import { sceneFromDocument, sceneOffset } from '../src/features/document/rendering/document-scene.ts'
 
@@ -238,6 +240,21 @@ test('multi-image clipboard projection carries all selected resources and altern
   assert.equal(data.text, 'c\na'); assert.equal((data.html.match(/<img\b/g) ?? []).length, 2)
   assert.equal(data.html.includes('Body'), false); assert.equal(data.html.includes('data-office-image='), true)
   assert.throws(() => documentImagesClipboardData(model, ['a', 'a'])); assert.throws(() => documentImagesClipboardData(model, ['missing']))
+  assert.deepEqual(model, before)
+})
+
+test('image-object copy and paste preserve full drawing properties while assigning fresh atom identities', () => {
+  const model = document()
+  Object.assign(datum(model, 'b'), { flipX: true, crop: { top: .1, right: .2, bottom: .05, left: 0 },
+    wrapSide: 'left', distances: { top: 1, right: 2, bottom: 3, left: 4 } })
+  const before = copy(model), data = documentImagesClipboardData(model, ['b', 'a'])
+  const encoded = data.html.match(new RegExp(DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE + '="([^"]*)"'))?.[1]
+  assert.ok(encoded)
+  const decoded = encoded.replace(/&(?:quot|amp|lt|gt|#39);/g, entity => ({ '&quot;': '"', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&#39;': "'" })[entity])
+  const first = documentImageEntries({ blocks: copyDocumentBlocksForPaste(readDocumentRichClipboardPayload(decoded)) })
+  const second = documentImageEntries({ blocks: copyDocumentBlocksForPaste(readDocumentRichClipboardPayload(decoded)) })
+  assert.deepEqual(first.map(entry => entry.image), ['b', 'a'].map(id => datum(model, id)))
+  assert.ok(first.every((entry, index) => !['a', 'b'].includes(entry.imageId) && entry.imageId !== second[index].imageId))
   assert.deepEqual(model, before)
 })
 

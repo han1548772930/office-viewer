@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartErrorBarOptions, ChartModel, ChartSemanticOptions, ChartTrendlineOptions, ChartWaterfallStackType } from '../../domain/model'
+import type { ChartErrorBarOptions, ChartSemanticOptions, ChartTrendlineOptions, ChartWaterfallStackType } from '../../domain/model';
 import { ComputeError } from '../../compute/errors'
 import type { ChartData, ChartSeriesData } from './chart-engine'
 import { chartNumber } from './chart-data'

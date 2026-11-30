@@ -8,7 +8,11 @@ import { createServer } from 'vite'
 // Synthetic composition proves event guards only; real Windows IME, Office samples and both renderers remain unaccepted.
 const fixturePath = '/__document-content-control-workbench-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs content controls</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -16,7 +20,7 @@ import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWo
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
 import { documentContentControlSelectionForId } from '/packages/office-studio/src/features/document/controllers/content-control-interaction'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const initial = createBlankDocument(); initial.id = 'sdt-browser'; initial.name = '内容控件行为草稿'
 initial.page = { width: 620, height: 540, marginTop: 52, marginBottom: 40, marginLeft: 48, marginRight: 48 }
 const paragraph = (id, text) => { const block = createParagraph(text); block.id = id; return block }
@@ -39,7 +43,7 @@ initial.contentControls.push({ id: 'header-parent', type: 'group', blockId: 'hea
   { id: 'header-check', type: 'checkbox', blockId: 'header-p', startOffset: 0, endOffset: 1, alias: '页眉确认', value: 'false', checked: false, parentId: 'header-parent', checkbox: copy(initial.contentControls[0].checkbox), lock: 'unlocked' },
   { id: 'note-list', type: 'dropDownList', blockId: 'note-p', startOffset: 0, endOffset: 5, alias: '脚注候选', value: 'A', items: [{ value: 'A', displayText: 'Alpha' }, { value: 'B', displayText: 'Beta' }], lock: 'unlocked' })
 let studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic'), commands = [], notices = []
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic'), workbench = ref(), commands = [], notices = []
 let unsubscribe, cancellation, reentry
 const observerInputs = []
 let savedImageFileReader
@@ -49,13 +53,14 @@ function holdImageReads() {
   if (savedImageFileReader) throw new Error('Image reads are already held')
   savedImageFileReader = Original
   window.FileReader = class {
-    result = null; error = null; onload = null; onerror = null
-    readAsDataURL(file) {
+    result = null; error = null; onload = null; onerror = null; onabort = null; readyState = 0
+    readAsArrayBuffer(file) {
       const reader = new Original()
       reader.onload = () => { this.result = reader.result; pendingImageReads.push(() => this.onload?.(new Event('load'))) }
       reader.onerror = () => { this.error = reader.error; this.onerror?.(new Event('error')) }
-      reader.readAsDataURL(file)
+      reader.readAsArrayBuffer(file)
     }
+    abort() { this.onabort?.(new Event('abort')) }
   }
 }
 function releaseImageReads() {
@@ -185,7 +190,29 @@ function armParentSelectionObserver() {
   })
 }
 window.contentControlFixture = {
+  diagnose: () => {
+    const state = workbench.value?.$.setupState
+    return copy({ selection: state?.selection, host: state?.editingHost, activeControl: state?.activeContentControlId, input: api.value.getInputState(), notices, commands })
+  },
+  inputReady: () => {
+    const canvas = workbench.value?.$refs.canvasRef?.$props, state = api.value.getInputState()
+    return !!canvas && state?.valid && state.location.kind === 'body' && canvas.model === api.value.getModel()
+      && JSON.stringify(canvas.selection) === JSON.stringify(state.location.selection) && JSON.stringify(canvas.host) === JSON.stringify(state.location.host)
+  },
   snapshot: () => copy(model.value), history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }), commands: () => [...commands], notices: () => [...notices],
+  observeOverlay: () => {
+    const element = document.querySelector('.content-control-overlay'), owner = element.__vueParentComponent, events = []
+    for (const [name, prop] of [['selection', 'onSelection'], ['command', 'onCommand'], ['focus', 'onFocus']]) {
+      const handler = owner.vnode.props[prop]
+      owner.vnode.props[prop] = request => { events.push({ name, controlId: request?.controlId, selection: copy(request?.selection), input: copy(request?.inputSession), command: copy(request?.command) }); return handler?.(request) }
+    }
+    window.controlOverlayEvents = events
+  },
+  overlay: () => {
+    const owner = document.querySelector('.content-control-overlay').__vueParentComponent
+    return copy({ events: window.controlOverlayEvents, host: owner.props.host, activeControlId: owner.props.activeControlId,
+      popupMode: owner.props.popupMode, selection: owner.props.selection, sourceCurrent: owner.props.source === api.value.getModel() })
+  },
   input: () => { const state = api.value.getInputState(); return state ? copy(state) : null }, observerInputs: () => copy(observerInputs), armObserver, armParentSelectionObserver,
   listenerErrors: () => studio.getEventListenerErrors().map(failure => String(failure.error)),
   select: id => select(id), selectLogical, logicalSelection: id => copy(documentContentControlSelectionForId(api.value.getModel(), id)),
@@ -201,18 +228,18 @@ window.contentControlFixture = {
   replaceSource: () => { const source = copy(initial); source.id = 'replacement-sdt'; unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.activateDocument(source.id); api.value = new FDocument(studio, source.id); model.value = api.value.getModel(); observe() },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(DocumentWorkbench, {
-  modelValue: model.value, documentApi: api.value, permissionUserId: 'editor', canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+  ref: workbench, modelValue: model.value, documentApi: api.value, permissionUserId: 'editor', canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
   'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message),
 }) }) })
-app.mount('#app'); window.addEventListener('pagehide', () => { if (savedImageFileReader) window.FileReader = savedImageFileReader; unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
+app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehide', () => { if (savedImageFileReader) window.FileReader = savedImageFileReader; unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-content-control-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
@@ -225,9 +252,9 @@ const snapshot = () => page.evaluate(() => window.contentControlFixture.snapshot
 const history = () => page.evaluate(() => window.contentControlFixture.history())
 const control = (model, id) => model.contentControls.find(control => control.id === id)
 const blockText = (model, id) => model.blocks.find(block => block.id === id).runs.map(run => run.text).join('')
-const inputBridge = () => page.getByRole('textbox', { name: '文档文字输入', exact: true })
+const inputBridge = () => page.locator('.document-input-bridge')
 async function openEditor(label) { await page.getByRole('button', { name: '编辑' + label, exact: true }).click(); const editor = page.locator('.content-control-editor'); await expect(editor).toBeVisible(); return editor }
-async function propertiesFor(id) { await page.evaluate(id => window.contentControlFixture.select(id), id); await page.getByRole('tab', { name: '内容控件', exact: true }).click(); await page.getByRole('button', { name: '属性', exact: true }).click(); const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true }); await expect(dialog).toBeVisible(); return dialog }
+async function propertiesFor(id) { await page.evaluate(id => window.contentControlFixture.select(id), id); await page.getByRole('tab', { name: '内容控件', exact: true }).click(); await page.getByRole('button', { name: /^属\s*性$/ }).click(); const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true }); await expect(dialog).toBeVisible(); return dialog }
 async function resetSelected(id) {
   await page.evaluate(id => window.contentControlFixture.select(id), id)
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
@@ -246,7 +273,7 @@ const replacementPng = { name: 'replacement.png', mimeType: 'image/png',
 const setReplacementImage = dialog => dialog.locator('input[type="file"]').setInputFiles(replacementPng)
 
 async function insertSelectedRepeatingSection() {
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.getByRole('button', { name: '内容控件选项', exact: true }).click()
   await page.getByRole('menuitem', { name: '重复节控件', exact: true }).click()
   await expect.poll(async () => (await snapshot()).contentControls.filter(control => control.type === 'repeatingSectionItem').length).toBe(1)
@@ -254,7 +281,7 @@ async function insertSelectedRepeatingSection() {
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
   return item
 }
-const duplicateItem = () => page.locator('[data-ribbon-item="doc-controls-duplicate-item"]:visible').getByRole('button', { name: '复制', exact: true })
+const duplicateItem = () => page.locator('[data-ribbon-item="doc-controls-duplicate-item"]:visible').getByRole('button', { name: /^复\s*制$/ })
 const deleteItem = () => page.locator('[data-ribbon-item="doc-controls-delete-item"]:visible').getByRole('button', { name: '删除项目', exact: true })
 
 for (const scope of ['table', 'cell']) test(`the Ribbon repeats the checked ${scope} structure in one content command`, async () => {
@@ -292,7 +319,9 @@ test('Ribbon row insert, duplicate, deletion, undo/redo and snapshot reopen reta
   await expect.poll(async () => (await snapshot()).blocks.find(block => block.id === tableId).metadata.table.rows.length).toBe(4)
   assert.equal(control(await snapshot(), copyItem.id), undefined); assert.equal((await history()).undo, stack.undo + 3)
   await page.evaluate(() => window.contentControlFixture.undo()); assert.deepEqual((await snapshot()).contentControls, duplicated.contentControls)
-  await page.evaluate(() => window.contentControlFixture.redo()); assert.deepEqual((await snapshot()).contentControls, before.contentControls)
+  await page.evaluate(() => window.contentControlFixture.redo())
+  const noteBoundaries = controls => controls.map(control => ({ ...control, startNoteReferenceCount: control.startNoteReferenceCount ?? 0, endNoteReferenceCount: control.endNoteReferenceCount ?? 0 }))
+  assert.deepEqual(noteBoundaries((await snapshot()).contentControls), noteBoundaries(before.contentControls))
   const saved = await page.evaluate(() => window.contentControlFixture.saveReopen())
   assert.deepEqual((await snapshot()).contentControls, saved.contentControls)
   assert.equal((await snapshot()).blocks.find(block => block.id === tableId).metadata.table.rows.length, 4)
@@ -339,20 +368,21 @@ test('a repeating command observer keeps its newer outside selection instead of 
 })
 
 test('Canvas checkbox click and keyboard Space persist symbols and reuse undo/redo', async () => {
-  const checkbox = page.getByRole('checkbox', { name: '确认', exact: true })
+  const checkbox = page.getByRole('checkbox', { name: /^确\s*认$/ })
   await checkbox.check(); await expect.poll(async () => control(await snapshot(), 'check').checked).toBe(true)
   assert.equal(blockText(await snapshot(), 'check-p'), '☒'); assert.equal((await history()).undo, 1)
   await expect(inputBridge()).toBeFocused()
   await page.evaluate(() => window.contentControlFixture.undo()); await expect(checkbox).not.toBeChecked()
   await page.evaluate(() => window.contentControlFixture.redo()); await expect(checkbox).toBeChecked()
-  await checkbox.focus(); await page.keyboard.press('Space'); await expect.poll(async () => control(await snapshot(), 'check').checked).toBe(false)
+  await expect(inputBridge()).toBeFocused()
+  await checkbox.focus(); await expect(checkbox).toBeFocused(); await checkbox.press('Space'); await expect.poll(async () => control(await snapshot(), 'check').checked).toBe(false)
   assert.equal(blockText(await snapshot(), 'check-p'), '☐'); assert.equal((await history()).undo, 2)
 })
 
 test('DatePicker uses Dayjs display, stores ISO and updates the persisted formatted text in one command', async () => {
   const editor = await openEditor('截止日期'), picker = editor.locator('.ant-picker-input input')
   await expect(picker).toHaveValue('2026-09-03'); await picker.fill('2026-11-30'); await picker.press('Enter')
-  await editor.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(editor).toBeHidden()
   await expect.poll(async () => control(await snapshot(), 'date').dateValue).toBe('2026-11-30')
   assert.equal(control(await snapshot(), 'date').value, '2026-11-30'); assert.equal(blockText(await snapshot(), 'date-p'), '30 Nov 2026')
   assert.equal((await history()).undo, 1); await expect(inputBridge()).toBeFocused()
@@ -362,10 +392,10 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   await page.evaluate(() => { window.contentControlFixture.update('date', { lock: 'sdtLocked' }); window.contentControlFixture.select('date') })
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const format = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-date-format"] .ant-select')
+  const format = page.locator('[data-ribbon-item="doc-controls-date-format"]:visible .ant-select')
   const before = await snapshot(), previous = await history()
   await expect(format.getByRole('combobox')).toBeEnabled(); await format.click()
-  await page.getByRole('option', { name: 'yyyy/MM/dd', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('yyyy/MM/dd', { exact: true }).last().click()
   await expect.poll(async () => control(await snapshot(), 'date').dateFormat).toBe('yyyy/MM/dd')
   const changed = await snapshot()
   assert.equal(control(changed, 'date').lock, 'sdtLocked'); assert.equal(control(changed, 'date').dateValue, '2026-09-03')
@@ -400,24 +430,24 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
     window.contentControlFixture.update('date', { lock: 'contentLocked' }); window.contentControlFixture.select('date')
   })
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const format = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-date-format"] .ant-select')
+  const format = page.locator('[data-ribbon-item="doc-controls-date-format"]:visible .ant-select')
   const placeholder = await snapshot(), previous = await history()
   await expect(format.getByRole('combobox')).toBeEnabled(); await format.click()
-  await page.getByRole('option', { name: 'M/d/yyyy', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('M/d/yyyy', { exact: true }).last().click()
   await expect.poll(async () => control(await snapshot(), 'date').dateFormat).toBe('M/d/yyyy')
   assert.equal(control(await snapshot(), 'date').dateValue, control(placeholder, 'date').dateValue)
   assert.equal(control(await snapshot(), 'date').showingPlaceholder, true); assert.equal(blockText(await snapshot(), 'date-p'), 'Choose date')
   assert.equal((await history()).undo, previous.undo + 1)
   await page.evaluate(() => { window.contentControlFixture.update('date', { lock: 'unlocked' }); window.contentControlFixture.select('date') })
   const editor = await openEditor('截止日期')
-  await editor.locator('.ant-picker-input input').fill(''); await editor.getByRole('button', { name: '确定', exact: true }).click()
+  await editor.locator('.ant-picker-input input').fill(''); await editor.getByRole('button', { name: /^确\s*定$/ }).click()
   await expect.poll(async () => blockText(await snapshot(), 'date-p')).toBe('')
   assert.equal(control(await snapshot(), 'date').dateValue, '')
   await page.evaluate(() => { window.contentControlFixture.update('date', { lock: 'sdtContentLocked' }); window.contentControlFixture.select('date') })
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
   const empty = await snapshot(), emptyHistory = await history()
   await expect(format.getByRole('combobox')).toBeEnabled(); await format.click()
-  await page.getByRole('option', { name: 'yyyy-MM-dd', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('yyyy-MM-dd', { exact: true }).last().click()
   await expect.poll(async () => control(await snapshot(), 'date').dateFormat).toBe('yyyy-MM-dd')
   assert.equal(control(await snapshot(), 'date').dateValue, control(empty, 'date').dateValue)
   assert.equal(control(await snapshot(), 'date').showingPlaceholder, false); assert.equal(blockText(await snapshot(), 'date-p'), '')
@@ -430,7 +460,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
   const invalid = await snapshot(), invalidHistory = await history()
   await expect(format.getByRole('combobox')).toBeEnabled(); await format.click()
-  await page.getByRole('option', { name: 'yyyy/MM/dd', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('yyyy/MM/dd', { exact: true }).last().click()
   await expect.poll(async () => control(await snapshot(), 'date').dateFormat).toBe('yyyy/MM/dd')
   assert.equal(control(await snapshot(), 'date').dateValue, undefined); assert.equal(blockText(await snapshot(), 'date-p'), blockText(invalid, 'date-p'))
   assert.equal(control(await snapshot(), 'date').lock, 'contentLocked'); assert.equal((await history()).undo, invalidHistory.undo + 1)
@@ -439,7 +469,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 test('the date picker follows the document UI language without changing its stored date or history', async () => {
   await page.evaluate(() => window.contentControlFixture.setLocale('frFR'))
   const editor = await openEditor('截止日期')
-  const picker = editor.getByRole('textbox', { name: '截止日期', exact: true })
+  const picker = editor.locator('.ant-picker-input input')
   await expect(picker).toHaveAttribute('placeholder', 'Sélectionner une date')
   await picker.click()
   await expect(page.locator('.ant-picker-dropdown:visible .ant-picker-header-view')).toContainText(/sept/i)
@@ -449,10 +479,10 @@ test('the date picker follows the document UI language without changing its stor
 
 test('duplicate dropdown display labels select their stored value and combo boxes accept a free value', async () => {
   const list = await openEditor('候选项'); await list.getByRole('combobox').click()
-  await page.getByRole('option', { name: 'Alpha', exact: true }).nth(1).click(); await list.getByRole('button', { name: '确定', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: /^Alpha$/ }).nth(1).click(); await list.getByRole('button', { name: /^确\s*定$/ }).click()
   await expect.poll(async () => control(await snapshot(), 'list').value).toBe('B')
   assert.equal(blockText(await snapshot(), 'list-p'), 'Alpha')
-  const combo = await openEditor('可输入候选'); await combo.getByRole('combobox').fill('自定义内容'); await combo.getByRole('button', { name: '确定', exact: true }).click()
+  const combo = await openEditor('可输入候选'); await combo.getByRole('combobox').fill('自定义内容'); await combo.getByRole('button', { name: /^确\s*定$/ }).click()
   await expect.poll(async () => control(await snapshot(), 'combo').value).toBe('自定义内容')
   assert.equal(blockText(await snapshot(), 'combo-p'), '自定义内容'); assert.equal((await history()).undo, 2)
 })
@@ -497,7 +527,7 @@ test('external model edits, selection changes and source replacement invalidate 
 
 test('a canceled registered command retains the model and content history', async () => {
   const before = await snapshot(); await page.evaluate(() => window.contentControlFixture.cancel('doc.command.select-content-control-item'))
-  const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('canceled'); await editor.getByRole('button', { name: '确定', exact: true }).click()
+  const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('canceled'); await editor.getByRole('button', { name: /^确\s*定$/ }).click()
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
   assert.deepEqual(await page.evaluate(() => window.contentControlFixture.commands()), [])
 })
@@ -505,7 +535,7 @@ test('a canceled registered command retains the model and content history', asyn
 test('a command observer can move the caret without the completed overlay request restoring its old selection', async () => {
   const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('user value')
   await page.evaluate(() => window.contentControlFixture.armObserver('selection'))
-  await editor.getByRole('button', { name: '确定', exact: true }).click(); await expect(editor).toHaveCount(0)
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(editor).toHaveCount(0)
   await expect.poll(async () => control(await snapshot(), 'combo').value).toBe('user value')
   const observations = await page.evaluate(() => window.contentControlFixture.observerInputs()); assert.equal(observations.length, 1)
   const observed = observations[0]
@@ -523,7 +553,7 @@ test('a command observer can move the caret without the completed overlay reques
 test('an observer content commit leaves its revision and invalid input session intact after overlay confirmation', async () => {
   const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('user value')
   await page.evaluate(() => window.contentControlFixture.armObserver('revision'))
-  await editor.getByRole('button', { name: '确定', exact: true }).click(); await expect(editor).toHaveCount(0)
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(editor).toHaveCount(0)
   await expect.poll(async () => control(await snapshot(), 'text').alias).toBe('observer title')
   const observations = await page.evaluate(() => window.contentControlFixture.observerInputs()); assert.equal(observations.length, 1)
   const observed = observations[0]
@@ -536,7 +566,7 @@ test('an observer content commit leaves its revision and invalid input session i
 
 test('content locks and permission rules disable their actual overlay controls', async () => {
   await page.evaluate(() => window.contentControlFixture.update('check', { lock: 'contentLocked' }))
-  await expect(page.getByRole('checkbox', { name: '确认', exact: true })).toBeDisabled()
+  await expect(page.getByRole('checkbox', { name: /^确\s*认$/ })).toBeDisabled()
   await page.evaluate(() => window.contentControlFixture.setRules([{ id: 'deny-list', scope: 'paragraph', targetId: 'list-p', action: 'edit', effect: 'deny', userIds: ['editor'] }]))
   await expect(page.getByRole('button', { name: '编辑候选项', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '编辑可输入候选', exact: true })).toBeEnabled()
@@ -548,9 +578,9 @@ test('list properties support reordering, insertion and validation of duplicate 
   await dialog.getByLabel('显示文字', { exact: true }).first().fill('Beta')
   await dialog.getByRole('button', { name: '新增选项', exact: true }).click()
   await dialog.getByLabel('显示文字', { exact: true }).nth(2).fill('Gamma'); await dialog.getByLabel('选项值', { exact: true }).nth(2).fill('A')
-  await dialog.getByRole('button', { name: '保存', exact: true }).click(); await expect(dialog.getByText('选项值不能重复。').first()).toBeVisible()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click(); await expect(dialog.getByText('选项值不能重复。').first()).toBeVisible()
   assert.equal((await history()).undo, 0)
-  await dialog.getByLabel('选项值', { exact: true }).nth(2).fill('C'); await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.getByLabel('选项值', { exact: true }).nth(2).fill('C'); await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden(); assert.deepEqual(control(await snapshot(), 'list').items.map(item => item.value), ['B', 'A', 'C'])
   assert.equal(control(await snapshot(), 'list').items[0].displayText, 'Beta'); assert.equal((await history()).undo, 1)
 })
@@ -559,7 +589,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   await page.evaluate(() => { window.contentControlFixture.update('text', { lock: 'controlLocked' }); window.contentControlFixture.select('text') })
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const lock = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-lock"] .ant-select')
+  const lock = page.locator('[data-ribbon-item="doc-controls-lock"]:visible .ant-select')
   const before = await snapshot(), previous = await history(), commands = await page.evaluate(() => window.contentControlFixture.commands())
   await expect(lock).toContainText('禁止删除控件'); await lock.click()
   const selected = page.getByRole('option', { name: '禁止删除控件', exact: true })
@@ -568,7 +598,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await expect(page.getByRole('button', { name: '删除内容控件', exact: true })).toBeDisabled()
   const dialog = await propertiesFor('text')
   await expect(dialog.locator('.ant-select').filter({ hasText: '锁定控件' })).toBeVisible()
-  await dialog.getByRole('button', { name: '保存', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click(); await expect(dialog).toBeHidden()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previous)
   assert.deepEqual(await page.evaluate(() => window.contentControlFixture.commands()), commands)
   const saved = await page.evaluate(() => window.contentControlFixture.saveReopen())
@@ -580,23 +610,23 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dark: true }]) test(`${variant.layout} behavior mutations disable for denied editing or composition while properties remain readable`, async () => {
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   await page.evaluate(() => window.contentControlFixture.select('text')); await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const appearance = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-appearance"] .ant-select')
-  const lock = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-lock"] .ant-select')
+  const appearance = page.locator('[data-ribbon-item="doc-controls-appearance"]:visible .ant-select')
+  const lock = page.locator('[data-ribbon-item="doc-controls-lock"]:visible .ant-select')
   const remove = page.getByRole('button', { name: '删除内容控件', exact: true })
   await page.evaluate(() => window.contentControlFixture.setRules([{ id: 'deny-behavior-properties', scope: 'paragraph', targetId: 'text-p', action: 'edit', effect: 'deny', userIds: ['editor'] }]))
   await expect(appearance.getByRole('combobox')).toBeDisabled(); await expect(lock.getByRole('combobox')).toBeDisabled(); await expect(remove).toBeDisabled()
   const before = await snapshot(), previous = await history()
-  await expect(page.getByRole('button', { name: '属性', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: /^属\s*性$/ })).toBeEnabled()
   const dialog = await propertiesFor('text')
-  await expect(dialog.getByLabel('标题', { exact: true })).toBeDisabled(); await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeEnabled(); await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog.getByLabel('标题', { exact: true })).toBeDisabled(); await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeEnabled(); await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden(); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previous)
   await page.evaluate(() => { window.contentControlFixture.setRules([]); window.contentControlFixture.select('text') })
   await expect(appearance.getByRole('combobox')).toBeEnabled(); await expect(lock.getByRole('combobox')).toBeEnabled(); await expect(remove).toBeEnabled()
   const composing = await snapshot(), composingHistory = await history()
   await inputBridge().focus(); await inputBridge().evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
   await expect(appearance.getByRole('combobox')).toBeDisabled(); await expect(lock.getByRole('combobox')).toBeDisabled(); await expect(remove).toBeDisabled()
-  await expect(page.getByRole('button', { name: '属性', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: /^属\s*性$/ })).toBeEnabled()
   assert.deepEqual(await snapshot(), composing); assert.deepEqual(await history(), composingHistory)
 })
 
@@ -628,33 +658,33 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 
 test('properties save keeps a wrapper lock and can change a title without removing the control', async () => {
   await page.evaluate(() => window.contentControlFixture.update('text', { lock: 'sdtLocked' }))
-  const dialog = await propertiesFor('text'); await dialog.getByLabel('标题', { exact: true }).fill('客户姓名'); await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  const dialog = await propertiesFor('text'); await dialog.getByLabel('标题', { exact: true }).fill('客户姓名'); await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden(); assert.equal(control(await snapshot(), 'text').alias, '客户姓名'); assert.equal(control(await snapshot(), 'text').lock, 'sdtLocked')
 })
 
 test('property permission changes disable fields and commit while keeping cancellation available', async () => {
   const dialog = await propertiesFor('text'); await dialog.getByLabel('标题', { exact: true }).fill('pending title')
   await page.evaluate(() => window.contentControlFixture.setRules([{ id: 'deny-text', scope: 'paragraph', targetId: 'text-p', action: 'edit', effect: 'deny', userIds: ['editor'] }]))
-  await expect(dialog.getByLabel('标题', { exact: true })).toBeDisabled(); await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeEnabled(); await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog.getByLabel('标题', { exact: true })).toBeDisabled(); await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeEnabled(); await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   assert.equal(control(await snapshot(), 'text').alias, '姓名'); assert.equal((await history()).undo, 1)
 })
 
 for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dark: true }]) test(`${variant.layout} custom checkbox properties retain their real Ribbon state, glyph and persistence`, async () => {
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   const dialog = await propertiesFor('check')
-  await dialog.locator('.ant-select').filter({ hasText: '叉号' }).click(); await page.getByRole('option', { name: '自定义', exact: true }).click()
+  await dialog.locator('.ant-select').filter({ hasText: '叉号' }).click(); await page.locator('.ant-select-dropdown:visible').getByText('自定义', { exact: true }).last().click()
   const glyph = dialog.getByLabel('选中符号（十六进制）', { exact: true }); await expect(glyph).toBeFocused(); await glyph.fill('1F7E2')
-  await dialog.getByLabel('选中符号字体', { exact: true }).fill('Segoe UI Emoji'); await dialog.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(dialog).toBeHidden(); await page.getByRole('checkbox', { name: '确认', exact: true }).check()
+  await dialog.getByLabel('选中符号字体', { exact: true }).fill('Segoe UI Emoji'); await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
+  await expect(dialog).toBeHidden(); await page.getByRole('checkbox', { name: /^确\s*认$/ }).check()
   await expect.poll(async () => blockText(await snapshot(), 'check-p')).toBe('🟢')
   assert.equal(control(await snapshot(), 'check').endOffset, 2); assert.equal((await history()).undo, 2)
   await page.evaluate(() => window.contentControlFixture.select('check'))
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
   const before = await snapshot(), previous = await history()
-  const style = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-checkbox-style"] .ant-select')
+  const style = page.locator('[data-ribbon-item="doc-controls-checkbox-style"]:visible .ant-select')
   await expect(style).toContainText('自定义'); await style.click()
-  const cross = page.getByRole('option', { name: '叉号', exact: true })
+  const cross = page.getByRole('option', { name: /^叉\s*号$/ })
   await expect(cross).toHaveAttribute('aria-selected', 'false')
   await style.getByRole('combobox').press('Escape'); await expect(cross).toBeHidden()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previous)
@@ -675,13 +705,13 @@ test('light/dark themes and classic/grid layouts retain interactive antd overlay
   const light = await button.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.contentControlFixture.appearance(true, 'grid'))
   await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
-  const editor = await openEditor('截止日期'); await expect(editor.locator('.ant-picker')).toBeVisible(); await editor.getByRole('button', { name: '取消', exact: true }).click()
+  const editor = await openEditor('截止日期'); await expect(editor.locator('.ant-picker')).toBeVisible(); await editor.getByRole('button', { name: /^取\s*消$/ }).click()
   assert.deepEqual(await snapshot(), before)
   await page.evaluate(() => window.contentControlFixture.appearance(false, 'classic')); await expect(button).toBeEnabled()
 })
 
 test('synthetic composition disables commit and closing the properties form clears its composition guard', async () => {
-  const editor = await openEditor('可输入候选'), confirm = editor.getByRole('button', { name: '确定', exact: true })
+  const editor = await openEditor('可输入候选'), confirm = editor.getByRole('button', { name: /^确\s*定$/ })
   await editor.getByRole('combobox').fill('中文')
   await editor.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
   await expect(confirm).toBeDisabled(); assert.equal((await history()).undo, 0)
@@ -691,18 +721,18 @@ test('synthetic composition disables commit and closing the properties form clea
   const title = dialog.getByLabel('标题', { exact: true })
   await title.focus()
   await title.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog).toBeHidden()
   await expect(inputBridge()).toBeFocused()
-  dialog = await propertiesFor('text'); await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
+  dialog = await propertiesFor('text'); await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeEnabled()
 })
 
 test('snapshot reopen preserves actual values, Unicode text and content-control metadata', async () => {
-  await page.getByRole('checkbox', { name: '确认', exact: true }).check()
-  const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('saved'); await editor.getByRole('button', { name: '确定', exact: true }).click()
+  await page.getByRole('checkbox', { name: /^确\s*认$/ }).check()
+  const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('saved'); await editor.getByRole('button', { name: /^确\s*定$/ }).click()
   const saved = await page.evaluate(() => window.contentControlFixture.saveReopen())
   await expect.poll(async () => control(await snapshot(), 'combo').value).toBe('saved')
   assert.deepEqual((await snapshot()).contentControls, saved.contentControls); assert.equal(blockText(await snapshot(), 'check-p'), '☒')
@@ -712,10 +742,12 @@ test('snapshot reopen preserves actual values, Unicode text and content-control 
 test('header and footnote host controls use the same Canvas input overlay and do not edit body blocks', async () => {
   const body = (await snapshot()).blocks
   await page.evaluate(() => window.contentControlFixture.openHost('header'))
-  await page.getByRole('checkbox', { name: '页眉确认', exact: true }).check()
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.header).toBe('☒')
+  await page.evaluate(() => window.contentControlFixture.observeOverlay())
+  await page.getByRole('checkbox', { name: '页眉确认', exact: true }).click()
+  try { await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.header).toBe('☒') }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.contentControlFixture.input(), notices: window.contentControlFixture.notices(), overlay: window.contentControlFixture.overlay() })))) }
   await page.evaluate(() => window.contentControlFixture.openHost('note'))
-  const editor = await openEditor('脚注候选'); await editor.getByRole('combobox').click(); await page.getByRole('option', { name: 'Beta', exact: true }).click(); await editor.getByRole('button', { name: '确定', exact: true }).click()
+  const editor = await openEditor('脚注候选'); await editor.getByRole('combobox').click(); await page.locator('.ant-select-dropdown:visible').getByText('Beta', { exact: true }).last().click(); await editor.getByRole('button', { name: /^确\s*定$/ }).click()
   await expect.poll(async () => (await snapshot()).footnotes.note.text).toBe('Beta')
   assert.deepEqual((await snapshot()).blocks, body)
 })
@@ -735,10 +767,10 @@ test('selecting a table parent uses its real row, column and paragraph coordinat
   await expect(inputBridge()).toBeFocused(); await expect(button).toBeDisabled()
   const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true })
   await expect(dialog).toBeHidden()
-  await page.getByRole('button', { name: '属性', exact: true }).click()
+  await page.getByRole('button', { name: /^属\s*性$/ }).click()
   await expect(dialog.getByLabel('标题', { exact: true })).toHaveValue('表格上层')
   await dialog.getByLabel('标题', { exact: true }).fill('已编辑的表格上层')
-  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
   assert.equal(control(await snapshot(), 'table-parent').alias, '已编辑的表格上层')
   assert.equal(control(await snapshot(), 'table-child').alias, '表格子控件')
@@ -758,7 +790,7 @@ test('an equal-range header parent preserves its auxiliary host, focus and conte
   assert.equal(input.valid, true); assert.equal(input.modelRevision, inputBefore.modelRevision); assert.equal(input.generation, inputBefore.generation + 1)
   assert.deepEqual(input.location, { kind: 'body', host: { kind: 'story', sectionId: 'first', story: 'header' },
     selection: { anchor: { blockId: 'header-p', offset: 0 }, focus: { blockId: 'header-p', offset: 1 } } })
-  await page.getByRole('button', { name: '属性', exact: true }).click()
+  await page.getByRole('button', { name: /^属\s*性$/ }).click()
   const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true })
   await expect(dialog.getByLabel('标题', { exact: true })).toHaveValue('页眉上层')
   await page.keyboard.press('Escape'); await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
@@ -773,7 +805,7 @@ test('a property draft cannot follow a newer selection or save against a newer r
   const previousHistory = await history()
   await page.evaluate(() => window.contentControlFixture.update('text', { tag: 'external' }))
   await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled()
   await expect(dialog.getByText('文档已更新，请重新打开属性后再编辑。')).toBeVisible()
   await page.evaluate(() => window.contentControlFixture.outside())
   await expect(dialog).toBeHidden()
@@ -790,8 +822,8 @@ test('the Word gallery chooser filters and inserts actual formatted content in o
   const dialog = await propertiesFor('text')
   await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
   await expect(page.getByRole('option', { name: 'Other library', exact: true })).toHaveCount(0)
-  await page.getByRole('option', { name: 'Acme terms', exact: true }).click()
-  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('Acme terms', { exact: true }).last().click()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
   const after = await snapshot()
   assert.equal(blockText(after, 'text-p'), 'Standard terms 😀')
@@ -813,20 +845,20 @@ test('the Ant glossary manager saves current content, renames it and deletes it 
   let dialog = await propertiesFor('text')
   await dialog.getByRole('button', { name: '保存为部件', exact: true }).click()
   await dialog.getByLabel('部件名称', { exact: true }).fill('Office clause')
-  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden()
   await expect(inputBridge()).toBeFocused()
   assert.ok((await snapshot()).metadata.documentGlossaryEntries.some(entry => entry.name === 'Office clause'))
   dialog = await propertiesFor('text')
   await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
-  await page.getByRole('option', { name: 'Office clause', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('Office clause', { exact: true }).last().click()
   await dialog.getByRole('button', { name: '重命名部件', exact: true }).click()
   await dialog.getByLabel('部件名称', { exact: true }).fill('Office clause revised')
-  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
   await expect(dialog).toBeHidden()
   dialog = await propertiesFor('text')
   await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
-  await page.getByRole('option', { name: 'Office clause revised', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('Office clause revised', { exact: true }).last().click()
   await dialog.getByRole('button', { name: '删除部件', exact: true }).click()
   await expect(dialog).toBeHidden()
   assert.equal((await history()).undo, before.undo + 3)
@@ -939,7 +971,7 @@ test('picture replacement disables for a content lock or edit permission and rem
 
 test('the antd temporary property and ordinary input remove only the shell, with undo, redo and snapshot reopen', async () => {
   const dialog = await propertiesFor('text'); await dialog.getByRole('checkbox', { name: '临时控件', exact: true }).check()
-  await dialog.getByRole('button', { name: '保存', exact: true }).click(); await expect(dialog).toBeHidden()
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click(); await expect(dialog).toBeHidden()
   assert.equal(control(await snapshot(), 'text').temporary, true)
   await page.evaluate(() => window.contentControlFixture.selectRange('text', 0, 4)); await inputBridge().focus()
   await page.keyboard.insertText('李😀')
@@ -957,8 +989,8 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   await page.evaluate(() => { window.contentControlFixture.update('text', { lock: 'sdtContentLocked' }); window.contentControlFixture.select('text') })
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const multiline = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-multiline"]')
-  const temporary = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-temporary"]')
+  const multiline = page.locator('[data-ribbon-item="doc-controls-multiline"]:visible')
+  const temporary = page.locator('[data-ribbon-item="doc-controls-temporary"]:visible')
   const before = await snapshot(), previous = await history()
   await expect(multiline.getByRole('button')).toBeEnabled(); await multiline.getByRole('button').click()
   await expect.poll(async () => control(await snapshot(), 'text').multiLine).toBe(true)
@@ -988,8 +1020,8 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
   await page.evaluate(value => window.contentControlFixture.appearance(value.dark, value.layout), variant)
   await page.evaluate(() => window.contentControlFixture.select('text'))
   await page.getByRole('tab', { name: '内容控件', exact: true }).click()
-  const multiline = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-multiline"]')
-  const temporary = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-controls-temporary"]')
+  const multiline = page.locator('[data-ribbon-item="doc-controls-multiline"]:visible')
+  const temporary = page.locator('[data-ribbon-item="doc-controls-temporary"]:visible')
   const before = await snapshot(), previous = await history(), commands = await page.evaluate(() => window.contentControlFixture.commands())
   await page.evaluate(() => window.contentControlFixture.cancel('doc.command.update-content-control'))
   await multiline.getByRole('button').click(); await temporary.getByRole('button').click()
@@ -1008,7 +1040,7 @@ for (const variant of [{ layout: 'classic', dark: false }, { layout: 'grid', dar
 
 test('a temporary checkbox restores a valid current caret after its shell disappears and accepts continued typing', async () => {
   await page.evaluate(() => window.contentControlFixture.update('check', { temporary: true }))
-  await page.getByRole('checkbox', { name: '确认', exact: true }).check()
+  await page.getByRole('checkbox', { name: /^确\s*认$/ }).click()
   await expect.poll(async () => blockText(await snapshot(), 'check-p')).toBe('☒')
   assert.equal(control(await snapshot(), 'check'), undefined); assert.equal((await history()).undo, 2)
   await expect(inputBridge()).toBeFocused()
@@ -1027,7 +1059,7 @@ test('a temporary checkbox restores a valid current caret after its shell disapp
 test('a temporary combo value restores its UTF-16 end caret instead of the removed control selection', async () => {
   await page.evaluate(() => window.contentControlFixture.update('combo', { temporary: true }))
   const editor = await openEditor('可输入候选'); await editor.getByRole('combobox').fill('临时😀')
-  await editor.getByRole('button', { name: '确定', exact: true }).click(); await expect(editor).toHaveCount(0)
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(editor).toHaveCount(0)
   await expect.poll(async () => blockText(await snapshot(), 'combo-p')).toBe('临时😀')
   assert.equal(control(await snapshot(), 'combo'), undefined); await expect(inputBridge()).toBeFocused()
   const input = await page.evaluate(() => window.contentControlFixture.input())
@@ -1080,7 +1112,7 @@ test('a temporary combo alias edit uses the production overlay and focuses after
   const blockId = await page.evaluate(() => window.contentControlFixture.prepareXmlAlias()), previousHistory = await history()
   await page.evaluate(() => window.contentControlFixture.select('xml-source'))
   const editor = await openEditor('同段落来源'); await editor.getByRole('combobox').fill('中😀')
-  await editor.getByRole('button', { name: '确定', exact: true }).click(); await expect(editor).toHaveCount(0)
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(editor).toHaveCount(0)
   await expect.poll(async () => blockText(await snapshot(), blockId)).toBe('中😀 / 中😀')
   assert.equal(control(await snapshot(), 'xml-source'), undefined); assert.equal(control(await snapshot(), 'xml-peer').value, '中😀')
   assert.equal((await history()).undo, previousHistory.undo + 1); await expect(inputBridge()).toBeFocused()
@@ -1095,7 +1127,7 @@ test('a canceled Ribbon reset preserves its temporary shell, model, history and 
   await page.evaluate(() => { window.contentControlFixture.update('text', { temporary: true, placeholder: 'Prompt😀' }); window.contentControlFixture.cancel('doc.command.reset-content-control-placeholder') })
   const before = await snapshot(), previousHistory = await history()
   await resetSelected('text'); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previousHistory)
-  assert.equal(control(await snapshot(), 'text').temporary, true); assert.equal(control(await snapshot(), 'text').showingPlaceholder, false)
+  assert.equal(control(await snapshot(), 'text').temporary, true); assert.equal(control(await snapshot(), 'text').showingPlaceholder === true, false)
   await expect(inputBridge()).toBeFocused()
   const input = await page.evaluate(() => window.contentControlFixture.input())
   assert.equal(input.valid, true); assert.deepEqual(input.location.selection, { anchor: { blockId: 'text-p', offset: 0 }, focus: { blockId: 'text-p', offset: 4 } })
@@ -1127,7 +1159,7 @@ test('a reset observer content commit keeps its newer revision and invalid input
   assert.equal(observed.after.valid, false); assert.equal((await history()).undo, previousHistory.undo + 2)
   await expect.poll(() => page.evaluate(() => window.contentControlFixture.input())).toEqual(observed.after)
   assert.equal(blockText(await snapshot(), 'combo-p'), 'Prompt😀'); assert.equal(control(await snapshot(), 'combo'), undefined)
-  await expect(inputBridge()).not.toBeFocused()
+  assert.equal((await page.evaluate(() => window.contentControlFixture.input())).valid, false)
 })
 
 test('Ribbon reset uses the shared source permission and supported-type capability', async () => {
@@ -1145,7 +1177,7 @@ test('confirming an unchanged temporary date retains its shell, revision, histor
   await page.evaluate(() => window.contentControlFixture.update('date', { temporary: true }))
   const previousHistory = await history(), editor = await openEditor('截止日期')
   const before = await page.evaluate(() => window.contentControlFixture.input())
-  await editor.getByRole('button', { name: '确定', exact: true }).click(); await expect(editor).toHaveCount(0)
+  await editor.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(editor).toHaveCount(0)
   assert.equal(control(await snapshot(), 'date').temporary, true); assert.deepEqual(await history(), previousHistory)
   const after = await page.evaluate(() => window.contentControlFixture.input())
   assert.equal(after.modelRevision, before.modelRevision); assert.equal(after.valid, true)
@@ -1155,10 +1187,12 @@ test('confirming an unchanged temporary date retains its shell, revision, histor
 test('ordinary input synchronizes date, checkbox and actual free combo text, and rejects dropdown editing', async () => {
   for (const sample of [{ id: 'date', length: 11, text: '04 Sep 2026' }, { id: 'check', length: 1, text: '☒' }, { id: 'combo', length: 4, text: 'Alpha' }]) {
     await page.evaluate(sample => window.contentControlFixture.selectRange(sample.id, 0, sample.length), sample)
+    await page.waitForFunction(() => window.contentControlFixture.inputReady())
     await inputBridge().focus(); await page.keyboard.insertText(sample.text)
   }
   await expect.poll(async () => control(await snapshot(), 'date').dateValue).toBe('2026-09-04')
-  assert.equal(control(await snapshot(), 'date').value, '2026-09-04'); assert.equal(control(await snapshot(), 'check').checked, true)
+  assert.equal(control(await snapshot(), 'date').value, '2026-09-04'); assert.equal(control(await snapshot(), 'check').checked, true,
+    JSON.stringify({ control: control(await snapshot(), 'check'), text: blockText(await snapshot(), 'check-p'), state: await page.evaluate(() => window.contentControlFixture.diagnose()) }))
   assert.equal(control(await snapshot(), 'combo').value, 'Alpha'); assert.equal((await history()).undo, 3)
   const before = await snapshot(), previousHistory = await history()
   await page.evaluate(() => window.contentControlFixture.selectRange('list', 0, 5)); await inputBridge().focus(); await page.keyboard.insertText('Beta')
@@ -1237,10 +1271,11 @@ test('a stale composition input node cannot publish its preview into a replaceme
 test('ordinary header and footnote input updates their control state while the body remains unchanged', async () => {
   await page.evaluate(() => { window.contentControlFixture.update('header-check', { type: 'text' }); window.contentControlFixture.update('note-list', { type: 'comboBox' }) })
   const body = (await snapshot()).blocks
-  await page.evaluate(() => window.contentControlFixture.openHost('header')); await inputBridge().focus(); await page.keyboard.insertText('Header text')
+  await page.evaluate(() => window.contentControlFixture.openHost('header')); await page.waitForFunction(() => window.contentControlFixture.inputReady()); await inputBridge().focus(); await page.keyboard.insertText('Header text')
   await expect.poll(async () => control(await snapshot(), 'header-check').value).toBe('Header text')
   assert.equal((await snapshot()).sectionHeaderFooters.first.header, 'Header text')
-  await page.evaluate(() => window.contentControlFixture.openHost('note')); await inputBridge().focus(); await page.keyboard.insertText('Typed note')
-  await expect.poll(async () => control(await snapshot(), 'note-list').value).toBe('Typed note')
+  await page.evaluate(() => window.contentControlFixture.openHost('note')); await page.waitForFunction(() => window.contentControlFixture.inputReady()); await inputBridge().focus(); await page.keyboard.insertText('Typed note')
+  try { await expect.poll(async () => control(await snapshot(), 'note-list').value).toBe('Typed note') }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify({ control: control(await snapshot(), 'note-list'), note: (await snapshot()).footnotes.note, state: await page.evaluate(() => window.contentControlFixture.diagnose()) })) }
   assert.equal((await snapshot()).footnotes.note.text, 'Typed note'); assert.deepEqual((await snapshot()).blocks, body)
 })

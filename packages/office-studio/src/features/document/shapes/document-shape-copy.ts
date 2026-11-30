@@ -53,8 +53,8 @@ export function copyDocumentShapeAuthors(context:DocumentShapeCopyContext,blocks
   if(context.permission)for(const id of chartIds.keys()){const targets=documentChartPermissionTargets(context.source,id);assertDocumentPermission(context.source.permissionRules??[],context.permission,'view',targets);assertDocumentPermission(context.source.permissionRules??[],context.permission,'copy',targets)}
   const marker=context.destination.metadata?.documentEditingBlockSourceHost,
     host=context.host??(marker===undefined?documentEditingBlockHost(context.destination):normalizeDocumentDrawingHost(marker)),
-    placeholders=documentShapePlaceholderIndex({...createBlankDocument(),blocks}),existing=context.destination.drawingState?readDrawingState(context.destination.drawingState):undefined,
-    baseRoots=existing?cloneModel(existing.rootOrder):[...documentDrawingLeafOwners(context.destination).values()].map(owner=>owner.ref)
+    placeholders=documentShapePlaceholderIndex({...createBlankDocument(),blocks}),existing=context.destination.drawingState?normalizeDocumentDrawingState(context.destination.drawingState):undefined,
+    baseRoots=existing?cloneModel(context.destination.drawingState!.rootOrder):[...documentDrawingLeafOwners(context.destination).values()].map(owner=>owner.ref)
   const copies:DocumentDrawingShapeDTO[]=originals.map(original=>{
     const id=shapeIds.get(original.id)!,point=placeholders.get(id)
     if(!point)throw new RangeError('复制形状的真实占位字符不存在。')
@@ -68,7 +68,7 @@ export function copyDocumentShapeAuthors(context:DocumentShapeCopyContext,blocks
   const chartPoints=documentChartPlaceholderIndex({...createBlankDocument(),blocks}),chartCopies:DocumentDrawingChartDTO[]=[]
   for(const original of normalizeDocumentCharts(context.source.charts))if(chartIds.has(original.id)){const id=chartIds.get(original.id)!,point=chartPoints.get(id);if(!point)throw new RangeError('复制图表缺少真实引用。');const {host:_host,...placement}=original.placement;chartCopies.push(withDocumentChartResourceIds({...cloneModel(original),id,placement:{...placement,anchor:{paragraphId:point.paragraph.id,runId:point.run.id},...(host?{host}:{})}},{chartId:`chart-${id}`,dataSourceId:`data-${id}`}));refs.set('chart:'+original.id,{kind:'chart',id})}
   if(chartCopies.length!==chartIds.size)throw new RangeError('复制图表缺少真实作者数据。')
-  const sourceState=context.source.drawingState&&readDrawingState(context.source.drawingState),sourceIndex=sourceState&&indexDrawingState(sourceState),groups:DocumentDrawingGroup[]=[]
+  const sourceState=context.source.drawingState&&normalizeDocumentDrawingState(context.source.drawingState),sourceIndex=sourceState&&indexDrawingState(sourceState),groups:DocumentDrawingGroup[]=[]
   if(sourceState&&sourceIndex)for(const group of sourceState.groups){const leaves=drawingDescendants(sourceIndex,[{kind:'group',id:group.id}]).filter(ref=>ref.kind!=='group')
     if(leaves.length&&leaves.every(ref=>refs.has(drawingRefKey(ref))))refs.set('group:'+group.id,{kind:'group',id:documentId('drawing-group')})}
   if(sourceState)for(const group of sourceState.groups){const mapped=refs.get('group:'+group.id);if(mapped?.kind!=='group')continue

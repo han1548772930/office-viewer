@@ -17,7 +17,10 @@ export type SlicerConnectionErrorCode = 'invalid-resource' | 'invalid-target' | 
 
 /** Ordinary business refusals are distinguishable from command/listener failures. */
 export class SlicerConnectionError extends Error {
-  constructor(readonly code: SlicerConnectionErrorCode, message: string) { super(message); this.name = 'SlicerConnectionError' }
+  readonly code: SlicerConnectionErrorCode;
+  constructor(code: SlicerConnectionErrorCode, message: string) { super(message);
+    this.code = code;
+     this.name = 'SlicerConnectionError' }
 }
 
 export interface SlicerConnectionReport {
@@ -225,7 +228,7 @@ export function getSlicerSourceCellRange(workbook: WorkbookModel, slicer: Slicer
   if (cache.source.kind === 'table') {
     const source = cache.source, table = workbook.tables?.find(candidate => candidate.id === source.tableId)
     if (!table) throw new SlicerConnectionError('source-missing', '切片器表格来源不存在。')
-    const index = table.columns.findIndex(candidate => candidate.id === source.columnId)
+    const index = table.columns.findIndex(candidate => candidate.id === slicer.sourceFieldId)
     if (index < 0) throw new SlicerConnectionError('field-missing', '切片器表格源字段不存在。')
     sheetId = table.sheetId; column = table.range.startCol + index
     startRow = table.range.startRow + (table.showHeaderRow ? 1 : 0)
@@ -268,7 +271,7 @@ export function getSlicerTableNativeFilter(workbook: WorkbookModel, slicer: Slic
   if (cache.source.kind !== 'table') throw new SlicerConnectionError('invalid-target', '该切片器不是表格来源。')
   const source = cache.source, table = workbook.tables?.find(candidate => candidate.id === source.tableId)
   if (!table) throw new SlicerConnectionError('source-missing', '切片器表格来源不存在。')
-  const index = table.columns.findIndex(candidate => candidate.id === source.columnId)
+  const index = table.columns.findIndex(candidate => candidate.id === slicer.sourceFieldId)
   if (index < 0) throw new SlicerConnectionError('field-missing', '切片器表格源字段不存在。')
   const filter = table.autoFilter?.columns[table.range.startCol + index]
   return filter === undefined ? undefined : cloneModel(filter)
@@ -407,7 +410,7 @@ function legacyCache(workbook: WorkbookModel, slicer: SlicerModel): SlicerCacheM
     if (!table) throw new SlicerConnectionError('source-missing', '切片器表格来源不存在。')
     source = { kind: 'table', subUnitId: table.sheetId, tableId: table.id, columnId: slicer.sourceFieldId }
     assertCacheSource(workbook, source)
-    const column = table.columns.findIndex(candidate => candidate.id === source.columnId)
+    const column = table.columns.findIndex(candidate => candidate.id === slicer.sourceFieldId)
     const filter = table.autoFilter?.columns[table.range.startCol + column]
     recordSelection = filter?.kind === 'values' ? slicerRecordSelectionFromNativeValues(filter) : undefined
     const sheet = workbook.sheets.find(candidate => candidate.id === table.sheetId)!, values: CellScalar[] = [], typedValues: RecordValue[] = []

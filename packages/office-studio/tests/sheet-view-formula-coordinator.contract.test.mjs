@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
@@ -42,7 +43,7 @@ function harness(mode = 'auto') {
 test('live caches wait for a complete candidate and retain the author revision and formula text', async () => {
   const h = harness(), source = cloneModel(h.state.view), owner = h.state.owner
   const pending = h.coordinator.request(); await Promise.resolve()
-  assert.equal(h.jobs.length, 1); assert.equal(h.publications.length, 0); assert.deepEqual(h.state.view, source)
+  assert.equal(h.jobs.length, 1); assert.equal(h.publications.length, 0); assertModelSnapshot(h.state.view, source)
   assert.equal(h.jobs[0].source.id, 'standalone-live')
   h.jobs[0].finish(); await pending
   assert.equal(h.publications.length, 1); assert.equal(h.state.revision, 7); assert.equal(h.state.owner, owner)
@@ -70,7 +71,7 @@ test('an authored revision or reopened owner rejects a late result even when the
     else if (change === 'active') h.state.active = false
     else h.state[change] = 'different'
     h.jobs[0].finish(); await pending
-    assert.equal(h.publications.length, 0, change); assert.deepEqual(h.state.view, source, change)
+    assert.equal(h.publications.length, 0, change); assertModelSnapshot(h.state.view, source, change)
     assert.equal(h.statuses.at(-1).status, 'cancelled', change)
     h.coordinator.dispose()
   }
@@ -94,7 +95,7 @@ test('cancellation isolates the next request and waiting receives a real calcula
   h.jobs[1].finish(42); await next; assert.equal(h.publications.length, 1)
   const failed = h.coordinator.request(true); await Promise.resolve()
   h.jobs[2].reject(new Error('numeric kernel failed'))
-  await assert.rejects(failed, /numeric kernel failed/)
-  await assert.rejects(h.coordinator.wait(), /numeric kernel failed/)
+  await assert.rejects(failed, error => error.code === 'COMPUTE_FAILED' && error.details === 'numeric kernel failed')
+  await assert.rejects(h.coordinator.wait(), error => error.code === 'COMPUTE_FAILED' && error.details === 'numeric kernel failed')
   h.coordinator.dispose()
 })

@@ -24,7 +24,7 @@ export type TimelineSettingsInputPatch = Partial<Omit<SheetTimelineSettings, 'le
 const keys = ['name', 'level', 'selectionLevel', 'caption', 'style', 'scrollPosition', 'showHeader',
   'showSelectionLabel', 'showTimeLevel', 'showHorizontalScrollbar'] as const
 const required = new Set<string>(['name', 'level', 'selectionLevel'])
-const invalid = (message: string): never => { throw new SlicerConnectionError('invalid-target', message) }
+function invalid(message: string): never { throw new SlicerConnectionError('invalid-target', message) }
 
 export function normalizeTimelineSettingsPatch(input: unknown): TimelineSettingsModelPatch {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid('时间线显示设置无效。')

@@ -91,7 +91,7 @@ test('a content-locked paragraph at the indent limit does not block another para
   const range = selection(first, last), untouched = JSON.stringify(first)
   assert.equal(canChangeDocumentParagraphIndent(model, range, 1), true)
   executeDocumentCommand(model, range, indent(1))
-  assert.equal(last.style.indentFirstLine, 20)
+  assert.equal(model.blocks.find(block => block.id === last.id).style.indentFirstLine, 20)
   assert.equal(JSON.stringify(first), untouched)
   const before = JSON.stringify(model)
   assert.equal(canChangeDocumentParagraphIndent(model, range, -1), false)
@@ -108,7 +108,7 @@ test('half-open paragraph ranges keep a locked final boundary outside indent cha
     const untouched = JSON.stringify(last)
     assert.equal(canChangeDocumentParagraphIndent(model, range, 1), true)
     executeDocumentCommand(model, range, indent(1))
-    assert.equal(first.style.indentFirstLine, 20)
+    assert.equal(model.blocks.find(block => block.id === first.id).style.indentFirstLine, 20)
     assert.equal(JSON.stringify(last), untouched)
   }
 })

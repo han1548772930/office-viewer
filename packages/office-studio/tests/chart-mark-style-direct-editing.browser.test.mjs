@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-mark-style-direct-editing.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -48,7 +48,7 @@ async function closeMenu() {
   if (await menu().count()) { await menu().getByRole('button', { name: '关闭图表元素工具栏', exact: true }).click(); await expect(menu()).toHaveCount(0) }
 }
 async function closeDrawer() {
-  await drawer().getByRole('button', { name: '关闭', exact: true }).click(); await expect(drawer()).not.toBeVisible()
+  await drawer().locator('.chart-editor-actions').getByRole('button', { name: '关闭', exact: true }).click(); await expect(drawer()).not.toBeVisible()
 }
 async function select(selector, { shift = false } = {}) {
   await closeMenu(); const measured = await page.evaluate(selector => window.chartObjectFixture.elementPoint(selector), selector)
@@ -62,14 +62,17 @@ async function number(key, value) { const input = field(key).getByRole('spinbutt
 async function choose(key, label) {
   await field(key).getByRole('combobox').click(); await menu().locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
 }
-async function settledAuthor() {
-  await page.waitForFunction(() => window.chartObjectFixture.state().pendingAuthors === 0
-    && document.querySelector('.chart-hitbox[data-chart-id="native-object"]')?.getAttribute('aria-busy') === 'false')
+async function settledAuthor(revision) {
+  await page.waitForFunction(revision => (revision === undefined || window.chartObjectFixture.state().revision > revision) && window.chartObjectFixture.state().pendingAuthors === 0
+    && document.querySelector('.chart-hitbox[data-chart-id="native-object"]')?.getAttribute('aria-busy') === 'false', revision)
   await frames()
 }
 async function apply() {
+  const revision = (await state()).revision
   const button = menu().getByRole('button', { name: '应用图表元素修改', exact: true })
-  await expect(button).toBeEnabled(); await button.click(); await settledAuthor()
+  await expect(button).toBeEnabled(); await button.click(); await settledAuthor(revision)
+  await expect(hitbox()).toHaveAttribute('data-rendered', 'true')
+  await expect(hitbox()).toHaveAttribute('data-compute-revision', String((await state()).revision))
 }
 async function more() {
   await menu().getByRole('button', { name: '图表元素更多设置', exact: true }).click()
@@ -97,6 +100,9 @@ test('point promotion edits a dedicated numeric seriesStyle through one author c
   assert.equal(next.history.undo, before.history.undo + 2); assert.deepEqual(next.model.sheets[0].cells, before.model.sheets[0].cells)
   await page.evaluate(() => window.chartObjectFixture.undo()); assert.equal(chart(await state()).options.series[1].fillOpacity, 0.45)
   await page.evaluate(() => window.chartObjectFixture.redo()); await page.evaluate(() => window.chartObjectFixture.reopen()); assert.deepEqual(chart(await state()), chart(next))
+  // Enter the reopened chart before Shift selects a series; Shift on an
+  // unselected drawing belongs to the shared object multiselection contract.
+  await hitbox().focus(); await hitbox().press('Enter'); await frames()
   await select({ kind: 'dataPoint', seriesId: 'field:1', dataIndex: 1 }, { shift: true }); await expect(menu()).toHaveAttribute('data-chart-element-key', 'series:field:1')
 }, 60_000)
 
@@ -243,7 +249,9 @@ test('real native and shared Boxplot summary/outlier edits preserve statistics a
     const after = await page.evaluate(() => window.chartObjectFixture.elementPoint({ kind: 'dataPoint', seriesId: 'field:1', dataIndex: 13 }))
     assert.ok(after.target.bounds.width > measured.target.bounds.width); assert.equal(after.target.element.dataIndex, 13)
     const computed = await page.evaluate(() => window.chartObjectFixture.data())
-    assert.deepEqual(computed.categories, sourceRows.slice(1).map(row => row[0])); assert.deepEqual(computed.series[0].values, samples)
+    // Boxplot categories identify original sample indices; source labels remain
+    // in the workbook cells and do not become category buckets.
+    assert.deepEqual(computed.categories, samples.map((_, index) => String(index + 1))); assert.deepEqual(computed.series[0].values, samples)
     assert.deepEqual(next.model.sheets[0].cells, before.model.sheets[0].cells)
     await hitbox().focus(); await hitbox().press('Delete'); assert.equal((await state()).history.undo, next.history.undo); assert.equal((await state()).charts.length, 2)
     await page.evaluate(() => window.chartObjectFixture.reopen()); assert.deepEqual(chart(await state()), chart(next))

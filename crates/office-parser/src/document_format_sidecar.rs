@@ -481,20 +481,20 @@ mod tests {
     }
 
     #[test]
-    fn numbering_restoration_reads_padded_decimal_tokens_and_reports_unmapped_custom_formats() {
+    fn numbering_restoration_reads_padded_decimal_tokens_without_reclassifying_custom_formats() {
         let mut source = source_model(json!([]), json!({
             "abstracts": [{ "abstractNumId": 7, "levels": [{ "ilvl": 0, "format": "custom" }, { "ilvl": 1, "format": "custom" }] }],
             "instances": [{ "numId": 9, "abstractNumId": 7, "levelOverrides": [{ "ilvl": 0 }] }]
         }));
-        let bytes = archive_bytes(&[("word/numbering.xml", r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:start w:val="0"/><w:numFmt w:val="custom" w:format="001"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="custom" w:format="ア"/></w:lvl></w:abstractNum><w:num w:numId="9"><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal" w:format="0001"/></w:lvl></w:lvlOverride></w:num></w:numbering>"#)]);
+        let bytes = archive_bytes(&[("word/numbering.xml", r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="7"><w:lvl w:ilvl="0"><w:start w:val="0"/><w:numFmt w:val="custom" w:format="001"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="custom" w:format="unsupported-token"/></w:lvl></w:abstractNum><w:num w:numId="9"><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal" w:format="0001"/></w:lvl></w:lvlOverride></w:num></w:numbering>"#)]);
         let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
         let warnings = restore_numbering(&mut source, &mut archive);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("ア"));
+        assert!(warnings.is_empty());
         let definitions = source.metadata.numbering_definitions.unwrap();
         assert_eq!(definitions.abstracts[0].levels[0].start, Some(0));
         assert_eq!(definitions.abstracts[0].levels[0].format.as_deref(), Some("decimal"));
         assert_eq!(definitions.abstracts[0].levels[0].minimum_digits, Some(3));
+        assert_eq!(definitions.abstracts[0].levels[1].format.as_deref(), Some("custom"));
         assert_eq!(definitions.instances[0].level_overrides.as_ref().unwrap()[0].minimum_digits, Some(4));
     }
 

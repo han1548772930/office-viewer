@@ -110,6 +110,7 @@ export function planSheetRangeThemeAxisEdit(rules: readonly SheetRangeThemeRule[
     }
     return result
   }
+  if (edit.kind !== 'move') throw new TypeError('范围主题结构操作无效。')
   if (edit.destination === edit.start || edit.destination === edit.start + edit.count) return cloneModel([...rules])
   const result: SheetRangeThemeRule[] = [], segments = sheetAxisEditSegments(edit)
   for (const rule of rules) {

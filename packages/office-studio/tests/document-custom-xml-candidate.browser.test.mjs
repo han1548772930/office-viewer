@@ -7,11 +7,13 @@ import { createServer } from 'vite'
 // Deferred DOC-22 API/transaction drafts. No checks or browsers have been run.
 const fixturePath = '/__custom-xml-candidate-test__'
 const fixture = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 function make(bindings) {
   const model = createBlankDocument(); model.id = 'xml-candidate'; model.name = 'XML candidate'
   model.blocks = ['origin', 'alias'].map(id => { const p = createParagraph('old'); p.id = id + '-p'; return p })
@@ -38,13 +40,13 @@ window.xmlCandidateFixture = { copy, make, open, state, attempt, OfficeStudio }
 
 let server, browser, page, baseURL, pageErrors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'custom-xml-candidate-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
       catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('XML candidate fixture did not allocate a port')

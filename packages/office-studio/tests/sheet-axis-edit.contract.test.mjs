@@ -107,7 +107,7 @@ test('hide-all rejects the effective filter/outline/zero-size combination and ex
 
 test('insert plans shift cells, cross-sheet references, merges and hidden dimensions together while inheriting preceding cell styles', () => {
   const source = workbook(), [sheet, report] = source.sheets
-  sheet.cells['0:0'] = sdk.createCell(0, 0, 'style source'); sheet.cells['0:0'].style.font.bold = true
+  sheet.cells['0:0'] = sdk.createCell(0, 0, 'style source'); sheet.cells['0:0'].style.font.bold = true; sheet.cells['0:0'].authoredStyle.font = { bold: true }
   sheet.cells['1:0'] = sdk.createCell(1, 0, 'shifted content')
   sheet.rowHeights = { 1: 40 }; sheet.hiddenRows = [2]; sheet.rowHiddenSpans = [{ start: 3, end: 4, value: true }]
   sheet.mergedRanges = [range(3, 4, 0, 1)]
@@ -223,19 +223,19 @@ test('axis view preparation refusal and cancellation preserve model identity, fu
   assert.deepEqual(studio.sheetSelections.getTabStart(book.getId(), first.getSheetId()), origin); assert.deepEqual(events, [])
   studio.commitWorkbook = commit
   const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === 'sheet.command.set-rows-hidden') event.cancel = true })
-  assert.throws(() => first.hideRows(1), /canceled/); veto.dispose()
+  assert.equal(first.hideRows(1), first); veto.dispose()
   assert.deepEqual(copy(model), before); assert.deepEqual(history(studio), depth)
   first.hideRows(1)
   assert.throws(() => api.executeCommandSync('sheet.command.insert-row-before', { unitId: book.getId(), sheetId: first.getSheetId(), ranges: [range(1)], expectedRevision: depth.revision }), /已更改/)
 })
 
-test('a subscriber workbook switch prevents every axis controller from applying a stale view or selection', t => {
+test('a subscriber workbook switch prevents every axis controller from applying a stale view or selection', async t => {
   for (const command of uiCommands()) {
     const { studio, api, book } = runtime(t), target = host(studio)
     const neighbor = api.createWorkbook({ ...workbook(), id: 'axis-edit-neighbor' }, { makeCurrent: false })
     const eventName = api.Event[command.event]
     api.addEvent(eventName, () => neighbor.getActiveSheet().getRange('D4').activate())
-    assert.equal(command.create(target.context)(command.id), true)
+    assert.equal(await command.create(target.context)(command.id), true)
     assert.equal(studio.activeWorkbookId, neighbor.getId()); assert.deepEqual(studio.getSelectionState().primary, { row: 3, column: 3 })
     assert.equal(target.calls.applied, 0); assert.equal(target.calls.selections, 0); assert.equal(target.calls.changed, 0)
     assert.equal(history(studio, book.getId()).undo, 1); assert.equal(history(studio, neighbor.getId()).undo, 0)
@@ -257,38 +257,38 @@ test('same-sheet observer multiple selections are projected once and a nested co
   assert.equal(target.calls.options.current(), false)
 })
 
-test('standalone preparation uses detached baselines and refuses replaced or edited sources without publishing a partial command', () => {
+test('standalone preparation uses detached baselines and refuses replaced or edited sources without publishing a partial command', async () => {
   for (const command of uiCommands()) {
     const target = host(undefined), before = copy(target.view())
     target.context.prepareView = (_next, previous) => { previous.name = 'changed detached baseline'; throw new Error('standalone preparation refused') }
-    assert.throws(() => command.create(target.context)(command.id), /standalone preparation refused/)
-    assert.deepEqual(target.view(), before); assert.equal(target.calls.applied, 0); assert.equal(target.calls.changed, 0)
+    await assert.rejects(async () => command.create(target.context)(command.id), /standalone preparation refused/)
+    assert.deepEqual(copy(target.view()), before); assert.equal(target.calls.applied, 0); assert.equal(target.calls.changed, 0)
     target.context.prepareView = next => { target.replace({ ...copy(target.view()), name: 'replacement view' }); return next }
-    assert.equal(command.create(target.context)(command.id), false); assert.equal(target.view().name, 'replacement view')
+    assert.equal(await command.create(target.context)(command.id), false); assert.equal(target.view().name, 'replacement view')
     assert.equal(target.calls.applied, 0); assert.equal(target.calls.selections, 0)
     target.context.prepareView = next => { target.view().name = 'in-place newer view'; return next }
-    assert.equal(command.create(target.context)(command.id), false); assert.equal(target.view().name, 'in-place newer view')
+    assert.equal(await command.create(target.context)(command.id), false); assert.equal(target.view().name, 'in-place newer view')
     assert.equal(target.calls.applied, 0); assert.equal(target.calls.changed, 0)
     target.context.prepareView = next => next
-    assert.equal(command.create(target.context)(command.id), true); assert.equal(target.view().id, undefined)
+    assert.equal(await command.create(target.context)(command.id), true); assert.equal(target.view().id, undefined)
     assert.equal(target.calls.applied, 1); assert.equal(target.calls.selections, command.selects ? 1 : 0); assert.equal(target.calls.changed, 1)
   }
 })
 
-test('all standalone axis controllers stop old selection and publication after applyView performs a newer in-place edit', () => {
+test('all standalone axis controllers stop old selection and publication after applyView performs a newer in-place edit', async () => {
   for (const command of uiCommands()) {
     const target = host(undefined), apply = target.context.applyView
     target.context.applyView = next => { apply(next); target.view().name = 'newer edit during projection' }
-    assert.equal(command.create(target.context)(command.id), true)
+    assert.equal(await command.create(target.context)(command.id), true)
     assert.equal(target.calls.applied, 1); assert.equal(target.calls.selections, 0); assert.equal(target.calls.changed, 0)
     assert.equal(target.view().name, 'newer edit during projection')
   }
 })
 
-test('standalone current guards detect in-place content changes after successful axis publication', () => {
+test('standalone current guards detect in-place content changes after successful axis publication', async () => {
   for (const command of uiCommands()) {
     const target = host(undefined)
-    assert.equal(command.create(target.context)(command.id), true)
+    assert.equal(await command.create(target.context)(command.id), true)
     assert.equal(target.calls.options.current(), true)
     target.view().sheets[0].name = 'later same-view content edit'
     assert.equal(target.calls.options.current(), false)
@@ -318,7 +318,7 @@ test('dimension projection retains subscriber multi-selection and refuses a stal
   ui.openAxisSizeDialog('row')
   first.getRange('H12').setInputText('newer content')
   const depth = history(studio)
-  (await ui.confirmAxisSize(50))
+  await ui.confirmAxisSize(50)
   assert.match(ui.axisSizeError.value, /已更改/); assert.ok(ui.pending.value)
   assert.deepEqual(history(studio), depth)
   assert.equal(dimensions.sheetRowHeight(studio.getWorkbookModel(book.getId()).sheets[0], 1), 38)
@@ -329,7 +329,7 @@ test('a studio host with no workbook ID uses standalone identity and still guard
   const ui = dimensionUi.useSheetAxisDimensions(context)
   ui.openAxisSizeDialog('column')
   target.view().name = 'newer detached host'
-  (await ui.confirmAxisSize(80))
+  await ui.confirmAxisSize(80)
   assert.match(ui.axisSizeError.value, /已更改/); assert.equal(target.calls.applied, 0)
   ui.cancelAxisSize()
   assert.equal((await ui.runAxisDimensionCommand('sheet.command.set-row-height', { value: 40 })), true)

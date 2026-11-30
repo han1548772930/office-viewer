@@ -51,7 +51,7 @@ export function importWorkbookSparklineResources(workbook: WorkbookModel, resour
       const target = parseSparklineReference(address)!, row = target.range.startRow, col = target.range.startCol, key = `${row}:${col}`
       const cell = sheet.cells[key] ?? createCell(row, col)
       cell.sparkline = cloneModel(spec); sheet.cells[key] = cell
-      sheet.rowCount = Math.max(sheet.rowCount, row + 1); sheet.columnCount = Math.max(sheet.columnCount, col + 1)
+      sheet.rowCount = Math.max(sheet.rowCount ?? 1_048_576, row + 1); sheet.columnCount = Math.max(sheet.columnCount ?? 16_384, col + 1)
     }
     assertSparklineGroupConsistency(sheet)
   }

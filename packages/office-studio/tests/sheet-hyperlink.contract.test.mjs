@@ -74,7 +74,8 @@ test('cell hyperlinks roundtrip through the normalized workbook view and preserv
   const model = createBlankWorkbook()
   const sheet = model.sheets[0]
   assert.ok(sheet)
-  sheet.cells['0:0'] = { ...createCell(0, 0, 'Quarter total'), style: { ...createCell(0, 0).style, font: { ...createCell(0, 0).style.font, bold: true } } }
+  sheet.cells['0:0'] = { ...createCell(0, 0, 'Quarter total'), authoredStyle: { font: { bold: true } },
+    style: { ...createCell(0, 0).style, font: { ...createCell(0, 0).style.font, bold: true } } }
   setSheetCellHyperlink(model, sheet, 0, 0, { target: 'example.com/report', display: '' })
   const view = toExcelWorkbookView(model)
   assert.equal(view.sheets[0]?.cells.A1?.hyperlink, 'http://example.com/report')
@@ -145,4 +146,37 @@ test('cell hyperlink hit testing follows rendered fragments and honors rotation 
   }
   const gap = { x: hits[0].x + hits[0].cosine * 18, y: hits[0].y + hits[0].sine * 18 }
   assert.ok(hits.every(hit => !hitsSheetCellTextHyperlink(hit, gap.x, gap.y)))
+})
+
+test('internal hyperlink names resolve stable IDs, aliases and scoped names without freezing the target address', () => {
+  const model = createBlankWorkbook(), first = model.sheets[0]
+  model.id = 'same-workbook'
+  first.name = 'Source'
+  model.sheets.push({ ...structuredClone(first), id: 'destination', name: 'Results', cells: {} })
+  model.metadata = { definedNames: [
+    { id: 'report-name', name: 'Report', formulaOrRefString: 'Results!$B$2:$D$4' },
+    { id: 'alias', name: 'Alias', formulaOrRefString: '=Report' },
+    { id: 'bad', name: 'NotRange', formulaOrRefString: '=SUM(1,2)' },
+    { id: 'cycle-one', name: 'CycleOne', formulaOrRefString: '=CycleTwo' },
+    { id: 'cycle-two', name: 'CycleTwo', formulaOrRefString: '=CycleOne' },
+  ] }
+  assert.equal(normalizeSheetHyperlinkTarget('#rangeid=report-name', model), '#rangeid=report-name')
+  assert.deepEqual(parseSheetHyperlinkTarget('#rangeid=alias', model).range, { startRow: 1, endRow: 3, startCol: 1, endCol: 3 })
+  assert.equal(parseSheetHyperlinkTarget('#Report', model).definedNameId, 'Report')
+  assert.equal(parseSheetHyperlinkTarget('#rangeid=bad', model), undefined)
+  assert.equal(parseSheetHyperlinkTarget('#rangeid=cycle-one', model), undefined)
+  model.metadata.definedNames[0].formulaOrRefString = 'Results!$C$8'
+  assert.equal(parseSheetHyperlinkTarget('#rangeid=report-name', model).range.startRow, 7)
+  assert.equal(normalizeSheetHyperlinkTarget(`#gid=${first.id}&range=B2&unitid=${model.id}`, model), `#gid=${first.id}&range=B2`)
+})
+
+test('cross-workbook links resolve only through an explicitly available target workbook', () => {
+  const source = createBlankWorkbook(), destination = createBlankWorkbook()
+  destination.id = 'other-book'; destination.sheets[0].id = 'other-sheet'
+  const link = '#unitid=other-book&gid=other-sheet&range=B2'
+  assert.equal(parseSheetHyperlinkTarget(link, source), undefined)
+  const resolver = id => id === destination.id ? destination : undefined
+  assert.equal(normalizeSheetHyperlinkTarget(link, source, resolver), '#gid=other-sheet&range=B2&unitid=other-book')
+  setSheetCellHyperlink(source, source.sheets[0], 0, 0, { target: link, display: 'Other report' }, resolver)
+  assert.equal(source.sheets[0].cells['0:0'].hyperlink, '#gid=other-sheet&range=B2&unitid=other-book')
 })

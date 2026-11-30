@@ -52,7 +52,8 @@ export function useSheetTableWorkbench(options: SheetTableWorkbenchOptions) {
     if (!owner || !open.value || options.state().blocked) return false
     try {
       if (!current(owner) || owner.studio.getWorkbookModel(owner.request.unitId) !== owner.model) throw new Error('表格目标已更改，请关闭后重新选择范围。')
-      const changed = owner.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { ...owner.request, range, host: 'workbench' })
+      const { requestId: _requestId, ...command } = owner.request
+      const changed = owner.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { ...command, range, host: 'workbench' })
       if (!changed) return false
       const model = owner.studio.getWorkbookModel(owner.request.unitId)
       if (!model) { if (pending.value === owner) { cancel(); closeOwner = undefined }; return true }

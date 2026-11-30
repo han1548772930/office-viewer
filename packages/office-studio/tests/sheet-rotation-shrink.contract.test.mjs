@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts'
@@ -142,7 +143,7 @@ test('parser normalizes OOXML vertical sentinel and model/view mapping preserves
 
   const model = createBlankWorkbook()
   model.sheets[0].cells['0:0'] = createCell(0, 0, 'Vertical')
-  model.sheets[0].cells['0:0'].style.rotationVertical = true
+  setSheetCellStyleProperties(model.sheets[0].cells['0:0'], { rotationVertical: true })
   const view = toExcelWorkbookView(model)
   assert.equal(view.sheets[0].cells.A1.rotationVertical, true)
   const restored = applyExcelWorkbookView(model, view)

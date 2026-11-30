@@ -84,7 +84,7 @@ test('pending destination, display name, unused field and options stay compatibl
   try {
     const draft = f.panel(), id = f.field('Region').id
     draft.targetAddress = 'J30'; draft.fields.find(field => field.fieldId === id).displayName = 'Pending region'; draft.options.repeatRowLabels = true
-    const before = json(draft); assert.equal(state.pivotTableFieldFilterDraftCompatible(f.model(), draft, f.pivotId, id), true)
+    const before = structuredClone(draft); assert.equal(state.pivotTableFieldFilterDraftCompatible(f.model(), draft, f.pivotId, id), true)
     state.synchronizePivotTableFieldFilterDraft(draft, f.report(), id, 'applyFilter'); assert.deepEqual(draft, before); assert.equal(f.history(), 0)
   } finally { f.dispose() }
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
@@ -38,7 +38,7 @@ window.wordCloudSettingsFixture={config,loading,updates,close:async()=>{active.v
 let server, browser, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'word-cloud-settings-resource-fixture',
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-word-cloud-settings.browser.test'), configFile: false, root: process.cwd(), plugins: [vue(), { name: 'word-cloud-settings-resource-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) }
       catch (error) { next(error) }
@@ -97,8 +97,7 @@ test('resource input retains ConfigProvider theme and focus while the live draft
   await input.fill('./mask.png'); await input.focus()
   const light = await input.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.wordCloudSettingsFixture.dark())
-  const dark = await input.evaluate(element => getComputedStyle(element).backgroundColor)
-  assert.notEqual(dark, light)
+  await expect.poll(() => input.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
   assert.equal(await input.evaluate(element => document.activeElement === element), true)
   assert.equal(await input.inputValue(), './mask.png')
 })

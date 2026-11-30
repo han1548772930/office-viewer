@@ -182,8 +182,9 @@ export function createDocumentDateTimeField(format: DocumentDateTimeFieldFormat,
     : { year: 'numeric', month: format === 'long' ? 'long' : '2-digit', day: '2-digit' }
   const formatter = new Intl.DateTimeFormat(canonical, { ...options, calendar: 'gregory', numberingSystem: 'latn' })
   const tokens: Record<string, string> = { year: 'yyyy', month: format === 'long' ? 'MMMM' : 'MM', day: 'dd', hour: 'HH', minute: 'mm', second: 'ss' }
-  const mask = formatter.formatToParts(date).map(part => tokens[part.type] ??
+  const parts = formatter.formatToParts(date)
+  const mask = parts.map(part => tokens[part.type] ??
     "'" + part.value.replaceAll('\\', '\\\\').replaceAll("'", "''").replaceAll('"', '\\"') + "'").join('')
   const field = format === 'time' ? 'TIME' : 'DATE'
-  return { field, instruction: field + ' \\@ "' + mask + '"', cachedResult: formatter.format(date) }
+  return { field, instruction: field + ' \\@ "' + mask + '"', cachedResult: parts.map(part => part.value).join('') }
 }

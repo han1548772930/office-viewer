@@ -6,6 +6,7 @@ import { decodeDocumentBody, encodeDocumentBody } from '../src/api/document-body
 import { DOCUMENT_BODY_TOKENS as T } from '../src/api/document-body-types.ts'
 import { documentImageEntries, setDocumentImageEntry } from '../src/features/document/images/document-image-model.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
 
 // Deferred source-preservation and public save/reopen drafts; no Office sample was opened.
 const copy = value => structuredClone(value)
@@ -26,6 +27,18 @@ function bodySource(drawings = { image: drawing() }, drawingsOrder = Object.keys
 }
 const resources = data => ({ drawings: data.drawings, drawingsOrder: data.drawingsOrder })
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} != ${expected}`)
+
+test('authored block images before empty paragraphs retain their structural identity through public body reopen', () => {
+  const image = { ...createParagraph(), id: 'block-picture', type: 'image', runs: [], metadata: { image: documentImageFromDrawing(drawing(), source, 160, 80, 0) } }
+  const empty = { ...createParagraph(), id: 'empty-after-picture' }
+  const blocks = [createParagraph('Before'), image, empty, createParagraph('After')]
+  const saved = encodeDocumentBody({ blocks, runs: [], paragraphs: [], metadata: {} })
+  const reopened = decodeDocumentBody(saved.body, resources(saved))
+  assert.deepEqual(reopened.content.blocks.map(block => [block.id === image.id ? 'picture' : block.id === empty.id ? 'empty' : runText(block.runs), block.type]),
+    [['Before', 'paragraph'], ['picture', 'image'], ['empty', 'paragraph'], ['After', 'paragraph']])
+  assert.equal(reopened.content.blocks[2].runs[0].id, empty.runs[0].id)
+  assert.equal(documentImageEntries({ blocks: reopened.content.blocks })[0].imageId, image.id)
+})
 
 test('native pixel crop imports as fractions without changing visible size and unchanged export retains all source hints', () => {
   const raw = drawing(), before = copy(raw), image = documentImageFromDrawing(raw, source, 160, 80, 2)

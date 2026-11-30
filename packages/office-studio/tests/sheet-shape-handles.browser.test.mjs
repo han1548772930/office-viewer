@@ -9,7 +9,9 @@ import { json, sheetShapeWorkbook } from './fixtures/sheet-shape-model-fixture.m
 let server, browser, context, page, url
 const failures = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+    cacheDir: 'node_modules/.vite-drawing/sheet-shape-handles',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address(); if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`; browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
@@ -23,12 +25,7 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 const state = () => page.evaluate(() => window.sheetDrawingFixture.state())
 const select = id => page.evaluate(id => window.sheetDrawingFixture.select([{ kind: 'shape', id }]), id)
 async function controlPoint(id, controlId) {
-  return page.evaluate(async ({ id, controlId }) => {
-    const { shapeEditControls, shapeEditHandleId } = await import('/packages/office-studio/src/features/sheet-shapes/shape-edit-handles.ts'), state = window.sheetDrawingFixture.state(),
-      shapes = state.model.sheets[0].shapes.map(shape => ({ ...shape, geometry: state.scene.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id).geometry })), shape = shapes.find(shape => shape.id === id),
-      control = shapeEditControls(shape, { shapes }).find(control => shapeEditHandleId(control.handle) === controlId)
-    return window.sheetDrawingFixture.point('shape', id, { x: control.local.x / shape.geometry.width, y: control.local.y / shape.geometry.height })
-  }, { id, controlId })
+  return page.evaluate(({ id, controlId }) => window.sheetDrawingFixture.shapeControlPoint(id, controlId), { id, controlId })
 }
 
 test('Canvas adjustment preview is transient; pointerup commits once and undo/redo/reopen keep the guide', async () => {
@@ -38,15 +35,12 @@ test('Canvas adjustment preview is transient; pointerup commits once and undo/re
   await page.mouse.up(); await page.waitForFunction(count => window.sheetDrawingFixture.state().history.undo === count + 1, before.history.undo)
   const after = await state(); assert.ok(after.model.sheets[0].shapes[0].source.adjustments.adj > 16667)
   await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
-  await page.evaluate(() => window.sheetDrawingFixture.redo()); await page.evaluate(() => window.sheetDrawingFixture.reopen()); assert.deepEqual((await state()).model, after.model)
+  await page.evaluate(() => window.sheetDrawingFixture.redo()); await page.evaluate(() => window.sheetDrawingFixture.reopen()); assert.deepEqual((await state()).model, { ...after.model, modified: false })
 })
 
 test('dragging a connector endpoint snaps to a real target site and preserves the opposite binding', async () => {
-  await select('connector'); const before = await state(), point = await controlPoint('connector', 'endpoint:start'), target = await page.evaluate(async () => {
-    const { resolveSheetShapeConnection } = await import('/packages/office-studio/src/features/sheet-shapes/sheet-shape-connectors.ts'), state = window.sheetDrawingFixture.state(), shapes = state.model.sheets[0].shapes,
-      shape = shapes.find(shape => shape.id === 'second'), site = resolveSheetShapeConnection(shape, 1, { shapes })
-    return window.sheetDrawingFixture.point('shape', 'second', { x: (site.x - shape.geometry.matrix.e) / shape.geometry.width, y: (site.y - shape.geometry.matrix.f) / shape.geometry.height })
-  })
+  await select('connector'); const before = await state(), point = await controlPoint('connector', 'endpoint:start'),
+    target = await page.evaluate(() => window.sheetDrawingFixture.shapeConnectionPoint('second', 1))
   await page.mouse.move(point.x, point.y); await page.mouse.down(); await page.mouse.move(target.x, target.y, { steps: 8 }); await page.mouse.up()
   await page.waitForFunction(count => window.sheetDrawingFixture.state().history.undo === count + 1, before.history.undo)
   const connector = (await state()).model.sheets[0].shapes.find(shape => shape.id === 'connector').shapeData.connector

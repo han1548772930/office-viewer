@@ -102,6 +102,16 @@ fn native_properties(xml: &str) -> Result<Value, String> {
     Ok(json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background}))
 }
 
+fn native_grid_widths(xml: &str) -> Result<Option<Vec<i64>>, String> {
+    let table = chart_xml::parse(xml)?;
+    let Some(grid) = word_child(&table, "tblGrid") else { return Ok(None); };
+    let widths = grid.children.iter().filter(|column| word(column, "gridCol")).map(|column| {
+        word_attribute(column, "w").and_then(|width| width.parse::<i64>().ok()).filter(|width| *width >= 0)
+            .ok_or_else(|| "Native table grid width is invalid".to_owned())
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok((!widths.is_empty()).then_some(widths))
+}
+
 fn read_entries(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<HashMap<String, TableSourceEntry>, String> {
     let Some(xml) = read_xml(archive, TABLE_SOURCE_PART)? else { return Ok(HashMap::new()); };
     let root = chart_xml::parse(&xml)?;
@@ -222,6 +232,21 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
                         } else {
                             let topology_matches = identity.topology_signature == entry.topology_signature;
                             let native_matches = topology_matches && identity.native_signature == entry.native_signature;
+                            // A proven authored table may be resized in Word by
+                            // changing tblGrid while its old tcW preferences
+                            // remain. Duke reconciles those preferences during
+                            // import; use the current explicit grid for this
+                            // invalidated authored baseline. Collapsed grids
+                            // keep Duke's logical interval mapping.
+                            if topology_matches && !native_matches && source.style.as_ref()
+                                .and_then(|style| style.collapsed_grid_columns.as_ref()).is_none_or(Vec::is_empty) {
+                                if let Some(widths) = native_grid_widths(&xml)?.filter(|widths| source.style.as_ref()
+                                    .and_then(|style| style.column_widths_twips.as_ref()).map(Vec::len) == Some(widths.len())) {
+                                    let style = details(block).entry("style").or_insert_with(|| json!({})).as_object_mut()
+                                        .ok_or("Native table style is not an object")?;
+                                    style.insert("columnWidthsTwips".into(), json!(widths));
+                                }
+                            }
                             details(block).insert("officeTable".into(), json!({"version":1,"tableId":entry.table_id,"nativeMatches":native_matches,
                                 "topologyMatches":topology_matches,"data":entry.data}));
                             if !topology_matches { warnings.push(format!("Table {} changed its native grid; authored column/cell metadata was retained as stale source", entry.table_id)); }

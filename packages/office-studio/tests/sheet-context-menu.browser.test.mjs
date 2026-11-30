@@ -11,6 +11,8 @@ let baseURL
 const pageErrors = []
 const flattenItems = items => items.flatMap(item => [item, ...flattenItems(item.children ?? [])])
 const fixture = `
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref } from 'vue'
 import { Button, ConfigProvider } from 'antdv-next'
 import SheetContextMenu from '/packages/office-studio/src/components/spreadsheet/SheetContextMenu.vue'
@@ -43,9 +45,9 @@ window.canvasContextFixture = { sheet, owner,
 }
 createApp({ render() { return h(ConfigProvider, {}, { default: () => h('main', [
   h(Button, { id: 'show', onClick: () => { open.value = true } }, { default: () => 'Open menu' }),
-  h(SheetContextMenu, { open: open.value, hit: hit.value, sheetId: 'sheet-a', x: 48, y: 64, canDeleteRow: true, canDeleteColumn: true, frozen: false, hasHiddenRows: false, hasHiddenColumns: false, 'onUpdate:open': value => { open.value = value }, onCommand: (id, params) => { invocations.value.push({ id, params }) } }),
+  h(SheetContextMenu, { open: open.value, hit: hit.value, sheetId: 'sheet-a', x: 48, y: 64, canDeleteRow: true, canDeleteColumn: true, canStructureRows: true, canStructureColumns: true, frozen: false, hasHiddenRows: false, hasHiddenColumns: false, 'onUpdate:open': value => { open.value = value }, onCommand: (id, params) => { invocations.value.push({ id, params }) } }),
   h('output', { id: 'commands' }, JSON.stringify(invocations.value)),
-  h('div', { style: { height: '220px', marginTop: '8px' } }, [h(SpreadsheetCanvas, { ref: canvasRef,
+  h('div', { style: { height: '220px', width: '100%', display: 'flex', marginTop: '8px' } }, [h(SpreadsheetCanvas, { ref: canvasRef,
     workbookId: workbook.id, sheet: sheet.value, selectedKey: selectedKey.value, selectedRange: [selectedKey.value],
     selectedRanges: selectedRanges.value, activeRangeIndex: activeRangeIndex.value, editingKey: null, editValue: '', zoom: 100, canFormat: true,
     currentUserId: owner.value.userId, workbookRevision: owner.value.revision, workbookHistoryGeneration: owner.value.generation,
@@ -58,8 +60,8 @@ beforeAll(async () => {
   server = await createServer({
     configFile: false,
     root: process.cwd(),
-    cacheDir: 'node_modules/.vite-sheet-context-contract',
-    optimizeDeps: { noDiscovery: true, include: ['vue'] },
+    cacheDir: 'test-results/vite-cache/sheet-context-menu-discovery',
+    optimizeDeps: { include: ['vue', 'antdv-next', 'antdv-next > prismjs'] },
     plugins: [vue(), {
       name: 'sheet-context-menu-fixture',
       resolveId(id) { if (id === '/__sheet_context_fixture.ts') return '\0sheet-context-fixture' },
@@ -71,21 +73,21 @@ beforeAll(async () => {
         })
       },
     }],
-    appType: 'custom', logLevel: 'error', server: { host: '127.0.0.1', port: 0 },
+    appType: 'custom', logLevel: 'error', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
   })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 
 afterAll(async () => { await page?.close(); await browser?.close(); await server?.close() })
 
 beforeEach(async () => {
-  page = await browser.newPage({ viewport: { width: 420, height: 280 } })
+  page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
   pageErrors.length = 0
-  page.on('pageerror', error => pageErrors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => pageErrors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   const response = await page.goto(`${baseURL}/__sheet_context_menu__/`)
   await page.getByRole('button', { name: 'Open menu' }).waitFor({ timeout: 5000 }).catch(async error => {
@@ -95,7 +97,7 @@ beforeEach(async () => {
 
 test('menu renders quick actions, supports submenu navigation and dispatches commands', async () => {
   await page.getByRole('button', { name: 'Open menu' }).click()
-  const menu = page.getByRole('menu', { name: '单元格上下文菜单' })
+  const menu = page.locator('.sheet-context-menu')
   await menu.waitFor()
   assert.equal(await page.getByRole('group', { name: '快捷操作' }).getByRole('button').count(), 3)
   await page.getByRole('button', { name: '复制', exact: true }).click()

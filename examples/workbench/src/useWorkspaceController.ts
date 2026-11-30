@@ -30,7 +30,18 @@ export function useWorkspaceController() {
   const activeModel = computed(() => editor.state.activeKind === 'workbook' ? editor.state.workbook : editor.state.document)
   const activeFileName = computed(() => activeModel.value.name)
   const excelView = computed(() => toExcelWorkbookView(editor.state.workbook))
-  const documentApi = computed(() => editor.state.document.id ? officeAPI.getDocument(editor.state.document.id) ?? undefined : undefined)
+  let documentFacade: ReturnType<typeof officeAPI.getDocument> | undefined
+  let documentFacadeId: string | undefined
+  let documentFacadeOwner: object | undefined
+  const documentApi = computed(() => {
+    const id = editor.state.document.id, owner = id ? editor.history.units[id] : undefined
+    // Content snapshots change on every edit. The Canvas host must retain its
+    // facade and input subscriptions for the lifetime of the same open unit.
+    if (id === documentFacadeId && owner === documentFacadeOwner) return documentFacade ?? undefined
+    documentFacadeId = id; documentFacadeOwner = owner
+    documentFacade = id ? officeAPI.getDocument(id) ?? undefined : undefined
+    return documentFacade
+  })
   const modified = computed(() => activeModel.value.modified)
   const workbookExportPresentations = new WeakMap<WorkbookModel | DocumentModel, {
     generation: number; userId: string; permissionGeneration: number; historyOwner: object

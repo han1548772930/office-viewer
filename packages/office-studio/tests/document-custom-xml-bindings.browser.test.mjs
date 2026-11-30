@@ -8,6 +8,8 @@ import { createServer } from 'vite'
 // They do not replace Office-file, Workbench/IME, renderer or large-document acceptance.
 const fixturePath = '/__document-custom-xml-bindings-test__'
 const fixture = `<!doctype html><html><head><meta charset="utf-8"><title>Custom XML binding drafts</title></head><body><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
@@ -17,7 +19,7 @@ import * as bindings from '/packages/office-studio/src/features/document/service
 import * as interaction from '/packages/office-studio/src/features/document/controllers/content-control-interaction'
 import * as editor from '/packages/office-studio/src/api/document-editor-commands'
 import * as search from '/packages/office-studio/src/features/document/services/document-search'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const permission = { documentId: 'custom-xml-browser', userId: 'editor' }
 function paragraph(id, text) { const block = modelTools.createParagraph(text); block.id = id; return block }
 function make(specs, xml = '<root><value>old</value></root>') {
@@ -51,13 +53,13 @@ window.xmlBindingFixture = { copy, permission, paragraph, make, open, info, text
 
 let server, browser, page, baseURL, pageErrors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-custom-xml-binding-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
       catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('The custom-XML fixture did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
@@ -82,7 +84,8 @@ test('namespace and leaf-text aliases update a header peer, XML and caches in on
     const opened = f.open(model); let reopened
     try {
       const before = f.copy(opened.document.getModel()), value = 'Mira &😀<'
-      const changed = opened.document.getContentControl('origin').setValue(value), after = f.copy(opened.document.getModel()), stack = f.history(opened)
+      const handle = opened.document.getContentControl('origin')
+      const changed = handle.setValue(value) === handle, after = f.copy(opened.document.getModel()), stack = f.history(opened)
       opened.document.undo(); const undone = f.copy(opened.document.getModel())
       opened.document.redo(); const redone = f.copy(opened.document.getModel())
       const saved = f.copy(opened.document.saveModel()); reopened = f.open(saved)
@@ -269,7 +272,7 @@ test('internal refresh ignores changed UI sources when the XML source has been r
   for (const control of observed.model.contentControls) { assert.equal(control.dataBinding.cachedResult, 'XML authority'); assert.equal(control.dataBinding.dirty, false) }
 })
 
-test('missing stores, source nodes, malformed XML and invalid XPath roll back the facade source edit', async () => {
+test('missing stores and malformed XML reject opening, while source node and XPath failures roll back the facade edit', async () => {
   const observed = await page.evaluate(() => {
     const f = window.xmlBindingFixture, cases = [
       { patch: { storeItemID: '{MISSING}' }, code: 'DOC_CUSTOM_XML_STORE_NOT_FOUND' },
@@ -278,7 +281,11 @@ test('missing stores, source nodes, malformed XML and invalid XPath roll back th
       { xml: '<root>', code: 'DOC_CUSTOM_XML_INVALID_XML' },
     ]
     return cases.map(sample => {
-      const opened = f.open(f.make([{ id: 'origin', temporary: true, ...sample.patch }, { id: 'peer' }], sample.xml))
+      const input = f.make([{ id: 'origin', temporary: true, ...sample.patch }, { id: 'peer' }], sample.xml), inputBefore = f.copy(input)
+      let opened
+      try { opened = f.open(input) } catch (failure) {
+        return { phase: 'open', error: { code: failure.code, message: failure.message }, expected: sample.code, before: inputBefore, after: f.copy(input) }
+      }
       try {
         const before = f.copy(opened.document.getModel()), revision = opened.studio.getDocumentRevision(opened.document.id); let error
         try { opened.document.getContentControl('origin').setValue('new') } catch (failure) { error = { code: failure.code, message: failure.message } }
@@ -289,6 +296,7 @@ test('missing stores, source nodes, malformed XML and invalid XPath roll back th
   })
   for (const sample of observed) {
     assert.equal(sample.error?.code, sample.expected); assert.deepEqual(sample.after, sample.before)
+    if (sample.phase === 'open') continue
     assert.deepEqual(sample.stack, { undo: 0, redo: 0 }); assert.deepEqual(sample.events, []); assert.equal(sample.finalRevision, sample.revision)
   }
 })
@@ -394,7 +402,7 @@ test('a failed XML-source refresh preserves the old parts, peer values and histo
     })
   })
   for (const sample of observed) {
-    assert.match(sample.error?.message ?? '', /XML|dropdown|permission denied/)
+    assert.match(sample.error?.message ?? '', /XML|dropdown|permission denied/, sample.scenario)
     assert.deepEqual(sample.after, sample.before); assert.deepEqual(sample.stack, { undo: 0, redo: 0 }); assert.deepEqual(sample.events, [])
   }
 })

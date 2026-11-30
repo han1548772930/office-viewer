@@ -103,6 +103,22 @@ test('body provenance stays independent of header controls whose source indices 
   assert.equal(controls.selectedDocumentContentControlForSelection(source, selection(2)).id, 'z-inner')
 })
 
+test('a checkbox inside an equal-range group updates its glyph and both ranges without treating its ancestor as a nested child', () => {
+  const source = fixture()
+  source.blocks[0].runs[0].text = '☐'
+  source.contentControls = [
+    { id: 'wrapper', type: 'group', blockId: 'p', startOffset: 0, endOffset: 1 },
+    { id: 'check', type: 'checkbox', parentId: 'wrapper', blockId: 'p', startOffset: 0, endOffset: 1, checked: false, value: 'false' },
+  ]
+  controls.setDocumentContentControlChecked(source, 'check', true)
+  assert.equal(modelUtils.runText(source.blocks[0].runs), '☒')
+  assert.equal(source.contentControls.find(control => control.id === 'check').checked, true)
+  assert.deepEqual(source.contentControls.map(control => [control.id, control.startOffset, control.endOffset]), [['wrapper', 0, 1], ['check', 0, 1]])
+  const before = copy(source)
+  assert.throws(() => controls.setDocumentContentControlValue(source, 'wrapper', 'removed child'), /nested control|does not accept text/)
+  assert.deepEqual(source, before)
+})
+
 test('header and note table parents preserve their host coordinates and requested page affinity', () => {
   for (const host of [{ kind: 'story', sectionId: 'first', story: 'header' }, { kind: 'note', noteKind: 'footnote', noteId: 'note' }]) {
     const source = fixture(), block = source.blocks[0], table = modelUtils.createParagraph()

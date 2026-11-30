@@ -7,7 +7,7 @@ import { createServer } from 'vite'
 const fixturePath = '/__echarts-renderer-test__'
 const fixture = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><script type="module">
 import { getInstanceByDom } from 'echarts/core'
-import { createBlankWorkbook } from '/packages/office-studio/src/domain/model.ts'
+import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model.ts'
 import { createChart } from '/packages/office-studio/src/features/charts/chart-engine.ts'
 import { chartEChartsOption } from '/packages/office-studio/src/features/charts/echarts-option.ts'
 import { EChartsCanvasRenderer } from '/packages/office-studio/src/features/charts/echarts-renderer.ts'
@@ -22,6 +22,10 @@ function model(type) {
     '1:0': { value: 1 }, '1:1': { value: 5 }, '1:2': { value: 7 },
     '2:0': { value: 2 }, '2:1': { value: 12 }, '2:2': { value: 9 },
     '3:0': { value: 3 }, '3:1': { value: 20 }, '3:2': { value: 15 },
+  }
+  for (const [key, cell] of Object.entries(sheet.cells)) {
+    const [row, col] = key.split(':').map(Number)
+    sheet.cells[key] = createCell(row, col, cell.value)
   }
   const chart = createChart(workbook, sheet.id, {
     type,
@@ -56,7 +60,7 @@ let baseURL
 const errors = []
 
 beforeAll(async () => {
-  server = await createServer({
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/echarts-renderer.browser.test'),
     configFile: false,
     root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
@@ -317,5 +321,5 @@ test('graphic hover replaces only its transient group and leaving preserves cont
       actions: patches.map(patch => patch.graphic.elements[0].$action), sameChart: before === JSON.stringify(chart) }
   })
   assert.deepEqual(result, { shown: 2, cleared: 3, repeated: true, paintsPointer: true, restoresContent: true,
-    onlyPointerGroups: true, actions: ['replace', 'remove'], sameChart: true })
+    onlyPointerGroups: true, actions: ['merge', 'merge'], sameChart: true })
 })

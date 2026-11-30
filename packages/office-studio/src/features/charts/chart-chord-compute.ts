@@ -10,8 +10,8 @@ type ChordJob = Extract<ChartStatisticsJob, { kind: 'chord' }>
 interface NumericNode { label: number; value: number; span: number; start: number; end: number }
 interface NumericLink { source: number; target: number; value: number; sourceStart: number; sourceEnd: number; targetStart: number; targetEnd: number }
 const TAU = Math.PI * 2
-const invalid = (message: string): never => { throw new ComputeError('COMPUTE_INVALID_INPUT', message) }
-const mismatch = (message: string): never => { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
+function invalid(message: string): never { throw new ComputeError('COMPUTE_INVALID_INPUT', message) }
+function mismatch(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
 
 export function chartChordAngleParameters(job: Pick<ChordJob, 'startAngle' | 'clockwise' | 'padAngle' | 'minAngle'>, nodes: number): { start: number; direction: 1 | -1; padding: number; minimum: number; available: number } {
   const start = -(job.startAngle % 360) / 180 * Math.PI, direction = job.clockwise ? 1 : -1

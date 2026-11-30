@@ -10,7 +10,9 @@ import { json, sheetShapeWorkbook } from './fixtures/sheet-shape-model-fixture.m
 let server, browser, context, page, url
 const failures = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+    cacheDir: 'node_modules/.vite-drawing/sheet-shape-workbench',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
@@ -42,15 +44,16 @@ test('double-clicking a different shape edits the hit owner and commits one hist
   assert.equal(after.model.sheets[0].shapes.find(shape => shape.id === 'second').shapeData.text.text, '第二个形状😀')
   await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.sheetDrawingFixture.redo()); await page.evaluate(() => window.sheetDrawingFixture.reopen())
-  assert.deepEqual((await state()).model, after.model)
+  assert.deepEqual((await state()).model, { ...after.model, modified: false })
 })
 
 test('Ant placement control infers real cell markers after moving to a nonzero row and column', async () => {
+  await page.evaluate(() => window.sheetDrawingFixture.transform([{ kind: 'shape', id: 'first' }], { a: 1, b: 0, c: 0, d: 1, e: 160, f: 40 }))
   await clickShape('first')
   await page.getByRole('toolbar', { name: '绘图组合工具', exact: true }).getByRole('button', { name: '形状格式', exact: true }).click()
   await page.getByRole('tab', { name: '大小与属性', exact: true }).click()
-  const placement = page.getByText('放置方式', { exact: true }).locator('..').locator('..').getByRole('combobox')
-  await placement.click(); await page.getByRole('option', { name: '随单元格移动并缩放', exact: true }).click()
+  const placement = page.getByRole('combobox', { name: '放置方式', exact: true })
+  await placement.click(); await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: '随单元格移动并缩放' }).click()
   await page.waitForFunction(() => window.sheetDrawingFixture.state().model.sheets[0].shapes.find(shape => shape.id === 'first').placement?.kind === 'both')
   const shape = (await state()).model.sheets[0].shapes.find(shape => shape.id === 'first')
   assert.ok(shape.placement.from.row > 0); assert.ok(shape.placement.from.column > 0)

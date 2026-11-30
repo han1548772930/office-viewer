@@ -79,7 +79,10 @@ const paragraphStyle = computed(() => {
   const line = paragraphLine.value
   if (!line || !visible(line)) return { display: 'none' }
   const gutter = line.codeBlock?.gutterX ?? line.x
-  return { left: `${Math.max(4, offset.value.x + gutter * scale.value - 30)}px`, top: `${offset.value.y + line.y * scale.value}px` }
+  // Headings already use the inner gutter for their collapse button.
+  const block = findDocumentBlock(props.model, focusId.value)
+  const markerGutter = (block?.type === 'heading' ? 28 : block?.type === 'checklist' ? 24 : 0) * scale.value
+  return { left: `${Math.max(4, offset.value.x + gutter * scale.value - 30 - markerGutter)}px`, top: `${offset.value.y + line.y * scale.value}px` }
 })
 function capture(): DocumentStructuredCanvasTarget {
   return captureDocumentStructuredCanvasTarget(props.source, props.selection, props.host, props.captureInputSession?.(props.source))
@@ -210,7 +213,8 @@ function scrollCode(region: DocumentCodeScrollRegion, value: number | number[]) 
 function finishCodeScroll() { const target = scrollTarget.value; scrollTarget.value = undefined; if (target && current(target)) emit('focus', target) }
 function escape(event: KeyboardEvent) { if (event.key === 'Escape' && (gesture.value || popMenus.value?.hasInteraction())) { event.preventDefault(); event.stopPropagation(); popMenus.value?.cancelInteraction(true); cancelInteraction() } }
 function cancelInteraction() { popMenus.value?.cancelInteraction(); scrollTarget.value = undefined; cancelGesture() }
-watch(() => [props.source, props.model, JSON.stringify(props.selection), JSON.stringify(props.host), props.disabled, props.inactive, props.viewport.zoom, props.viewport.width, props.viewport.height], cancelInteraction, { flush: 'sync' })
+watch([() => props.source, () => props.model, () => JSON.stringify(props.selection), () => JSON.stringify(props.host), () => props.disabled, () => props.inactive,
+  () => props.viewport.zoom, () => props.viewport.width, () => props.viewport.height], cancelInteraction, { flush: 'sync' })
 onDeactivated(cancelInteraction)
 onUnmounted(() => { cancelInteraction(); window.removeEventListener('keydown', escape, true) })
 watch(root, value => { if (value) window.addEventListener('keydown', escape, true) }, { flush: 'post' })

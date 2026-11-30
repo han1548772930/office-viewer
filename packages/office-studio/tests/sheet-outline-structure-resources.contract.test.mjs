@@ -79,7 +79,7 @@ test('public add converts quantities to inclusive ranges and rejects zero or uns
   assert.deepEqual(sheetOutlinePublicAddRange('row', 3, 2, 20), { axis: 'row', start: 3, end: 4 })
   rejects(() => sheetOutlinePublicAddRange('row', 3, 0, 20), Reason.INVALID_RANGE)
   rejects(() => sheetOutlinePublicAddRange('row', 19, 2, 20), Reason.OUT_OF_BOUNDS)
-  rejects(() => sheetOutlinePublicAddRange('row', Number.MAX_SAFE_INTEGER, 2, 20), Reason.INVALID_RANGE)
+  rejects(() => sheetOutlinePublicAddRange('row', Number.MAX_SAFE_INTEGER, 2, 20), Reason.OUT_OF_BOUNDS)
 })
 
 test('public snapshots and cloned sheets preserve nested extensions without shared references', () => {
@@ -126,6 +126,7 @@ test('malformed members or unknown sheet IDs reject the whole workbook resource'
 
 test('prototype-like sheet IDs remain ordinary own entries in both resource directions', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  workbook.id = 'outline-prototype-ids'
   sheet.id = '__proto__'; workbook.activeSheetId = sheet.id; sheet.outline = state(group('rows', 'row', 1, 2))
   const resource = serializeWorkbookOutlineResource(workbook)
   assert.equal(Object.hasOwn(resource, '__proto__'), true)

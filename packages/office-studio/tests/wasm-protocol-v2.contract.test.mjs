@@ -310,6 +310,7 @@ test('export rejects an invalidated model revision even when the Worker succeeds
   let current = true
   const promise = exportOfficeModel('document', model, { modelRevision: 8, isCurrent: () => current })
   const rejection = assert.rejects(promise, error => error.code === 'EXPORT_STALE_RESULT')
+  for (let attempt = 0; attempt < 20 && !workers[0]?.messages.length; attempt++) await new Promise(setImmediate)
   const worker = workers[0], request = worker.messages[0]
   assert.equal(request.context.baseRevision, 8)
   current = false
@@ -324,6 +325,7 @@ test('export rejects an invalidated model revision even when the Worker succeeds
 test('export accepts one complete owned output buffer and structured warnings', async () => {
   const model = { ...createBlankDocument(), id: 'export-document' }
   const promise = exportOfficeModel('document', model, { modelRevision: 3 })
+  for (let attempt = 0; attempt < 20 && !workers[0]?.messages.length; attempt++) await new Promise(setImmediate)
   const worker = workers[0], request = worker.messages[0], bytes = new Uint8Array([0x50, 0x4b, 3, 4])
   const warnings = [{ code: 'SOURCE_DIAGNOSTIC', message: 'retained source requires review' }]
   worker.send({ type: 'success', context: request.context, bytes, warnings, metrics: { elapsedMs: 1,

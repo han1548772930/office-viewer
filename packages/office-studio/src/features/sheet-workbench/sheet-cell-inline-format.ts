@@ -61,7 +61,7 @@ export function formatSheetCellRichTextRange(runs: ReadonlyArray<Record<string, 
     const selectedStart = Math.max(first, start), selectedEnd = Math.min(offset, end)
     const styled = selectedStart < selectedEnd ? setSheetCellRichTextFont([run], field, value) : undefined
     if (!styled?.changed) { result.push(cloneModel(run)); continue }
-    const parts = [
+    const parts: Record<string, unknown>[] = [
       { ...cloneModel(run), text: source.slice(0, selectedStart - first) },
       { ...cloneModel(styled.runs![0]!), text: source.slice(selectedStart - first, selectedEnd - first) },
       { ...cloneModel(run), text: source.slice(selectedEnd - first) },

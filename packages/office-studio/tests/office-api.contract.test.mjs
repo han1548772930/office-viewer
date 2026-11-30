@@ -2,11 +2,15 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 
 let server
 let apiModule
+let formulaRecalculationOptions
+const createStudio = (options = {}) => new apiModule.OfficeStudio({ ...options, formulaRecalculationOptions })
 
 beforeAll(async () => {
+  formulaRecalculationOptions = await nodeComputeWorkerOptions()
   server = await createServer({
     configFile: resolve(process.cwd(), 'vite.config.ts'),
     root: process.cwd(),
@@ -22,7 +26,7 @@ afterAll(async () => {
 })
 
 test('public FOffice API creates units, edits ranges, and tracks selection', () => {
-  const studio = new apiModule.OfficeStudio()
+  const studio = createStudio()
   const officeApi = apiModule.FOffice.newAPI(studio)
   const created = []
   const subscription = officeApi.addEvent(officeApi.Event.WorkbookCreated, (event) => created.push(event.workbookId))
@@ -53,7 +57,7 @@ test('public FOffice API creates units, edits ranges, and tracks selection', () 
 })
 
 test('public API exposes cancellation and per-unit undo/redo', () => {
-  const studio = new apiModule.OfficeStudio()
+  const studio = createStudio()
   const officeApi = apiModule.FOffice.newAPI(studio)
   const workbook = officeApi.getActiveWorkbook()
   assert.ok(workbook)
@@ -70,7 +74,11 @@ test('public API exposes cancellation and per-unit undo/redo', () => {
   const cancellation = officeApi.addEvent(officeApi.Event.BeforeCommandExecute, (event) => {
     if (event.id === 'sheet.command.set-workbook-name') event.cancel = true
   })
-  assert.throws(() => workbook.setName('blocked'), /canceled/)
+  const name = workbook.getName(), revision = studio.getWorkbookRevision(workbook.getId())
+  workbook.setName('blocked')
+  assert.equal(workbook.getName(), name)
+  assert.equal(studio.getWorkbookRevision(workbook.getId()), revision)
+  assert.equal(officeApi.executeCommandSync('sheet.command.set-workbook-name', { unitId: workbook.getId(), name: 'blocked' }), false)
   cancellation.dispose()
   workbook.setName('renamed')
   assert.equal(workbook.getName(), 'renamed')
@@ -79,7 +87,7 @@ test('public API exposes cancellation and per-unit undo/redo', () => {
 })
 
 test('public API creates and edits documents through the same facade', () => {
-  const studio = new apiModule.OfficeStudio()
+  const studio = createStudio()
   const officeApi = apiModule.FOffice.newAPI(studio)
   const created = []
   const subscription = officeApi.addEvent(officeApi.Event.DocCreated, (event) => created.push(event.documentId))
@@ -101,8 +109,8 @@ test('public API creates and edits documents through the same facade', () => {
   studio.dispose()
 })
 
-test('partial workbook inputs retain their date system through formulas, history and reopening', () => {
-  const studio = new apiModule.OfficeStudio({ workbook: { id: 'calendar-1904', date1904: true } })
+test('partial workbook inputs retain their date system through formulas, history and reopening', async () => {
+  const studio = createStudio({ workbook: { id: 'calendar-1904', date1904: true } })
   const api = apiModule.FOffice.newAPI(studio)
   try {
     const workbook = api.getActiveWorkbook()
@@ -110,23 +118,27 @@ test('partial workbook inputs retain their date system through formulas, history
     assert.equal(studio.getWorkbookModel(workbook.getId()).date1904, true)
     const cell = workbook.getActiveSheet().getRange('A1')
     cell.setValue('=DATE(1904,1,2)')
+    await workbook.waitForCalculation()
     assert.equal(cell.getValue(), 1)
     workbook.undo()
+    await workbook.waitForCalculation()
     assert.equal(cell.getValue(), null)
     workbook.redo()
+    await workbook.waitForCalculation()
     assert.equal(cell.getValue(), 1)
     const snapshot = JSON.parse(JSON.stringify(workbook.save()))
     assert.equal(snapshot.date1904, true)
     const reopened = api.createWorkbook({ ...snapshot, id: 'calendar-reopened' })
     assert.equal(studio.getWorkbookModel(reopened.getId()).date1904, true)
     reopened.getActiveSheet().getRange('A2').setValue('=DATE(1904,1,2)')
+    await reopened.waitForCalculation()
     assert.equal(reopened.getActiveSheet().getRange('A2').getValue(), 1)
     assert.equal(cell.getValue(), 1)
   } finally { studio.dispose() }
 })
 
-test('new workbook facades keep calendar settings isolated and default to the 1900 system', () => {
-  const studio = new apiModule.OfficeStudio()
+test('new workbook facades keep calendar settings isolated and default to the 1900 system', async () => {
+  const studio = createStudio()
   const api = apiModule.FOffice.newAPI(studio)
   try {
     const original = api.getActiveWorkbook()
@@ -135,6 +147,7 @@ test('new workbook facades keep calendar settings isolated and default to the 19
     for (const [workbook, expected] of [[alternate, 1], [standard, 1463], [original, 1463]]) {
       const cell = workbook.getActiveSheet().getRange('A1')
       cell.setValue('=DATE(1904,1,2)')
+      await workbook.waitForCalculation()
       assert.equal(cell.getValue(), expected)
       assert.equal(workbook.save().date1904, expected === 1)
     }
@@ -142,7 +155,7 @@ test('new workbook facades keep calendar settings isolated and default to the 19
 })
 
 test('worksheet data validation rejects API writes atomically and persists through history and snapshots', () => {
-  const studio = new apiModule.OfficeStudio()
+  const studio = createStudio()
   const officeApi = apiModule.FOffice.newAPI(studio)
   try {
     const workbook = officeApi.getActiveWorkbook()
@@ -182,8 +195,8 @@ test('worksheet data validation rejects API writes atomically and persists throu
   } finally { studio.dispose() }
 })
 
-test('typed API cells and formula replacement keep content types through history and reopening', () => {
-  const studio = new apiModule.OfficeStudio()
+test('typed API cells and formula replacement keep content types through history and reopening', async () => {
+  const studio = createStudio()
   const api = apiModule.FOffice.newAPI(studio)
   try {
     const workbook = api.getActiveWorkbook()
@@ -194,25 +207,30 @@ test('typed API cells and formula replacement keep content types through history
     assert.deepEqual(range.getCellDatas()[0].map(cell => cell.dataType), ['text', 'force_string', 'number', 'boolean'])
     const error = sheet.getRange('A2')
     error.setFormula('=1/0')
+    await workbook.waitForCalculation()
     assert.equal(error.getCellData().cachedDataType, 'error')
     const previous = error.getCellData()
     error.setValue({ v: '00123', t: 1 })
+    await workbook.waitForCalculation()
     assert.equal(error.getValue(), '00123')
     assert.equal(error.getCellData().formula, null)
     assert.equal(error.getCellData().dataType, 'text')
     assert.equal(error.getCellData().cachedDataType, null)
     assert.equal(error.getCellData().metadata?.formulaError, undefined)
     workbook.undo()
+    await workbook.waitForCalculation()
     assert.deepEqual(error.getCellData(), previous)
     workbook.redo()
+    await workbook.waitForCalculation()
     const reopened = api.createWorkbook({ ...JSON.parse(JSON.stringify(workbook.save())), id: 'typed-api-reopened' })
+    await reopened.waitForCalculation()
     assert.deepEqual(reopened.getActiveSheet().getRange('A1:D1').getCellDatas(), range.getCellDatas())
     assert.deepEqual(reopened.getActiveSheet().getRange('A2').getCellData(), error.getCellData())
   } finally { studio.dispose() }
 })
 
 test('public number formats preserve scalars and caches in a single history step, including no-ops and reopen', () => {
-  const studio = new apiModule.OfficeStudio({ workbook: { id: 'doc-prefixed-format-workbook', calculationMode: 'manual' } })
+  const studio = createStudio({ workbook: { id: 'doc-prefixed-format-workbook', calculationMode: 'manual' } })
   const api = apiModule.FOffice.newAPI(studio)
   const executed = []
   const subscription = api.addEvent(api.Event.CommandExecuted, event => executed.push(event))
@@ -244,7 +262,7 @@ test('public number formats preserve scalars and caches in a single history step
 })
 
 test('number format command cancellation, invalid batches and denied targets leave both model and history intact', () => {
-  const studio = new apiModule.OfficeStudio({ currentUserId: 'guest', workbook: {
+  const studio = createStudio({ currentUserId: 'guest', workbook: {
     id: 'atomic-format-workbook', sheets: [{ id: 'atomic-sheet', name: 'Atomic formats', cellData: { 0: { 0: { v: 12 }, 1: { v: 25 } } },
       rangeProtectionRules: [{ id: 'format-lock', permissionId: 'format-permission', ownerUserId: 'owner', allowedUserIds: [],
         editState: 'onlyMe', viewState: 'othersCanView', description: '', ranges: [{ startRow: 0, endRow: 0, startCol: 1, endCol: 1 }] }],
@@ -263,7 +281,9 @@ test('number format command cancellation, invalid batches and denied targets lea
       assert.equal(studio.editor.history.units[workbook.getId()].undo.length, 0)
     }
     cancellation = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === 'sheet.command.set-number-format') event.cancel = true })
-    assert.throws(() => sheet.getRange('A1').setNumberFormat('0.00'), /canceled/)
+    sheet.getRange('A1').setNumberFormat('0.00')
+    assert.equal(api.executeCommandSync('sheet.command.set-number-format', { unitId: workbook.getId(), sheetId: sheet.getSheetId(),
+      ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }], pattern: '0.00' }), false)
     unchanged()
     cancellation.dispose(); cancellation = undefined
     assert.throws(() => sheet.getRange('A1:B1').setNumberFormat('0.00'), /保护/)
@@ -282,8 +302,8 @@ test('number format command cancellation, invalid batches and denied targets lea
   } finally { cancellation?.dispose(); studio.dispose() }
 })
 
-test('text error labels, quoted formulas and real errors stay distinct through API edits, history and reopen', () => {
-  const studio = new apiModule.OfficeStudio()
+test('text error labels, quoted formulas and real errors stay distinct through API edits, history and reopen', async () => {
+  const studio = createStudio()
   const api = apiModule.FOffice.newAPI(studio)
   try {
     const workbook = api.getActiveWorkbook()
@@ -291,23 +311,28 @@ test('text error labels, quoted formulas and real errors stay distinct through A
     sheet.getRange('A1:E1').setValues([[{ v: '#DIV/0!', t: 1 }, { v: '#N/A', t: 4 }, { f: '="#DIV/0!"' }, 2, { f: '=1/0' }]])
     const results = sheet.getRange('A2:E2')
     results.setValues([['=A1', '=ISTEXT(A1)', '=ISERROR(A1)', '=SUM(A1:D1)', '=IFERROR(E1,"caught")']])
+    await workbook.waitForCalculation()
     assert.deepEqual(results.getValues(), [['#DIV/0!', true, false, 2, 'caught']])
     assert.equal(sheet.getRange('C1').getCellData().cachedDataType, 'string')
     assert.equal(sheet.getRange('C1').getCellData().metadata?.formulaError, undefined)
     assert.equal(sheet.getRange('E1').getCellData().cachedDataType, 'error')
     sheet.getRange('A1').setValue(7)
+    await workbook.waitForCalculation()
     assert.deepEqual(results.getValues(), [[7, false, false, 9, 'caught']])
     workbook.undo()
+    await workbook.waitForCalculation()
     assert.deepEqual(results.getValues(), [['#DIV/0!', true, false, 2, 'caught']])
     workbook.redo()
+    await workbook.waitForCalculation()
     const reopened = api.createWorkbook({ ...JSON.parse(JSON.stringify(workbook.save())), id: 'error-text-reopened' })
+    await reopened.waitForCalculation()
     assert.deepEqual(reopened.getActiveSheet().getRange('A1:E2').getCellDatas(), sheet.getRange('A1:E2').getCellDatas())
   } finally { studio.dispose() }
 })
 
 test('formatting preserves imported formula caches in automatic and manual calculation modes', () => {
   for (const calculationMode of ['automatic', 'manual']) {
-    const studio = new apiModule.OfficeStudio({ workbook: { id: `cache-format-${calculationMode}`, calculationMode: 'manual' } })
+    const studio = createStudio({ workbook: { id: `cache-format-${calculationMode}`, calculationMode: 'manual' } })
     const api = apiModule.FOffice.newAPI(studio)
     try {
       const workbook = api.getActiveWorkbook()

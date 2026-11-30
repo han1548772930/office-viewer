@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, inject, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, h, inject, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Select, Switch, Tabs, theme } from 'antdv-next'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
@@ -33,6 +33,7 @@ const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: str
 const emit = defineEmits<{ 'update:open': [value: boolean]; 'busy-change': [value: boolean]; 'owner-change': [owner: PivotChartPanelOwner]; applied: [chartId: string]; closed: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
+const fieldId = `pivot-chart-panel-${useId()}`
 const draft = ref<PivotChartDraft>(createPivotChartDraft())
 const panelElement = ref<HTMLElement>()
 const owner = shallowRef<PivotChartPanelOwner>(), source = shallowRef<PivotChartPanelSource>()
@@ -90,9 +91,9 @@ const loadSource = computed<ChartSettingsSourceLoader>(() => {
   const creation = creationSnapshot(current)
   return async (config, options) => {
     if (!captured || !capturedSource || options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图数据源读取已过期。')
-    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(host)
-    if (!sheet) throw new Error('放置透视图的工作表已被删除。')
     const pairedTable = pivotChartCreateOptions(creation, workbook.value!, host, captured.userId)?.pivotTable
+    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(pairedTable?.anchor.subUnitId ?? host)
+    if (!sheet) throw new Error('预览透视图报告的工作表已被删除。')
     const data = await sheet.getChartSettingsData(pivotChartPreviewConfig(config, fields, capturedSource, host, pairedTable), options)
     if (options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图数据源读取已过期。')
     return data
@@ -104,9 +105,9 @@ const loadStatistics = computed<ChartSettingsStatisticsLoader>(() => {
   const creation = creationSnapshot(current)
   return async (config, options) => {
     if (!captured || !capturedSource || options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图统计读取已过期。')
-    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(host)
-    if (!sheet) throw new Error('放置透视图的工作表已被删除。')
     const pairedTable = pivotChartCreateOptions(creation, workbook.value!, host, captured.userId)?.pivotTable
+    const sheet = requireWorkbook(studio, unitId).getSheetBySheetId(pairedTable?.anchor.subUnitId ?? host)
+    if (!sheet) throw new Error('预览透视图报告的工作表已被删除。')
     const data = await sheet.getChartSettingsStatistics(pivotChartPreviewConfig(config, fields, capturedSource, host, pairedTable), options)
     if (options.signal.aborted || !currentSession(current, captured, capturedGeneration)) throw new Error('透视图统计读取已过期。')
     return data
@@ -373,26 +374,26 @@ onScopeDispose(() => { disposed = true; invalidate() })
 <template>
   <Modal :open="open" :title="t('sheet.pivot-chart.title', '透视图')" :width="860" :footer="null" :root-style="panelStyle"
     :mask="{ closable: !busy && !composing }" :keyboard="!busy && !composing && !filterOpen" :closable="!busy && !composing"
-    :focus-trigger-after-close="false" @cancel="close" @after-open-change="opened">
+    :focus-trigger-after-close="false" @cancel="close" :after-open-change="opened">
     <div ref="panelElement">
     <Form layout="vertical" class="pivot-chart-panel" :style="panelStyle" data-testid="pivot-chart-panel" @submit.prevent="mutate('apply')"
       @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
       <Alert v-if="stale" type="warning" title="内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。" show-icon>
         <template #action><Button size="small" :disabled="busy || composing" @click="load(pivotChartPanelInputFromDraft(draft))">重新读取</Button></template>
       </Alert>
-      <FormItem v-if="charts.length" label="选择透视图"><Select :value="draft.chartId" :options="chartOptions" aria-label="选择透视图" :disabled="busy || composing" @change="chooseChart" /></FormItem>
-      <FormItem label="来源方式"><Select :value="draft.sourceKind" :options="[{ label: '区域', value: 'range' }, { label: '关联已有透视表', value: 'pivotTable' }]"
+      <FormItem v-if="charts.length" label="选择透视图" :html-for="`${fieldId}-chart`"><Select :id="`${fieldId}-chart`" :value="draft.chartId" :options="chartOptions" aria-label="选择透视图" :disabled="busy || composing" @change="chooseChart" /></FormItem>
+      <FormItem label="透视图来源方式" :html-for="`${fieldId}-source-kind`"><Select :id="`${fieldId}-source-kind`" :value="draft.sourceKind" :options="[{ label: '区域', value: 'range' }, { label: '关联已有透视表', value: 'pivotTable' }]"
         aria-label="透视图来源方式" :disabled="busy || composing || stale || !!draft.chartId" @change="chooseSourceKind" /></FormItem>
       <template v-if="draft.sourceKind === 'range'">
-        <FormItem label="来源工作表"><Select v-model:value="draft.sourceSheetId" :options="sheets.map(sheet => ({ label: sheet.name, value: sheet.id }))" aria-label="透视图来源工作表" :disabled="busy || composing || stale || !!draft.chartId" /></FormItem>
+        <FormItem label="透视图来源工作表" :html-for="`${fieldId}-source-sheet`"><Select :id="`${fieldId}-source-sheet`" v-model:value="draft.sourceSheetId" :options="sheets.map(sheet => ({ label: sheet.name, value: sheet.id }))" aria-label="透视图来源工作表" :disabled="busy || composing || stale || !!draft.chartId" /></FormItem>
         <FormItem label="来源区域"><Input v-model:value="draft.sourceRange" aria-label="透视图来源区域" placeholder="A1:C20" :disabled="busy || !!draft.chartId || stale && !composing" /></FormItem>
       </template>
-      <FormItem v-else label="关联透视表"><Select :value="draft.pivotTableId" :options="pivotOptions" aria-label="关联透视表" :disabled="busy || composing || stale || !!draft.chartId" @change="choosePivot" /></FormItem>
+      <FormItem v-else label="关联透视表" :html-for="`${fieldId}-report`"><Select :id="`${fieldId}-report`" :value="draft.pivotTableId" :options="pivotOptions" aria-label="关联透视表" :disabled="busy || composing || stale || !!draft.chartId" @change="choosePivot" /></FormItem>
       <template v-if="!draft.chartId && draft.sourceKind === 'range'">
-        <FormItem label="创建方式"><Select :value="draft.createMode" :options="PIVOT_CHART_CREATION_MODES" aria-label="透视图创建方式"
+        <FormItem label="透视图创建方式" :html-for="`${fieldId}-create-mode`"><Select :id="`${fieldId}-create-mode`" :value="draft.createMode" :options="[...PIVOT_CHART_CREATION_MODES]" aria-label="透视图创建方式"
           :disabled="busy || composing || stale" @change="chooseCreateMode" /></FormItem>
         <template v-if="draft.createMode === 'withPivotTable'">
-          <FormItem label="透视表放置工作表"><Select v-model:value="draft.pivotTableSheetId" :options="tableTargetSheets.map(sheet => ({ label: sheet.name, value: sheet.id }))"
+          <FormItem label="配对透视表放置工作表" :html-for="`${fieldId}-target-sheet`"><Select :id="`${fieldId}-target-sheet`" v-model:value="draft.pivotTableSheetId" :options="tableTargetSheets.map(sheet => ({ label: sheet.name, value: sheet.id }))"
             aria-label="配对透视表放置工作表" :disabled="busy || composing || stale" /></FormItem>
           <FormItem label="透视表起始单元格"><Input v-model:value="draft.pivotTableAddress" aria-label="配对透视表起始单元格" placeholder="例如 A1" :disabled="inputDisabled" /></FormItem>
           <Alert v-if="createOptionsError" type="warning" :title="createOptionsError" show-icon />
@@ -411,7 +412,7 @@ onScopeDispose(() => { disposed = true; invalidate() })
         <Button v-if="draft.chartId" :disabled="navigationDisabled" @click="mutate('refresh')">刷新透视图</Button>
         <span />
         <Button :disabled="busy || composing" @click="close">关闭</Button>
-        <Button type="primary" :loading="busy" :disabled="navigationDisabled || sourceLoading || showAsInvalid || !!createOptionsError" @click="mutate('apply')">{{ draft.chartId ? '应用透视图' : draft.createMode === 'withPivotTable' ? '同时创建透视表和透视图' : '创建透视图' }}</Button>
+        <Button type="primary" :loading="busy" :aria-label="draft.chartId ? '应用透视图' : draft.createMode === 'withPivotTable' ? '同时创建透视表和透视图' : '创建透视图'" :disabled="navigationDisabled || sourceLoading || showAsInvalid || !!createOptionsError" @click="mutate('apply')">{{ draft.chartId ? '应用透视图' : draft.createMode === 'withPivotTable' ? '同时创建透视表和透视图' : '创建透视图' }}</Button>
       </footer>
     </Form>
     </div>
@@ -420,7 +421,7 @@ onScopeDispose(() => { disposed = true; invalidate() })
     :keyboard="!composing" :focus-trigger-after-close="true" @cancel="closeFilter">
     <Form layout="vertical" class="pivot-chart-filter" :style="panelStyle" @submit.prevent="saveFilter" @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
       <FormItem :label="null"><Checkbox v-model:checked="filterAll" :disabled="filterLoading || navigationDisabled">显示全部标签</Checkbox></FormItem>
-      <FormItem label="选择标签"><Select :value="sourceReady ? filterKeys : []" :options="(sourceReady ? filterItems : []).map(item => ({ value: item, label: item || '（空白）' }))" mode="multiple" show-search
+      <FormItem label="透视图筛选标签" :html-for="`${fieldId}-filter-labels`"><Select :id="`${fieldId}-filter-labels`" :value="sourceReady ? filterKeys : []" :options="(sourceReady ? filterItems : []).map(item => ({ value: item, label: item || '（空白）' }))" mode="multiple" show-search
         aria-label="透视图筛选标签" :disabled="filterLoading || navigationDisabled" @change="setFilterKeys" /></FormItem>
       <Alert v-if="filterLoading" type="info" title="正在读取真实来源标签…" show-icon />
       <Alert v-if="filterError" type="error" :title="filterError" show-icon />

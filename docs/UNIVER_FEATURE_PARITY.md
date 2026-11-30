@@ -19,6 +19,14 @@ SHEET-29 和 DOC-22 对齐 [Univer Exchange 的公开行为](UNIVER_REFERENCE_RU
 
 **当前所有条目均为未验收。** 已有组件草稿和 Rust 解析接口不作为完整验收证据。各项可有部分进度，只有补齐第 5 节的证据后才可标为已验收。
 
+统一验证继续修复[输入、公开快照及绘图宿主边界](feature-evidence/COMMON-03-05-12-runtime-boundaries-2026-12-01.md)：手动换行和容器样式保存、IME 取消、切片器指针、组合选区、形状放置入口、透视开关及离开重返的异步提交。记录已通过合同、局部浏览器场景、原生段落身份差异和仍待最终构建的部分；不由局部结果提升 65 组整体状态。
+
+2026-12-01 已从批量实现转入统一验证。[共享快照、协作与统一验证记录](feature-evidence/COMMON-05-07-09-unified-validation-2026-12-01.md)记录生产环境 DOC/DOCX/XLS/XLSX 文件读取异常修复、8 项真实导入编辑保存重开、正式前端构建、Rust 服务与浏览器 WASM 合同。首次全量运行暴露的失败正按共享根因和功能家族修复；未执行或未覆盖的完整场景保持未验收，不能将局部通过提升为全量完成。
+
+同日继续统一验证：[Docs 模型、转换和工作台记录](feature-evidence/DOC-unified-validation-2026-12-01.md)收录 77 个合同文件、1176 项通过、真实表格与页眉工作台 12 项通过及 Rust parser 510 项通过；[Sheets 公式、输入、剪贴板与时间线记录](feature-evidence/SHEET-02-04-08-09-10-25-unified-validation-2026-12-01.md)区分各次定向回归与真实 Worker/WASM。共享 Ribbon 37 项浏览器用例与完整工作台 30 项已分别通过，覆盖菜单、键盘、字体草稿、明暗主题、RTL 与窄屏溢出；这些专项证据仍不代替 65 个功能组的完整验收。
+
+同日追加[图表运行时与同数据向量路径基准](feature-evidence/COMMON-07-chart-runtime-validation-2026-12-01.md)以及[实际 Excel / Word 互操作](feature-evidence/COMMON-09-native-office-roundtrip-2026-12-01.md)。图表浏览器最新 22 文件125项通过；四份 Office 样本经生产工作台编辑导出后，实际 Excel/Word 打开另存与生产浏览器重开各4项通过。Parser最新512、Writer329、公共IO195项分别通过；Sheets最新268个合同文件5187项全通过、颜色20项通过。顶层单元合同按文件最新报告合并为542文件8452项通过。仍在验证的Docs/Pivot浏览器、真实输入法与完整大样本性能保持未验收，计数不等同全部功能覆盖。
+
 2026-11-30 续接线程 `01a22c0f-6496-78f3-aaa5-85f22943206e`。当前已落盘[迭代计算与固定计算选项入口](feature-evidence/SHEET-09-10-iterative-calculation-options-2026-11-30.md)、[原生 OfficeMath 与 Docs 公式读写](feature-evidence/DOC-15-22-native-officemath-2026-11-30.md)以及[共享权限与远端选区](feature-evidence/COMMON-06-07-server-permissions-presence-2026-11-30.md)。计算选项新增 1 个固定常规根，已登记公式目录为 520 项、14 类。Docs 公式读写和共享功能未增加常规根。运行验证统一后置，65 组仍未验收。
 
 同日继续实现 [Docs 查找替换](feature-evidence/DOC-09-exact-search-replace-2026-11-30.md)、[八项文档统计与排版状态](feature-evidence/DOC-23-statistics-layout-status-2026-11-30.md)及[共享嵌入关系及宿主](feature-evidence/COMMON-10-embedded-unit-workbench-2026-11-30.md)。在目录、子工作台、版本快照和工作表标签上增加了 Docs 正文块、Sheets 浮动锚点及 DOCX/XLSX 地址保留。用 Office 独立重开及脱离服务的原生嵌入仍待继续。

@@ -52,14 +52,14 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
   }
   if (options.series !== undefined) {
     plain(options.series, '系列样式')
-    for (const [key, style] of Object.entries(options.series)) { recordIndex(key, '系列字段'); series(style, `系列 ${key}`) }
+    for (const key of Object.keys(options.series)) { recordIndex(key, '系列字段'); series(options.series[Number(key)], `系列 ${key}`) }
   }
   if (options.namedSeries !== undefined) {
     optionalArray(options.namedSeries, '名称系列样式')
     const names = new Set<string>()
     for (let index = 0; index < options.namedSeries.length; index++) {
       if (!Object.hasOwn(options.namedSeries, index)) throw new TypeError('名称系列样式不接受稀疏数组。')
-      const entry = options.namedSeries[index]!
+      const entry: NonNullable<ChartSemanticOptions['namedSeries']>[number] = options.namedSeries[index]!
       plain(entry, `名称系列 ${index + 1}`)
       if (typeof entry.name !== 'string') throw new TypeError('名称系列选择器须为文本。')
       if (names.has(entry.name)) throw new RangeError(`名称系列 ${JSON.stringify(entry.name)} 不能重复配置。`)
@@ -107,7 +107,8 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
     label(pie.label, '饼图标签'); string(pie.aggregateLabel, '主图合计标签')
     if (pie.sliceStyles !== undefined) {
       plain(pie.sliceStyles, '饼图来源扇区样式')
-      for (const [key, slice] of Object.entries(pie.sliceStyles)) {
+      for (const key of Object.keys(pie.sliceStyles)) {
+        const slice = pie.sliceStyles[Number(key)]
         recordIndex(key, '饼图来源扇区索引'); optionalObject(slice, '饼图来源扇区样式')
         if (!slice) continue
         series({ color: slice.color, fillOpacity: slice.fillOpacity, fillPattern: slice.fillPattern, border: slice.border }, '饼图来源扇区')
@@ -270,8 +271,10 @@ export function validateChartOptions(options: ChartSemanticOptions, { partial = 
     const inner = chord.layout?.innerRadiusRatio ?? chord.innerRadiusRatio ?? 0.58
     const outer = chord.layout?.outerRadiusRatio ?? chord.outerRadiusRatio ?? 0.78
     if (!partial && inner >= outer) throw new RangeError('和弦图内半径须小于外半径，包括未设置端使用的默认值。')
-    validateChartChordColor(chord.node?.color, '和弦图节点颜色'); optionalNumber(chord.node?.opacity, 0, 1, '和弦图节点不透明度')
-    validateChartChordColor(chord.node?.borderColor, '和弦图节点边框颜色'); optionalNumber(chord.node?.borderWidth, 0, Number.MAX_VALUE, '和弦图节点边框宽度')
+    if (chord.node?.color !== undefined) validateChartChordColor(chord.node.color, '和弦图节点颜色')
+    optionalNumber(chord.node?.opacity, 0, 1, '和弦图节点不透明度')
+    if (chord.node?.borderColor !== undefined) validateChartChordColor(chord.node.borderColor, '和弦图节点边框颜色')
+    optionalNumber(chord.node?.borderWidth, 0, Number.MAX_VALUE, '和弦图节点边框宽度')
     enumeration(chord.node?.borderType, ['solid', 'dashed', 'dotted'], '和弦图节点边框线型')
     font(chord.label, '和弦图标签', 0, Number.MAX_VALUE, validateChartChordColor); boolean(chord.label?.visible, '和弦图标签显隐')
     if (chord.label?.family !== undefined && !chord.label.family.trim()) throw new TypeError('和弦图标签字体须为非空字符串。')
@@ -353,7 +356,7 @@ function visitValues(options: unknown): void {
 function font(value: ChartFontOptions | undefined, name: string, minFontSize = 1, maxFontSize = 256, validateColor = color): void {
   optionalObject(value, name)
   if (!value) return
-  string(value.family, `${name}字体`); validateColor(value.color, `${name}颜色`); optionalNumber(value.fontSize, minFontSize, maxFontSize, `${name}字号`); boolean(value.bold, `${name}粗体`); boolean(value.italic, `${name}斜体`)
+  string(value.family, `${name}字体`); if (value.color !== undefined) validateColor(value.color, `${name}颜色`); optionalNumber(value.fontSize, minFontSize, maxFontSize, `${name}字号`); boolean(value.bold, `${name}粗体`); boolean(value.italic, `${name}斜体`)
 }
 function line(value: ChartLineOptions | undefined, name: string): void {
   optionalObject(value, name)
@@ -391,7 +394,8 @@ function series(value: ChartSeriesOptions | undefined, name: string, allowWaterf
   enumeration(value.point?.shape, CHART_POINT_SHAPES, `${name}标记形状`); optionalNumber(value.point?.size, 0, 256, `${name}标记大小`); color(value.point?.color, `${name}标记颜色`)
   if (value.dataPoints !== undefined) {
     plain(value.dataPoints, `${name}项目样式`)
-    for (const [key, point] of Object.entries(value.dataPoints)) {
+    for (const key of Object.keys(value.dataPoints)) {
+      const point = value.dataPoints[Number(key)]
       recordIndex(key, `${name}项目索引`); optionalObject(point, `${name}项目 ${key}`)
       if (!point) continue
       seriesColor(point.color, `${name}项目颜色`); optionalNumber(point.fillOpacity, 0, 1, `${name}项目不透明度`); optionalNumber(point.size, 0, 256, `${name}项目大小`); line(point.border, `${name}项目边框`)
@@ -414,7 +418,7 @@ function fillPattern(value: ChartSeriesFillPattern | null | undefined, name: str
   if (!isChartFillPatternPreset(value.preset)) throw new TypeError(`${name}包含无效的 DrawingML 纹理预设。`)
   color(value.foregroundColor, `${name}前景色`, true); color(value.backgroundColor, `${name}背景色`, true)
 }
-function plain(value: unknown, name: string): asserts value is Record<string, unknown> {
+function plain<T>(value: T, name: string): asserts value is T & Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new TypeError(`${name}须为可序列化的普通配置对象。`)
 }
 function optionalObject(value: unknown, name: string): void { if (value !== undefined) plain(value, name) }

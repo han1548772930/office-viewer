@@ -91,7 +91,7 @@ test('source copy permissions cover the transformed footprint beyond the anchor 
   const state = open(), model = state.studio.getWorkbookModel(state.workbook.id), source = sourceModel(state),
     clipboard = objects.captureSheetImageObjects(model, source, ['a'], 'editor'), footprint = geometry.sheetClipboardObjectRange(model, source.id, clipboard.entries[0].bounds)
   source.rangeProtectionRules = [{ id: 'hidden-corner', permissionId: 'hidden-corner', ownerUserId: 'other', allowedUserIds: [],
-    editState: 'onlyMe', viewState: 'onlyMe', description: '', ranges: [{ startRow: footprint.endRow, endRow: footprint.endRow,
+    editState: 'onlyMe', viewState: 'noOneElseCanView', description: '', ranges: [{ startRow: footprint.endRow, endRow: footprint.endRow,
       startCol: footprint.endCol, endCol: footprint.endCol }] }]
   const before = copy(model)
   assert.throws(() => capture(state), /权限/); assert.deepEqual(state.studio.getWorkbookModel(state.workbook.id), before)

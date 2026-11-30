@@ -29,6 +29,7 @@ export function readFormulaBatchOutput(value: unknown, task: FormulaBatchTask): 
     || value.positions.byteOffset !== 0 || value.positions.byteLength !== value.positions.buffer.byteLength
     || !Number.isSafeInteger(value.kernelCount) || Number(value.kernelCount) < 0) return null
   const data = readFormulaValueBuffer(value.data, 0xffff_ffff)
-  if (!data || data.values.length > task.params.maxCalculatedCells || formulaValueBufferViews(data).some(view => view.buffer === value.positions.buffer)) return null
+  const positions = value.positions
+  if (!data || data.values.length > task.params.maxCalculatedCells || formulaValueBufferViews(data).some(view => view.buffer === positions.buffer)) return null
   return { kind: 'formulaBatch', positions: value.positions, data, kernelCount: Number(value.kernelCount) }
 }

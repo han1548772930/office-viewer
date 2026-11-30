@@ -11,7 +11,8 @@ export class SparklineRangeMatrix<T> {
   constructor(matrix: SparklineMatrixData<T> = {}) {
     if (!matrix || typeof matrix !== 'object' || Array.isArray(matrix)) throw new TypeError('迷你图矩阵必须为稀疏对象。')
     for (const [row, values] of Object.entries(matrix)) { this.assertKey(row); this.assertRow(values) }
-    this.matrix = cloneModel(matrix)
+    this.matrix = Object.fromEntries(Object.entries(matrix).map(([row, values]) => [row,
+      Object.fromEntries(Object.entries(values).map(([column, value]) => [column, value === undefined ? value : cloneModel(value)]))]))
   }
   static MakeObjectMatrixSize<T>(size: number): SparklineRangeMatrix<T> {
     if (!Number.isSafeInteger(size) || size < 1) throw new RangeError('迷你图矩阵大小必须为正整数。')

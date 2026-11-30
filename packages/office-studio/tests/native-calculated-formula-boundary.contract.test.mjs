@@ -63,6 +63,7 @@ test('structural formula rewriting updates matching array proofs while ordinary 
 
 test('ordinary Canvas input cannot revive a previous CSE type when the user changes a formula and then types it back', () => {
   const book = createBlankWorkbook(), sheet = book.sheets[0], cell = decode(sample())
+  book.id = 'cse-edit-boundary'
   book.calculationMode = 'manual'
   cell.metadata.tableCalculatedColumn = { tableId: 'orders', columnId: 'total', formulaIsArray: true, formula: cell.formula }
   sheet.cells['1:1'] = cell

@@ -17,7 +17,8 @@ import type { SheetFillApplyType } from './sheet-fill.ts'
 import { classifySheetNumberFormat, formatSheetValue } from './sheet-number-format.ts'
 import { assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesEqual, sheetRangesIntersect } from './sheet-range-command.ts'
 import { hasInheritedSheetStyle, resolveSheetCellStyle } from './sheet-style-inheritance.ts'
-import { captureSheetStyleRegion } from './sheet-style-region.ts'
+import { captureSheetStyleRegion, explicitSheetCellStyle } from './sheet-style-region.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { readFormulaPresentation } from '../formula/formula-presentation.ts'
@@ -182,7 +183,7 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
     for (const [key, cell] of Object.entries(sheet.cells)) if (ranges.some(range => sheetRangeContainsCell(range, cell.row, cell.col))) {
       sheet.cells[key] = clearSpreadsheetCellContent(cell)
     }
-    return { sheet, target, result: { ...result, accepted: true, changed: JSON.stringify(sheet) !== JSON.stringify(original), selection: target.selection, ranges } }
+    return { sheet, target, result: { ...result, accepted: true, changed: !equivalentModelData(sheet, original), selection: target.selection, ranges } }
   }
   sheet.rowCount = Math.max(sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT, target.selection.endRow + 1)
   sheet.columnCount = Math.max(sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT, target.selection.endCol + 1)
@@ -214,7 +215,7 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
     if (cell && effectiveType !== 'ONLY_FORMAT' && effectiveType !== 'COPY' && !seed?.formula && !seed?.image
       && !spill.sourceSpillAnchorIncluded && readFormulaPresentation(seed)?.kind !== 'image') {
       const generated = sheetFillSeriesValueAt(patterns[vertical ? c : r]!, ordinal)
-      if (generated !== undefined) setSeriesValue(cell, generated, workbook, options.region)
+      if (generated !== undefined && patterns[vertical ? c : r]!.supportsSeries) setSeriesValue(cell, generated, workbook, options.region)
     }
     if (effectiveType === 'NO_FORMAT') {
       if (cell && sourceIsVirtual && !existing && cell.value === null && !cell.formula && !cell.richText?.length && !cell.sparkline && !cell.image) cell = undefined
@@ -226,6 +227,23 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
         cell.themeStyle = existing?.themeStyle === undefined ? undefined : cloneModel(existing.themeStyle)
         if (!cell.formula) cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904, options.region) ?? String(cell.value ?? '') }
       else if (existing) cell = { ...clearSpreadsheetCellContent(existing), id: key, row, col }
+    }
+    // Equal direct formatting does not acquire a complete set of default overrides
+    // simply because the fill planner sampled its effective presentation.
+    if (cell && seed && effectiveType !== 'NO_FORMAT'
+      && !hasInheritedSheetStyle(original, sourceRow, sourceCol, workbook, seed.themeStyle)
+      && !hasInheritedSheetStyle(original, row, col, workbook, existing?.themeStyle)
+      && seed.authoredStyleReference === existing?.authoredStyleReference
+      && equivalentModelData(seed.clearedStyleProperties, existing?.clearedStyleProperties)
+      && equivalentModelData(seed.authoredStyle ?? seed.style, existing?.authoredStyle ?? (existing ? existing.style : {}))
+      && equivalentModelData(explicitSheetCellStyle(cell.style), explicitSheetCellStyle(targetStyle))) {
+      cell.style = cloneModel(existing?.style ?? targetStyle)
+      if (existing && existing.authoredStyle === undefined) delete cell.authoredStyle
+      else cell.authoredStyle = cloneModel(existing?.authoredStyle ?? {})
+      if (existing?.authoredStyleReference === undefined) delete cell.authoredStyleReference
+      else cell.authoredStyleReference = existing.authoredStyleReference
+      if (existing?.clearedStyleProperties === undefined) delete cell.clearedStyleProperties
+      else cell.clearedStyleProperties = [...existing.clearedStyleProperties]
     }
     if (existing && existing.id !== key) delete sheet.cells[existing.id]
     if (cell) sheet.cells[key] = cell
@@ -248,5 +266,5 @@ export function createSheetAutoFillPlan(workbook: WorkbookModel, sheetId: string
       supportsSeries: patterns.some(pattern => pattern.supportsSeries), reason: 'validation' } }
   }
   return { sheet, target, result: { ...result, applyType: effectiveType, accepted: true, selection: target.selection, ranges,
-    supportsSeries: patterns.some(pattern => pattern.supportsSeries), changed: JSON.stringify(sheet) !== JSON.stringify(original) } }
+    supportsSeries: patterns.some(pattern => pattern.supportsSeries), changed: !equivalentModelData(sheet, original) } }
 }

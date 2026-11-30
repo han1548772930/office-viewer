@@ -3,6 +3,7 @@ import { beforeAll, afterAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { configureSheetTableFilter, refreshSheetTableFilter, sheetTableAutoFilterRange, sheetTableDataRange,
   sheetTableDataRows, sheetTableFilterSource, sheetTableHeaderFilterVisible, sheetTableSortInfo,
   SHEET_TABLE_FILTER_COMMANDS as commands } from '../src/features/sheet-tables/sheet-table-filter.ts'
@@ -51,7 +52,7 @@ test('headerless first rows participate, totals-only and header-only tables reta
 
 test('table candidates ignore their current-column predicate, obey other table columns and exclude the totals row', () => {
   const model = sample(), sheet = model.sheets[0], table = model.tables[0]
-  sheet.cells['3:2'].style.fill = '#ff0000'; sheet.cells['5:2'].style.fill = '#00ff00'
+  setSheetCellStyleProperties(sheet.cells['3:2'], { fill: '#ff0000' }); setSheetCellStyleProperties(sheet.cells['5:2'], { fill: '#00ff00' })
   configureSheetTableFilter(model, { ...target, columns: { 2: { kind: 'values', selectedItems: ['West'] },
     3: { kind: 'condition', operator: 'between', value: 20, secondValue: 30 } } })
   const before = cloneModel(model), source = sheetTableFilterSource(sheet, table, model), rows = sheetTableDataRows(table)
@@ -67,7 +68,7 @@ test('table button visibility composes header, global and per-column flags acros
   const view = toExcelWorkbookView(model), geometry = new SpreadsheetGeometry(view.sheets[0])
   const viewport = { width: 900, height: 400, scrollLeft: 0, scrollTop: 0, zoom: 1, headerWidth: geometry.headerWidth, headerHeight: geometry.headerHeight }
   const controls = sheetTableFilterHeaderControls(geometry, viewport, [table], () => true)
-  assert.deepEqual(controls.map(control => control.column), [2, 4]); assert.ok(controls.every(control => control.tableId === table.id && control.row === 2))
+  assert.deepEqual(controls.map(control => control.column).sort((a, b) => a - b), [2, 4]); assert.ok(controls.every(control => control.tableId === table.id && control.row === 2))
   assert.equal(sheetTableHeaderFilterVisible(table, 2.5), false)
   table.showAutoFilter = false; assert.deepEqual(sheetTableFilterHeaderControls(geometry, viewport, [table], () => true), [])
   table.showAutoFilter = true; table.showHeaderRow = false

@@ -8,6 +8,13 @@ import type { NumericStatistics } from '../../packages/office-studio/src/compute
 
 type Resource = { path: string; status: number; contentType: string }
 
+async function selectOfficeFile(page: Page, file: string | { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
+  // Upload owns the native chooser; exercise the visible Open action.
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '打开 Office 文件', exact: true }).click()
+  await (await chooser).setFiles(file)
+}
+
 function trackResources(page: Page): Resource[] {
   const resources: Resource[] = []
   page.on('response', (response) => {
@@ -79,6 +86,7 @@ async function saveDownload(page: Page): Promise<{ bytes: Buffer; name: string }
   if (!path) throw new Error('The Office download has no local artifact')
   const bytes = await readFile(path)
   expect(bytes.subarray(0, 4).toString('hex')).toBe('504b0304')
+  await download.saveAs(test.info().outputPath(`exported-${download.suggestedFilename()}`))
   return { bytes, name: download.suggestedFilename() }
 }
 
@@ -99,7 +107,7 @@ test('production DOCX import, Canvas edit, real file download and reimport retai
   const sourcePath = fileURLToPath(new URL('../fixtures/exchange/exchange-synthetic-docs.docx', import.meta.url))
   const source = await readFile(sourcePath)
   await page.goto('/')
-  await page.getByLabel('选择 Office 文件', { exact: true }).setInputFiles(sourcePath)
+  await selectOfficeFile(page, sourcePath)
   await expect(page.locator('.document-workbench')).toBeVisible()
   await expect(page.getByRole('button', { name: '重命名当前文件', exact: true })).toHaveText('exchange-synthetic-docs.docx')
   await expect.poll(() => copyDocumentText(page)).toContain('Exchange Synthetic Document')
@@ -118,7 +126,7 @@ test('production DOCX import, Canvas edit, real file download and reimport retai
   expect(body.replace(/<[^>]*>/gu, '')).toContain(marker)
   expect(body).toContain('Exchange Synthetic Document')
   expect(officePart(downloaded.bytes, '[Content_Types].xml')).toContain('wordprocessingml.document.main+xml')
-  await page.getByLabel('选择 Office 文件', { exact: true }).setInputFiles({ name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: downloaded.bytes })
+  await selectOfficeFile(page, { name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: downloaded.bytes })
   await expect(page.locator('.workspace-task-strip')).toBeHidden()
   await expect.poll(() => copyDocumentText(page)).toContain(marker)
   const reimported = await copyDocumentText(page)
@@ -166,7 +174,7 @@ test('production XLSX import, pending formula-bar edit, save and reimport retain
   const sourcePath = fileURLToPath(new URL('../fixtures/exchange/exchange-synthetic-sheets.xlsx', import.meta.url))
   const source = await readFile(sourcePath)
   await page.goto('/')
-  await page.getByLabel('选择 Office 文件', { exact: true }).setInputFiles(sourcePath)
+  await selectOfficeFile(page, sourcePath)
   await expect(page.getByRole('button', { name: '重命名当前文件', exact: true })).toHaveText('exchange-synthetic-sheets.xlsx')
   await expect(page.getByRole('tab', { name: 'Synthetic Data', exact: true })).toHaveAttribute('aria-selected', 'true')
   const address = page.getByRole('textbox', { name: '名称框', exact: true })
@@ -185,7 +193,7 @@ test('production XLSX import, pending formula-bar edit, save and reimport retain
   expect(`${sheet}${strings}`).toContain(marker)
   expect(sheet).toContain('B2*C2')
   expect(officePart(downloaded.bytes, 'xl/workbook.xml')).toContain('Synthetic Data')
-  await page.getByLabel('选择 Office 文件', { exact: true }).setInputFiles({ name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: downloaded.bytes })
+  await selectOfficeFile(page, { name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: downloaded.bytes })
   await expect(page.locator('.workspace-task-strip')).toBeHidden()
   await address.fill('A2')
   await address.press('Enter')
@@ -196,6 +204,52 @@ test('production XLSX import, pending formula-bar edit, save and reimport retain
   expectRealParserAndWriter(resources)
   expect(errors).toEqual([])
   await attachEvidence(testInfo, { format: 'XLSX', sourceSha256: createHash('sha256').update(source).digest('hex'), downloadSha256: createHash('sha256').update(downloaded.bytes).digest('hex'), downloadedBytes: downloaded.bytes.length, importDiagnostics, reimportDiagnostics: await diagnostics(page), resources, verifiedCells: { A2: marker, D2: '=B2*C2' }, independentReader: 'Node ZIP/DEFLATE XML inspection; full Office application fidelity remains unverified' })
+})
+
+test('production binary DOC imports through the chooser and survives editing into DOCX', async ({ page }, testInfo) => {
+  const resources = trackResources(page), errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const sourcePath = fileURLToPath(new URL('../fixtures/legacy/poi-simple.doc', import.meta.url))
+  const source = await readFile(sourcePath)
+  expect(source.subarray(0, 8).toString('hex')).toBe('d0cf11e0a1b11ae1')
+  await page.goto('/')
+  await selectOfficeFile(page, sourcePath)
+  await expect(page.getByRole('button', { name: '重命名当前文件', exact: true })).toHaveText('poi-simple.doc')
+  await expect.poll(() => copyDocumentText(page)).toContain('This is a simple file created with Word 97-SR2.')
+  const bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true }), marker = '旧版文档读取回环-'
+  await bridge.focus(); await bridge.press('Control+Home'); await bridge.pressSequentially(marker)
+  const downloaded = await saveDownload(page)
+  expect(downloaded.name).toMatch(/\.docx$/iu)
+  expect(officePart(downloaded.bytes, 'word/document.xml').replace(/<[^>]*>/gu, '')).toContain(marker)
+  await selectOfficeFile(page, { name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: downloaded.bytes })
+  await expect.poll(() => copyDocumentText(page)).toContain(marker)
+  expect(await copyDocumentText(page)).toContain('Word 97-SR2.')
+  expectRealParserAndWriter(resources); expect(errors).toEqual([])
+  await attachEvidence(testInfo, { format: 'DOC → DOCX', sourceSha256: createHash('sha256').update(source).digest('hex'), downloadedBytes: downloaded.bytes.length, resources })
+})
+
+test('production binary XLS imports real BIFF cells and preserves edits when saved as XLSX', async ({ page }, testInfo) => {
+  const resources = trackResources(page), errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const sourcePath = fileURLToPath(new URL('../fixtures/legacy/poi-Simple.xls', import.meta.url))
+  const source = await readFile(sourcePath)
+  expect(source.subarray(0, 8).toString('hex')).toBe('d0cf11e0a1b11ae1')
+  await page.goto('/')
+  await selectOfficeFile(page, sourcePath)
+  await expect(page.getByRole('button', { name: '重命名当前文件', exact: true })).toHaveText('poi-Simple.xls')
+  const address = page.getByRole('textbox', { name: '名称框', exact: true }), formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+  await address.fill('A1'); await address.press('Enter')
+  await expect(formula).toHaveValue('replaceMe')
+  const marker = '旧版表格读取回环'
+  await formula.fill(marker)
+  const downloaded = await saveDownload(page)
+  expect(downloaded.name).toMatch(/\.xlsx$/iu)
+  expect(officePart(downloaded.bytes, 'xl/workbook.xml')).toContain('Sheet1')
+  await selectOfficeFile(page, { name: downloaded.name, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: downloaded.bytes })
+  await expect(page.locator('.workspace-task-strip')).toBeHidden()
+  await address.fill('A1'); await address.press('Enter'); await expect(formula).toHaveValue(marker)
+  expectRealParserAndWriter(resources); expect(errors).toEqual([])
+  await attachEvidence(testInfo, { format: 'XLS → XLSX', sourceSha256: createHash('sha256').update(source).digest('hex'), downloadedBytes: downloaded.bytes.length, resources })
 })
 
 test('production computation assets initialize real Rust WASM in a browser worker', async ({ page }, testInfo) => {
@@ -234,3 +288,55 @@ test('production computation assets initialize real Rust WASM in a browser worke
   for (const path of ['/compute/office_compute.js', '/compute/office_compute_bg.wasm']) expect(resources.some((resource) => resource.path === path && resource.status === 200), path).toBe(true)
   await attachEvidence(testInfo, { runtime: 'production preview / dedicated Worker / real public Rust WASM', result, resources, limitation: 'Confirms artifact serving and execution; does not measure large-file performance or prove every product computation uses this module.' })
 })
+
+for (const fixture of [
+  { path: '../fixtures/exchange/exchange-synthetic-docs.docx', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  { path: '../fixtures/exchange/exchange-synthetic-sheets.xlsx', kind: 'workbook', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  { path: '../fixtures/legacy/poi-simple.doc', kind: 'document', mime: 'application/msword' },
+  { path: '../fixtures/legacy/poi-simple.xls', kind: 'workbook', mime: 'application/vnd.ms-excel' },
+] as const) {
+  const sourcePath = fileURLToPath(new URL(fixture.path, import.meta.url))
+  const fileName = sourcePath.split(/[\\/]/u).at(-1)!
+  test(`production rejects truncated ${fileName}, retains unsaved edits and imports again`, async ({ page }, testInfo) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    const source = await readFile(sourcePath)
+    await page.goto('/')
+    await selectOfficeFile(page, sourcePath)
+    const title = page.getByRole('button', { name: '重命名当前文件', exact: true })
+    await expect(title).toHaveText(fileName)
+    await expect(page.locator('.workspace-task-strip')).toBeHidden()
+    const formula = page.getByRole('textbox', { name: '公式编辑', exact: true })
+    const original = fixture.kind === 'document' ? await copyDocumentText(page) : await formula.inputValue()
+    const marker = '读取失败保留编辑-'
+    if (fixture.kind === 'document') {
+      const bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+      await bridge.focus(); await bridge.press('Control+Home'); await bridge.pressSequentially(marker)
+      await expect.poll(() => copyDocumentText(page)).toContain(marker)
+    } else {
+      await formula.fill(marker)
+      await page.getByRole('button', { name: '确认编辑', exact: true }).click()
+    }
+    const edited = fixture.kind === 'document' ? await copyDocumentText(page) : await formula.inputValue()
+    expect(edited).toContain(marker)
+    // Retain the real ZIP/OLE magic but remove the required directory and streams.
+    const truncated = source.subarray(0, 64)
+    await selectOfficeFile(page, { name: `truncated-${fileName}`, mimeType: fixture.mime, buffer: truncated })
+    await expect(page.locator('.parser-error')).toBeVisible()
+    await expect(page.locator('.workspace-task-strip')).toBeHidden()
+    await expect(title).toHaveText(fileName)
+    if (fixture.kind === 'document') expect(await copyDocumentText(page)).toBe(edited)
+    else await expect(formula).toHaveValue(edited)
+    await page.getByRole('button', { name: '关闭错误提示', exact: true }).click()
+    await expect(page.locator('.parser-error')).toHaveCount(0)
+    await selectOfficeFile(page, sourcePath)
+    await expect(page.locator('.workspace-task-strip')).toBeHidden()
+    await expect(page.locator('.parser-error')).toHaveCount(0)
+    if (fixture.kind === 'document') await expect.poll(() => copyDocumentText(page)).toBe(original)
+    else await expect(formula).toHaveValue(original)
+    expect(errors).toEqual([])
+    await attachEvidence(testInfo, { format: fileName, corruptBytes: truncated.length,
+      sourceSha256: createHash('sha256').update(source).digest('hex'),
+      preservesUnsavedEdits: true, subsequentImportSucceeds: true })
+  })
+}

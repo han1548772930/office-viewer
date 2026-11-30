@@ -15,7 +15,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const selection = (start, end = start, blockId = 'p') => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })
 const text = model => model.blocks.map(block => block.runs.map(run => run.text).join('')).join('\n')
 const info = model => model.contentControls.find(control => control.id === 'control')

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { Checkbox, FormItem, Input, Select } from 'antdv-next'
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { SHEET_FILTER_CONDITION_OPTIONS, type SheetFilterConditionDraft } from '../../features/sheet-sort-filter/sheet-filter-condition-draft.ts'
 
 const props = defineProps<{ draft: SheetFilterConditionDraft; index: number; disabled?: boolean; blocked?: boolean }>()
 const emit = defineEmits<{ 'update:draft': [draft: SheetFilterConditionDraft] }>()
+const controlId = useId()
 const controlsDisabled = computed(() => props.disabled || props.blocked)
 const operators = [{ label: '无条件', value: 'none' }, ...SHEET_FILTER_CONDITION_OPTIONS]
 const needsValue = computed(() => !['none', 'isBlank', 'isNotBlank', 'isError'].includes(props.draft.operator))
@@ -25,9 +26,9 @@ function changeValueType(value: unknown): void {
 
 <template>
   <div class="filter-condition-fields">
-    <FormItem :label="`条件 ${index}`"><Select :value="draft.operator" :aria-label="`自定义条件 ${index}`"
+    <FormItem :label="`条件 ${index}`" :html-for="`${controlId}-operator`"><Select :id="`${controlId}-operator`" :value="draft.operator" :aria-label="`自定义条件 ${index}`"
       :options="operators" :disabled="controlsDisabled" @change="changeOperator" /></FormItem>
-    <FormItem v-if="needsValue" :label="`比较值 ${index} 类型`"><Select :value="draft.valueType" :aria-label="`自定义比较值 ${index} 类型`"
+    <FormItem v-if="needsValue" :label="`比较值 ${index} 类型`" :html-for="`${controlId}-value-type`"><Select :id="`${controlId}-value-type`" :value="draft.valueType" :aria-label="`自定义比较值 ${index} 类型`"
       :options="[{ label: '文本', value: 'text' }, { label: '数值或日期序号', value: 'number' }, { label: '逻辑值', value: 'boolean' }]"
       :disabled="controlsDisabled" @change="changeValueType" /></FormItem>
     <FormItem v-if="needsValue" :label="`比较值 ${index}`"><Input :value="draft.value" :aria-label="`自定义比较值 ${index}`"

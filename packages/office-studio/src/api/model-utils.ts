@@ -25,6 +25,7 @@ import { importWorkbookSheetShapeResources } from '../features/sheet-shapes/shee
 import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
 import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCellValueType, parseSheetCellText, type SheetCellTypeInput } from '../domain/sheet-cell-value.ts'
 import { normalizeDocument } from '../features/document/model/document-model.ts'
+import { upgradeDocumentLegacyStoryBlocks } from '../parser/documentNormalizer'
 import { documentSnapshotNeedsNativePreparation, DocumentSnapshotPreparationRequiredError } from '../features/document/services/document-snapshot-preparation'
 import { setWorksheetProtectionRule } from '../features/sheet-protection/range-protection.ts'
 import { formatSheetValue } from '../features/sheet-workbench/sheet-number-format.ts'
@@ -185,7 +186,7 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
 
 export function documentFromInput(input: Partial<DocumentModel> & Record<string, unknown> = {}): DocumentModel {
   if (documentSnapshotNeedsNativePreparation(input)) throw new DocumentSnapshotPreparationRequiredError()
-  if (input.kind === 'document' && Array.isArray(input.blocks)) return normalizeDocument(ensureDocumentId(input as DocumentModel))
+  if (input.kind === 'document' && Array.isArray(input.blocks)) return normalizeDocument(upgradeDocumentLegacyStoryBlocks(ensureDocumentId(input as DocumentModel)))
   const base = createBlankDocument()
   base.id = typeof input.id === 'string' ? input.id : randomId('document')
   base.name = typeof input.name === 'string' ? input.name : typeof input.title === 'string' ? input.title : base.name
@@ -250,6 +251,13 @@ export function cellFromApi(row: number, col: number, raw: unknown, context: She
   const source = apiCellSource(raw)
   const scalar = apiCellScalar(source ? source.v : raw, source?.t)
   const cell = createCell(row, col, scalar)
+  // Our public snapshots carry the model cell beside its v/f/s/t projection.
+  // Preserve source metadata on import, including generated Pivot ownership;
+  // otherwise a refreshed report can no longer retire its own previous cells.
+  if (source && raw && typeof raw === 'object' && 'metadata' in raw
+    && raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) {
+    cell.metadata = clone(raw.metadata) as SpreadsheetCell['metadata']
+  }
   if (source && Object.hasOwn(source, 'v') && source.v === null) cell.metadata = { ...cell.metadata, publicTableValueNull: true }
   if (source && source.v === undefined) cell.metadata = { ...cell.metadata, publicTableValueMissing: true }
   if (source?.f) {
@@ -293,6 +301,7 @@ export function applyCellValue(cell: SpreadsheetCell | undefined, row: number, c
   if (next.metadata && 'formulaError' in next.metadata) delete next.metadata.formulaError
   if (source?.s !== undefined) applyApiCellStyle(next, source.s, context, sheet)
   else next.style = resolveSheetCellStyle(sheet, row, col, next, context)
+  next.styleMaterialized = true
   if (source?.p !== undefined) applySheetPublicCellBody(next, source.p)
   if (!next.formula || next.value !== null) next.display = formatSheetValue(next.value, next.style.numberFormat) ?? next.display
   return next

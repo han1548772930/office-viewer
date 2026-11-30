@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { resolve } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpus, totalmem } from 'node:os'
 import { chromium } from '@playwright/test'
 import { createServer } from 'vite'
 
@@ -31,7 +33,7 @@ window.heatmapRendererFixture = { renderer, size, model, center, chartEChartsOpt
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-heatmap-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-heatmap-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -43,7 +45,7 @@ beforeAll(async () => {
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage()
@@ -87,6 +89,7 @@ test('colorbar hover patches only transient graphic guides, reuses the cache and
     const f = window.heatmapRendererFixture, { workbook, chart } = f.model({ heatmap: { min: 0, max: 8 } })
     const option = f.chartEChartsOption(workbook, chart), baseline = f.renderer.render(chart.id, option, f.size), instance = f.getInstanceByDom(baseline.source)
     const author = JSON.stringify(chart), model = instance.getModel(), native = model.getSeriesByIndex(0).getData(), element = native.getItemGraphicEl(0), fill = element.style.fill
+    const paint = JSON.stringify({ shape: element.shape, fill: element.style.fill, opacity: element.style.opacity })
     const range = JSON.stringify(model.getComponent('visualMap').option.range), bar = option.officeChartPointer.geometry.heatmap.legend.bar
     const calls = [], original = instance.setOption.bind(instance)
     instance.setOption = (patch, flags) => { calls.push(patch); return original(patch, flags) }
@@ -94,10 +97,12 @@ test('colorbar hover patches only transient graphic guides, reuses the cache and
     const repeated = f.renderer.updatePointer(chart.id, point), cached = f.renderer.render(chart.id, f.chartEChartsOption(workbook, chart), f.size)
     const focused = calls[0]?.graphic.elements[0], leave = f.renderer.updatePointer(chart.id)
     return { newer: hover.sourceVersion > baseline.sourceVersion, repeatEmpty: repeated === undefined, cached: cached.sourceVersion === hover.sourceVersion && cached.source === baseline.source,
-      leaveNewer: leave.sourceVersion > hover.sourceVersion, remove: calls[1]?.graphic.elements[0].$action === 'remove',
-      onlyGuides: calls.every(call => Object.keys(call).join() === 'graphic'), group: focused?.id === chart.id + ':axis-pointer' && focused.$action === 'replace',
+      leaveNewer: leave.sourceVersion > hover.sourceVersion,
+      remove: instance.getZr().storage.getDisplayList(true).every(element => !String(element.id).startsWith(chart.id + ':axis-pointer')),
+      onlyGuides: calls.every(call => Object.keys(call).join() === 'graphic'), group: focused?.id === chart.id + ':axis-pointer' && focused.$action === 'merge',
       focusedCell: focused?.children.some(child => (child.type === 'rect' ? child : child.children?.[0])?.style.stroke !== undefined),
-      retained: instance.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0) === element && element.style.fill === fill,
+      retained: (() => { const next = instance.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0)
+        return JSON.stringify({ shape: next.shape, fill: next.style.fill, opacity: next.style.opacity }) === paint && next.style.fill === fill })(),
       range: JSON.stringify(instance.getModel().getComponent('visualMap').option.range) === range, author: JSON.stringify(chart) === author }
   })
   for (const flag of ['newer', 'repeatEmpty', 'cached', 'leaveNewer', 'remove', 'onlyGuides', 'group', 'focusedCell', 'retained', 'range', 'author']) assert.equal(result[flag], true, flag)
@@ -140,4 +145,49 @@ test('patterned graphic charts share the visible legend and hover while theme/so
       author: JSON.stringify(chart) === author }
   })
   for (const flag of ['graphic', 'hover', 'current', 'resetRange', 'themed', 'oldReleased', 'released', 'author']) assert.equal(result[flag], true, flag)
+})
+
+test('batched pattern paths preserve pixels and mark hits against individual polygons on the same source and Canvas', async () => {
+  const result = await page.evaluate(async () => {
+    const f = window.heatmapRendererFixture, { workbook, chart } = f.model({ heatmap: { visualMapType: 'piecewise' },
+      allSeriesStyle: { fillPattern: { preset: 'pct50', foregroundColor: '#ff0000', backgroundColor: '#ffff00' } } })
+    chart.size = { width: 180, height: 120 }
+    // Keep a visible plot in the small reference workload. An eight-row
+    // piecewise legend would cover this 120px frame and prevent mark hits.
+    chart.title = ''; chart.legend.visible = false
+    const size = { ...f.size, ...chart.size }, option = f.chartEChartsOption(workbook, chart)
+    const expand = elements => elements.flatMap(element => element.type === 'officePolygonBatch'
+      ? element.shape.polygons.map((points, index) => ({ ...element, id: `${element.id}:reference:${index}`, type: 'polygon', shape: { points } }))
+      : [{ ...element, ...(element.children ? { children: expand(element.children) } : {}) }])
+    const reference = { ...option, graphic: { ...option.graphic, elements: expand(option.graphic.elements) } }
+    const count = elements => elements.reduce((sum, element) => sum + 1 + count(element.children ?? []), 0)
+    const samples = [], frames = [], timings = [], longTasks = []
+    const observer = typeof PerformanceObserver === 'function' ? new PerformanceObserver(list => longTasks.push(...list.getEntries().map(entry => ({ startTime: entry.startTime, duration: entry.duration })))) : undefined
+    observer?.observe({ type: 'longtask', buffered: false })
+    const heapBefore = performance.memory?.usedJSHeapSize
+    for (const [name, candidate] of [['individual', reference], ['batched', option]]) {
+      const started = performance.now(), frame = f.renderer.render(name, candidate, size), elapsed = performance.now() - started
+      timings.push({ name, elapsed, nodes: count(candidate.graphic.elements) }); frames.push(frame)
+      samples.push(frame.source.getContext('2d').getImageData(0, 0, frame.source.width, frame.source.height).data)
+    }
+    let different = 0, absoluteError = 0
+    for (let index = 0; index < samples[0].length; index++) {
+      const error = Math.abs(samples[0][index] - samples[1][index]); absoluteError += error; if (error > 2) different++
+    }
+    const pointer = option.officeChartPointer.geometry, point = pointer.layout.series[0].points[0]
+    const hits = ['individual', 'batched'].map(id => f.renderer.getElementHit(id, { x: point.x, y: point.y })?.element)
+    const heapAfter = performance.memory?.usedJSHeapSize
+    await new Promise(resolve => setTimeout(resolve, 0)); observer?.disconnect(); f.renderer.retain(new Set())
+    return { timings, differentFraction: different / samples[0].length, meanAbsoluteError: absoluteError / samples[0].length, hits,
+      device: { browser: navigator.userAgent, platform: navigator.platform, concurrency: navigator.hardwareConcurrency, devicePixelRatio },
+      backend: 'ECharts Canvas2D', source: { rows: 4, columns: 3, cells: 6, width: 180, height: 120, title: '', legendVisible: false },
+      longTasks, heapBefore, heapAfter, workerBytes: 0, wasmBytes: 0 }
+  })
+  assert.deepEqual(result.hits[1], result.hits[0]); assert.ok(result.hits[0], JSON.stringify(result))
+  assert.ok(result.differentFraction < .02, JSON.stringify(result))
+  assert.ok(result.meanAbsoluteError < 2, JSON.stringify(result))
+  assert.ok(result.timings[1].nodes * 10 < result.timings[0].nodes)
+  mkdirSync('docs/feature-evidence/benchmarks', { recursive: true })
+  writeFileSync('docs/feature-evidence/benchmarks/chart-polygon-batch-2026-12-01.json', JSON.stringify({ ...result,
+    host: { cpu: cpus()[0]?.model, memoryBytes: totalmem() } }, null, 2) + '\n')
 })

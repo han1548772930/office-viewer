@@ -29,7 +29,7 @@ test('public gradient construction and metadata-only Builder descriptions detach
     source.start.x = 0
     source.stops[0].opacity = 1
     const first = builder.describe({ fields: { 0: 'Month', 1: 'North', 2: 'South' } }), second = builder.describe()
-    assert.equal(first.id, 'chart-draft')
+    assert.match(first.id, /^chart-draft-/)
     assert.equal(second.id, first.id)
     assert.deepEqual(first.series[1].color, before)
     assert.equal(first.series[2].name, 'South')

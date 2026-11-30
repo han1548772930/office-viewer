@@ -29,7 +29,7 @@ function targetWorkbook(id = 'target') {
 }
 function fixture() {
   const source = createBlankWorkbook(), first = source.sheets[0], other = createBlankSheet('Other')
-  source.id = 'source'; first.id = 'data'; first.name = 'Data'; source.activeSheetId = first.id; other.id = 'other'; source.sheets.push(other)
+  source.id = 'source'; first.id = 'data'; first.name = 'Data'; first.rowCount = 1_048_576; source.activeSheetId = first.id; other.id = 'other'; source.sheets.push(other)
   first.cells = { '0:0': createCell(0, 0, 'Label'), '0:1': createCell(0, 1, 'Value'),
     '1:0': createCell(1, 0, 'One'), '1:1': createCell(1, 1, 7), '2:0': createCell(2, 0, 'Two'), '2:1': createCell(2, 1, 4),
     '900000:8': createCell(900000, 8, 'Unrelated sparse content') }
@@ -69,11 +69,12 @@ test('hidden table footer formulas extend chart dependency closure and import cu
   const source = table.totalsRowSource.columns[table.columns[1].id], other = importedSheet(plan, h.other.id)
   assert.ok(other); assert.equal(plan.copiedCells, 8); assert.notEqual(table.columns[1].id, 'value')
   assert.equal(source.cell.formula, table.columns[1].totalsRowFormula); assert.equal(source.columnFormula, source.cell.formula)
-  assert.ok(source.cell.formula.includes(`${table.name}[Value]`)); assert.ok(source.cell.formula.includes(`'${other.name}'!A1`))
+  assert.ok(source.cell.formula.includes(`${table.name}[Value]`))
+  assert.ok(source.cell.formula.includes(`'${other.name}'!A1`) || source.cell.formula.includes(`${other.name}!A1`))
   assert.equal(source.cell.metadata.nativeFormula.formula, source.cell.formula); assert.equal(source.cell.metadata.nativeFormula.attributes.aca, '1')
   assert.notEqual(source.cell.authoredStyleReference, 'HiddenNamed'); assert.equal(plan.styles[source.cell.authoredStyleReference].fill, '#123456')
   assert.notEqual(table.styleName, 'table-custom-1'); assert.equal(plan.rangeThemes[table.styleName].headerRowStyle.fill, '#223344')
-  assert.equal(importedSheet(plan, h.first.id).cells['3:1'], undefined); assert.deepEqual(h.source, before)
+  assert.equal(importedSheet(plan, h.first.id).cells['3:1'], undefined); assert.deepEqual(cloneModel(h.source), before)
   publish(h.source, h.target, h.chart, plan, copied)
   assert.equal(h.target.tables.find(item => item.id === table.id).totalsRowSource.columns[table.columns[1].id].cell.value, 14)
 })
@@ -100,7 +101,7 @@ test('missing hidden formula alias owners reject graph preparation without chang
     aliasSheetId: 'missing', date1904: false, dateResult: false }
   const before = cloneModel(h.source), target = cloneModel(h.target)
   assert.throws(() => planChartSourceImport(h.source, h.target, h.capture(), h.options), /工作表已经丢失/)
-  assert.deepEqual(h.source, before); assert.deepEqual(h.target, target)
+  assert.deepEqual(cloneModel(h.source), before); assert.deepEqual(cloneModel(h.target), target)
 })
 
 test('a chart imports only its sparse dependency closure, preserving target content and detached author/model ownership', () => {

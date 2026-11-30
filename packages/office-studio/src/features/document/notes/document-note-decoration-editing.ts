@@ -23,7 +23,7 @@ export function assertDocumentNoteDecorationRemovable(model: DocumentModel, host
   const content = documentNoteDecorationContent(model, host), ids = decorationBlockIds(model, host)
   if (!content) return ids
   const scoped = documentModelForBlockHost(model, host)
-  if (content.locks?.some(lock => lock.lock !== 'unlocked') || scoped.contentControls?.some(control =>
+  if (!!content.locks?.length || scoped.contentControls?.some(control =>
     ['controlLocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(control.lock ?? ''))) {
     throw new RangeError('替换注释分隔内容不能移除锁定的内容或控件。')
   }

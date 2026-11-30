@@ -154,8 +154,10 @@ function tableForEdit(table: SheetTableModel, edit: SheetAxisEdit): SheetTableMo
   if (duplicate.totalsRowSource) duplicate.totalsRowSource.columns = Object.fromEntries(table.columns.flatMap((column, index) => {
     const source = duplicate.totalsRowSource!.columns[column.id]; return source ? [[duplicate.columns[index]!.id, source]] : []
   }))
-  if (duplicate.sortInfo) duplicate.sortInfo = { ...duplicate.sortInfo, criteria: duplicate.sortInfo.criteria.map(criterion => ({ ...criterion,
-    columnId: duplicate.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
+  if (duplicate.sortInfo) duplicate.sortInfo = { ...duplicate.sortInfo, criteria: duplicate.sortInfo.criteria.flatMap(criterion => {
+    const column = duplicate.columns[table.columns.findIndex(column => column.id === criterion.columnId)]
+    return column ? [{ ...criterion, columnId: column.id }] : []
+  }) }
   if (duplicate.autoFilter) {
     const delta = edit.destination - edit.start
     duplicate.autoFilter.range = sheetRangeWithAxisInterval(duplicate.autoFilter.range, edit.axis,

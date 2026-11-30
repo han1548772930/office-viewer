@@ -45,7 +45,7 @@ test.each(['owned', 'linked'].flatMap(ownership => dateRules.map(rule => [owners
     const f = setup(ownership); let reopened
     try {
       const before = authored(f.book), source = json(f.model().sheets[0].cells), baseline = f.history()
-      assert.deepEqual(f.chart.getFilterCapabilities('date-local'), { supportsDateFilter: true, date1904: false })
+      assert.deepEqual(f.chart.getFilterCapabilities('date-local'), { supportsDateFilter: true, supportsTimelineRange: true, date1904: false })
       assert.equal(f.chart.getFilterCapabilities('amount-local').supportsDateFilter, false)
       assert.equal(await f.chart.setDateFilter('date-local', { type: 1, operator, expected }), true)
       assert.equal(total(f.chart), amount); assert.equal(f.history(), baseline + 1); assert.deepEqual(f.model().sheets[0].cells, source)

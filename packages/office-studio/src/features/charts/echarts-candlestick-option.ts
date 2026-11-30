@@ -1,6 +1,6 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { CandlestickSeriesOption } from 'echarts/charts'
-import type { ChartModel } from '../../domain/model'
+
 import type { ChartData } from './chart-engine'
 import type { ChartEChartsContext } from './echarts-special-option'
 import { chartCandlestickState, chartCandlestickStyle, chartCandlestickWick, chartCandlestickWidth, type ChartCandlestickResolvedStyle } from './chart-candlestick'

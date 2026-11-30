@@ -1,22 +1,26 @@
-import type { CellRange, SparklineSpec } from '../../domain/model.ts'
+import type { CellRange, SheetTableModel, SparklineSpec } from '../../domain/model.ts'
 import type { SparklineBrokenSourceRange, SparklineSourceReference } from '../../domain/sparkline-source.ts'
-import { parseSparklineReference, shiftSparklineReference, type SparklineReference } from './sparkline-reference.ts'
+import { parseSparklineReference, shiftSparklineReference, sparklineCellAddress, type SparklineReference } from './sparkline-reference.ts'
+import { parseFormula } from '../formula/formula-parser.ts'
+import { resolveFormulaStructuredRange } from '../formula/formula-structured-references.ts'
 
 export interface SparklineSourceSheet { id: string; name: string }
 export interface SparklineSourceWorkbook<S extends SparklineSourceSheet = SparklineSourceSheet> {
   sheets: readonly S[]
   metadata?: Record<string, unknown>
+  tables?: readonly SheetTableModel[]
 }
 export type SparklineSource =
   | { kind: 'a1'; text: string; reference: SparklineReference }
   | { kind: 'name'; text: string; name: string; sheetName?: string }
+  | { kind: 'structured'; text: string; tableName?: string; specifier: string; sheetName?: undefined }
   | { kind: 'external'; text: string; qualifier?: string; addressText?: string; unitId?: string; sheetName?: string }
   | { kind: 'three-dimensional'; text: string; qualifier: string; addressText?: string }
   | { kind: 'broken'; text: string }
 export type SparklineSourceResolution<S extends SparklineSourceSheet = SparklineSourceSheet> =
   | { status: 'resolved'; source: SparklineSource; sheet: S; range: CellRange; reference: SparklineReference; viaName?: string }
   | { status: 'broken' | 'unresolved'; source: SparklineSource; reason: 'deleted-range' | 'deleted-sheet' | 'external-workbook' | 'three-dimensional'
-      | 'name-not-found' | 'name-ambiguous' | 'name-cycle' | 'name-definition-not-range' }
+      | 'name-not-found' | 'name-ambiguous' | 'name-cycle' | 'name-definition-not-range' | 'table-not-found' | 'table-reference-invalid' }
 export interface SparklinePublicSourceRange {
   startRow: number
   endRow: number
@@ -28,7 +32,7 @@ export interface SparklinePublicSourceRange {
   officeStudioSourceReference: string
   officeStudioSourceMetadata?: SparklineSourceReference
 }
-export type SparklineSourceInput = string | Pick<SparklineSpec, 'sourceRange' | 'sourceReference'>
+export type SparklineSourceInput = string | (Pick<SparklineSpec, 'sourceRange' | 'sourceReference'> & { targetRange?: string })
 const encoder = new TextEncoder()
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const SENTINEL_KEYS = new Set(['startRow', 'endRow', 'startColumn', 'endColumn', 'sheetId', 'unitId', 'rangeType'])
@@ -114,6 +118,10 @@ export function parseSparklineSource(input: string): SparklineSource {
   }
   const externalName = /^\[([^\[\]]+)\]/.exec(text)
   if (externalName && name(text.slice(externalName[0].length))) return { kind: 'external', text: input, unitId: externalName[1] }
+  try {
+    const node = parseFormula(text)
+    if (node.kind === 'structured') return { kind: 'structured', text: input, tableName: node.tableName, specifier: node.specifier }
+  } catch { /* Other admitted sources use their own lexical contracts below. */ }
   if (name(text)) return { kind: 'name', text: input, name: text }
   throw new TypeError('迷你图来源必须是有效范围、名称或保留的断开来源。')
 }
@@ -152,9 +160,20 @@ export function parseSparklineSourceList(input: string): string[] {
 function findSheet<S extends SparklineSourceSheet>(sheets: readonly S[], identity: string): S | undefined {
   return sheets.find(sheet => sheet.id === identity) ?? sheets.find(sheet => sheet.name.toLocaleLowerCase() === identity.toLocaleLowerCase())
 }
-function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: S, workbook: SparklineSourceWorkbook<S>, visited: Set<string>): SparklineSourceResolution<S> {
+function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: S, workbook: SparklineSourceWorkbook<S>, visited: Set<string>,
+  cell?: { row: number; column: number }): SparklineSourceResolution<S> {
   if (source.kind === 'broken') return { status: 'broken', source, reason: 'deleted-range' }
   if (source.kind === 'external' || source.kind === 'three-dimensional') return { status: 'unresolved', source, reason: source.kind === 'external' ? 'external-workbook' : 'three-dimensional' }
+  if (source.kind === 'structured') {
+    const table = source.tableName ? workbook.tables?.find(table => table.name.toLowerCase() === source.tableName!.toLowerCase())
+      : cell ? workbook.tables?.find(table => table.sheetId === host.id && cell.row >= table.range.startRow && cell.row <= table.range.endRow
+        && cell.column >= table.range.startCol && cell.column <= table.range.endCol) : undefined
+    if (!table) return { status: 'unresolved', source, reason: 'table-not-found' }
+    const sheet = workbook.sheets.find(sheet => sheet.id === table.sheetId), range = resolveFormulaStructuredRange(workbook, table, source.specifier, cell)
+    if (!sheet || !range) return { status: 'broken', source, reason: 'table-reference-invalid' }
+    const reference = parseSparklineReference(`'${sheet.name.replaceAll("'", "''")}'!${sparklineCellAddress(range.startRow, range.startCol)}:${sparklineCellAddress(range.endRow, range.endCol)}`)!
+    return { status: 'resolved', source, sheet, range, reference }
+  }
   const sheetName = source.kind === 'a1' ? source.reference.sheetName : source.sheetName
   const sheet = sheetName === undefined ? host : findSheet(workbook.sheets, sheetName)
   if (!sheet) return { status: 'broken', source, reason: 'deleted-sheet' }
@@ -174,7 +193,7 @@ function resolve<S extends SparklineSourceSheet>(source: SparklineSource, host: 
   if (!object(definition) || typeof definition.refersTo !== 'string') return { status: 'unresolved', source, reason: 'name-definition-not-range' }
   let target: SparklineSource
   try { target = parseSparklineSource(definition.refersTo) } catch { return { status: 'unresolved', source, reason: 'name-definition-not-range' } }
-  const result = resolve(target, sheet, workbook, visited)
+  const result = resolve(target, sheet, workbook, visited, cell)
   return result.status === 'resolved' ? { ...result, source, viaName: source.name } : { ...result, source }
 }
 
@@ -185,7 +204,8 @@ export function resolveSparklineSource<S extends SparklineSourceSheet>(input: Sp
     normalizeSparklineSourceReference(input.sourceReference)
     return { status: 'broken', source, reason: 'deleted-range' }
   }
-  return resolve(source, host, workbook, new Set())
+  const target = typeof input === 'string' || !input.targetRange ? undefined : parseSparklineReference(input.targetRange)?.first
+  return resolve(source, host, workbook, new Set(), target)
 }
 
 export function sparklineSourceToPublicRange<S extends SparklineSourceSheet>(input: SparklineSourceInput, host: S, workbook: SparklineSourceWorkbook<S>): SparklinePublicSourceRange {

@@ -63,7 +63,12 @@ fn literal_nested_instruction_cache_stays_hidden_in_the_native_packet() {
     ));
     let result = reopen(model);
     let blocks = paragraphs(&result);
-    assert_eq!(blocks[0]["content"], "Before ");
+    // The parser DTO retains literal native positions for bookmarks, fields
+    // and source provenance. The normalizer removes these proven instruction
+    // cache intervals before publishing editable runs.
+    assert_eq!(blocks[0]["content"], "Before 1");
+    assert_eq!(blocks[0]["details"]["hiddenFieldInstructions"], json!({"version":1,"ranges":[[7,8]]}));
+    assert_eq!(visible_paragraph(blocks[0]), "Before ");
     assert_eq!(blocks[2]["content"], "yes after");
     let fields = blocks[2]["details"]["documentTextFields"]["fields"]
         .as_array()
@@ -71,6 +76,24 @@ fn literal_nested_instruction_cache_stays_hidden_in_the_native_packet() {
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0]["containsNestedFields"], true);
     assert_eq!(fields[0]["cachedResult"], "yes");
+    let packet = fields[0]["metadata"]["source"]["instructionPacket"]["parts"].as_array().unwrap();
+    assert!(packet.iter().any(|part| part["xml"].as_str().is_some_and(|xml| xml.contains(">PAGE<") && xml.contains(">1<"))));
+}
+
+fn visible_paragraph(block: &Value) -> String {
+    let text = block["content"].as_str().unwrap();
+    let Some(ranges) = block["details"]["hiddenFieldInstructions"]["ranges"].as_array() else { return text.to_owned(); };
+    let units = text.encode_utf16().collect::<Vec<_>>();
+    let mut visible = Vec::new();
+    let mut from = 0;
+    for range in ranges {
+        let start = range[0].as_u64().unwrap() as usize;
+        let end = range[1].as_u64().unwrap() as usize;
+        visible.extend_from_slice(&units[from..start]);
+        from = end;
+    }
+    visible.extend_from_slice(&units[from..]);
+    String::from_utf16(&visible).unwrap()
 }
 
 #[test]

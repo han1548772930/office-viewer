@@ -1,11 +1,14 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
+import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
 // Real registry/Facade/report/history drafts. All execution is deferred.
-let server, api, fixture, selection
+let server, api, fixture, computeOptions, selection
 beforeAll(async () => {
+  computeOptions = await nodeComputeWorkerOptions()
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;[api, fixture, selection] = await Promise.all([
@@ -17,7 +20,7 @@ beforeAll(async () => {
 afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const total = chart => (chart.getData().series[0]?.values ?? []).reduce((sum, value) => sum + value, 0)
-function authored(book) { const value = json(book.saveModel()); delete value.modified; return value }
+function authored(book) { const value = json(book.save()); delete value.modified; return value }
 function setup() {
   const workbook = fixture.slicerConnectionsWorkbook({ affine: false }), ids = fixture.connectionFixtureIds
   for (const [index, value] of [1, '1', true, 'true'].entries()) {
@@ -26,10 +29,11 @@ function setup() {
   }
   for (const report of workbook.pivotTables) api.refreshPivotTable(workbook, report)
   api.refreshPivotTable(workbook, workbook.charts.find(chart => chart.id === ids.owned).ownedPivot, 'data-only')
-  const studio = new api.OfficeStudio({ workbook }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
+  const computeClient = new OfficeComputeClient(computeOptions)
+  const studio = new api.OfficeStudio({ workbook, computeClient }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
   return { studio, book, ids, unitId: book.getId(), control: book.getSlicer(ids.slicer), shared: book.getSlicer(ids.shared),
     model: () => studio.getWorkbookModel(book.getId()), history: () => studio.editor.history.units[book.getId()]?.undo.length ?? 0,
-    dispose: () => studio.dispose() }
+    dispose: () => { studio.dispose(); computeClient.dispose() } }
 }
 async function connect(f) {
   assert.equal(await f.control.setConnections({ pivotTables: [
@@ -52,7 +56,7 @@ test('typed selection shares partial state across reports and views in one undo 
     assert.deepEqual(f.model().sheets[0].cells, source)
     const after = authored(f.book); f.book.undo(); assert.deepEqual(authored(f.book), before)
     f.book.redo(); assert.deepEqual(authored(f.book), after)
-    reopened = new api.OfficeStudio({ workbook: f.book.saveModel() })
+    reopened = new api.OfficeStudio({ workbook: f.book.save() })
     const restored = api.FOffice.newAPI(reopened).getActiveWorkbook().getSlicer(f.ids.slicer)
     assert.deepEqual(restored.getRecordSelection(), { mode: 'include', values: [1, true] })
     assert.deepEqual(restored.getItemState(), { checkedItems: [], partialItems: ['1', 'true'] })
@@ -115,6 +119,7 @@ test('read and mutation gates enforce every connected report and source range pe
     assert.deepEqual(authored(f.book), before); assert.equal(f.history(), baseline)
     f.model().sheets[0].worksheetProtection = { id: 'hidden-source', ownerUserId: 'peer', allowedUserIds: [],
       editState: 'onlyMe', viewState: 'noOneElseCanView' }
-    for (const getter of ['getItems', 'getSelectedItems', 'getRecordSelection', 'getItemState']) assert.throws(() => f.control[getter](), /权限|查看/)
+    await assert.rejects(f.control.getItems(), /\u6743\u9650|\u67e5\u770b/)
+    for (const getter of ['getSelectedItems', 'getRecordSelection', 'getItemState']) assert.throws(() => f.control[getter](), /权限|查看/)
   } finally { f.dispose() }
 })

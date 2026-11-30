@@ -48,7 +48,7 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
     const included: DocumentRun[] = []
     let offset = 0
     for (const run of runs) {
-      if (!collapsed && (offset < to && offset + run.text.length > from || selection.tableSelection && !run.text.length)) {
+      if (!collapsed && (run.text.length > 0 && offset < to && offset + run.text.length > from || selection.tableSelection && !run.text.length)) {
         const eastAsian = run.eastAsiaFontFamily && hasEastAsianLetters(run.text.slice(Math.max(0, from - offset), to - offset))
         included.push(eastAsian ? { ...run, fontFamily: run.eastAsiaFontFamily! } : run)
       }

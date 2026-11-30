@@ -30,7 +30,7 @@ window.treemapRendererDraft = { renderer, size, treemapFixture, createCell, char
 let server, browser, page, address
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-treemap-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-treemap-renderer-draft', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -42,7 +42,7 @@ beforeAll(async () => {
   const bound = server.httpServer.address()
   if (!bound || typeof bound === 'string') throw new Error('Vite did not allocate a port')
   address = `http://127.0.0.1:${bound.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage(); page.on('pageerror', error => errors.push(error.message))
@@ -85,7 +85,7 @@ test('native overlapping layout refills the banner strip and elevates parent tex
       const descendants = nodes.filter(item => item.item.semanticNode.path[0] === 'North' && item !== north)
       runs.push({ mode, firstChildY: Math.min(...children.map(rect => rect.y)), labelHeight: north.node.getLayout().upperLabelHeight,
         parentZ: Math.max(...north.texts.map(text => text.z2)), descendantZ: Math.max(...descendants.flatMap(item => item.texts.map(text => text.z2))),
-        unclamped: nodes.every(item => item.texts.every(text => text.beforeUpdate === undefined && text.style.height === undefined && text.style.lineOverflow === undefined)) })
+        unclamped: nodes.every(item => item.texts.every(text => !Object.hasOwn(text, 'beforeUpdate') && text.style.height === undefined && text.style.lineOverflow === undefined)) })
       f.renderer.retain(new Set())
     }
     return runs
@@ -106,7 +106,7 @@ test('native complete-fit hides an oversized full source string and applies real
     const option = f.chartEChartsOption(workbook, chart), frame = f.renderer.render(chart.id, option, { ...f.size, ...chart.size })
     const node = f.inspect(f.getInstanceByDom(frame.source)).find(item => item.item.name === name)
     const text = node.texts[0], answer = { source: text.style.text, ignore: text.ignore, states: ['emphasis', 'select', 'blur'].map(state => text.getState(state).ignore),
-      gradient: text.style.backgroundColor, height: text.style.height, lineOverflow: text.style.lineOverflow, hasSetter: typeof text.beforeUpdate === 'function' }
+      gradient: text.style.backgroundColor, height: text.style.height, lineOverflow: text.style.lineOverflow, hasSetter: Object.hasOwn(text, 'beforeUpdate') }
     f.renderer.retain(new Set()); return answer
   })
   assert.equal(result.source, '完整长标签'.repeat(20)); assert.equal(result.ignore, true); assert.deepEqual(result.states, [true, true, true])
@@ -148,11 +148,13 @@ test('bitmap hover supplies semantic residual facts to Ant without native toolti
     const box = residual.graphic.getBoundingRect().clone(); box.applyTransform(residual.graphic.getComputedTransform())
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }, words = () => instance.getZr().storage.getDisplayList().map(item => item.style?.text ?? '').filter(Boolean)
     const active = f.renderer.updatePointer(chart.id, point), during = words(), tooltip = f.renderer.getContentTooltip(chart.id, point), cached = f.renderer.updatePointer(chart.id, point)
-    const emphasized = f.inspect(instance).find(item => item.item.semanticNode.name === 'South' && item.node.viewChildren?.length).graphic.currentStates
+    const emphasized = [...f.inspect(instance).find(item => item.item.semanticNode.name === 'South' && item.node.viewChildren?.length).graphic.currentStates]
     const left = f.renderer.updatePointer(chart.id), cleared = words(), absent = f.renderer.getContentTooltip(chart.id, point) === undefined,
       returned = f.renderer.updatePointer(chart.id, point), reentered = f.renderer.getContentTooltip(chart.id, point)
     const answer = { active: Boolean(active), cached: cached === undefined, left: Boolean(left), returned: Boolean(returned), during, cleared, tooltip, absent, reentered,
-      emphasis: emphasized.includes('emphasis'), author: JSON.stringify(chart) === before }
+      // ECharts focus=ancestor keeps ancestors out of blur; it does not apply
+      // the hovered child's emphasis style to every ancestor.
+      emphasis: !emphasized.includes('blur'), author: JSON.stringify(chart) === before }
     f.renderer.retain(new Set()); return answer
   })
   assert.equal(result.active, true); assert.equal(result.cached, true); assert.equal(result.left, true); assert.equal(result.returned, true)

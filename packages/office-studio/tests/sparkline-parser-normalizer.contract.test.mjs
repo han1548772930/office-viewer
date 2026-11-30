@@ -24,7 +24,7 @@ test('parser pivot cache and pivotSource become editable workbook pivot and char
     schemaVersion: 1, parserVersion: 'test', format: 'xlsx', fileName: 'pivot.xlsx', size: 10, model: 'spreadsheet',
     payload: { modelType: 'spreadsheet', data: {
       activeSheet: 1, date1904: false,
-      sheets: [{ name: 'Data', cells: [] }, { name: 'Pivot View', cells: [{ row: 0, col: 0, value: 'Region', display: 'Region' }], charts: [{ index: 0, kind: 'bar', pivotTableId: 'pivot-1', legend: true, drawing: { fromOffsetEmu: [95250, 190500], absoluteSizeEmu: [3810000, 2286000] } }] }],
+      sheets: [{ name: 'Data', cells: [] }, { name: 'Pivot View', cells: [{ row: 0, col: 0, value: 'Region', display: 'Region' }], charts: [{ index: 0, kind: 'bar', pivotTableId: 'pivot-1', legend: true, series: [{ categories: "'Pivot View'!$A$2:$A$4", values: "'Pivot View'!$B$2:$B$4" }], drawing: { fromOffsetEmu: [95250, 190500], absoluteSizeEmu: [3810000, 2286000] } }] }],
       pivotTables: [{ id: 'pivot-1', source: { sheetName: 'Data', subUnitId: 'Data', range: { startRow: 0, startCol: 0, endRow: 2, endCol: 1 } }, anchor: { subUnitId: 'Pivot View', row: 0, col: 0 }, outputRange: { startRow: 0, startCol: 0, endRow: 3, endCol: 2 }, fields: [{ id: '0', sourceColumn: 0, name: 'Region', area: 'row', position: 0 }, { id: '1', sourceColumn: 1, name: 'Sales', area: 'value', position: 0, aggregation: 'sum' }], options: { showRowGrandTotal: true, showColGrandTotal: true, showRowSubtotals: true, showColSubtotals: true, valuePosition: 'column' }, revision: 0 }],
     } },
     diagnostics: { warnings: [], errors: [], stats: {}, capabilities: ['pivotTables', 'pivotCharts'] },

@@ -31,7 +31,7 @@ export async function saveSheetImageFiles(request: SheetImageSaveRequest, config
     const resource = (await prepareSheetImageResources([request.entries[index]!.image.resource], { signal: options.signal }))[0]!
     preparedRequest.entries[index] = { ...request.entries[index]!, image: { ...request.entries[index]!.image, resource } }
     const name = sheetImageSaveNames(preparedRequest, config)[index]!
-    const data = decodeSheetImageDataUrl(resource.source), blob = new Blob([data.bytes], { type: resource.mimeType })
+    const data = decodeSheetImageDataUrl(resource.source), blob = new Blob([Uint8Array.from(data.bytes).buffer], { type: resource.mimeType })
     assertCurrent()
     if (directory) {
       const handle = await directory.getFileHandle(name, { create: true }); assertCurrent()

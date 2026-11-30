@@ -15,7 +15,7 @@ beforeAll(async () => {
 afterAll(async () => { await server?.close() })
 
 // Active facade models may contain Vue proxies; use the project's JSON snapshot contract.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 function fixture(text = '_', control = { type: 'checkbox' }, id = 'sdt-history') {
   const model = api.createBlankDocument(); model.id = id; model.blocks[0].id = 'p'; model.blocks[0].runs[0].text = text; model.contentControls = []
   controls.createDocumentContentControl(model, { id: 'control', blockId: 'p', startOffset: 0, endOffset: text.length,
@@ -61,7 +61,7 @@ test('command cancellation and invalid values retain text, model, history and af
   const after = studio.events.addEvent('CommandExecuted', event => events.push(event.id))
   const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.set-content-control-checked') event.cancel = true })
   try {
-    assert.throws(() => document.executeContentControlCommand('doc.command.set-content-control-checked', { controlId: 'control', checked: true }), /canceled/)
+    assert.equal(document.executeContentControlCommand('doc.command.set-content-control-checked', { controlId: 'control', checked: true }), false)
     assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0 }); assert.deepEqual(events, [])
     cancellation.dispose()
     assert.throws(() => document.executeContentControlCommand('doc.command.update-content-control', { controlId: 'control', patch: { checkbox: { checked: false, uncheckedState: { value: 'D800' } } } }), /Unicode/)
@@ -234,7 +234,9 @@ test('cancellation, invalid dropdown input and paragraph permission denial canno
     const after = studio.events.addEvent('CommandExecuted', event => { if (event.id === 'doc.command.insert-text') events.push(event.id) })
     const cancellation = scenario === 'cancel' ? studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.insert-text') event.cancel = true }) : undefined
     try {
-      assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: 'typed' }, textSelection(0, scenario === 'dropdown' ? 5 : 4)), /canceled|下拉列表|permission denied/)
+      const execute = () => document.executeCommand({ id: 'doc.command.insert-text', text: 'typed' }, textSelection(0, scenario === 'dropdown' ? 5 : 4))
+      if (scenario === 'cancel') assert.equal(execute().changed, false)
+      else assert.throws(execute, /下拉列表|permission denied/)
       assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0 }); assert.deepEqual(events, [])
     } finally { after.dispose(); cancellation?.dispose(); studio.dispose() }
   }

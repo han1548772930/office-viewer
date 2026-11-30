@@ -41,7 +41,10 @@ function referenceRange(unitId: string, ownerSheetId: string, workbook: Workbook
 /** JSON facade over accepted Worker candidate graphs. It visits graph entries
  * and sparse edges, and never rebuilds a graph from all author cells. */
 export class FormulaPublicQueryService {
-  constructor(private readonly studio: OfficeStudio) {}
+  private readonly studio: OfficeStudio;
+  constructor(studio: OfficeStudio) {
+    this.studio = studio;
+    }
   private async sources(unitIds: string[], remaining: () => number): Promise<GraphSource[]> {
     const studio = this.studio, userId = studio.currentUserId, region = studio.regionalSettings.region.value
     const sources: GraphSource[] = []

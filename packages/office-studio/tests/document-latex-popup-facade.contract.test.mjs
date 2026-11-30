@@ -155,7 +155,7 @@ test('command cancellation and a rejected owner retain source, pending marks and
   const handle = document.bindLatexPopupEditor({ open: target => { calls.push(target.initialLatex); return false }, close: () => true })
   assert.equal(document.openLatexPopup({ initialLatex: 'draft' }), false)
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === popup.DOCUMENT_LATEX_POPUP_OPERATIONS.open) event.cancel = true })
-  try { assert.throws(() => document.openLatexPopup(), /canceled/) } finally { stop.dispose() }
+  try { assert.equal(document.openLatexPopup(), false) } finally { stop.dispose() }
   assert.deepEqual(calls, ['draft']); assert.deepEqual(document.getModel(), before); assert.deepEqual(document.getInputState(), input)
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0 }); handle.dispose()
 })
@@ -166,7 +166,7 @@ test('a content-locked source fails the shared availability check before an edit
   const { studio, document } = open(source), before = copy(document.getModel())
   document.setInputSelection(selection('p', 1, 2))
   const handle = document.bindLatexPopupEditor({ open: () => { throw new Error('Locked source reached UI') }, close: () => true })
-  assert.throws(() => document.openLatexPopup(), /锁定|编辑/); assert.deepEqual(document.getModel(), before)
+  assert.throws(() => document.openLatexPopup(), /锁定|编辑|locked/); assert.deepEqual(document.getModel(), before)
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0 }); handle.dispose()
 })
 

@@ -1,5 +1,5 @@
 import type {ChartRenderInput} from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { ChartData } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
 import { prepareChartDateSource } from './chart-date-axis'
@@ -74,7 +74,9 @@ export function* chartSourceValidationSteps(chart: ChartRenderInput, source: Cha
       if (candle) { complete = true; break }
       if (++work % CHART_PREPARATION_CHUNK === 0) yield
     }
-    if (!complete) throw new RangeError('K 线须至少包含一条完整有效的 HLC 或 OHLC 数据。')
+    if (!complete && !data.records?.every(record => Object.values(data.candleFields ?? {}).every(field => record[field] == null || record[field] === ''))) {
+      throw new RangeError('K 线须至少包含一条完整有效的 HLC 或 OHLC 数据。')
+    }
   }
   if (type === 'histogram' && data.series.length !== 1) throw new RangeError('直方图须选择一个数值样本字段。')
   if (descriptor.dataShape === 'hierarchy' && data.series.length !== 1) throw new RangeError('层级图须选择一个数值权重字段。')

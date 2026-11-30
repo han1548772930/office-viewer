@@ -124,6 +124,10 @@ export function planWorkbookCellShiftCommand(model: WorkbookModel, sheetId: stri
   userId = 'local-user', dismantlePartialMerges = false, selections: readonly CellRange[] = [range], region?: string,
   tableColumnTarget?: string, tableRowTarget?: string, finalizeCandidate?: SheetCellShiftCandidateFinalizer): SheetCellShiftPlan {
   assertSheetCommandRanges(selections)
+  const original = model.sheets.find(item => item.id === sheetId)
+  if (original && (!Number.isSafeInteger(original.rowCount ?? 1_048_576) || (original.rowCount ?? 1_048_576) < 1
+    || (original.rowCount ?? 1_048_576) > 1_048_576 || !Number.isSafeInteger(original.columnCount ?? 16_384)
+    || (original.columnCount ?? 16_384) < 1 || (original.columnCount ?? 16_384) > 16_384)) throw new RangeError('移位工作表行列容量无效。')
   const edit = sheetCellShiftEdit(range, direction), workbook = cloneModel(model), sheet = workbook.sheets.find(item => item.id === sheetId)
   if (!sheet) throw new Error('找不到移位目标工作表。')
   if (!Number.isSafeInteger(sheet.rowCount ?? 1_048_576) || (sheet.rowCount ?? 1_048_576) < 1 || (sheet.rowCount ?? 1_048_576) > 1_048_576

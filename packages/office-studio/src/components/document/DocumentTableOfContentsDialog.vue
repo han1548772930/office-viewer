@@ -78,7 +78,7 @@ function apply() {
     @ok="apply"
     @cancel="emit('update:open', false)"
   >
-    <Form class="toc-dialog" layout="vertical" :disabled="disabled" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
+    <Form class="toc-dialog" layout="vertical" :model="draft" :disabled="disabled" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
       <div v-if="mode === 'insert'" class="toc-grid">
         <FormItem :label="t('document.toc.levels', 'Show levels')">
           <Select v-model:value="draft.levels" :options="levelOptions" />

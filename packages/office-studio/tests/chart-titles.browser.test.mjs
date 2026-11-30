@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-titles.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/chart-titles.html`
@@ -22,8 +22,9 @@ beforeEach(async () => {
 afterEach(async () => { await page?.evaluate(() => window.chartTitlesFixture?.dispose()); await page?.close(); assert.deepEqual(errors, []) })
 afterAll(async () => { await browser?.close(); await server?.close() })
 async function choose(label, option) {
-  await page.locator(`[aria-label="${label}"]`).click()
-  await page.getByRole('option', { name: option, exact: true }).click()
+  const control = page.getByRole('combobox', { name: label, exact: true })
+  await control.click()
+  await page.locator('.ant-select-dropdown:visible').last().getByText(option, { exact: true }).click()
 }
 
 test('real Canvas native/shared content shows four-edge title glyphs, hides the whole title block and preserves document authors', async () => {
@@ -76,5 +77,5 @@ test('theme and DPR redraw retain title author fields and Ant input focus while 
   const after = await page.evaluate(() => window.chartTitlesFixture.state())
   assert.deepEqual(after.author, before.author); assert.equal(after.applies, 0)
   assert.equal(await input.evaluate(element => element === document.activeElement), true)
-  assert.ok(after.commands.every(command => command.color === '#eeeeee'))
+  assert.ok(after.commands.every(command => command.color === 'rgba(238, 238, 238, 1)'))
 })

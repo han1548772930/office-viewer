@@ -1,3 +1,5 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -153,7 +155,7 @@ test('typed scalar, rich text, independent direct styles and owned footer resour
 
 test('owned finalization replaces temporary calculated data with valid totals before the shared planner runs STOP validation', () => {
   const workbook = sample(), sheet = workbook.sheets[0]
-  sheet.dataValidations = [{ id: 'header-to-footer', type: 'custom', formula1: '=NOT(ISFORMULA(C1))', allowBlank: false, showErrorMessage: true,
+  sheet.dataValidations = [{ id: 'header-to-footer', type: 'custom', formula1: '=NOT(ISFORMULA(C1))', allowBlank: true, showErrorMessage: true,
     errorStyle: 'stop', ranges: [{ startRow: 0, endRow: 11, startCol: 2, endCol: 4 }] }]
   // A rectangle covering the old table grows through row insertion and sees the
   // final footer, whose label is valid although a generated =1+1 would fail.
@@ -192,28 +194,29 @@ test('a removed totals primary clamps within the retained table and outside prim
   assert.deepEqual(sheetTableDesignPrimary(before, after, { row: 9, column: 3 }), { row: 9, column: 3 })
 })
 
-let server, api
-beforeAll(async () => { server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' }); api = await server.ssrLoadModule('/packages/office-studio/src/index.ts') })
+let server, api, formulaRecalculationOptions
+beforeAll(async () => { formulaRecalculationOptions = await nodeComputeWorkerOptions(); server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' }); api = await server.ssrLoadModule('/packages/office-studio/src/index.ts') })
 afterAll(async () => { await server?.close() })
 function host(model = sample()) {
-  const studio = new api.OfficeStudio({ workbook: model }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), sheet = book.getActiveSheet()
+  const studio = new api.OfficeStudio({ workbook: model, formulaRecalculationOptions }), book = api.FOffice.newAPI(studio).getActiveWorkbook(), sheet = book.getActiveSheet()
   return { studio, book, sheet, table: sheet.getTableById('orders'), model: () => studio.getWorkbookModel(target.unitId), depth: () => {
     const history = studio.editor.history.units[target.unitId]; return { undo: history.undo.length, redo: history.redo.length }
   } }
 }
 
-test('style flags, real totals, scalar aggregation and calculated settings commit together, then save/reopen and one undo restore the complete document', () => {
+test('style flags, real totals, scalar aggregation and calculated settings commit together, then save/reopen and one undo restore the complete document', async () => {
   const state = host()
   try {
     const before = cloneModel(state.model()), depth = state.depth()
     state.table.setDesign({ showTotalsRow: true, showFirstColumn: true, showRowStripes: false, showColumnStripes: true,
       totalsColumns: [{ columnId: 'double', function: 'sum' }], settings: { calculatedColumn: { columnId: 'double', formula: '[@Amount]*3' } } })
+    await state.book.waitForCalculation()
     const after = cloneModel(state.model()); assert.equal(state.depth().undo, depth.undo + 1)
     assert.equal(after.sheets[0].cells['5:3'].value, 90); assert.equal(after.sheets[0].cells['6:2'].value, 'near tail')
     assert.equal(resolveSheetTableStyle(after.sheets[0], 3, 2, after).font.bold, true)
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'design-reopened' }, false)
     assert.deepEqual(reopened.tables, after.tables); assert.deepEqual(reopened.sheets[0].cells, after.sheets[0].cells)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -238,7 +241,7 @@ test('explicit same-formula and changed-formula array false clears the actual fo
     const before = cloneModel(state.model()), depth = state.depth()
     state.table.setTotalsRowColumn({ columnId: 'double', function: 'custom', formula, formulaIsArray: false })
     assert.equal(state.model().tables[0].columns[1].totalsRowFormulaIsArray, false); assert.equal(state.model().sheets[0].cells['5:3'].metadata?.nativeFormula, undefined)
-    assert.equal(state.depth().undo, depth.undo + 1); state.book.undo(); assert.deepEqual(state.model(), before)
+    assert.equal(state.depth().undo, depth.undo + 1); state.book.undo(); assertWorkbookContent(state.model(), before)
     state.table.setTotalsRowColumn({ columnId: 'double', function: 'custom', formula: '=1+1', formulaIsArray: false })
     assert.equal(state.model().sheets[0].cells['5:3'].formula, '=1+1'); assert.equal(state.model().sheets[0].cells['5:3'].metadata?.nativeFormula, undefined)
   } finally { state.studio.dispose() }

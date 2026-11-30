@@ -13,7 +13,9 @@ export function preparePivotChartPairedTable(workbook: WorkbookModel, chartId: s
   if (options.pivotTable === undefined) return undefined
   const paired = options.pivotTable
   if (!record(paired) || Object.keys(paired).some(key => !['anchor', 'pivotTableId'].includes(key)) || !record(paired.anchor)
-    || Object.keys(paired.anchor).some(key => !['unitId', 'subUnitId', 'row', 'col'].includes(key))) throw new TypeError('同时创建的透视表位置无效。')
+    || Object.keys(paired.anchor).some(key => !['unitId', 'subUnitId', 'row', 'col'].includes(key))
+    || typeof paired.anchor.unitId !== 'string' || typeof paired.anchor.subUnitId !== 'string'
+    || typeof paired.anchor.row !== 'number' || typeof paired.anchor.col !== 'number') throw new TypeError('同时创建的透视表位置无效。')
   if (!record(info.source) || !('kind' in info.source) || info.source.kind !== 'range') {
     throw new TypeError('同时创建透视表与图必须使用区域来源。')
   }
@@ -22,7 +24,9 @@ export function preparePivotChartPairedTable(workbook: WorkbookModel, chartId: s
   if (workbook.pivotTables?.some(report => report.id === id) || workbook.charts?.some(chart => chart.ownedPivot?.id === id)) {
     throw new Error('同时创建的透视表 ID 已存在。')
   }
-  const report = createDetachedPivotReport(workbook, info.source.sourceRangeInfo, paired.anchor, id)
+  const report = createDetachedPivotReport(workbook, info.source.sourceRangeInfo, {
+    unitId: paired.anchor.unitId, subUnitId: paired.anchor.subUnitId, row: paired.anchor.row, col: paired.anchor.col,
+  }, id)
   assertPivotReportEditPermission(workbook, report, userId)
   return report
 }

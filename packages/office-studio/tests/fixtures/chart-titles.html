@@ -68,6 +68,6 @@ window.chartTitlesFixture = { renderer, data, state, paint, getInstanceByDom, as
   async redo() { workbook.redo(); draft.value = createChartSettingsDraft(live.getInfo()); await nextTick(); paint() },
   async reopen() { const saved = JSON.parse(JSON.stringify(workbook.save())); studio.dispose(); studio = new OfficeStudio({ workbook: saved }); bind();
     draft.value = createChartSettingsDraft(live.getInfo()); await nextTick(); paint() },
-  nativeText() { return getInstanceByDom(frame.source).getZr().storage.getDisplayList().filter(element => element.type === 'tspan').map(element => element.style.text) },
+  nativeText() { return getInstanceByDom(frame.source).getZr().storage.getDisplayList().filter(element => typeof element.style?.text === 'string').map(element => element.style.text) },
   dispose() { app.unmount(); studio.dispose(); renderer.dispose() } }
 </script></body></html>

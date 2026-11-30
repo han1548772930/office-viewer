@@ -44,6 +44,14 @@ watch(() => [props.open, selectedPreview.value, props.mixed] as const, async ([o
   if (open && custom.value) { await nextTick(); refreshDraftFields() }
 })
 watch(format, async () => { draftTouched.value = false; await nextTick(); refreshDraftFields() })
+watch([palette, custom], ([element, active], _previous, cleanup) => {
+  const Observer = (element?.ownerDocument.defaultView as (Window & typeof globalThis) | null)?.MutationObserver
+  if (!element || !active || !Observer) return
+  const observer = new Observer(refreshDraftFields)
+  observer.observe(element, { childList: true, subtree: true })
+  cleanup(() => observer.disconnect())
+  refreshDraftFields()
+}, { flush: 'post' })
 watch(unavailable, value => { if (value) setOpen(false) })
 
 function resetDraft() {
@@ -66,18 +74,21 @@ function presetActive(color: string): boolean {
   return !props.mixed && !automatic.value && documentColorParams(props.field, selectedPreview.value)?.patch[props.field] === color
 }
 function draftInputs(): HTMLInputElement[] {
-  return Array.from(palette.value?.querySelectorAll<HTMLInputElement>('.document-color-custom input:not([role="combobox"])') ?? [])
+  return Array.from(palette.value?.querySelectorAll<HTMLInputElement>('.document-color-custom .ant-color-picker-input-container input:not([role="combobox"])') ?? [])
 }
 function refreshDraftFields() {
   if (!custom.value) return
   const inputs = draftInputs()
+  const displayedFormat = palette.value?.querySelector('.ant-color-picker-input-container .ant-select-content')?.textContent?.trim().toLowerCase()
+  if (displayedFormat === 'hex' || displayedFormat === 'rgb' || displayedFormat === 'hsb') format.value = displayedFormat
   const labels = format.value === 'hex' ? ['HEX'] : format.value === 'rgb' ? ['R', 'G', 'B'] : ['H', 'S', 'B']
   inputs.forEach((input, index) => {
     if (index === 0) input.id = inputId
     input.setAttribute('aria-label', labels[index] ?? valueTitle.value)
   })
   palette.value?.querySelector<HTMLInputElement>('[role="combobox"]')?.setAttribute('aria-label', formatTitle.value)
-  draftFields.value = inputs.map(input => input.value)
+  const values = inputs.map(input => input.value)
+  if (JSON.stringify(values) !== JSON.stringify(draftFields.value)) draftFields.value = values
   if (format.value === 'hex') {
     const value = draftFields.value[0]?.trim() ?? ''
     const params = documentColorParams(props.field, value.startsWith('#') ? value : `#${value}`)
@@ -93,8 +104,23 @@ function updateDraft(value: unknown) {
 }
 function onDraftInput(event: Event) {
   if (!view || !(event.target instanceof view.HTMLInputElement) || event.target.getAttribute('role') === 'combobox') return
+  const input = event.target, inputs = draftInputs(), index = inputs.indexOf(input)
+  if (index < 0) return
+  const raw = input.value, values = inputs.map(field => field.value)
+  draftFields.value = values
+  if (format.value === 'hex') {
+    const value = raw.trim(), params = documentColorParams(props.field, value.startsWith('#') ? value : `#${value}`)
+    const color = params?.patch[props.field]
+    if (typeof color === 'string') { draft.value = color; draftForm.color = color }
+  }
   draftTouched.value = true
-  void nextTick(refreshDraftFields)
+  // The library commits its HEX channel on change. Keep the current input
+  // event's raw draft through our validation render, including incomplete HEX.
+  void nextTick(() => {
+    if (!custom.value || !input.isConnected || !draftTouched.value) return
+    input.value = raw
+    draftFields.value = values
+  })
 }
 async function openCustom() {
   if (unavailable.value) return
@@ -175,7 +201,7 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
         <span v-if="overflow" class="document-color-main-label">{{ title }}</span>
       </Button>
     </Tooltip>
-    <ColorPicker :value="draft" :open="open" value-format="hex" v-model:format="format" :disabled-alpha="true" :disabled="unavailable" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
+    <ColorPicker :value="draft" :open="open" value-format="hex" v-model:format="format" :disabled-alpha="true" :disabled="unavailable" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :styles="{ popup: { root: { minWidth: 0, maxWidth: 'calc(100vw - 16px)' }, container: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', padding: 8, boxSizing: 'border-box' } } }" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
       <span ref="arrow" class="document-color-arrow">
         <Tooltip :title="measurement ? undefined : optionsTitle" :open="open || measurement ? false : undefined" :mouse-enter-delay="0.6">
           <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="unavailable" :aria-label="optionsTitle" aria-haspopup="dialog" :aria-expanded="open" :aria-controls="popupId" @mousedown.prevent @keydown="onTriggerKeydown"><ChevronDown :size="12" /></Button>
@@ -241,7 +267,7 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
 .document-color-control.is-overflow .document-color-main { justify-content: flex-start; gap: 8px; flex: 1 1 auto; }
 .document-color-main-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .document-color-main:not(:disabled):hover, .document-color-arrow :deep(button:not(:disabled):hover) { background: var(--ribbon-hover-background); }
-.document-color-main:disabled, .document-color-arrow :deep(button:disabled) { color: var(--ribbon-disabled); background: transparent; }
+.document-color-control :deep(button.ant-btn:disabled) { color: var(--ribbon-disabled); background: transparent; }
 .document-color-panel { box-sizing: border-box; width: 288px; max-width: calc(100vw - 32px); max-height: 70vh; overflow: auto; color: var(--ribbon-text); }
 .document-color-actions { display: flex; gap: 8px; }
 .document-color-actions.is-custom { justify-content: flex-end; }

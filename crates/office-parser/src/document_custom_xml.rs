@@ -144,7 +144,14 @@ pub(crate) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Option<Vec
     let mut primary = BTreeSet::new();
     let mut root_edges = Vec::new();
     for (name_key, name) in roots {
-        let raw = bytes(archive, &names, &name, SOURCE_CLASSIFICATION_BYTES)?.ok_or_else(|| format!("DOCX_CUSTOM_XML_MISSING_PART: {name}"))?;
+        let raw = match bytes(archive, &names, &name, SOURCE_CLASSIFICATION_BYTES)? {
+            Some(raw) => raw,
+            // Native Word numbering remains authoritative when an external
+            // editor removes this optional restoration map. Its dedicated
+            // reader reports the missing source and keeps the current labels.
+            None if name_key == "customxml/office-numbering.xml" => continue,
+            None => return Err(format!("DOCX_CUSTOM_XML_MISSING_PART: {name}")),
+        };
         let raw_length = raw.len();
         let (xml, encoding, bom) = contract::decode_xml_text(&raw, SOURCE_CLASSIFICATION_BYTES)?;
         if editor_sidecar(&xml)? { continue; }

@@ -11,16 +11,16 @@ const fixturePath = '/__document-latex-test__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-latex.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-latex-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -28,19 +28,26 @@ beforeEach(async () => {
 })
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture)
+  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture); await page.waitForFunction(() => window.documentLatexFixture.ready())
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const source = () => page.getByRole('textbox', { name: 'LaTeX 源码', exact: true })
-const panel = () => page.getByRole('dialog', { name: '编辑 LaTeX 公式', exact: true })
-const apply = () => panel().getByRole('button', { name: '应用', exact: true })
-const cancel = () => panel().getByRole('button', { name: '取消', exact: true })
+const panel = () => page.getByRole('dialog').filter({ has: page.getByRole('textbox', { name: /LaTeX 源码|LaTeX source/i }) })
+const apply = () => panel().getByRole('button', { name: /^(?:应\s*用|Apply)$/ })
+const cancel = () => panel().getByRole('button', { name: /^(?:取\s*消|Cancel)$/ })
 const formulas = () => page.evaluate(() => window.documentLatexFixture.formulas())
 async function clickFormula(id = 'p', fraction = 0.5, options = {}, host) {
   const point = await page.evaluate(({ id, fraction, host }) => window.documentLatexFixture.point(id, fraction, host), { id, fraction, host })
   await page.mouse.click(point.x, point.y, options)
 }
-async function editFormula(id = 'p', host) { await clickFormula(id, 0.5, { clickCount: 2 }, host); await expect(source()).toBeFocused() }
+async function editFormula(id = 'p', host) {
+  await clickFormula(id, 0.5, { clickCount: 2 }, host)
+  try { await expect(source(), `Formula editor for ${id} in ${host?.kind ?? 'body'}`).toBeFocused() }
+  catch (error) {
+    const details = JSON.stringify(await page.evaluate(({ id, host }) => window.documentLatexFixture.diagnose(id, host), { id, host }))
+    await page.screenshot({ path: 'test-results/docs-latex-auxiliary-current.png' }); throw new Error(error.message + '\n' + details)
+  }
+}
 
 test('Docs initializes its Ribbon and translates a stale formula error after changing the active locale', async () => {
   await expect(page.locator('.document-ribbon')).toBeVisible()
@@ -122,7 +129,7 @@ test('persisted malformed source is selectable and repairable while locked formu
   await source().fill('\\frac{a}{b}'); await apply().click(); await expect(panel()).toBeHidden()
   assert.equal((await formulas())[0].formula.latex, '\\frac{a}{b}')
   await load('?locked'); await clickFormula('p', 0.8, { button: 'right' })
-  for (const title of ['编辑公式', '删除公式', '将公式转为源文本']) await expect(page.getByRole('menuitem', { name: title, exact: true })).toHaveClass(/ant-menu-item-disabled/)
+  for (const title of ['编辑公式', '删除公式', '将公式转为源文本']) await expect(page.getByRole('menuitem', { name: title, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   assert.equal((await page.evaluate(() => window.documentLatexFixture.history())).undo, 0)
 })
 

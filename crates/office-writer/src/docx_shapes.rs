@@ -6,6 +6,16 @@ use super::{WriteContext,get};
 use crate::{ExportError,ExportWarning};
 #[path="docx_shape_groups.rs"] mod groups;
 #[path="docx_drawing_package.rs"] mod native_package;
+pub(super) fn bind_story_resources(context: &mut WriteContext<'_>, root: &mut Element,
+    source: &office_io_common::document_drawing_package::Package) -> Result<(), ExportError> {
+    let native_id = context.shapes.next_id;
+    context.shapes.next_id = native_id.checked_add(1).ok_or_else(|| invalid("native story resource ID overflow"))?;
+    native_package::bind(context, root, source, native_id)?;
+    if root.descendants("docPr").iter().any(|node| node.is(contract::WP_NS, "docPr")) {
+        native_package::identities(context, root, native_id, Some(&source.owner_part))?;
+    }
+    Ok(())
+}
 #[path="docx_shape_text.rs"] mod text;
 #[path="docx_shape_native_merge.rs"] mod native_merge;
 #[path="docx_document_images.rs"] mod images;
@@ -106,7 +116,7 @@ fn replay(context:&mut WriteContext<'_>,author:&Value,id:&str,native_id:u32,reco
     let mut resources:Vec<shapes::Resource>=serde_json::from_value(source.get("resources").cloned().ok_or_else(||invalid("missing current shape resources"))?).map_err(|e|invalid(&e.to_string()))?;
     let mut mapping=BTreeMap::new();for(index,resource)in resources.iter_mut().enumerate(){let relation=if let Some(base64)=&resource.data_base64{
         let mime=resource.mime_type.as_deref().ok_or_else(||invalid("missing current image MIME"))?;let extension=match mime{"image/png"=>"png","image/jpeg"=>"jpg","image/gif"=>"gif","image/bmp"=>"bmp","image/webp"=>"webp","image/x-emf"|"image/emf"=>"emf","image/x-wmf"|"image/wmf"=>"wmf","image/svg+xml"=>"svg",_=>return Err(invalid("native resource needs a file type adapter"))};
-        let file=format!("shape{native_id}Source{index}.{extension}");context.package.add_binary(&format!("word/media/{file}"),mime,office_io_common::document_custom_xml::decode_resource(base64).map_err(ExportError::invalid)?)?;context.relationship(&format!("{}/image",shapes::REL_NS),&format!("media/{file}"),false)?
+        let file=format!("shape{native_id}Source{index}.{extension}");context.package.add_binary(&format!("word/media/{file}"),mime,office_io_common::document_custom_xml::decode_resource(base64).map_err(ExportError::invalid)?)?;context.relationship(&format!("{}/image",shapes::REL_NS),&format!("/word/media/{file}"),false)?
     }else{context.relationship(&format!("{}/{}",shapes::REL_NS,resource.kind),resource.target.as_deref().ok_or_else(||invalid("missing native external target"))?,true)?};mapping.insert(resource.id.clone(),relation.clone());resource.id=relation;}
     replace_relationships(&mut drawing,&mapping);
     native_package::identities(context,&mut drawing,native_id,source.get("partName").and_then(Value::as_str))?;update_identity(&mut drawing,author);
@@ -141,7 +151,7 @@ pub(super) fn run(context:&mut WriteContext<'_>,run:&Value)->Result<Option<Strin
             let mime=resource.mime_type.as_deref().ok_or_else(||invalid("shape resource is missing a MIME type"))?;
             let extension=match mime{"image/png"=>"png","image/jpeg"=>"jpg","image/gif"=>"gif","image/bmp"=>"bmp","image/webp"=>"webp",_=>return Err(invalid("shape image MIME requires a native adapter"))};
             let path=format!("word/media/shape{native_id}Image{index}.{extension}");let bytes=office_io_common::document_custom_xml::decode_resource(base64).map_err(ExportError::invalid)?;
-            context.package.add_binary(&path,mime,bytes)?;context.relationship(&format!("{}/image",shapes::REL_NS),&format!("media/shape{native_id}Image{index}.{extension}"),false)?
+            context.package.add_binary(&path,mime,bytes)?;context.relationship(&format!("{}/image",shapes::REL_NS),&format!("/{path}"),false)?
         }else{let target=resource.target.as_deref().ok_or_else(||invalid("shape external resource has no target"))?;context.relationship(&format!("{}/{}",shapes::REL_NS,resource.kind),target,true)?};
         mapping.insert(resource.id.clone(),relationship.clone());resource.id=relationship;
     }replace_relationships(&mut anchor,&mapping);

@@ -672,7 +672,7 @@ export interface ChartChordOptions extends ChartChordLayoutOptions {
 }
 export type ChartPointShape = 'dot' | 'dash' | 'circle' | 'square' | 'triangle' | 'diamond' | 'rect' | 'roundRect' | 'pin' | 'arrow' | 'none'
   | 'emptyCircle' | 'emptySquare' | 'emptyTriangle' | 'emptyDiamond' | 'emptyRect' | 'emptyRoundRect' | 'emptyPin' | 'emptyArrow'
-export interface ChartPointOptions { shape?: ChartPointShape; size?: number; color?: string }
+export interface ChartPointOptions { shape?: ChartPointShape; size?: number; color?: string; visible?: boolean }
 export interface ChartDataPointOptions {
   color?: ChartColor
   fillOpacity?: number
@@ -1269,6 +1269,8 @@ export interface DocumentColumnGroup {
 }
 
 export interface InlineRun {
+  /** Legacy direct hyperlink, normalized alongside metadata.link by the text adapters. */
+  href?: string
   id: string
   text: string
   bold: boolean
@@ -1682,6 +1684,7 @@ export const createBlankSheet = (name = 'Sheet1'): SpreadsheetSheet => ({
   name,
   visible: true,
   cells: {},
+  metadata: {},
   rowCount: DEFAULT_SHEET_ROW_COUNT,
   columnCount: DEFAULT_SHEET_COLUMN_COUNT,
   mergedRanges: [],
@@ -1703,6 +1706,7 @@ export const createBlankWorkbook = (): WorkbookModel => {
     date1904: false,
     modified: false,
     pivotTables: [],
+    metadata: {},
   }
 }
 
@@ -1714,7 +1718,9 @@ export const createDocumentDefaultStyle = (): DocumentDefaultStyle => ({
 
 export const createBlankDocument = (): DocumentModel => ({
   kind: 'document',
+  id: `document-${crypto.randomUUID?.() ?? Date.now()}`,
   name: '未命名文档',
+  metadata: {},
   defaultStyle: createDocumentDefaultStyle(),
   blocks: [{
     id: `block-${Date.now()}`,

@@ -15,9 +15,9 @@ pub struct RestoreRequest { pub protocol_version:u32,pub request_id:String,pub c
 
 pub(super) fn snapshot(connection:&Connection,unit:&str,revision_number:Option<u64>)->Result<Snapshot> {
     let row=if let Some(revision_number)=revision_number {
-        connection.query_row("SELECT revision,model,created_at FROM snapshots WHERE unit_id=? AND revision=?",params![unit,revision(revision_number)?],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?))).optional()?
+        connection.query_row("SELECT revision,model,created_at FROM snapshots WHERE unit_id=? AND revision=?",params![unit,revision(revision_number)?],|row|Ok((crate::sqlite_numbers::unsigned(row, 0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?))).optional()?
     } else {
-        connection.query_row("SELECT revision,model,updated_at FROM units WHERE unit_id=?",[unit],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?))).optional()?
+        connection.query_row("SELECT revision,model,updated_at FROM units WHERE unit_id=?",[unit],|row|Ok((crate::sqlite_numbers::unsigned(row, 0)?,row.get::<_,String>(1)?,row.get::<_,i64>(2)?))).optional()?
     }.ok_or_else(ApiError::not_found)?;
     Ok(Snapshot{protocol_version:PROTOCOL_VERSION,unit_id:unit.into(),revision:row.0,model:serde_json::from_str(&row.1)?,timestamp:row.2})
 }
@@ -62,7 +62,7 @@ impl Store {
     pub fn list_units(&self,user:&str,limit:usize,after:Option<&str>)->Result<Value> {
         let connection=self.connection()?; Self::active(&connection,user)?;
         let mut statement=connection.prepare("SELECT unit_id,kind,revision,updated_at FROM units WHERE unit_id>? ORDER BY unit_id LIMIT 10000")?;
-        let rows=statement.query_map([after.unwrap_or("")],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?,row.get::<_,i64>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let rows=statement.query_map([after.unwrap_or("")],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,crate::sqlite_numbers::unsigned(row, 2)?,row.get::<_,i64>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let mut units=Vec::new(); let limit=limit.clamp(1,1000);
         for (unit,kind,revision,updated) in rows { if permissions::authorize(&connection,&unit,user,Action::View,&Targets::whole()).is_ok() { units.push(json!({"unitId":unit,"kind":kind,"revision":revision,"updatedAt":updated})); if units.len()>limit {break;} } }
         let more=units.len()>limit; units.truncate(limit); Ok(json!({"protocolVersion":PROTOCOL_VERSION,"units":units,"hasMore":more}))
@@ -73,7 +73,7 @@ impl Store {
     }
     pub fn changesets(&self,unit:&str,user:&str,after:u64,limit:usize)->Result<ChangesetPage> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
-        let current:u64=connection.query_row("SELECT revision FROM units WHERE unit_id=?",[unit],|row|row.get(0))?;
+        let current:u64=connection.query_row("SELECT revision FROM units WHERE unit_id=?",[unit],|row|crate::sqlite_numbers::unsigned(row, 0))?;
         if after>current {return Err(ApiError::conflict("The requested revision is newer than the confirmed document."));}
         let limit=limit.clamp(1,1000); let mut values=changes(&connection,unit,after,limit+1)?; let has_more=values.len()>limit; values.truncate(limit);
         Ok(ChangesetPage{protocol_version:PROTOCOL_VERSION,unit_id:unit.into(),after_revision:after,revision:current,changesets:values,has_more})
@@ -113,10 +113,10 @@ impl Store {
     }
     pub fn history(&self,unit:&str,user:&str,before:Option<u64>,limit:usize)->Result<HistoryPage> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
-        let latest:u64=connection.query_row("SELECT revision FROM units WHERE unit_id=?",[unit],|row|row.get(0))?; let limit=limit.clamp(1,1000);
+        let latest:u64=connection.query_row("SELECT revision FROM units WHERE unit_id=?",[unit],|row|crate::sqlite_numbers::unsigned(row, 0))?; let limit=limit.clamp(1,1000);
         let mut statement=connection.prepare("SELECT s.revision,s.created_at,c.user_id,c.data FROM snapshots s LEFT JOIN changesets c ON c.unit_id=s.unit_id AND c.revision=s.revision WHERE s.unit_id=? AND (? IS NULL OR s.revision<?) ORDER BY s.revision DESC LIMIT ?")?;
         let before=before.map(revision).transpose()?;
-        let rows=statement.query_map(params![unit,before,before,(limit+1) as i64],|row|Ok((row.get::<_,u64>(0)?,row.get::<_,i64>(1)?,row.get::<_,Option<String>>(2)?,row.get::<_,Option<String>>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let rows=statement.query_map(params![unit,before,before,(limit+1) as i64],|row|Ok((crate::sqlite_numbers::unsigned(row, 0)?,row.get::<_,i64>(1)?,row.get::<_,Option<String>>(2)?,row.get::<_,Option<String>>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         let mut versions=rows.into_iter().map(|(revision,timestamp,user_id,data)| {let change=data.map(|value|serde_json::from_str::<Changeset>(&value)).transpose()?; Ok(HistoryVersion{revision,timestamp,user_id,label:change.and_then(|value|value.label)})}).collect::<Result<Vec<_>>>()?;
         let has_more=versions.len()>limit; versions.truncate(limit); Ok(HistoryPage{protocol_version:PROTOCOL_VERSION,unit_id:unit.into(),revision:latest,versions,has_more})
     }
@@ -167,7 +167,7 @@ impl Store {
         if grants.len()>10000 {return Err(ApiError::new(413,"RESOURCE_LIMIT","Permission rule budget exceeded."));}
         let mut names=std::collections::BTreeSet::new(); for grant in &grants {id(&grant.grant_id)?;id(&grant.user_id)?; if !names.insert(&grant.grant_id)||grant.actions.is_empty() {return Err(ApiError::invalid("Permission identities must be unique and actions nonempty."));} if let Scope::Range{start_row,end_row,start_column,end_column,..}=&grant.scope {if start_row>end_row||start_column>end_column{return Err(ApiError::invalid("Permission range is reversed."));}} }
         let mut connection=self.connection()?; let transaction=connection.transaction()?; Self::active(&transaction,user)?; permissions::authorize(&transaction,unit,user,Action::Manage,&Targets::whole())?;
-        let generation:u64=transaction.query_row("SELECT permission_generation FROM units WHERE unit_id=?",[unit],|row|row.get(0))?;
+        let generation:u64=transaction.query_row("SELECT permission_generation FROM units WHERE unit_id=?",[unit],|row|crate::sqlite_numbers::unsigned(row, 0))?;
         if generation!=expected {return Err(ApiError::conflict("The permission policy has changed."));}
         transaction.execute("DELETE FROM grants WHERE unit_id=?",[unit])?;
         for grant in &grants {transaction.execute("INSERT INTO grants(unit_id,grant_id,user_id,scope,actions,deny) VALUES(?,?,?,?,?,?)",params![unit,grant.grant_id,grant.user_id,serde_json::to_string(&grant.scope)?,serde_json::to_string(&grant.actions)?,grant.deny])?;}
@@ -189,7 +189,7 @@ fn permission_policy(connection: &Connection, unit: &str, user: &str) -> Result<
     let (generation, owner_user_id): (u64, String) = connection.query_row(
         "SELECT permission_generation,owner_id FROM units WHERE unit_id=?",
         [unit],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((crate::sqlite_numbers::unsigned(row, 0)?, row.get(1)?)),
     )?;
     let targets = Targets::whole();
     let mut capabilities = serde_json::Map::new();

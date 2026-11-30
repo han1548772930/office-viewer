@@ -36,9 +36,10 @@ export function chartNativeLegendSelection(option: EChartsOption, selected: Char
     ? option.legend.map(legend => ({ ...legend, selected: { ...selected }, scrollDataIndex })) : { ...option.legend, selected: { ...selected }, scrollDataIndex } }
 }
 
-export function chartNativeLegendScrollIndex(option: EChartsOption): number {
-  const legend = Array.isArray(option.legend) ? option.legend[0] : option.legend
-  return legend && 'scrollDataIndex' in legend && typeof legend.scrollDataIndex === 'number' && Number.isSafeInteger(legend.scrollDataIndex) ? Math.max(0, legend.scrollDataIndex) : 0
+export function chartNativeLegendScrollIndex(option: object): number {
+  const value: unknown = 'legend' in option ? option.legend : undefined
+  const legend = Array.isArray(value) ? value[0] : value
+  return legend && typeof legend === 'object' && 'scrollDataIndex' in legend && typeof legend.scrollDataIndex === 'number' && Number.isSafeInteger(legend.scrollDataIndex) ? Math.max(0, legend.scrollDataIndex) : 0
 }
 
 /** ECharts 6.1's isolated Canvas hit adapter: LegendView tags item groups with

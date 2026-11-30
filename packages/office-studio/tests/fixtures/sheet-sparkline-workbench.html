@@ -1,8 +1,10 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Sparkline Workbench draft fixture</title>
-<style>body{margin:0}#app{height:100vh}.sparkline-fixture-host{height:100%;display:flex;flex-direction:column}.sparkline-fixture-editor{flex:1;min-height:0}</style>
+<style>body{margin:0}#app{height:100vh}.sparkline-fixture-host{height:100%;display:flex;flex-direction:column}.sparkline-fixture-editor{flex:1;min-height:0;display:flex;flex-direction:column}</style>
 </head><body><div id="app"></div>
-<script type="module">
+<style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio.ts'
@@ -120,10 +122,17 @@ function captureAfterClose() {
   if (!callback) throw new Error('No production Modal close callback found')
   const id = `callback-${callbacks.size + 1}`; callbacks.set(id, callback); return id
 }
-window.sparklineFixture = { state, mount, point, pixels, captureCallback, captureAfterClose,
+const readyFixture = { state, mount, point, pixels, captureCallback, captureAfterClose,
   async callback(id, value) { const callback = callbacks.get(id); if (!callback) throw new Error('No retained callback'); callback(value); await settled(); return state() },
   async openPanel(ranges = ['G1']) { controlled.value = { open: true, workbookId: model().id, sheetId: model().activeSheetId, ranges: [...ranges] }; await settled(); return state() },
   async select(ranges) { sheet().setActiveRangeList(ranges.map(range => sheet().getRange(range))); await settled(); return state() },
+  async selectAxis(kind) {
+    const current = model().sheets.find(candidate => candidate.id === model().activeSheetId)
+    const range = kind === 'row' ? { startRow: 0, endRow: 0, startCol: 0, endCol: current.columnCount - 1, rangeType: 1 }
+      : { startRow: 0, endRow: current.rowCount - 1, startCol: 6, endCol: 6, rangeType: 2 }
+    studio().setSelections(model().id, current.id, [range], { primary: { row: 0, column: 6 } })
+    await settled(); return state()
+  },
   async mutate(request) { sheet().applySparklineMutation(request); await settled(); return state() },
   async editCell(address, value, id = 'data') { book().getSheetBySheetId(id).getRange(address).setValue(value); await settled(); return state() },
   async switchSheet(id) { book().setActiveSheet(id); await settled(); return state() },
@@ -138,4 +147,5 @@ window.sparklineFixture = { state, mount, point, pixels, captureCallback, captur
   async dispose() { await release(); callbacks.clear() },
 }
 await mount()
+window.sparklineFixture = readyFixture
 </script></body></html>

@@ -9,6 +9,7 @@ import { chartHeatmapPointStyle } from './chart-derived'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import { definedChartStyleFields } from './chart-options'
 import { chartTitleGeometry } from './chart-titles'
+import { chartCanvasSeriesBindings, tagChartCanvasElementCommands } from './chart-element-interaction'
 import { chartHeatmapBoundaryText, chartHeatmapCellRect, chartHeatmapFieldNames, chartHeatmapLabelAnchor,
   chartHeatmapLabelText, chartHeatmapLegendBand, chartHeatmapRatioColor, chartHeatmapValueVisible, resolveChartHeatmapLabel,
   type ChartHeatmapScale } from './chart-heatmap'
@@ -61,17 +62,22 @@ export function drawChartHeatmapAxes(commands: DrawCommand[], data: ChartData, c
 
 export function drawChartHeatmapCells(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput,
   layout: ChartLayout, color: string, palette: readonly string[], scale: ChartHeatmapScale): void {
+  const bindings = chartCanvasSeriesBindings(data, chart.options)
   data.series.forEach((series, seriesPosition) => series.values.forEach((value, categoryIndex) => {
     if (value === null || !chartHeatmapValueVisible(scale, value)) return
     const rect = chartHeatmapCellRect(data, chart, layout.plot, seriesPosition, categoryIndex)
     if (!rect) return
     const style = chartHeatmapPointStyle(chart, series.field, seriesPosition, categoryIndex, value, scale.extent, palette, series.sourceName ?? series.name, scale)
+    const binding = bindings[seriesPosition], first = commands.length
     chartRect(commands, rect, chartColorOpacity(style.color!, style.fillOpacity ?? 1), style.border, layout.plot, chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1))
+    tagChartCanvasElementCommands(commands, first, binding ? { kind: 'dataPoint', binding, dataIndex: categoryIndex } : undefined)
     const label = resolveChartHeatmapLabel(chart, style.label, color)
     const text = chartHeatmapLabelText(value, series.formattedValues?.[categoryIndex], label)
     if (label.visible && text) {
+      const labelStart = commands.length
       const { nativePosition: _nativePosition, ...anchor } = chartHeatmapLabelAnchor(rect, label)
       commands.push({ kind: 'text', ...anchor, text, font: chartFont(label, 12), color: label.color!, maxWidth: Math.max(1, rect.width - 4), clip: layout.frame })
+      tagChartCanvasElementCommands(commands, labelStart, binding ? { kind: 'dataLabel', binding, dataIndex: categoryIndex } : undefined)
     }
   }))
 }

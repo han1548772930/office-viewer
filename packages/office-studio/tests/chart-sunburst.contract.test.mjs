@@ -72,7 +72,7 @@ test('default labels and direct center fonts preserve legacy snapshot font inher
 test('only category/value flags render complete strings, with residual, empty-mask and four-percent visibility rules', () => {
   const { data } = sunburstFixture(), roots = chartSunburstRenderNodes(data.hierarchy), north = roots[0]
   assert.equal(chartSunburstLabelText(north, { contentType: 10, format: '0.0' }), 'North\n13.0')
-  assert.equal(chartSunburstLabelText(north, { contentType: 31 }), 'North\n13')
+  assert.equal(chartSunburstLabelText(north, { contentType: 30 }), 'North\n13')
   assert.equal(chartSunburstLabelText(north, { contentType: 0 }), '')
   const residual = roots[1].children.find(node => node.isSunburstResidual)
   assert.equal(chartSunburstLabelText(residual, { contentType: 10 }), ''); assert.equal(chartSunburstLabelVisible(residual, 22, {}), false)
@@ -147,10 +147,10 @@ test('native tooltip reports semantic signed parents, positive own residual valu
 })
 
 test('center/node conditional controls and independent resets publish one isolated chart draft', () => {
-  const { workbook, chart } = sunburstFixture({ sunburst: { label: { visible: true, contentType: 27, position: 'outside', format: '0.0' }, centerLabel: { visible: true, fontSize: 22 } } })
+  const { workbook, chart } = sunburstFixture({ sunburst: { label: { visible: true, contentType: 26, position: 'outside', format: '0.0' }, centerLabel: { visible: true, fontSize: 22 } } })
   const before = json(chart), draft = createChartSettingsDraft(chart), nodes = chartSunburstNodeLabelControls(), centers = chartSunburstCenterLabelControls()
   assert.deepEqual(control(nodes, 'sunburst.label.contentType').choices.map(choice => choice.value), ['category', 'value'])
-  control(nodes, 'sunburst.label.contentType').write(draft.config, ['category']); assert.equal(draft.config.options.sunburst.label.contentType, 19)
+  control(nodes, 'sunburst.label.contentType').write(draft.config, ['category']); assert.equal(draft.config.options.sunburst.label.contentType, 18)
   assert.equal(control(nodes, 'sunburst.label.format').visible(draft.config), false)
   control(nodes, 'sunburst.label.position').write(draft.config, 'auto'); assert.equal(draft.config.options.sunburst.label.position, undefined)
   control(centers, 'sunburst.centerLabel.fontSize').write(draft.config, 24)

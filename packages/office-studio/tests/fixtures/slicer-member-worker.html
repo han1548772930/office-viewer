@@ -3,7 +3,9 @@
   <head><meta charset="UTF-8"><title>Slicer member real Worker fixture</title></head>
   <body>
     <main id="status">loading</main>
-    <script type="module">
+    <style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
       import { createSlicerMemberWorkerRuntime } from './slicer-member-worker-runtime.mjs'
       window.slicerMemberWorkerFixture = createSlicerMemberWorkerRuntime()
       document.querySelector('#status').textContent = 'ready'

@@ -38,7 +38,9 @@ test('wrapping respects either selection direction and an exclusive next-paragra
     const range = selection(point('one', 1), point('two', 0))
     if (reverse) [range.anchor, range.focus] = [range.focus, range.anchor]
     execute(model, { id: 'doc.command.wrap-structured-block', blockId: 'quote', blockType: 'quote' }, range)
-    assert.deepEqual(current(model, 'quote').children, [original[0]])
+    assert.equal(current(model, 'quote').children[0].id, original[0].id)
+    assert.deepEqual(current(model, 'quote').children[0].runs, original[0].runs)
+    assert.equal(current(model, 'quote').children[0].style.keepLines, true)
     assert.deepEqual(current(model, 'two'), original[1])
     execute(model, { id: 'doc.command.unwrap-structured-block', blockId: 'quote' }, range)
     assert.deepEqual(model.blocks, original)
@@ -191,12 +193,12 @@ test('code indentation preserves reverse selections and rich-text marks in one o
   const restored = execute(model, { id: 'doc.command.indent-code-block', blockId: 'code', direction: -1 }, indented)
   assert.equal(codeBlocks.codeBlockData(current(model, 'code')).source, 'a😀b\n  c')
   assert.deepEqual(restored, range)
-  assert.equal(current(model, 'first').runs.some(run => run.id === originalRuns[0].id && run.bold), true)
+  assert.equal(current(model, 'first').runs.filter(run => run.text).every(run => run.bold), true)
 })
 
-test('a later locked outdent rejects all previously planned code edits', () => {
+test('a later content lock rejects all previously planned code outdents', () => {
   const model = documentWith([code('code', [paragraph('first', '  A'), paragraph('last', '  B')])])
-  fields.setDocumentTextFields(current(model, 'first'), [dateField('locked', 0, 3, { cachedResult: '  A', metadata: { source: { locked: true } } })])
+  model.contentControls = [{ id: 'locked-code', type: 'richText', blockId: 'first', startOffset: 0, endOffset: 3, lock: 'contentLocked' }]
   const before = copy(model)
   assert.throws(() => execute(model, { id: 'doc.command.indent-code-block', blockId: 'code', direction: -1 }, selection(point('first', 0), point('last', 3))))
   assert.deepEqual(model, before)

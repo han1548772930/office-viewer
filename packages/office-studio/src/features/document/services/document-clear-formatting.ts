@@ -137,6 +137,10 @@ function clearedRun(run: DocumentRun, defaults: DocumentDefaultStyle['text'], di
   if (run.eastAsiaFontFamily === undefined && next.eastAsiaFontFamily === next.fontFamily) delete next.eastAsiaFontFamily
   if (!defaults.verticalAlign || defaults.verticalAlign === 'baseline') delete next.verticalAlign
   if (!defaults.highlight) delete next.highlight
+  const appearance = ['fontFamily', 'eastAsiaFontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'highlight', 'verticalAlign'] as const
+  const legacyAppearance = run.metadata && appearance.some(key => Object.hasOwn(run.metadata!, key))
+  if (!disableCodeSyntax && !legacyAppearance && (!run.metadata || !hasStorySourceFormat(run.metadata) || run.metadata.officeStoryTextFormatCleared === true)
+    && appearance.every(key => run[key] === next[key])) return run
   // Parser provenance and entities stay intact; direct legacy appearance must
   // not restore highlighting or vertical alignment on save and reopen.
   if (run.metadata) {
@@ -186,7 +190,7 @@ export function applyDocumentClearFormatting(model: DocumentModel, range: Docume
     block.level = 0
     clearBlockNumbering(block)
     delete block.checklist
-    delete block.metadata.namedStyleType
+    if (block.metadata.namedStyleType !== 'normal') delete block.metadata.namedStyleType
     delete block.metadata.html
     if (target.row !== undefined) {
       const container = model.blocks.find(candidate => candidate.id === target.blockId)

@@ -33,5 +33,6 @@ export function parseSheetA1Range(value: string, bounds: { rowCount?: number; co
   if (!parsed) throw new RangeError(`A1 范围无效或超出工作表：${value}`)
   const rangeType = /^\$?[1-9]\d*:\$?[1-9]\d*$/.test(reference) ? 1
     : /^\$?[A-Z]+:\$?[A-Z]+$/i.test(reference) ? 2 : undefined
-  return { ...parsed.range, ...(rangeType === undefined ? {} : { rangeType }) }
+  const { rangeType: _parsedType, ...range } = parsed.range
+  return { ...range, ...(rangeType === undefined ? {} : { rangeType }) }
 }

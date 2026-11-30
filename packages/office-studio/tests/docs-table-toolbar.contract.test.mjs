@@ -98,8 +98,8 @@ test('table dropdown opens the source-matched size dialog and inserts the confir
 
   const workbench = readFileSync(new URL('../src/components/DocumentWorkbench.vue', import.meta.url), 'utf8')
   const dialog = readFileSync(new URL('../src/components/document/DocumentTableInsertDialog.vue', import.meta.url), 'utf8')
-  assert.match(workbench, /case 'doc\.operation\.open-table': tableInsertOpen\.value = true/)
-  assert.match(workbench, /DocumentTableInsertDialog v-model:open="tableInsertOpen" @insert=/)
+  assert.match(workbench, /case 'doc\.operation\.open-table':[\s\S]*?tableInsertOpen\.value = true/)
+  assert.match(workbench, /DocumentTableInsertDialog v-model:open="tableInsertOpen"[^>]*@insert=/)
   assert.match(dialog, /reactive\(\{ rows: 3, columns: 5/)
   assert.match(dialog, /<Form :model="form"/)
   assert.match(dialog, /v-model:value="form.rows" :min="1" :max="10000"/)
@@ -181,14 +181,14 @@ test('canonical table creation divides the page content width while legacy inser
   }
 })
 
-test('canonical defaults use the actual insertion target and full section page width across columns and reversed selections', () => {
+test('canonical defaults use the actual insertion target and actual text-column width across sections and reversed selections', () => {
   for (const target of [
-    { options: {}, anchor: 'second-source', focus: 'second-source', width: 510 },
-    { options: { offset: 0 }, anchor: 'second-source', focus: 'second-source', width: 450 },
-    { options: { position: 'documentEnd' }, anchor: 'first-source', focus: 'first-source', width: 510 },
-    { options: { position: 'offset' }, anchor: 'first-source', focus: 'second-source', width: 510 },
-    { options: {}, anchor: 'second-source', focus: 'first-source', width: 450 },
-    { options: { position: 'documentEnd', offset: 0 }, anchor: 'second-source', focus: 'second-source', width: 450 },
+    { options: {}, anchor: 'second-source', focus: 'second-source', width: 240 },
+    { options: { offset: 0 }, anchor: 'second-source', focus: 'second-source', width: 130 },
+    { options: { position: 'documentEnd' }, anchor: 'first-source', focus: 'first-source', width: 240 },
+    { options: { position: 'offset' }, anchor: 'first-source', focus: 'second-source', width: 240 },
+    { options: {}, anchor: 'second-source', focus: 'first-source', width: 130 },
+    { options: { position: 'documentEnd', offset: 0 }, anchor: 'second-source', focus: 'second-source', width: 130 },
   ]) {
     const model = api.createBlankDocument()
     model.page = { ...model.page, width: 540, marginLeft: 90, marginRight: 90 }
@@ -224,14 +224,14 @@ test('canonical defaults preserve explicit column sizes and the existing style p
   }
 })
 
-test('nested canonical tables resolve the containing section without substituting the parent cell width', () => {
+test('nested canonical tables use the actual parent cell content width', () => {
   const { model } = fixture()
   model.page = { ...model.page, width: 540, marginLeft: 90, marginRight: 90 }
   model.blocks.splice(1, 0, { ...models.createParagraph(), id: 'nested-insert-section', type: 'sectionBreak', runs: [],
     sectionBreak: { type: 'nextPage', setup: { width: 600, marginLeft: 30, marginRight: 30, columnCount: 2, columnGap: 30 } } })
   const result = commands.executeDocumentCommand(model, selection(model), { id: 'doc.command.create-table', rowCount: 1, colCount: 3 })
   const table = models.tableForBlock(models.findDocumentBlock(model, result.focus.blockId))
-  assert.deepEqual(table.columnWidths, [180, 180, 180]); assert.equal(table.style.width, 540)
+  assert.deepEqual(table.columnWidths, [28, 28, 28]); assert.equal(table.style.width, 84)
   assert.deepEqual(currentTable(model).columnWidths, [100, 200, 300])
 })
 
@@ -251,7 +251,7 @@ test('registered create-table envelopes insert one real 21 by 21 table with one 
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
   assert.equal(document.redo(), true)
   const saved = document.save(), reopened = openInsertionDocument(api.cloneModel(saved)).document
-  assert.deepEqual(models.tableForBlock(reopened.getModel().blocks.find(candidate => candidate.id === block.id)), table)
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.getSnapshot().body)), JSON.parse(JSON.stringify(saved.body)))
 })
 
 test('flat create-table uses the current input selection and publishes one content transaction', () => {
@@ -267,7 +267,7 @@ test('flat create-table uses the current input selection and publishes one conte
   assert.deepEqual(events, ['doc.command.create-table']); assert.equal(studio.editor.history.units[document.id].undo.length, 1)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before); assert.equal(document.redo(), true)
   const saved = document.save(), reopened = openInsertionDocument(api.cloneModel(saved)).document
-  assert.deepEqual(reopened.getModel().blocks, saved.blocks)
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.getSnapshot().body)), JSON.parse(JSON.stringify(saved.body)))
 })
 
 test('invalid or unrepresentable public table sizes reject flat and envelope commands without publishing content or history', () => {
@@ -325,7 +325,8 @@ test('flat and envelope table creation keep a footnote block host through histor
     assert.deepEqual(events, ['doc.command.create-table']); assert.equal(studio.editor.history.units[document.id].undo.length, 1)
     assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before); assert.equal(document.redo(), true)
     const saved = document.save(), reopened = openInsertionDocument(api.cloneModel(saved)).document
-    assert.deepEqual(reopened.getModel().footnotes.note.content.blocks, saved.footnotes.note.content.blocks)
+    assert.equal(reopened.getSnapshot().footnotes.note.body.dataStream, saved.footnotes.note.body.dataStream)
+    assert.deepEqual(tablePersistence(reopened.getModel().footnotes.note.content.blocks.find(block => block.type === 'table').metadata.table), tablePersistence(document.getModel().footnotes.note.content.blocks.find(block => block.type === 'table').metadata.table))
   }
 })
 
@@ -337,7 +338,7 @@ test('emoji and symbol selectors render inside toolbar popovers and insert throu
   const symbol = items.find((item) => item.id === 'doc-symbol')
   assert.equal(emoji.type, 'menu')
   assert.equal(emoji.popupProps.mode, 'emoji')
-  assert.equal(emoji.popupCommandId, 'doc.command.insert-character')
+  assert.equal(emoji.popupCommandId, 'doc.command.insert-special-character')
   assert.equal(symbol.type, 'menu')
   assert.equal(symbol.popupProps.mode, 'symbol')
 
@@ -347,7 +348,7 @@ test('emoji and symbol selectors render inside toolbar popovers and insert throu
   assert.doesNotMatch(picker, /<Modal/)
   assert.match(ribbonItem, /item\.popupComponent/)
   assert.match(ribbonItem, /:destroy-on-hidden="!item\.popupComponent"/)
-  assert.match(workbench, /case 'doc\.command\.insert-character':[\s\S]*?insertCharacter\(params\)/)
+  assert.match(workbench, /const specialCharacter = id === 'doc\.command\.insert-special-character'/)
 })
 
 test('document ribbon groups follow the fixed Home, Insert, and View ordering', () => {
@@ -357,7 +358,7 @@ test('document ribbon groups follow the fixed Home, Insert, and View ordering', 
   const insert = tabs.find((tab) => tab.id === 'insert')
   const view = tabs.find((tab) => tab.id === 'view')
   assert.deepEqual(home.groups.map((group) => group.id), ['doc-history', 'doc-format', 'doc-layout', 'doc-others', 'doc-layout-extensions', 'doc-home-extensions'])
-  assert.deepEqual(insert.groups.map((group) => group.id), ['doc-insert-media', 'doc-insert-cell', 'doc-insert-extensions'])
+  assert.deepEqual(insert.groups.map((group) => group.id), ['doc-insert-media', 'doc-insert-cell', 'doc-insert-structured-blocks', 'doc-insert-extensions'])
   assert.deepEqual(view.groups.map((group) => group.id), ['doc-display'])
   assert.ok(home.groups.find((group) => group.id === 'doc-others').items.some((item) => item.id === 'doc-find'))
   assert.equal(home.groups[1].items.some((item) => item.id === 'doc-find'), false)
@@ -620,7 +621,8 @@ test('a structural action is one document-history item and survives save snapsho
   editor.redo()
   const studio = new api.OfficeStudio({ document: JSON.parse(JSON.stringify(editor.document.model)) })
   const snapshot = api.FOffice.newAPI(studio).getActiveDocument().save()
-  assert.equal(models.tableForBlock(snapshot.blocks[1]).rows[0].cells.length, 4)
+  const reopened = new api.OfficeStudio({ document: snapshot }); studios.add(reopened)
+  assert.equal(models.tableForBlock(reopened.getDocumentModel(reopened.activeDocumentId).blocks[1]).rows[0].cells.length, 4)
   studio.dispose()
 })
 
@@ -648,24 +650,24 @@ test('the ribbon exposes clipboard modes, real character pickers, and only suppo
   assert.deepEqual(paste.children.map(item => [item.commandId, item.params]), ['source', 'destination', 'text'].map(value => ['doc.command.paste-special', { value }]))
   assert.equal(items.find((item) => item.id === 'doc-symbol').params, 'symbol')
   assert.equal(items.find((item) => item.id === 'doc-emoji').params, 'emoji')
-  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['text', 'richText', 'checkbox', 'date', 'dropDownList', 'comboBox'])
+  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['richText', 'text', 'picture', 'checkbox', 'comboBox', 'dropDownList', 'date', 'repeatingSection', 'group', 'docPartObj'])
 })
 
 test('font and background colors use separate stateful swatch menus with independent reset commands', () => {
-  const state = { marks: { color: '#dc2626', highlight: '#fef3c7' }, mixedMarks: [], paragraph: { align: 'left', indent: 0 }, hasSelection: true }
+  const state = { marks: { color: '#c81e1e', highlight: '#fff4b9' }, mixedMarks: [], paragraph: { align: 'left', indent: 0 }, hasSelection: true }
   const items = ribbon.createDocumentRibbon({ state, canUndo: false, canRedo: false, outline: false, focus: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: false })
     .flatMap((tab) => tab.groups.flatMap((group) => group.items))
   const font = items.find((item) => item.id === 'doc-text-color')
   const background = items.find((item) => item.id === 'doc-highlight')
-  assert.equal(font.type, 'menu')
-  assert.equal(background.type, 'menu')
-  assert.equal(font.children.find((item) => item.swatch === '#dc2626').activated, true)
-  assert.equal(background.children.find((item) => item.swatch === '#fef3c7').activated, true)
+  assert.equal(font.type, 'split')
+  assert.equal(background.type, 'split')
+  assert.equal(font.children.find((item) => item.swatch === '#c81e1e').activated, true)
+  assert.equal(background.children.find((item) => item.swatch === '#fff4b9').activated, true)
   assert.deepEqual(ribbon.documentCommandFromRibbon(font.children.find((item) => item.id === 'doc-text-color-reset').commandId, font.children.find((item) => item.id === 'doc-text-color-reset').params), {
     id: 'doc.command.format-text', patch: { color: '#1f2937' },
   })
   assert.deepEqual(ribbon.documentCommandFromRibbon(background.children.find((item) => item.id === 'doc-highlight-reset').commandId, background.children.find((item) => item.id === 'doc-highlight-reset').params), {
-    id: 'doc.command.format-text', patch: { highlight: '' },
+    id: 'doc.command.format-text', patch: { highlight: '#315bc2' },
   })
 })
 
@@ -683,3 +685,10 @@ test('clipboard reads preserve HTML when available and fall back to the plain-te
   assert.deepEqual(clipboard.documentPasteCommand({ text: 'Plain' }, true), { id: 'doc.command.insert-text', text: 'Plain' })
   assert.equal(clipboard.documentPasteCommand({ text: '' }, true), undefined)
 })
+
+function tablePersistence(table) {
+  return { columnWidths: table.columnWidths, style: { align: 'left', borders: {}, indent: 0, ...Object.fromEntries(Object.entries(table.style).filter(([key]) => key !== 'univerBodyTableSource')) }, headerRowCount: table.headerRowCount, titleRow: table.titleRow,
+    rows: table.rows.map(row => ({ id: row.id, height: row.height, heightRule: row.heightRule, allowSplit: row.allowSplit ?? true,
+      cells: row.cells.map(cell => ({ id: cell.id, rowSpan: cell.rowSpan, colSpan: cell.colSpan, style: Object.fromEntries(Object.entries(cell.style).filter(([key]) => key !== 'univerBodyCellSource')),
+        blocks: cell.blocks.map(block => ({ id: block.id, type: block.type, level: block.level, text: models.runText(block.runs), style: { hanging: 0, indentEnd: 0, indentFirstLine: 0, indentStart: 0, spacingRule: 'auto', ...block.style } })) })) })) }
+}

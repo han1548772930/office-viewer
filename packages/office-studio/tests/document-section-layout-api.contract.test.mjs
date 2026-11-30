@@ -20,7 +20,7 @@ beforeAll(async () => {
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const measurer = { measure: text => Array.from(text).length * 10 }
 const range = blockId => ({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } })
 const history = (studio, id) => ({ undo: studio.editor.history.units[id]?.undo.length ?? 0, redo: studio.editor.history.units[id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(id) })
@@ -88,7 +88,7 @@ test('invalid effective geometry, permission denial and canceled commands publis
     assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
   }
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.set-section-setup') event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.set-section-setup', sectionId, patch: { columnCount: 2 } }, body))
+  assert.equal(document.executeCommand({ id: 'doc.command.set-section-setup', sectionId, patch: { columnCount: 2 } }, body).changed, false)
   cancel.dispose()
   assert.deepEqual(document.getModel(), before)
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
@@ -201,7 +201,7 @@ test('invalid, canceled and stale page requests leave the target page and its co
   assert.throws(() => document.executeCommand({ ...request, marginLeft: 250, marginRight: 250 }, body))
   assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id).undo, 0)
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === request.id) event.cancel = true })
-  assert.throws(() => document.executeCommand(request, body), /canceled/)
+  assert.equal((document.executeCommand(request, body)).changed, false)
   cancel.dispose()
   assert.deepEqual(document.getModel(), before); assert.equal(history(studio, document.id).undo, 0)
   const revision = document.getModelRevision(), generation = document.getHistoryGeneration()
@@ -223,7 +223,7 @@ test('page setup after auxiliary and checked story input preserves the active in
   const auxiliary = open(sourceModel('page-setup-note-input')), paragraph = { ...docModel.createParagraph('Note'), id: 'page-note-p' }
   const noteId = auxiliary.document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [paragraph], runs: [], paragraphs: [], metadata: {} }))
   assert.ok(noteId)
-  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(paragraph.id)
+  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(docModel.textTargets(auxiliary.document.getSegmentModel(noteId))[0].blockId)
   auxiliary.document.setInputSelection(caret, undefined, host)
   auxiliary.document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true }, host }, caret)
   const input = auxiliary.document.executeCommand({ id: 'doc.command.insert-text', text: '中', host }, caret)
@@ -259,7 +259,7 @@ test('flat explicit body coordinates cannot inherit an active footnote host, whi
     const { studio, document, body } = open(sourceModel('flat-page-host-' + explicitBody))
     const paragraph = { ...docModel.createParagraph('Note text'), id: 'flat-page-note-p' }
     const noteId = document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [paragraph], runs: [], paragraphs: [], metadata: {} }))
-    const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(paragraph.id)
+    const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(docModel.textTargets(document.getSegmentModel(noteId))[0].blockId)
     document.setInputSelection(caret, undefined, host)
     document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true }, host }, caret)
     const state = copy(document.getInputState()), before = copy(document.getModel()), depth = history(studio, document.id).undo
@@ -280,7 +280,7 @@ test('flat explicit host coordinates remain independent of the current body sele
   const { studio, document, body } = open(sourceModel('flat-page-explicit-host'))
   const paragraph = { ...docModel.createParagraph('Auxiliary'), id: 'flat-page-host-p' }
   const noteId = document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [paragraph], runs: [], paragraphs: [], metadata: {} }))
-  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(paragraph.id)
+  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(docModel.textTargets(document.getSegmentModel(noteId))[0].blockId)
   document.setInputSelection(body)
   const before = copy(document.getModel()), depth = history(studio, document.id).undo, { id, ...params } = pageCommand({ ...before.page, width: 500 })
   assert.equal(studio.executeCommandSync(id, { ...params, host, selection: caret }), true)
@@ -320,7 +320,7 @@ test('page setup with an emptied auxiliary block host preserves nonempty stale c
   const { studio, document } = open(sourceModel('page-empty-auxiliary'))
   const paragraph = { ...docModel.createParagraph('Removed note paragraph'), id: 'page-empty-note-p' }
   const noteId = document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [paragraph], runs: [], paragraphs: [], metadata: {} }))
-  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(paragraph.id)
+  const host = { kind: 'note', noteKind: 'footnote', noteId }, caret = range(docModel.textTargets(document.getSegmentModel(noteId))[0].blockId)
   document.setInputSelection(caret, undefined, host)
   document.mutate('Empty auxiliary content', 'page-test-empty-note', model => {
     model.footnotes[noteId] = { ...model.footnotes[noteId], text: '', content: { blocks: [], runs: [], paragraphs: [], metadata: {} } }
@@ -329,7 +329,8 @@ test('page setup with an emptied auxiliary block host preserves nonempty stale c
   assert.equal(state.valid, false); assert.deepEqual(state.location.selection, caret)
   const published = []
   const subscription = document.onInputStateChanged(event => published.push(copy(event)))
-  const result = document.executeCommand({ ...pageCommand({ ...before.page, width: 500 }), host }, caret)
+  const result = studio.executeCommandSync('docs.command.page-setup', { unitId: document.id,
+    command: pageCommand({ ...before.page, width: 500 }), selection: caret, selectionHost: host })
   subscription.dispose()
   assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false)
   assert.ok(result.selection.anchor.blockId); assert.ok(result.selection.focus.blockId)

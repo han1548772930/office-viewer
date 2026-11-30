@@ -62,7 +62,11 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
 /** Decorations use the same block kernel, without creating an ordinary note host. */
 export class DocumentNoteDecorationLayout {
   private readonly cache = new Map<string, LayoutNoteDecoration | undefined>()
-  constructor(private readonly model: DocumentModel, private readonly measurer: LayoutMeasurer) {}
+  private readonly model: DocumentModel;
+  private readonly measurer: LayoutMeasurer;
+  constructor(model: DocumentModel, measurer: LayoutMeasurer) {
+    this.model = model; this.measurer = measurer;
+    }
 
   private content(kind: DocumentNoteKind, decoration: DocumentNoteDecorationKind): DocumentStoryContent | undefined {
     return this.model.noteSettings?.[kind]?.[decoration] ?? defaultDocumentNoteDecoration(this.model, kind, decoration)
@@ -171,9 +175,10 @@ export function documentFlowContentFragments(result: DocumentLayout, flow: Docum
 }
 
 /** Ordinary notes reuse the same host geometry as explicit independent inspection pages. */
-export function documentNoteContentFragments(result: DocumentLayout, flow: DocumentSectionFlow, label: DocumentNoteLabel): LayoutAuxiliaryContent[] {
+export function documentNoteContentFragments(result: DocumentLayout, flow: DocumentSectionFlow, label: DocumentNoteLabel,
+  sectionId = label.reference.sectionId): LayoutAuxiliaryContent[] {
   return documentFlowContentFragments(result, flow,
-    { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id }, label.reference.sectionId)
+    { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id }, sectionId)
 }
 
 export function translateDocumentNoteContent(content: LayoutAuxiliaryContent, dy: number, bounds?: LayoutRect): LayoutAuxiliaryContent {

@@ -180,6 +180,16 @@ test('two authenticated browser clients rebase offline cells through a row inser
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
       return plugin.state.blockedViews[unit]
     }), { timeout: 15_000 }).toBe(true)
+    // A browser owner holds its durable queue's Web Lock until it closes.
+    // Restart the owner as a new page after releasing that existing owner.
+    await owner.evaluate(async () => {
+      const { plugin, unit, studio } = (window as TestWindow).officeCollaborationClient!
+      const session = plugin.session(unit)!
+      plugin.dispose()
+      await session.drained()
+      studio.dispose()
+    })
+    await owner.close()
     await finish(server)
     await start()
     const reconnected = await ownerContext.newPage()

@@ -48,13 +48,18 @@ function bindLayout(studio, document, options = {}) {
     return snapshot
   }
   const handle = document.bindTocLayout({ read: () => snapshot, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) } })
+  const changed = studio.events.addEvent('DocumentInputStateChanged', event => {
+    if (event.unitId === document.id && options.autoPublish !== false) queueMicrotask(() => {
+      if (!studio.isDisposed && handle.isCurrent() && snapshot?.modelRevision !== document.getModelRevision()) publish()
+    })
+  })
   const subscription = studio.events.addEvent('CommandExecuted', event => {
     if (event.unitId === document.id && ['doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents'].includes(event.id)
-      && options.autoPublish !== false) queueMicrotask(() => { if (!studio.isDisposed && handle.isCurrent()) publish() })
+      && options.autoPublish !== false) queueMicrotask(() => { if (!studio.isDisposed && handle.isCurrent() && snapshot?.modelRevision !== document.getModelRevision()) publish() })
   })
   publish({ complete: options.complete !== false })
   return { publish, invalidateFont: () => { fontVersion++; publish({ complete: false }) }, read: () => snapshot,
-    listenerCount: () => listeners.size, dispose: () => { subscription.dispose(); handle.dispose() } }
+    listenerCount: () => listeners.size, dispose: () => { changed.dispose(); subscription.dispose(); handle.dispose() } }
 }
 
 test('registered insertion and Facade execution produce one isolated content transaction, undo, redo and public snapshot reopening', () => {
@@ -83,7 +88,7 @@ test('registered insertion and Facade execution produce one isolated content tra
 test('BeforeCommand cancellation and navigation before insertion preserve the source, input and history', () => {
   const { studio, document } = fixture(), before = copy(document.getModel()), input = copy(document.getInputState())
   const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === insert().id) event.cancel = true })
-  assert.throws(() => document.executeCommand(insert(), selection(4)), /canceled/)
+  assert.equal(document.executeCommand(insert(), selection(4)).changed, false)
   assert.deepEqual(document.getInputState(), input)
   assert.deepEqual(document.getModel(), before)
   cancellation.dispose()
@@ -366,7 +371,7 @@ test('manual typed updates keep the fixed three-pass total and amend only their 
   renderer.dispose()
 })
 
-test('an explicit range can update without inventing an input session', async () => {
+test('an explicit range update establishes its real resulting input session', async () => {
   const first = fixture()
   first.document.executeCommand(insert(), selection(4))
   const source = copy(first.document.getModel())
@@ -375,7 +380,9 @@ test('an explicit range can update without inventing an input session', async ()
   const rangeId = fields.documentTextFieldRanges(document.getModel()).find(range => range.field.field === 'TOC').field.id
   assert.equal(document.getInputState(), undefined)
   assert.equal(await studio.executeCommand('doc.command.update-table-of-contents', { rangeId }), true)
-  assert.equal(document.getInputState(), undefined)
+  assert.equal(document.getInputState().valid, true)
+  assert.equal(document.getInputState().modelRevision, document.getModelRevision())
+  assert.equal(document.getInputState().location.kind, 'body')
   assert.equal(fields.documentTextFieldRanges(document.getModel()).find(range => range.field.field === 'PAGEREF').field.cachedResult, '1')
   assert.equal(history(studio, document.id).undo, 1)
   renderer.dispose()
@@ -388,7 +395,7 @@ test.each(['doc.command.update-table-of-contents', 'doc.command.delete-table-of-
   const renderer = bindLayout(studio, document), before = copy(document.getModel()), oldDepth = history(studio, document.id)
   await assert.rejects(studio.executeCommand(commandId, { rangeId, expectedRevision: document.getModelRevision() + 1 }))
   const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commandId) event.cancel = true })
-  await assert.rejects(studio.executeCommand(commandId, { rangeId }), /canceled/)
+  assert.equal(await studio.executeCommand(commandId, { rangeId }), false)
   cancellation.dispose()
   assert.deepEqual(document.getModel(), before)
   assert.deepEqual(history(studio, document.id), oldDepth)

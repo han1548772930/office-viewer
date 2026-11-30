@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { Alert, Button, ColorPicker, Form, FormItem, Input, InputNumber, Select, Tooltip, theme } from 'antdv-next'
 import { Bold, Italic, RotateCcw, X } from 'lucide-vue-next'
 import type { InputTextAreaRef } from 'antdv-next'
@@ -13,6 +13,7 @@ const props = defineProps<{
   apply: (patch: ChartTitleObjectSpec) => Promise<void>
 }>()
 const emit = defineEmits<{ close: [] }>()
+const fieldId = `chart-title-${useId()}`
 const root = ref<HTMLElement | null>(null)
 const input = ref<InputTextAreaRef | null>(null)
 const text = ref(props.chart[props.kind] ?? '')
@@ -137,7 +138,7 @@ defineExpose({ focusText })
 <template>
   <section ref="root" class="chart-title-float-menu" :style="menuStyle" :aria-label="kind === 'title' ? '图表标题浮动工具栏' : '图表副标题浮动工具栏'"
     :data-title-kind="kind" @pointerdown.stop @click.stop @keydown="menuKeyDown">
-    <Form layout="vertical" size="small" :disabled="disabled || saving" @finish="applyStyle()">
+    <Form :model="{ text, ...numericDraft }" layout="vertical" size="small" :disabled="disabled || saving" @finish="applyStyle()">
       <div class="chart-title-text-row">
         <FormItem :label="kind === 'title' ? '图表标题' : '副标题'" class="chart-title-text-field">
           <Input.TextArea ref="input" v-model:value="text" :maxlength="100000" :auto-size="{ minRows: 1, maxRows: 3 }" :change-on-composing="true"
@@ -149,8 +150,8 @@ defineExpose({ focusText })
         </Tooltip>
       </div>
       <div class="chart-title-format-row">
-        <FormItem v-if="kind === 'title'" label="位置">
-          <Select :value="position" :options="positions" :disabled="unavailable" :get-popup-container="popupContainer" aria-label="标题位置" @update:value="setPosition" />
+        <FormItem v-if="kind === 'title'" label="标题位置" :html-for="`${fieldId}-position`">
+          <Select :id="`${fieldId}-position`" :value="position" :options="positions" :disabled="unavailable" :get-popup-container="popupContainer" aria-label="标题位置" @update:value="setPosition" />
         </FormItem>
         <FormItem label="字号">
           <InputNumber :value="numericDraft.fontSize" :min="1" :max="256" :disabled="unavailable" aria-label="标题字号" @update:value="setNumber('fontSize', $event)"
@@ -161,8 +162,8 @@ defineExpose({ focusText })
           <ColorPicker :value="colorDraft" value-format="rgb" format="hex" allow-clear :disabled="unavailable" :get-popup-container="popupContainer"
             aria-label="标题文字颜色" @update:value="setColor" @change-complete="applyStyle()" @clear="clearColor" />
         </FormItem>
-        <FormItem v-if="kind === 'title'" label="对齐">
-          <Select :value="style?.alignment ?? 'center'" :options="alignments" :disabled="unavailable" :get-popup-container="popupContainer" aria-label="标题对齐" @update:value="setAlignment" />
+        <FormItem v-if="kind === 'title'" label="标题对齐" :html-for="`${fieldId}-alignment`">
+          <Select :id="`${fieldId}-alignment`" :value="style?.alignment ?? 'center'" :options="alignments" :disabled="unavailable" :get-popup-container="popupContainer" aria-label="标题对齐" @update:value="setAlignment" />
         </FormItem>
         <FormItem label="字体">
           <Tooltip title="粗体"><Button :type="font.bold ? 'primary' : 'text'" :aria-pressed="!!font.bold" aria-label="标题粗体" :disabled="unavailable" @click="applyStyle({ bold: !font.bold })"><Bold :size="14" /></Button></Tooltip>

@@ -3,9 +3,7 @@ import type { ApiSheetSelection, Disposable } from './events.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
 import { resolveSheetRangeCommandTarget } from './sheet-range-editor-commands.ts'
-import { assertSheetCellShiftConfirmationAllowed, planWorkbookCellShiftCommand, SHEET_CELL_SHIFT_COMMAND_IDS, SHEET_CELL_SHIFT_CONFIRM_COMMANDS,
-  sheetCellShiftCommandInput, sheetCellShiftCommandRange, sheetCellShiftDirectionForCommand, sheetCellShiftEdit,
-  type SheetCellShiftCommandInput } from '../features/sheet-workbench/sheet-cell-shift-command.ts'
+import { assertSheetCellShiftConfirmationAllowed, planWorkbookCellShiftCommand, SHEET_CELL_SHIFT_COMMAND_IDS, SHEET_CELL_SHIFT_CONFIRM_COMMANDS, sheetCellShiftCommandInput, sheetCellShiftCommandRange, sheetCellShiftDirectionForCommand, sheetCellShiftEdit } from '../features/sheet-workbench/sheet-cell-shift-command.ts';
 
 export function registerSheetCellShiftCommands(api: OfficeStudio): Disposable {
   const registrations = SHEET_CELL_SHIFT_COMMAND_IDS.map(commandId => api.registerCommand<unknown, boolean>(commandId, params => {

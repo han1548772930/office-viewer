@@ -382,7 +382,7 @@ function locateTarget(model: DocumentModel, point: DocumentPoint): TargetReferen
   const cell = tableForBlock(block)?.rows[point.row]?.cells[point.col ?? 0]
   if (!cell) return undefined
   const targetId = point.cellBlockId ?? documentTableCellBlocks(cell)[0]?.id
-  const container = targetId && findDocumentBlockContainer(model, targetId)
+  const container = targetId ? findDocumentBlockContainer(model, targetId) : undefined
   const index = container?.findIndex(candidate => candidate.id === targetId) ?? -1
   const target = container?.[index]
   return target && container && index >= 0 ? { block: target, container, index } : undefined

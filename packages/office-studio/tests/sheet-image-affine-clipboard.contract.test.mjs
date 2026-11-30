@@ -10,6 +10,7 @@ import { assertSheetImageClipboardEntryGeometry, captureSheetClipboardImages, ca
 import { assertSheetImageObjectClipboard, captureSheetImageObjects, planPasteSheetImageObjects, sheetImageObjectClipboardContent,
   sheetImageObjectClipboardFromHtml, sheetImageObjectPasteRanges } from '../src/features/sheet-images/sheet-image-object-clipboard.ts'
 import { sheetImageFrame } from '../src/features/sheet-images/sheet-image-placement.ts'
+import { SHEET_IMAGE_MAX_COUNT } from '../src/features/sheet-images/sheet-image-model.ts'
 import { transformSheetImagesForGeometryChange } from '../src/features/sheet-images/sheet-image-structure.ts'
 import { sheetImageAffine, sheetImageAt, sheetImageCopy as copy, sheetImageFixture, sheetImagePng } from './fixtures/sheet-image-fixture.mjs'
 
@@ -152,7 +153,9 @@ test('internal author batches reject duplicate identities and an over-limit obje
   const { workbook, sheet } = prepared(), clipboard = captureSheetImageObjects(workbook, sheet, ['a'], 'editor'), duplicate = copy(clipboard)
   duplicate.entries.push(copy(duplicate.entries[0]))
   assert.throws(() => assertSheetImageObjectClipboard(duplicate), /重复/)
-  const tooMany = copy(clipboard); tooMany.entries = Array.from({ length: 1001 }, () => copy(clipboard.entries[0]))
+  const tooMany = copy(clipboard); tooMany.entries = Array.from({ length: SHEET_IMAGE_MAX_COUNT + 1 }, (_, index) => {
+    const entry = copy(clipboard.entries[0]); entry.image.id = `image-${index}`; return entry
+  })
   assert.throws(() => assertSheetImageObjectClipboard(tooMany), /批次数量/)
 })
 

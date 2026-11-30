@@ -121,7 +121,7 @@ export function promoteDocumentRecentSymbol(recents: readonly string[], value: s
 
 export function documentEmojiItem(value: DocumentEmojiVariant, locale?: DocumentEmojiLocaleData, keyPrefix = 'emoji'): DocumentCharacterItem {
   const variants = documentEmojiFamilyVariants(value.emoji)
-  return { key: `${keyPrefix}-${value.emoji}`, value: value.emoji, title: documentLocalizedEmojiTitle(value, locale),
+  return { key: `${keyPrefix}-${documentEmojiFamilyKey(value.emoji)}`, value: value.emoji, title: documentLocalizedEmojiTitle(value, locale),
     familyKey: documentEmojiFamilyKey(value.emoji), ...(variants.length > 1 ? { variants } : {}) }
 }
 export function documentEmojiSections(locale: DocumentCharacterLocale, recents: readonly string[], tone: DocumentEmojiSkinTone,

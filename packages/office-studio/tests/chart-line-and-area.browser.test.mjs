@@ -10,7 +10,7 @@ let server, browser, context, page, baseURL
 const errors = [], sample = [['Label', 'Value'], ['A', 9], ['B', 2], ['C', 8]]
 const style = { autoGradientFill: false, allSeriesStyle: { color: '#123456', border: { width: 7 }, point: { shape: 'none' } } }
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-line-and-area.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -109,7 +109,7 @@ test('empty-value Ant choices draw Break/Link/Zero correctly and Scatter exposes
   const before = await state(); await route()
   for (const [strategy, label, count] of [['break', '断开', 12], ['link', '连接', 24], ['zero', '按零值', 36]]) {
     await select('invalidValueStrategy', label); await apply()
-    await page.waitForFunction(strategy => window.chartObjectFixture.state().charts.find(item => item.id === 'native-object').options.invalidValueStrategy === strategy, strategy)
+    await page.waitForFunction(strategy => (window.chartObjectFixture.state().charts.find(item => item.id === 'native-object').options.invalidValueStrategy ?? 'break') === strategy, strategy)
     await frames(); const option = await paint()
     assert.equal(option.series[0].connectNulls, strategy === 'link')
     assert.deepEqual(option.series[0].data.map(datum), strategy === 'zero' ? [9, 0, 2, 8] : [9, null, 2, 8])
@@ -150,7 +150,7 @@ test('the genuine Select popup follows ConfigProvider themes without authoring a
   await expect(popup).toBeVisible(); const dark = await popup.evaluate(node => getComputedStyle(node).backgroundColor)
   assert.notEqual(dark, light); await control.press('Escape'); await expect(control).toBeFocused()
   const after = await state(); assert.deepEqual(after.charts, before.charts); assert.equal(after.history.undo, before.history.undo)
-  await drawer().getByRole('button', { name: '关闭', exact: true }).click()
+  await drawer().locator('.chart-editor-actions').getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
 })
 

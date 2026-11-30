@@ -7,7 +7,10 @@ import { createServer } from 'vite'
 const fixturePath = '/__document-outline-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Document outline interaction fixture</title></head><body>
 <div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, reactive } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { Button, ConfigProvider, theme } from 'antdv-next'
 import DocumentOutline from '/packages/office-studio/src/components/document/DocumentOutline.vue'
 const state = reactive({
@@ -36,7 +39,7 @@ createApp({ render: () => h(ConfigProvider, { theme: { algorithm: state.dark ? t
     onNavigate: (item) => { navigations.push(item.id); state.activeId = item.id },
   }),
   h(Button, { id: 'outside', style: { position: 'absolute', left: '600px', top: '30px' } }, { default: () => '外部按钮' }),
-]) }) }).mount('#app')
+]) }) }).use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server
@@ -46,7 +49,7 @@ let baseURL
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false,
+    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
     root: process.cwd(),
     publicDir: false,
     logLevel: 'error',
@@ -65,7 +68,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0, strictPort: false },
+    server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false },
   })
   await server.listen()
   const address = server.httpServer.address()
@@ -168,9 +171,10 @@ test('the real Ant controls follow ConfigProvider themes and disabled navigation
   await first.focus()
   await page.evaluate(() => window.outlineFixture.disabled(true))
   await expect(first).toBeDisabled()
+  await first.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)))
   const color = await first.evaluate(element => getComputedStyle(element).color)
   await first.hover({ force: true })
-  assert.equal(await first.evaluate(element => getComputedStyle(element).color), color)
+  await expect.poll(() => first.evaluate(element => getComputedStyle(element).color)).toBe(color)
   await first.dispatchEvent('click')
   assert.deepEqual((await page.evaluate(() => window.outlineFixture.snapshot())).navigations, [])
   await page.evaluate(() => { window.outlineFixture.disabled(false); window.outlineFixture.appearance(false) })

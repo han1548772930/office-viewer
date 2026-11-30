@@ -70,28 +70,22 @@ export function evaluateStatisticalFunctions(originalName: string, context: Form
     if (negative) failFormula('#NUM!')
     return weights ? formulaFinite(total / weights) : formulaError('#DIV/0!')
   }
-  if (['AVERAGEA', 'MAXA', 'MINA', 'VARA', 'VARPA', 'STDEVA', 'STDEVPA', 'VAR.S', 'VAR.P', 'STDEV.S', 'STDEV.P', 'KURT', 'SKEW', 'SKEW.P', 'TRIMMEAN', 'MODE.MULT', 'MODE.SNGL', 'MEDIAN', 'AVEDEV', 'DEVSQ', 'GEOMEAN', 'HARMEAN'].includes(name)) {
+  if (['AVERAGEA', 'MAXA', 'MINA', 'VARA', 'VARPA', 'STDEVA', 'STDEVPA', 'VAR.S', 'VAR.P', 'STDEV.S', 'STDEV.P', 'KURT', 'SKEW', 'SKEW.P', 'TRIMMEAN', 'MODE.MULT', 'MEDIAN'].includes(name)) {
     formulaArity(context, 1, name === 'TRIMMEAN' ? 2 : 255)
     const includeLogical = ['AVERAGEA', 'MAXA', 'MINA', 'VARA', 'VARPA', 'STDEVA', 'STDEVPA'].includes(name)
     const values = name === 'TRIMMEAN' ? formulaNumericValues(context, 0) : formulaNumericArguments(context, 0, includeLogical)
-    if (!values.length) return name === 'MAXA' || name === 'MINA' || name === 'DEVSQ' ? 0 : formulaError('#DIV/0!')
+    if (!values.length) return name === 'MAXA' || name === 'MINA' ? 0 : formulaError('#DIV/0!')
     const moments = formulaCenteredMoments(context, values), average = moments[2]!, devsq = moments[5]!
     if (name === 'AVERAGEA') return formulaFinite(average)
     if (name === 'MAXA' || name === 'MINA') return moments[name === 'MAXA' ? 4 : 3]!
-    if (name === 'DEVSQ') return formulaFinite(devsq)
-    if (name === 'AVEDEV') return formulaFinite(values.reduce((sum, value) => sum + Math.abs(value - average), 0) / values.length)
-    if (name === 'GEOMEAN' || name === 'HARMEAN') {
-      if (values.some(value => value <= 0)) failFormula('#NUM!')
-      return formulaFinite(name === 'GEOMEAN' ? Math.exp(values.reduce((sum, value) => sum + Math.log(value), 0) / values.length) : values.length / values.reduce((sum, value) => sum + 1 / value, 0))
-    }
-    if (name === 'MODE.MULT' || name === 'MODE.SNGL') {
+    if (name === 'MODE.MULT') {
       const frequencies = new Map<number, number>()
       values.forEach(value => frequencies.set(value, (frequencies.get(value) ?? 0) + 1))
       let maximum = 0
       for (const frequency of frequencies.values()) maximum = Math.max(maximum, frequency)
       if (maximum < 2) failFormula('#N/A')
       const modes = [...frequencies].filter(([, count]) => count === maximum).map(([value]) => value)
-      return name === 'MODE.SNGL' ? modes.reduce((minimum, value) => Math.min(minimum, value), modes[0]!) : formulaArray(modes.length, 1, modes)
+      return formulaArray(modes.length, 1, modes)
     }
     if (name === 'MEDIAN') return percent(values, 0.5, false, context)
     if (name === 'TRIMMEAN') {

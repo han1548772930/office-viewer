@@ -11,7 +11,7 @@ import {
   TableCellsMerge, TableCellsSplit, TableProperties, TextCursor, Underline, Undo2, Ungroup, Workflow,
   WrapText, Percent, ArrowUpRight, CircleDot, Star,
 } from 'lucide-vue-next'
-import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
+import type { RibbonItem, RibbonOption, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
 import { fontSizeOptions, ribbonFontOptions, type OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
 import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
 import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../../api/sheet-function-commands.ts'
@@ -24,6 +24,7 @@ import SheetNumberFormatControl from './SheetNumberFormatControl.vue'
 import SheetColorControl from './SheetColorControl.vue'
 import { SHEET_STANDARD_COLORS, sheetColorHex } from '../../features/sheet-workbench/sheet-colors.ts'
 import { SHEET_NUMBER_FORMATS, sheetNumberFormatMenu } from '../../features/sheet-workbench/sheet-number-format.ts'
+import { SHEET_FUNCTION_CATEGORY_KEYS } from '../../i18n/sheet-function-category-labels.ts'
 import { numberFormatCurrency, sheetCurrencySymbol } from '../../features/sheet-workbench/sheet-currency.ts'
 import { sheetBorderLabels, sheetBorderStyleLabels, type SheetBorderOptions, type SheetBorderPreset } from '../../features/sheet-workbench/sheet-toolbar-format.ts'
 import { localizeRibbon, type OfficeTranslator } from '../../i18n/office-i18n.ts'
@@ -350,7 +351,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           { id: 'sheet.command.set-number-format', commandId: 'sheet.command.set-number-format', type: 'select', title: '数字格式', width: 160, disabled: numberFormatDisabled,
             value: state.numberFormat, placeholder: '混合或自定义', gridLayout: { row: 1, column: 1, columnSpan: 4, width: 160 }, inlineComponent: SheetNumberFormatControl,
             popupCommandId: 'sheet.command.set-number-format', popupProps: { pattern: currentPattern, region: state.region, title: tr('sheet.number-format.title', '数字格式'), translate: tr },
-            options: sheetNumberFormatMenu(state.region).flatMap(entry => entry.type === 'divider' ? [] : entry.type === 'more'
+            options: sheetNumberFormatMenu(state.region).flatMap<RibbonOption>(entry => entry.type === 'divider' ? [] : entry.type === 'more'
               ? [{ label: entry.label, value: entry.id, commandId: 'sheet.operation.open-custom-number-format' }]
               : [{ label: entry.label, value: entry.id, params: { pattern: entry.pattern } }]),
           },
@@ -479,14 +480,15 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
       id: 'formulas', title: '公式', order: 20, groups: [
         { id: 'formula-edit', title: '公式编辑', items: [
           ...functionCategories.map((category, index) => ({
-            id: `sheet.operation.open-function.category-${index}`,
+            id: `sheet.operation.open-function.category-${functionCategoryOrder.indexOf(category)}`,
             type: 'menu' as const,
             title: category,
+            titleKey: `function-categories.${SHEET_FUNCTION_CATEGORY_KEYS[category]}`,
             icon: functionCategoryIcons[category] ?? FunctionSquare,
             disabled: formulaDisabled,
             gridLayout: index === 0 ? { row: 1, column: 1, rowSpan: 2, showLabel: false } : undefined,
             children: [...(category === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG : SHEET_FUNCTION_CATALOG.filter(entry => entry.category === category)).map(entry => button(
-              `sheet.function.${entry.name}`,
+              `sheet.function.${category === '常用与统计' ? 'common.' : ''}${entry.name}`,
               entry.name,
               { commandId: SHEET_INSERT_FUNCTION_OPERATION, params: { value: entry.name }, disabled: formulaDisabled,
                 ...(entry.name === 'SUM' ? { shortcut: typeof navigator !== 'undefined' && /Mac|iPhone|iPad/u.test(navigator.platform) ? 'Cmd+Alt+=' : 'Alt+=' } : {}) },
@@ -549,7 +551,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
       { id: 'slicer-format.styles', title: '样式', order: 0, items: [{
         id: 'sheet.menu.slicer-quick-style', commandId: 'sheet.command.update-slicer-presentation', type: 'menu', title: '快速样式', icon: PaintBucket,
         disabled: !slicer.canConfigure, value: slicer.style ?? '', popupComponent: SlicerQuickStylePicker,
-        popupCommandId: 'sheet.command.update-slicer-presentation', popupProps: { slicerId: slicer.id, kind: slicer.type, style: slicer.style,
+        popupCommandId: 'sheet.command.update-slicer-presentation', popupProps: { slicerId: slicer.id, kind: slicer.type, styleName: slicer.style,
           styleOwner: slicer.styleOwner, expectedRevision: slicer.revision },
         gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
       }] },

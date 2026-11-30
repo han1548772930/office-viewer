@@ -38,5 +38,5 @@ export function slicerConnectionsWorkbook({ singleSheet = false, owned = true, s
     pivotTables, charts: [chart], slicers, pivotCaches: [{ id: 'source-cache', source: structuredClone(source),
       fields: [{ id: fieldId, sourceColumn: 0, name: 'Region' }, { id: '1', sourceColumn: 1, name: 'Amount' }, { id: '2', sourceColumn: 2, name: 'Date' }], nextFieldId: 0, revision: 0 }],
     slicerCaches: [{ id: 'control-cache', unitId, type: 'slicer', source: { kind: 'pivot', pivotCacheId: 'source-cache', sourceFieldId: fieldId },
-      connections, selectedItems: ['North'], revision: 0 }], date1904: false, modified: false }
+      connections, selectedItems: ['North'], recordSelection: { mode: 'include', values: ['North'] }, revision: 0 }], date1904: false, modified: false }
 }

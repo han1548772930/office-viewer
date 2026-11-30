@@ -127,7 +127,7 @@ fn named_range_preserves_special_choices_and_multiple_values_after_extension_rem
     assert!(workbook_xml.contains("state=\"veryHidden\""));
     assert!(workbook_xml.contains("!$A$2:$A$4</definedName>"));
     let helper = part(&bytes, "xl/worksheets/sheet2.xml");
-    assert!(helper.contains("Green, dark"));
+    assert!(helper.contains("Green, dark"), "{helper}");
     assert!(helper.contains("Line&#13;\nbreak"));
     assert!(helper.contains(&long));
     assert!(worksheet(&bytes).contains("<formula1>_OfficeStudio_ValidationList_V1_M_"));
@@ -231,6 +231,6 @@ fn invalid_trusted_validation_metadata_rejects_import_instead_of_dropping_model_
         root.render()
     });
     let error = parse_office_bytes(&bytes, "invalid-validation-model.xlsx").unwrap_err();
-    assert_eq!(error.code, crate::model::ParseErrorCode::InvalidOfficeFile);
-    assert!(error.details.as_deref().unwrap().contains("DV_SOURCE_MODEL_INVALID"));
+    assert!(matches!(error.error.code, crate::model::ParseErrorCode::InvalidOfficeFile), "a damaged validation source must reject the file");
+    assert!(error.error.details.as_deref().unwrap().contains("DV_SOURCE_MODEL_INVALID"));
 }

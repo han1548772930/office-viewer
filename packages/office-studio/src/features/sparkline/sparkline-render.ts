@@ -82,7 +82,7 @@ function extrema(values: readonly SparklineSample[], winloss: boolean): Sparklin
 }
 function groupExtrema(spec: SparklineSpec, sheet: ExcelSheetView, context: SparklineRenderContext): SparklineExtrema | undefined {
   if (!spec.groupId) return undefined
-  const members = Object.values(sheet.cells).flatMap(cell => cell.sparkline?.groupId === spec.groupId ? [cell.sparkline] : [])
+  const members = Object.values(sheet.cells).flatMap(cell => cell.sparkline && cell.sparkline.groupId === spec.groupId ? [cell.sparkline] : [])
   const permissionMask = members.map(member => {
     const resolved = resolveSparklineSource(member, sheet, { sheets: context.sheets ?? [sheet], metadata: context.metadata })
     return resolved.status === 'resolved' && context.canReadSource?.(resolved.sheet, resolved.range) !== false ? '1' : '0'

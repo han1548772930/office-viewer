@@ -102,7 +102,7 @@ export interface LayoutPageContent {
   containers?: LayoutContainerDecoration[]
 }
 export const STORY_LINE_HEIGHT = 14
-export type LayoutStoryLine = Pick<LayoutLine, 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars'>
+export type LayoutStoryLine = Pick<LayoutLine, 'x' | 'y' | 'width' | 'height' | 'start' | 'end' | 'baseline' | 'glyphs' | 'tabBars' | 'clip'>
 export interface LayoutPageHeaderFooter extends LayoutRect {
   page: number; sectionId: string; pageNumber: number; pageNumberStart: number; isParityBlank: boolean
   headerStory: DocumentPageField['story']; footerStory: DocumentPageField['story']; header: string; footer: string

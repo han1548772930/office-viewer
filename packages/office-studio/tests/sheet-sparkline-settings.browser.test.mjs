@@ -3,14 +3,15 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 
 // Deferred real Workbench/Ant/Canvas2D/history/save-reopen drafts. No server or browser has been started.
 // Synthetic composition below does not accept Windows native IME, WebGPU, Office files or performance.
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-sparkline-settings', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No Sparkline fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html`
@@ -18,7 +19,7 @@ beforeAll(async () => {
 }, 60_000)
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.sparklineFixture?.state().groups.length === 2)
 }, 60_000)
@@ -28,6 +29,9 @@ afterEach(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 const action = (method, ...args) => page.evaluate(({ method, args }) => window.sparklineFixture[method](...args), { method, args })
 const state = () => action('state'), form = () => page.getByTestId('sparkline-panel')
+const selectLabels = { '迷你图类型': '类型', '迷你图主题': '主题', '迷你图线宽': '线宽', '迷你图下限方式': '下限', '迷你图上限方式': '上限',
+  '迷你图空单元格处理': '空单元格', '迷你图非数字单元格处理': '非数字单元格', '迷你图编辑范围': '编辑范围', '当前迷你图单元格': '当前迷你图', '迷你图数据操作': '数据操作' }
+const select = label => form().getByRole('combobox', { name: selectLabels[label] ?? label, exact: true })
 const value = (snapshot, address, sheetId = 'data') => {
   const match = /^([A-Z]+)(\d+)$/.exec(address); let column = 0
   for (const character of match[1]) column = column * 26 + character.charCodeAt(0) - 64
@@ -35,8 +39,7 @@ const value = (snapshot, address, sheetId = 'data') => {
 }
 async function waitHistory(expected) { await page.waitForFunction(expected => window.sparklineFixture.state().history.undo === expected, expected) }
 async function option(label, text) {
-  await form().getByRole('combobox', { name: label, exact: true }).click()
-  await page.locator('.ant-select-dropdown:visible').getByText(text, { exact: true }).click()
+  await chooseAntSelect(page, select(label), text)
 }
 async function number(label, value) { const input = form().getByRole('spinbutton', { name: label, exact: true }); await input.fill(String(value)); await input.press('Tab') }
 async function fields(source, target) {
@@ -44,7 +47,7 @@ async function fields(source, target) {
   await form().getByRole('textbox', { name: '迷你图放置区域', exact: true }).fill(target)
 }
 async function open(ranges = ['G1']) { await action('openPanel', ranges); await expect(form()).toBeVisible() }
-async function apply() { await form().getByRole('button', { name: '应用', exact: true }).click() }
+async function apply() { await form().getByRole('button', { name: /^应\s*用$/ }).click() }
 async function advanced() { await form().getByRole('tab', { name: '高级设置', exact: true }).click() }
 const typeNames = { line: '折线图', column: '柱形图', winloss: '胜负图', pie: '饼图' }
 
@@ -52,8 +55,8 @@ test.each(['classic', 'grid'].flatMap(variant => Object.keys(typeNames).map(type
   ('%s Ribbon inserts real %s sparklines from multiple source areas and changes actual Canvas pixels', async (variant, type) => {
     await action('mount', { withGroups: false, variant }); await action('select', ['I1', 'I3'])
     const before = await state(), pixels = await action('pixels', 'I1')
-    await page.getByRole('tab', { name: '插入', exact: true }).click()
-    await page.getByRole('toolbar', { name: '插入', exact: true }).getByRole('button', { name: '迷你图', exact: true }).click()
+    await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+    await page.getByRole('toolbar', { name: /^插\s*入$/ }).getByRole('button', { name: '迷你图', exact: true }).click()
     await expect(form()).toBeVisible(); await option('迷你图类型', typeNames[type])
     await fields("B1:E1; 'Data, O''Neil'!B2:E2", 'I1; I3')
     await expect(form().getByRole('textbox', { name: '迷你图源数据区域', exact: true })).toHaveClass(/ant-input/)
@@ -75,17 +78,18 @@ test('the UI rectangle placement chooses source rows for a square even with hori
 })
 
 test.each(['cell', 'row', 'column'])('the %s Canvas context menu opens real full-group editing and removal entries', async kind => {
-  await action('select', ['G1']); const point = await action('point', 'G1', kind)
+  if (kind === 'cell') await action('select', ['G1']); else await action('selectAxis', kind)
+  const point = await action('point', 'G1', kind)
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.getByRole('menuitem', { name: '迷你图', exact: true }).last().hover()
   await expect(page.getByRole('menuitem', { name: '删除迷你图', exact: true }).last()).toBeVisible()
   await page.getByRole('menuitem', { name: '编辑迷你图', exact: true }).last().click()
-  await expect(form()).toBeVisible(); await expect(form().getByRole('combobox', { name: '当前迷你图单元格', exact: true })).toBeVisible()
+  await expect(form()).toBeVisible(); await expect(select('当前迷你图单元格')).toBeVisible()
   assert.equal((await state()).history.undo, 0)
 })
 
 test.each(['cell', 'row'])('the %s Canvas deletion preserves unselected members of the same sparkline group', async kind => {
-  await action('select', ['G1'])
+  if (kind === 'cell') await action('select', ['G1']); else await action('selectAxis', kind)
   const before = await state(), point = await action('point', 'G1', kind)
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.getByRole('menuitem', { name: '迷你图', exact: true }).last().hover()
@@ -137,7 +141,7 @@ test('custom extrema retain their values while hidden and reject an empty custom
   await option('迷你图下限方式', '每个迷你图单独计算'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toHaveCount(0)
   await option('迷你图下限方式', '自定义'); await expect(form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true })).toHaveValue('-12')
   await form().getByRole('spinbutton', { name: '迷你图自定义下限', exact: true }).fill(''); await page.keyboard.press('Tab')
-  await expect(form().getByRole('button', { name: '应用', exact: true })).toBeDisabled(); assert.equal((await state()).history.undo, 0)
+  await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled(); assert.equal((await state()).history.undo, 0)
   await number('迷你图自定义下限', -15); await apply(); await waitHistory(1)
   assert.deepEqual(value(await state(), 'G1').extremumMin, { type: 'custom', value: -15 })
 })
@@ -145,7 +149,7 @@ test('custom extrema retain their values while hidden and reject an empty custom
 test('Pie hides irrelevant styling and disables its advanced tab while retaining real deletion controls', async () => {
   await open(); await option('迷你图类型', '饼图')
   await expect(form().getByRole('tab', { name: '高级设置', exact: true })).toHaveAttribute('aria-disabled', 'true')
-  await expect(form().getByRole('combobox', { name: '迷你图主题', exact: true })).toHaveCount(0)
+  await expect(select('迷你图主题')).toHaveCount(0)
   await expect(form().getByRole('checkbox', { name: '迷你图高值点', exact: true })).toHaveCount(0)
   await expect(form().getByRole('button', { name: '删除当前迷你图', exact: true })).toBeDisabled()
   await apply(); await waitHistory(1); await open()
@@ -191,7 +195,7 @@ test('group source replacement changes member count while retaining one group ID
   const saved = await state(); assert.equal(value(saved, 'G1'), null); assert.equal(value(saved, 'G2'), null)
   assert.ok(['I1', 'I3', 'I5'].every(address => value(saved, address).groupId === 'north' && value(saved, address).lineWidth === 4))
   assert.equal(saved.groups.find(group => group.groupId === 'north').members.length, 3)
-  await action('reopen'); await open(['I1']); await expect(form().getByRole('combobox', { name: '当前迷你图单元格', exact: true })).toBeVisible()
+  await action('reopen'); await open(['I1']); await expect(select('当前迷你图单元格')).toBeVisible()
 })
 
 test('conflicting data placement keeps the Ant draft open and cannot partially update settings or history', async () => {
@@ -218,7 +222,7 @@ test.each(['revision', 'history', 'host'])('dirty panel drafts remain visible an
   else await action('switchSheet', 'other')
   const steered = await state(); await expect(input).toHaveValue('B2:E2')
   await expect(form().getByText('内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。', { exact: true })).toBeVisible()
-  await expect(form().getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
   assert.deepEqual((await state()).model, steered.model)
 })
 
@@ -247,15 +251,15 @@ test('synthetic IME keeps the final Ant text when a source revision makes the ac
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, 'B2:E2')
     node.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'B2:E2', inputType: 'insertCompositionText', isComposing: true }))
   })
-  await expect(form().getByRole('button', { name: '应用', exact: true })).toBeDisabled(); await action('editCell', 'B1', 777)
+  await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled(); await action('editCell', 'B1', 777)
   await input.dispatchEvent('compositionend', { bubbles: true, data: 'B2:E2' })
-  await expect(input).toHaveValue('B2:E2'); await expect(form().getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(input).toHaveValue('B2:E2'); await expect(form().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
   assert.equal((await state()).history.undo, 1)
 })
 
 test('an obsolete Modal afterClose callback cannot close a replacement panel or restore the prior input focus', async () => {
   await action('mount', { withGroups: false }); await open(['I1'])
-  await form().getByRole('button', { name: '取消', exact: true }).click()
+  await form().getByRole('button', { name: /^取\s*消$/ }).click()
   const callback = await action('captureAfterClose'); await open(['I3'])
   const current = form().getByRole('textbox', { name: '迷你图源数据区域', exact: true }); await current.focus()
   const before = await state(); await action('callback', callback)
@@ -266,7 +270,7 @@ test('an obsolete Modal afterClose callback cannot close a replacement panel or 
 test('a protected unselected member disables full-group edits and real management actions', async () => {
   await action('mount', { protectedMember: true }); await open(['G1'])
   await expect(form().getByText('当前用户没有修改目标区域或整组迷你图的权限。', { exact: true })).toBeVisible()
-  await expect(form().getByRole('combobox', { name: '迷你图类型', exact: true })).toBeDisabled()
+  await expect(select('迷你图类型')).toBeDisabled()
   await expect(form().getByRole('button', { name: '删除整组迷你图', exact: true })).toBeDisabled(); assert.equal((await state()).history.undo, 0)
 })
 
@@ -274,7 +278,7 @@ test('Ant form, popups and Canvas retain editable theme behavior in classic and 
   await open(); const light = await form().evaluate(node => getComputedStyle(node).color)
   assert.ok(await form().locator('.ant-form-item').count()); assert.equal(await form().locator('input:not([class*="ant-"]),textarea:not([class*="ant-"])').count(), 0)
   await action('appearance', true, 'grid'); const dark = await form().evaluate(node => getComputedStyle(node).color); assert.notEqual(dark, light)
-  await form().getByRole('combobox', { name: '迷你图主题', exact: true }).click()
+  await select('迷你图主题').click()
   const popup = page.locator('.ant-select-dropdown:visible'), background = await popup.evaluate(node => getComputedStyle(node).backgroundColor)
   assert.notEqual(background, 'rgb(255, 255, 255)'); await popup.getByText('柔和', { exact: true }).click()
   await apply(); await waitHistory(1); assert.equal(value(await state(), 'G1').themeType, 'soft')
@@ -284,7 +288,7 @@ test('Ant form, popups and Canvas retain editable theme behavior in classic and 
 test.each(['cancel', 'apply'])('the production panel restores the captured Ant name-box focus after %s', async mode => {
   await action('mount', { withGroups: false }); const name = page.getByRole('textbox', { name: '名称框', exact: true })
   await name.focus(); await open(['I1'])
-  if (mode === 'cancel') await form().getByRole('button', { name: '取消', exact: true }).click()
+  if (mode === 'cancel') await form().getByRole('button', { name: /^取\s*消$/ }).click()
   else { await fields('B2:E2', 'I1'); await apply(); await waitHistory(1) }
   await expect(form()).toHaveCount(0); await expect(name).toBeFocused()
   assert.ok((await state()).panelEvents.some(event => event[0] === 'closed' && event[1].sheetId === 'data'))

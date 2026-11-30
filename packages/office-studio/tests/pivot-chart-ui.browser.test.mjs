@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 
 // Deferred real Ant/Workbench/Canvas2D/Facade/history drafts; no hook, server or browser has been run.
 // Synthetic composition events cover capture ordering only. Windows IME and WebGPU remain unverified.
@@ -11,14 +12,14 @@ const errors = []
 const ids = { unit: 'pivot-chart-ui-book', source: 'data', host: 'reports', other: 'dashboard',
   primary: 'ui-primary-report', secondary: 'ui-secondary-report', owned: 'ui-owned-chart', linked: 'ui-linked-chart', foreign: 'ui-foreign-chart' }
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-chart-ui', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotChartUIFixture?.state().model.charts.length === 3)
@@ -29,7 +30,7 @@ afterEach(async () => {
 })
 afterAll(async () => { await browser?.close(); await server?.close() })
 const state = () => page.evaluate(() => window.pivotChartUIFixture.state())
-const dialog = () => page.getByRole('dialog', { name: '透视图', exact: true })
+const dialog = () => page.getByRole('dialog', { name: /^(?:数据)?透视图$/ })
 const filter = () => page.getByRole('dialog', { name: '标签筛选', exact: true })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const apply = () => dialog().getByRole('button', { name: '应用透视图', exact: true })
@@ -41,20 +42,19 @@ async function open(chartId = ids.owned, wait = true) {
   if (wait) await expect(dialog().getByRole('textbox', { name: 'Region的显示名称', exact: true })).toBeVisible()
 }
 async function choose(name, label, target = dialog()) {
-  await target.getByRole('combobox', { name, exact: true }).click()
-  await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
+  await chooseAntSelect(page, target.getByRole('combobox', { name, exact: true }), label)
 }
 async function appearance() { await dialog().getByRole('tab', { name: '图表设置', exact: true }).click() }
 async function fieldsTab() { await dialog().getByRole('tab', { name: '字段', exact: true }).click() }
 async function titleInput() { await appearance(); return dialog().getByRole('textbox', { name: '图表标题', exact: true }) }
 async function waitHistory(count) { await page.waitForFunction(count => window.pivotChartUIFixture.state().history.undo === count, count) }
-async function close() { await dialog().getByRole('button', { name: '关闭', exact: true }).click(); await expect(dialog()).not.toBeVisible() }
+async function close() { await dialog().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await expect(dialog()).not.toBeVisible() }
 
 for (const variant of ['classic', 'grid']) test(`${variant} opens range authoring from the real Ribbon without an existing PivotTable`, async () => {
   await page.evaluate(variant => window.pivotChartUIFixture.mount({ existing: false, variant }), variant)
   await page.evaluate(() => window.pivotChartUIFixture.selectSourceRange()); const before = await state()
   await page.getByRole('tab', { name: '数据', exact: true }).click()
-  const root = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '透视图', exact: true })
+  const root = page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: /^(?:数据)?透视图$/ })
   await expect(root).toBeEnabled(); await root.click(); await expect(dialog()).toBeVisible()
   await expect(dialog().getByRole('textbox', { name: '透视图来源区域', exact: true })).toHaveValue('D3:H7')
   for (const area of ['筛选', '轴（类别）', '图例（系列）', '值']) await expect(dialog().getByRole('combobox', { name: `添加${area}字段`, exact: true })).toBeVisible()
@@ -75,7 +75,7 @@ test('the selector lists owned and linked charts in this host and changing selec
   await expect(list.getByText('Owned chart · 独立报告', { exact: true })).toBeVisible()
   await expect(list.getByText('Linked chart · 关联透视表', { exact: true })).toBeVisible()
   await expect(list.getByText('Other sheet chart · 关联透视表', { exact: true })).toHaveCount(0)
-  await list.getByText('Linked chart · 关联透视表', { exact: true }).click()
+  await list.getByText('Linked chart · 关联透视表', { exact: true }).filter({ visible: true }).click()
   await expect(dialog().getByRole('combobox', { name: '关联透视表', exact: true })).toBeDisabled()
   await choose('选择透视图', 'Owned chart · 独立报告')
   await expect(dialog().getByRole('textbox', { name: '透视图来源区域', exact: true })).toHaveValue('D3:H7')
@@ -143,7 +143,7 @@ test('label multi-select preserves a true empty filter and clearing it restores 
   await filter().getByRole('checkbox', { name: '显示全部标签', exact: true }).uncheck()
   await filter().getByRole('combobox', { name: '透视图筛选标签', exact: true }).click()
   const dropdown = page.locator('.ant-select-dropdown:visible')
-  await dropdown.getByText('North', { exact: true }).click(); await dropdown.getByText('South', { exact: true }).click()
+  await dropdown.getByText('North', { exact: true }).filter({ visible: true }).click(); await dropdown.getByText('South', { exact: true }).filter({ visible: true }).click()
   await page.keyboard.press('Escape'); await filter().getByRole('button', { name: '应用标签筛选', exact: true }).click()
   await expect(filter()).not.toBeVisible(); await expect(apply()).toBeEnabled(); await apply().click(); await waitHistory(before.history.undo + 1)
   assert.deepEqual(field(await state(), '0').selectedItems, [])
@@ -182,7 +182,7 @@ test('history replacement preserves unsaved text and refuses apply even when the
 test('synthetic IME capture permits final text after external change and blocks closing, navigation and content publication while composing', async () => {
   await open(); const before = await state(), input = dialog().getByRole('textbox', { name: 'Region的显示名称', exact: true })
   await input.focus(); await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })))
-  await expect(dialog().getByRole('button', { name: '关闭', exact: true })).toBeDisabled(); await expect(apply()).toBeDisabled()
+  await expect(dialog().getByRole('button', { name: /^关\s*闭$/ }).last()).toBeDisabled(); await expect(apply()).toBeDisabled()
   await expect(dialog().getByRole('combobox', { name: '选择透视图', exact: true })).toBeDisabled()
   await page.evaluate(() => window.pivotChartUIFixture.changeSource()); await expect(input).toBeEnabled()
   await input.evaluate(node => {
@@ -218,7 +218,7 @@ test('an old member completion cannot populate or clear loading in a newly opene
   await open(); await page.evaluate(() => window.pivotChartUIFixture.delayMembers())
   await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
   await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 1)
-  await filter().getByRole('button', { name: '取消', exact: true }).click(); await close(); await open(ids.linked)
+  await filter().getByRole('button', { name: /^取\s*消$/ }).click(); await close(); await open(ids.linked)
   await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
   await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 2)
   const before = await state(); await page.evaluate(() => window.pivotChartUIFixture.releaseMember(0, false))
@@ -270,10 +270,10 @@ test('theme and Ribbon variant switches preserve field text while Ant modal surf
   await open(); const before = await state(), input = dialog().getByRole('textbox', { name: 'Region的显示名称', exact: true })
   await input.fill('Theme draft')
   const light = await dialog().locator('[data-testid="pivot-chart-panel"]').evaluate(node => ({ color: getComputedStyle(node).color,
-    surface: getComputedStyle(node.closest('.ant-modal-content')).backgroundColor }))
+    surface: getComputedStyle(node.closest('.ant-modal-container, .ant-modal-content')).backgroundColor }))
   await page.evaluate(() => window.pivotChartUIFixture.appearance(true, 'grid'))
   const dark = await dialog().locator('[data-testid="pivot-chart-panel"]').evaluate(node => ({ color: getComputedStyle(node).color,
-    surface: getComputedStyle(node.closest('.ant-modal-content')).backgroundColor }))
+    surface: getComputedStyle(node.closest('.ant-modal-container, .ant-modal-content')).backgroundColor }))
   assert.notEqual(dark.color, light.color); assert.notEqual(dark.surface, light.surface); await expect(input).toHaveValue('Theme draft')
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, before.history.undo)
 })

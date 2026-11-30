@@ -70,7 +70,7 @@ test('hyperlink label types share command history and survive reopening after re
     const cell = row => studio.getWorkbookModel(workbook.getId()).sheets[0].cells[`${row}:0`]
     const samples = [
       { display: '', expected: '42.5' },
-      { display: '', expected: 'false' },
+      { display: '', expected: 'FALSE' },
       { display: '=SUM(1,2)', expected: '=SUM(1,2)' },
     ]
     for (const [row, sample] of samples.entries()) {
@@ -157,5 +157,25 @@ test('range hyperlink Facade applies address targets, independent span edits and
     assert.equal(second.getHyperLinks()[0].label, 'Full')
     const reopened = api.createWorkbook({ ...structuredClone(studio.getWorkbookModel(workbook.getId())), id: 'rich-links-reopen' })
     assert.deepEqual(reopened.getActiveSheet().getRange('A1').getRichTextHyperLinks(), original)
+  } finally { studio.dispose() }
+})
+
+test('defined-name Facade and cross-unit navigation use live targets and target range permissions', async () => {
+  const studio = new apiModule.OfficeStudio(), api = apiModule.FOffice.newAPI(studio)
+  try {
+    const source = api.createWorkbook({ id: 'source-links', sheets: [{ id: 'source', name: 'Source' }] })
+    const target = api.createWorkbook({ id: 'destination-links', sheets: [{ id: 'destination', name: 'Results' }],
+      metadata: { definedNames: [{ id: 'report-id', name: 'Report', refersTo: 'Results!$C$4:$E$8' }] } })
+    const nameUrl = target.getUrlOfDefineName('Report')
+    assert.equal(nameUrl, '#rangeid=report-id')
+    const link = `${nameUrl}&unitid=${target.getId()}`
+    await source.getActiveSheet().getRange('A1').setHyperLink(link, 'Open report')
+    assert.equal(source.parseSheetHyperlink(link).type, 'rangeid')
+    assert.equal(source.parseSheetHyperlink('#gid=missing').type, 'invalid')
+    source.navigateToSheetHyperlink(link)
+    assert.equal(studio.activeWorkbookId, target.getId())
+    assert.deepEqual(studio.getSelection(), { unitId: target.getId(), sheetId: 'destination',
+      startRow: 3, endRow: 7, startColumn: 2, endColumn: 4 })
+    assert.throws(() => target.getUrlOfDefineName('missing'), /Defined name/)
   } finally { studio.dispose() }
 })

@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -98,7 +99,7 @@ test('the existing real cell move path carries theme fragment geometry through a
     assert.equal(resolveSheetRangeThemeStyle(result.sheet, 0, 0, book).fill, '#123456')
     assert.equal(resolveSheetRangeThemeStyle(result.sheet, 5, 0, book).fill, '#444444')
   }
-  assert.deepEqual(view.sheets[0], before)
+  assertModelSnapshot(view.sheets[0], before)
 })
 
 test('a partial cut transfers physical membership without generating new headers in the source or destination', () => {
@@ -219,11 +220,11 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run) {
+async function withStudio(run) {
   const studio = new OfficeStudio({ workbook: sample() }), api = FOffice.newAPI(studio), book = api.getActiveWorkbook()
-  try { return run(studio, api, book) } finally { studio.dispose() }
+  try { return await run(studio, api, book) } finally { studio.dispose() }
 }
 function apiPaste(studio, book, from, to, sheetId = 'data', copying = false) {
   const target = { unitId: book.getId(), sheetId: 'data', range: from }

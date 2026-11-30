@@ -79,7 +79,7 @@ for (const copyType of ['copy', 'cut']) test(`${copyType} range placement transl
   }
   assert.equal(after.tables.find(table => table.sheetId === 'paste').id === before.tables[0].id, copyType === 'cut')
   assert.deepEqual(after.pivotTables, before.pivotTables)
-  assert.deepEqual(snapshot, snapshotBefore)
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), JSON.parse(JSON.stringify(snapshotBefore)))
 })
 
 test('copying a region that contains only the old chart rectangle excludes its larger transformed footprint', () => {
@@ -134,6 +134,6 @@ test('an unresolved cross-workbook timeline dependency rejects the detached past
   for (const control of targetBook.slicers) control.unitId = 'foreign'
   for (const pivot of targetBook.pivotTables) { pivot.source.unitId = 'foreign'; pivot.anchor.unitId = 'foreign' }
   const before = structuredClone(targetBook)
-  assert.throws(() => createSheetClipboardPastePlan(targetBook, target(targetBook), snapshot, 'all', context), /透视数据源/)
+  assert.throws(() => createSheetClipboardPastePlan(targetBook, target(targetBook), snapshot, 'all', context), /透视数据源|透视报告和来源/)
   assert.deepEqual(targetBook, before)
 })

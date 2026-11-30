@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import { createServer } from 'vite'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { timelineSettingsUiWorkbook, timelineUiIds as ids } from './fixtures/timeline-settings-ui-fixture.mjs'
 import { timelineFirst, timelineReportTotals } from './fixtures/timeline-filter-fixture.mjs'
+import { createSlicerMemberTestClient } from './fixtures/slicer-member-compute-fixture.mjs'
 
 // Deferred real Facade/model/command/history/controller contracts. No checks have run.
 let server, api, settings, dates, panel, hooks
@@ -24,7 +25,8 @@ const json = value => JSON.parse(JSON.stringify(value))
 const optional = ['caption', 'style', 'scrollPosition', 'showHeader', 'showSelectionLabel', 'showTimeLevel', 'showHorizontalScrollbar']
 const operators = ['equal', 'notEqual', 'newerThan', 'newerThanOrEqual', 'olderThan', 'olderThanOrEqual', 'between', 'notBetween']
 function setup(options = {}) {
-  const studio = new api.OfficeStudio({ workbook: options.model ?? timelineSettingsUiWorkbook(options), currentUserId: 'local-user' })
+  const computeClient = createSlicerMemberTestClient()
+  const studio = new api.OfficeStudio({ workbook: options.model ?? timelineSettingsUiWorkbook(options), currentUserId: 'local-user', slicerOptions: { computeClient } })
   const book = api.FOffice.newAPI(studio).getActiveWorkbook(), target = { workbookId: book.getId(), sheetId: ids.host }, commands = []
   studio.events.addEvent('CommandExecuted', event => commands.push(event))
   const model = () => studio.getWorkbookModel(book.getId()), control = (id = ids.primary) => book.getTimeline(id)
@@ -32,7 +34,7 @@ function setup(options = {}) {
   const snapshot = (id = ids.primary) => settings.readPanelTimelineSettings(studio, target, id)
   const filter = (id = ids.primary) => dates.readPanelTimelineDateFilter(studio, target, id)
   const draft = (id = ids.primary) => settings.createTimelinePanelEditDraft(panel.readSlicerPanelState(studio, target).controls.find(value => value.info.id === id).info, snapshot(id).settings)
-  return { studio, book, target, commands, model, control, state, history, snapshot, filter, draft, first: () => timelineFirst(model()), dispose: () => studio.dispose() }
+  return { studio, book, target, commands, model, control, state, history, snapshot, filter, draft, first: () => timelineFirst(model()), dispose: () => { studio.dispose(); computeClient.dispose() } }
 }
 function retainedDisplay(f) {
   const model = f.model()
@@ -359,7 +361,7 @@ test.each(['settings', 'range', 'condition', 'clear'].flatMap(kind => ['history'
 test.each(['range', 'condition', 'clear'])('date controller %s accepts exactly its own publish and closes after the real shared command', async kind => {
   const first = timelineFirst(timelineSettingsUiWorkbook()), f = setup(kind === 'clear' ? { range: { startDate: first + .25, endDate: first + 1 } } : {}), c = controller(f)
   try {
-    await settle(); assert.equal(c.controls.boundsLoading.value, false)
+    await vi.waitFor(() => assert.equal(c.controls.boundsLoading.value, false))
     if (kind === 'clear') c.controls.setMode('none')
     else if (kind === 'range') { c.controls.setMode('range'); c.controls.setRange({ startDate: first + .5, endDate: first + .75 }) }
     else { c.controls.setMode('condition'); c.controls.setCondition({ operator: 'equal', first: first + .5 }) }
@@ -377,7 +379,7 @@ test.each(['reread', 'history'])('old bounds and finally preserve a fresh pendin
     c.controls.read(); assert.equal(delayed.pending.length, 2); const readSession = c.controls.readSession.value
     delayed.release(); await settle(); assert.equal(c.controls.bounds.value, undefined); assert.equal(c.controls.boundsLoading.value, true)
     assert.equal(c.controls.readSession.value, readSession)
-    delayed.release(); await settle(); assert.equal(c.controls.boundsLoading.value, false); assert.equal(c.controls.bounds.value.minDate, f.first() + .25)
+    delayed.release(); await vi.waitFor(() => assert.equal(c.controls.boundsLoading.value, false)); assert.equal(c.controls.bounds.value.minDate, f.first() + .25)
     assert.equal(c.controls.boundsError.value, ''); assert.equal(f.history(), 0)
   } finally { delayed.restore(); c.stop(); f.dispose() }
 })

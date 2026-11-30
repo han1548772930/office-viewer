@@ -101,8 +101,8 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         const helperIds = restoreHelperOwnership(authored.helperSheets, chart, sheets)
         const source = sheets.find(sheet => sheet.id === chart.source.sheetId)
         if (source) {
-          source.rowCount = Math.max(source.rowCount, chart.source.range.endRow + 1)
-          source.columnCount = Math.max(source.columnCount, chart.source.range.endCol + 1)
+          source.rowCount = Math.max(source.rowCount ?? 1_048_576, chart.source.range.endRow + 1)
+          source.columnCount = Math.max(source.columnCount ?? 16_384, chart.source.range.endCol + 1)
         }
         hydrateWorkbookChartNativeSource(chart, raw, sheets)
         if (codes.length) differences[chart.id] = { index, reasons: [...new Set(codes)] }
@@ -113,8 +113,8 @@ export function normalizeWorkbookCharts(rawSheets: unknown, sheets: readonly Spr
         unresolved.push({ sheetId: host.id, index, reason: error instanceof Error ? error.message : 'CHART_IMPORT_INVALID' })
       }
     }
-    if (Object.keys(differences).length) host.metadata.officeChartDifferences = differences
-    else delete host.metadata.officeChartDifferences
+    if (Object.keys(differences).length) (host.metadata ??= {}).officeChartDifferences = differences
+    else if (host.metadata) delete host.metadata.officeChartDifferences
   }
   return { charts, unresolved, ...(ownedPivotHelpers.length ? { ownedPivotHelpers } : {}),
     ...(pivotProjectionHelpers.length ? { pivotProjectionHelpers } : {}) }
@@ -139,8 +139,9 @@ function restoreHelperOwnership(value: unknown, chart: ChartModel, sheets: reado
     const sheet = sheets.find(sheet => sheet.name === helper.name && !sheet.visible)
     if (!sheet || sheet.id === chart.sheetId || sheet.id === chart.source.sheetId
       || sheet.cells['0:0']?.value !== `office-studio:chart-helper:v1:${helper.key}`) continue
-    const previous = record(sheet.metadata.officeChartHelper)
+    const previous = record(sheet.metadata?.officeChartHelper)
     if (previous.chartId !== undefined && previous.chartId !== chart.id) throw new TypeError('CHART_HELPER_OWNER_CONFLICT')
+    sheet.metadata ??= {}
     sheet.metadata.officeChartHelper = { version: 1, chartId: chart.id, key: helper.key }
     result.push(sheet.id)
   }

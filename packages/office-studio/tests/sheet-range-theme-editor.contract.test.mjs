@@ -180,11 +180,11 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run) {
+async function withStudio(run) {
   const studio = new OfficeStudio({ workbook: sample() }), api = FOffice.newAPI(studio), book = api.getActiveWorkbook()
-  try { return run(studio, api, book) } finally { studio.dispose() }
+  try { return await run(studio, api, book) } finally { studio.dispose() }
 }
 const apply = (studio, book, theme, selected = range(5, 7, 5, 6), extra = {}) => studio.executeCommandSync(SHEET_RANGE_THEME_COMMANDS.set,
   { unitId: book.getId(), sheetId: 'data', ranges: [selected], themeName: theme.name, rangeThemeStyleJson: theme, ...extra })

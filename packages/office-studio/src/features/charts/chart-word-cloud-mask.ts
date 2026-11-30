@@ -119,7 +119,13 @@ export function drawChartWordCloudShape(context: RasterContext, shape: ChartWord
 }
 
 async function cancellable<T>(promise: Promise<T>, context: ChartComputePreparationContext, discard?: (value: T) => void): Promise<T> {
-  assertChartPreparationCurrent(context)
+  try { assertChartPreparationCurrent(context) }
+  catch (error) {
+    // Decoding can finish (or synchronously invalidate the source) before its
+    // promise reaches this adapter. Retain cleanup ownership in that case too.
+    void promise.then(value => discard?.(value), () => {})
+    throw error
+  }
   const signal = context.signal
   if (!signal) {
     const result = await promise

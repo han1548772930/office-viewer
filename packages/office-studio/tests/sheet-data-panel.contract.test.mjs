@@ -215,7 +215,7 @@ test('filter preflight, stale revisions and cancelled commands preserve model an
     assert.throws(() => studio.executeCommandSync(panel.CONFIGURE_SHEET_FILTER_COMMAND, { ...target, range, columns: {}, expectedRevision: -1 }), /数据已更改/)
     assert.deepEqual(studio.getWorkbookModel(workbook.getId()), before)
     const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === panel.CONFIGURE_SHEET_FILTER_COMMAND) event.cancel = true })
-    assert.throws(() => studio.executeCommandSync(panel.CONFIGURE_SHEET_FILTER_COMMAND, { ...target, range, columns: {} }), /canceled/)
+    assert.equal(studio.executeCommandSync(panel.CONFIGURE_SHEET_FILTER_COMMAND, { ...target, range, columns: {} }), false)
     cancel.dispose()
     assert.equal(sheet.getAutoFilter(), null)
     assert.deepEqual(studio.getWorkbookModel(workbook.getId()), before)
@@ -272,7 +272,7 @@ test('filter toggle and clearing are undoable while reapply preserves content hi
 
     const modelSheet = studio.getWorkbookModel(workbook.getId()).sheets[0]
     modelSheet.autoFilter.filteredRows = []
-    const beforeReapply = JSON.parse(JSON.stringify(studio.editor.history.units[workbook.getId()]))
+    const beforeReapply = { undo: [...studio.editor.history.units[workbook.getId()].undo], redo: [...studio.editor.history.units[workbook.getId()].redo] }
     const modified = workbook.save().modified
     studio.executeCommandSync('sheet.command.reapply-filter', target)
     assert.deepEqual(studio.getWorkbookModel(workbook.getId()).sheets[0].autoFilter.filteredRows, [2, 4])
@@ -348,7 +348,10 @@ test('filter configuration rejects a before-command switch to a different workbo
     const other = officeApi.createWorkbook({ id: 'filter-neighbor' }, { makeCurrent: false })
     const before = JSON.stringify(studio.getWorkbookModel(workbook.getId())), depth = studio.editor.history.units[workbook.getId()].undo.length
     const subscription = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === panel.CONFIGURE_SHEET_FILTER_COMMAND) studio.activateWorkbook(other.getId()) })
-    assert.throws(() => studio.executeCommandSync(panel.CONFIGURE_SHEET_FILTER_COMMAND, { ...target, range, columns: {} }))
+    const request = api.bindWorkbookCommandGuard({ ...target, range, columns: {} }, () => {
+      if (studio.activeWorkbookId !== target.unitId) throw new Error('Panel workbook changed')
+    })
+    assert.throws(() => studio.executeCommandSync(panel.CONFIGURE_SHEET_FILTER_COMMAND, request))
     subscription.dispose()
     assert.equal(JSON.stringify(studio.getWorkbookModel(workbook.getId())), before)
     assert.equal(studio.editor.history.units[workbook.getId()].undo.length, depth)

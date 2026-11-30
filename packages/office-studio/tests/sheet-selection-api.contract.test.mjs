@@ -179,7 +179,7 @@ test('invalid, denied and canceled selections leave model identity, view state a
     assert.throws(() => studio.setSelections(book.getId(), first.getSheetId(), ranges)); unchanged()
   }
   const canceled = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === 'sheet.operation.set-selections') event.cancel = true })
-  assert.throws(() => second.getRange('D4').activate(), /canceled/); unchanged(); canceled.dispose()
+  assert.doesNotThrow(() => second.getRange('D4').activate()); unchanged(); canceled.dispose()
   const locked = copy(source)
   locked.sheets[1].worksheetProtection = { id: 'private', permissionId: 'private-p', ownerUserId: 'owner', unitType: 'worksheet',
     editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }
@@ -276,7 +276,7 @@ test('canceling a navigation operation keeps the current primary and Tab origin;
   api.executeCommandSync('sheet.command.move-selection-enter-tab', { direction: api.Enum.Direction.RIGHT, keycode: 9 })
   const before = studio.getSelectionState(), origin = studio.sheetSelections.getTabStart(book.getId(), first.getSheetId()), depth = history(studio)
   const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === 'sheet.operation.set-selections') event.cancel = true })
-  assert.throws(() => api.executeCommandSync('sheet.command.move-selection-enter-tab', { direction: api.Enum.Direction.DOWN, keycode: 13 }), /canceled/)
+  assert.equal(api.executeCommandSync('sheet.command.move-selection-enter-tab', { direction: api.Enum.Direction.DOWN, keycode: 13 }), false)
   assert.deepEqual(studio.getSelectionState(), before)
   assert.deepEqual(studio.sheetSelections.getTabStart(book.getId(), first.getSheetId()), origin)
   assert.deepEqual(history(studio), depth)
@@ -325,7 +325,7 @@ test('an edit triggered by a selection observer is a later transaction and each 
   assert.equal(first.getRange('D4').getValue(), null)
   assert.deepEqual(studio.getWorkbookModel(book.getId()).sheets[0].hiddenRows, [1])
   book.undo()
-  assert.deepEqual(studio.getWorkbookModel(book.getId()).sheets[0].hiddenRows, [])
+  assert.deepEqual(studio.getWorkbookModel(book.getId()).sheets[0].hiddenRows ?? [], [])
   assert.equal(studio.getSelectionState().primary.row, 1)
 })
 

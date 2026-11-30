@@ -14,7 +14,10 @@ export interface DocumentOutputFontOptions extends DocumentWatermarkPreparationO
 class DocumentOutputFontSamples {
   readonly fonts = new Map<string, Set<string>>()
   private characters = 0
-  constructor(private readonly options: DocumentOutputFontOptions) {}
+  private readonly options: DocumentOutputFontOptions;
+  constructor(options: DocumentOutputFontOptions) {
+    this.options = options;
+    }
   add(font: string, text: string): void {
     const sample = this.fonts.get(font) ?? new Set<string>()
     if (this.fonts.size >= 4096 && !this.fonts.has(font)) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档输出字体数量超过预算。')

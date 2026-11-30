@@ -5,7 +5,7 @@ export interface SheetShapeSvgViewBox { left: number; top: number; width: number
 type Command = SheetShapeGeometryPath['commands'][number]
 interface Point { x: number; y: number }
 const TAU = Math.PI * 2
-const invalid = (message: string): never => { throw new SheetShapeError('SHEET_SHAPE_SVG_PATH', message) }
+function invalid(message: string): never { throw new SheetShapeError('SHEET_SHAPE_SVG_PATH', message) }
 
 /** Endpoint-form SVG elliptical arc converted to at most four cubic segments.
  * SVG 2, implementation notes F.6: correct undersized radii before solving the

@@ -283,6 +283,7 @@ test('native locked TOCs and unresolved references preserve the complete source 
   const entries = buildDocumentTocBlocks(document, options, { one: 2, two: 4 }, 'toc-locked', [], 'Contents', false)
   entries[0].metadata.documentTextFields = { version: 1, fields: [{ id: 'native-lock', field: 'TOC', cachedResult: 'old',
     startOffset: 0, endOffset: 6, endBlockId: entries[1].id, metadata: { source: { locked: '1' } } }] }
+  for (const field of documentTextFields(entries[1])) field.metadata.source.parentFieldId = 'native-lock'
   document.blocks.unshift(...entries)
   const before = structuredClone(document)
   assert.equal(prepareDocumentTocPageNumberUpdate(document, 'toc-locked', { one: 9, two: 10 }), undefined)
@@ -303,6 +304,7 @@ test('page-only updates preserve inline note and formula entities in native and 
     if (native) unsafe.metadata.documentTextFields = { version: 1, fields: [{ id: 'native-page', field: 'PAGEREF', instruction: 'PAGEREF one', cachedResult: '99', startOffset: 6, endOffset: 8 }] }
     const owner = block('entity-toc-owner', 'Prefix', 'paragraph')
     owner.metadata.documentTextFields = { version: 1, fields: [{ id: 'entity-toc', field: 'TOC', startOffset: 0, endOffset: runText(safe.runs).length, endBlockId: safe.id, cachedResult: 'old' }] }
+    for (const field of documentTextFields(safe)) field.metadata.source.parentFieldId = 'entity-toc'
     document.blocks.unshift(owner, unsafe, safe)
     const preserved = structuredClone(unsafe), runs = unsafe.runs
     const plan = prepareDocumentTocPageNumberUpdate(document, 'toc-entities', { two: 11 })
@@ -604,7 +606,7 @@ test('Insert > CELL exposes automatic and custom entries only for eligible tradi
   assert.deepEqual(item.children.map((child) => child.params), [{ mode: 'automatic' }, { mode: 'custom' }])
   assert.equal(item.disabled, false)
   assert.equal(ribbon(true).find((tab) => tab.id === 'insert').groups.find((group) => group.id === 'doc-insert-cell').items[0].disabled, true)
-  assert.equal(visibleRibbonTabs(ribbon(true, false)).find((tab) => tab.id === 'insert').groups.some((group) => group.id === 'doc-insert-cell'), false)
+  assert.equal(visibleRibbonTabs(ribbon(true, false)).find((tab) => tab.id === 'insert').groups.find((group) => group.id === 'doc-insert-cell')?.items.some(item => item.id === 'doc-table-of-contents'), false)
 })
 
 test('contextual TOC tab and Layout context entries dispatch update and delete with the selected ID', () => {

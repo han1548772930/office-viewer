@@ -68,7 +68,7 @@ test('routed editing shares worksheet/source read permission checks and command 
     delete sheet.worksheetProtection
     const before = json(f.workbook.save()), revision = f.studio.getWorkbookRevision(f.workbook.getId()), count = history(f.studio, f.workbook.getId())
     veto = f.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.CHART_OBJECT_COMMANDS.edit) event.cancel = true })
-    assert.throws(() => f.studio.executeCommandSync(commands.CHART_OBJECT_COMMANDS.edit, { ...f.target(), route: { tab: 'style', titleKey: 'subtitle' } }), /canceled/)
+    assert.equal(f.studio.executeCommandSync(commands.CHART_OBJECT_COMMANDS.edit, { ...f.target(), route: { tab: 'style', titleKey: 'subtitle' } }), false)
     assert.deepEqual(f.opened, []); assert.deepEqual(executed, []); assert.deepEqual(json(f.workbook.save()), before)
     assert.equal(f.studio.getWorkbookRevision(f.workbook.getId()), revision); assert.equal(history(f.studio, f.workbook.getId()), count)
   } finally { veto?.dispose(); f.dispose() }

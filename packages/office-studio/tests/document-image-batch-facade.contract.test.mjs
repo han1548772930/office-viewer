@@ -101,7 +101,7 @@ test('removing two atoms from one paragraph preserves its surrounding UTF-16 tex
   const { studio, document } = open(input)
   assert.equal(document.removeImages(['a', 'b']), true); assert.equal(document.getParagraph('p').getText(), 'L😀MR')
   assert.equal(history(studio, document.id).undo, 1); assert.equal(document.undo(), true)
-  assert.equal(document.getParagraph('p').getText(), 'L😀\uFFFCM\uFFFCR')
+  assert.equal(document.getParagraph('p').getText(), 'L😀\bM\bR')
   assert.deepEqual(imageModel.documentImageEntries(document.getModel()).map(entry => entry.inline.startOffset), [3, 5])
   const reopened = open(copy(document.save())).document
   assert.deepEqual(reopened.getImages().map(image => image.getId()), ['a', 'b'])
@@ -109,7 +109,7 @@ test('removing two atoms from one paragraph preserves its surrounding UTF-16 tex
 
 test('no-op geometry and already-front peers leave content, undo/redo and savepoint generation unchanged', () => {
   const { studio, document } = open(), before = copy(document.getModel()), generation = document.getHistoryGeneration()
-  assert.equal(document.transformImages(['a', 'b'], { x: 0, y: 0, scale: 1, angle: 360 }, '', options), false)
+  assert.equal(document.transformImages(['a', 'b'], { x: 0, y: 0, scale: 1, angle: 360 }, '', options), false, JSON.stringify({before,after:document.getModel()}))
   assert.equal(document.alignImages(['a', 'b'], '0', '', options), false)
   assert.equal(document.alignImages(['a', 'b'], '7', '', options), false)
   assert.equal(document.arrangeImages(['c', 'd'], 'front'), false)
@@ -185,10 +185,12 @@ test('note segment batch removal updates the note body once and preserves the no
   const { studio, document } = open(), noteId = document.insertFootnote(0, codec.encodeDocumentBody({ blocks: [paragraph('note-p', 'Note'), image('n1', 20, 10), image('n2', 160, 30)],
     runs: [], paragraphs: [], metadata: {} }))
   assert.ok(noteId); const oldHistory = history(studio, document.id)
-  assert.equal(document.removeImages(['n1', 'n2'], noteId), true); assert.equal(document.getImages(noteId).length, 0)
+  const imageIds = document.getImages(noteId).map(image => image.getId())
+  assert.equal(imageIds.length, 2)
+  assert.equal(document.removeImages(imageIds, noteId), true); assert.equal(document.getImages(noteId).length, 0)
   assert.equal(history(studio, document.id).undo, oldHistory.undo + 1); assert.equal(document.undo(), true)
   const reopened = open(copy(document.save())).document
-  assert.deepEqual(reopened.getImages(noteId).map(image => image.getId()), ['n1', 'n2']); assert.ok(reopened.getModel().footnotes[noteId])
+  assert.deepEqual(reopened.getImages(noteId).map(image => image.getId()), imageIds); assert.ok(reopened.getModel().footnotes[noteId])
 })
 
 test('replacement layout owners survive old disposal and current disposal restores the detached measurer path', () => {

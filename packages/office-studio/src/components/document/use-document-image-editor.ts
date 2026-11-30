@@ -70,10 +70,10 @@ export function useDocumentImageEditor(environment: DocumentImageEditorEnvironme
   }
   function show(nextMode: DocumentImageEditorMode = 'insert', imageId?: string, paragraphMenuPlacement?: 'below'): boolean {
     if (!editable(imageId) || environment.inactive()) return false
-    const api = environment.api(), session = environment.session(), source = environment.source()
+    const api = environment.api(), session = environment.session(), source = environment.source(), host = environment.host()
     const value: DocumentImageEditorTarget = api ? resolveDocumentImageEditorTarget(api, { imageId, paragraphMenuPlacement }, nextMode)
       : { source, unitId: source.id ?? '', revision: 0, historyGeneration: 0, inputGeneration: session?.generation, segmentId: '',
-        selection: cloneModel(environment.selection()), host: cloneModel(environment.host()), imageId, paragraphMenuPlacement, mode: nextMode }
+        selection: cloneModel(environment.selection()), host: host ? cloneModel(host) : undefined, imageId, paragraphMenuPlacement, mode: nextMode }
     return accept(value)
   }
   function apply(patch: DocumentImagePatch): boolean {

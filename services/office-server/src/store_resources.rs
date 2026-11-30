@@ -70,7 +70,7 @@ impl Store {
     pub fn media_manifest(&self,unit:&str,user:&str)->Result<Vec<MediaInfo>> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
         let mut statement=connection.prepare("SELECT media_id,mime_type,name,sha256,length(bytes),created_at FROM media WHERE unit_id=? ORDER BY media_id LIMIT 10001")?;
-        let rows=statement.query_map([unit],|row|Ok(MediaInfo{media_id:row.get(0)?,unit_id:unit.into(),mime_type:row.get(1)?,name:row.get(2)?,sha256:row.get(3)?,byte_length:row.get(4)?,created_at:row.get(5)?}))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let rows=statement.query_map([unit],|row|Ok(MediaInfo{media_id:row.get(0)?,unit_id:unit.into(),mime_type:row.get(1)?,name:row.get(2)?,sha256:row.get(3)?,byte_length:crate::sqlite_numbers::count(row, 4)?,created_at:row.get(5)?}))?.collect::<std::result::Result<Vec<_>,_>>()?;
         if rows.len()>10000{return Err(ApiError::new(413,"RESOURCE_LIMIT","Media manifest exceeds its row budget."));} Ok(rows)
     }
     pub fn media_manifest_for_snapshot(&self,unit:&str,user:&str,model:&Value)->Result<Vec<MediaInfo>> {
@@ -252,7 +252,7 @@ impl Store {
     pub fn embeddings(&self,unit:&str,user:&str)->Result<Vec<Embedding>> {
         let connection=self.connection()?;Self::active(&connection,user)?;permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
         let mut statement=connection.prepare("SELECT embedding_id,child_id,mode,child_revision,snapshot FROM embeddings WHERE parent_id=? ORDER BY embedding_id")?;
-        let rows=statement.query_map([unit],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<u64>>(3)?,row.get::<_,Option<String>>(4)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let rows=statement.query_map([unit],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,crate::sqlite_numbers::optional_unsigned(row, 3)?,row.get::<_,Option<String>>(4)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
         rows.into_iter().map(|(embedding_id,child_id,mode,child_revision,snapshot)|Ok(Embedding{embedding_id,child_id,mode,child_revision,snapshot:snapshot.map(|value|serde_json::from_str(&value)).transpose()?})).collect()
     }
     pub fn embedding_catalog(&self, unit: &str, user: &str) -> Result<Vec<Embedding>> {
@@ -268,7 +268,7 @@ impl Store {
                 embedding_id: row.get(0)?,
                 child_id: row.get(1)?,
                 mode: row.get(2)?,
-                child_revision: row.get(3)?,
+                child_revision: crate::sqlite_numbers::optional_unsigned(row, 3)?,
                 snapshot: None,
             })
         })?;
@@ -288,7 +288,7 @@ impl Store {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
-                        row.get::<_, Option<u64>>(2)?,
+                        crate::sqlite_numbers::optional_unsigned(row, 2)?,
                         row.get::<_, Option<String>>(3)?,
                     ))
                 },
@@ -383,7 +383,7 @@ impl Store {
                     "SELECT child_revision FROM embeddings
                  WHERE parent_id=? AND embedding_id=? AND child_id=? AND mode='snapshot'",
                     params![unit, embedding.embedding_id, embedding.child_id],
-                    |row| row.get::<_, Option<u64>>(0),
+                    |row| crate::sqlite_numbers::optional_unsigned(row, 0),
                 )
                 .optional()?
                 .flatten()

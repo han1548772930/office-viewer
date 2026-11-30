@@ -106,7 +106,7 @@ test.each([-2, 1.5, NaN, '1', Infinity])('invalid raw UI index %s cannot enter e
   const f = setup(), draft = f.tableDraft()
   try {
     const before = json(draft); assert.throws(() => ui.setPivotTableValuesUiDraft(draft, 'row', index))
-    assert.throws(() => ui.setPivotChartValuesUiDraft(f.pivot().getFieldsConfig(), 'row', index)); assert.deepEqual(draft, before); assert.equal(f.history(), 0)
+    assert.throws(() => ui.setPivotChartValuesUiDraft(f.pivot().getFieldsConfig(), 'row', index)); assert.deepEqual(json(draft), before); assert.equal(f.history(), 0)
   } finally { f.dispose() }
 })
 
@@ -131,7 +131,7 @@ test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(pos
     try {
       const before = json(f.book.save()), cells = source(f), config = ui.setPivotChartValuesUiDraft(f.pivot().getFieldsConfig(), position, index)
       assert.deepEqual(ui.pivotChartValuesUiOptions(config), { valuePosition: position, valueIndex: index }); assert.deepEqual(json(f.book.save()), before)
-      await f.pivot().configure({ fieldsConfig: config }, context(f)); assert.deepEqual(f.pivot().getValuesPosition(), { position, index })
+      await f.pivot().configure({ patch: {}, fieldsConfig: config }, context(f)); assert.deepEqual(f.pivot().getValuesPosition(), { position, index })
       assertRendered(f, f.report(), position, index); assert.deepEqual(source(f), cells)
       const changed = position !== 'column' || index !== -1; assert.equal(f.history(), changed ? 1 : 0)
       if (changed) { f.book.undo(); assert.deepEqual(json(f.book.save()), before) }

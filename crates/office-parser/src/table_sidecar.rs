@@ -29,6 +29,10 @@ pub(crate) struct TableSidecar {
 }
 
 impl TableSidecar {
+    pub(crate) fn authored_style_positions(&self, name: &str) -> impl Iterator<Item = (u32, u16)> + '_ {
+        self.authored_styles.get(name).into_iter().flat_map(|styles| styles.keys().copied())
+    }
+
     pub(crate) fn read(bytes: &[u8]) -> Self {
         match read_tables(bytes) {
             Ok(sidecar) => sidecar,
@@ -110,10 +114,11 @@ fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
     let mut authored_styles = BTreeMap::<String, BTreeMap<(u32, u16), Value>>::new();
     let mut retained_bytes = 0usize;
     for (sheet_index, sheet) in parts.sheets.iter().enumerate() {
-        let sheet_xml = xlsx_parts::required_xml_part(&mut archive, &sheet.path)?;
-        let identifiers = table_part_ids(&sheet_xml)?;
+        let entry = archive.by_name(&sheet.path).map_err(|error| format!("TABLE_SOURCE_INVALID: {error}"))?;
+        let identifiers = table_part_ids_reader(std::io::BufReader::new(entry))?;
         if identifiers.is_empty() { continue; }
-        let cell_styles = themes::cell_style_indices(&sheet_xml)?;
+        let entry = archive.by_name(&sheet.path).map_err(|error| format!("TABLE_SOURCE_INVALID: {error}"))?;
+        let cell_styles = themes::cell_style_indices(std::io::BufReader::new(entry))?;
         let rels = xlsx_parts::required_xml_part(&mut archive, &xlsx_parts::relationship_part_path(&sheet.path))?;
         let rels = xlsx_parts::relationships(&rels)?;
         for id in identifiers {
@@ -245,7 +250,10 @@ fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
                 Some([u32::try_from(range["startRow"].as_u64()?).ok()?, u32::try_from(range["startCol"].as_u64()?).ok()?,
                     u32::try_from(range["endRow"].as_u64()?).ok()?, u32::try_from(range["endCol"].as_u64()?).ok()?])
             }).collect::<Vec<_>>();
-            if !ranges.is_empty() { style_properties.insert(sheet.name.clone(), resources.sheet_properties(&sheet_xml, &ranges)?); }
+            if !ranges.is_empty() {
+                let entry = archive.by_name(&sheet.path).map_err(|error| format!("TABLE_SOURCE_INVALID: {error}"))?;
+                style_properties.insert(sheet.name.clone(), resources.sheet_properties(std::io::BufReader::new(entry), &ranges)?);
+            }
         }
     }
     let nodes = tables.iter().filter_map(|table| table.get("nativeAutoFilter")).cloned()
@@ -266,11 +274,17 @@ fn filter_node(node: &Element) -> office_io_common::OfficeFilterNode {
     office_io_common::OfficeFilterNode::from_element(node)
 }
 
+#[cfg(test)]
 fn table_part_ids(xml: &str) -> Result<Vec<String>, String> {
-    let mut reader = NsReader::from_str(xml); let mut path = Vec::new(); let mut root = false;
+    table_part_ids_reader(xml.as_bytes())
+}
+
+fn table_part_ids_reader<R: std::io::BufRead>(input: R) -> Result<Vec<String>, String> {
+    let mut reader = NsReader::from_reader(input); let mut path = Vec::new(); let mut root = false;
     let mut identifiers = Vec::new(); let mut seen = BTreeSet::new();
+    let mut buffer = Vec::new();
     loop {
-        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
         match event {
             Event::Start(ref element) | Event::Empty(ref element) => {
                 let name = element.local_name(); let namespace = reader.resolver().resolve_element(element.name()).0;
@@ -301,6 +315,7 @@ fn table_part_ids(xml: &str) -> Result<Vec<String>, String> {
             Event::Eof => break,
             _ => {}
         }
+        buffer.clear();
     }
     if !root || !path.is_empty() { return Err("TABLE_SOURCE_INVALID: incomplete worksheet XML".into()); }
     Ok(identifiers)

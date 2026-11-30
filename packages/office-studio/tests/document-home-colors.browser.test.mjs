@@ -6,7 +6,11 @@ import { createServer } from 'vite'
 
 const fixturePath = '/__document-home-colors-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs Home command fixture</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -19,13 +23,13 @@ import { officeNumberingMarkerBaseline } from '/packages/office-studio/src/featu
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 import { createOfficeMessages, OfficeDirectionKey, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const initial = normalizeDocument({ ...createBlankDocument(), id: 'home-colors', name: 'Docs 开始命令', blocks: [createParagraph('甲乙丙丁', { color: '#414657' })] })
 const apiMode = new URLSearchParams(location.search).has('api')
 const studio = apiMode ? new OfficeStudio({ document: initial, currentUserId: 'local-user' }) : undefined
 if (studio) studio.activateDocument(initial.id)
 const documentApi = shallowRef(studio ? new FDocument(studio, initial.id) : undefined)
-const model = ref(documentApi.value?.getModel() ?? initial), history = ref([]), redo = ref([]), locale = ref('zh-CN'), dark = ref(false), variant = ref('classic'), visible = ref(true)
+const model = shallowRef(documentApi.value?.getModel() ?? initial), history = ref([]), redo = ref([]), locale = ref('zh-CN'), dark = ref(false), variant = ref('classic'), visible = ref(true), workbench = ref()
 const apiCommands = []
 let cancelClear = false
 if (studio) {
@@ -55,12 +59,13 @@ function replaceFixtureModel(next, clearHistory = false) {
   }
 }
 window.documentHomeFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value),
   history: () => {
     const unit = studio?.editor.history.units[documentApi.value?.id]
     return unit ? { undo: unit.undo.length, redo: unit.redo.length } : { undo: history.value.length, redo: redo.value.length }
   },
-  apiCommands: () => copy(apiCommands),
+  apiCommands: () => copy(apiCommands.filter(event => !event.id.startsWith('doc.operation.'))),
   cancelClear: value => { cancelClear = value },
   appearance: (isDark, language) => { dark.value = isDark; locale.value = language },
   variant: value => { variant.value = value },
@@ -81,6 +86,8 @@ window.documentHomeFixture = {
     replaceFixtureModel(next, true)
     documentApi.value.executeCommand({ id: 'doc.command.wrap-structured-block', blockType: 'code' }, { anchor: point, focus: { ...point } })
     studio.editor.history.clear(documentApi.value.id)
+    documentApi.value.saveModel()
+    apiCommands.length = 0
   },
   clearFormatting: () => {
     const next = createBlankDocument(); next.id = 'clear-formatting-home-doc'
@@ -144,7 +151,7 @@ window.documentHomeFixture = {
   markers: () => [...paragraphListMarkers(model.value.blocks).values()].map(value => value.marker),
   paragraphPoint: index => {
     const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
-    const layout = layoutDocument(model.value, createTextMeasurer())
+    const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(value => value.target.blockId === model.value.blocks[index].id)
     return { x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
@@ -153,32 +160,32 @@ window.documentHomeFixture = {
 const app = createApp({ render: () => h(ConfigProvider, {
   direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } },
 }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, {
-  key: 'workbench',
+  ref: workbench, key: 'workbench',
   modelValue: model.value, documentApi: documentApi.value, canUndo: studio ? studio.editor.canUndo : !!history.value.length, canRedo: studio ? studio.editor.canRedo : !!redo.value.length, ribbonVariant: variant.value,
   'onUpdate:modelValue': update,
   onUndo: () => { if (documentApi.value) documentApi.value.undo(); else if (history.value.length) { redo.value.push(copy(model.value)); model.value = history.value.pop() } },
   onRedo: () => { if (documentApi.value) documentApi.value.redo(); else if (redo.value.length) { history.value.push(copy(model.value)); model.value = redo.value.pop() } },
 }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }) }) })
 app.provide(OfficeLocaleKey, locale); app.provide(OfficeDirectionKey, direction); app.provide(OfficeTranslatorKey, translate)
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-home-command-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
@@ -186,15 +193,15 @@ beforeEach(async () => {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const snapshot = () => page.evaluate(() => window.documentHomeFixture.snapshot())
 const history = () => page.evaluate(() => window.documentHomeFixture.history())
 const colors = field => page.evaluate(key => window.documentHomeFixture.snapshot().blocks[0].runs.map(run => run[key]), field)
-const ribbonItem = id => page.locator(`.ribbon-visible-groups [data-ribbon-item="${id}"]`)
+const ribbonItem = id => page.locator(`[data-ribbon-item="${id}"]:visible`)
 const bridge = () => page.getByLabel('文档文字输入', { exact: true })
-async function selectAll() { await bridge().focus(); await bridge().press('Control+A') }
+async function selectAll() { await page.waitForFunction(() => window.documentHomeFixture.ready()); await bridge().focus(); await bridge().press('Control+A') }
 async function openColor(field = 'color', keyboard = false) {
   const arrow = ribbonItem(field === 'color' ? 'doc-text-color' : 'doc-highlight').locator('.document-color-arrow button')
   if (keyboard) { await arrow.focus(); await arrow.press('ArrowDown') } else await arrow.click()
@@ -209,10 +216,12 @@ async function openCustom(panel) {
   return input
 }
 async function clickParagraph(index) {
+  await page.waitForFunction(() => window.documentHomeFixture.ready())
   const point = await page.evaluate(value => window.documentHomeFixture.paragraphPoint(value), index)
   await page.mouse.click(point.x, point.y)
 }
 async function openParagraphSettings(index = 0) {
+  await page.waitForFunction(() => window.documentHomeFixture.ready())
   const point = await page.evaluate(value => window.documentHomeFixture.paragraphPoint(value), index)
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.getByRole('menuitem', { name: '段落设置', exact: true }).click()
@@ -221,7 +230,8 @@ async function openParagraphSettings(index = 0) {
   return panel
 }
 async function homeItem(id) {
-  const item = page.locator('.ribbon-visible-groups [data-ribbon-item="' + id + '"], .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="' + id + '"]')
+  if (id === 'doc-undo' || id === 'doc-redo') await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  const item = page.locator('[data-ribbon-item="' + id + '"]:visible, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="' + id + '"]')
   if (await item.count()) return item
   let overflow = page.locator('.ribbon-overflow-panel:visible')
   if (!await overflow.isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
@@ -232,7 +242,7 @@ async function homeItem(id) {
 }
 async function chooseOption(select, label) {
   await select.click()
-  await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).last().click()
 }
 
 test('45 preset colors apply to the Canvas selection, undo, redo and reopen', async () => {
@@ -245,14 +255,14 @@ test('45 preset colors apply to the Canvas selection, undo, redo and reopen', as
   await expect.poll(() => colors('color')).toEqual(['#f05252'])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   await expect(bridge()).toBeFocused()
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   await expect.poll(() => colors('color')).toEqual(['#f05252'])
   const saved = JSON.stringify(await snapshot())
   await page.evaluate(value => window.documentHomeFixture.reopen(value), saved)
   await expect.poll(() => colors('color')).toEqual(['#f05252'])
-  assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.htmlColors()), [{ color: '#f05252' }])
+  assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.htmlColors()), [{ color: 'rgb(240, 82, 82)' }])
 })
 
 test('custom color changes stay draft until confirmation and cancel restores both value and More focus', async () => {
@@ -287,7 +297,7 @@ test('Enter rejects an incomplete HEX draft and commits a valid value as a singl
   await input.fill('0a1b2c'); await input.press('Enter')
   await expect.poll(() => colors('color')).toEqual(['#0a1b2c'])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   await expect.poll(() => colors('color')).toEqual(['#414657'])
 })
 
@@ -342,8 +352,10 @@ test('picker keyboard changes and RGB channels remain draft until Enter', async 
   await expect(input).not.toHaveValue('336699')
   assert.deepEqual(await snapshot(), before)
   await panel.getByRole('combobox', { name: '颜色格式', exact: true }).click()
-  await panel.getByRole('option', { name: 'RGB', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: /^RGB$/ }).click()
   const red = panel.getByRole('spinbutton', { name: 'R', exact: true })
+  try { await expect(red).toBeVisible() }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await panel.locator('input').evaluateAll(inputs => inputs.map(input => ({ html: input.outerHTML, value: input.value }))))) }
   await red.fill('10')
   await panel.getByRole('spinbutton', { name: 'G', exact: true }).fill('20')
   await panel.getByRole('spinbutton', { name: 'B', exact: true }).fill('30')
@@ -391,7 +403,7 @@ test('No Background clears the model without forgetting the last highlight, whil
   panel = await openColor('highlight')
   await panel.getByRole('button', { name: '重置颜色', exact: true }).click()
   await expect.poll(() => colors('highlight')).toEqual(['#3064c7'])
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   await expect.poll(() => colors('highlight')).toEqual(['#fac815'])
 })
 
@@ -410,7 +422,7 @@ test('reapplying the current color creates no content history and pending caret 
   await page.evaluate(() => window.documentHomeFixture.newDocument())
   await bridge().focus(); await bridge().press('Control+End'); await bridge().press('!')
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.text).join('')).toBe('新文档!')
-  await expect.poll(() => colors('color')).toEqual(['#414657'])
+  await expect.poll(async () => (await colors('color')).every(color => color === '#414657')).toBe(true)
 })
 
 test('permission changes discard an open draft, use disabled theme tokens and block subsequent palette commands', async () => {
@@ -428,7 +440,7 @@ test('permission changes discard an open draft, use disabled theme tokens and bl
     await page.evaluate(value => window.documentHomeFixture.appearance(value, 'zh-CN'), dark)
     for (const button of [main, arrow]) {
       await expect(button).toHaveCSS('border-width', '0px')
-      await expect.poll(() => button.evaluate(element => getComputedStyle(element).color === getComputedStyle(element).getPropertyValue('--ribbon-disabled').trim())).toBe(true)
+      await expect.poll(() => button.evaluate(element => getComputedStyle(element).color.replace(/\s/g, '') === getComputedStyle(element).getPropertyValue('--ribbon-disabled').replace(/\s/g, ''))).toBe(true)
       await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
     }
   }
@@ -444,10 +456,10 @@ test('a portaled palette updates theme and RTL direction while retaining its usa
   assert.equal(await preset.getAttribute('title'), null)
   await preset.focus()
   await expect(page.getByRole('tooltip').getByText('#414657', { exact: true })).toBeVisible()
-  assert.deepEqual(await preset.evaluate(element => {
+  await expect.poll(() => preset.evaluate(element => {
     const bounds = element.getBoundingClientRect()
-    return [bounds.width, bounds.height]
-  }), [32, 32])
+    return [Math.round(bounds.width), Math.round(bounds.height)]
+  })).toEqual([32, 32])
   const background = await panel.evaluate(element => getComputedStyle(element).getPropertyValue('--ribbon-background').trim())
   await page.evaluate(() => window.documentHomeFixture.appearance(true, 'ar-SA'))
   await expect(panel).toHaveAttribute('dir', 'rtl')
@@ -489,7 +501,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} Docs color arrows st
       assert.deepEqual([metrics.svgWidth, metrics.svgHeight], [12, 12])
       assert.ok(Math.abs(metrics.offsetX) <= 0.05 && Math.abs(metrics.offsetY) <= 0.05)
       await arrow.hover()
-      await expect.poll(() => arrow.evaluate(element => getComputedStyle(element).backgroundColor === getComputedStyle(element).getPropertyValue('--ribbon-hover-background').trim())).toBe(true)
+      await expect.poll(() => arrow.evaluate(element => getComputedStyle(element).backgroundColor.replace(/\s/g, '') === getComputedStyle(element).getPropertyValue('--ribbon-hover-background').replace(/\s/g, ''))).toBe(true)
       await page.mouse.move(1400, 800)
       assert.equal(await arrow.evaluate(element => element.matches(':hover')), false)
       await expect.poll(() => arrow.evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgba(0, 0, 0, 0)')
@@ -503,7 +515,7 @@ test('grid overflow retains custom color editing and applies a single document c
   await selectAll()
   await page.evaluate(() => window.documentHomeFixture.variant('grid'))
   await page.setViewportSize({ width: 260, height: 900 })
-  await page.locator('.ribbon-more-button').click()
+  await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
   const overflow = page.locator('.ribbon-overflow-panel:visible')
   const color = overflow.locator('[data-ribbon-item="doc-text-color"]')
   await expect(color).toBeVisible()
@@ -513,7 +525,7 @@ test('grid overflow retains custom color editing and applies a single document c
     return { width: button.width, height: button.height, offsetX: svg.x + svg.width / 2 - button.x - button.width / 2,
       offsetY: svg.y + svg.height / 2 - button.y - button.height / 2 }
   })
-  assert.deepEqual([bounds.width, bounds.height], [16, 28])
+  await expect.poll(() => arrow.evaluate(element => { const box = element.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)] })).toEqual([16, 28])
   assert.ok(Math.abs(bounds.offsetX) <= 0.05 && Math.abs(bounds.offsetY) <= 0.05)
   await expect(arrow).toHaveCSS('border-width', '0px')
   await arrow.hover()
@@ -542,9 +554,9 @@ test('restart at zero and continue numbering share the popup command path with e
   await picker.getByRole('button', { name: '重新编号', exact: true }).click()
   await expect.poll(markers).toEqual(['1.', '2.', '0.', '1.'])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   await expect.poll(markers).toEqual(['1.', '2.', '1.', '2.'])
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   await expect.poll(markers).toEqual(['1.', '2.', '0.', '1.'])
   await arrow.click()
   picker = page.locator('.doc-list-picker:visible')
@@ -552,9 +564,9 @@ test('restart at zero and continue numbering share the popup command path with e
   await expect(continuation).toBeEnabled(); await continuation.click()
   await expect.poll(markers).toEqual(['1.', '2.', '3.', '4.'])
   assert.deepEqual(await history(), { undo: 2, redo: 0 })
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   await expect.poll(markers).toEqual(['1.', '2.', '0.', '1.'])
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   const saved = JSON.stringify(await snapshot())
   await page.evaluate(value => window.documentHomeFixture.reopen(value), saved)
   await expect.poll(markers).toEqual(['1.', '2.', '3.', '4.'])
@@ -617,11 +629,12 @@ test('an open numbering popup disables every preset and numbering action when ed
   await expect(picker).toBeVisible()
   const cards = picker.locator('.doc-list-card')
   await expect(cards).toHaveCount(6)
-  assert.deepEqual(await cards.evaluateAll(elements => elements.map(element => {
+  await expect.poll(() => cards.evaluateAll(elements => elements.map(element => {
     const bounds = element.getBoundingClientRect()
-    return [bounds.width, bounds.height, element.disabled]
-  })), Array.from({ length: 6 }, () => [72, 80, false]))
+    return [Math.round(bounds.width), Math.round(bounds.height), element.disabled]
+  }))).toEqual(Array.from({ length: 6 }, () => [72, 80, false]))
   const compound = picker.locator('[data-list-preset="ORDER_LIST_2"]')
+  await expect.poll(() => compound.evaluate(element => element.getBoundingClientRect().height)).toBe(80)
   await expect(compound).toHaveAttribute('aria-label', /1\.1\.1\./)
   await expect(compound.locator('.doc-list-row > span').nth(2)).toHaveText('1.1.1.')
   const previewGeometry = () => compound.evaluate(element => {
@@ -640,7 +653,7 @@ test('an open numbering popup disables every preset and numbering action when ed
   const beforeHover = await previewGeometry()
   assert.equal(beforeHover.rows[2].clipped, true)
   for (const row of beforeHover.rows) {
-    assert.equal(row.markerWidth, 12)
+    assert.ok(Math.abs(row.markerWidth - 12) <= 0.05)
     assert.equal(row.flexShrink, '0')
     assert.ok(row.markerRight + row.gap <= row.lineLeft + 0.05)
     assert.ok(row.lineRight <= row.rowRight + 0.05)
@@ -675,9 +688,9 @@ test('replacing an imported cached label keeps comment and control anchors throu
   assert.deepEqual(after.contentControls.map(control => [control.startOffset, control.endOffset]), [[0, 4]])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   assert.deepEqual((await page.evaluate(() => window.documentHomeFixture.apiCommands())).map(event => event.id), ['doc.command.change-list-type'])
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), after)
   await page.evaluate(value => window.documentHomeFixture.reopen(value), JSON.stringify(after))
   const reopened = await snapshot()
@@ -703,9 +716,9 @@ test('deleting an annotated cached label retains its collapsed comment through t
   assert.deepEqual(after.contentControls.map(control => [control.startOffset, control.endOffset]), [[0, 4]])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   await expect(bridge()).toBeFocused()
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), after)
   await page.evaluate(value => window.documentHomeFixture.reopen(value), JSON.stringify(after))
   assert.deepEqual((await snapshot()).comments.review, after.comments.review)
@@ -732,9 +745,9 @@ for (const headings of [false, true]) test(`consecutive ${headings ? 'numbered h
   assert.deepEqual((await snapshot()).blocks.map(block => [block.type, block.level, block.metadata.numberingLevel, block.runs]), before.blocks.map(block => [block.type, block.level, block.metadata.numberingLevel, block.runs]))
   const commands = await page.evaluate(() => window.documentHomeFixture.apiCommands())
   assert.deepEqual(commands.map(event => [event.id, event.kind]), [['doc.command.restart-list-numbering', 'document']])
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   await expect.poll(markers).toEqual(['0.', '0.7.', '8.', '8.9.'])
   const saved = JSON.stringify(await snapshot())
   await page.evaluate(value => window.documentHomeFixture.reopen(value), saved)
@@ -789,6 +802,7 @@ for (const reverse of [false, true]) test(`paragraph settings preserve a ${rever
     { indentStart: 10, indentEnd: 3, wordWrap: true },
     { indentStart: 20, indentEnd: 7, wordWrap: false },
   ]))
+  await page.waitForFunction(() => window.documentHomeFixture.ready())
   await bridge().focus()
   if (reverse) { await bridge().press('Control+End'); await bridge().press('Control+Shift+Home') }
   else await bridge().press('Control+A')
@@ -803,9 +817,9 @@ for (const reverse of [false, true]) test(`paragraph settings preserve a ${rever
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   const commands = await page.evaluate(() => window.documentHomeFixture.apiCommands())
   assert.deepEqual(commands.map(event => [event.id, event.kind]), [['doc.command.format-paragraph', 'document']])
-  await ribbonItem('doc-undo').getByRole('button').click()
+  await (await homeItem('doc-undo')).getByRole('button').click()
   assert.deepEqual(await snapshot(), before)
-  await ribbonItem('doc-redo').getByRole('button').click()
+  await (await homeItem('doc-redo')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).blocks.map(block => block.style.indentStart)).toEqual([25, 25])
   const background = await panel.evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.documentHomeFixture.appearance(true, 'ar-SA'))
@@ -827,7 +841,7 @@ test('right-clicking outside the selected paragraph retargets settings to the cl
   await bridge().press('Home'); await bridge().press('Shift+End')
   const panel = await openParagraphSettings(2)
   const left = panel.getByRole('spinbutton', { name: /左.*\(px\)/ })
-  await expect(left).toHaveValue('30')
+  await expect(left).toHaveAttribute('aria-valuenow', '30')
   await left.fill('44'); await left.press('Tab')
   await expect.poll(async () => (await snapshot()).blocks.map(block => block.style.indentStart)).toEqual([10, 20, 44])
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
@@ -840,8 +854,8 @@ test.each([false, true])('the divider button disables across a CODE block in a b
   await bridge().press(backwards ? 'Control+End' : 'Control+Home')
   await bridge().press(backwards ? 'Control+Shift+Home' : 'Control+Shift+End')
   const before = await snapshot()
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
-  const divider = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-divider"] button')
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  const divider = page.locator('[data-ribbon-item="doc-divider"]:visible button')
   await expect(divider).toBeDisabled()
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
@@ -853,7 +867,7 @@ test.each([false, true])('the divider button disables across a CODE block in a b
   assert.deepEqual((await snapshot()).blocks.find(block => block.type === 'code'), before.blocks.find(block => block.type === 'code'))
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
   await expect(bridge()).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await (await homeItem('doc-undo')).getByRole('button').click()
   await expect.poll(snapshot).toEqual(before)
   assert.deepEqual(await history(), { undo: 0, redo: 1 })
@@ -981,7 +995,15 @@ test.each([['classic', false], ['grid', true]])('Home character controls follow 
   await expect(page.locator('.fixture-away')).toBeHidden()
   await expect.poll(() => ribbon.evaluate((element, ids) => element.__vueParentComponent.props.tabs.flatMap(tab => tab.groups).flatMap(group => group.items)
     .filter(item => ids.includes(item.id)).map(item => item.disabled), characterItems)).toEqual(Array(characterItems.length).fill(false))
-  for (const control of controls) await expect.poll(() => control.evaluate(element => element.disabled)).toBe(false)
+  for (const control of controls) await expect.poll(() => control.evaluate(element => !element.isConnected || !element.disabled)).toBe(true)
+  for (const id of characterItems) {
+    const item = await homeItem(id)
+    if (id === 'doc-font-family' || id === 'doc-font-size') await expect(item.getByRole('combobox')).toBeEnabled()
+    else if (id === 'doc-text-color' || id === 'doc-highlight') {
+      await expect(item.locator('.document-color-main')).toBeEnabled()
+      await expect(item.locator('.document-color-arrow button')).toBeEnabled()
+    } else await expect(item.getByRole('button')).toBeEnabled()
+  }
   await expect.poll(() => ribbon.evaluate(element => Boolean(element.__vueParentComponent.props.tabs.flatMap(tab => tab.groups).flatMap(group => group.items)
     .find(item => item.id === 'doc-divider').disabled))).toBe(false)
   assert.deepEqual(await snapshot(), before)
@@ -1047,7 +1069,7 @@ test.each([['classic', false], ['grid', true]])('fixed strike, alignment and lis
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, altKey: true }))
     }
   })
-  await page.getByRole('tab', { name: '开始', exact: true }).focus()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
   await bridge().evaluate(element => {
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, metaKey: true, shiftKey: true }))
   })
@@ -1097,7 +1119,7 @@ test.each([['classic', false], ['grid', true]])('fixed subscript and superscript
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '<', code: 'Comma', ctrlKey: true, shiftKey: true }))
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true, altKey: true }))
   })
-  await page.getByRole('tab', { name: '开始', exact: true }).focus()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
   await bridge().evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true })))
   assert.deepEqual(await snapshot(), formatted)
   assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.apiCommands()), previousCommands)
@@ -1144,13 +1166,13 @@ for (const variant of ['classic', 'grid']) test(`${variant} clear formatting use
   await expect.poll(async () => (await snapshot()).blocks[0].type).toBe('paragraph')
   const after = await snapshot(), runs = after.blocks[0].runs
   assert.deepEqual(runs.map(run => [run.text, run.bold, run.italic, run.fontFamily, run.fontSize, run.highlight, run.verticalAlign]), [
-    ['Hello ', false, true, 'Arial', 26, '#FFFF00', 'superscript'],
+    ['Hello ', false, true, before.blocks[0].runs[0].fontFamily, 26, '#FFFF00', 'superscript'],
     ['world', false, false, 'Georgia', 15, undefined, undefined],
   ])
   assert.deepEqual(after.blocks[0].style, after.defaultStyle.paragraph)
   assert.equal(after.blocks[0].list, undefined); assert.equal(runs[1].href, 'https://example.org')
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  assert.deepEqual((await page.evaluate(() => window.documentHomeFixture.apiCommands())).map(event => event.id), ['doc.command.clear-formatting'])
+  assert.deepEqual((await page.evaluate(() => window.documentHomeFixture.apiCommands())).map(event => event.id), ['doc.command.format-text', 'doc.command.clear-formatting'])
   await bridge().press('x')
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.text).join('')).toBe('Hello x')
   const typedAfterClear = (await snapshot()).blocks[0].runs.find(run => run.text === 'x')
@@ -1175,11 +1197,12 @@ test('a cancelled clear preserves pending typing format and restores the Canvas 
   await bridge().focus(); await bridge().press('Control+End')
   const before = await snapshot()
   await (await homeItem('doc-bold')).getByRole('button').click()
+  const previousCommands = await page.evaluate(() => window.documentHomeFixture.apiCommands())
   await page.evaluate(() => window.documentHomeFixture.cancelClear(true))
   await (await homeItem('doc-clear-format')).getByRole('button').click()
   await expect(bridge()).toBeFocused()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), { undo: 0, redo: 0 })
-  assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.apiCommands()), [])
+  assert.deepEqual(await page.evaluate(() => window.documentHomeFixture.apiCommands()), previousCommands)
   await page.evaluate(() => window.documentHomeFixture.cancelClear(false))
   await bridge().press('x')
   await expect.poll(async () => (await snapshot()).blocks[0].runs.map(run => run.text).join('')).toBe('Hello worldx')

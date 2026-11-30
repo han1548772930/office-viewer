@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartAxisOptions, ChartDataPointOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
+import type { ChartAxisOptions, ChartDataPointOptions, ChartSeriesOptions } from '../../domain/model';
 import type { ChartConfig, ChartUpdatePatch } from './chart-engine'
 import type { ChartCanvasElement } from './chart-element-interaction'
 import { chartAxisControls, chartCommonControls, chartFontControls, chartLabelControls, chartLegendFont, chartLineControls,
@@ -30,10 +30,10 @@ export function chartCanvasElementLabel(element: ChartCanvasElement): string {
   return element.kind === 'series' ? `系列 · ${element.binding.sourceName}`
     : element.kind === 'dataPoint' ? `数据点 ${element.dataIndex + 1} · ${element.binding.sourceName}` : `数据标签 · ${element.binding.sourceName}`
 }
-function axis(config: ChartConfig, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> | undefined {
+function axis(config: Pick<ChartConfig, 'options' | 'xAxis' | 'yAxis'>, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> | undefined {
   return element.axisId === 'rightYAxis' ? config.options?.rightYAxis : config[element.axisId]
 }
-function writeAxis(config: ChartConfig, element: Extract<ChartCanvasElement, { axisId: unknown }>): ChartAxisOptions {
+function writeAxis(config: ChartConfig, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> {
   if (element.axisId === 'rightYAxis') return (config.options ??= {}).rightYAxis ??= { scaleType: 'linear' }
   return config[element.axisId] ??= { scaleType: 'linear' }
 }
@@ -107,12 +107,12 @@ function chartDateAxisToggle(element: Extract<ChartCanvasElement, { kind: 'axis'
     } }]
 }
 const axisFormatFields = ['scaleType', 'logBase', 'min', 'max', 'baseTimeUnit', 'majorTimeUnit', 'majorUnit', 'reverse', 'line', 'label', 'format'] as const
-function axisValues(config: ChartConfig, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> {
+function axisValues(config: Pick<ChartConfig, 'options' | 'xAxis' | 'yAxis'>, element: Extract<ChartCanvasElement, { axisId: unknown }>): Partial<ChartAxisOptions> {
   const source = axis(config, element), fields = element.kind === 'axisTitle' ? ['title', 'titleStyle', 'titleAlignment'] as const
     : element.kind === 'gridLine' ? ['gridLine'] as const : element.kind === 'tick' ? ['tick'] as const : axisFormatFields
   return Object.fromEntries(fields.map(key => [key, source?.[key]]))
 }
-export function chartCanvasElementAuthorSignature(config: ChartConfig, element: ChartCanvasElement): string {
+export function chartCanvasElementAuthorSignature(config: Pick<ChartConfig, 'type' | 'options' | 'legend' | 'xAxis' | 'yAxis'>, element: ChartCanvasElement): string {
   if (element.kind === 'mark') return chartSpecialMarkAuthorSignature(config, element.directEdit)
   if (element.kind === 'axisTitle' || element.kind === 'axis' || element.kind === 'gridLine' || element.kind === 'tick') return JSON.stringify([axisValues(config, element),
     element.kind === 'axis' && element.axisId === 'xAxis' ? config.options?.mapping?.useDateAxis : undefined])

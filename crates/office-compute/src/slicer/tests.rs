@@ -251,7 +251,7 @@ fn canvas_fixture() -> Fixture {
     f.params.text_byte_length = bytes.len() as u32; f.offsets = offsets; f.bytes = bytes;
     f.ranks = vec![4,6,1,0,3,5,2];
     f.text_ids.extend([3,0,0,0,1,1,2,2,3,0,4,4,5,6]);
-    for row in [1,4,9,10,12,13] { f.availability[row] |= 2; }
+    for row in [1,4,6,9,10,12,13] { f.availability[row] |= 2; }
     f
 }
 

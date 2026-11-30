@@ -12,6 +12,11 @@ import { documentStoryFieldDisplayRuns } from './document-story'
 
 const PAGE_FIELD_TYPES = new Set<string>(['PAGE', 'NUMPAGES', 'DATE', 'TIME'])
 
+function projectionRun(text: string, source: DocumentRun | DocumentDefaultStyle['text'] | undefined, id: string): DocumentRun {
+  const { id: _id, text: _text, metadata: _metadata, ...style } = (source ?? documentDefaultStyle().text) as DocumentRun
+  return { ...createRun(text, style), id }
+}
+
 export interface DocumentStoryBlockProjection {
   text: string
   displayText: string
@@ -63,11 +68,12 @@ export function validateDocumentStoryBlocks(blocks: readonly DocumentBlock[]): v
         || !block.metadata || typeof block.metadata !== 'object' || Array.isArray(block.metadata)) throw new TypeError('内容区块标识或结构无效。')
       blockIds.add(block.id)
       validateDocumentStructuredBlock(block)
-      documentDefaultStyle({ defaultStyle: { version: 1, text: documentDefaultStyle().text, paragraph: block.style } })
+      const paragraphStyle = block.style ?? documentDefaultStyle().paragraph
+      documentDefaultStyle({ defaultStyle: { version: 1, text: documentDefaultStyle().text, paragraph: paragraphStyle } })
       for (const run of block.runs) {
         if (!run || typeof run.id !== 'string' || !run.id || runIds.has(run.id) || typeof run.text !== 'string') throw new TypeError('内容区字符标识或文本无效。')
         runIds.add(run.id)
-        documentDefaultStyle({ defaultStyle: { version: 1, text: run, paragraph: block.style } })
+        documentDefaultStyle({ defaultStyle: { version: 1, text: { ...documentDefaultStyle().text, ...run }, paragraph: paragraphStyle } })
       }
       for (const column of block.columns?.columns ?? []) {
         if (columnIds.has(column.id)) throw new TypeError(`内容区栏标识重复：${column.id}`)
@@ -100,7 +106,7 @@ export function projectDocumentStoryBlocks(content: DocumentStoryContent, mode: 
   const source = documentTextFieldParagraphs({ blocks: content.blocks })
   const runs: DocumentRun[] = []
   for (const [index, paragraph] of source.entries()) {
-    if (index) runs.push({ ...createRun('\n', paragraph.block.runs[0] ?? documentDefaultStyle().text), id: `story-projection-separator:${paragraph.block.id}` })
+    if (index) runs.push(projectionRun('\n', paragraph.block.runs[0], `story-projection-separator:${paragraph.block.id}`))
     runs.push(...paragraph.block.runs as DocumentRun[])
   }
   const displayText = runText(runs), ranges = documentTextFieldRanges({ blocks: content.blocks })
@@ -130,7 +136,7 @@ export function projectDocumentStoryBlocks(content: DocumentStoryContent, mode: 
     cursor = range.absoluteEnd
   }
   projectedRuns.push(...sliceProjectionRuns(runs, cursor, displayText.length))
-  if (!projectedRuns.length) projectedRuns.push({ ...createRun('', source[0]?.block.runs[0] ?? documentDefaultStyle().text), id: `story-projection-empty:${source[0]?.block.id ?? 'empty'}` })
+  if (!projectedRuns.length) projectedRuns.push(projectionRun('', source[0]?.block.runs[0], `story-projection-empty:${source[0]?.block.id ?? 'empty'}`))
   const text = runText(projectedRuns)
   return { text, displayText, content: { ...content, runs: projectedRuns, paragraphs: projectedParagraphs(text, source, removed) }, pageFields, fields: removed }
 }

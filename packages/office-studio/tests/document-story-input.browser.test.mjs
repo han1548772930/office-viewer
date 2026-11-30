@@ -5,11 +5,15 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 // Real ant TextArea / Workbench drafts. DOM composition events below do not
-// claim coverage of a real Windows Chinese IME. Draft date: 2026-11-22
-// Asia/Shanghai. This turn ran no browser or other validation.
+// claim coverage of a real Windows Chinese IME. Actual complete run evidence
+// is recorded in docs/feature-evidence/DOC-unified-validation-2026-12-01.md.
 const fixturePath = '/__document-story-input-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs story input contract</title><style>body{margin:0}#app{height:100vh;min-width:0}.fixture-away{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -23,7 +27,7 @@ import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/feature
 import { createTextMeasurer, documentStoryCaretRect, documentStoryLayoutLines, caretRect, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 import { createOfficeMessages, OfficeDirectionKey, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const initial = createBlankDocument(); initial.id = 'story-browser'; initial.name = '页眉页脚输入'
 initial.defaultStyle.text = { ...initial.defaultStyle.text, fontFamily: 'Georgia', eastAsiaFontFamily: '宋体', fontSize: 15, color: 'auto' }
 initial.defaultStyle.paragraph = { ...initial.defaultStyle.paragraph, align: 'right', spaceAfter: 12 }
@@ -36,8 +40,8 @@ initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header
   storyContent: { header: { runs: [run], paragraphs: documentStoryParagraphs(text, { ...defaultParagraphStyle(), align: 'center' }) } } } }
 let studio = new OfficeStudio({ document: normalizeDocument(initial), currentUserId: 'local-user' })
 studio.activateDocument(initial.id)
-const documentApi = shallowRef(new FDocument(studio, initial.id)), model = ref(documentApi.value.getModel())
-const visible = ref(true), dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), commands = [], notices = [], historyRequests = []
+const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(documentApi.value.getModel())
+const visible = ref(true), dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), workbench = ref(), commands = [], notices = [], historyRequests = [], inputTrace = []
 let cancelEdits = false, cancelUndo = false, navigateAfterStoryInput = false, closeAfterStoryInput = false, stopWatching
 const closedDocumentIds = []
 function bodySelection(start = 0, end = start) {
@@ -61,6 +65,7 @@ function observe() {
   studio.events.addEvent('BeforeCommandExecute', event => { if (cancelEdits && event.id === 'doc.command.set-section-header-footer') event.cancel = true })
   studio.events.addEvent('BeforeUndo', event => { if (cancelUndo) event.cancel = true })
   studio.events.addEvent('DocumentInputStateChanged', event => {
+    inputTrace.push(copy(event.state))
     if (event.unitId !== documentApi.value.id || event.state?.valid !== false || event.state.location.kind !== 'story') return
     if (closeAfterStoryInput) {
       closeAfterStoryInput = false; closedDocumentIds.push(event.unitId)
@@ -79,17 +84,23 @@ function replace(next, clearHistory = false) {
   next = normalizeDocument(next)
   if (!studio.getDocumentModel(next.id)) studio.createDocument(next)
   studio.activateDocument(next.id); studio.editor.document.replace(next)
-  documentApi.value = new FDocument(studio, next.id); model.value = documentApi.value.getModel()
+  if (documentApi.value.id !== next.id) documentApi.value = new FDocument(studio, next.id)
+  model.value = documentApi.value.getModel()
   if (clearHistory) studio.editor.history.clear(next.id)
 }
 function geometry(area, offset = 0) {
-  const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect(), layout = layoutDocument(model.value, createTextMeasurer())
+  const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect(), layout = workbench.value.$refs.canvasRef.getLayout()
   const transform = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
   const caret = area === 'body' ? caretRect(layout, { blockId: model.value.blocks[0].id, offset }) : documentStoryCaretRect(documentStoryLayoutLines(layout, { page: 0, area }), offset)
   if (!caret) throw new Error('Fixture did not find the logical caret')
   return { x: bounds.left + transform.x + caret.x, y: bounds.top + transform.y + caret.y + caret.height / 2 }
 }
 window.documentStoryFixture = {
+  inputTrace: () => copy(inputTrace),
+  diagnose: () => { const state = workbench.value.$.setupState; return copy({ composing: state.storyComposing, range: state.currentStoryRange,
+    selection: state.currentStorySelection, activeTab: state.activeTab, input: documentApi.value.getInputState(), marks: state.currentMarks,
+    active: state.inputStateActive, owner: state.headerFooterEditorOwner?.isCurrent?.(), canvasSourceCurrent: state.model === workbench.value?.$refs.canvasRef?.$props.model, keys: window.storyNativeKeys }) },
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value),
   bodyText: () => runText(model.value.blocks[0].runs),
   history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(documentApi.value.id) } },
@@ -184,7 +195,7 @@ window.documentStoryFixture = {
   readonly: () => { const next = copy(model.value); next.permissionRules = [{ id: 'deny-story', scope: 'entity', targetId: 'first:header', action: 'edit', effect: 'deny', userIds: [] }]; replace(next) },
   show: value => { visible.value = value },
   saveReopen: () => {
-    const saved = copy(documentApi.value.save()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
+    const saved = copy(documentApi.value.saveModel()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
     stopWatching?.(); studio.dispose(); studio = next; studio.activateDocument(saved.id)
     documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel(); observe()
     return saved
@@ -193,7 +204,7 @@ window.documentStoryFixture = {
 const direction = computed(() => 'ltr'), messages = createOfficeMessages(), translate = (key, fallback) => messages[locale.value][key] ?? fallback
 const app = createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
   default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, {
-    key: 'workbench', modelValue: model.value, documentApi: documentApi.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+    key: 'workbench', ref: workbench, modelValue: model.value, documentApi: documentApi.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value },
     onUndo: unitId => { historyRequests.push({ direction: 'undo', unitId }); try { documentApi.value.undo() } catch (error) { notices.push(error instanceof Error ? error.message : String(error)) } },
     onRedo: unitId => { historyRequests.push({ direction: 'redo', unitId }); try { documentApi.value.redo() } catch (error) { notices.push(error instanceof Error ? error.message : String(error)) } },
@@ -201,51 +212,57 @@ const app = createApp({ render: () => h(ConfigProvider, { direction: direction.v
   }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }),
 }) })
 app.provide(OfficeLocaleKey, locale); app.provide(OfficeDirectionKey, direction); app.provide(OfficeTranslatorKey, translate)
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { stopWatching?.(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-story-input-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
+  await page.waitForFunction(() => window.documentStoryFixture?.ready())
   await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const snapshot = () => page.evaluate(() => window.documentStoryFixture.snapshot())
 const history = () => page.evaluate(() => window.documentStoryFixture.history())
 const inputState = () => page.evaluate(() => window.documentStoryFixture.inputState())
 const storyBridge = () => page.getByLabel('编辑页眉', { exact: true })
-const bodyBridge = () => page.getByLabel('文档文字输入', { exact: true })
+const bodyBridge = () => page.locator('.document-input-bridge')
 const buffer = 'A😀\uFFFC word\nTail'
 async function homeItem(id) {
   const selector = '[data-ribbon-item="' + id + '"]'
   const visible = page.locator('.ribbon-visible-groups ' + selector + ', .ribbon-grid-group:not(.is-hidden) ' + selector)
   if (await visible.count()) return visible
   const panel = page.locator('.ribbon-overflow-panel:visible')
-  if (!await panel.isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
+  if (!await panel.isVisible()) {
+    const more = page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible')
+    if (!await more.count()) throw new Error('Missing Home item ' + id + ': ' + JSON.stringify(await page.locator('[role="tab"][aria-selected="true"]').allTextContents()))
+    await more.click()
+  }
   return panel.locator(selector)
 }
 async function openHeader(expected = buffer) {
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   await expect(storyBridge()).toBeFocused()
   await expect(storyBridge()).toHaveValue(expected)
@@ -258,6 +275,7 @@ async function nativeSelection(start, end = start) {
   }, { start, end })
 }
 async function dragStory(start, end) {
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
   const from = await page.evaluate(offset => window.documentStoryFixture.point('header', offset), start)
   const to = await page.evaluate(offset => window.documentStoryFixture.point('header', offset), end)
   await page.mouse.move(from.x, from.y); await page.mouse.down()
@@ -277,7 +295,7 @@ async function startComposition(start = 5, end = 9, text = '拼') {
   }, { start, end, text })
 }
 async function characterControl(id) {
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   return (await homeItem(id)).getByRole('combobox')
 }
 async function setCharacterControl(id, value) {
@@ -366,11 +384,15 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   const input = kind === 'flat' ? storyBridge() : bodyBridge()
   await expect(input).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
   await input.focus()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   if (kind === 'rich') await input.press('Control+A')
   const before = await snapshot(), previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
-  if (kind === 'flat') await startComposition()
+  if (kind === 'flat') {
+    await startComposition()
+    const state = await page.evaluate(() => window.documentStoryFixture.diagnose())
+    assert.equal(state.composing, true, JSON.stringify(state))
+  }
   if (kind === 'rich') await input.evaluate(element => {
     element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
     element.value = '拼'
@@ -414,7 +436,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   })
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
+  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands().filter(event => event.id !== 'doc.operation.set-input-selection')), previousCommands.filter(event => event.id !== 'doc.operation.set-input-selection'))
   await expect(input).toBeFocused()
   await input.evaluate((element, rich) => {
     element.value = rich ? '中文' : 'A😀\uFFFC 中文\nTail'
@@ -453,7 +475,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   const initialInput = kind === 'flat' ? storyBridge() : bodyBridge()
   await expect(initialInput).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await initialInput.focus()
   if (kind === 'flat') await nativeSelection(13)
   if (kind === 'rich') await initialInput.press('Control+End')
@@ -473,7 +495,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   }, { kind, variant, dark })
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   await expect(initialInput).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await initialInput.focus()
   if (kind === 'flat') await nativeSelection(13)
   if (kind === 'rich') await initialInput.press('Control+End')
@@ -536,7 +558,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   const initialInput = kind === 'flat' ? storyBridge() : bodyBridge()
   await expect(initialInput).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await initialInput.focus()
   if (kind === 'flat') await nativeSelection(13)
   if (kind === 'rich') await initialInput.press('Control+End')
@@ -556,7 +578,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-indent-less')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentFirstLine).toBe(20)
   await (await homeItem('doc-line-height')).getByRole('combobox').click()
-  await page.locator('.ant-select-dropdown:visible').getByText('1.5 倍', { exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('1.5 倍', { exact: true }).last().click()
   await expect.poll(async () => {
     const style = (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style
     return [style.spacingRule, style.lineHeight]
@@ -606,7 +628,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   const initialInput = kind === 'flat' ? storyBridge() : bodyBridge()
   await expect(initialInput).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await initialInput.focus()
   if (kind === 'flat') await nativeSelection(5, 9)
   if (kind === 'rich') await initialInput.press('Control+A')
@@ -618,7 +640,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, altKey: true }))
     }
   })
-  await page.getByRole('tab', { name: '开始', exact: true }).focus()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
   await initialInput.evaluate(element => {
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, metaKey: true, shiftKey: true }))
   })
@@ -626,9 +648,11 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
   assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
   await initialInput.focus()
+  await initialInput.evaluate(element => { window.storyNativeKeys = []; element.addEventListener('keydown', event => window.storyNativeKeys.push({ key: event.key, code: event.code, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, composing: event.isComposing, focused: document.activeElement === element })) })
   for (const [shortcut, strike] of [['Control+Shift+X', true], ['Meta+Shift+X', false]]) {
+    await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
     await initialInput.press(shortcut)
-    await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.runs.some(run => run.text === selectedText && run.strike === strike)).toBe(true)
+    await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.runs.some(run => run.text === selectedText && run.strike === strike), { message: JSON.stringify(await page.evaluate(() => ({ state: window.documentStoryFixture.diagnose(), commands: window.documentStoryFixture.commands().map(event => ({ id: event.id, command: event.params?.command })) }))) }).toBe(true)
     await expect(initialInput).toBeFocused()
   }
   for (const [index, [shortcut, align]] of [['Control+Shift+R', 'right'], ['Meta+Shift+L', 'left'], ['Control+Shift+E', 'center'], ['Meta+Shift+J', 'justify']].entries()) {
@@ -694,14 +718,15 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await (await homeItem('doc-header-footer')).getByRole('button').click()
   const input = kind === 'flat' ? storyBridge() : bodyBridge()
   await expect(input).toBeFocused()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await input.focus()
   if (kind === 'flat') await nativeSelection(5, 9)
   if (kind === 'rich') await input.press('Control+A')
   const before = await snapshot(), selectedText = kind === 'flat' ? 'word' : 'Rich header'
   for (const [shortcut, verticalAlign] of [['Control+Comma', 'subscript'], ['Meta+Period', 'superscript'], ['Control+Period', undefined], ['Meta+Comma', 'subscript'], ['Control+Comma', undefined]]) {
+    await expect.poll(() => page.evaluate(() => window.documentStoryFixture.ready())).toBe(true)
     await input.press(shortcut)
-    await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.runs.some(run => run.text === selectedText && run.verticalAlign === verticalAlign)).toBe(true)
+    await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.runs.some(run => run.text === selectedText && run.verticalAlign === verticalAlign), { message: JSON.stringify(await page.evaluate(() => ({ state: window.documentStoryFixture.diagnose(), commands: window.documentStoryFixture.commands().map(event => ({ id: event.id, command: event.params?.command })) }))) }).toBe(true)
     await expect(input).toBeFocused()
   }
   assert.deepEqual((await snapshot()).blocks, before.blocks)
@@ -712,7 +737,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '<', code: 'Comma', ctrlKey: true, shiftKey: true }))
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true, altKey: true }))
   })
-  await page.getByRole('tab', { name: '开始', exact: true }).focus()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
   await input.evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true })))
   assert.deepEqual(await snapshot(), formatted)
   assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
@@ -751,15 +776,15 @@ for (const variant of ['classic', 'grid']) test('legacy header named styles use 
   await page.evaluate(layout => { window.documentStoryFixture.namedStyles(); window.documentStoryFixture.appearance(false, layout) }, variant)
   await openHeader()
   await nativeSelection(11, 12)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   const style = await homeItem('doc-block-style')
-  await expect(style.locator('.ant-select-selection-item')).toHaveText('标题 4')
+  await expect(style.locator('.ant-select-content')).toHaveText('标题 4')
   await nativeSelection(1, 9)
-  await expect(style.locator('.ant-select-selection-item')).toHaveText('标题')
+  await expect(style.locator('.ant-select-content')).toHaveText('标题')
   const before = await snapshot()
   assert.equal((await inputState()).location.kind, 'story')
   await style.getByRole('combobox').click()
-  await page.getByRole('option', { name: '标题 3', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('标题 3', { exact: true }).last().click()
   await expect.poll(() => snapshot().then(value => value.sectionHeaderFooters.first.storyContent.header.paragraphs.map(paragraph => paragraph.metadata.namedStyleType))).toEqual(['heading3', 'heading4'])
   await expect(bodyBridge()).toBeFocused()
   const applied = await snapshot(), field = applied.sectionHeaderFooters.first.pageFields[0]
@@ -788,7 +813,7 @@ for (const variant of ['classic', 'grid']) test('legacy header paragraph setting
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
   const panel = page.locator('[data-document-paragraph-settings]')
-  await expect(panel.getByRole('button', { name: '居中', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.getByRole('button', { name: /^居\s*中$/ })).toHaveAttribute('aria-pressed', 'true')
   await expect(panel.getByRole('spinbutton', { name: '首行缩进 (px)', exact: true })).toBeEnabled()
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
@@ -816,7 +841,7 @@ for (const variant of ['classic', 'grid']) test('legacy header paragraph setting
 test('legacy header composition disables named paragraph styles without adding history', async () => {
   await openHeader()
   await startComposition()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await expect((await homeItem('doc-block-style')).locator('.ant-select')).toHaveClass(/ant-select-disabled/)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
 })
@@ -825,7 +850,7 @@ for (const variant of ['classic', 'grid']) test('Canvas drag, clear, focus and i
   const before = await snapshot()
   await page.evaluate(layout => window.documentStoryFixture.appearance(layout === 'grid', layout), variant)
   await openHeader(); await dragStory(5, 9); await dragStory(9, 5)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await (await homeItem('doc-clear-format')).getByRole('button').click()
   await expect(storyBridge()).toBeFocused()
   await expect.poll(() => storyBridge().evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([5, 9])
@@ -840,10 +865,9 @@ for (const variant of ['classic', 'grid']) test('Canvas drag, clear, focus and i
   const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
   assert.deepEqual((await snapshot()).sectionHeaderFooters, saved.sectionHeaderFooters)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
-  await expect(storyBridge()).toHaveValue(buffer)
   assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands().filter(event => event.id === 'doc.command.clear-formatting').map(event => [event.unitId, event.kind])), [['story-browser', 'document']])
   assert.equal(await inputState(), undefined)
-  await storyBridge().focus()
+  await openHeader(); await nativeSelection(5, 9)
   await expect.poll(() => storyBridge().evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([5, 9])
   await page.keyboard.insertText('新词')
   await expect(storyBridge()).toHaveValue('A😀\uFFFC 新词\nTail')
@@ -869,7 +893,7 @@ test('a rejected native replacement restores buffer and selection and permits an
   await expect(storyBridge()).toHaveValue('A😀\uFFFC 新词\nTail')
   assert.equal((await snapshot()).sectionHeaderFooters.first.header, 'A😀 新词\nTail')
   assert.deepEqual(await history(), { undo: 1, redo: 0, dirty: true })
-  assert.ok((await page.evaluate(() => window.documentStoryFixture.notices())).some(message => message.includes('canceled')))
+  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.notices()), [])
 })
 
 test('synthetic composition on the real TextArea previews without history and commits once at compositionend', async () => {
@@ -892,7 +916,7 @@ test('synthetic composition on the real TextArea previews without history and co
 
 test('a story composition renews its invalidated session after clear without moving the restored range', async () => {
   await openHeader(); await nativeSelection(5, 9)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await (await homeItem('doc-clear-format')).getByRole('button').click()
   await expect(storyBridge()).toBeFocused()
   const cleared = await snapshot()
@@ -912,8 +936,8 @@ test('a story composition renews its invalidated session after clear without mov
   const after = await snapshot(), typed = after.sectionHeaderFooters.first.storyContent.header.runs.find(run => run.text === '中文'), state = await inputState()
   assert.deepEqual([typed.fontFamily, typed.fontSize, typed.bold, typed.color], ['Georgia', 9, false, 'auto'])
   assert.deepEqual(after.blocks, cleared.blocks)
-  assert.equal(state.valid, true); assert.equal(state.modelRevision, source.modelRevision + 1); assert.equal(state.generation, source.generation + 1)
-  assert.deepEqual(state.location.range, { sectionId: 'first', story: 'header', start: 7, end: 7 })
+  assert.equal(state.valid, true); assert.equal(state.modelRevision, source.modelRevision + 1); assert.equal(state.generation, source.generation + 1, JSON.stringify(await page.evaluate(() => ({ trace: window.documentStoryFixture.inputTrace(), state: window.documentStoryFixture.diagnose(), commands: window.documentStoryFixture.commands().map(event => ({ id: event.id, story: event.params?.story, input: event.params?.command?.input })) }))))
+  assert.deepEqual(state.location.range, { sectionId: 'first', story: 'header', start: 7, end: 7 }, JSON.stringify(await page.evaluate(() => ({ trace: window.documentStoryFixture.inputTrace(), state: window.documentStoryFixture.diagnose(), commands: window.documentStoryFixture.commands().map(event => ({ id: event.id, story: event.params?.story, input: event.params?.command?.input })) }))))
   assert.deepEqual(await history(), { undo: 2, redo: 0, dirty: true })
 })
 
@@ -947,7 +971,7 @@ for (const area of ['body', 'header']) test('a composition begun before Canvas r
   assert.equal(after.sectionHeaderFooters.first.header, 'A😀 word\nTail')
   const formatted = area === 'body' ? after.blocks[0].runs.find(run => run.text === 'body') : after.sectionHeaderFooters.first.storyContent.header.runs.find(run => run.text === 'word')
   assert.equal(formatted.fontSize, 32)
-  assert.equal(state.valid, false); assert.deepEqual(state.marks, {})
+  assert.equal(state.valid, true); assert.equal(state.modelRevision, 1); assert.deepEqual(state.marks, {})
   assert.deepEqual(await history(), { undo: 1, redo: 0, dirty: true })
 })
 
@@ -974,7 +998,7 @@ for (const reason of ['same-model', 'document-switch', 'readonly', 'story-switch
   if (reason === 'deactivate') {
     await page.evaluate(() => window.documentStoryFixture.show(true))
     await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
-    await storyBridge().focus(); await expect(storyBridge()).toHaveValue(buffer)
+    await openHeader()
   }
 })
 

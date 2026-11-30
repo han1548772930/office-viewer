@@ -45,7 +45,7 @@ export const SLICER_PUBLIC_COMMANDS = {
   dateCondition: 'sheet.command.set-timeline-date-condition', placement: 'sheet.command.set-slicer-placement',
 } as const
 
-const invalid = (message: string): never => { throw new SlicerConnectionError('invalid-target', message) }
+function invalid(message: string): never { throw new SlicerConnectionError('invalid-target', message) }
 const object = (value: unknown, label: string): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid(`${label}无效。`)
   return value as Record<string, unknown>

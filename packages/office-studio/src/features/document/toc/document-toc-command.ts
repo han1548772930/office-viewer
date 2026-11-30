@@ -5,7 +5,7 @@ import { assertDocumentTextSelectionEditable } from '../services/document-text-f
 import { documentFieldLocked, documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges } from '../model/document-text-fields'
 import { buildDocumentTocBlocks, collectDocumentTocHeadings, DEFAULT_DOCUMENT_TOC_OPTIONS, documentTocActionUnavailableReason, documentTocIdAtBlock,
   documentTocIdForSelection, prepareDocumentTocDeletion, prepareDocumentTocFullUpdate, prepareDocumentTocPageNumberUpdate, supportsDocumentTableOfContents,
-  type DocumentTocAction, type DocumentTocOptions, type DocumentTocPageNumbers } from './document-toc'
+  documentTocShowsPageNumber, type DocumentTocAction, type DocumentTocOptions, type DocumentTocPageNumbers } from './document-toc'
 import { documentTocMutationEntityIds, type DocumentTocMutationPlan } from './document-toc-edit'
 
 export interface DocumentTocActionState { available: boolean; reason?: string }
@@ -45,6 +45,8 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
   assertDocumentTocInsertionSelection(model, selection, context)
   if (request.levels !== undefined && (typeof request.levels !== 'number' || !Number.isFinite(request.levels))
     || request.minimumLevel !== undefined && (typeof request.minimumLevel !== 'number' || !Number.isFinite(request.minimumLevel))
+    || request.hiddenPageNumberLevels !== undefined && (!Array.isArray(request.hiddenPageNumberLevels) || request.hiddenPageNumberLevels.some(level => !Number.isInteger(level) || level < 1 || level > 9))
+    || request.pageNumberSeparator !== undefined && (typeof request.pageNumberSeparator !== 'string' || request.pageNumberSeparator.length > 256 || /[\r\n\u0000]/.test(request.pageNumberSeparator))
     || request.showPageNumbers !== undefined && typeof request.showPageNumbers !== 'boolean'
     || request.rightAlignPageNumbers !== undefined && typeof request.rightAlignPageNumbers !== 'boolean'
     || request.tabLeader !== undefined && !['none', 'dots', 'dashes', 'underline'].includes(request.tabLeader)
@@ -53,6 +55,8 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
   const options: DocumentTocOptions = { ...DEFAULT_DOCUMENT_TOC_OPTIONS,
     ...(request.levels === undefined ? {} : { levels: Math.min(9, Math.max(1, Math.trunc(request.levels))) }),
     ...(request.minimumLevel === undefined ? {} : { minimumLevel: Math.min(9, Math.max(1, Math.trunc(request.minimumLevel))) }),
+    ...(request.hiddenPageNumberLevels === undefined ? {} : { hiddenPageNumberLevels: [...request.hiddenPageNumberLevels] }),
+    ...(request.pageNumberSeparator === undefined ? {} : { pageNumberSeparator: request.pageNumberSeparator }),
     ...(request.showPageNumbers === undefined ? {} : { showPageNumbers: request.showPageNumbers }),
     ...(request.rightAlignPageNumbers === undefined ? {} : { rightAlignPageNumbers: request.rightAlignPageNumbers }),
     ...(request.tabLeader === undefined ? {} : { tabLeader: request.tabLeader }),
@@ -65,7 +69,7 @@ export function prepareDocumentTocInsertion(model: DocumentModel, selection: Doc
   if (!headings.length) throw new RangeError('文档中没有可用于目录的标题。')
   assertDocumentPermission(model.permissionRules ?? [], context, 'view', headings.flatMap(heading => permissionTargetsForSelection(model,
     collapsedSelection({ blockId: heading.id, offset: 0 }))))
-  const pageNumbers = Object.fromEntries(headings.map(heading => [heading.id, Object.hasOwn(labels, heading.id) ? labels[heading.id] : undefined]))
+  const pageNumbers = Object.fromEntries(headings.map(heading => [heading.id, documentTocShowsPageNumber(options, heading.level) && Object.hasOwn(labels, heading.id) ? labels[heading.id] : undefined]))
   const title = request.title?.trim() ?? ''
   return buildDocumentTocBlocks(model, options, pageNumbers, undefined, [], title, title.length > 0)
 }

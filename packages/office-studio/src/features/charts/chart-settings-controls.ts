@@ -26,7 +26,7 @@ export type ChartSettingControl = ControlBase & (
   | { kind: 'fields' | 'points'; read: (config: ChartConfig) => number[] | undefined; write: (config: ChartConfig, value: number[]) => void }
 )
 
-export function numberControl(key: string, label: string, read: (config: ChartConfig) => number | undefined, write: (config: ChartConfig, value: number | undefined) => void, min?: number, max?: number, fallback?: number): ChartSettingControl {
+export function numberControl(key: string, label: string, read: (config: ChartConfig) => number | undefined, write: (config: ChartConfig, value: number | undefined) => void, min?: number, max?: number, fallback?: number): Extract<ChartSettingControl, { kind: 'number' }> {
   return { key, label, kind: 'number', read, write, min, max, fallback }
 }
 export function textControl(key: string, label: string, read: (config: ChartConfig) => string | undefined, write: (config: ChartConfig, value: string | undefined) => void): ChartSettingControl { return { key, label, kind: 'text', read, write } }

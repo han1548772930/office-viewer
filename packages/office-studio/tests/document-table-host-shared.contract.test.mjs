@@ -1,6 +1,6 @@
 // Deferred table host/command/public routing contracts. No test execution.
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { onTestFinished, test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
@@ -20,7 +20,7 @@ function model() {
 const pointSelection = blockId => ({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } })
 function state(t) {
   const studio = new OfficeStudio({ document: model(), currentUserId: 'editor' }), api = FOffice.newAPI(studio)
-  api.setActiveKind('document'); t.onTestFinished(() => studio.dispose())
+  api.setActiveKind('document'); onTestFinished(() => studio.dispose())
   const document = api.getActiveDocument(), segmentId = documentSegmentIdForHost(document.getModel(), host)
   return { studio, api, document, segmentId, current: () => document.getModel(), tables: () => documentModelForBlockHost(document.getModel(), host).blocks.filter(block => tableForBlock(block)) }
 }

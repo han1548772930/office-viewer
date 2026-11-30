@@ -26,7 +26,9 @@ export function sheetRangeThemeRangesIntersect(first: CellRange, second: CellRan
 }
 /** Latest applied rule wins on overlap; exact range replacement is handled by the content command. */
 export function sheetUsedRangeThemeRule(sheet: SheetRangeThemeSheet, range: CellRange): SheetRangeThemeRule | undefined {
-  return sheet.rangeThemeRules?.findLast(rule => sheetRangeThemeRangesIntersect(rule.range, range))
+  const rules = sheet.rangeThemeRules ?? []
+  for (let index = rules.length - 1; index >= 0; index--) if (sheetRangeThemeRangesIntersect(rules[index]!.range, range)) return rules[index]
+  return undefined
 }
 
 /** Sparse size exceptions and compact manual/outline spans determine zebra visibility without scanning every row. */
@@ -127,6 +129,7 @@ export function captureSheetRangeThemeRegion(sheet: SheetRangeThemeSheet, rows: 
 export function sheetRangeThemeRegionStyle(snapshot: SheetRangeThemeRegionSnapshot, row: number, col: number): SheetCellStylePatch | undefined {
   const sourceRow = regionPosition(snapshot.rows, row), sourceCol = regionPosition(snapshot.columns, col)
   const range = { startRow: sourceRow, endRow: sourceRow, startCol: sourceCol, endCol: sourceCol }
-  const rule = snapshot.rules.findLast(item => sheetRangeThemeRangesIntersect(item.range, range))
+  let rule: typeof snapshot.rules[number] | undefined
+  for (let index = snapshot.rules.length - 1; index >= 0; index--) if (sheetRangeThemeRangesIntersect(snapshot.rules[index]!.range, range)) { rule = snapshot.rules[index]; break }
   return rule?.theme ? rangeThemeRuleStyle(rule.styleRange ?? rule.range, rule.theme, sourceRow, sourceCol, snapshot.hiddenRowSpans) : undefined
 }

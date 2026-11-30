@@ -85,17 +85,17 @@ function remove() {
 
 <template>
   <Modal :open="open" :title="editingExisting ? '工作表保护设置' : '保护工作表'" :ok-text="editingExisting ? '保存设置' : '启用保护'" :ok-button-props="{ disabled: !canManage }" cancel-text="取消" :confirm-loading="busy" :width="420" @ok="apply" @cancel="emit('update:open', false)">
-    <Form layout="vertical" class="worksheet-protection-form" @finish="apply">
+    <Form :model="{ description, editState, viewState, allowedUsers }" layout="vertical" class="worksheet-protection-form" @finish="apply">
       <FormItem label="说明">
         <Input v-model:value="description" :maxlength="255" :disabled="busy || !canManage" aria-label="工作表保护说明" />
       </FormItem>
-      <FormItem label="允许编辑">
+      <FormItem label="允许编辑" name="worksheet-edit-state">
         <Select v-model:value="editState" :options="editOptions" :disabled="busy || !canManage" aria-label="工作表编辑权限" />
       </FormItem>
       <FormItem v-if="editState === 'designedUserCanEdit'" label="允许编辑的用户 ID">
         <Input v-model:value="allowedUsers" placeholder="以逗号或空格分隔" :disabled="busy || !canManage" aria-label="允许编辑的用户 ID" />
       </FormItem>
-      <FormItem label="查看权限">
+      <FormItem label="查看权限" name="worksheet-view-state">
         <Select v-model:value="viewState" :options="viewOptions" :disabled="busy || !canManage" aria-label="工作表查看权限" />
       </FormItem>
       <Alert v-if="rule && !canManage" type="info" :message="`该工作表由 ${rule.ownerUserId} 保护，你可以查看设置但不能修改。`" />

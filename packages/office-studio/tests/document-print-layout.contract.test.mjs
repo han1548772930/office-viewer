@@ -13,7 +13,7 @@ import { createSheetWatermark } from '../src/features/sheet-watermark/sheet-wate
 import { applyImportedDocumentWatermark } from '../src/parser/documentWatermarks.ts'
 
 const measurer = { measure: text => [...text].length * 8 }, context = { documentId: 'print-layout', userId: 'editor' }
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 function fixture() {
   const model = createBlankDocument(); model.id = context.documentId
   model.page = { width: 360, height: 200, marginTop: 25, marginBottom: 25, marginLeft: 25, marginRight: 25 }

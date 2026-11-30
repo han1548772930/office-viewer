@@ -41,7 +41,13 @@ pub struct Presence {
     pub value: Value,
     pub expires_at: i64,
 }
-pub(crate) fn digest(bytes:&[u8])->String { format!("{:x}", Sha256::digest(bytes)) }
+pub(crate) fn digest(bytes:&[u8])->String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut result = String::with_capacity(digest.len() * 2);
+    for byte in digest { result.push(char::from(HEX[usize::from(byte >> 4)])); result.push(char::from(HEX[usize::from(byte & 15)])); }
+    result
+}
 pub(crate) fn id(value:&str)->Result<()> {
     if value.trim().is_empty() || value.len()>256 || value.chars().any(char::is_control) { return Err(ApiError::invalid("An identity must contain 1–256 non-control UTF-8 bytes.")); } Ok(())
 }
@@ -95,7 +101,7 @@ impl Store {
         let events=self.0.events.lock().map_err(|_|ApiError::internal("The event queue is unavailable."))?;
         let resync=session.is_some_and(|value|value!=self.0.session_id) || events.front().is_some_and(|(sequence,_)|cursor.saturating_add(1)<*sequence);
         let values=events.iter().filter(|(sequence,event)|*sequence>cursor&&event.unit_id()==unit).map(|(sequence,event)|json!({"cursor":sequence,"event":event})).collect::<Vec<_>>();
-        let (revision,permission_generation):(u64,u64)=self.connection()?.query_row("SELECT revision,permission_generation FROM units WHERE unit_id=?",[unit],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        let (revision,permission_generation):(u64,u64)=self.connection()?.query_row("SELECT revision,permission_generation FROM units WHERE unit_id=?",[unit],|row|Ok((crate::sqlite_numbers::unsigned(row, 0)?,crate::sqlite_numbers::unsigned(row, 1)?)))?;
         let next=*event_generation;
         Ok(json!({"protocolVersion":PROTOCOL_VERSION,"unitId":unit,"sessionId":self.0.session_id,"cursor":next,"revision":revision,"permissionGeneration":permission_generation,"resyncRequired":resync,"events":values}))
     }

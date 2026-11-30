@@ -17,6 +17,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
+    env: { OFFICE_BROWSER_TEST: '1' },
     command: 'pnpm exec vite examples/workbench --config examples/workbench/vite.config.ts --host 127.0.0.1 --port 4179 --strictPort',
     url: 'http://127.0.0.1:4179/',
     reuseExistingServer: !process.env.CI,

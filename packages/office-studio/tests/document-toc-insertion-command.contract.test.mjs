@@ -4,9 +4,10 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneDocument, collapsedSelection, createParagraph, createTable, runText } from '../src/features/document/model/document-model.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentTocInsertionState, prepareDocumentTocInsertion } from '../src/features/document/toc/document-toc-command.ts'
-import { documentTocIdAtBlock } from '../src/features/document/toc/document-toc.ts'
+import { documentTocHeadingTarget, documentTocIdAtBlock } from '../src/features/document/toc/document-toc.ts'
 import { documentTextFieldRanges, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { documentContentControlCommandIsTextInput } from '../src/features/document/services/content-control-editing.ts'
+import { documentCommandFromRibbon } from '../src/components/document/document-ribbon.ts'
 
 // Unexecuted insertion/ACL/field contracts. Runtime and Office validation remain deferred.
 function fixture() {
@@ -21,6 +22,18 @@ function fixture() {
 const command = (patch = {}) => ({ id: 'doc.command.insert-table-of-contents',
   pageNumbers: { 'heading-first': 4, 'heading-second': 19 }, ...patch })
 const tocBlocks = model => model.blocks.filter(block => documentTocIdAtBlock(block))
+
+test('the Ribbon delete entry resolves its real TOC ID and removes generated fields without touching headings', () => {
+  const { model, selection, context } = fixture(), headings = cloneDocument(model).blocks.filter(block => block.type === 'heading')
+  executeDocumentCommand(model, selection, command(), context)
+  const first = tocBlocks(model)[0], tocId = documentTocIdAtBlock(first)
+  const remove = documentCommandFromRibbon('doc.command.delete-table-of-contents', { tocId })
+  assert.deepEqual(remove, { id: 'doc.command.delete-table-of-contents', tocId })
+  executeDocumentCommand(model, collapsedSelection({ blockId: first.id, offset: 0 }), remove, context)
+  assert.equal(tocBlocks(model).length, 0); assert.equal(documentTextFieldRanges(model).length, 0)
+  assert.deepEqual(model.blocks.filter(block => block.type === 'heading'), headings)
+  assert.equal(documentCommandFromRibbon('doc.command.delete-table-of-contents', { tocId: '' }), undefined)
+})
 
 test('the fixed insertion command creates editable TOC/PAGEREF fields, splits the real caret and preserves heading identities', () => {
   const { model, selection, context } = fixture(), source = cloneDocument(model)
@@ -38,7 +51,7 @@ test('the fixed insertion command creates editable TOC/PAGEREF fields, splits th
   assert.equal(outer.field.containsNestedFields, true)
   assert.deepEqual(pages.map(range => range.field.cachedResult), ['4', '19'])
   assert.ok(pages.every(range => range.field.metadata.source.parentFieldId === outer.field.id))
-  assert.ok(blocks.every(block => block.runs.some(run => run.href === '#' + block.metadata.documentToc.headingId)))
+  assert.deepEqual(blocks.map(block => documentTocHeadingTarget(model, block)), ['heading-first', 'heading-second'])
 })
 
 test('automatic insertion adds only its explicit trimmed title while custom insertion omits the title', () => {

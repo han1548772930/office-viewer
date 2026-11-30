@@ -5,7 +5,10 @@ export type SlicerCanvasDataErrorCode = 'SLICER_CANVAS_INVALID_WINDOW' | 'SLICER
   | 'SLICER_CANVAS_MEMORY_LIMIT' | 'SLICER_CANVAS_QUEUE_FULL' | 'SLICER_CANVAS_TIMEOUT' | 'SLICER_CANVAS_CANCELLED'
 
 export class SlicerCanvasDataError extends Error {
-  constructor(readonly code: SlicerCanvasDataErrorCode, message: string) { super(message); this.name = 'SlicerCanvasDataError' }
+  readonly code: SlicerCanvasDataErrorCode;
+  constructor(code: SlicerCanvasDataErrorCode, message: string) { super(message);
+    this.code = code;
+     this.name = 'SlicerCanvasDataError' }
 }
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)

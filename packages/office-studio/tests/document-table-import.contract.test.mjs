@@ -2,7 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { documentTableGrid } from '../src/features/document/model/document-table-grid.ts'
-import { tableForBlock, textTargets } from '../src/features/document/model/document-model.ts'
+import { createParagraph, normalizeDocument as normalizeDocumentModel, tableForBlock, textTargets } from '../src/features/document/model/document-model.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+
+test('internal table snapshots normalize omitted cell styles and legacy spans before inspecting drawing anchors', () => {
+  const source = createBlankDocument(), paragraph = createParagraph('Retained cell')
+  source.blocks = [{ ...createParagraph(), type: 'table', runs: [], metadata: { table: {
+    rows: [{ id: 'row', cells: [{ id: 'cell', blocks: [paragraph] }] }],
+  } } }]
+  const normalized = normalizeDocumentModel(source), cell = tableForBlock(normalized.blocks[0]).rows[0].cells[0]
+  assert.deepEqual(cell.style, {}); assert.equal(cell.blocks[0].runs[0].text, 'Retained cell')
+  assert.deepEqual([cell.rowSpan, cell.colSpan], [1, 1]); assert.equal(documentTableGrid(tableForBlock(normalized.blocks[0])).columnCount, 1)
+  assert.equal(source.blocks[0].metadata.table.rows[0].cells[0].style, undefined)
+  assert.equal(source.blocks[0].metadata.table.rows[0].cells[0].rowSpan, undefined)
+})
 
 // Parser DTO -> domain drafts. Real DOCX, Canvas, IME and performance validation
 // are separate and deferred to the user's unified validation phase.
@@ -188,7 +201,7 @@ test('native text cleared externally cannot be resurrected by an old authored co
   const raw = rawTable(); raw.details.officeTable = authoredSource()
   raw.details.officeTable.data.rows[0].cells[0].style.nativeContinuationContent = { 1: {
     version: 1, ownerCellId: 'authored-a', rowId: 'authored-last', colSpan: 1,
-    blocks: [{ id: 'stale-p', type: 'paragraph', runs: [{ text: 'Stale text' }], metadata: {} }],
+    blocks: [{ ...createParagraph('Stale text'), id: 'stale-p' }],
   } }
   const { table } = read(raw)
   assert.equal(table.rows[0].cells[0].style.nativeContinuationContent, undefined)

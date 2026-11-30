@@ -22,7 +22,7 @@ test('cell context menu exposes clipboard, editing, row/column, freeze and prote
     'sheet.command.freeze-first-row', 'sheet.command.freeze-first-column', 'sheet.command.unfreeze',
     'sheet.operation.open-range-protection', 'sheet.operation.open-range-protection',
   ]) assert.ok(actualCommands.includes(command), command)
-  assert.deepEqual(items.map(item => item.id), ['copy', 'cut', 'paste', 'copy-special', 'paste-special', 'clear-selection', 'borders', 'text-to-number', 'insert-cells', 'delete-cells', 'freeze', 'protect-range'])
+  assert.deepEqual(items.map(item => item.id), ['copy', 'cut', 'paste', 'copy-special', 'paste-special', 'clear-selection', 'borders', 'text-to-number', 'insert-cells', 'delete-cells', 'freeze', 'protect-range', 'screenshot'])
   assert.equal(items.find(item => item.id === 'insert-cells').separatorBefore, true)
   assert.deepEqual(items.find(item => item.id === 'insert-cells').children.map(item => item.commandId), [
     'sheet.command.insert-row-before', 'sheet.command.insert-col-before', 'sheet.command.insert-range-move-right-confirm', 'sheet.command.insert-range-move-down-confirm',

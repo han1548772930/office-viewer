@@ -5,7 +5,7 @@ import { DOCUMENT_HORIZONTAL_LINE_BORDER, documentHorizontalLineBorder } from '.
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex, clearBlockNumbering, consecutiveNumberingGroup, numberingDefinitionFromParts, numberingRecord, type DocumentNumberingDefinition } from '../features/document/model/document-numbering'
 import { blockListPreset, isListPreset, presetNumberingDefinition } from '../features/document/model/document-lists'
 import { bodyBoolean, bodyColor, bodyLength, bodyNumber, bodyRecord, documentParagraphStyleFromBody, documentParagraphStyleToBody, documentRunStyleFromBody, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
-import { documentBodyArray, documentBodyIdentity, type DocumentBodyDecodeOptions } from './document-body-types'
+import { documentBodyIdentity, type DocumentBodyDecodeOptions, type UniverDocumentParagraph } from './document-body-types';
 import { applyDocumentBodyBlockSource, documentBodyBlockSource } from './document-body-source'
 import { documentBodyListInteger, documentBodyListLevels, documentBodyListRecord, documentBodyMissingListLevel,
   isDocumentBodyMissingListLevel } from './document-body-list-levels'
@@ -68,7 +68,7 @@ export function documentParagraphFromBody(raw: UniverBodyRecord, runs: InlineRun
   // Public bullets are current data. The extension contributes provenance,
   // never an obsolete list/check state after a public edit or bullet:null.
   clearBlockNumbering(block); delete block.checklist
-  if (paragraphType === 'heading' || ['bullet', 'numbered', 'checklist'].includes(block.type) || block.type === 'heading' && paragraphType !== 'heading') {
+  if (paragraphType === 'heading' || ['bullet', 'numbered', 'checklist', 'heading'].includes(block.type)) {
     block.type = paragraphType; block.level = paragraphLevel
   }
   const bullet = mergeBodyBullet(inherited.bullet, raw.bullet), effective = bodyRecord(bullet)
@@ -180,9 +180,10 @@ function applyBullet(block: DocumentBlock, bullet: UniverBodyRecord, lists: Reco
   if (checklist) { block.type = 'checklist'; block.level = level; block.checklist = { listId, checked: listType === 'CHECK_LIST_CHECKED' } }
 }
 
-export function documentParagraphToBody(block: DocumentBlock, end: number, instanceId?: string): UniverBodyRecord {
-  const source = bodyRecord(block.metadata.univerBodyParagraphSource), result = cloneModel(bodyRecord(source.paragraph))
-  result.startIndex = end; result.paragraphId = block.id
+export function documentParagraphToBody(block: DocumentBlock, end: number, instanceId?: string): UniverDocumentParagraph {
+  const source = bodyRecord(block.metadata.univerBodyParagraphSource), result: UniverDocumentParagraph = {
+    ...cloneModel(bodyRecord(source.paragraph)), startIndex: end, paragraphId: block.id,
+  }
   result.paragraphStyle = documentParagraphStyleToBody(block.style, result.paragraphStyle, block.metadata.univerParagraphPaginationResolution)
   const style = bodyRecord(result.paragraphStyle)
   if (block.type === 'divider') {

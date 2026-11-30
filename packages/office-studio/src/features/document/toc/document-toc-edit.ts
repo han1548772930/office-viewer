@@ -3,7 +3,9 @@ import { cloneModel } from '../../../domain/serialization'
 import { transformDocumentCommentAnchorsForParagraphEdits, type DocumentCommentParagraphEdit } from '../comments/document-comment-anchors'
 import { blockAtPoint, createParagraph, runText, textTargets, type DocumentPoint, type DocumentSelection } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
-import { documentTextFieldParagraphs, documentTextFieldRanges, documentTextFields, setDocumentTextFields, type DocumentTextField, type DocumentTextFieldParagraph } from '../model/document-text-fields'
+import { documentDefaultStyle } from '../model/document-default-style'
+import { replaceDocumentRunRange } from '../model/document-run-range'
+import { documentTextFieldParagraphs, documentTextFieldRanges, documentTextFieldRangesForMutation, documentTextFields, setDocumentTextFields, type DocumentTextField, type DocumentTextFieldParagraph } from '../model/document-text-fields'
 import { assertContentControlBlockRemovable, transformContentControlsForBlockEdit, validateDocumentContentControlRanges } from '../services/content-controls'
 
 function fieldSource(field: DocumentTextField): Record<string, unknown> {
@@ -14,7 +16,7 @@ function fieldSource(field: DocumentTextField): Record<string, unknown> {
 /** Keep explicit roots and recover the nearest surviving explicit ancestor only. */
 export function reconcileDocumentTocFieldParents(previous: DocumentModel, candidate: DocumentModel): void {
   const before = new Map(documentTextFieldRanges(previous).map(range => [range.field.id, range]))
-  const ranges = documentTextFieldRanges(candidate), after = new Map(ranges.map(range => [range.field.id, range]))
+  const ranges = documentTextFieldRangesForMutation(candidate), after = new Map(ranges.map(range => [range.field.id, range]))
   const parents = new Map(ranges.map(range => [range.field.id, fieldSource(range.field).parentFieldId]))
   for (const range of ranges) {
     let parent = parents.get(range.field.id)
@@ -191,9 +193,17 @@ export function prepareDocumentTocBlockMutation(
     if (target) {
       const changes = paragraphEdits(block, target.block)
       edits.set(block.id, changes)
-      for (const edit of changes) if (edit.startOffset !== edit.endOffset || edit.insertedText.length) {
-        transformContentControlsForBlockEdit(candidate, block.id, edit.startOffset, edit.endOffset, edit.insertedText.length, undefined, true)
-      }
+      const resultRuns = target.block.runs
+      // Anchor edits are sequential and expressed against the text before each
+      // splice. A shrinking page result may have an old end beyond the final
+      // paragraph, so validate against a detached evolving source projection.
+      target.block.runs = cloneModel(block.runs)
+      try {
+        for (const edit of changes) if (edit.startOffset !== edit.endOffset || edit.insertedText.length) {
+          transformContentControlsForBlockEdit(candidate, block.id, edit.startOffset, edit.endOffset, edit.insertedText.length, undefined, true)
+          target.block.runs = replaceDocumentRunRange(target.block.runs, edit.startOffset, edit.endOffset, edit.insertedText, documentDefaultStyle(model).text)
+        }
+      } finally { target.block.runs = resultRuns }
     } else {
       assertContentControlBlockRemovable(candidate, block.id)
       edits.set(block.id, [{ blockId: boundary.block.id, startOffset: 0, endOffset: oldText.length, insertedText: '', targetOffset: boundaryOffset }])

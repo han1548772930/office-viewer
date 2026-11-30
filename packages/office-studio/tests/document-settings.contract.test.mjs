@@ -198,11 +198,11 @@ test('section setup updates are validated, section scoped and preserved by snaps
     id: 'doc.command.set-section-setup', sectionId: section.id,
     patch: { orientation: 'landscape', sectionStart: 'continuous', width: 900, height: 700, marginTop: 30, columnCount: 2, columnGap: 24, columnSeparator: 'line', pageNumberStart: 3 },
   })
-  assert.deepEqual(documentSectionSetup(model, section.id), {
+  assert.deepEqual(JSON.parse(JSON.stringify(documentSectionSetup(model, section.id))), {
     width: 900, height: 700, orientation: 'landscape', marginTop: 30, marginRight: 72, marginBottom: 72, marginLeft: 72,
     columnCount: 2, columnGap: 24, columnSeparator: 'line', sectionStart: 'continuous', pageNumberStart: 3,
   })
-  assert.deepEqual(saveDocumentSnapshot(cloneDocument(model)).blocks[1].sectionBreak.setup, section.sectionBreak.setup)
+  assert.deepEqual(JSON.parse(JSON.stringify(saveDocumentSnapshot(cloneDocument(model)).blocks[1].sectionBreak.setup)), JSON.parse(JSON.stringify(section.sectionBreak.setup)))
   assert.equal(section.sectionBreak.type, 'continuous')
   assert.throws(() => validateDocumentSectionSetupPatch({ columnCount: 0 }), /between 1 and 45/)
   assert.throws(() => validateDocumentSectionSetupPatch({ pageNumberStart: 0 }), /positive integer/)
@@ -265,7 +265,7 @@ test('paragraph line spacing rules produce multiple, minimum and exact rendered 
 test('paragraph and section settings operations open their real panels and commit through document commands', () => {
   assert.match(workbenchSource, /ribbonVariant: 'classic'/)
   assert.match(workbenchSource, /<DocumentSectionSettingsPanel[^>]*:section-options="sectionOptions"[^>]*@select-section="selectSection"/)
-  assert.match(workbenchSource, /case 'sidebar\.operation\.doc-paragraph-setting-panel': paragraphSettingsPanelOpen\.value = true/)
+  assert.match(workbenchSource, /case 'sidebar\.operation\.doc-paragraph-setting-panel': setParagraphSettingsPanelOpen\(true\)/)
   assert.match(workbenchSource, /case 'sidebar\.operation\.doc-section-setting-panel': sectionSettingsPanelOpen\.value = true/)
   assert.match(workbenchSource, /<DocumentParagraphSettingsPanel[^>]*:style="paragraphSettingsStyle"[^>]*@apply="applyParagraphSettings"/)
   assert.match(workbenchSource, /<DocumentSectionSettingsPanel[^>]*:section-id="headerFooterSectionId"[^>]*:setup="activeSectionSetup"[^>]*@apply="applySectionSettings"/)
@@ -274,10 +274,10 @@ test('paragraph and section settings operations open their real panels and commi
 })
 
 test('document context menu uses antdv-next Menu for clipboard, layout and table actions with edit permission checks', () => {
-  assert.match(canvasSource, /if \(!point\) return[\s\S]*emit\('context-menu', \{ x: event\.clientX, y: event\.clientY, point \}\)/)
+  assert.match(canvasSource, /emit\('context-menu', \{ x: event\.clientX, y: event\.clientY, point/)
   assert.match(workbenchSource, /commandId: 'sidebar\.operation\.doc-paragraph-setting-panel'/)
   assert.match(workbenchSource, /commandId: 'sidebar\.operation\.doc-section-setting-panel'/)
-  assert.match(workbenchSource, /if \(supportsDocumentTableOfContents\(model\.value\) && selection\.value\.focus\.row == null\) layoutActions\.push/)
+  assert.match(workbenchSource, /if \(!editingHost\.value && supportsDocumentTableOfContents\(model\.value\) && selection\.value\.focus\.row == null\) layoutActions\.push/)
   assert.match(workbenchSource, /disabled: !canEditContextSelection\.value/)
   assert.match(workbenchSource, /import \{[^}]*Menu[^}]*\} from 'antdv-next'/)
   assert.match(workbenchSource, /<Menu mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" \/>/)
@@ -291,7 +291,7 @@ test('document context menu uses antdv-next Menu for clipboard, layout and table
   assert.match(workbenchSource, /textStyle: \{ \.\.\.marksAtPoint\(destination, target\.focus\), \.\.\.pendingMarks\.value \}/)
   assert.match(workbenchSource, /@clipboard-paste="pasteFromCanvas"/)
   assert.match(workbenchSource, /commandId: 'doc\.command\.delete'/)
-  assert.match(workbenchSource, /function selectDocumentContextMenuItem\(info: \{ key: string \| number \}\)/)
+  assert.match(workbenchSource, /function selectDocumentContextMenuItem\(info: \{ key: string \| number; commandId\?: string; params\?: unknown \}/)
   assert.doesNotMatch(workbenchSource, /class="document-context-menu"[^>]*role="menu"/)
   assert.match(workbenchSource, /@context-menu="openDocumentContextMenu"/)
 })

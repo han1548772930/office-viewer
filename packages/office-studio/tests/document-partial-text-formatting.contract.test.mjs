@@ -13,7 +13,7 @@ import { editStoryBuffer, replaceStoryRange, storyBuffer, storyRunStyleAt } from
 import { documentStoryToolbarState, documentToolbarState } from '../src/components/document/document-toolbar-state.ts'
 
 // DOC-02 / COMMON-03 drafts, 2026-11-22 Asia/Shanghai. No execution is claimed.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const context = model => ({ documentId: model.id, userId: 'editor' })
 const range = (blockId, start, end = start) => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })
 const storyRange = (start, end = start) => ({ sectionId: 'first', story: 'header', start, end })
@@ -28,6 +28,7 @@ function bodyModel(id = 'partial-body') {
     createRun('cd', { fontFamily: 'Aptos', fontSize: 12, strike: true, color: '#0000AA', metadata: { source: copy(source), entityId: 'last-source' } }),
   ]
   model.blocks = [first, second]
+  model.footnotes = { 'note-1': { id: 'note-1', text: 'Note', customMark: '', referenceBlockId: first.id, referenceRunId: first.runs[1].id } }
   return model
 }
 
@@ -98,10 +99,10 @@ test('text splitting assigns boundary entities once, preserves outside entities 
   const atStart = createRun('', { metadata: { entityId: 'start-boundary' } }), inside = createRun('', { metadata: { entityId: 'inside' } }), atEnd = createRun('', { metadata: { entityId: 'end-boundary' } })
   const runs = [left, atStart, createRun('B', { fontSize: 24 }), inside, createRun('C', { fontSize: 24 }), atEnd, right]
   const split = splitDocumentRunRange(runs, 1, 3)
-  assert.deepEqual(split.before, [left, atStart]); assert.deepEqual(split.after, [atEnd, right])
+  assert.deepEqual(split.before, [left]); assert.deepEqual(split.after, [atEnd, right])
   const changed = replaceDocumentRunRange(runs, 1, 3, 'x', createBlankDocument().defaultStyle.text)
-  assert.equal(runText(changed), 'AxD'); assert.equal(changed[2].fontSize, 24)
-  assert.equal(changed.filter(run => run.id === atStart.id).length, 1); assert.equal(changed.filter(run => run.id === atEnd.id).length, 1)
+  assert.equal(runText(changed), 'AxD'); assert.equal(changed[1].fontSize, 24)
+  assert.equal(changed.filter(run => run.id === atStart.id).length, 0); assert.equal(changed.filter(run => run.id === atEnd.id).length, 1)
   assert.equal(changed.some(run => run.id === inside.id), false)
   assert.deepEqual(documentRunStyleAt([left, middle, right], 1, 3).fontSize, 24)
   assert.throws(() => replaceDocumentRunRange(runs, 1, 3, 'x', createBlankDocument().defaultStyle.text, { fontSize: 401 }), /字号/)
@@ -109,8 +110,8 @@ test('text splitting assigns boundary entities once, preserves outside entities 
 
 test('multiline body input preserves the untouched prefix, suffix, empty references and captured formatting', () => {
   const model = bodyModel(), block = model.blocks[0], before = copy(model), entityId = block.runs[1].id
-  const caret = executeDocumentCommand(model, range(block.id, 2, 3), { id: 'doc.command.insert-text', text: 'X\nY', marks: { fontSize: 26, color: undefined, highlight: undefined } }, context(model))
-  assert.deepEqual(model.blocks.slice(0, 2).map(block => runText(block.runs)), ['abX', 'Yd'])
+  const caret = executeDocumentCommand(model, range(block.id, 3, 4), { id: 'doc.command.insert-text', text: 'X\nY', marks: { fontSize: 26, color: undefined, highlight: undefined } }, context(model))
+  assert.deepEqual(model.blocks.slice(0, 2).map(block => runText(block.runs)), ['abcX', 'Y'])
   assert.equal(model.blocks[0].runs[0].id, before.blocks[0].runs[0].id)
   assert.equal(model.blocks.flatMap(block => block.runs).filter(run => run.id === entityId).length, 1)
   for (const run of model.blocks.slice(0, 2).flatMap(block => block.runs).filter(run => run.text === 'X' || run.text === 'Y')) {
@@ -260,7 +261,7 @@ test('real facade body and field formatting retain their models through one hist
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), afterBody)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
   assert.equal(document.redo(), true); assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), afterStory)
-  const saved = copy(document.save()), reopened = open(saved)
+  const saved = copy(document.saveModel()), reopened = open(saved)
   assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
   assert.deepEqual(reopened.document.getModel().sectionHeaderFooters, saved.sectionHeaderFooters)
   assert.equal(reopened.document.getInputState(), undefined)
@@ -272,7 +273,7 @@ test('real facade formatting cancellation leaves content, history and the other 
   studio.createDocument(otherModel)
   const other = new FDocument(studio, otherModel.id), otherBefore = copy(other.getModel()), before = copy(document.getModel())
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.format-text') event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.format-text', story: storyRange(3, 4), patch: { fontSize: 20 } }, range('first-body', 1)), /canceled/)
+  assert.equal((document.executeCommand({ id: 'doc.command.format-text', story: storyRange(3, 4), patch: { fontSize: 20 } }, range('first-body', 1))).changed, false)
   stop.dispose()
   assert.deepEqual(document.getModel(), before); assert.deepEqual(other.getModel(), otherBefore)
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })

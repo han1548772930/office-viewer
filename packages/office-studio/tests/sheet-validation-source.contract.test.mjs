@@ -161,7 +161,7 @@ test.each([
 ])('referenced %s candidates format evaluated numeric scalars and retain original strings, formula caches and deduplicated colors', (region, decimal) => {
   const h = sample(); h.sheet.cells = {}
   for (const [row, value, pattern] of [[0, 0.25, '0%'], [1, 1234.5, '0.00'], [2, '0.25', '0%'], [3, 0.251, '0%']]) {
-    const cell = createCell(row, 3, value); cell.style.numberFormat = pattern; h.sheet.cells[`${row}:3`] = cell
+    const cell = createCell(row, 3, value); cell.style.numberFormat = pattern; cell.authoredStyle.numberFormat = pattern; h.sheet.cells[`${row}:3`] = cell
   }
   h.sheet.cells['0:4'] = createCell(0, 4, 1); h.sheet.cells['0:3'].formula = '=E1/4'; h.sheet.cells['0:3'].value = 0.9
   const rule = createSheetDataValidationRule({ id: 'formatted', type: 'list', formula1: '=D1:D4', formula2: '#ff0000,#008000,#0000ff', renderMode: 'custom' }, [area(1, 1)])
@@ -177,7 +177,7 @@ test.each([
   [false, 60, '1900-02-29'], [true, 0, '1904-01-01'],
 ])('referenced date1904=%s labels preserve the workbook epoch and exceptional day instead of the source display cache', (date1904, serial, expected) => {
   const h = sample(); h.model.date1904 = date1904; h.sheet.cells = { '0:3': createCell(0, 3, serial) }
-  h.sheet.cells['0:3'].style.numberFormat = 'yyyy-mm-dd'; h.sheet.cells['0:3'].display = 'stale imported display'
+  h.sheet.cells['0:3'].style.numberFormat = 'yyyy-mm-dd'; h.sheet.cells['0:3'].authoredStyle.numberFormat = 'yyyy-mm-dd'; h.sheet.cells['0:3'].display = 'stale imported display'
   const rule = createSheetDataValidationRule({ type: 'list', formula1: '=D1' }, [area(1, 1)]), before = cloneModel(h.model)
   assert.deepEqual(sheetDataValidationOptions(rule, h.model, h.sheet.id), [expected]); assert.deepEqual(h.model, before)
 })
@@ -185,6 +185,7 @@ test.each([
 test.each(['list', 'listMultiple'])('formatted %s choices validate their stored labels and typed widget plans preserve the numeric source', type => {
   const h = sample(); h.sheet.cells = { '0:3': createCell(0, 3, 0.25), '1:1': createCell(1, 1, 0.25) }
   h.sheet.cells['0:3'].style.numberFormat = '0%'; h.sheet.cells['1:1'].style.numberFormat = '0%'
+  h.sheet.cells['0:3'].authoredStyle.numberFormat = '0%'; h.sheet.cells['1:1'].authoredStyle.numberFormat = '0%'
   const rule = createSheetDataValidationRule({ id: 'formatted', type, formula1: '=D1', allowBlank: false }, [area(1, 1)])
   h.sheet.dataValidations = [rule]; const before = cloneModel(h.model), reader = sheetValidationSourceReader('local-user')
   assert.equal(validateSheetDataValidationChanges(h.model, h.sheet.id, [{ row: 1, column: 1 }], reader).blocked, true)
@@ -194,7 +195,7 @@ test.each(['list', 'listMultiple'])('formatted %s choices validate their stored 
   assert.equal(plan.cell.dataType, 'text'); assert.deepEqual(h.model, before)
   h.sheet.cells['1:1'] = plan.cell
   assert.equal(validateSheetDataValidationChanges(h.model, h.sheet.id, [{ row: 1, column: 1 }], reader, 'en-US').valid, true)
-  assert.equal(h.sheet.cells['0:3'].value, 0.25); assert.equal(h.sheet.cells['0:3'].dataType, 'number')
+  assert.equal(h.sheet.cells['0:3'].value, 0.25); assert.equal(h.sheet.cells['0:3'].formula, null)
 })
 
 test('source format inheritance is resolved live, while a hidden source rejects both numeric and style getters before candidate extraction', () => {

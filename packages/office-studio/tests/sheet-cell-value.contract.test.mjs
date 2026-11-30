@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
@@ -147,7 +148,7 @@ test('selection statistics and numeric series exclude explicitly typed numeric t
   assert.equal(statistics.sum, 15)
   assert.equal(statistics.count, 2)
   assert.equal(statistics.countA, 4)
-  const plan = createSheetFillPlan({ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }, { row: 1, column: 0 }, [[sheet.cells.A1]])
+  const plan = createSheetFillPlan({ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }, { row: 1, column: 0 }, [[sheet.cells.A1]], { applyType: 'COPY' })
   assert.equal(plan.cellPatches[0].cell.value, '00123')
   assert.equal(plan.cellPatches[0].cell.dataType, 'text')
 })
@@ -238,10 +239,10 @@ test('unsupported imported caches preserve text, errors, empty strings, zero and
 test('view edits preserve unchanged regional displays and format changed values with the supplied region', () => {
   const workbook = createBlankWorkbook()
   const cell = createCell(0, 0, 1234.5)
-  cell.style.numberFormat = '#,##0.00'; cell.display = '1.234,50'
+  setSheetCellStyleProperties(cell, { numberFormat: '#,##0.00' }); cell.display = '1.234,50'
   workbook.sheets[0].cells['0:0'] = cell
   const cached = { ...createCell(0, 1, 12.345), formula: '=A1/100', dataType: 'formula', cachedDataType: 'number', display: '12,35' }
-  cached.style.numberFormat = '0.00'
+  setSheetCellStyleProperties(cached, { numberFormat: '0.00' })
   workbook.sheets[0].cells['0:1'] = cached
   const view = toExcelWorkbookView(workbook)
   view.sheets[0].cells.A1.bold = true
@@ -257,7 +258,7 @@ test('view edits preserve unchanged regional displays and format changed values 
   formatView.sheets[0].cells.A1.rawNumberFormat = '0.0'
   assert.equal(applyExcelWorkbookView(workbook, formatView, 'de-DE').sheets[0].cells['0:0'].display, '1234,5')
   const dateCell = createCell(1, 0, 1)
-  dateCell.style.numberFormat = 'yyyy-mm-dd'; dateCell.display = '1900-01-01'
+  setSheetCellStyleProperties(dateCell, { numberFormat: 'yyyy-mm-dd' }); dateCell.display = '1900-01-01'
   workbook.sheets[0].cells['1:0'] = dateCell
   const dateView = toExcelWorkbookView(workbook)
   dateView.date1904 = true

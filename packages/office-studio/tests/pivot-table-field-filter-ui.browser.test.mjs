@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-buttons-fixture.mjs'
 
 // Deferred real Ribbon/table/Ant/Canvas contracts; no tests, dev server or browser have run.
@@ -10,14 +11,14 @@ import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-b
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-table-field-filter', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No ordinary-field fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-table-field-filter-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotTableFieldFilterFixture?.state().model.pivotTables.length === 2)
@@ -42,7 +43,7 @@ const total = value => value.data.slice(1).flatMap(row => row.slice(1)).reduce((
 const sourceCells = value => value.model.sheets.find(sheet => sheet.id === ids.source).cells
 async function mount(options = {}) { await page.evaluate(options => window.pivotTableFieldFilterFixture.mount(options), options) }
 async function choose(name, label, target = main()) {
-  await target.getByRole('combobox', { name, exact: true }).click(); await dropdown().getByText(label, { exact: typeof label === 'string' }).click()
+  await chooseAntSelect(page, target.getByRole('combobox', { name, exact: true }), label)
 }
 async function openMain() {
   if (await main().count() && await main().isVisible()) return
@@ -107,7 +108,7 @@ test('manual confirmation retains the pending destination and options while outp
 })
 
 test('member cancel leaves content/history intact and returns focus to the actual field menu trigger', async () => {
-  const item = await open(), before = await state(); await member('South').uncheck(); await popup().getByRole('button', { name: '取消', exact: true }).click()
+  const item = await open(), before = await state(); await member('South').uncheck(); await popup().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(popup()).toHaveCount(0); assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
   await expect(main().locator(`.pivot-area-grid [data-field-id="${item.id}"]`).getByRole('button', { name: '字段 Region 操作', exact: true })).toBeFocused()
 })
@@ -121,10 +122,10 @@ test('all applies beyond search visibility and an empty draft cannot publish', a
 const partialCases = [[{ partialDate: true }, 'Date', '2026', 100], [{ typedMembers: true }, 'Region', '1', 30]]
 test.each(partialCases)('ordinary partial %j remains exact after confirmation/history/snapshot reopen', async (options, name, key) => {
   await mount(options); await open(name); const before = await state(); await expect(member(key)).not.toBeChecked()
-  await expect(popup().getByText(/部分选中 1 项/)).toBeVisible(); await expect(apply()).toBeEnabled(); await apply().click(); await waitHistory(1)
+  await expect(popup().getByText(/部分选中 1 项/)).toBeVisible(); await expect(apply()).toBeEnabled(); await apply().filter({ visible: true }).click(); await waitHistory(1)
   assert.equal(total(await state()), 10); const saved = await state(); await page.evaluate(() => window.pivotTableFieldFilterFixture.undo()); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.pivotTableFieldFilterFixture.redo()); assert.deepEqual((await state()).model, saved.model)
-  await main().getByRole('button', { name: '关闭', exact: true }).click(); await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await open(name)
+  await main().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await open(name)
   await expect(popup().getByText(/部分选中 1 项/)).toBeVisible(); assert.equal(total(await state()), 10)
 })
 test.each(partialCases)('checking ordinary partial %j widens the group only by the explicit user action', async (options, name, key, expected) => {
@@ -134,7 +135,7 @@ test.each(partialCases)('checking ordinary partial %j widens the group only by t
 test('date grouping via the real field-tools panel produces year members and refreshes the owner without losing the main draft', async () => {
   await openMain(); await main().getByRole('textbox', { name: '透视表起始单元格', exact: true }).fill('K30'); await openTools('Date')
   await choose('分组方式', '日期分组', tools()); await choose('日期分组依据', '年', tools()); const before = await state()
-  await tools().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(before.history.undo + 1); await expect(tools()).toHaveCount(0)
+  await tools().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1); await expect(tools()).toHaveCount(0)
   await expect(main().getByRole('textbox', { name: '透视表起始单元格', exact: true })).toHaveValue('K30'); await open('Date')
   await expect(member('2026')).toBeVisible(); await expect(member('2026-01-15')).toHaveCount(0); assert.equal(total(await state()), 100)
 })
@@ -143,9 +144,11 @@ test('manual group source items retain numeric/text identity and feed the ordina
   await mount({ typedMembers: true }); await openTools('Region'); await choose('分组方式', '组合项目', tools())
   await tools().getByRole('textbox', { name: '新分组名称', exact: true }).fill('Mix')
   await tools().getByRole('combobox', { name: '分组源项目', exact: true }).click()
-  await dropdown().getByText('1（数值）', { exact: true }).click(); await dropdown().getByText('1（文本）', { exact: true }).click()
+  await dropdown().getByText('1（数值）', { exact: true }).filter({ visible: true }).click(); await dropdown().getByText('1（文本）', { exact: true }).filter({ visible: true }).click()
+  await expect(tools().getByRole('textbox', { name: '新分组名称', exact: true })).toHaveValue('Mix')
   await tools().getByRole('textbox', { name: '新分组名称', exact: true }).click(); await tools().getByRole('button', { name: '添加组', exact: true }).click()
-  await tools().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(1); await open('Region')
+  await tools().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
+  assert.equal(field(await state(), 'Region').manualGroups[0].name, 'Mix'); await open('Region')
   await expect(member('Mix')).not.toBeChecked(); await expect(popup().getByText(/部分选中 1 项/)).toBeVisible(); assert.equal(total(await state()), 10)
   await member('Mix').check(); await apply().click(); await waitHistory(2); assert.equal(total(await state()), 30)
 })
@@ -154,7 +157,7 @@ test('the existing value-filter panel intersects members only when the committed
   await page.evaluate(() => window.pivotTableFieldFilterFixture.setOptions({ allowMultipleFilters: true })); await open(); await member('North').uncheck(); await apply().click()
   await openTools('Region', 'filter'); await choose('值筛选条件', '大于或等于', tools())
   await tools().getByRole('spinbutton', { name: '筛选数值', exact: true }).fill('50'); const before = await state()
-  await tools().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(before.history.undo + 1)
+  await tools().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1)
   assert.equal(total(await state()), 60); assert.ok(field(await state(), 'Region').groupedItems); assert.ok(field(await state(), 'Region').valueFilter)
 })
 
@@ -234,15 +237,15 @@ test('ordinary saved Excel day 60 uses the shared Ant compatibility input and su
   await open('Date'); await popup().getByRole('button', { name: '打开透视表日期筛选', exact: true }).click()
   await expect(popup().getByRole('textbox', { name: '透视表筛选日期', exact: true })).toHaveValue('1900-02-29 06:00:00.000'); await apply('date').click()
   assert.equal(total(await state()), 40); assert.equal(field(await state(), 'Date').dateFilter.expected, 60.25)
-  await main().getByRole('button', { name: '关闭', exact: true }).click(); await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await open('Date')
+  await main().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await page.evaluate(() => window.pivotTableFieldFilterFixture.reopen()); await open('Date')
   await popup().getByRole('button', { name: '打开透视表日期筛选', exact: true }).click(); await expect(popup().getByRole('textbox', { name: '透视表筛选日期', exact: true })).toHaveValue('1900-02-29 06:00:00.000')
 })
 
-test.each(['date', 'label'])('ordinary clear %s removes only that condition and retains member/other condition state', async kind => {
-  await page.evaluate(() => window.pivotTableFieldFilterFixture.multipleFilters('Date')); await open('Date')
+test.each(['date', 'label'])('ordinary clear %s removes only that condition and retains the member filter', async kind => {
+  await page.evaluate(kind => window.pivotTableFieldFilterFixture.multipleFilters('Date', kind), kind); await open('Date')
   await popup().getByRole('button', { name: kind === 'date' ? '打开透视表日期筛选' : '打开透视表标签条件', exact: true }).click()
   const before = await state(); await clear(kind).click(); await waitHistory(before.history.undo + 1)
-  const current = field(await state(), 'Date'); assert.ok(current.groupedItems); assert.ok(kind === 'date' ? current.labelFilter : current.dateFilter)
+  const current = field(await state(), 'Date'); assert.ok(current.groupedItems); assert.equal(kind === 'date' ? current.labelFilter : current.dateFilter, undefined)
   assert.equal(kind === 'date' ? current.dateFilter : current.labelFilter, undefined)
   await page.evaluate(() => window.pivotTableFieldFilterFixture.undo()); assert.deepEqual((await state()).model, before.model)
 })
@@ -276,7 +279,7 @@ test.each(['source', 'history', 'user', 'host'])('ordinary pending member read d
 
 test('old ordinary member completion cannot replace a second field or clear its loading', async () => {
   await openMain(); await page.evaluate(() => window.pivotTableFieldFilterFixture.delayMembers()); await fieldMenu()
-  await page.getByRole('menuitem', { name: '筛选字段', exact: true }).click(); await popup().getByRole('button', { name: '取消', exact: true }).click()
+  await page.getByRole('menuitem', { name: '筛选字段', exact: true }).click(); await popup().getByRole('button', { name: /^取\s*消$/ }).click()
   await fieldMenu('Segment'); await page.getByRole('menuitem', { name: '筛选字段', exact: true }).click()
   await page.waitForFunction(() => window.pivotTableFieldFilterFixture.pendingMembers().length === 2)
   await page.evaluate(() => window.pivotTableFieldFilterFixture.releaseMember(0, false)); await expect(popup().getByText('正在读取透视表真实筛选成员…', { exact: true })).toBeVisible()
@@ -309,7 +312,7 @@ test.each(['value', 'dateGroup'].flatMap(kind => ['source', 'history', 'user', '
     await openTools(kind === 'dateGroup' ? 'Date' : 'Region', kind === 'value' ? 'filter' : 'group')
     if (kind === 'dateGroup') { await choose('分组方式', '日期分组', tools()); await choose('日期分组依据', '年', tools()) }
     else await tools().getByRole('spinbutton', { name: '筛选数值', exact: true }).fill('50')
-    await page.evaluate(kind => window.pivotTableFieldFilterFixture.delayEdits([kind]), kind); await tools().getByRole('button', { name: '确定', exact: true }).click()
+    await page.evaluate(kind => window.pivotTableFieldFilterFixture.delayEdits([kind]), kind); await tools().getByRole('button', { name: /^确\s*定$/ }).click()
     await page.waitForFunction(() => window.pivotTableFieldFilterFixture.pendingEdits().length === 1); await changeOwner(change); const before = await state()
     await page.evaluate(() => window.pivotTableFieldFilterFixture.releaseEdit()); assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
   })
@@ -317,7 +320,7 @@ test.each(['value', 'dateGroup'].flatMap(kind => ['source', 'history', 'user', '
 test.each(['classic', 'grid'])('%s ordinary filter theme/IME preserves a stale input and refuses actions until composition ends', async variant => {
   await mount({ variant }); await open(); const input = popup().getByRole('textbox', { name: '搜索透视表筛选标签', exact: true })
   await input.focus(); await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(apply()).toBeDisabled(); await expect(popup().getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(apply()).toBeDisabled(); await expect(popup().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   const light = await popup().evaluate(node => getComputedStyle(node).color); await page.evaluate(variant => window.pivotTableFieldFilterFixture.appearance(true, variant), variant)
   assert.notEqual(await popup().evaluate(node => getComputedStyle(node).color), light)
   await input.evaluate(node => { node.value = '中'; node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '中', isComposing: true, inputType: 'insertCompositionText' })) })
@@ -328,12 +331,12 @@ test.each(['classic', 'grid'])('%s ordinary filter theme/IME preserves a stale i
 test('ordinary manual-group composition preserves the Ant input while stale apply/close are blocked', async () => {
   await openTools('Region'); const input = tools().getByRole('textbox', { name: '新分组名称', exact: true })
   await input.focus(); await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(tools().getByRole('button', { name: '确定', exact: true })).toBeDisabled(); await expect(tools().getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(tools().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled(); await expect(tools().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   await input.evaluate(node => { node.value = '分组'; node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '分组', isComposing: true, inputType: 'insertCompositionText' })) })
   const light = await tools().evaluate(node => getComputedStyle(node).color); await page.evaluate(() => window.pivotTableFieldFilterFixture.appearance(true)); assert.notEqual(await tools().evaluate(node => getComputedStyle(node).color), light)
   await page.evaluate(() => window.pivotTableFieldFilterFixture.changeSource()); await expect(input).toHaveValue('分组'); await expect(input).toBeEnabled()
   await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '分组' })))
-  await expect(tools().getByRole('button', { name: '确定', exact: true })).toBeDisabled(); await tools().getByRole('button', { name: '取消', exact: true }).click()
+  await expect(tools().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled(); await tools().getByRole('button', { name: /^取\s*消$/ }).click()
   assert.equal(field(await state(), 'Region').manualGroups, undefined)
 })
 

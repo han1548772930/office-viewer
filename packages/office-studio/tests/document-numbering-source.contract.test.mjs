@@ -15,7 +15,7 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 function source() {
   return { version: 1, numbering: { partName: 'word/numbering.xml',

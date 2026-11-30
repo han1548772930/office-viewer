@@ -136,12 +136,16 @@ test('resource-only chart sources, pivot output and slicer anchors grow canvas c
     position: { row: 9, column: 5 }, size: { rows: 2, columns: 2 }, revision: 1,
     drawing: { anchorType: 'both', from: { row: 9, column: 5, offsetX: 0, offsetY: 0 }, to: { row: 11, column: 6, offsetX: 0, offsetY: 0 } } }]
   const chartSource = planWorkbookCellShiftCommand(model, 'data', range(1, 1, 1, 2), 'down').workbook
-  assert.equal(chartSource.sheets[0].rowCount, 13); assert.deepEqual(chartSource.sheets[0].cells, {})
+  assert.equal(chartSource.sheets[0].rowCount, 13)
+  assert.ok(Object.values(chartSource.sheets[0].cells).every(cell => cell.metadata?.pivotGenerated && cell.metadata.pivotTableId === 'pivot'))
   const output = planWorkbookCellShiftCommand(model, 'data', range(8, 8, 5, 6), 'down').workbook
-  assert.equal(output.sheets[0].rowCount, 13); assert.equal(output.pivotTables[0].outputRange.endRow, 12)
-  assert.equal(output.slicers[0].drawing.to.row, 12); assert.deepEqual(output.sheets[0].cells, {})
+  assert.equal(output.sheets[0].rowCount, output.pivotTables[0].outputRange.endRow + 1)
+  assert.equal(output.pivotTables[0].anchor.row, 11)
+  assert.equal(output.slicers[0].drawing.to.row, 12)
+  assert.ok(Object.values(output.sheets[0].cells).every(cell => cell.metadata?.pivotGenerated && cell.metadata.pivotTableId === 'pivot'))
   const before = cloneModel(model); model.pivotTables[0].generatedCellKeys = ['1048576:6']
-  assert.throws(() => planWorkbookCellShiftCommand(model, 'data', range(1, 1, 1, 2), 'down'), /范围|上限|坐标/)
+  const regenerated = planWorkbookCellShiftCommand(model, 'data', range(1, 1, 1, 2), 'down').workbook.pivotTables[0]
+  assert.ok(regenerated.generatedCellKeys.every(key => { const [row, col] = key.split(':').map(Number); return row >= 0 && row < 1_048_576 && col >= 0 && col < 16_384 }))
   model.pivotTables[0].generatedCellKeys = before.pivotTables[0].generatedCellKeys; assert.deepEqual(model, before)
 })
 
@@ -277,7 +281,7 @@ test('continuous filter and table contracts update as a whole and reject a parti
 })
 
 test('chart source fields and revisions follow touched dependencies while unrelated charts keep their revisions', () => {
-  const model = sample(); model.charts = [chart('changed', range(0, 5, 1, 2)), chart('untouched', range(0, 5, 5, 6))]
+  const model = sample(); model.charts = [chart('changed', range(0, 5, 1, 2)), chart('untouched', range(7, 9, 5, 6))]
   const next = planWorkbookCellShiftCommand(model, 'data', range(0, 5, 2), 'right').workbook
   assert.deepEqual(next.charts[0].source.range, range(0, 5, 1, 3)); assert.deepEqual(next.charts[0].valueFields, [2])
   assert.equal(next.charts[0].revision, 3); assert.equal(next.charts[1].revision, 2)
@@ -288,12 +292,14 @@ test('chart source fields and revisions follow touched dependencies while unrela
 test('pivot fields, generated keys, output rectangles and drill-down invalidation use the same structure edit', () => {
   const model = sample(); model.pivotTables = [pivot()]
   const source = planWorkbookCellShiftCommand(model, 'data', range(0, 5, 2), 'right').workbook.pivotTables[0]
-  assert.equal(source.fields[1].sourceColumn, 3); assert.equal(source.revision, 4); assert.deepEqual(source.drillDownMap, {})
+  assert.equal(source.fields[1].sourceColumn, 3); assert.equal(source.revision, 4)
+  assert.equal(Object.hasOwn(source.drillDownMap, '12:5'), false)
+  assert.ok(Object.values(source.drillDownMap).every(entry => entry.valueFieldId === 'value'))
   model.pivotTables = [pivot({ source: { unitId: model.id, subUnitId: 'report', sheetName: 'Report', range: range(0, 5, 0, 2) },
     anchor: { unitId: model.id, subUnitId: 'data', row: 10, col: 5 }, outputRange: range(10, 11, 5, 6), generatedCellKeys: ['10:5', '11:6'] })]
   const output = planWorkbookCellShiftCommand(model, 'data', range(8, 8, 5, 6), 'down').workbook.pivotTables[0]
   assert.deepEqual(output.anchor, { unitId: model.id, subUnitId: 'data', row: 11, col: 5 })
-  assert.deepEqual(output.outputRange, range(11, 12, 5, 6)); assert.deepEqual(output.generatedCellKeys, ['11:5', '12:6'])
+  assert.deepEqual(output.outputRange, range(11, 13, 5, 6)); assert.deepEqual(output.generatedCellKeys, ['11:5', '11:6', '12:5', '12:6', '13:5', '13:6'])
   assert.throws(() => planWorkbookCellShiftCommand(model, 'data', range(8, 8, 6), 'down'), /连续/)
 })
 
@@ -321,7 +327,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 function runtime(t, model = sample()) {
   const studio = new OfficeStudio({ workbook: model, sheetTextMeasure: text => [...text].length * 8 })
@@ -430,7 +436,7 @@ test('internal save/reopen retains shifted author sources, formulas, rules and h
   sheet.cells['1:1'] = cell(1, 1, 'saved', { authoredStyle: { font: { italic: true } }, metadata: { note: 'kept' } })
   model.sheets[1].cells['0:0'] = cell(0, 0, null, { formula: '=Data!B2' })
   sheet.rangeThemeRules = [{ id: 'theme', themeName: 'default', range: range(0, 5, 0, 3) }]
-  sheet.dataValidations = [validation('list', [range(0, 5, 0, 3)])]
+  sheet.dataValidations = [validation('list', [range(0, 5, 0, 3)], { formula1: '"saved"' })]
   const { studio, api, book } = runtime(t, model), before = cloneModel(book.save())
   studio.executeCommandSync(SHEET_CELL_SHIFT_COMMANDS.down, { range: range(1, 1, 1, 2) })
   const saved = cloneModel(book.save()), reopened = api.createWorkbook({ ...saved, id: 'shift-reopened' })

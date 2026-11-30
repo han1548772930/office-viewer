@@ -37,7 +37,7 @@ function confirm(): void {
 </script>
 <template>
   <Modal :open="Boolean(request)" title="图片属性" :width="560" :confirm-loading="busy" :focus-trigger-after-close="false"
-    :mask="{ closable: false }" ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')" @after-close="emit('closed')">
+    :mask="{ closable: false }" ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')" :after-close="() => emit('closed')">
     <Form v-if="draft && request" layout="vertical" :model="draft" :preserve="false" :disabled="busy" @submit.prevent="confirm">
       <SheetImagePreview :resource="request.image.resource" :frame="draft.floating ? { width: draft.width, height: draft.height } : undefined"
         :crop="draft.floating ? draft.crop : undefined" :rotation="draft.rotation" :flip-x="draft.flipX" :flip-y="draft.flipY" :opacity="draft.opacity / 100" />
@@ -63,7 +63,7 @@ function confirm(): void {
         <FormItem label="翻转"><Checkbox v-model:checked="draft.flipX">水平翻转</Checkbox><Checkbox v-model:checked="draft.flipY">垂直翻转</Checkbox></FormItem>
       </div>
       <FormItem v-if="draft.floating" label="裁剪比例">
-        <div class="crop-preset"><Select v-model:value="cropPreset" :options="SHEET_IMAGE_CROP_PRESETS" aria-label="图片裁剪比例" />
+        <div class="crop-preset"><Select v-model:value="cropPreset" :options="[...SHEET_IMAGE_CROP_PRESETS]" aria-label="图片裁剪比例" />
           <Button :disabled="cropPreset === '0' || !request.axes" @click="applyCropPreset">应用比例</Button>
           <Button @click="draft.crop = { top: 0, left: 0, bottom: 0, right: 0 }">重置裁剪</Button>
         </div>

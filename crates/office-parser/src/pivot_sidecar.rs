@@ -859,7 +859,7 @@ impl Node {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{PivotSidecar, canonical_fields, parse_xml};
+    use super::{PivotSidecar, canonical_fields, parse_part, parse_xml};
 
     #[test]
     fn native_owned_pivot_chart_links_the_private_report_and_preserves_its_hidden_field() {
@@ -906,7 +906,7 @@ mod tests {
             "all prepared relationships are valid: {warnings:?}"
         );
         let mut archive =
-            zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("valid XLSX ZIP");
+            zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).expect("valid XLSX ZIP");
         let workbook_xml = parse_part(&mut archive, "xl/workbook.xml")
             .expect("valid workbook XML")
             .expect("workbook part");

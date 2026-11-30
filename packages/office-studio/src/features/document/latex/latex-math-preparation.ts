@@ -23,7 +23,10 @@ export class DocumentMathPreparation {
   private residentBytes = 0
   private readonly activeKeys = new Set<string>()
 
-  constructor(private readonly maximumBytes = DOCUMENT_MATH_CACHE_BYTES) {}
+  private readonly maximumBytes: number;
+  constructor(maximumBytes = DOCUMENT_MATH_CACHE_BYTES) {
+    this.maximumBytes = maximumBytes;
+    }
 
   begin(): void {
     this.active?.cancel()

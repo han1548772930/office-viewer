@@ -72,9 +72,10 @@ export function sheetTableConfigInput(raw: unknown): NormalizedSheetTableConfigI
     keys(op, ['operationType', 'rowColType', 'index', 'count', 'columnsJson'], '表格模型行列配置包含未知字段。')
     if (op.operationType !== 'insert' && op.operationType !== 'delete' || op.rowColType !== 'row' && op.rowColType !== 'column'
       || typeof op.index !== 'number' || !Number.isSafeInteger(op.index) || op.index < 0 || typeof op.count !== 'number' || !Number.isSafeInteger(op.count) || op.count < 1) throw new TypeError('表格模型行列配置无效。')
+    const count = op.count
     if (op.columnsJson !== undefined && (op.operationType !== 'insert' || op.rowColType !== 'column' || !Array.isArray(op.columnsJson)
       || op.columnsJson.length !== op.count || Object.keys(op.columnsJson).length !== op.count
-      || Object.keys(op.columnsJson).some(key => !/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= op.count))) throw new TypeError('columnsJson只用于对应数量的稠密新增列数组。')
+      || Object.keys(op.columnsJson).some(key => !/^(?:0|[1-9]\d*)$/.test(key) || Number(key) >= count))) throw new TypeError('columnsJson只用于对应数量的稠密新增列数组。')
     input.rowColOperation = { operationType: op.operationType, rowColType: op.rowColType, index: op.index, count: op.count,
       ...(Array.isArray(op.columnsJson) ? { columnsJson: op.columnsJson.map(publicColumn) } : {}) }
   }

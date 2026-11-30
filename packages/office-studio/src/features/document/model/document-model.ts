@@ -14,6 +14,7 @@ import { assertDocumentShapePlaceholders, documentShapeAtom, documentShapePlaceh
 import { documentShapeClipboardProjection } from '../shapes/document-shape-copy'
 import {documentChartAtom,documentChartPlaceholderIndex,normalizeDocumentCharts,setDocumentChartAtom} from '../charts/document-chart-model'
 import { DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE, readDocumentRichClipboardPayload } from '../services/document-clipboard-payload'
+import { documentTextFields } from './document-text-fields'
 
 export interface DocumentRun extends InlineRun { highlight?: string; href?: string }
 export interface TextTarget { blockId: string; row?: number; col?: number; cellBlockId?: string }
@@ -267,7 +268,7 @@ export function imageForBlock(block: DocumentBlock): DocumentImage | undefined {
   return image as DocumentImage
 }
 
-export function textTargets(model: DocumentModel): TextTarget[] {
+export function textTargets(model: Pick<DocumentModel, 'blocks'>): TextTarget[] {
   const targets: TextTarget[] = []
   const visit = (blocks: DocumentBlock[], host?: Omit<TextTarget, 'cellBlockId'>) => {
     for (const block of blocks) {
@@ -317,9 +318,16 @@ export function setTargetRuns(model: DocumentModel, target: TextTarget, runs: Do
   const block = blockAtPoint(model, target)
   if (!block) return
   block.runs = compactRuns(runs)
+  reconcileDocumentLegacyCodeSource(block)
   reconcileDocumentLatexBlockMarker(block)
   delete block.metadata.html
   for (const ancestor of documentBlockAncestry(model, block.id) ?? []) delete ancestor.metadata.html
+}
+
+/** Legacy code packets mirror the same editable runs used by the Canvas. */
+export function reconcileDocumentLegacyCodeSource(block: DocumentBlock): void {
+  const code = block.metadata.codeBlock
+  if (isRecord(code) && typeof code.source === 'string') block.metadata.codeBlock = { ...code, source: runText(block.runs) }
 }
 
 function singleBlockLatexFormula(block: DocumentBlock): Record<string, unknown> | undefined {
@@ -352,7 +360,7 @@ export function compactRuns(runs: DocumentRun[]): DocumentRun[] {
   return result.length ? result : [createRun()]
 }
 
-export function sliceRuns(runs: readonly DocumentRun[], start: number, end = Number.POSITIVE_INFINITY): DocumentRun[] {
+export function sliceRuns(runs: readonly DocumentRun[], start: number, end = Number.POSITIVE_INFINITY, preserveIds = false): DocumentRun[] {
   const result: DocumentRun[] = []
   let offset = 0
   for (const run of runs) {
@@ -363,7 +371,7 @@ export function sliceRuns(runs: readonly DocumentRun[], start: number, end = Num
     }
     const from = Math.max(0, start - offset)
     const to = Math.min(run.text.length, end - offset)
-    if (to > from) result.push({ ...run, id: from === 0 && to === run.text.length ? run.id : documentId('run'), text: run.text.slice(from, to) })
+    if (to > from) result.push({ ...run, id: preserveIds || from === 0 && to === run.text.length ? run.id : documentId('run'), text: run.text.slice(from, to) })
     offset += run.text.length
     if (offset > end) break
   }
@@ -400,8 +408,14 @@ export function orderedSelection(model: DocumentModel, selection: DocumentSelect
 
 export function marksAtPoint(model: DocumentModel, point: DocumentPoint): RunPatch {
   const runs = runsForTarget(model, point)
+  const block = blockAtPoint(model, point)
+  // On the numeric side of a TOC right tab the caret has entered the page
+  // result; inherit that result rather than the title's leader formatting.
+  const numericEntry = block?.metadata.documentToc && runText(runs)[point.offset - 1] === '\t'
+    && documentTextFields(block).some(field => field.field.toUpperCase() === 'PAGEREF' && field.startOffset === point.offset && field.endOffset > point.offset)
+  const sampleOffset = point.offset + (numericEntry ? 1 : 0)
   let offset = 0
-  const run = runs.find((candidate) => { offset += candidate.text.length; return point.offset <= offset }) ?? runs.at(-1) ?? createRun()
+  const run = runs.find((candidate) => { offset += candidate.text.length; return sampleOffset <= offset }) ?? runs.at(-1) ?? createRun()
   const { id: _id, text: _text, ...patch } = run
   if (patch.metadata) {
     const metadata = { ...patch.metadata }
@@ -451,6 +465,12 @@ export function normalizeDocument(model: DocumentModel): DocumentModel {
   result.blocks = normalizeBlocks(result.blocks)
   const normalizeProperties = (blocks: DocumentBlock[]) => { for (const block of blocks) {
     if (block.type === 'table' && !tableForBlock(block)) block.metadata.table = createTable(1, 1)
+    const table = tableForBlock(block)
+    if (table) for (const row of table.rows) for (const cell of row.cells) {
+      if (cell.style === undefined) cell.style = {}
+      if (cell.rowSpan === undefined) cell.rowSpan = 1
+      if (cell.colSpan === undefined) cell.colSpan = 1
+    }
     if (block.type === 'checklist') {
       block.checklist = {
         listId: typeof block.checklist?.listId === 'string' && block.checklist.listId ? block.checklist.listId : documentId('checklist'),

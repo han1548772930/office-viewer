@@ -38,10 +38,13 @@ test('the browser reader returns the matching plain and HTML flavours from one c
   assert.deepEqual(await sheetSystemClipboard.read(), { text: 'a\tb', html: '<table><tr><td>a</td><td>b</td></tr></table>' })
 })
 
-test('a successful empty or media-only read stays explicitly empty and never invokes readText', async () => {
+test('empty and media-only reads retain their actual flavours without invoking the text fallback', async () => {
   for (const items of [[], [item({ 'image/png': 'media' })]]) {
     let reads = 0; install({ read: async () => items, readText: async () => { reads++; return 'older data' } })
-    assert.deepEqual(await sheetSystemClipboard.read(), { text: '', html: '' }); assert.equal(reads, 0)
+    const result = await sheetSystemClipboard.read()
+    assert.equal(result.text, ''); assert.equal(result.html, ''); assert.equal(reads, 0)
+    if (items.length) { assert.equal(result.files.length, 1); assert.equal(result.files[0].type, 'image/png'); assert.equal(await result.files[0].text(), 'media') }
+    else assert.equal(result.files, undefined)
   }
 })
 

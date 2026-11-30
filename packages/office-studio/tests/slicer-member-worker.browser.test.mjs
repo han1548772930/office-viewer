@@ -10,7 +10,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'tests/benchmarks/vite.config.ts'), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ cacheDir: 'test-results/vite-cache/slicer-member-worker', configFile: resolve(process.cwd(), 'tests/benchmarks/vite.config.ts'), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No real slicer Worker fixture port')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/slicer-member-worker.html`
@@ -18,7 +18,7 @@ beforeAll(async () => {
 }, 60_000)
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext(); page = await context.newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.goto(url); await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready')
 })
 afterEach(async () => {
@@ -79,7 +79,7 @@ for (const kind of ['table', 'pivot']) for (const crossFilter of ['none', 'showI
   test(`real ${kind}/${crossFilter}/hide=${hideItemsWithNoData} service combines native/report availability without changing selection or startItem`, async () => {
     const result = await run('sourceWindow', kind, { crossFilter, hideItemsWithNoData }, { start: 1, count: 2 })
     assertWasm(result); assert.deepEqual(result.window, result.baseline); assert.equal(result.unchanged, true)
-    assert.equal(result.window.total, crossFilter !== 'none' && hideItemsWithNoData ? 3 : 7)
+    assert.equal(result.window.total, crossFilter !== 'none' && hideItemsWithNoData ? kind === 'table' ? 4 : 3 : 7)
     assert.equal(result.metrics.length, 1); assert.equal(result.metrics[0].compute.boundary.rustBufferClones, 0)
     assert.equal(result.metrics[0].compute.transport.outputBytes, result.window.items.length * 5)
   })

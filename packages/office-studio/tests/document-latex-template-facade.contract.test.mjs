@@ -101,7 +101,7 @@ test('a stale draft rejection and a canceled operation leave both draft source a
   const handle = document.bindLatexTemplateEditor(id => { calls.push(id); return false })
   assert.equal(document.insertLatexTemplate('fraction-basic'), false); assert.deepEqual(calls, ['fraction-basic'])
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === templates.DOCUMENT_LATEX_TEMPLATE_OPERATION) event.cancel = true })
-  try { assert.throws(() => document.insertLatexTemplate('radical-square'), /canceled/) } finally { stop.dispose() }
+  try { assert.equal(document.insertLatexTemplate('radical-square'), false) } finally { stop.dispose() }
   assert.deepEqual(calls, ['fraction-basic']); assert.deepEqual(document.getModel(), before)
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0 }); handle.dispose()
 })

@@ -28,7 +28,12 @@ export class DocumentChartRenderOwner {
   private model?: DocumentModel
   private permission?: DocumentPermissionContext
   private disposed = false
-  constructor(private readonly changed: () => void, private readonly error: (message: string) => void, private readonly maximumBytes = 64 * 1024 * 1024) {
+  private readonly changed: () => void;
+  private readonly error: (message: string) => void;
+  private readonly maximumBytes: number;
+  constructor(changed: () => void, error: (message: string) => void, maximumBytes = 64 * 1024 * 1024) {
+    this.changed = changed; this.error = error; this.maximumBytes = maximumBytes;
+
     this.computer = new DocumentChartSettingsComputer(maximumBytes)
   }
   sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext): void {

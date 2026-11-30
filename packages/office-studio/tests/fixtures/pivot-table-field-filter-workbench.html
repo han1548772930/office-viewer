@@ -1,6 +1,8 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Deferred ordinary PivotTable field filtering</title>
-<style>html,body,#app{height:100%;margin:0;overflow:hidden}</style></head><body><div id="app"></div><script type="module">
+<style>html,body,#app{height:100%;margin:0;overflow:hidden}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module">
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio, FOffice, FPivotTable } from '/packages/office-studio/src/index.ts'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter.ts'
@@ -64,11 +66,11 @@ window.pivotTableFieldFilterFixture = { ids, mount, state,
   async dateFilter(filter) { await pivot().setDateFilter(field('Date').id, filter); await settled(); return state() },
   async labelCondition(filter, name = 'Region') { await pivot().setLabelConditionFilter(field(name).id, filter); await settled(); return state() },
   async fieldSetting(name, settings) { await pivot().setFieldSetting(field(name).id, settings); await settled(); return state() },
-  async multipleFilters(name = 'Region') {
+  async multipleFilters(name = 'Region', condition = 'label') {
     await pivot().setOptions({ allowMultipleFilters: true }); await pivot().setLabelManualFilter(field(name).id, [name === 'Date' ? '2026-02-02' : 'South'])
-    await pivot().setLabelConditionFilter(field(name).id, { operator: 'captionContains', expected: name === 'Date' ? '2026-' : 'South' })
-    if (name === 'Date') await pivot().setDateFilter(field(name).id, { operator: 'dateEqual', expected: 46055 })
-    else await pivot().setValueFilter(field(name).id, { operator: 'valueGreaterThanOrEqual', expected: 50, valueFieldId: field('Amount').id })
+    if (name !== 'Date' || condition === 'label') await pivot().setLabelConditionFilter(field(name).id, { operator: 'captionContains', expected: name === 'Date' ? '2026-' : 'South' })
+    if (name === 'Date' && condition === 'date') await pivot().setDateFilter(field(name).id, { operator: 'dateEqual', expected: 46055 })
+    else if (name !== 'Date') await pivot().setValueFilter(field(name).id, { operator: 'valueGreaterThanOrEqual', expected: 50, valueFieldId: field('Amount').id })
     await settled(); return state()
   },
   async appearance(value, layout = 'classic') { dark.value = value; variant.value = layout; await settled(); return state() },

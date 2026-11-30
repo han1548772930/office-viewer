@@ -3,6 +3,7 @@ mod comment_anchors;
 mod history_comparison;
 mod presence_rebase;
 mod document_presence_author;
+mod sqlite_numbers;
 mod sheet_axis_identity;
 mod sheet_cell_rebase;
 pub mod error;

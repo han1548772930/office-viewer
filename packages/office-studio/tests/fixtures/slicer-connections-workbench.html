@@ -1,5 +1,7 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Deferred slicer connections workbench</title>
-<style>html,body,#app{height:100%;margin:0;overflow:hidden}</style></head><body><div id="app"></div><script type="module">
+<style>html,body,#app{height:100%;margin:0;overflow:hidden}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio, FOffice, FSheetSlicer } from '/packages/office-studio/src/index.ts'
@@ -60,7 +62,7 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display)
   app.mount('#app'); await settled(); return state()
 }
-window.slicerConnectionsFixture = { ids, mount, state,
+const readyFixture = { ids, mount, state,
   async select(id = ids.slicer) {
     const control = book().getSlicerControl(id).getModel()
     setSheetDrawingSelection(studio(), unitId(), control.hostSheetId, [{ kind: control.type, id }]); await settled(); return state()
@@ -101,4 +103,5 @@ window.slicerConnectionsFixture = { ids, mount, state,
   async dispose() { await release() },
 }
 await mount()
+window.slicerConnectionsFixture = readyFixture
 </script></body></html>

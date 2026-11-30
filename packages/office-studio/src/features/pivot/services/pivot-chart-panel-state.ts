@@ -86,7 +86,16 @@ export function pivotChartConfig(draft: PivotChartDraft, geometry?: ChartPlaceme
 }
 
 export function pivotChartPatch(draft: PivotChartDraft, geometry?: ChartPlacementGeometry): Partial<Omit<ChartModel, 'id' | 'sheetId' | 'revision'>> {
-  return pivotChartConfig(draft, geometry)
+  return completePivotChartConfig(pivotChartConfig(draft, geometry))
+}
+
+function completePivotChartConfig(config: ChartConfig) {
+  const { controls, ...appearance } = config
+  return { ...appearance,
+    legend: { visible: true, position: 'bottom' as const, ...config.legend },
+    xAxis: { scaleType: 'linear' as const, ...config.xAxis }, yAxis: { scaleType: 'linear' as const, ...config.yAxis },
+    ...(controls === undefined ? {} : { controls: normalizePivotChartControls(controls) }),
+  }
 }
 
 export function addressToPosition(address: string, geometry?: ChartPlacementGeometry): { x: number; y: number } { return chartCellPosition(address, geometry) }
@@ -269,10 +278,10 @@ export function pivotChartCreateInfo(draft: PivotChartDraft, workbook: WorkbookM
 
 /** Configure author options and report fields together; source/ownership is derived by the content command. */
 export function pivotChartConfigureInput(draft: PivotChartDraft, geometry?: ChartPlacementGeometry): PivotChartConfigureInput {
-  const { source: _source, pivotTableId: _pivotId, ownedPivot: _owned, position: initialPosition, ...appearance } = chartConfigFromDraft(draft.settings)
+  const { source: _source, pivotTableId: _pivotId, ownedPivot: _owned, position: initialPosition, ...appearance } = completePivotChartConfig(chartConfigFromDraft(draft.settings))
   return { patch: { ...appearance,
-    legend: { visible: true, position: 'bottom', ...appearance.legend },
-    xAxis: { scaleType: 'linear', ...appearance.xAxis }, yAxis: { scaleType: 'linear', ...appearance.yAxis },
+    legend: { ...appearance.legend },
+    xAxis: { ...appearance.xAxis }, yAxis: { ...appearance.yAxis },
     position: draft.position.trim().toUpperCase() === draft.initialPositionText ? { ...initialPosition } : chartCellPosition(draft.position, geometry) },
     fieldsConfig: cloneModel(draft.fieldsConfig) }
 }
@@ -295,9 +304,9 @@ export function pivotChartPreviewConfig(config: ChartConfig, fieldsConfig: Pivot
 }
 
 export function readPivotChartDraftFieldItems(workbook: WorkbookModel, draft: PivotChartDraft, source: PivotChartPanelSource, hostSheetId: string, fieldId: string): string[] {
-  const config = pivotChartPreviewConfig(chartConfigFromDraft(draft.settings), draft.fieldsConfig, source, hostSheetId)
+  const config = completePivotChartConfig(pivotChartPreviewConfig(chartConfigFromDraft(draft.settings), draft.fieldsConfig, source, hostSheetId))
   return getPivotChartFieldItems(workbook, { ...config, id: 'pivot-chart-panel-preview', sheetId: hostSheetId, revision: 0,
     categoryField: config.categoryField ?? 0, valueFields: config.valueFields ?? [],
-    legend: { visible: true, position: 'bottom', ...config.legend },
-    xAxis: { scaleType: 'linear', ...config.xAxis }, yAxis: { scaleType: 'linear', ...config.yAxis } }, fieldId)
+    legend: { ...config.legend },
+    xAxis: { ...config.xAxis }, yAxis: { ...config.yAxis } }, fieldId)
 }

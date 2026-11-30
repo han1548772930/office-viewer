@@ -89,7 +89,9 @@ test('chart-only metadata still creates an owned report without any PivotTable o
     const { draft } = fresh(f), before = json(f.model().sheets)
     const chart = await f.host.insertPivotChart(info(f, draft), commandContext(f), options(f, draft))
     assert.equal(chart.getSourceKind(), 'range'); assert.ok(chart.getInfo().ownedPivot); assert.equal(f.model().pivotTables.length, 0)
-    assert.deepEqual(f.model().sheets, before); assert.equal(f.history(), 1)
+    const authorSheets = value => json(value).map(({ drawingState, ...sheet }) => sheet)
+    assert.deepEqual(authorSheets(f.model().sheets), authorSheets(before)); assert.equal(f.history(), 1)
+    assert.ok(f.model().sheets.find(sheet => sheet.id === ids.host).drawingState.rootOrder.some(ref => ref.kind === 'chart' && ref.id === chart.getId()))
   } finally { f.dispose() }
 })
 
@@ -143,13 +145,13 @@ test.each([ids.host, ids.other])('paired preview uses the prospective %s anchor 
     const config = panel.pivotChartPreviewConfig(draft.settings.config, draft.fieldsConfig, source, ids.host, options(f, draft).pivotTable)
     assert.deepEqual(config.ownedPivot.anchor, { unitId: f.unitId, subUnitId: target, row: 8, col: 1 })
     assert.equal(config.ownedPivot.outputRange, undefined); assert.equal(config.ownedPivot.generatedCellKeys, undefined); assert.equal(config.ownedPivot.axisOutput, undefined)
-    const data = await f.host.getChartSettingsData(config); assert.deepEqual(data.series[0].values, [40, 60])
+    const data = await f.book.getSheetBySheetId(target).getChartSettingsData(config); assert.deepEqual(data.series[0].values, [40, 60])
     assert.deepEqual(source.report, sourceBefore); assert.deepEqual(f.model(), before); assert.equal(f.history(), 0)
   } finally { f.dispose() }
 })
 
 test('the two presentation defaults stay true without creating authored state for an unchanged click', () => {
-  const draft = panel.createPivotChartDraft(), before = json(draft.settings)
+  const draft = panel.createPivotChartDraft(), before = structuredClone(draft.settings)
   assert.deepEqual(draft.controls, both); panel.setPivotChartDraftControls(draft, both)
   assert.deepEqual(draft.settings, before); assert.equal(draft.settings.config.controls, undefined)
 })
@@ -175,7 +177,7 @@ test.each([ids.owned, ids.linked].flatMap(chartId => [[false, true], [true, fals
   })
 
 test.each([{ showFieldButtons: 'false' }, { showExpandCollapseButtons: undefined }, { extra: true }])('invalid presentation %j is refused without modifying any draft fields', patch => {
-  const draft = panel.createPivotChartDraft(), before = json(draft.settings)
+  const draft = panel.createPivotChartDraft(), before = structuredClone(draft.settings)
   assert.throws(() => panel.setPivotChartDraftControls(draft, patch)); assert.deepEqual(draft.settings, before)
 })
 

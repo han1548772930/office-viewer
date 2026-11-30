@@ -1,7 +1,7 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { TreemapSeriesOption } from 'echarts/charts'
 import type { TooltipComponentOption } from 'echarts/components'
-import type { ChartModel, ChartSeriesFillPattern } from '../../domain/model'
+import type { ChartSeriesFillPattern } from '../../domain/model';
 import type { ChartData } from './chart-engine'
 import type { ChartEChartsContext } from './echarts-special-option'
 import { chartHierarchyPointStyle } from './chart-derived'

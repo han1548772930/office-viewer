@@ -1,19 +1,25 @@
 import type { SheetOutlineGroup, SheetOutlineState } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 
-export enum DimensionOutlineAxis { ROW = 'row', COLUMN = 'column' }
-export enum DimensionOutlineErrorReason {
-  INVALID_RANGE = 'invalid-range', OUT_OF_BOUNDS = 'out-of-bounds', CROSSING = 'crossing', MAX_DEPTH = 'max-depth',
-  MOVE_SPLITS_OUTLINE = 'move-splits-outline', CLEAR_RANGE_NOT_CONTAIN_OUTLINE = 'clear-range-not-contain-outline', UNKNOWN = 'unknown',
-}
+export const DimensionOutlineAxis = { ROW: 'row', COLUMN: 'column' } as const
+export type DimensionOutlineAxis = typeof DimensionOutlineAxis[keyof typeof DimensionOutlineAxis]
+export const DimensionOutlineErrorReason = {
+  INVALID_RANGE: 'invalid-range', OUT_OF_BOUNDS: 'out-of-bounds', CROSSING: 'crossing', MAX_DEPTH: 'max-depth',
+  MOVE_SPLITS_OUTLINE: 'move-splits-outline', CLEAR_RANGE_NOT_CONTAIN_OUTLINE: 'clear-range-not-contain-outline', UNKNOWN: 'unknown',
+} as const
+export type DimensionOutlineErrorReason = typeof DimensionOutlineErrorReason[keyof typeof DimensionOutlineErrorReason]
 export class SheetOutlineError extends Error {
   readonly code: string
-  constructor(readonly reason: DimensionOutlineErrorReason, message: string, readonly outlineId?: string) {
-    super(message); this.name = 'SheetOutlineError'; this.code = `SHEET_OUTLINE_${reason.replaceAll('-', '_').toUpperCase()}`
+  readonly reason: DimensionOutlineErrorReason;
+  readonly outlineId?: string;
+  constructor(reason: DimensionOutlineErrorReason, message: string, outlineId?: string) {
+    super(message);
+    this.reason = reason; this.outlineId = outlineId;
+     this.name = 'SheetOutlineError'; this.code = `SHEET_OUTLINE_${reason.replaceAll('-', '_').toUpperCase()}`
   }
 }
 export interface IDimensionOutline extends SheetOutlineGroup { unitId: string; subUnitId: string }
-export interface SheetOutlineExtent { rowCount: number; columnCount: number }
+export interface SheetOutlineExtent { rowCount?: number; columnCount?: number }
 export interface SheetOutlineScope extends SheetOutlineExtent { unitId: string; subUnitId: string }
 export interface SheetOutlineHiddenRange { start: number; end: number }
 export interface SheetOutlineTreeNode extends SheetOutlineGroup { depth: number; parentId?: string; children: SheetOutlineTreeNode[] }
@@ -38,7 +44,7 @@ export function sheetOutlineErrorMessage(error: unknown): string {
 }
 export function isIgnoredOutlineAddError(error: unknown): error is SheetOutlineError {
   return error instanceof SheetOutlineError && [DimensionOutlineErrorReason.INVALID_RANGE, DimensionOutlineErrorReason.OUT_OF_BOUNDS,
-    DimensionOutlineErrorReason.CROSSING, DimensionOutlineErrorReason.MAX_DEPTH].includes(error.reason)
+    DimensionOutlineErrorReason.CROSSING, DimensionOutlineErrorReason.MAX_DEPTH].some(reason => reason === error.reason)
 }
 export function cloneSheetOutlineState(state: SheetOutlineState, allocateId?: () => string): SheetOutlineState {
   const ids = new Set<string>()

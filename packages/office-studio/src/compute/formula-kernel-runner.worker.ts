@@ -49,8 +49,15 @@ export class FormulaKernelRunner {
   readonly boundary: BoundaryCopyStats = { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0,
     rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 }
   readonly formulaFunctions: FormulaCustomTransportMetrics = { calls: 0, inputBytes: 0, outputBytes: 0, inputTransfers: 0, outputTransfers: 0, stateCells: 0 }
-  constructor(private readonly loaded: LoadedComputeWasm, private readonly context: WasmTaskControl,
-    private readonly basePeakBytes: number, private readonly check: () => void, private readonly invoke?: FormulaFunctionInvoker) {}
+  private readonly loaded: LoadedComputeWasm;
+  private readonly context: WasmTaskControl;
+  private readonly basePeakBytes: number;
+  private readonly check: () => void;
+  private readonly invoke?: FormulaFunctionInvoker;
+  constructor(loaded: LoadedComputeWasm, context: WasmTaskControl,
+    basePeakBytes: number, check: () => void, invoke?: FormulaFunctionInvoker) {
+    this.loaded = loaded; this.context = context; this.basePeakBytes = basePeakBytes; this.check = check; this.invoke = invoke;
+    }
   readonly yield = async (): Promise<void> => { this.check(); await this.loaded.module.compute_yield(); this.check() }
   readonly options: Pick<FormulaEvaluationOptions, 'numericKernel' | 'regexKernel' | 'customKernel'> = {
     numericKernel: request => {

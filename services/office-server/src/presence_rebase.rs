@@ -68,7 +68,10 @@ fn map_document_point(
 ) -> Option<Value> {
     let offset = usize::try_from(point.get("offset")?.as_u64()?).ok()?;
     let paragraph = document_presence_author::resolve(before, root, point)?;
-    let owner = point.get("cellBlockId").or_else(|| point.get("blockId"))?.as_str()?;
+    let owner = point
+        .get("cellBlockId")
+        .or_else(|| point.get("blockId"))?
+        .as_str()?;
     let mut anchor = CommentAnchor {
         path: paragraph.path,
         start: Some(offset),
@@ -105,7 +108,10 @@ fn map_document_position(
     let anchor = map_document_point(selection.get("anchor")?, root, before, after, mutations)?;
     let focus = map_document_point(selection.get("focus")?, root, before, after, mutations)?;
     let mut location = location.as_object()?.clone();
-    location.insert("selection".into(), json!({"anchor": anchor, "focus": focus}));
+    location.insert(
+        "selection".into(),
+        json!({"anchor": anchor, "focus": focus}),
+    );
     Some(json!({"kind": "document", "location": location}))
 }
 
@@ -114,7 +120,13 @@ fn document_block_root(location: &Value) -> Option<Path> {
         return Some(vec![Segment::Key("blocks".into())]);
     };
     let fields = match host.get("kind")?.as_str()? {
-        "story" => vec!["sectionHeaderFooters", host.get("sectionId")?.as_str()?, "storyContent", host.get("story")?.as_str()?, "blocks"],
+        "story" => vec![
+            "sectionHeaderFooters",
+            host.get("sectionId")?.as_str()?,
+            "storyContent",
+            host.get("story")?.as_str()?,
+            "blocks",
+        ],
         "note" => {
             let notes = match host.get("noteKind")?.as_str()? {
                 "footnote" => "footnotes",
@@ -124,11 +136,21 @@ fn document_block_root(location: &Value) -> Option<Path> {
             vec![notes, host.get("noteId")?.as_str()?, "content", "blocks"]
         }
         "noteDecoration" if host.get("dormantIndex").is_none() => {
-            vec!["noteSettings", host.get("noteKind")?.as_str()?, host.get("decoration")?.as_str()?, "blocks"]
+            vec![
+                "noteSettings",
+                host.get("noteKind")?.as_str()?,
+                host.get("decoration")?.as_str()?,
+                "blocks",
+            ]
         }
         _ => return None,
     };
-    Some(fields.into_iter().map(|field| Segment::Key(field.into())).collect())
+    Some(
+        fields
+            .into_iter()
+            .map(|field| Segment::Key(field.into()))
+            .collect(),
+    )
 }
 
 fn document_body(position: &Value) -> Option<(&Value, Path)> {

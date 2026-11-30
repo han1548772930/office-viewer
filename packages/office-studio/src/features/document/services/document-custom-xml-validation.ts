@@ -1,4 +1,4 @@
-import type { DocumentCustomXmlPart, DocumentCustomXmlResource, DocumentModel } from '../../../domain/model'
+import type { DocumentCustomXmlPart, DocumentModel } from '../../../domain/model'
 import { DocumentCustomXmlError, documentCustomXmlPartKey, documentCustomXmlRelationshipOwner,
   DOCUMENT_CUSTOM_XML_MAX_XPATH_LENGTH, normalizeDocumentCustomXmlParts, resolveDocumentCustomXmlTarget } from '../../../domain/document-custom-xml'
 import { browserDocumentCustomXmlPackageRuntime, type DocumentCustomXmlPackageRelationship,
@@ -8,6 +8,7 @@ const PROPERTIES_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.c
 const RELATIONSHIP_CONTENT_TYPE = 'application/vnd.openxmlformats-package.relationships+xml'
 const RELATIONSHIP_PREFIXES = ['http://schemas.openxmlformats.org/officeDocument/2006/relationships/', 'http://purl.oclc.org/ooxml/officeDocument/relationships/']
 
+type DocumentCustomXmlResource = NonNullable<DocumentCustomXmlPart['relatedParts']>[number]
 interface Part { contentType: string; xml?: string; resource?: DocumentCustomXmlResource }
 interface Owner { name: string; xml: string; relationships: readonly DocumentCustomXmlPackageRelationship[] }
 
@@ -72,7 +73,7 @@ export function validateDocumentCustomXmlParts(value: unknown,
     const name = part.propertiesPartName ?? related
     if (name) {
       const property = parts.get(documentCustomXmlPartKey(name))
-      if (!property || property.contentType.toLowerCase() !== PROPERTIES_CONTENT_TYPE) fail('DOC_CUSTOM_XML_INVALID_PROPERTIES', '自定义 XML properties 部件缺失或内容类型无效。')
+      if (!property || property.contentType.toLowerCase() !== PROPERTIES_CONTENT_TYPE.toLowerCase()) fail('DOC_CUSTOM_XML_INVALID_PROPERTIES', '自定义 XML properties 部件缺失或内容类型无效。')
       const xml = property.xml ?? runtime.decodeXmlResource(property.resource!.dataBase64)
       const id = runtime.propertiesStoreItemID(xml)
       if (part.storeItemID && part.storeItemID.toLowerCase() !== id.toLowerCase()) fail('DOC_CUSTOM_XML_INVALID_PROPERTIES', 'properties 的实际数据源 ID 与 storeItemID 不一致。')

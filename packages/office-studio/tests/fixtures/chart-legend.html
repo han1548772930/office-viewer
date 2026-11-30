@@ -31,6 +31,7 @@ const renderer = new EChartsCanvasRenderer()
 const size = { width: 520, height: 360, devicePixelRatio: 1 }
 function model({ type = 'bar', count = 3, legend = {}, shared = false, width = 520 } = {}) {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  workbook.id = 'chart-legend-fixture'
   const table = [['Region', ...Array.from({ length: count }, (_, index) => 'Series ' + index)],
     ['North', ...Array.from({ length: count }, (_, index) => index + 2)], ['South', ...Array.from({ length: count }, (_, index) => index + 4)]]
   sheet.cells = Object.fromEntries(table.flatMap((row, r) => row.map((value, c) => [r + ':' + c, createCell(r, c, value)])))
@@ -57,7 +58,7 @@ function hitPoint(id, wanted) {
   const surface = surfaces.get(id)
   let found
   for (const root of surface.instance.getZr().storage.getRoots()) root.traverse(element => {
-    if (found || !('__legendDataIndex' in element) && element.name !== 'pagePrev' && element.name !== 'pageNext') return
+    if (found) return
     const point = center(element), hit = surface.renderer.getLegendHit(id, point)
     if (hit && (hit.kind === 'item' ? hit.name === wanted : (hit.direction === 'next' ? 'pageNext' : 'pagePrev') === wanted)) found = point
   })

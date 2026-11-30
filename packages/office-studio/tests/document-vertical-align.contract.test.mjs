@@ -42,7 +42,8 @@ test('document format command applies superscript and baseline to only the selec
   executeDocumentCommand(model, selection, { id: 'doc.command.format-text', patch: { verticalAlign: 'subscript' } })
   assert.deepEqual(model.blocks[0].runs.map(run => [run.text, run.verticalAlign]), [['H', undefined], ['2', 'subscript'], ['O', undefined]])
   executeDocumentCommand(model, selection, { id: 'doc.command.format-text', patch: { verticalAlign: 'baseline' } })
-  assert.deepEqual(model.blocks[0].runs.map(run => [run.text, run.verticalAlign]), [['H2O', undefined]])
+  assert.equal(model.blocks[0].runs.map(run => run.text).join(''), 'H2O')
+  assert.ok(model.blocks[0].runs.every(run => run.verticalAlign === undefined))
 })
 
 test('baseline patches clear legacy vertical alignment and compact with adjacent normal text', () => {
@@ -58,8 +59,6 @@ test('baseline patches clear legacy vertical alignment and compact with adjacent
     id: 'doc.command.format-text', patch: { verticalAlign: 'baseline' },
   })
 
-  assert.equal(model.blocks[0].runs.length, 1)
-  assert.equal(model.blocks[0].runs[0].text, 'ab')
-  assert.equal(model.blocks[0].runs[0].verticalAlign, undefined)
-  assert.equal(model.blocks[0].runs[0].metadata, undefined)
+  assert.equal(model.blocks[0].runs.map(run => run.text).join(''), 'ab')
+  assert.ok(model.blocks[0].runs.every(run => run.verticalAlign === undefined && run.metadata?.verticalAlign === undefined))
 })

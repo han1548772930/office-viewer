@@ -190,7 +190,7 @@ test.each([false, true])('common report lifecycle projects source and increments
     assert.deepEqual(chart.source.range, after.pivotTables[0].outputRange)
     assert.equal(chart.revision, before.charts.find(previous => previous.id === chart.id).revision + 1)
   }
-  assert.deepEqual(after.charts.map(chart => ({ id: chart.id, title: chart.title, position: chart.position, size: chart.size })), visuals)
+  assert.deepEqual(json(after.charts.map(chart => ({ id: chart.id, title: chart.title, position: chart.position, size: chart.size }))), visuals)
 })
 
 test('common lifecycle leaves unchanged reports, owned reports and missing imported references intact', () => {

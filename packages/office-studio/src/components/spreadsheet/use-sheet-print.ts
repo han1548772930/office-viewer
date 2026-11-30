@@ -82,7 +82,7 @@ export function useSheetPrint(context: Context) {
     busy.value = true; error.value = ''; progress.value = undefined
     try {
       assertCurrent(state)
-      const base = state.model ?? applyExcelWorkbookView(createBlankWorkbook(context.workbook().name), context.workbook()), snapshot = cloneModel(base),
+      const base = state.model ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()), snapshot = cloneModel(base),
         studio = state.host.studio, source = studio ? studio.applyInstanceSheetWatermark(snapshot) : snapshot
       source.id ??= state.host.view.id ?? 'standalone-print'
       const result = await prepareSheetPrint(source, settings.value, { signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
@@ -248,15 +248,16 @@ export function useSheetPrint(context: Context) {
     } catch (reason) { report(reason) }
   }
   watch([context.studio, () => context.workbook().id], ([studio, id], _previous, cleanup) => {
-    if (!studio || !id) return
+    if (!studio || !id || studio.isDisposed || !studio.getWorkbookModel(id)) return
     const binding = bindSheetPrintEditor(studio, id, { execute, getScreenshot: screenshot, saveScreenshotToClipboard, dispose: reset })
     cleanup(() => binding.dispose())
   }, { immediate: true, flush: 'sync' })
   watch([context.active, context.sheetId, context.userId, context.locale, () => JSON.stringify(context.user()), context.workbook,
-    () => { const api = context.studio(), id = context.workbook().id; return api && id ? [api.getWorkbookRevision(id), api.editor.history.captureSavepoint(id).generation,
+    () => { const api = context.studio(), id = context.workbook().id; return api && id && !api.isDisposed && api.getWorkbookModel(id) ? [api.getWorkbookRevision(id), api.editor.history.captureSavepoint(id).generation,
       api.getWorkbookOutputPermissionGeneration(id), api.instanceSheetWatermarkGeneration] : [] }], () => {
     generation++
-    if (!context.active()) { reset(); return }
+    const studio = context.studio(), id = context.workbook().id
+    if (!context.active() || studio && (studio.isDisposed || !id || !studio.getWorkbookModel(id))) { reset(); return }
     if (open.value || printing.value || outputPreparing.value) { error.value = '打印来源或权限已改变，请重新打开打印。'; cancel(true) }
     else if (gridOpen.value) void refresh()
   }, { flush: 'sync' })

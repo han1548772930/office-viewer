@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Button, Form, InputNumber } from 'antdv-next'
+import { Button, Form, FormItem, InputNumber } from 'antdv-next'
 import { listMarker, listPickerPresets, type ListKind, type ListPreset } from '../../features/document/model/document-lists'
 
 const props = defineProps<{ kind: ListKind; active?: ListPreset; title: string; canRestart?: boolean; canContinue?: boolean; disabled?: boolean }>()
@@ -34,10 +34,10 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
       </span>
     </Button>
     <Form v-if="kind === 'numbered'" class="doc-numbering-actions" :model="numbering" :disabled="disabled" layout="vertical" @finish="restart">
-      <Form.Item label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 0, max: 2147483647 }]">
+      <FormItem label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 0, max: 2147483647 }]">
         <InputNumber v-model:value="numbering.start" :min="0" :max="2147483647" :precision="0" :disabled="disabled || !canRestart" aria-label="起始编号"
           @compositionstart="composing = true" @compositionend="composing = false" />
-      </Form.Item>
+      </FormItem>
       <Button html-type="submit" :disabled="disabled || !canRestart || composing">重新编号</Button>
       <Button :disabled="disabled || !canContinue" @mousedown.prevent @click="emit('execute', 'doc.command.continue-list-numbering')">继续前一编号</Button>
     </Form>

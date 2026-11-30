@@ -129,7 +129,7 @@ export function usePivotChartFieldButtons(options: PivotChartFieldButtonsOptions
     return captured
   }
   function updateDraft(update: (current: PivotChartFieldFilterDraft) => PivotChartFieldFilterDraft, text = false): void {
-    if (!draft.value || busy.value || loading.value || options.busy || !text && !snapshot.value?.editable || stale.value
+    if (!draft.value || busy.value || loading.value || options.busy && !(text && composing.value) || !text && !snapshot.value?.editable || stale.value && !(text && composing.value)
       || composing.value && !text || !composing.value && (!session || !current(session))) return
     try { draft.value = update(draft.value); error.value = '' }
     catch (reason) { error.value = message(reason) }

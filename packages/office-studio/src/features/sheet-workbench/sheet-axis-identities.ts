@@ -11,7 +11,7 @@ export function transformSheetAxisIdentities(sheet: SpreadsheetSheet, edit: Shee
   const limit = sheetAxisMaximum(edit.axis)
   const permutation = sheetAxisEditSegments(edit)
   if (permutation.length === 1 && permutation[0]?.start === 0 && permutation[0].end === limit - 1 && !permutation[0].offset) return
-  const stored = sheet.metadata[metadataKey] as SheetAxisIdentityState | undefined
+  const stored = sheet.metadata?.[metadataKey] as SheetAxisIdentityState | undefined
   const state: SheetAxisIdentityState = stored?.version === 1 ? stored : { version: 1 }
   const old = state[edit.axis] ?? [{ origin: 'original', first: 0, length: limit }]
   const spans: Array<{ at: number; run: AxisIdentityRun }> = []

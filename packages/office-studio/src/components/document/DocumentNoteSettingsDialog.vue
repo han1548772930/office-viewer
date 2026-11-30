@@ -18,6 +18,7 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; submit: [source: Docu
   inspect: [source: DocumentModel, host: DocumentNoteDecorationHost]; closed: [] }>()
 const { token } = theme.useToken()
 const scope = ref<'document' | 'section'>('document'), source = shallowRef<DocumentModel>(), base = shallowRef<DocumentNoteSettingsValue>()
+const scopeControlVersion = ref(0)
 const form = reactive<DocumentNoteSettingsForm>({}), customMark = ref(''), useCustomMark = ref(false), suppressEndnotes = ref(false)
 const draftError = ref(''), markComposing = ref(false), markInput = ref<{ blur: () => void }>()
 const title = computed(() => props.kind === 'footnote' ? '脚注设置' : '尾注设置')
@@ -73,7 +74,7 @@ watch(() => [props.open, props.kind, props.sectionId] as const, ([open]) => {
 }, { immediate: true })
 function changeScope(value: unknown) {
   if (value !== 'document' && value !== 'section' || value === scope.value || actionBlocked.value) return
-  if (settingsChanged.value) { draftError.value = '当前范围有未应用的设置。请先应用或还原设置草稿，再切换范围。'; return }
+  if (settingsChanged.value) { draftError.value = '当前范围有未应用的设置。请先应用或还原设置草稿，再切换范围。'; scopeControlVersion.value++; return }
   scope.value = value; loadScope()
 }
 function restoreSettingsDraft() { if (!actionBlocked.value) loadScope() }
@@ -108,7 +109,7 @@ function resetDecoration(host: DocumentNoteDecorationHost) {
   if (!source.value || host.dormantIndex !== undefined || actionBlocked.value || !settingsState.value.available) return
   const state = documentNoteDecorationResetState(source.value, host, { permission: props.permission })
   if (!state.available) { draftError.value = state.reason ?? '当前不能重置此内容区。'; return }
-  const next = { ...base.value }; delete next[host.decoration]; base.value = next
+  const next: DocumentNoteSettingsValue = { ...base.value }; delete next[host.decoration]; base.value = next
 }
 </script>
 
@@ -117,7 +118,7 @@ function resetDecoration(host: DocumentNoteDecorationHost) {
     <Alert v-if="error || draftError || stale" type="error" show-icon :message="error || draftError || '文档已变化，请重新打开注释设置以保留最新内容。'" />
     <Alert v-else-if="!settingsState.available" type="info" show-icon :message="settingsState.reason" />
     <Form :model="form" layout="vertical" class="note-settings-form" :disabled="!settingsState.available || stale || disabled">
-      <FormItem label="应用范围"><Select :value="scope" :disabled="stale || disabled || markComposing" :options="[{ value: 'document', label: '整个文档' }, { value: 'section', label: '当前节' }]" @change="changeScope" /></FormItem>
+      <FormItem label="应用范围"><Select :key="scopeControlVersion" :value="scope" :disabled="stale || disabled || markComposing" :options="[{ value: 'document', label: '整个文档' }, { value: 'section', label: '当前节' }]" @change="changeScope" /></FormItem>
       <FormItem label="位置"><Select v-model:value="form.position" allow-clear :options="positionOptions" :placeholder="'继承：' + positionOptions.find(option => option.value === inherited.position)?.label" /></FormItem>
       <FormItem label="编号格式"><Select v-model:value="form.numberFormat" allow-clear :options="numberOptions" :placeholder="'继承：' + (numberOptions.find(option => option.value === inherited.numberFormat)?.label ?? inherited.numberFormat)" /></FormItem>
       <FormItem label="编号方式"><Select v-model:value="form.restart" allow-clear :options="restartOptions" :placeholder="'继承：' + restartOptions.find(option => option.value === inherited.restart)?.label" /></FormItem>

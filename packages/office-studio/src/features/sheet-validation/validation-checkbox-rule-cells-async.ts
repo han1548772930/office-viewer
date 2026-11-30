@@ -37,9 +37,11 @@ export async function planSheetCheckboxRuleCellsAsync(workbook: WorkbookModel, s
   }
   const check = () => { if (context.signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', '复选框批量规则操作已取消'); context.assertCurrent() }
   let lastProgress = -Infinity
+  let lastPhase: SheetCheckboxRuleCellProgress['phase'] | undefined
   const report = (progress: SheetCheckboxRuleCellProgress, force = false) => {
-    if (!context.onProgress || !force && performance.now() - lastProgress < 32) return
+    if (!context.onProgress || !force && progress.phase === lastPhase && performance.now() - lastProgress < 32) return
     lastProgress = performance.now()
+    lastPhase = progress.phase
     try { context.onProgress(progress) } catch { /* Progress observers do not own the content transaction. */ }
     check()
   }
@@ -92,7 +94,9 @@ export async function planSheetCheckboxRuleCellsAsync(workbook: WorkbookModel, s
   }
   if (index !== existingCount) throw new ComputeError('COMPUTE_STALE_RESULT', '复选框源单元格在准备期间已更改')
   report({ phase: 'classifying', processed: index, total: existingCount }, true); check()
-  const job = context.compute.submit(task, { documentId: workbook.id, modelRevision: context.modelRevision, ownership: 'transfer', priority: 'interactive', signal: context.signal,
+  const documentId = workbook.id
+  if (!documentId) throw new ComputeError('COMPUTE_INVALID_INPUT', '复选框批量计划缺少工作簿标识')
+  const job = context.compute.submit(task, { documentId, modelRevision: context.modelRevision, ownership: 'transfer', priority: 'interactive', signal: context.signal,
     onProgress: compute => report({ phase: 'computing', processed: compute.processed, total: compute.total, compute }) })
   const result = await job.promise
   check()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Alert, Button, Collapse, CollapsePanel, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartWaterfallStyleTarget } from '../../../domain/model'
 import type { ChartConfig, ChartData } from '../chart-engine'
@@ -13,6 +13,7 @@ import ChartOptionFields from './ChartOptionFields.vue'
 
 const props = defineProps<{ config: ChartConfig; fields: ChartSettingsField[]; categories: string[]; data?: ChartData; routeSeriesTarget?: string; routeRole?: ChartWaterfallStyleTarget; routeKey?: number; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:config': [value: ChartConfig] }>()
+const fieldId = `chart-waterfall-${useId()}`
 const selectedTarget = ref('all'), selectedRole = ref<ChartWaterfallStyleTarget>(props.routeRole ?? 'positive'), selectedPoint = ref<number>()
 const selectedSourceField = ref<number>(), selectedSourcePoint = ref<number>()
 const routeError = ref<string>()
@@ -32,7 +33,7 @@ function chooseRequestedTarget(items: { value: string; disabled?: boolean; ambig
       selectedTarget.value = requestedTarget
       return
     }
-    selectedTarget.value = match.value; requestedTarget = undefined; routePending.value = false; routeError.value = undefined
+    selectedTarget.value = match.value; routePending.value = false; routeError.value = undefined
   } else { routePending.value = false; if (!items.some(item => item.value === selectedTarget.value)) selectedTarget.value = 'all' }
 }
 watch(targets, chooseRequestedTarget, { immediate: true })
@@ -94,7 +95,7 @@ function resetPoint(): void {
   const next = cloneChartDraftConfig(props.config)
   const group = selector.value === undefined ? next.options?.waterfall?.styles?.[selectedRole.value]
     : chartSeriesOverride(next.options, selector.value)?.waterfallStyles?.[selectedRole.value]
-  if (group?.dataPoints) group.dataPoints[selectedPoint.value] = undefined
+  if (group?.dataPoints) delete group.dataPoints[selectedPoint.value]
   change(next)
 }
 </script>
@@ -102,26 +103,26 @@ function resetPoint(): void {
 <template>
   <div class="chart-waterfall-settings" :data-chart-waterfall-role="selectedRole">
     <ChartOptionFields :config="config" :controls="[...chartWaterfallLayoutControls(), ...chartWaterfallConnectorControls()]" :disabled="props.disabled" @update:config="change" />
-    <div data-chart-route-series :data-chart-selected-series="selectedTarget"><FormItem label="角色样式作用系列" :validate-status="routeError ? 'error' : undefined" :help="routeError"><Select v-model:value="selectedTarget" :options="targets" show-search option-filter-prop="label" aria-label="瀑布图角色样式作用系列" :disabled="props.disabled" @update:value="selectSeries" /></FormItem></div>
-    <FormItem label="瀑布图角色"><Select :value="selectedRole" :options="roles" aria-label="瀑布图角色" :disabled="props.disabled" @update:value="role" /></FormItem>
+    <div data-chart-route-series :data-chart-selected-series="selectedTarget"><FormItem label="瀑布图角色样式作用系列" :html-for="`${fieldId}-series`" :validate-status="routeError ? 'error' : undefined" :help="routeError"><Select :id="`${fieldId}-series`" v-model:value="selectedTarget" :options="targets" show-search option-filter-prop="label" aria-label="瀑布图角色样式作用系列" :disabled="props.disabled" @update:value="selectSeries" /></FormItem></div>
+    <FormItem label="瀑布图角色" :html-for="`${fieldId}-role`"><Select :id="`${fieldId}-role`" :value="selectedRole" :options="roles" aria-label="瀑布图角色" :disabled="props.disabled" @update:value="role" /></FormItem>
     <ChartOptionFields :config="config" :controls="controls" :disabled="disabled" @update:config="change" />
     <Button :disabled="disabled" @click="resetRole">恢复该角色继承样式</Button>
     <Alert v-if="globalSubtotal" type="info" message="堆积瀑布图的自动合计使用全局共享样式。" show-icon />
     <Collapse>
       <CollapsePanel key="points" header="角色内的单个数据项目">
-        <FormItem label="选择角色数据项目" extra="自动合计由当前数据生成，使用合计角色样式。">
-          <InputNumber v-if="largeSource && !globalSubtotal" :value="selectedPoint === undefined ? undefined : selectedPoint + 1" :min="1" :max="rowCount + Number(selectedRole === 'subtotal' && config.options?.waterfall?.useSubtotal !== false)" :precision="0" aria-label="瀑布图角色项目序号" placeholder="项目序号，从 1 开始" :disabled="disabled" @update:value="setPointIndex($event, false)" />
-          <Select v-else v-model:value="selectedPoint" :options="points" allow-clear show-search option-filter-prop="label" aria-label="选择瀑布图角色数据项目" :disabled="disabled" />
+        <FormItem label="选择瀑布图角色数据项目" :html-for="`${fieldId}-point`" extra="自动合计由当前数据生成，使用合计角色样式。">
+          <InputNumber v-if="largeSource && !globalSubtotal" :id="`${fieldId}-point`" :value="selectedPoint === undefined ? undefined : selectedPoint + 1" :min="1" :max="rowCount + Number(selectedRole === 'subtotal' && config.options?.waterfall?.useSubtotal !== false)" :precision="0" aria-label="瀑布图角色项目序号" placeholder="项目序号，从 1 开始" :disabled="disabled" @update:value="setPointIndex($event, false)" />
+          <Select v-else :id="`${fieldId}-point`" v-model:value="selectedPoint" :options="points" allow-clear show-search option-filter-prop="label" aria-label="选择瀑布图角色数据项目" :disabled="disabled" />
         </FormItem>
         <Alert v-if="selectedPoint !== undefined && !pointActive" type="info" message="此项目当前属于其他角色，请切换角色或调整源项目含义。" show-icon />
         <ChartOptionFields :config="config" :controls="pointControls" :disabled="disabled" @update:config="change" />
         <Button v-if="pointActive" :disabled="disabled" @click="resetPoint">恢复角色项目继承样式</Button>
       </CollapsePanel>
       <CollapsePanel v-if="!stacked" key="roles" header="源项目的变化与合计">
-        <FormItem label="来源系列"><Select v-model:value="selectedSourceField" :options="sourceTargets" show-search option-filter-prop="label" aria-label="瀑布图项目含义来源系列" :disabled="props.disabled" /></FormItem>
-        <FormItem label="来源数据项目">
-          <InputNumber v-if="largeSource" :value="selectedSourcePoint === undefined ? undefined : selectedSourcePoint + 1" :min="1" :max="rowCount" :precision="0" aria-label="瀑布图源项目序号" placeholder="项目序号，从 1 开始" :disabled="props.disabled" @update:value="setPointIndex($event, true)" />
-          <Select v-else v-model:value="selectedSourcePoint" :options="sourcePoints" allow-clear show-search option-filter-prop="label" aria-label="瀑布图项目含义来源项目" :disabled="props.disabled" />
+        <FormItem label="瀑布图项目含义来源系列" :html-for="`${fieldId}-source-series`"><Select :id="`${fieldId}-source-series`" v-model:value="selectedSourceField" :options="sourceTargets" show-search option-filter-prop="label" aria-label="瀑布图项目含义来源系列" :disabled="props.disabled" /></FormItem>
+        <FormItem label="瀑布图项目含义来源项目" :html-for="`${fieldId}-source-point`">
+          <InputNumber v-if="largeSource" :id="`${fieldId}-source-point`" :value="selectedSourcePoint === undefined ? undefined : selectedSourcePoint + 1" :min="1" :max="rowCount" :precision="0" aria-label="瀑布图源项目序号" placeholder="项目序号，从 1 开始" :disabled="props.disabled" @update:value="setPointIndex($event, true)" />
+          <Select v-else :id="`${fieldId}-source-point`" v-model:value="selectedSourcePoint" :options="sourcePoints" allow-clear show-search option-filter-prop="label" aria-label="瀑布图项目含义来源项目" :disabled="props.disabled" />
         </FormItem>
         <ChartOptionFields :config="config" :controls="sourcePointControls" :disabled="props.disabled" @update:config="change" />
       </CollapsePanel>

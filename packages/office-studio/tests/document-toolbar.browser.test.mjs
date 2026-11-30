@@ -6,7 +6,10 @@ import { createServer } from 'vite'
 
 const fixturePath = '/__document-toolbar-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs toolbar interaction fixture</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
-import { createApp, h, KeepAlive, nextTick, ref } from 'vue'
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { Button, ConfigProvider, theme } from 'antdv-next'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
@@ -21,7 +24,7 @@ if (new URL(location.href).searchParams.get('initialDocument') === 'without-meta
   delete initial.metadata
   initial.page = { ...initial.page, width: 1124, height: 794 }
 }
-const model = ref(initial)
+const model = shallowRef(initial)
 const workbench = ref()
 const dark = ref(false)
 const fullscreenTrigger = ref(false)
@@ -30,6 +33,7 @@ const redo = ref([])
 const copy = (value) => JSON.parse(JSON.stringify(value))
 const update = (value) => { history.value.push(copy(model.value)); redo.value = []; model.value = value }
 window.documentToolbarFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value),
   pageState: () => {
     const state = workbench.value.$.setupState
@@ -94,7 +98,7 @@ window.documentToolbarFixture = {
       moveHostIntoPage: () => { frame.style.display = 'none'; document.body.append(mount) },
       unmount: () => application.unmount(),
     }
-    application.mount(mount)
+    application.use(createDocsFixtureI18n()).mount(mount)
     await nextTick()
   },
   queueZoomAndReplaceDocument: () => {
@@ -149,7 +153,7 @@ window.documentToolbarFixture = {
   painterFixture: () => { const next = copy(model.value); next.blocks = [createParagraph('source', { bold: true }), createParagraph('target word')]; model.value = next },
   paragraphPoint: (index) => {
     const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
-    const layout = layoutDocument(model.value, createTextMeasurer())
+    const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(line => line.target.blockId === model.value.blocks[index].id)
     return { x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
@@ -158,7 +162,7 @@ window.documentToolbarFixture = {
   checklistPosition: (blockId) => {
     const scroll = document.querySelector('.document-scroll')
     const bounds = scroll.getBoundingClientRect()
-    const layout = layoutDocument(model.value, createTextMeasurer())
+    const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find((item) => item.checklist?.blockId === blockId)
     const x = line.x - 15
@@ -188,7 +192,7 @@ createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? t
     id: 'fixture-enter-page-fullscreen',
     style: { position: 'fixed', right: '16px', bottom: '48px', zIndex: 10000 },
     onClick: () => document.documentElement.requestFullscreen(),
-  }, () => '进入页面全屏')]) }).mount('#app')
+  }, () => '进入页面全屏')]) }).use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server
@@ -197,20 +201,20 @@ let page
 let baseURL
 let errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-toolbar-interaction-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
@@ -227,7 +231,7 @@ beforeEach(async () => {
     const overlay = await page.evaluate(() => document.querySelector('vite-error-overlay')?.shadowRoot?.textContent ?? document.body.innerText)
     throw new Error(`Docs fixture failed to mount.\n${[...errors, ...diagnostics, overlay].join('\n').slice(0, 8000)}`, { cause })
   }
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { await page?.close() })
 
 test('a document without optional metadata mounts, follows geometry on same-document updates and preserves explicit orientation', async () => {
@@ -252,7 +256,7 @@ test('page setup from a document without metadata preserves editing, undo and re
   await page.goto(baseURL + '?initialDocument=without-metadata')
   await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
   await dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true }).fill('1200')
@@ -263,11 +267,11 @@ test('page setup from a document without metadata preserves editing, undo and re
   assert.equal(after.metadata.documentPageOrientation, 'landscape')
   assert.deepEqual(after.blocks, before.blocks)
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.historyDepth()), 1)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.pageState().orientation)).toBe('landscape')
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(after)
   assert.deepEqual(errors, [])
 })
@@ -287,15 +291,15 @@ test('the table Ribbon operation opens the size dialog and retains an undoable t
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus(); await bridge.press('Control+End')
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-table"] button').click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  await page.locator('[data-ribbon-item="doc-table"]:visible button').click()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await expect(dialog.getByLabel('行数', { exact: true })).toHaveValue('3')
   await expect(dialog.getByLabel('列数', { exact: true })).toHaveValue('5')
   await dialog.getByLabel('行数', { exact: true }).fill('4')
   await dialog.getByLabel('列数', { exact: true }).fill('7')
-  await dialog.getByRole('button', { name: '插入', exact: true }).click()
+  await dialog.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect(dialog).toBeHidden()
   const tables = () => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.filter(block => block.type === 'table').map(block => [block.metadata.table.rows.length, block.metadata.table.rows[0].cells.length]))
   await expect.poll(tables).toEqual([[4, 7]])
@@ -304,29 +308,29 @@ test('the table Ribbon operation opens the size dialog and retains an undoable t
   assert.ok(Math.abs(insertedWidth.style.width - expectedWidth) < 0.001)
   assert.ok(insertedWidth.columnWidths.every(width => Math.abs(width - expectedWidth / 7) < 0.001))
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.flatMap(block => block.runs).map(run => run.text).join('')), '甲乙丙丁')
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-undo"] button').click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.locator('[data-ribbon-item="doc-undo"]:visible button').click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-redo"] button').click()
+  await page.locator('[data-ribbon-item="doc-redo"]:visible button').click()
   await expect.poll(tables).toEqual([[4, 7]])
   await page.evaluate(() => window.documentToolbarFixture.reopenSnapshot())
   await expect.poll(tables).toEqual([[4, 7]])
   assert.deepEqual(errors, [])
 })
 
-test.each([['columns', false, 800], ['continuous', false, 800], ['continuous', true, 640]])('table insertion uses the physical page in %s sections and respects explicit width %s', async (kind, specifyWidth, expectedWidth) => {
+test.each([['columns', false, 390], ['continuous', false, 320], ['continuous', true, 640]])('table insertion uses the active section column in %s sections and respects explicit width %s', async (kind, specifyWidth, expectedWidth) => {
   await page.evaluate(value => window.documentToolbarFixture.tablePageFixture(value), kind)
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus(); await bridge.press('Control+End')
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-table"] button').click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  await page.locator('[data-ribbon-item="doc-table"]:visible button').click()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   if (specifyWidth) {
     await dialog.getByRole('switch', { name: '指定表格宽度', exact: true }).click()
     await dialog.getByLabel('表格宽度（px）', { exact: true }).fill('640')
   }
-  await dialog.getByRole('button', { name: '插入', exact: true }).click()
+  await dialog.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.filter(block => block.type === 'table').length)).toBe(1)
   const table = await page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.find(block => block.type === 'table').metadata.table)
   assert.ok(Math.abs(table.style.width - expectedWidth) < 0.001)
@@ -336,28 +340,29 @@ test.each([['columns', false, 800], ['continuous', false, 800], ['continuous', t
 
 test('Docs once painter applies on pointer release, retains target text and undoes as one edit', async () => {
   await page.evaluate(() => window.documentToolbarFixture.painterFixture())
-  const clickParagraph = async index => { const p = await page.evaluate(i => window.documentToolbarFixture.paragraphPoint(i), index); await page.mouse.click(p.x, p.y) }
+  const clickParagraph = async index => { await page.waitForFunction(() => window.documentToolbarFixture.ready()); const p = await page.evaluate(i => window.documentToolbarFixture.paragraphPoint(i), index); await page.mouse.click(p.x, p.y) }
   await clickParagraph(0)
   const brush = page.getByRole('button', { name: '格式刷', exact: true })
   await brush.click(); await expect(brush).toHaveAttribute('aria-pressed', 'true')
   await clickParagraph(1); await expect(brush).toHaveAttribute('aria-pressed', 'false')
   const target = () => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[1].runs.map(run => [run.text, run.bold]))
   await expect.poll(target).toEqual([['target', true], [' word', false]])
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(target).toEqual([['target word', false]])
 })
 
 test('font selection preserves the logical Canvas range and uses the external document history', async () => {
+  const originalFont = await page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontFamily)
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus()
   await bridge.press('Control+A')
-  const font = page.getByRole('combobox', { name: '字体', exact: true })
+  const font = page.getByRole('combobox', { name: /^字\s*体$/ })
   await font.fill('georg'); await font.press('Enter')
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontFamily)).toBe('Georgia')
   await expect(page.locator('.document-statusbar')).toContainText('未保存更改')
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
-  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontFamily)).toBe('Arial')
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontFamily)).toBe(originalFont)
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontFamily)).toBe('Georgia')
   assert.deepEqual(errors, [])
 })
@@ -365,9 +370,9 @@ test('font selection preserves the logical Canvas range and uses the external do
 test('typing a size keeps the Canvas range, cancels on blur or Escape, and commits one undo step on Enter', async () => {
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus(); await bridge.press('Control+A')
-  const size = page.getByRole('combobox', { name: '字号', exact: true })
+  const size = page.getByRole('combobox', { name: /^字\s*号$/ })
   const current = () => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs[0].fontSize)
-  const undo = page.getByRole('button', { name: '撤销', exact: true })
+  const undo = page.getByRole('button', { name: /^撤\s*销$/ })
   await size.fill('24'); await expect(undo).toBeDisabled()
   await size.press('Escape'); await expect(size).toHaveValue('11')
   await size.fill('37'); await size.blur(); await expect(size).toHaveValue('11'); await expect(undo).toBeDisabled()
@@ -380,8 +385,8 @@ test('subscript and superscript retain the selection, toggle to baseline, and re
   await bridge.focus()
   await bridge.press('Control+A')
 
-  const subscript = page.getByRole('button', { name: '下标', exact: true })
-  const superscript = page.getByRole('button', { name: '上标', exact: true })
+  const subscript = page.getByRole('button', { name: /^下\s*标$/ })
+  const superscript = page.getByRole('button', { name: /^上\s*标$/ })
   await subscript.click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.every(run => run.verticalAlign === 'subscript'))).toBe(true)
   await expect(subscript).toHaveAttribute('aria-pressed', 'true')
@@ -394,9 +399,9 @@ test('subscript and superscript retain the selection, toggle to baseline, and re
 
   await subscript.click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.every(run => run.verticalAlign === undefined))).toBe(true)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.every(run => run.verticalAlign === 'subscript'))).toBe(true)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.every(run => run.verticalAlign === undefined))).toBe(true)
   assert.deepEqual(errors, [])
 })
@@ -407,7 +412,7 @@ test('collapsed caret subscript stays pending until text insertion creates a rev
   await bridge.press('Control+End')
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
 
-  await page.getByRole('button', { name: '下标', exact: true }).click()
+  await page.getByRole('button', { name: /^下\s*标$/ }).click()
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), before)
 
   await bridge.press('2')
@@ -415,9 +420,9 @@ test('collapsed caret subscript stays pending until text insertion creates a rev
     const run = window.documentToolbarFixture.snapshot().blocks[0].runs.find((item) => item.text.includes('2'))
     return run && [run.text, run.verticalAlign]
   })).toEqual(['2', 'subscript'])
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.map((run) => run.text).join(''))).toBe('甲乙丙丁')
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].runs.find((run) => run.text.includes('2')).verticalAlign)).toBe('subscript')
   assert.deepEqual(errors, [])
 })
@@ -430,25 +435,26 @@ test('HTML serialization and DOM import preserve superscript and subscript seman
   assert.deepEqual(errors, [])
 })
 
-for (const backwards of [false, true]) test('paragraph controls and the Ant settings panel read the first selected paragraph in a ' + (backwards ? 'backwards' : 'forwards') + ' range', async () => {
+for (const backwards of [false, true]) test('paragraph controls and the Ant settings panel preserve mixed settings across a ' + (backwards ? 'backwards' : 'forwards') + ' range', async () => {
   await page.evaluate(() => window.documentToolbarFixture.paragraphFixture())
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus()
   await bridge.press(backwards ? 'Control+End' : 'Control+Home')
   await bridge.press(backwards ? 'Control+Shift+Home' : 'Control+Shift+End')
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await expect(page.locator('.ribbon-visible-groups [data-ribbon-item="doc-line-height"] .ant-select-selection-item')).toHaveText('2 倍')
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-align"]').getByRole('button').click()
-  await expect(page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: '右对齐', exact: true })).toHaveClass(/ant-menu-item-selected/)
+  await expect(page.locator('[data-ribbon-item="doc-line-height"]:visible .ant-select-placeholder')).toContainText('混合')
+  await page.locator('[data-ribbon-item="doc-align"]:visible').getByRole('button').click()
+  await expect(page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')).toHaveCount(0)
   await page.keyboard.press('Escape')
   const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
   await page.mouse.click(point.x, point.y, { button: 'right' })
   await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
   const panel = page.locator('[data-document-paragraph-settings]')
-  await expect(panel.getByRole('button', { name: '右对齐', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(panel.getByRole('spinbutton', { name: '首行缩进 (px)', exact: true })).toHaveValue('20')
-  await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toHaveValue('6')
-  await expect(panel.getByRole('spinbutton', { name: '段后 (px)', exact: true })).toHaveValue('12')
+  await expect(panel.getByRole('button', { name: '右对齐', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await expect(panel.getByRole('button', { name: '居中', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await expect(panel.getByRole('spinbutton', { name: '首行缩进 (px)', exact: true })).toHaveValue('')
+  await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toHaveValue('')
+  await expect(panel.getByRole('spinbutton', { name: '段后 (px)', exact: true })).toHaveValue('')
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), before)
   await panel.getByRole('spinbutton', { name: '段后 (px)', exact: true }).fill('18')
   await panel.getByRole('spinbutton', { name: '段后 (px)', exact: true }).press('Tab')
@@ -457,9 +463,9 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   assert.deepEqual(after.blocks.map(block => [block.id, block.runs]), before.blocks.map(block => [block.id, block.runs]))
   await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
   await expect(bridge).toBeFocused()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(after)
   await page.evaluate(() => window.documentToolbarFixture.reopenSnapshot())
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), after)
@@ -469,46 +475,46 @@ test('the named-style picker follows the starting paragraph of a mixed backwards
   await page.evaluate(() => window.documentToolbarFixture.namedStyleFixture())
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus(); await bridge.press('Control+End'); await bridge.press('Control+Shift+Home')
-  const styleCell = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-block-style"]')
-  await expect(styleCell.locator('.ant-select-selection-item')).toHaveText('标题')
+  const styleCell = page.locator('[data-ribbon-item="doc-block-style"]:visible')
+  await expect(styleCell.locator('.ant-select-content')).toHaveText('标题')
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   const style = page.getByRole('combobox', { name: '段落样式', exact: true })
   await style.click()
-  await page.getByRole('option', { name: '标题 3', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('标题 3', { exact: true }).last().click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.map(block => block.metadata.namedStyleType))).toEqual(['heading3', 'heading3'])
   const after = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   assert.deepEqual(after.blocks.map(block => [block.id, block.runs.map(run => run.text).join('')]), before.blocks.map(block => [block.id, block.runs.map(run => run.text).join('')]))
   await expect(bridge).toBeFocused()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(after)
   await page.evaluate(() => window.documentToolbarFixture.reopenSnapshot())
   await bridge.focus(); await bridge.press('Control+Home')
-  await expect(styleCell.locator('.ant-select-selection-item')).toHaveText('标题 3')
+  await expect(styleCell.locator('.ant-select-content')).toHaveText('标题 3')
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), after)
   assert.deepEqual(errors, [])
 })
 
 test('named paragraph styles retain checklist identity, Canvas toggles and reversible style changes', async () => {
-  await page.getByRole('button', { name: '清单', exact: true }).click()
+  await page.getByRole('button', { name: /^清\s*单$/ }).click()
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   const style = page.getByRole('combobox', { name: '段落样式', exact: true })
-  await style.click(); await page.getByRole('option', { name: '标题', exact: true }).click()
+  await style.click(); await page.getByRole('option', { name: /^标\s*题$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].metadata.namedStyleType)).toBe('title')
   const styled = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   assert.equal(styled.blocks[0].type, 'checklist')
   assert.deepEqual(styled.blocks[0].checklist, before.blocks[0].checklist)
-  await expect(page.getByRole('button', { name: '清单', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: /^清\s*单$/ })).toHaveAttribute('aria-pressed', 'true')
   const position = await page.evaluate(id => window.documentToolbarFixture.checklistPosition(id), styled.blocks[0].id)
   assert.equal(position.hit, styled.blocks[0].id)
   await page.mouse.click(position.x, position.y)
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(true)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(styled)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(styled)
   assert.deepEqual(errors, [])
 })
@@ -519,43 +525,44 @@ test('a content lock outside the selected word disables the full-paragraph named
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await bridge.focus(); await bridge.press('Control+Home'); await bridge.press('Shift+ArrowRight')
   await expect(page.getByRole('combobox', { name: '段落样式', exact: true })).toBeDisabled()
-  await expect(page.getByRole('button', { name: '撤销', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: /^撤\s*销$/ })).toBeDisabled()
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), before)
   assert.deepEqual(errors, [])
 })
 
 test('section break Ribbon menu inserts an odd-page section and replays through undo and redo', async () => {
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   await page.getByRole('button', { name: '分页符和分节符', exact: true }).click()
-  await page.getByRole('button', { name: '分节符', exact: true }).click()
-  await page.getByRole('button', { name: '奇数页', exact: true }).click()
+  await page.getByRole('menuitem', { name: '分节符', exact: true }).click()
+  await page.getByRole('menuitem', { name: '奇数页', exact: true }).click()
 
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.map(block => block.type))).toEqual(['paragraph', 'sectionBreak', 'paragraph'])
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[1].sectionBreak.type)).toBe('oddPage')
   await page.locator('.workbench-ribbon-tab[data-tab-id="home"]').click()
-  const undo = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-undo"] button')
+  const undo = page.locator('[data-ribbon-item="doc-undo"]:visible button')
   await expect(undo).toBeVisible()
   await undo.click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.map(block => block.type))).toEqual(['paragraph'])
-  await page.locator('.ribbon-visible-groups [data-ribbon-item="doc-redo"] button').click()
+  await page.locator('[data-ribbon-item="doc-redo"]:visible button').click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[1].sectionBreak.type)).toBe('oddPage')
   assert.deepEqual(errors, [])
 })
 
 test('checklist Ribbon command creates editable task items with Canvas toggles and undoable state', async () => {
   await expect.poll(() => page.locator('.document-scroll').evaluate(element => element.__vueParentComponent.setupState.viewport.width), { timeout: 15000 }).toBeGreaterThan(100)
-  await page.getByRole('button', { name: '清单', exact: true }).click()
+  await page.getByRole('button', { name: /^清\s*单$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].type)).toBe('checklist')
   let model = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   const taskId = model.blocks[0].id
   assert.equal(model.blocks[0].checklist.checked, false)
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
   let position = await page.evaluate((id) => window.documentToolbarFixture.checklistPosition(id), taskId)
   assert.equal(position.hit, taskId)
-  await page.mouse.click(position.x, position.y)
+  await page.getByRole('checkbox', { name: '切换清单状态', exact: true }).first().check()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(true)
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(false)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].checklist.checked)).toBe(true)
   const roundtrip = await page.evaluate(() => window.documentToolbarFixture.checklistHtmlRoundtrip())
   assert.deepEqual(roundtrip, [{ type: 'checklist', checked: true, listId: model.blocks[0].checklist.listId, text: '甲乙丙丁' }])
@@ -568,8 +575,10 @@ test('checklist Ribbon command creates editable task items with Canvas toggles a
   model = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   assert.deepEqual(model.blocks.map((block) => block.type), ['checklist', 'checklist'])
   assert.equal(model.blocks[1].checklist.checked, false)
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
   position = await page.evaluate((id) => window.documentToolbarFixture.checklistPosition(id), model.blocks[1].id)
-  await page.mouse.click(position.x, position.y)
+  assert.equal(position.hit, model.blocks[1].id)
+  await page.getByRole('checkbox', { name: '切换清单状态', exact: true }).last().check()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[1].checklist.checked)).toBe(true)
   assert.deepEqual(errors, [])
 })
@@ -577,20 +586,20 @@ test('checklist Ribbon command creates editable task items with Canvas toggles a
 test('outline, zoom and focus view operations keep document content and dirty state unchanged', async () => {
   await page.evaluate(() => window.documentToolbarFixture.heading())
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  if (!await page.getByRole('button', { name: '文档大纲', exact: true }).isVisible()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  if (!await page.getByRole('button', { name: '文档大纲', exact: true }).isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
   await page.getByRole('button', { name: '文档大纲', exact: true }).click()
   await expect(page.locator('.document-outline')).toBeVisible()
   await page.setViewportSize({ width: 680, height: 900 })
   await expect(page.locator('.document-outline')).toHaveClass(/document-outline--float/)
-  await page.locator('.document-statusbar').getByRole('button', { name: '放大', exact: true }).click()
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
-  await page.getByRole('button', { name: '全屏', exact: true }).click()
+  await page.locator('.document-statusbar').getByRole('button', { name: /^放\s*大$/ }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
+  await page.getByRole('button', { name: /^全\s*屏$/ }).click()
   await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true)
   await page.getByRole('button', { name: '退出全屏', exact: true }).click()
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  if (!await page.getByRole('button', { name: '专注模式', exact: true }).isVisible()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  if (!await page.getByRole('button', { name: '专注模式', exact: true }).isVisible()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
   await page.getByRole('button', { name: '专注模式', exact: true }).click()
   await expect(page.locator('.workbench-ribbon')).toHaveCount(0)
   await page.getByRole('button', { name: '退出专注模式', exact: true }).click()
@@ -601,7 +610,7 @@ test('outline, zoom and focus view operations keep document content and dirty st
 
 test('view tab page settings edits real geometry and margins in one undoable document update', async () => {
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
   await dialog.getByRole('spinbutton', { name: '上边距', exact: true }).fill('48')
@@ -611,11 +620,11 @@ test('view tab page settings edits real geometry and margins in one undoable doc
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.marginTop)).toBe(48)
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.width)).toBe(900)
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
-  await expect(dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })).toHaveValue('900')
-  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveValue('48')
+  await expect(dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })).toHaveAttribute('aria-valuenow', '900')
+  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveAttribute('aria-valuenow', '48')
   await dialog.getByRole('button', { name: /取\s*消/ }).click()
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   assert.deepEqual((await page.evaluate(() => window.documentToolbarFixture.snapshot())).page, before.page)
   assert.deepEqual(errors, [])
 })
@@ -625,8 +634,8 @@ test.each([false, true])('page settings retains a rejected draft and follows the
     window.documentToolbarFixture.setDark(value)
     window.documentToolbarFixture.setEditPermission('paragraph', 'deny')
   }, initialDark)
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
-  const entry = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-page-settings"] button')
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
+  const entry = page.locator('[data-ribbon-item="doc-page-settings"]:visible button')
   await expect(entry).toBeEnabled()
   await entry.click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
@@ -637,7 +646,7 @@ test.each([false, true])('page settings retains a rejected draft and follows the
   await page.evaluate(() => window.documentToolbarFixture.setEditPermission('document', 'deny'))
   await expect(dialog).toBeVisible()
   await expect(width).toBeDisabled()
-  await expect(width).toHaveValue('900')
+  await expect(width).toHaveAttribute('aria-valuenow', '900')
   await expect(dialog.getByRole('button', { name: /应\s*用/ })).toBeDisabled()
   await expect(dialog.getByRole('button', { name: /取\s*消/ })).toBeEnabled()
   const denied = await page.evaluate(() => window.documentToolbarFixture.snapshot())
@@ -649,7 +658,7 @@ test.each([false, true])('page settings retains a rejected draft and follows the
     window.documentToolbarFixture.setDark(!value)
   }, initialDark)
   await expect(width).toBeEnabled()
-  await expect(width).toHaveValue('900')
+  await expect(width).toHaveAttribute('aria-valuenow', '900')
   await expect.poll(() => dialog.locator('.page-settings-form').evaluate(element => getComputedStyle(element).color)).not.toBe(color)
   await expect.poll(() => dialog.locator('fieldset').first().evaluate(element => getComputedStyle(element).borderTopColor)).not.toBe(border)
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
@@ -659,14 +668,14 @@ test.each([false, true])('page settings retains a rejected draft and follows the
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.historyDepth()), 1)
   const after = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   assert.deepEqual(after.blocks, before.blocks)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(after)
   await page.evaluate(() => window.documentToolbarFixture.reopenSnapshot())
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page)).toEqual(after.page)
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await entry.click()
   await page.evaluate(() => window.documentToolbarFixture.setEditPermission('document', 'deny'))
   await expect(dialog.getByRole('button', { name: /应\s*用/ })).toBeDisabled()
@@ -679,7 +688,7 @@ test.each([false, true])('page settings retains a rejected draft and follows the
 
 test('page settings keeps invalid margins open without publishing an external history entry', async () => {
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
   await dialog.getByRole('spinbutton', { name: '左边距', exact: true }).fill(String(before.page.width / 2))
@@ -697,7 +706,7 @@ test('page settings keeps invalid margins open without publishing an external hi
 })
 
 test('switching documents closes page settings and reopening uses the new document geometry', async () => {
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
   await dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true }).fill('900')
@@ -708,15 +717,15 @@ test('switching documents closes page settings and reopening uses the new docume
   assert.equal(before.page.width, 1000)
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.historyDepth()), 0)
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
-  await expect(dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })).toHaveValue('1000')
-  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveValue('40')
+  await expect(dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })).toHaveAttribute('aria-valuenow', '1000')
+  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveAttribute('aria-valuenow', '40')
   await dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true }).fill('1100')
   await dialog.getByRole('button', { name: /应\s*用/ }).click()
   await expect(dialog).toBeHidden()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.width)).toBe(1100)
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.historyDepth()), 1)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
   assert.deepEqual(errors, [])
 })
@@ -727,26 +736,26 @@ test.each([false, true])('the fullscreen operation exits a different root before
   await page.evaluate(() => window.documentToolbarFixture.showFullscreenTrigger())
   await page.locator('#fixture-enter-page-fullscreen').click()
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.tagName)).toBe('HTML')
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
-  const entry = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-fullscreen"] button')
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
+  const entry = page.locator('[data-ribbon-item="doc-fullscreen"]:visible button')
   await expect(entry).toBeEnabled()
-  await expect(page.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   await entry.click()
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
-  await expect(page.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   await entry.click()
   await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('document-workbench'))).toBe(true)
   await expect(page.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible()
   await page.evaluate(() => document.exitFullscreen())
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true)
-  await expect(page.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), before)
   assert.equal(await page.evaluate(() => window.documentToolbarFixture.historyDepth()), 0)
   assert.deepEqual(errors, [])
 })
 
 test('a zoom focus request queued before a document switch preserves the current external focus', async () => {
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.evaluate(() => window.documentToolbarFixture.showFullscreenTrigger())
   const external = page.locator('#fixture-enter-page-fullscreen')
   await external.focus()
@@ -768,12 +777,12 @@ test('a parent-created workbench listens in its frame ownerDocument and cleans u
   await expect(frame.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
   assert.equal(await frame.locator('.document-workbench').evaluate(element => element.ownerDocument !== window.parent.document), true)
   assert.deepEqual(await page.evaluate(() => window.documentToolbarOwnerFixture.events()), [{ action: 'add', host: 'frame' }])
-  await frame.getByRole('tab', { name: '视图', exact: true }).click()
-  await frame.getByRole('button', { name: '全屏', exact: true }).click()
+  await frame.getByRole('tab', { name: /^视\s*图$/ }).click()
+  await frame.getByRole('button', { name: /^全\s*屏$/ }).click()
   await expect.poll(() => page.evaluate(() => document.querySelector('#fixture-owner-document').contentDocument.fullscreenElement?.classList.contains('document-workbench'))).toBe(true)
   await expect(frame.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible()
   await page.evaluate(() => document.querySelector('#fixture-owner-document').contentDocument.exitFullscreen())
-  await expect(frame.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(frame.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   await page.evaluate(() => {
     window.documentToolbarOwnerFixture.adoptRootIntoPage()
     window.documentToolbarOwnerFixture.unmount()
@@ -792,12 +801,12 @@ test('frame deactivation exits its native fullscreen and cached activation rebin
   await page.evaluate(() => window.documentToolbarFixture.mountOwnerDocument())
   const frame = page.frameLocator('#fixture-owner-document')
   await expect(frame.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
-  await frame.getByRole('tab', { name: '视图', exact: true }).click()
-  await frame.getByRole('button', { name: '全屏', exact: true }).click()
+  await frame.getByRole('tab', { name: /^视\s*图$/ }).click()
+  await frame.getByRole('button', { name: /^全\s*屏$/ }).click()
   await expect(frame.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible()
   await page.evaluate(() => window.documentToolbarOwnerFixture.deactivateWhileMounted())
   await expect.poll(() => page.evaluate(() => document.querySelector('#fixture-owner-document').contentDocument.fullscreenElement === null && document.fullscreenElement === null)).toBe(true)
-  await expect(frame.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(frame.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   assert.deepEqual(await page.evaluate(() => window.documentToolbarOwnerFixture.events()), [
     { action: 'add', host: 'frame' }, { action: 'exit', host: 'frame' },
   ])
@@ -811,10 +820,10 @@ test('frame deactivation exits its native fullscreen and cached activation rebin
     { action: 'add', host: 'frame' }, { action: 'exit', host: 'frame' },
     { action: 'remove', host: 'frame' }, { action: 'add', host: 'page' },
   ])
-  await host.getByRole('button', { name: '全屏', exact: true }).click()
+  await host.getByRole('button', { name: /^全\s*屏$/ }).click()
   await expect(host.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible()
   await page.evaluate(() => document.exitFullscreen())
-  await expect(host.getByRole('button', { name: '全屏', exact: true })).toBeVisible()
+  await expect(host.getByRole('button', { name: /^全\s*屏$/ })).toBeVisible()
   await page.evaluate(() => window.documentToolbarOwnerFixture.unmount())
   assert.deepEqual(await page.evaluate(() => window.documentToolbarOwnerFixture.events()), [
     { action: 'add', host: 'frame' }, { action: 'exit', host: 'frame' },

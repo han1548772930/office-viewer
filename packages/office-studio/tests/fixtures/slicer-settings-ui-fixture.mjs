@@ -1,6 +1,7 @@
 import { slicerConnectionsWorkbook, connectionFixtureIds as ids } from './slicer-connections-fixture.mjs'
 import { patchSlicerCacheOptions } from '../../src/features/slicer/slicer-cache-options.ts'
 import { setSlicerTimelineRange, updateSlicerPresentation } from '../../src/features/slicer/slicer-engine.ts'
+import { synchronizeLinkedPivotChartReports } from '../../src/features/pivot/services/pivot-chart-report-lifecycle.ts'
 
 // Real source/cache/control/report fixture. No app or checks have run for this draft.
 export function slicerSettingsUiWorkbook(options = {}) {
@@ -24,5 +25,7 @@ export function slicerSettingsUiWorkbook(options = {}) {
   if (options.hiddenSource) workbook.sheets.find(sheet => sheet.id === ids.source).worksheetProtection = {
     id: 'hidden-settings-source', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView',
   }
+  synchronizeLinkedPivotChartReports(structuredClone(workbook), workbook)
+  workbook.modified = false
   return workbook
 }

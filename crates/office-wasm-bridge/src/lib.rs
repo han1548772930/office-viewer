@@ -8,6 +8,8 @@ mod dom;
 #[cfg(target_arch = "wasm32")]
 mod dto;
 #[cfg(target_arch = "wasm32")]
+mod strict_dto;
+#[cfg(target_arch = "wasm32")]
 mod scheduler;
 
 #[cfg(target_arch = "wasm32")]

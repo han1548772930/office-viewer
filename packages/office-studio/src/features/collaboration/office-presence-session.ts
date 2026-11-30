@@ -29,8 +29,14 @@ export class OfficePresenceSession {
   private visibleKey = '[]'
   private closeTask?: Promise<void>
 
-  constructor(private readonly client: PresenceTransport, private readonly unitId: string,
-    private readonly userId: string, private readonly publish: (members: OfficePresenceMember[]) => void) {}
+  private readonly client: PresenceTransport;
+  private readonly unitId: string;
+  private readonly userId: string;
+  private readonly publish: (members: OfficePresenceMember[]) => void;
+  constructor(client: PresenceTransport, unitId: string,
+    userId: string, publish: (members: OfficePresenceMember[]) => void) {
+    this.client = client; this.unitId = unitId; this.userId = userId; this.publish = publish;
+    }
 
   update(value?: OfficePresenceValue): void {
     if (this.lifetime.signal.aborted) return

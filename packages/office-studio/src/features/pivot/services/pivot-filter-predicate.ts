@@ -22,7 +22,7 @@ export function normalizePivotDateFilter(value: PivotDateFilter): PivotDateFilte
     || operands.some(operand => typeof operand !== 'number' || !Number.isFinite(operand))
     || between && Number(operands[0]) > Number(operands[1])) throw new RangeError('Pivot date operands must be finite and ordered')
   return { operator: value.operator, expected: between ? [Number(operands[0]), Number(operands[1])] : Number(operands[0]),
-    ...(value.useWholeDay !== undefined ? { useWholeDay: value.useWholeDay } : {}) }
+    useWholeDay: value.useWholeDay === true }
 }
 
 /** Excel serial arithmetic retains the workbook epoch and the distinct compatibility day 60. */
@@ -172,7 +172,9 @@ function removeCategories(field: PivotFieldModel, categories: readonly PivotFiel
 }
 
 function publishFields(pivot: PivotTableModel, fields: PivotFieldModel[]): boolean {
-  if (JSON.stringify(pivot.fields) === JSON.stringify(fields)) return false
+  const normalized = (values: PivotFieldModel[]) => JSON.stringify(values.map(field => field.dateFilter
+    ? { ...field, dateFilter: normalizePivotDateFilter(field.dateFilter) } : field))
+  if (normalized(pivot.fields) === normalized(fields)) return false
   pivot.fields = fields
   return true
 }

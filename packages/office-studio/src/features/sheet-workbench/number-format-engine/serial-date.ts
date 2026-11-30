@@ -61,7 +61,7 @@ interface IDateSystemOptions {
     dateSystem: DateSystem;
 }
 
-export function getDateSystemMaxSerial(dateSystem = DateSystem.Date1900): number {
+export function getDateSystemMaxSerial(dateSystem: DateSystem = DateSystem.Date1900): number {
     return dateSystem === DateSystem.Date1904
         ? EXCEL_1900_MAX_SERIAL - EXCEL_1904_OFFSET
         : EXCEL_1900_MAX_SERIAL;
@@ -161,13 +161,13 @@ function excelDateTimePartsToDate(parts: IExcelDateTimeParts, includeTime: boole
 }
 
 /** Convert an Excel serial to a native UTC Date, keeping only its calendar date. Returns an invalid Date for invalid serials. */
-export function excelSerialToDate(serial: number, dateSystem = DateSystem.Date1900): Date {
+export function excelSerialToDate(serial: number, dateSystem: DateSystem = DateSystem.Date1900): Date {
     const parts = excelSerialToDateTimeParts(serial, { dateSystem });
     return parts ? excelDateTimePartsToDate(parts, false) : new Date(Number.NaN);
 }
 
 /** Convert an Excel serial to a native UTC Date, including its time fraction. Returns an invalid Date for invalid serials. */
-export function excelSerialToDateTime(serial: number, dateSystem = DateSystem.Date1900): Date {
+export function excelSerialToDateTime(serial: number, dateSystem: DateSystem = DateSystem.Date1900): Date {
     const parts = excelSerialToDateTimeParts(serial, { dateSystem });
     return parts ? excelDateTimePartsToDate(parts, true) : new Date(Number.NaN);
 }
@@ -234,12 +234,12 @@ function dateToExcelSerial(date: Date, includeTime: boolean, dateSystem: DateSys
 }
 
 /** Convert a native UTC Date's calendar fields to an Excel date serial. */
-export function excelDateSerial(date: Date, dateSystem = DateSystem.Date1900): number {
+export function excelDateSerial(date: Date, dateSystem: DateSystem = DateSystem.Date1900): number {
     return dateToExcelSerial(date, false, dateSystem);
 }
 
 /** Convert a native UTC Date's calendar and clock fields to an Excel serial. */
-export function excelDateTimeSerial(date: Date, dateSystem = DateSystem.Date1900): number {
+export function excelDateTimeSerial(date: Date, dateSystem: DateSystem = DateSystem.Date1900): number {
     return dateToExcelSerial(date, true, dateSystem);
 }
 

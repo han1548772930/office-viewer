@@ -36,7 +36,26 @@ const workbook = computed(() => {
   return props.studio.getWorkbookModel(props.unitId)
 })
 const columns = computed(() => props.table.columns.map(column => ({ label: column.name, value: column.id })))
-watch(() => [props.studio, props.unitId, props.sheetId, props.table.id, props.revision, props.hostOpen], () => { generation++; mode.value = undefined; owner.value = undefined; composing.value = false; cancelDesign() })
+watch([() => props.studio, () => props.unitId, () => props.sheetId, () => props.table.id, () => props.revision, () => props.hostOpen], () => {
+  const captured = owner.value
+  if (captured && props.hostOpen && captured.studio === props.studio && captured.unitId === props.unitId && captured.sheetId === props.sheetId
+    && captured.tableId === props.table.id && captured.revision === props.revision && captured.model === props.studio.getWorkbookModel(props.unitId)
+    && captured.history === props.studio.editor.history.captureSavepoint(props.unitId).generation) return
+  generation++; mode.value = undefined; owner.value = undefined; composing.value = false; cancelDesign()
+})
+watch(() => props.studio, (studio, _previous, cleanup) => {
+  const subscription = studio.events.addEvent('FormulaCalculationResultApplied', event => {
+    const captured = owner.value
+    if (!captured || captured.studio !== studio || event.unitId !== captured.unitId || event.baseRevision !== captured.revision
+      || event.historyGeneration !== captured.history || !props.hostOpen || !mode.value || studio.isDisposed
+      || event.modelRevision !== studio.getWorkbookRevision(captured.unitId)
+      || workbookCommandParamsSignature(studio.getSelectionState(captured.unitId, captured.sheetId)) !== workbookCommandParamsSignature(captured.selection)) return
+    const model = studio.getWorkbookModel(captured.unitId)
+    if (model?.activeSheetId !== captured.sheetId || studio.currentUserId !== captured.userId || studio.activeWorkbookId !== captured.unitId) return
+    captured.model = model; captured.revision = event.modelRevision
+  })
+  cleanup(() => subscription.dispose())
+}, { immediate: true })
 watch(columnId, id => { const column = props.table.columns.find(column => column.id === id); formula.value = column?.formula ?? ''; array.value = column?.formulaIsArray === true })
 onBeforeUnmount(() => { stopped = true; generation++; owner.value = undefined })
 function open(value: Mode): void {
@@ -132,7 +151,7 @@ function submit(): void {
     const changed = studio.executeCommandSync(action === 'delete' ? DELETE_SHEET_TABLE_COMMAND
       : themeCommand ? removeTheme.value ? SHEET_TABLE_THEME_COMMANDS.remove : SHEET_TABLE_THEME_COMMANDS.add : SHEET_TABLE_CONFIG_COMMAND,
       bindWorkbookCommandGuard({ ...(themeCommand ? removeTheme.value ? { themeName: theme.value } : { themeStyleJson: themeDefinition.value } : config), ...target }, current))
-    complete(changed)
+    complete(changed === true)
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }
 </script>
@@ -150,7 +169,7 @@ function submit(): void {
         <FormItem :label="null"><Checkbox v-model:checked="showFilter">显示表格筛选按钮</Checkbox></FormItem>
         <FormItem label="各字段筛选按钮"><div class="table-column-buttons"><Checkbox v-for="column in table.columns" :key="column.id" v-model:checked="columnButtons[column.id]" :disabled="disabled || blocked || !!designPending || !showFilter">{{ column.name }}</Checkbox></div></FormItem>
         <FormItem :label="null"><Checkbox v-model:checked="editCalculated">同时更新此字段计算列</Checkbox></FormItem>
-        <template v-if="editCalculated"><FormItem label="计算列字段"><Select v-model:value="columnId" :options="columns" aria-label="配置计算列字段" /></FormItem><FormItem label="计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" aria-label="配置计算列公式" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="array">每行使用单格数组公式</Checkbox></FormItem><p>空公式会停止未来自动填充，保留现有单元格。</p></template>
+        <template v-if="editCalculated"><FormItem label="配置计算列字段" name="table-calculated-column"><Select v-model:value="columnId" :options="columns" aria-label="配置计算列字段" /></FormItem><FormItem label="计算列公式"><Input.TextArea v-model:value="formula" :rows="2" :maxlength="32768" aria-label="配置计算列公式" /></FormItem><FormItem :label="null"><Checkbox v-model:checked="array">每行使用单格数组公式</Checkbox></FormItem><p>空公式会停止未来自动填充，保留现有单元格。</p></template>
       </template>
       <p v-if="mode === 'delete'">删除表格定义会保留单元格，移除表格筛选和样式；表格公式引用将失效。可通过一次撤销恢复。</p>
       <Alert v-if="error" type="error" :title="error" show-icon role="alert" />

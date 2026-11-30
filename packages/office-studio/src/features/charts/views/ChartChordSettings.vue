@@ -14,6 +14,7 @@ const layout = chartChordLayoutControls(), label = chartChordLabelControls(), ri
 const node = chartChordNodeControls(), emphasis = chartChordEmphasisControls(), error = ref('')
 const radiiError = computed(() => chartChordSettingsRadiiError(props.config))
 const labelsVisible = computed(() => props.config.options?.chord?.label?.visible !== false)
+const labelFontAuthored = computed(() => ['fontSize', 'bold', 'italic', 'family'].some(key => Reflect.get(props.config.options?.chord?.label ?? {}, key) !== undefined))
 function edit(change: (config: ChartConfig) => void): void {
   if (props.disabled) return
   error.value = ''
@@ -36,7 +37,7 @@ function fontReset(target: 'color' | 'font'): void { edit(config => resetChartCh
     <ChartOptionFields :config="config" :controls="label" :disabled="disabled" @update:config="emit('update:config', $event)" />
     <div v-if="labelsVisible" class="chart-chord-reset-row">
       <Button type="link" :disabled="disabled || config.options?.chord?.label?.color === undefined" aria-label="恢复和弦标签颜色" @click="fontReset('color')">恢复标签颜色</Button>
-      <Button type="link" :disabled="disabled || !['fontSize', 'bold', 'italic', 'family'].some(key => Reflect.get(config.options?.chord?.label ?? {}, key) !== undefined)" aria-label="恢复和弦标签字体" @click="fontReset('font')">恢复标签字体</Button>
+      <Button type="link" :disabled="disabled || !labelFontAuthored" aria-label="恢复和弦标签字体" @click="fontReset('font')">恢复标签字体</Button>
     </div>
     <Button :disabled="disabled || !canResetChartChordSettings(config, 'label')" aria-label="恢复和弦标签默认值" @click="reset('label')">恢复标签默认值</Button>
     <Divider title-placement="start">弦带</Divider>

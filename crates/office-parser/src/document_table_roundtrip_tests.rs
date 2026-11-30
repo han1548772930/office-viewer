@@ -387,7 +387,7 @@ fn all_fourteen_auxiliary_table_hosts_keep_stable_native_tables_and_bulk_result_
         assert_eq!(source["data"]["headerRowCount"], 1);
         assert!(table["content"].as_str().unwrap().contains(&format!("{id} value 2,1")));
     }
-    for path in ["word/header1.xml","word/footer1.xml","word/footnotes.xml","word/endnotes.xml"] {
+    for path in ["word/header1.xml","word/footer2.xml","word/footnotes.xml","word/endnotes.xml"] {
         assert!(part(&bytes, path).contains("<w:tbl"), "tables must be real Word tables in {path}");
     }
     assert!(part(&bytes, "word/document.xml").contains("Body untouched"));

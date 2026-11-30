@@ -3,6 +3,7 @@ import { cloneModel } from '../../../domain/serialization'
 import type { DocumentSnapshotRequest } from '../../../parser/document-snapshot-contracts'
 import { isInternalDocumentSnapshot } from '../../../parser/document-snapshot-contracts'
 import { ParserError, serializeParserError } from '../../../parser/errors'
+import { upgradeDocumentLegacyStoryBlocks } from '../../../parser/documentNormalizer'
 import type { ParseProgress } from '../../../parser/contracts'
 import { createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl } from '../../../platform/wasm/task-protocol'
 import type { WasmTaskBudget, WasmTaskControl, WasmTaskMetrics } from '../../../platform/wasm/task-protocol'
@@ -113,7 +114,7 @@ async function normalizeBytes(bytes: ArrayBuffer, unitId: string, options: Docum
             || data.metrics.transport.outputBytes !== 0 || data.metrics.transport.structuredResultMessages !== 1) throw new ParserError('WASM_PROTOCOL_MISMATCH', '快照结果或复制计量无效。')
           for (const sectionId of documentSectionIds(data.snapshot)) documentEffectiveSectionSetup(data.snapshot, sectionId)
           scope.pending = undefined; instance.terminate(); scope.worker = undefined; task.release()
-          resolve({ model: data.snapshot, migratedSections: Number(data.migratedSections), task: { context, metrics: { ...data.metrics, totalMs: performance.now() - task.started } } })
+          resolve({ model: upgradeDocumentLegacyStoryBlocks(data.snapshot), migratedSections: Number(data.migratedSections), task: { context, metrics: { ...data.metrics, totalMs: performance.now() - task.started } } })
         } catch (error) { stop(failure(error), scope, task) }
       }
       const request: DocumentSnapshotRequest = { type: 'normalize-document-snapshot', context, bytes,

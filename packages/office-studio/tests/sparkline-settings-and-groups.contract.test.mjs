@@ -162,12 +162,16 @@ for (const request of [
   const sheet = host(), before = sparklineJson(sheet); assert.throws(() => plan(sheet, request)); assert.deepEqual(sheet, before)
 })
 
-test('new sources require a live workbook sheet while deleting a member with a lost source is allowed', () => {
+test('new sources require a live workbook sheet while retained lost sources keep settings editable and remain clearable', () => {
   const sheet = host(), before = sparklineJson(sheet)
-  assert.throws(() => plan(sheet, { kind: 'insert', sourceRanges: ['Missing!B1:E1'], targetRanges: ['I1'] }), /不存在/)
+  assert.throws(() => plan(sheet, { kind: 'insert', sourceRanges: ['Missing!B1:E1'], targetRanges: ['I1'] }), /不存在|已断开/)
   assert.deepEqual(sheet, before); sparklineCell(sheet, 'G1').sparkline.sourceRange = 'Missing!B1:E1'
   assert.deepEqual(plan(sheet, { kind: 'clear', ranges: ['G1'], scope: 'item' }).patches, { G1: null })
-  assert.throws(() => plan(sheet, { kind: 'settings', ranges: ['G1'], settings: { lineWidth: 4 } }), /不存在/)
+  const broken = sparklineJson(sheet), settings = plan(sheet, { kind: 'settings', ranges: ['G1'], settings: { lineWidth: 4 } })
+  assert.equal(settings.patches.G1.sourceRange, 'Missing!B1:E1'); assert.equal(settings.patches.G1.lineWidth, 4)
+  assert.equal(settings.patches.G2.lineWidth, 4); assert.deepEqual(sheet, broken)
+  assert.throws(() => plan(sheet, { kind: 'change-source', ranges: ['G1'], resetType: 'item', sourceRanges: ['Missing!C1:E1'], targetRanges: ['G1'] }), /不存在|已断开/)
+  assert.deepEqual(sheet, broken)
 })
 
 test('equivalent normalized settings produce no patches and inconsistent groups cannot publish unrelated updates', () => {

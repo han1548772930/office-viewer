@@ -16,7 +16,7 @@ export interface SheetSlicerSettings {
 
 const keys = ['name', 'rowHeight', 'caption', 'startItem', 'columnCount', 'showCaption', 'lockedPosition', 'style'] as const
 const optional = new Set<string>(keys.filter(key => key !== 'name' && key !== 'rowHeight'))
-const invalid = (message: string): never => { throw new SlicerConnectionError('invalid-target', message) }
+function invalid(message: string): never { throw new SlicerConnectionError('invalid-target', message) }
 
 /** An own undefined clears only an optional property; unrelated queued edits are never copied into the patch. */
 export function normalizeSlicerSettingsPatch(input: unknown): Partial<SheetSlicerSettings> {

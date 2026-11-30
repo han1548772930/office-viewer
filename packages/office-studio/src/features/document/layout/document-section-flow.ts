@@ -63,7 +63,11 @@ export class DocumentSectionFlow {
   private readonly imageObstacles = new Map<number, DocumentImageObstacle[]>()
   private readonly imageObstacleOwners = new WeakMap<DocumentImageObstacle, string>()
 
-  constructor(private readonly model: DocumentModel, private readonly options: DocumentSectionFlowOptions = {}) {
+  private readonly model: DocumentModel;
+  private readonly options: DocumentSectionFlowOptions;
+  constructor(model: DocumentModel, options: DocumentSectionFlowOptions = {}) {
+    this.model = model; this.options = options;
+
     const ids = documentSectionIds(model)
     this.settings = new Map(ids.map(id => [id, documentEffectiveSectionSetup(model, id)]))
     this.oddEvenSections = new Set(ids.filter(id => resolveSectionHeaderFooter(model, id).differentOddEven))

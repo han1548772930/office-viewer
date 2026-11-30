@@ -1,9 +1,11 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { resolveSheetCellStyle } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { parseSheetHyperlinkTarget } from '../src/features/sheet-workbench/sheet-hyperlink.ts'
 
 // Next implementation batch drafts; do not execute until unified verification.
 const unitId = 'totals-source', sheetId = 'data', totalsRow = 5
@@ -114,7 +116,8 @@ test('ordinary controlled worksheet rename updates hidden formula/hyperlink and 
   const state = host(workbook)
   try {
     state.table.setTotalsRowVisible(false); state.book.getSheetBySheetId('peer').setName('Renamed'); state.table.setTotalsRowVisible(true)
-    assert.ok(footer(state).formula.includes('Renamed')); assert.ok(footer(state).sparkline.sourceRange.includes('Renamed')); assert.ok(footer(state).hyperlink.includes('Renamed'))
+    assert.ok(footer(state).formula.includes('Renamed')); assert.ok(footer(state).sparkline.sourceRange.includes('Renamed'))
+    assert.equal(parseSheetHyperlinkTarget(footer(state).hyperlink, state.model()).sheetId, 'peer')
   } finally { state.studio.dispose() }
 })
 
@@ -170,7 +173,7 @@ test('hidden author source is durable in internal save/reopen and stays inside t
     state.table.setTotalsRowVisible(false); const hidden = cloneModel(state.model())
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'totals-source-reopened' }, false)
     assert.deepEqual(reopened.tables[0].totalsRowSource, hidden.tables[0].totalsRowSource)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), hidden)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), hidden)
     state.table.setTotalsRowVisible(true); assert.equal(footer(state).value, 60); assert.equal(state.depth().undo, depth + 2)
   } finally { state.studio.dispose() }
 })

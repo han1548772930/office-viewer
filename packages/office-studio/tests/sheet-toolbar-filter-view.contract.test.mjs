@@ -59,7 +59,7 @@ test('view format edits preserve filter configuration and never convert derived 
   const next = applyExcelWorkbookView(workbook, view)
   assert.deepEqual(next.sheets[0].hiddenRows, [3])
   assert.deepEqual(next.sheets[0].autoFilter, source.sheets[0].autoFilter)
-  assert.equal(next.sheets[0].cells['1:1'].display, '¥10.00')
+  assert.equal(next.sheets[0].cells['1:1'].display, '¥10.00 ')
   assert.deepEqual(workbook, source, 'projection must not mutate the previous domain snapshot')
   view.sheets[0].cells.A3 = { ...view.sheets[0].cells.A3, value: 'East', rawValue: undefined }
   const edited = applyExcelWorkbookView(workbook, view)

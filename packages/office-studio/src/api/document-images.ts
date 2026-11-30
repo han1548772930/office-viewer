@@ -77,7 +77,12 @@ export async function prepareDocumentImageSource(source: DocumentImageInsertOpti
 
 /** Each mutation resolves the live object and uses the document's existing content history. */
 export class FDocumentImage {
-  constructor(private readonly document: FDocument, private readonly imageId: string, private readonly segmentId = '') {}
+  private readonly document: FDocument;
+  private readonly imageId: string;
+  private readonly segmentId: string;
+  constructor(document: FDocument, imageId: string, segmentId = '') {
+    this.document = document; this.imageId = imageId; this.segmentId = segmentId;
+    }
   getUnitId(): string { return this.document.id }
   getId(): string { return this.imageId }
   getSegmentId(): string { return this.segmentId }

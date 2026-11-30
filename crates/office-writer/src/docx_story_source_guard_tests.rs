@@ -92,7 +92,7 @@ fn real_docx_tree_export_writes_the_current_table_field_and_empty_tree_does_not_
         let mut xml = String::new();
         zip.by_name("word/header1.xml").unwrap().read_to_string(&mut xml).unwrap();
         assert!(!xml.contains("Old"));
-        assert_eq!(xml.contains("<w:tbl>"), !empty);
+        assert_eq!(!office_io_common::chart_xml::parse(&xml).unwrap().descendants("tbl").is_empty(), !empty);
         assert_eq!(xml.contains("DOCVARIABLE stamp"), !empty);
         assert_eq!(xml.contains("New"), !empty);
     }

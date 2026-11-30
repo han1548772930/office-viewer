@@ -16,7 +16,7 @@ export interface SheetSmartArtTheme {
 }
 interface ThemeElement { name: string; namespace: string; qualifiedName: string; attributes: Record<string, string>; attributeNamespaces: Record<string, string>; children: ThemeElement[] }
 interface ThemeFrame { node: ThemeElement; namespaces: Record<string, string> }
-const fail = (message: string): never => { throw new SheetShapeError('SHEET_SHAPE_SMARTART_THEME', message) }
+function fail(message: string): never { throw new SheetShapeError('SHEET_SHAPE_SMARTART_THEME', message) }
 function freeze<T>(value:T):T { if(value&&typeof value==='object'&&!Object.isFrozen(value)){for(const nested of Object.values(value))freeze(nested);Object.freeze(value)}return value }
 export function assertSheetSmartArtTheme(value:unknown):asserts value is SheetSmartArtTheme|undefined {
   if(value===undefined)return

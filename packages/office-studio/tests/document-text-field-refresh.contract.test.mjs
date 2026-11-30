@@ -14,7 +14,7 @@ import { deleteDocumentNote, insertDocumentNote } from '../src/features/document
 import { insertLatexFormula } from '../src/features/document/latex/latex-formula.ts'
 
 // DOC-03 contract drafts. Implementation batch 2026-11-23 through 2026-11-24; execution is deferred.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const context = { documentId: 'body-fields', userId: 'editor' }
 const timestamp = new Date(2030, 5, 15, 13, 24, 0).getTime()
 const request = { locale: 'en-US', timestamp }
@@ -253,15 +253,15 @@ test('repeating-section duplication and deletion retain fields with independent 
   model.contentControls = [{ id: 'section', type: 'repeatingSection', blockId: 'body', startOffset: 0, endOffset: 5 },
     { id: 'item', type: 'repeatingSectionItem', parentId: 'section', blockId: 'body', startOffset: 0, endOffset: 5 }]
   const duplicate = duplicateRepeatingSectionItem(model, 'item')
-  assert.equal(runText(block.runs), 'AoldZAoldZ')
-  const fields = documentTextFields(block)
+  assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), 'AoldZAoldZ')
+  const fields = [...documentTextFields(model.blocks.find(candidate => candidate.id === 'body'))].sort((a, b) => a.startOffset - b.startOffset)
   assert.equal(fields.length, 2); assert.notEqual(fields[0].id, fields[1].id)
   assert.deepEqual(fields.map(field => [field.startOffset, field.endOffset, field.cachedResult]), [[1, 4, 'old'], [6, 9, 'old']])
   fields[1].metadata.source.retained[0] = 'copy'
   assert.deepEqual(fields[0].metadata.source.retained, ['original'])
   deleteRepeatingSectionItem(model, duplicate.id)
-  assert.equal(runText(block.runs), 'AoldZ')
-  assert.deepEqual(documentTextFields(block).map(field => [field.id, field.startOffset, field.endOffset]), [['date', 1, 4]])
+  assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), 'AoldZ')
+  assert.deepEqual(documentTextFields(model.blocks.find(candidate => candidate.id === 'body')).map(field => [field.id, field.startOffset, field.endOffset]), [['date', 1, 4]])
 })
 
 test('picture content replacement and placeholder reset move fields with the real suffix', () => {
@@ -272,8 +272,8 @@ test('picture content replacement and placeholder reset move fields with the rea
   assert.equal(model.blocks.length, 3)
   assert.deepEqual(documentTextFields(model.blocks[2]).map(field => [field.id, field.startOffset, field.endOffset]), [['date', 1, 4]])
   resetDocumentContentControlPlaceholder(model, 'picture')
-  assert.equal(model.blocks.length, 1); assert.equal(runText(block.runs), 'Picture old')
-  assert.deepEqual(documentTextFields(block).map(field => [field.id, field.startOffset, field.endOffset]), [['date', 8, 11]])
+  assert.equal(model.blocks.length, 1); assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), 'Picture old')
+  assert.deepEqual(documentTextFields(model.blocks.find(candidate => candidate.id === 'body')).map(field => [field.id, field.startOffset, field.endOffset]), [['date', 8, 11]])
 })
 
 test('LaTeX insertion and note insertion/renumber/deletion keep neighboring field ranges', () => {
@@ -284,14 +284,14 @@ test('LaTeX insertion and note insertion/renumber/deletion keep neighboring fiel
     insertDocumentNote(model, selection(point(reference.id, 0)), 'footnote')
   }
   const inserted = insertDocumentNote(model, selection(point('body', 0)), 'footnote')
-  assert.equal(runText(block.runs), '10old')
-  assert.deepEqual(documentTextFields(block).map(field => [field.startOffset, field.endOffset]), [[2, 5]])
+  assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), '10old')
+  assert.deepEqual(documentTextFields(model.blocks.find(candidate => candidate.id === 'body')).map(field => [field.startOffset, field.endOffset]), [[2, 5]])
   deleteDocumentNote(model, 'footnote', inserted.note.id)
-  assert.equal(runText(block.runs), 'old')
-  assert.deepEqual(documentTextFields(block).map(field => [field.startOffset, field.endOffset]), [[0, 3]])
+  assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), 'old')
+  assert.deepEqual(documentTextFields(model.blocks.find(candidate => candidate.id === 'body')).map(field => [field.startOffset, field.endOffset]), [[0, 3]])
   insertLatexFormula(model, selection(point('body', 0)), 'x^2', 'inline')
-  assert.equal(runText(block.runs), '\uFFFCold')
-  assert.deepEqual(documentTextFields(block).map(field => [field.startOffset, field.endOffset]), [[1, 4]])
+  assert.equal(runText(model.blocks.find(candidate => candidate.id === 'body').runs), '\uFFFCold')
+  assert.deepEqual(documentTextFields(model.blocks.find(candidate => candidate.id === 'body')).map(field => [field.startOffset, field.endOffset]), [[1, 4]])
   insertLatexFormula(model, selection(point('body', 0)), 'y^2', 'block')
   const tail = model.blocks.at(-1)
   assert.equal(runText(tail.runs), '\uFFFCold')

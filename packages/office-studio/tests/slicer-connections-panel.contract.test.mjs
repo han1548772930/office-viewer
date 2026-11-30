@@ -133,7 +133,7 @@ test('disconnecting every report retains source and chosen values, and reattachm
     const originalSource = json(f.book.getSlicer(ids.slicer).getModel()), snapshot = await connections.readPanelSlicerConnections(f.studio, target(f), ids.slicer)
     const baseline = history(f)
     assert.equal(await connections.applyPanelSlicerConnections(snapshot, []), true)
-    assert.deepEqual(f.book.getSlicer(ids.shared).getConnections(), { pivotTables: [], ownedPivotCharts: [] })
+    assert.deepEqual(f.book.getSlicer(ids.shared).getConnections(), { pivotTables: [] })
     assert.deepEqual(f.book.getSlicer(ids.shared).getModel().selectedItems, ['North']); assert.deepEqual(f.book.getSlicer(ids.slicer).getItemLabels(), ['North', 'South'])
     const current = f.book.getSlicer(ids.slicer).getModel()
     assert.equal(current.cacheId, originalSource.cacheId); assert.equal(current.sourceFieldId, originalSource.sourceFieldId)
@@ -214,7 +214,8 @@ test('independent chart insertion uses the canonical source field instead of its
     const baseline = history(f), owner = owners.captureSlicerPanelOwner(f.studio, target(f))
     const id = await panel.insertPanelSlicer(f.studio, target(f), { ownedPivotChartId: ids.owned, sourceFieldId: '0', type: 'slicer' }, owners.slicerPanelOwnerContext(owner))
     const inserted = f.book.getSlicer(id).getModel()
-    assert.equal(inserted.ownedPivotChartId, ids.owned); assert.equal(inserted.sourceFieldId, '0'); assert.equal(inserted.caption, 'Region')
+    const cache = model(f).slicerCaches.find(cache => cache.id === inserted.cacheId)
+    assert.equal(cache.source.kind, 'pivot'); assert.equal(cache.source.sourceFieldId, '0'); assert.equal(inserted.sourceFieldId, '0'); assert.equal(inserted.caption, 'Region')
     assert.deepEqual(f.book.getSlicer(id).getConnections(), { pivotTables: [], ownedPivotCharts: [{ subUnitId: ids.host, pivotChartId: ids.owned }] })
     assert.equal(history(f), baseline + 1)
   } finally { f.dispose() }

@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 // Deferred public/runtime/author/history boundaries. The fake host below proves
 // routing only; actual Canvas, browser printing and Office remain separate.
 import assert from 'node:assert/strict'
@@ -39,7 +40,7 @@ test('the fixed config facade uses shared instance state even for readonly books
   assert.equal(getSheetPrintRuntimeSettings(state.studio, state.id).layout.paperSize, 'A3')
   assert.equal(getSheetPrintRuntimeSettings(state.studio, peer.getId()).layout.paperSize, 'A3')
   assert.equal(getSheetPrintRuntimeSettings(state.studio, peer.getId()).render.gridlines, false)
-  assert.deepEqual(state.studio.getWorkbookModel(state.id), before); assert.deepEqual(state.studio.editor.history.units[state.id], history)
+  assertModelSnapshot(state.studio.getWorkbookModel(state.id), before); assertModelSnapshot(state.studio.editor.history.units[state.id], history)
 })
 
 test('explicit author settings use one history while later runtime overrides do not change author undo or save content', t => {

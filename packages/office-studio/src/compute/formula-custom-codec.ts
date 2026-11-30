@@ -127,7 +127,8 @@ export async function decodeCustomCall(value: unknown, maxBytes: number, check: 
     || !(value.statePositions instanceof Uint32Array) || value.statePositions.byteOffset !== 0 || !(value.statePositions.buffer instanceof ArrayBuffer)
     || value.statePositions.byteLength !== value.statePositions.buffer.byteLength || value.statePositions.length % 7) invalid()
   const data = readFormulaValueBuffer(value.data, maxBytes - value.statePositions.byteLength); if (!data) invalid()
-  if (formulaValueBufferViews(data).some(view => view.buffer === value.statePositions.buffer)) invalid()
+  const statePositions = value.statePositions
+  if (formulaValueBufferViews(data).some(view => view.buffer === statePositions.buffer)) invalid()
   const values = await decodeFormulaValues(data, check, yieldWork), args: FormulaCustomArgument[] = [], state: FormulaCustomEvaluationState[] = []
   for (const input of value.arguments) {
     const packet = await readCapture(input, values.length, check, yieldWork); if (packet.kind === 'reference') invalid()

@@ -14,7 +14,7 @@ export async function sheetImageClipboardPngBlob(resource: SheetImageResource, o
   const valid = normalizeSheetImageResource(resource)
   const actual = /^data:/i.test(valid.source) ? valid : (await prepareSheetImageResources([valid], options))[0]!
   assertCurrent()
-  const data = decodeSheetImageDataUrl(actual.source), blob = new Blob([data.bytes], { type: actual.mimeType })
+  const data = decodeSheetImageDataUrl(actual.source), blob = new Blob([Uint8Array.from(data.bytes).buffer], { type: actual.mimeType })
   if (actual.mimeType === 'image/png') return blob
   const decoded = await decodeSheetImageSource(actual.source, options.signal)
   try {

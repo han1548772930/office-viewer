@@ -24,12 +24,19 @@ const presentation = (matrix: FormulaMatrix, row: number, column: number) => {
 export function evaluateLazyConditional<T>(name: string, context: ConditionalContext<T>): T | undefined {
   if (!['IF', 'IFERROR', 'IFNA', 'IFS', 'SWITCH'].includes(name)) return undefined
   const error = (code = '#N/A') => context.result(formulaError(code))
+  const selectedValue = (index: number): T => {
+    const value = context.value(index), matrix = context.matrix(value)
+    // A scalar empty branch is a null result, including an empty cell chosen
+    // through a reference. It must retain the function's blank coercion order.
+    return matrix.rows === 1 && matrix.columns === 1 && matrix.at(0, 0) === null
+      && !matrix.presentationAt?.(0, 0) ? context.result(null) : value
+  }
   if (name === 'IF') {
     if (context.count < 2 || context.count > 3) return error()
     const condition = context.matrix(context.value(0))
     if (condition.rows * condition.columns === 1) {
       const truth = context.truth(condition.at(0, 0))
-      return isFormulaError(truth) ? context.result(truth) : truth ? context.value(1) : context.count === 3 ? context.value(2) : context.result(false)
+      return isFormulaError(truth) ? context.result(truth) : truth ? selectedValue(1) : context.count === 3 ? selectedValue(2) : context.result(false)
     }
     let needTrue = false, needFalse = false
     for (let row = 0; row < condition.rows; row++) for (let column = 0; column < condition.columns; column++) {
@@ -55,7 +62,7 @@ export function evaluateLazyConditional<T>(name: string, context: ConditionalCon
     let requiresFallback = false
     for (let row = 0; row < source.rows && !requiresFallback; row++) for (let column = 0; column < source.columns; column++) if (catches(source.at(row, column))) { requiresFallback = true; break }
     if (!requiresFallback) return original
-    if (source.rows * source.columns === 1) return context.value(1)
+    if (source.rows * source.columns === 1) return selectedValue(1)
     const fallback = context.matrix(context.value(1)), rows = Math.max(source.rows, fallback.rows), columns = Math.max(source.columns, fallback.columns)
     if (rows * columns > MAX_FORMULA_ARRAY_CELLS) return error('#NUM!')
     const values: FormulaValue[] = [], presentations: Record<number, FormulaPresentation> = {}
@@ -67,8 +74,9 @@ export function evaluateLazyConditional<T>(name: string, context: ConditionalCon
     return context.result(formulaArray(rows, columns, values, presentations))
   }
   if (name === 'IFS' && (context.count < 2 || context.count > 255 || context.count % 2 !== 0)
-    || name === 'SWITCH' && context.count < 3) return error()
+    || name === 'SWITCH' && context.count === 0) return error()
   const expression = name === 'SWITCH' ? context.matrix(context.value(0)) : undefined
+  if (expression?.rows === 1 && expression.columns === 1 && isFormulaError(expression.at(0, 0))) return context.result(expression.at(0, 0))
   let rows = expression?.rows ?? 1, columns = expression?.columns ?? 1
   type Selected = { value: FormulaValue; presentation?: FormulaPresentation } | undefined
   let selected: Selected[] = Array<Selected>(rows * columns).fill(undefined)
@@ -101,8 +109,11 @@ export function evaluateLazyConditional<T>(name: string, context: ConditionalCon
       else needed ||= matches
     }
     if (!needed) continue
-    const rawResult = context.value(index + 1)
-    if (rows === 1 && columns === 1 && condition.rows === 1 && condition.columns === 1) return rawResult
+    const rawResult = selectedValue(index + 1)
+    if (rows === 1 && columns === 1 && condition.rows === 1 && condition.columns === 1) {
+      const result = context.matrix(rawResult)
+      return name === 'SWITCH' && result.rows === 1 && result.columns === 1 && result.at(0, 0) === null ? error() : rawResult
+    }
     const result = context.matrix(rawResult)
     if (!grow(Math.max(rows, result.rows), Math.max(columns, result.columns))) return error('#NUM!')
     for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) {
@@ -113,8 +124,11 @@ export function evaluateLazyConditional<T>(name: string, context: ConditionalCon
     }
   }
   if (hasDefault && selected.some(value => value === undefined)) {
-    const rawFallback = context.value(context.count - 1)
-    if (rows === 1 && columns === 1) return rawFallback
+    const rawFallback = selectedValue(context.count - 1)
+    if (rows === 1 && columns === 1) {
+      const fallback = context.matrix(rawFallback)
+      return name === 'SWITCH' && fallback.rows === 1 && fallback.columns === 1 && fallback.at(0, 0) === null ? error() : rawFallback
+    }
     const fallback = context.matrix(rawFallback)
     if (!grow(Math.max(rows, fallback.rows), Math.max(columns, fallback.columns))) return error('#NUM!')
     for (let row = 0; row < rows; row++) for (let column = 0; column < columns; column++) if (!selected[row * columns + column]) {

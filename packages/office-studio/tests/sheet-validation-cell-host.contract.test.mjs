@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -14,7 +15,7 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
   ;({ useSheetValidationCell } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-validation-cell.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row, column, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
 const changedDate = { kind: 'date', year: 1900, month: 3, day: 1 }
@@ -190,11 +191,11 @@ test('dynamic branch changes update one popup through the shared reference engin
     h.book.getActiveSheet().getRange('E1').setValue(false)
     assert.equal(h.controller.popup.value, owner); assert.deepEqual(owner.options.map(option => option.label), ['Blue', 'Approved'])
     assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red'); assert.equal(h.count(), 1)
-    assert.equal((await owner.chooseList(['Approved'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Approved')
+    assert.equal((await owner.chooseList(['Approved'])).accepted, true); assert.equal(h.current().sheets[0].cells['0:1'].value, '["Approved"]')
     assert.equal(h.count(), 2); assert.equal(h.controller.popup.value, owner); assert.equal(owner.visible, true)
     owner.setOpen(false); owner.afterOpenChange(false)
     h.book.undo(); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Red')
-    h.book.redo(); assert.equal(h.current().sheets[0].cells['0:1'].value, 'Approved')
+    h.book.redo(); assert.equal(h.current().sheets[0].cells['0:1'].value, '["Approved"]')
     assert.deepEqual(h.open().selected, ['Approved'])
   } finally { h.dispose() }
 })
@@ -282,7 +283,7 @@ test.each([false, true])('standalone=%s: a region change after close permanently
     h.state.region = 'de-DE'; h.state.region = 'en-US'; await nextTick()
     assert.deepEqual(h.focused, []); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
     assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal(entry.open(), false)
-    assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
+    assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assertModelSnapshot(h.current(), before); assert.equal(h.count(), 0)
     const next = h.open(); assert.equal(next.region, 'en-US'); assert.equal(next.current(), true); assert.notEqual(next.ownerKey, owner.ownerKey)
   } finally { h.dispose() }
 })
@@ -305,7 +306,7 @@ test.each([[false, 'assignment'], [false, 'receiveView'], [true, 'assignment'], 
       assert.equal(h.state.model, originalView); assert.deepEqual(h.focused, [])
       assert.equal(h.controller.popup.value, undefined); assert.equal(owner.current(), false); assert.equal(owner.queryContext(), undefined)
       assert.deepEqual(owner.options, []); assert.deepEqual(owner.selected, []); assert.equal(entry.open(), false)
-      assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
+      assert.equal((await owner.chooseList(['Green, dark'])).accepted, false); assertModelSnapshot(h.current(), before); assert.equal(h.count(), 0)
       owner.afterOpenChange(false); await nextTick(); assert.deepEqual(h.focused, [])
       const next = h.open(); assert.equal(next.current(), true); assert.notEqual(next.ownerKey, owner.ownerKey)
       assert.deepEqual(next.selected, ['Red']); assert.equal(h.count(), 0)

@@ -71,7 +71,10 @@ export class FGenericPivotTable {
   private readonly recordCount: number
   private removed = false
 
-  constructor(data: GenericPivotSourceData, private readonly manager: GenericPivotDataManager = defaultDataManager) {
+  private readonly manager: GenericPivotDataManager;
+  constructor(data: GenericPivotSourceData, manager: GenericPivotDataManager = defaultDataManager) {
+    this.manager = manager;
+    
     if (!Array.isArray(data) || !Array.isArray(data[0])) throw new TypeError('Pivot source requires a header row')
     this.source = copySource(data)
     const { header, data: records } = manager.getRangeData(manager === defaultDataManager ? this.source : copySource(this.source))

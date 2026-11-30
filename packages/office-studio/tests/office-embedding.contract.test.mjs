@@ -10,6 +10,8 @@ import { SHEET_SHAPE_COMMANDS } from '../src/api/sheet-shape-commands.ts'
 import { WORKSHEET_LIFECYCLE_COMMANDS } from '../src/features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { restoreNativeDocumentEmbedAnchors, restoreNativeSheetEmbedTabs } from '../src/parser/office-embedding-interop.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
+import { readOfficeEmbeddedSnapshot } from '../src/domain/office-embedded-snapshot.ts'
+import { openStoredOfficeEmbedding } from '../src/features/collaboration/office-embedded-snapshot.ts'
 
 const reference = { embeddingId: 'live', childId: 'child', mode: 'reference' }
 const snapshot = { embeddingId: 'pinned', childId: 'workbook', mode: 'snapshot', childRevision: 4 }
@@ -116,7 +118,7 @@ test('a floating embed keeps its attached worksheet placement and payload in ord
     shape.metadata = { [OFFICE_EMBEDDED_SHEET_DRAWING]: anchor }
     assert.equal(studio.executeCommandSync(SHEET_SHAPE_COMMANDS.insert, { unitId, sheetId, shapes: [shape] }), true)
     const drawing = () => studio.getSynchronizedContent(unitId).sheets.find(sheet => sheet.id === sheetId).shapes?.find(shape => shape.id === 'embed-drawing')
-    assert.deepEqual(drawing().placement, placement)
+    assert.deepEqual(JSON.parse(JSON.stringify(drawing().placement)), placement)
     assert.deepEqual(readOfficeEmbeddedSheetDrawing(drawing().metadata), anchor)
     assert.equal(studio.undo('workbook', unitId), true)
     assert.equal(drawing(), undefined)
@@ -145,4 +147,41 @@ test('Office carrier restoration requires the current bookmark or all worksheet-
   assert.equal(readOfficeEmbeddedSheetTab(sheet.metadata), undefined)
   assert.deepEqual(restoreNativeSheetEmbedTabs(workbook.sheets, [namedRange, ...names.reverse()]), [namedRange])
   assert.deepEqual(readOfficeEmbeddedSheetTab(sheet.metadata), anchor)
+})
+
+test('a pinned copy survives author history and opens without any connected service', async () => {
+  const studio = new OfficeStudio()
+  try {
+    const child = createBlankDocument()
+    child.id = 'offline-child'
+    child.blocks[0].runs[0].text = 'Pinned 😀'
+    const snapshot = { revision: 7, model: JSON.parse(JSON.stringify(child)) }
+    const anchor = { version: 1, embeddingId: 'pinned', childId: child.id, snapshot }
+    const unitId = studio.activeWorkbookId
+    studio.executeCommandSync(WORKSHEET_LIFECYCLE_COMMANDS.insert, {
+      unitId, sheet: { id: 'offline-tab', name: 'Snapshot', metadata: { [OFFICE_EMBEDDED_SHEET_TAB]: anchor } },
+    })
+    assert.equal(studio.undo('workbook', unitId), true)
+    assert.equal(studio.redo('workbook', unitId), true)
+    const tab = studio.getWorkbookModel(unitId).sheets.find(sheet => sheet.id === 'offline-tab')
+    const stored = readOfficeEmbeddedSheetTab(tab.metadata)
+    assert.deepEqual(stored.snapshot, snapshot)
+    const view = await openStoredOfficeEmbedding(studio, unitId, stored)
+    assert.equal(view.mode, 'snapshot')
+    assert.equal(view.revision, 7)
+    assert.equal(view.model.blocks[0].runs[0].text, 'Pinned 😀')
+    view.dispose()
+    assert.equal(view.active.value, false)
+  } finally { studio.dispose() }
+})
+
+test('portable snapshots reject cyclic, mismatched and non-JSON author data', () => {
+  const model = { id: 'child', kind: 'document', page: {}, blocks: [] }
+  assert.ok(readOfficeEmbeddedSnapshot({ revision: 2, model }, 'child'))
+  assert.equal(readOfficeEmbeddedSnapshot({ revision: 2, model }, 'other'), undefined)
+  assert.equal(readOfficeEmbeddedSnapshot({ revision: -1, model }, 'child'), undefined)
+  assert.equal(readOfficeEmbeddedSnapshot({ revision: 0, model: { ...model, illegal: NaN } }, 'child'), undefined)
+  const cyclic = { ...model }
+  cyclic.self = cyclic
+  assert.equal(readOfficeEmbeddedSnapshot({ revision: 0, model: cyclic }, 'child'), undefined)
 })

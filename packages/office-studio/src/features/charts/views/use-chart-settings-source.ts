@@ -61,7 +61,7 @@ export function useChartSettingsSource(inputs: ChartSettingsSourceInputs) {
     }
     if (failure.value) return { error: failure.value, needsPreparation: true }
     const current = snapshot.value
-    return current?.key === binding.value.key && current.revision === inputs.sourceRevision?.()
+    return current && current.key === binding.value.key && current.revision === inputs.sourceRevision?.()
       ? current.projection : { needsPreparation: true }
   })
   const dateAxisError = computed(() => {

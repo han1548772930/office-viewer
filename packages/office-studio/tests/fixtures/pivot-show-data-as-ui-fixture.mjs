@@ -37,11 +37,11 @@ export function showAsUIWorkbook({ ownership = 'linked', grouping = false, repea
 
 export function showAsUIValue(workbook, chartId = showAsUIIds.chart, labels = ['North', 'A'], columns = [2024, 'Q1']) {
   const chart = workbook.charts.find(chart => chart.id === chartId), report = getPivotChartReport(workbook, chart)
-  const matrix = calculatePivotReport(workbook, report).values
-  const valueName = report.fields.find(field => field.id === showAsUIIds.amount)?.displayName ?? 'Amount'
-  const row = matrix.slice(3).find(row => labels.every((label, index) => Object.is(row[index], label)))
-  const column = matrix[0].findIndex((value, index) => index >= 2 && Object.is(value, columns[0])
-    && Object.is(matrix[1][index], columns[1]) && matrix[2][index] === valueName)
-  if (!row || column < 0) throw new Error('Expected real hierarchy/value coordinate is missing')
-  return row[column]
+  const result = calculatePivotReport(workbook, report)
+  const match = (entry, expected) => entry.kind === 'detail' && entry.labels.length === expected.length
+    && expected.every((label, index) => Object.is(entry.labels[index], label))
+    && (!entry.valueFieldId || entry.valueFieldId === showAsUIIds.amount)
+  const row = result.rowAxis.find(entry => match(entry, labels)), column = result.columnAxis.find(entry => match(entry, columns))
+  if (!row || !column) throw new Error('Expected real hierarchy/value coordinate is missing')
+  return result.values[row.index][column.index]
 }

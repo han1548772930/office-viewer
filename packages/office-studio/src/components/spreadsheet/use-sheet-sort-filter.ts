@@ -154,7 +154,7 @@ export function useSheetSortFilterWorkbench(options: SheetSortFilterWorkbenchOpt
     try {
       const state = options.state(), filter = state.studio && state.unitId
         ? state.studio.getWorkbookModel(state.unitId)?.sheets.find(sheet => sheet.id === state.sheetId)?.autoFilter : undefined
-      const table = tableId ? state.studio?.getWorkbookModel(state.unitId)?.tables?.find(table => table.id === tableId && table.sheetId === state.sheetId)
+      const table = tableId && state.unitId ? state.studio?.getWorkbookModel(state.unitId)?.tables?.find(table => table.id === tableId && table.sheetId === state.sheetId)
         : column === undefined ? activeTable.value : undefined
       if (tableId && !table) return false
       if (table && (column !== undefined && !sheetTableHeaderFilterVisible(table, column) || options.open.value || options.busy.value)) return false

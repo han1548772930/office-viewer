@@ -43,7 +43,7 @@ watch([() => props.open, () => props.chart?.id, () => props.routeKey, () => prop
   if (plannedRouteKey === key) return
   try {
     const route = props.route === undefined ? undefined : normalizeChartEditPanelRoute(props.route)
-    if (route?.seriesId && (!projection.value.prepared || !projection.value.data)) { navigation.value = undefined; activeTab.value = route.tab; return }
+    if ((route?.seriesId || route?.focus?.kind === 'pieSlice') && (!projection.value.prepared || !projection.value.data)) { navigation.value = undefined; activeTab.value = route.tab; return }
     const plan = route ? planChartEditPanelRoute(draft.value.config, route, projection.value.data) : undefined
     navigation.value = plan; navigationKey.value++; activeTab.value = plan?.route.tab ?? 'style'; plannedRouteKey = key; routeError.value = ''
   } catch (reason) {
@@ -80,8 +80,8 @@ function opened(value: boolean): void {
       <Button v-if="projection.error && (loadSource || loadStatistics)" :disabled="busy || sourceLoading" @click="reload">重新读取数据源</Button>
       <Alert v-if="localError || routeError || error" type="error" :message="localError || routeError || error" show-icon />
       <div class="chart-editor-actions">
-        <Button :disabled="busy" @click="close">关闭</Button>
-        <Button type="primary" :loading="busy" :disabled="sourceLoading || imageLoading" @click="apply">应用</Button>
+        <Button :disabled="busy" aria-label="关闭" @click="close">关闭</Button>
+        <Button type="primary" :loading="busy" :disabled="sourceLoading || imageLoading" aria-label="应用" @click="apply">应用</Button>
       </div>
     </Form>
   </Drawer>

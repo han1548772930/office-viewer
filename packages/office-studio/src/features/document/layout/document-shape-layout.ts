@@ -3,9 +3,8 @@ import type { DocumentDrawingShapeDTO,DocumentDrawingRef,DocumentShapePlacement 
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
 import { drawingAffineBounds, multiplyDrawingAffine } from '../../../domain/drawing-affine'
-import { documentShapeAtom, documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
-import { sameDocumentBlockHost } from '../model/document-block-host'
-import { drawingDescendants, indexDrawingState, readDrawingState } from '../../drawing-groups/drawing-group-model'
+import { documentShapeAtom } from '../shapes/document-shape-anchors';
+import '../model/document-block-host';
 import type { DocumentTextLayoutDisplay, DocumentLayout, LayoutGlyph, LayoutLine, LayoutRect } from './document-layout-types'
 import { documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import {documentDrawingGroupLayoutContext,documentLayoutGroupInstances,documentGroupMemberGeometry,type DocumentGroupImage} from './document-drawing-group-layout'

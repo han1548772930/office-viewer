@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Select, theme } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Input, Modal, Select, theme, type InputRef } from 'antdv-next'
 import type { SheetRangeThemeStyle } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
@@ -15,9 +15,9 @@ const props = defineProps<{ request: SheetRangeThemeRequest | null; error: strin
 const emit = defineEmits<{ confirm: [action: 'apply' | 'remove', themeName?: string, draft?: SheetRangeThemeStyleJson]; cancel: []; closed: [] }>()
 const tr = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
-const selected = ref<string>(), select = ref<InstanceType<typeof Select> | null>(null), invalid = ref(''), composing = ref(false)
+const selected = ref<string>(), select = ref<{ focus(): void } | null>(null), invalid = ref(''), composing = ref(false)
 const draft = ref<SheetRangeThemeStyle | null>(null), originalDraft = ref<SheetRangeThemeStyle | null>(null)
-const draftName = ref(''), editingName = ref<string>(), nameInput = ref<InstanceType<typeof Input> | null>(null)
+const draftName = ref(''), editingName = ref<string>(), nameInput = ref<InputRef | null>(null)
 const builtin = new Set(SHEET_BUILTIN_RANGE_THEME_NAMES)
 const options = computed(() => (props.request?.themeNames ?? []).map(name => ({ value: name,
   label: builtin.has(name) ? name : `${tr('sheet.range-theme.custom', '自定义')} · ${name}` })))

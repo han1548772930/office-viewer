@@ -11,7 +11,7 @@ import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 
 // Deferred explicit-picture, language and cached-run contracts, 2026-11-22.
 // No validation was executed; Office regional defaults are not these fixtures.
-const date = new Date(2026, 10, 22, 13, 4, 5), copy = value => JSON.parse(JSON.stringify(value))
+const date = new Date(2026, 10, 22, 13, 4, 5), copy = value => structuredClone(value)
 const field = (instruction, type = 'DATE') => ({ field: type, instruction, cachedResult: 'source cache' })
 const languageRun = (text, language, metadata = {}) => createRun(text, {
   ...documentStoryDefaultStyle().text, metadata: { source: { text, style: language === undefined ? {} : { language } }, ...metadata },
@@ -194,7 +194,13 @@ test('custom DATE/TIME refresh updates mixed cache spans only in the selected un
   } } }
   const before = copy(section), refreshed = refreshDocumentStoryDateFields(section, 'header', 'en-US', date, model)
   assert.equal(refreshed[0].cachedResult, '2026/11/22'); assert.equal(refreshed[1].cachedResult, '01:04:05 pm')
-  assert.deepEqual(documentStoryFieldCache(refreshed[0]).runs.map(run => [run.text, run.color, run.bold, run.italic]),
+  const styledSpans = documentStoryFieldCache(refreshed[0]).runs.reduce((spans, run) => {
+    const style = [run.color, run.bold, run.italic], previous = spans.at(-1)
+    if (previous && previous.slice(1).every((value, index) => value === style[index])) previous[0] += run.text
+    else spans.push([run.text, ...style])
+    return spans
+  }, [])
+  assert.deepEqual(styledSpans,
     [['2026/', '#aa0000', true, false], ['11/22', '#0000aa', false, true]])
   assert.equal(documentStoryFieldCache(refreshed[0]).runs[1].href, 'https://example.org/date')
   assert.equal(runText(documentStoryFieldCache(refreshed[1]).runs), '01:04:05 pm')

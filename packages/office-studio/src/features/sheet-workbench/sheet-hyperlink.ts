@@ -176,7 +176,8 @@ export function setSheetCellHyperlink(workbook: SheetHyperlinkWorkbook, sheet: S
   const value = draft.display || cell.display || String(cell.value ?? '') || hyperlink
   const plain = cell.richText?.map(withoutSheetRichTextHyperlink)
   const richText = plain && sheetCellRichTextMatches(plain, previousText)
-    ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText, { start: 0, end: previousText.length, text: value })
+    ? value === previousText ? plain : spliceSheetCellRichText(plain, previousText,
+      { start: 0, end: previousText.length, text: value, deletedText: previousText, origin: 'programmatic' })
     : undefined
   const wholeTooltip = tooltip ?? (cell.hyperlink ? readSheetHyperlinkTooltip(cell) : undefined)
   if (wholeTooltip) metadata.hyperlinkTooltip = wholeTooltip

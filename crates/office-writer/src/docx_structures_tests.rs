@@ -84,8 +84,10 @@ fn nested_tables_images_lists_fields_heading_flags_and_user_sdts_share_the_exist
     let mut input=model(vec![structure("quote","quote",vec![table])]);
     input["contentControls"]=json!([{"id":"authored","type":"richText","placement":"inline","blockId":"numbered","startOffset":0,"endOffset":8,"tag":"author-tag","alias":"User control","lock":"sdtLocked"}]);
     let bytes=bytes(&input);let xml=part(&bytes,"word/document.xml");
-    for contract in ["<w:tbl", "<w:drawing>", "<w:numPr>", "DOCVARIABLE answer", "collapsed", "author-tag", "User control", "sdtLocked"]{assert!(xml.contains(contract),"{contract}");}
-    let archive=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();assert!(archive.file_names().any(|path|path.starts_with("word/media/")));
+    for contract in ["DOCVARIABLE answer", "collapsed", "author-tag", "User control", "sdtLocked"]{assert!(xml.contains(contract),"{contract}");}
+    let tree=chart_xml::parse(&xml).unwrap();
+    for element in ["tbl","drawing","numPr"]{assert!(!tree.descendants(element).is_empty(),"{element}");}
+    let archive=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();assert!(archive.file_names().any(|path|path.expect("valid ZIP member name").starts_with("word/media/")));
 }
 
 #[test]

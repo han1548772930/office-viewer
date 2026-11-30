@@ -23,7 +23,7 @@ fn saved<'a>(reopened: &'a Value) -> &'a Value {
 #[test]
 fn hidden_author_content_uses_current_native_column_identity_without_inserting_a_worksheet_footer_cell() {
     let value = model(); let bytes = encode(&value); let reopened = parsed(&bytes);
-    assert_eq!(saved(&reopened), value["tables"][0]["totalsRowSource"]["columns"]["amount"]);
+    assert_eq!(saved(&reopened), &value["tables"][0]["totalsRowSource"]["columns"]["amount"]);
     assert!(!part(&bytes, "xl/worksheets/sheet1.xml").render().contains("r=\"B5\""));
     assert_eq!(part(&bytes, "xl/tables/table1.xml").attrs["totalsRowCount"], "0");
     assert_eq!(saved(&reopened)["cell"]["metadata"]["nativeFormula"]["attributes"]["aca"], "1");

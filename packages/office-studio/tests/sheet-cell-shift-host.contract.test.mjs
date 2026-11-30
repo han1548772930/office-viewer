@@ -37,7 +37,7 @@ test('standalone confirmation captures the active primary range, publishes once 
     const before = cloneModel(state.view.value)
     assert.equal((await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)), false)
     assert.deepEqual(state.controller.request.value.input.range, range()); assert.equal(state.calls.applied, 0)
-    assert.deepEqual(state.view.value, before); (await state.controller.confirmCellShift())
+    assert.deepEqual(cloneModel(state.view.value), before); (await state.controller.confirmCellShift())
     assert.equal(state.view.value.sheets[0].cells.B3.value, 'move'); assert.deepEqual(state.view.value.sheets[0].merges, [])
     assert.equal(state.controller.request.value, null); assert.equal(state.calls.applied, 1); assert.equal(state.calls.changed.length, 1)
     assert.deepEqual(state.calls.selected, [range()]); assert.equal(state.calls.changed[0].current(), true)
@@ -48,9 +48,9 @@ test('standalone confirmation captures the active primary range, publishes once 
 test('in-place source edits preserve a pending request and show its error without replacing newer content', async () => {
   const state = host()
   try {
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); const request = state.controller.request.value
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); const request = state.controller.request.value
     state.view.value.sheets[0].cells.A10 = { value: 'newer', rawValue: 'newer' }
-    (await state.controller.confirmCellShift())
+    ;(await state.controller.confirmCellShift())
     assert.equal(state.controller.request.value, request); assert.match(state.controller.cellShiftError.value, /已更改/)
     assert.equal(state.view.value.sheets[0].cells.A10.value, 'newer'); assert.equal(state.view.value.sheets[0].cells.B2.value, 'move')
     assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
@@ -60,8 +60,8 @@ test('in-place source edits preserve a pending request and show its error withou
 test('replacing a standalone workbook with identical IDs and JSON does not authorize a captured confirmation', async () => {
   const state = host()
   try {
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value = cloneModel(state.view.value)
-    (await state.controller.confirmCellShift()); assert.match(state.controller.cellShiftError.value, /宿主已更改/)
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value = cloneModel(state.view.value)
+    ;(await state.controller.confirmCellShift()); assert.match(state.controller.cellShiftError.value, /宿主已更改/)
     assert.equal(state.calls.applied, 0); assert.equal(state.view.value.sheets[0].cells.B2.value, 'move')
   } finally { state.dispose() }
 })
@@ -69,9 +69,9 @@ test('replacing a standalone workbook with identical IDs and JSON does not autho
 test('switching the document or sheet cancels the old dialog and its late close never focuses the replacement', async () => {
   const state = host()
   try {
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value = { ...state.view.value, id: 'replacement' }
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value = { ...state.view.value, id: 'replacement' }
     assert.equal(state.controller.request.value, null); state.controller.afterCellShiftClose(); await nextTick(); assert.equal(state.calls.focused, 0)
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value.activeSheetId = 'other'
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.view.value.activeSheetId = 'other'
     assert.equal(state.controller.request.value, null); state.controller.afterCellShiftClose(); await nextTick(); assert.equal(state.calls.focused, 0)
   } finally { state.dispose() }
 })
@@ -79,10 +79,10 @@ test('switching the document or sheet cancels the old dialog and its late close 
 test('a close from the previous activation cannot focus a reactivated host with the same IDs', async () => {
   const state = host()
   try {
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.controller.cancelCellShift()
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.controller.cancelCellShift()
     state.active.value = false; state.active.value = true
     state.controller.afterCellShiftClose(); await nextTick(); assert.equal(state.calls.focused, 0)
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.controller.cancelCellShift()
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.controller.cancelCellShift()
     state.controller.afterCellShiftClose(); await nextTick(); assert.equal(state.calls.focused, 1)
   } finally { state.dispose() }
 })
@@ -90,7 +90,7 @@ test('a close from the previous activation cannot focus a reactivated host with 
 test('user changes cancel captured merge permission and unfinished input blocks dispatch', async () => {
   const state = host()
   try {
-    (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.user.value = 'owner'
+    ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); state.user.value = 'owner'
     assert.equal(state.controller.request.value, null); state.context.finishEdit = () => false
     assert.equal((await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)), false)
     assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
@@ -103,7 +103,7 @@ test('preparation that leaves and reenters the same activation cannot publish it
     const before = cloneModel(state.view.value)
     state.context.prepareView = value => { state.active.value = false; state.active.value = true; return value }
     assert.equal((await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)), false)
-    assert.deepEqual(state.view.value, before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
+    assert.deepEqual(cloneModel(state.view.value), before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
   } finally { state.dispose() }
 })
 
@@ -140,8 +140,8 @@ test('standalone right-click confirm dispatch rejects a filtered tail before pre
   const state = host(model)
   try {
     const before = cloneModel(state.view.value)
-    (await assert.rejects(() => state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_CONFIRM_COMMANDS.down), /筛选隐藏行/))
-    assert.deepEqual(state.view.value, before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
+    ;(await assert.rejects(() => state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_CONFIRM_COMMANDS.down), /筛选隐藏行|自动筛选/))
+    assert.deepEqual(cloneModel(state.view.value), before); assert.equal(state.calls.applied, 0); assert.equal(state.calls.changed.length, 0)
     assert.equal(state.controller.request.value, null)
   } finally { state.dispose() }
 })
@@ -150,7 +150,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 function studioHost(t, merged = false) {
   const model = sample(merged), studio = new OfficeStudio({ workbook: model, sheetTextMeasure: text => [...text].length * 8 }), state = host(model, studio)
@@ -209,9 +209,9 @@ test('a studio structure observer that edits again does not receive an obsolete 
 
 test('studio confirmation rejects a replaced content model and retains the visible request error', async t => {
   const state = studioHost(t, true)
-  (await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); const request = state.controller.request.value
+  ;(await state.controller.runCellShiftCommand(SHEET_CELL_SHIFT_COMMANDS.down)); const request = state.controller.request.value
   state.api.getActiveWorkbook().getActiveSheet().getRange('A10').setValue('newer')
-  (await state.controller.confirmCellShift()); assert.equal(state.controller.request.value, request)
+  ;(await state.controller.confirmCellShift()); assert.equal(state.controller.request.value, request)
   assert.match(state.controller.cellShiftError.value, /工作簿.*更改/); assert.equal(state.calls.applied, 0)
   assert.equal(state.api.getActiveWorkbook().getActiveSheet().getRange('B2').getValue(), 'move')
 })

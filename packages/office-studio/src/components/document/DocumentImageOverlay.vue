@@ -88,11 +88,11 @@ watch(() => props.contextPoint, value => {
     </template>
     <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => { arrangeOpen = value; if (!value) returnFocus() }">
       <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><Layers :size="16" /></Button></Tooltip>
-      <template #overlay><Menu :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><Menu :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
     <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => { alignOpen = value; if (!value) returnFocus() }">
       <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><AlignHorizontalJustifyCenter :size="16" /></Button></Tooltip>
-      <template #overlay><Menu :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><Menu :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
     </Dropdown>
   </div>
   <div v-if="contextPoint && image && count && !inactive" ref="contextRef" class="document-image-context" :style="{ left: `${contextPoint.x}px`, top: `${contextPoint.y}px`, background: token.colorBgElevated, borderColor: token.colorBorder, boxShadow: token.boxShadowSecondary }"

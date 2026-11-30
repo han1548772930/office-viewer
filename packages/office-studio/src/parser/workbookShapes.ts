@@ -43,14 +43,14 @@ export function rebindImportedShapeChartOwners(workbook: WorkbookModel, rawSheet
       if (!value || typeof value !== 'object') return
       const index = Number.isSafeInteger(Reflect.get(value, 'index')) ? Number(Reflect.get(value, 'index')) : chartIndex
       const current = `${Reflect.get(value, 'pivotTableId') ? 'pivot-' : ''}chart-${sheetIndex + 1}-${index + 1}`
-      if (!workbook.charts.some(chart => chart.id === current && chart.sheetId === sheet.id)) return
+      if (!workbook.charts?.some(chart => chart.id === current && chart.sheetId === sheet.id)) return
       const authored = Reflect.get(value, 'authored'), old = authored && typeof authored === 'object' ? Reflect.get(authored, 'id') : undefined
       if (typeof old === 'string') ids.set(old, current)
     })
     const ref = (value: SheetDrawingState['rootOrder'][number]) => value.kind === 'chart' && ids.has(value.id) ? { ...value, id: ids.get(value.id)! } : value
     const state = (value: SheetDrawingState): SheetDrawingState => ({ ...value, rootOrder: value.rootOrder.map(ref), groups: value.groups.map(group => ({ ...group, members: group.members.map(ref) })) })
     if (sheet.drawingState) sheet.drawingState = state(sheet.drawingState)
-    const native = sheet.metadata.nativeDrawingAnchors
+    const native = sheet.metadata?.nativeDrawingAnchors
     if (Array.isArray(native)) for (const anchor of native) {
       if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) continue
       const owners = Reflect.get(anchor, 'nativeIdToShapeId')

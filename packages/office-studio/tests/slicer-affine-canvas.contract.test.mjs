@@ -60,7 +60,7 @@ test('preview geometry is shared by content, matrix, clips and inverse hit testi
 })
 
 test('frozen panes apply scroll and zoom once to every primitive and leave local content clips unchanged', () => {
-  const workbook = slicerDrawingWorkbook(); workbook.sheets[0].freeze = { rows: 4, columns: 2 }
+  const workbook = slicerDrawingWorkbook(); workbook.sheets[0].frozenRows = 4; workbook.sheets[0].frozenCols = 2
   const sheet = toExcelWorkbookView(workbook).sheets[0], grid = new SpreadsheetGeometry(sheet)
   const layout = slicerObjectLayouts(grid, slicerDrawingControls(workbook), false).find(layout => layout.id === 's')
   const commands = slicerObjectDrawCommands([layout]), input = createSpreadsheetScene(grid, viewport, { selectedKey: 'A1', overlayCommands: commands })

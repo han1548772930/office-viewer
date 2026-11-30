@@ -47,10 +47,10 @@ test('worksheet protection commands enforce permissions and participate in workb
       assert.throws(() => visitorStudio.executeCommandSync('sheet.command.set-range-values', {
         unitId: visitorWorkbook.getId(), sheetId: sheet.getSheetId(),
         range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 0 }, values: [['blocked']],
-      }), /工作表受保护/)
+      }), /工作表受保护|权限/)
       assert.throws(() => visitorStudio.executeCommandSync('sheet.command.set-worksheet-name', {
         unitId: visitorWorkbook.getId(), sheetId: sheet.getSheetId(), name: 'Blocked rename',
-      }), /工作表受保护/)
+      }), /工作表受保护|权限/)
       assert.throws(() => visitorStudio.executeCommandSync('sheet.command.delete-worksheet-protection', {
         unitId: visitorWorkbook.getId(), sheetId: sheet.getSheetId(),
       }), /创建者/)

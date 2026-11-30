@@ -1,5 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
-import { assertLatexFormulaSelectionEditable, documentLatexSourceForSelection, getLatexFormulas, insertLatexFormula, updateLatexFormula,
+import { assertLatexFormulaSelectionEditable, documentLatexSourceForSelection, getLatexFormulas, insertLatexFormula, selectedLatexFormula, updateLatexFormula,
   type LatexFormulaMode } from '../latex/latex-formula'
 import { blockAtPoint, collapsedSelection, type DocumentSelection, type RunPatch } from '../model/document-model'
 import { assertDocumentPermission, DocumentPermissionError, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -18,6 +18,8 @@ export function isDocumentLatexCommand(command: { id: string }): command is Docu
 export function documentLatexSelectionState(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext,
   disabled = false): { available: boolean; reason?: string } {
   if (disabled) return { available: false }
+  const formula = selectedLatexFormula(model, selection)
+  if (formula) selection = { anchor: { ...formula.target, offset: formula.startOffset }, focus: { ...formula.target, offset: formula.endOffset } }
   const permission = resolveDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, selection))
   if (!permission.allowed) return { available: false, reason: new DocumentPermissionError(permission).message }
   try { assertLatexFormulaSelectionEditable(model, selection); documentLatexSourceForSelection(model, selection); return { available: true } }

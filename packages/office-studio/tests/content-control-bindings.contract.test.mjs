@@ -22,7 +22,7 @@ beforeAll(async () => {
 afterAll(async () => { await server?.close() })
 
 // Facade models can be Vue proxies; snapshots use the project's JSON contract.
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const permission = { documentId: 'sdt-bindings', userId: 'editor' }
 const binding = (xpath = '/person/name') => ({ storeItemID: '{STORE}', xpath, prefixMappings: 'xmlns:p="urn:person"', cachedResult: 'old', dirty: false })
 const info = (model, id) => model.contentControls?.find(control => control.id === id)
@@ -58,7 +58,7 @@ function hostedFixture() {
     differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
     storyContent: { header: content('header-p', 'old'), footer: content('footer-p', 'old') } } }
   for (const [kind, id, blockId] of [['footnote', 'note', 'note-p'], ['endnote', 'end', 'zz-endnote-p']]) {
-    const reference = paragraph(kind + '-reference', '1')
+    const reference = paragraph(kind + '-reference', kind === 'endnote' ? 'i' : '1')
     reference.runs[0].metadata = { note: { type: kind, noteId: id } }; reference.runs[0].verticalAlign = 'superscript'
     model.blocks.push(reference)
     model[kind === 'footnote' ? 'footnotes' : 'endnotes'] = { [id]: { id, text: 'old', referenceBlockId: reference.id,
@@ -264,8 +264,8 @@ test('later cross-host permission and ancestor locks reject the whole facade tra
     const model = hostedFixture(); info(model, 'body').temporary = true
     if (scenario === 'permission') model.permissionRules = [{ id: 'deny-end', scope: 'entity', targetId: 'endnote:end', action: 'edit', effect: 'deny', userIds: ['editor'] }]
     else {
-      controls.createDocumentContentControl(model, { id: 'group', type: 'group', blockId: 'zz-endnote-p', startOffset: 0, endOffset: 3 })
-      controls.updateDocumentContentControl(model, 'end', { parentId: 'group' }); controls.updateDocumentContentControl(model, 'group', { lock: 'contentLocked' })
+      info(model, 'end').parentId = 'group'
+      controls.createDocumentContentControl(model, { id: 'group', type: 'richText', blockId: 'zz-endnote-p', startOffset: 0, endOffset: 3, lock: 'contentLocked' })
     }
     const { studio, document } = open(model), before = copy(document.getModel()), events = []
     const subscription = studio.events.addEvent('CommandExecuted', event => { if (event.kind === 'document') events.push(event.id) })
@@ -291,7 +291,7 @@ test('same-value commands preserve revision, binding dirtiness and the pending r
   try {
     document.getContentControl('origin').setValue('new'); document.undo()
     const before = copy(document.getModel()), revision = studio.getDocumentRevision(document.id), stack = history(studio, document.id)
-    assert.equal(document.getContentControl('origin').setValue('old'), false)
+    assert.equal(document.executeContentControlCommand('doc.command.set-content-control-value', { controlId: 'origin', value: 'old' }), false)
     assert.equal(studio.getDocumentRevision(document.id), revision); assert.deepEqual(history(studio, document.id), stack)
     assert.deepEqual(document.getModel(), before); assert.equal(info(document.getModel(), 'origin').dataBinding.dirty, false)
     assert.equal(document.redo(), true); assert.equal(controlText(document.getModel(), 'peer'), 'new')
@@ -553,7 +553,7 @@ test('one facade transaction includes source unwrapping and every host peer thro
   const model = hostedFixture(); info(model, 'body').temporary = true
   const { studio, document } = open(model), before = copy(document.getModel()); let reopened
   try {
-    assert.equal(document.getContentControl('body').setValue('new😀'), true)
+    assert.equal(document.executeContentControlCommand('doc.command.set-content-control-value', { controlId: 'body', value: 'new😀' }), true)
     assert.equal(info(document.getModel(), 'body'), undefined); assertHosted(document.getModel(), 'new😀', ['body'])
     assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0 })
     const changed = copy(document.getModel().contentControls)

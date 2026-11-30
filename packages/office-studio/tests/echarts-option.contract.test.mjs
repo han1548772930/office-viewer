@@ -2,6 +2,11 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
+import { chartPlotFrame } from '../src/features/charts/chart-layout.ts'
+import { chartPieOuterRadius } from '../src/features/charts/chart-pie-layout.ts'
+import { normalizeChartColor } from '../src/features/charts/chart-color.ts'
+
+const graphics = option => (option.graphic?.elements ?? []).flatMap(function flatten(item) { return item.children ? item.children.flatMap(flatten) : [item] })
 
 let server
 let createBlankWorkbook
@@ -67,29 +72,31 @@ test('maps each stored category chart type and preserves axis, legend and theme 
       textColor: '#202020', axisColor: '#505050', splitLineColor: '#eeeeee', palette: ['#123456'],
     })
 
-    assert.equal(option.title.text, 'Sales')
+    assert.ok(graphics(option).some(item => item.type === 'text' && item.style.text === 'Sales'))
     assert.equal(option.animation, false)
     assert.deepEqual(option.color, ['#123456'])
     assert.equal(option.legend.show, true)
     assert.equal(option.legend.orient, 'vertical')
     assert.deepEqual(option.legend.data, ['North', 'South'])
-    assert.equal(option.xAxis.type, 'category')
-    assert.deepEqual(option.xAxis.data, ['Jan', 'Feb', 'Mar'])
-    assert.equal(option.yAxis.type, type === 'stacked-column' ? 'value' : 'log')
-    if (type !== 'stacked-column') assert.equal(option.yAxis.logBase, 2)
+    const category = option.xAxis, numeric = option.yAxis
+    assert.equal(category.type, 'category')
+    assert.deepEqual(category.data, ['Jan', 'Feb', 'Mar'])
+    assert.equal(numeric.type, type === 'stacked-column' ? 'value' : 'log')
+    if (type !== 'stacked-column') assert.equal(numeric.logBase, 2)
     assert.equal(option.series[0].type, seriesType)
     assert.equal(option.series[0].data[1], null)
     if (type === 'stacked-column') assert.equal(option.series[0].stack, 'total')
-    if (type === 'area') assert.equal(option.series[0].areaStyle.opacity, 0.28)
+    if (type === 'area') assert.equal(option.series[0].areaStyle.opacity, 1)
   }
 })
 
 test('maps pie and doughnut categories to separate named slices', () => {
   const { workbook, sheet } = workbookWithColumnData()
-  for (const [type, radius] of [['pie', '74%'], ['doughnut', ['52%', '74%']]]) {
-    const option = chartEChartsOption(workbook, chart(workbook, sheet, type))
+  for (const type of ['pie', 'doughnut']) {
+    const model = chart(workbook, sheet, type), option = chartEChartsOption(workbook, model)
+    const outer = chartPieOuterRadius(chartPlotFrame(model).plot, model.options?.pie?.explosion)
     assert.equal(option.series[0].type, 'pie')
-    assert.deepEqual(option.series[0].radius, radius)
+    assert.deepEqual(option.series[0].radius, type === 'pie' ? outer : [outer * 0.55, outer])
     assert.deepEqual(option.legend.data, ['Jan', 'Feb', 'Mar'])
     assert.deepEqual(option.series[0].data.map(item => item.name), ['Jan', 'Feb', 'Mar'])
     assert.deepEqual(option.series[0].data.map(item => item.value), [10, 0, 30])
@@ -145,7 +152,7 @@ test('radar uses shared category axes and preserves signed and missing values by
   const option = chartEChartsOption(workbook, model, { axisColor: '#595959', textColor: '#262626' })
   assert.equal(option.xAxis, undefined)
   assert.equal(option.yAxis, undefined)
-  assert.deepEqual(option.title.map(title => title.text), ['Comparison', 'Month', 'Units'])
+  assert.deepEqual(graphics(option).filter(item => item.type === 'text' && ['Comparison', 'Month', 'Units'].includes(item.style.text)).map(item => item.style.text).sort(), ['Comparison', 'Month', 'Units'].sort())
   assert.deepEqual(option.legend.data, ['North', 'South'])
   assert.deepEqual(option.radar.indicator, ['Jan', 'Feb', 'Mar'].map(name => ({ name, min: -10, max: 30 })))
   assert.equal(option.radar.axisName.color, '#262626')
@@ -160,9 +167,10 @@ test('top and side legends reserve space while following explicit theme colors',
   const { workbook, sheet } = workbookWithColumnData()
   const theme = { backgroundColor: '#202020', textColor: '#eeeeee', palette: ['#ccddff'] }
   const top = chartEChartsOption(workbook, chart(workbook, sheet, 'line', { title: 'Title', legend: { position: 'top' } }), theme)
-  assert.ok(top.legend.top > top.title.top)
+  const title = graphics(top).find(item => item.type === 'text' && item.style.text === 'Title')
+  assert.ok(top.legend.top > title.y)
   assert.ok(top.grid.top > top.legend.top)
-  assert.equal(top.title.textStyle.color, '#eeeeee')
+  assert.equal(title.style.fill, normalizeChartColor('#eeeeee'))
   assert.equal(top.legend.textStyle.color, '#eeeeee')
   assert.equal(top.backgroundColor, '#202020')
   const right = chartEChartsOption(workbook, chart(workbook, sheet, 'line', { legend: { position: 'right' } }), theme)
@@ -173,5 +181,5 @@ test('top and side legends reserve space while following explicit theme colors',
   assert.deepEqual(theme.palette, ['#ccddff'])
   const pie = chartEChartsOption(workbook, chart(workbook, sheet, 'pie', { title: 'Title', legend: { position: 'top' } }), theme)
   assert.equal(pie.series[0].label.color, '#eeeeee')
-  assert.ok(pie.series[0].top > pie.legend.top)
+  assert.ok(pie.officeChartPlotArea.plot.y > pie.legend.top)
 })

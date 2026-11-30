@@ -26,8 +26,12 @@ export interface SheetFormulaViewHost {
 export class SheetViewFormulaCoordinator {
   private readonly coordinator: WorkbookFormulaCoordinator
   private ownerGeneration = 0
-  constructor(private readonly documentId: string, private readonly host: SheetFormulaViewHost,
+  private readonly documentId: string;
+  private readonly host: SheetFormulaViewHost;
+  constructor(documentId: string, host: SheetFormulaViewHost,
     service: FormulaRecalculationPort = new FormulaRecalculationService()) {
+    this.documentId = documentId; this.host = host;
+    
     if (!documentId.trim()) throw new ComputeError('COMPUTE_INVALID_INPUT', '独立工作台计算标识无效')
     const current = (context: WorkbookFormulaContext): boolean => {
       const state = host.read()

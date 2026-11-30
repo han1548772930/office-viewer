@@ -11,7 +11,8 @@ let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+    cacheDir: 'node_modules/.vite-drawing/sheet-drawing-workbench',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
@@ -81,7 +82,7 @@ test('Ctrl-click shares native image/chart selection and Ant alignment commits o
   assert.equal(aligned.commands.filter(command => command.id === 'sheet.command.align-sheet-drawings').length, 1)
   await page.evaluate(() => window.sheetDrawingFixture.undo()); await waitSelection(mixed); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.sheetDrawingFixture.redo()); assert.deepEqual((await state()).model, aligned.model)
-  await page.evaluate(() => window.sheetDrawingFixture.reopen()); assert.deepEqual((await state()).model, aligned.model)
+  await page.evaluate(() => window.sheetDrawingFixture.reopen()); assert.deepEqual((await state()).model, { ...aligned.model, modified: false })
 })
 
 test('a grouped chart input bridge moves every native owner once and Escape cancels the next preview', async () => {
@@ -144,7 +145,7 @@ test('a single affine chart focused through Canvas nudges in worksheet pixels wh
 })
 
 test('frozen chart title and plot resize input use the same author controller at zoom and scroll', async () => {
-  await page.evaluate(() => window.sheetDrawingFixture.freeze(12, 4)); await page.evaluate(() => window.sheetDrawingFixture.zoom(125))
+  await page.evaluate(() => window.sheetDrawingFixture.freeze(16, 6)); await page.evaluate(() => window.sheetDrawingFixture.zoom(125))
   await page.evaluate(() => window.sheetDrawingFixture.scroll(120, 80))
   const titlePoint = await page.evaluate(() => window.sheetDrawingFixture.authorPoint('title', undefined, { frozenX: true, frozenY: true })), before = await state()
   await drag(titlePoint, 12.5, 6.25); await waitHistory(before.history.undo + 1)
@@ -192,7 +193,7 @@ test('mixed Delete removes only selected owners in one native history and restor
 })
 
 test('mixed Canvas arrow keys retain all movements in one timed undo and redo the final native-owner state', async () => {
-  await page.evaluate(() => { Date.now = () => 1000 })
+  await page.evaluate(() => { const now = Date.now() + 1000; let tick = 0; Date.now = () => now + ++tick / 1000 })
   await page.evaluate(selection => window.sheetDrawingFixture.select(selection), mixed); await grid().focus()
   const before = await state()
   await grid().press('ArrowRight'); await waitHistory(before.history.undo + 1)
@@ -210,7 +211,7 @@ test('mixed Canvas arrow keys retain all movements in one timed undo and redo th
 })
 
 test('a transformed group moves all members once through the same keyboard command at zoom', async () => {
-  await page.evaluate(() => { Date.now = () => 1000 })
+  await page.evaluate(() => { const now = Date.now() + 1000; let tick = 0; Date.now = () => now + ++tick / 1000 })
   await page.evaluate(selection => window.sheetDrawingFixture.select(selection), mixed); await menuAction('组合或取消组合', '组合')
   const grouped = await state(), group = grouped.selection[0]
   await page.evaluate(({ group }) => window.sheetDrawingFixture.transform([group], { a: 1, b: 0.12, c: 0.18, d: 1, e: 40, f: 20 }), { group })
@@ -228,7 +229,7 @@ test('a transformed group moves all members once through the same keyboard comma
 })
 
 test('a single image uses the shared move command, ignores consumed/composition keys and preserves a saved undo boundary', async () => {
-  await page.evaluate(() => { Date.now = () => 1000 })
+  await page.evaluate(() => { const now = Date.now() + 1000; let tick = 0; Date.now = () => now + ++tick / 1000 })
   await clickRef('image', 'a'); await grid().focus(); const before = await state()
   await grid().press('ArrowRight'); await waitHistory(before.history.undo + 1); const first = await state()
   assert.equal(first.commands.at(-1).id, 'sheet.command.move-drawing')

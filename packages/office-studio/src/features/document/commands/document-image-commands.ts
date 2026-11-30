@@ -55,8 +55,8 @@ export function assertDocumentImageEditable(model: DocumentModel, imageId: strin
   for (const control of getDocumentContentControls(model)) {
     const owns = control.blockId === imageId || control.type === 'picture' && control.metadata?.pictureBlockId === imageId || control.blockRange
       && documentContentControlOwnedBlockIds(resolveDocumentContentControlBlocks(model, control.blockRange)).has(entry.block.id)
-    if (owns && (['contentLocked', 'sdtContentLocked'].includes(control.lock)
-      || removing && ['controlLocked', 'sdtLocked'].includes(control.lock))) throw new Error('图片所属内容控件已锁定。')
+    if (owns && (['contentLocked', 'sdtContentLocked'].includes(control.lock ?? 'unlocked')
+      || removing && ['controlLocked', 'sdtLocked'].includes(control.lock ?? 'unlocked'))) throw new Error('图片所属内容控件已锁定。')
   }
 }
 

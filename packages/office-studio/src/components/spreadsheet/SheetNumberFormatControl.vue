@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, ref, useId, watch, watchPostEffect } from 'vue'
 import { Button, Menu, Popover, Tooltip } from 'antdv-next'
 import type { MenuInfo, MenuRef } from 'antdv-next'
 import { ChevronDown } from 'lucide-vue-next'
@@ -33,6 +33,12 @@ const items = computed(() => entries.value.map(entry => entry.type === 'divider'
   : { key: entry.id, label: t(`sheet.number-format.${entry.id}`, entry.label), disabled: props.disabled || props.measurement }))
 const selected = computed(() => entries.value.flatMap(entry => entry.type === 'format'
   && props.pattern !== null && numberFormatWithoutDecimals(entry.pattern ?? 'General') === numberFormatWithoutDecimals(props.pattern) ? [entry.id] : []))
+watchPostEffect(() => {
+  // Ant Menu 1.8 omits arbitrary ARIA attrs; its public list handle preserves
+  // the menu name while the component continues to own item navigation.
+  const list = menu.value?.menu?.list
+  if (list) { list.setAttribute('aria-label', props.title); list.setAttribute('dir', direction.value) }
+})
 function preview(key: string): string {
   const entry = entries.value.find(entry => entry.id === key)
   return entry?.type === 'format' && entry.pattern ? formatSheetValue(1220, entry.pattern, false, props.region)?.trim() ?? '' : ''
@@ -41,9 +47,16 @@ function choose({ key }: MenuInfo): void {
   if (props.disabled || props.measurement) return
   const entry = entries.value.find(entry => entry.id === String(key))
   if (!entry || entry.type === 'divider') return
+  const owner = root.value?.ownerDocument, previousFocus = owner?.activeElement
   open.value = false
   if (entry.type === 'more') emit('execute', 'sheet.operation.open-custom-number-format')
   else emit('insert', { pattern: entry.pattern })
+  void nextTick(() => {
+    if (root.value?.isConnected && !open.value && owner
+      && (!owner.activeElement || owner.activeElement === owner.body || owner.activeElement === previousFocus)) {
+      root.value.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
+    }
+  })
 }
 async function openFromKeyboard(event: KeyboardEvent, last = false): Promise<void> {
   if (event.isComposing || event.keyCode === 229 || props.disabled || props.measurement) return
@@ -55,7 +68,7 @@ async function openFromKeyboard(event: KeyboardEvent, last = false): Promise<voi
   else menu.value?.focus()
 }
 function escape(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229) return
+  if (event.isComposing || event.keyCode === 229 || !open.value) return
   event.preventDefault(); event.stopPropagation(); open.value = false
   root.value?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
 }
@@ -65,7 +78,7 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
 <template>
   <span ref="root" class="sheet-number-format-control" :class="{ 'is-grid': grid, 'is-overflow': overflow }" :style="themeStyle">
     <span v-if="overflow" class="sheet-number-format-label">{{ title }}</span>
-    <Popover v-model:open="open" trigger="click" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :destroy-on-hidden="true" :align="{ overflow: { shiftX: true, adjustX: true, adjustY: true } }">
+    <Popover v-model:open="open" trigger="click" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :destroy-on-hidden="true" :align="{ overflow: { shiftX: true, adjustX: true, adjustY: true } }">
       <Tooltip :title="measurement || open ? undefined : title" :trigger="['hover', 'focus']" :mouse-enter-delay="0.6" :open="tooltipOpen && !open" @open-change="value => { tooltipOpen = !open && value }">
         <Button type="text" size="small" class="sheet-number-format-trigger" :styles="{ root: { border: 0 } }" :disabled="disabled || measurement" :aria-label="title" aria-haspopup="menu" :aria-expanded="open" :aria-controls="menuId"
           @mousedown.prevent @keydown.down="openFromKeyboard" @keydown.up="openFromKeyboard($event, true)" @keydown.esc="escape">
@@ -73,11 +86,13 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
         </Button>
       </Tooltip>
       <template #content>
-        <Menu :id="menuId" ref="menu" class="sheet-number-format-menu" :items="items" :selected-keys="selected" :aria-label="title" :dir="direction" :style="themeStyle" @click="choose" @keydown.esc.capture="escape">
+        <div :id="menuId" class="sheet-number-format-popup" :dir="direction" :style="themeStyle" @keydown.esc.capture="escape">
+        <Menu ref="menu" class="sheet-number-format-menu" :items="items" :selected-keys="selected" @click="choose">
           <template #labelRender="item">
             <span class="sheet-number-format-row"><span>{{ item.label }}</span><span class="sheet-number-format-preview">{{ preview(String(item.key)) }}</span></span>
           </template>
         </Menu>
+        </div>
       </template>
     </Popover>
   </span>
@@ -97,8 +112,9 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
 .is-overflow { width: 100%; gap: 8px; }
 .is-overflow .sheet-number-format-trigger { max-width: 160px; height: 28px; flex: 1 1 auto; }
 .sheet-number-format-label { min-width: 56px; font-size: 12px; }
-.sheet-number-format-menu { width: 260px; max-width: calc(100vw - 32px); border-inline-end: 0; background: var(--ribbon-background); color: var(--ribbon-text); }
-.sheet-number-format-menu :deep(.ant-menu-item) { height: 28px; margin-block: 2px; line-height: 28px; }
+.sheet-number-format-popup { box-sizing: border-box; width: 260px; max-width: calc(100vw - 32px); max-height: min(420px, calc(100vh - 64px)); overflow-y: auto; }
+.sheet-number-format-popup :deep(.sheet-number-format-menu) { width: 100%; min-width: 0; border-inline-end: 0; background: var(--ribbon-background); color: var(--ribbon-text); }
+.sheet-number-format-popup :deep(.ant-menu-item) { height: 28px; margin-block: 2px; line-height: 28px; }
 .sheet-number-format-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .sheet-number-format-row > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-number-format-preview { flex: 0 0 auto; color: var(--ribbon-text-secondary); font-size: 12px; }

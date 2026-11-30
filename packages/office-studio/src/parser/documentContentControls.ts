@@ -51,7 +51,7 @@ function assertDto(value: unknown): asserts value is NativeDocumentContentContro
   }
   if (dto.blockIds !== undefined) assertDocumentContentControlBlockRange({ blockIds: dto.blockIds })
   if (dto.hasObjectContent !== undefined && typeof dto.hasObjectContent !== 'boolean') throw new TypeError('原生控件对象内容标记无效。')
-  if (dto.objectContentCount !== undefined && (!Number.isSafeInteger(dto.objectContentCount) || dto.objectContentCount < 0)) throw new RangeError('原生控件对象数量无效。')
+  if (dto.objectContentCount !== undefined && (typeof dto.objectContentCount !== 'number' || !Number.isSafeInteger(dto.objectContentCount) || dto.objectContentCount < 0)) throw new RangeError('原生控件对象数量无效。')
   if (dto.hasObjectContent === false && Number(dto.objectContentCount ?? 0) > 0 || dto.hasObjectContent === true && dto.objectContentCount === 0) throw new TypeError('原生控件对象标记与数量不一致。')
   if (dto.blockIds !== undefined && rows !== undefined) throw new TypeError('原生控件不能同时拥有完整块和物理行范围。')
   if (dto.noteId !== undefined && (typeof dto.noteId !== 'number' || !Number.isSafeInteger(dto.noteId))) throw new TypeError('原生控件 note 身份无效。')

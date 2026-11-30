@@ -96,7 +96,7 @@ test('explicit zero-display native deletion works without a separate future-refe
   add(value, 'remaining', 'richText', 2, 2, 2, 3)
   controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 0, undefined, true,
     { sourceNoteRanks: { start: 1, end: 2 } })
-  block.runs = block.runs.filter(run => run.id !== 'empty-first')
+  value.blocks[0].runs = value.blocks[0].runs.filter(run => run.id !== 'empty-first')
   assert.deepEqual(fieldRange(value.contentControls.find(control => control.id === 'remaining')), [2, 1, 2, 2])
   controls.validateDocumentContentControlRanges(value)
 })
@@ -148,11 +148,11 @@ test('empty replacement rejects invalid parameters, source identities and unrela
 
 test('field ends exclude inserted text while starts and independent points follow it', () => {
   const { value, block } = fixture()
-  fields.setDocumentTextFields(block, [field('left', 0, 2, 0, 1), field('right', 2, 3, 1, 3), field('point', 2, 2, 1, 1)])
-  const future = [...block.runs.slice(0, 2), model.createRun('x'), ...block.runs.slice(2)]
-  fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, 'x', undefined, value, bounds.documentNoteReferenceOffsets(future))
-  block.runs = future
-  const mapped = new Map(fields.documentTextFields(block).map(field => [field.id, field]))
+  fields.setDocumentTextFields(value.blocks[0], [field('left', 0, 2, 0, 1), field('right', 2, 3, 1, 3), field('point', 2, 2, 1, 1)])
+  const future = [...value.blocks[0].runs.slice(0, 2), model.createRun('x'), ...value.blocks[0].runs.slice(2)]
+  fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, 'x', undefined, value, bounds.documentNoteReferenceOffsets(future))
+  value.blocks[0].runs = future
+  const mapped = new Map(fields.documentTextFields(value.blocks[0]).map(field => [field.id, field]))
   assert.deepEqual(fieldRange(mapped.get('left')), [0, 0, 2, 1])
   assert.deepEqual(fieldRange(mapped.get('right')), [3, 1, 4, 3])
   assert.deepEqual(fieldRange(mapped.get('point')), [3, 1, 3, 1])
@@ -163,11 +163,11 @@ test('field ends exclude inserted text while starts and independent points follo
 test('explicit point children follow their parent end, including an explicitly preserved result', () => {
   for (const preserve of [undefined, 'parent']) {
     const { value, block } = fixture()
-    fields.setDocumentTextFields(block, [field('parent', 0, 2, 0, 1), field('child', 2, 2, 1, 1, 'parent')])
-    const future = [...block.runs.slice(0, 2), model.createRun('x'), ...block.runs.slice(2)]
-    fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, 'x', preserve, value, bounds.documentNoteReferenceOffsets(future))
-    block.runs = future
-    const mapped = fields.documentTextFields(block)
+    fields.setDocumentTextFields(value.blocks[0], [field('parent', 0, 2, 0, 1), field('child', 2, 2, 1, 1, 'parent')])
+    const future = [...value.blocks[0].runs.slice(0, 2), model.createRun('x'), ...value.blocks[0].runs.slice(2)]
+    fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, 'x', preserve, value, bounds.documentNoteReferenceOffsets(future))
+    value.blocks[0].runs = future
+    const mapped = fields.documentTextFields(value.blocks[0])
     assert.equal(mapped.find(field => field.id === 'parent').endOffset, preserve ? 3 : 2)
     assert.deepEqual(fieldRange(mapped.find(field => field.id === 'child')), preserve ? [3, 1, 3, 1] : [2, 1, 2, 1])
     fields.documentTextFieldRanges(value)
@@ -176,12 +176,12 @@ test('explicit point children follow their parent end, including an explicitly p
 
 test('a native deletion preserves the exact field definition and removes points strictly inside deleted atoms', () => {
   const { value, block } = fixture()
-  fields.setDocumentTextFields(block, [field('result', 2, 2, 1, 3), field('start', 2, 2, 1, 1, 'result'),
+  fields.setDocumentTextFields(value.blocks[0], [field('result', 2, 2, 1, 3), field('start', 2, 2, 1, 1, 'result'),
     field('inside', 2, 2, 2, 2, 'result'), field('end', 2, 2, 3, 3, 'result')])
-  const future = block.runs.filter(run => !run.id.startsWith('empty-'))
-  fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, '', undefined, value, bounds.documentNoteReferenceOffsets(future))
-  block.runs = future
-  const mapped = fields.documentTextFields(block)
+  const future = value.blocks[0].runs.filter(run => !run.id.startsWith('empty-'))
+  fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, '', undefined, value, bounds.documentNoteReferenceOffsets(future))
+  value.blocks[0].runs = future
+  const mapped = fields.documentTextFields(value.blocks[0])
   assert.deepEqual(mapped.map(field => field.id).sort(), ['end', 'result', 'start'])
   for (const result of mapped) assert.deepEqual(fieldRange(result), [2, 1, 2, 1])
   fields.documentTextFieldRanges(value)
@@ -189,9 +189,9 @@ test('a native deletion preserves the exact field definition and removes points 
 
 test('split and merge recompute local ranks after locating surviving note run IDs across all destination paragraphs', () => {
   const { value, block } = fixture()
-  fields.setDocumentTextFields(block, [field('left', 0, 2, 0, 1), field('right', 2, 3, 1, 3), field('point', 2, 2, 1, 1)])
-  const first = { ...copy(block), runs: copy(block.runs.slice(0, 2)) }
-  const last = { ...model.createParagraph(), id: 'last', runs: copy(block.runs.slice(2)) }
+  fields.setDocumentTextFields(value.blocks[0], [field('left', 0, 2, 0, 1), field('right', 2, 3, 1, 3), field('point', 2, 2, 1, 1)])
+  const first = { ...copy(block), runs: copy(value.blocks[0].runs.slice(0, 2)) }
+  const last = { ...model.createParagraph(), id: 'last', runs: copy(value.blocks[0].runs.slice(2)) }
   fields.transformDocumentTextFieldsForBlockRangeEdit([block], 2, 2, '\n', [first, last], undefined, value,
     [bounds.documentNoteReferenceOffsets(first.runs), bounds.documentNoteReferenceOffsets(last.runs)])
   assert.deepEqual(fieldRange(fields.documentTextFields(first)[0]), [0, 0, 2, 1])
@@ -215,10 +215,10 @@ test('SDT ordinary insertion uses half-open native boundaries and preserves poin
   add(value, 'left', 'group', 0, 2, 0, 1)
   add(value, 'child', 'richText', 2, 2, 1, 1, { parentId: 'left' })
   add(value, 'right', 'richText', 2, 3, 1, 3)
-  const future = [...block.runs.slice(0, 2), model.createRun('x'), ...block.runs.slice(2)]
+  const future = [...value.blocks[0].runs.slice(0, 2), model.createRun('x'), ...value.blocks[0].runs.slice(2)]
   controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 1, undefined, true,
     { projectedNoteReferences: bounds.documentNoteReferenceOffsets(future) })
-  block.runs = future
+  value.blocks[0].runs = future
   const mapped = new Map(value.contentControls.map(control => [control.id, control]))
   assert.deepEqual(fieldRange(mapped.get('left')), [0, 0, 2, 1])
   assert.deepEqual(fieldRange(mapped.get('child')), [2, 1, 2, 1])
@@ -233,9 +233,9 @@ test('body insertion maps all three real destination paragraphs with local nativ
   add(value, 'right', 'richText', 2, 3, 1, 3)
   add(value, 'point', 'richText', 2, 2, 1, 1)
   const source = fields.documentTextFieldParagraphs(value)
-  const first = { ...copy(block), runs: copy(block.runs.slice(0, 2)) }
+  const first = { ...copy(block), runs: copy(value.blocks[0].runs.slice(0, 2)) }
   const middle = { ...model.createParagraph('mid'), id: 'middle' }
-  const last = { ...model.createParagraph(), id: 'last', runs: copy(block.runs.slice(2)) }
+  const last = { ...model.createParagraph(), id: 'last', runs: copy(value.blocks[0].runs.slice(2)) }
   value.blocks = [first, middle, last]
   controls.transformContentControlsForBodyRangeEdit(value, source, 2, 2, 5, true)
   const mapped = new Map(value.contentControls.map(control => [control.id, control]))
@@ -251,7 +251,7 @@ test('cross-paragraph structural body contexts use the real old model and reject
   const value = { ...domain.createBlankDocument(), blocks: [{ ...model.createParagraph('AB'), id: 'first' },
     { ...model.createParagraph('CD'), id: 'last' }], contentControls: [] }
   controls.createDocumentContentControl(value, { id: 'outer', type: 'group', blockId: 'first', startOffset: 0, endOffset: 2,
-    blockRange: { version: 1, blockIds: ['first', 'last'] }, placement: 'block' })
+    blockRange: { blockIds: ['first', 'last'] }, placement: 'block' })
   const before = copy(value), paragraphs = fields.documentTextFieldParagraphs(before)
   value.blocks = [{ ...copy(value.blocks[0]), runs: [model.createRun('AxxxD')] }]
   const candidate = copy(value)
@@ -277,8 +277,8 @@ test('explicit nonempty scalar replacement keeps tied notes and locked fields ou
   const { value, block } = fixture()
   attachNotes(value)
   add(value, 'input', 'richText', 2, 3, 3, 3)
-  fields.setDocumentTextFields(block, [field('first-note-field', 2, 2, 1, 2), field('second-note-field', 2, 2, 2, 3)])
-  block.metadata.documentTextFields.fields[0].locked = true
+  fields.setDocumentTextFields(value.blocks[0], [field('first-note-field', 2, 2, 1, 2), field('second-note-field', 2, 2, 2, 3)])
+  value.blocks[0].metadata.documentTextFields.fields[0].locked = true
   controls.setDocumentContentControlValue(value, 'input', 'XX')
   const live = value.blocks[0]
   assert.equal(model.runText(live.runs), 'A1XX')
@@ -299,7 +299,7 @@ test('setting equal empty or visible text replaces the selected note entity and 
     const id = visible ? 'visible' : 'empty-second'
     const start = visible ? 1 : 2, startRank = visible ? 0 : 2, endRank = visible ? 1 : 3
     add(value, 'input', 'richText', start, 2, startRank, endRank, { value: visible ? '1' : '' })
-    fields.setDocumentTextFields(block, [field('replacement-result', start, 2, startRank, endRank),
+    fields.setDocumentTextFields(value.blocks[0], [field('replacement-result', start, 2, startRank, endRank),
       field('unselected', 2, 2, 1, 2)])
     const before = copy(value)
     controls.setDocumentContentControlValue(value, 'input', visible ? '1' : '')
@@ -325,7 +325,7 @@ test('equal scalar text does not bypass locks on the selected note story or a se
     attachNotes(value)
     add(value, 'input', 'richText', 2, 2, 2, 3, { value: '' })
     if (lockStory) value.footnotes['empty-second'].content.locks = [{ id: 'note-lock', startOffset: 0, endOffset: 1, lock: 'sdtContentLocked' }]
-    else fields.setDocumentTextFields(block, [{ ...field('locked-note-field', 2, 2, 2, 3), locked: true }])
+    else fields.setDocumentTextFields(value.blocks[0], [{ ...field('locked-note-field', 2, 2, 2, 3), locked: true }])
     const before = copy(value)
     assert.throws(() => controls.setDocumentContentControlValue(value, 'input', ''), /锁定/)
     assert.deepEqual(value, before)
@@ -335,12 +335,12 @@ test('equal scalar text does not bypass locks on the selected note story or a se
 test('explicit source native ranks disagreeing with future insertion or deletion reject both range plans', () => {
   const { value, block } = fixture()
   add(value, 'input', 'richText', 2, 2, 1, 3)
-  fields.setDocumentTextFields(block, [field('notes', 2, 2, 1, 3)])
-  const before = copy(value), future = block.runs.filter(run => run.id !== 'empty-first')
+  fields.setDocumentTextFields(value.blocks[0], [field('notes', 2, 2, 1, 3)])
+  const before = copy(value), future = value.blocks[0].runs.filter(run => run.id !== 'empty-first')
   const refs = bounds.documentNoteReferenceOffsets(future), wrong = { start: 2, end: 3 }
   assert.throws(() => controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 0, undefined, true,
     { projectedNoteReferences: refs, sourceNoteRanks: wrong }), /源注释引用端点/)
-  assert.throws(() => fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, '', undefined, value, refs, wrong), /源注释引用端点/)
+  assert.throws(() => fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, '', undefined, value, refs, wrong), /源注释引用端点/)
   assert.deepEqual(value, before)
 })
 
@@ -349,10 +349,10 @@ test('inserting an empty note inside a point SDT changes content, binding dirtin
   add(value, 'group', 'group', 2, 2, 1, 1)
   add(value, 'input', 'richText', 2, 2, 1, 1, { parentId: 'group', temporary: true,
     dataBinding: { xpath: '/value', storeItemID: '{test}' } })
-  const before = copy(value), future = [...block.runs.slice(0, 2), reference('new-empty'), ...block.runs.slice(2)]
+  const before = copy(value), future = [...value.blocks[0].runs.slice(0, 2), reference('new-empty'), ...value.blocks[0].runs.slice(2)]
   controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 0, undefined, true,
     { activeControlId: 'input', projectedNoteReferences: bounds.documentNoteReferenceOffsets(future) })
-  block.runs = future
+  value.blocks[0].runs = future
   assert.deepEqual(fieldRange(value.contentControls.find(control => control.id === 'input')), [2, 1, 2, 2])
   const result = editing.synchronizeDocumentContentControlsAfterEdit(before, value, { origin: 'text-input', activeControlId: 'input',
     selection: { anchor: { blockId: 'p', offset: 2 }, focus: { blockId: 'p', offset: 2 } } })
@@ -360,22 +360,22 @@ test('inserting an empty note inside a point SDT changes content, binding dirtin
   assert.deepEqual(result.removedTemporaryControlIds, ['input'])
   assert.equal(result.removedTemporaryControls[0].dataBinding.dirty, true)
   assert.equal(value.contentControls.some(control => control.id === 'input'), false)
-  assert.equal(model.runText(block.runs), model.runText(before.blocks[0].runs))
+  assert.equal(model.runText(value.blocks[0].runs), model.runText(before.blocks[0].runs))
 })
 
 test('derived empty-to-visible renumbering retains field and locked SDT identity rather than inserting text inside them', () => {
   const { value, block } = fixture()
-  fields.setDocumentTextFields(block, [field('first', 2, 2, 1, 2), field('second', 2, 2, 2, 3)])
+  fields.setDocumentTextFields(value.blocks[0], [field('first', 2, 2, 1, 2), field('second', 2, 2, 2, 3)])
   add(value, 'first-control', 'richText', 2, 2, 1, 2, { lock: 'sdtContentLocked' })
   add(value, 'second-control', 'richText', 2, 2, 2, 3, { lock: 'sdtContentLocked' })
-  const future = block.runs.map(run => run.id === 'empty-first' ? { ...run, text: '10' } : run)
+  const future = value.blocks[0].runs.map(run => run.id === 'empty-first' ? { ...run, text: '10' } : run)
   const refs = bounds.documentNoteReferenceOffsets(future)
   controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 2, undefined, true,
     { projectedNoteReferences: refs, noteReferenceLabelRunId: 'empty-first' })
-  fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, '10', undefined, value, refs)
-  block.runs = future
-  assert.deepEqual(fieldRange(fields.documentTextFields(block).find(field => field.id === 'first')), [2, 1, 4, 2])
-  assert.deepEqual(fieldRange(fields.documentTextFields(block).find(field => field.id === 'second')), [4, 2, 4, 3])
+  fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, '10', undefined, value, refs)
+  value.blocks[0].runs = future
+  assert.deepEqual(fieldRange(fields.documentTextFields(value.blocks[0]).find(field => field.id === 'first')), [2, 1, 4, 2])
+  assert.deepEqual(fieldRange(fields.documentTextFields(value.blocks[0]).find(field => field.id === 'second')), [4, 2, 4, 3])
   assert.deepEqual(fieldRange(value.contentControls.find(control => control.id === 'first-control')), [2, 1, 4, 2])
   assert.deepEqual(fieldRange(value.contentControls.find(control => control.id === 'second-control')), [4, 2, 4, 3])
   controls.validateDocumentContentControlRanges(value)
@@ -383,16 +383,16 @@ test('derived empty-to-visible renumbering retains field and locked SDT identity
 
 test('noncontiguous empty deletions and duplicate destination references fail before publishing field or SDT plans', () => {
   const { value, block } = fixture()
-  block.runs.splice(4, 0, reference('empty-third'))
-  fields.setDocumentTextFields(block, [field('whole', 0, 3, 0, 4)])
+  value.blocks[0].runs.splice(4, 0, reference('empty-third'))
+  fields.setDocumentTextFields(value.blocks[0], [field('whole', 0, 3, 0, 4)])
   add(value, 'whole-control', 'richText', 0, 3, 0, 4)
-  const before = copy(value), future = block.runs.filter(run => !['empty-first', 'empty-third'].includes(run.id))
+  const before = copy(value), future = value.blocks[0].runs.filter(run => !['empty-first', 'empty-third'].includes(run.id))
   const refs = bounds.documentNoteReferenceOffsets(future)
   assert.throws(() => controls.transformContentControlsForBlockEdit(value, 'p', 2, 2, 0, undefined, true, { projectedNoteReferences: refs }), /连续/)
-  assert.throws(() => fields.transformDocumentTextFieldsForBlockEdit(block, 2, 2, '', undefined, value, refs), /连续/)
+  assert.throws(() => fields.transformDocumentTextFieldsForBlockEdit(value.blocks[0], 2, 2, '', undefined, value, refs), /连续/)
   assert.deepEqual(value, before)
   const duplicated = [{ ...copy(block), id: 'a' }, { ...copy(block), id: 'b' }]
-  assert.throws(() => affinity.assertDocumentNoteReferenceParagraphIds(duplicated.map(block => ({ noteReferences: bounds.documentNoteReferenceOffsets(block.runs) }))), /重复/)
+  assert.throws(() => affinity.assertDocumentNoteReferenceParagraphIds(duplicated.map(block => ({ noteReferences: bounds.documentNoteReferenceOffsets(value.blocks[0].runs) }))), /重复/)
 })
 
 test('repeating an item containing one empty note copies only that native atom and reanchors adjacent fields and items', () => {
@@ -400,8 +400,8 @@ test('repeating an item containing one empty note copies only that native atom a
   add(value, 'section', 'repeatingSection', 2, 2, 1, 3)
   add(value, 'item-first', 'repeatingSectionItem', 2, 2, 1, 2, { parentId: 'section' })
   add(value, 'item-second', 'repeatingSectionItem', 2, 2, 2, 3, { parentId: 'section' })
-  fields.setDocumentTextFields(block, [field('first-field', 2, 2, 1, 2), field('second-field', 2, 2, 2, 3)])
-  const raw = Object.fromEntries(block.runs.filter(run => run.metadata?.note).map(run => [run.id, { id: run.id,
+  fields.setDocumentTextFields(value.blocks[0], [field('first-field', 2, 2, 1, 2), field('second-field', 2, 2, 2, 3)])
+  const raw = Object.fromEntries(value.blocks[0].runs.filter(run => run.metadata?.note).map(run => [run.id, { id: run.id,
     referenceBlockId: 'p', referenceRunId: run.id, customMark: run.id === 'visible' ? '1' : '', text: `Body ${run.id}`,
     content: { version: 1, runs: [], paragraphs: [], blocks: [{ ...model.createParagraph(`Body ${run.id}`), id: `body-${run.id}` }] } }]))
   value.footnotes = notes.normalizeDocumentNotes({ footnotes: raw }, value.blocks).footnotes

@@ -26,7 +26,10 @@ export interface FormulaCustomCall {
 }
 export type FormulaCustomExecutor = (call: FormulaCustomCall) => FormulaCustomResult
 export class FormulaCustomPending extends Error {
-  constructor(readonly call: FormulaCustomCall) { super('A host custom function is pending'); this.name = 'FormulaCustomPending' }
+  readonly call: FormulaCustomCall;
+  constructor(call: FormulaCustomCall) { super('A host custom function is pending');
+    this.call = call;
+     this.name = 'FormulaCustomPending' }
 }
 export interface FormulaCustomEvaluationOptions {
   customFunctions?: readonly FormulaCustomFunctionDescriptor[]

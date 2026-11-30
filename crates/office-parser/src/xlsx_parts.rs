@@ -78,7 +78,7 @@ pub(crate) fn required_xml_part<R: Read + Seek>(archive: &mut ZipArchive<R>, pat
     Ok(text)
 }
 
-pub(crate) fn unqualified_attributes(_reader: &NsReader<&[u8]>, element: &BytesStart<'_>) -> Result<BTreeMap<String, String>, String> {
+pub(crate) fn unqualified_attributes<R>(_reader: &NsReader<R>, element: &BytesStart<'_>) -> Result<BTreeMap<String, String>, String> {
     let mut attributes = BTreeMap::new();
     for attribute in element.attributes() {
         let attribute = attribute.map_err(|error| error.to_string())?;

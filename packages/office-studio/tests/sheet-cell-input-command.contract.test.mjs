@@ -6,6 +6,7 @@ import { createSheetCellEditSession } from '../src/features/sheet-workbench/shee
 import { sheetCellContentKey, sheetCellInputText } from '../src/features/sheet-workbench/sheet-cell-edit.ts'
 import { planSheetCellInput, sheetCellInputCommandInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 import { editSheetCellRichText } from '../src/features/sheet-workbench/sheet-cell-rich-text-edit.ts'
+import { refreshWorkbookCellStyles, setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
 const copy = value => JSON.parse(JSON.stringify(value))
 const defaults = { region: 'en-US', currentYear: 2026, userId: 'local-user' }
@@ -13,7 +14,7 @@ function model(value = null, pattern = 'General') {
   const book = createBlankWorkbook(); book.id = 'input-book'; book.calculationMode = 'manual'
   book.sheets[0].id = 'input-sheet'; book.sheets[0].rowCount = 20; book.sheets[0].columnCount = 8; book.activeSheetId = 'input-sheet'
   if (value !== null) {
-    const cell = createCell(0, 0, value); cell.style.numberFormat = pattern
+    const cell = createCell(0, 0, value); setSheetCellStyleProperties(cell, { numberFormat: pattern })
     book.sheets[0].cells['0:0'] = cell
   }
   return book
@@ -56,7 +57,7 @@ test('a shared input plan parses percentages, forced text, explicit text formats
 
 test('the session preserves its regional interpretation while current visual styles and extensions remain authoritative', () => {
   const book = model(.125, '0.00%'), start = session(book, { region: 'de-DE' })
-  const cell = book.sheets[0].cells['0:0']; cell.style.font.color = '#ff0000'; cell.style.border = { top: { style: 'thin' } }
+  const cell = book.sheets[0].cells['0:0']; setSheetCellStyleProperties(cell, { font: { color: '#ff0000' }, border: { top: { style: 'thin' } } })
   cell.metadata = { vendor: { id: 'preserved' } }
   const before = copy(book), plan = planSheetCellInput(book, input('25,5%', { session: start }), { ...defaults, region: 'en-US' })
   assert.equal(plan.result.accepted, true); assert.equal(plan.cell.value, .255); assert.equal(plan.cell.style.font.color, '#ff0000')
@@ -80,7 +81,7 @@ test('document, sheet, cell, date-system, number-format and source-content confl
   for (const [change, expected] of [
     [book => { book.id = 'other' }, 'document'],
     [book => { book.date1904 = true }, 'date-system'],
-    [book => { book.sheets[0].cells['0:0'].style.numberFormat = '0%' }, 'number-format'],
+    [book => { setSheetCellStyleProperties(book.sheets[0].cells['0:0'], { numberFormat: '0%' }) }, 'number-format'],
     [book => { book.sheets[0].cells['0:0'].value = 13 }, 'content'],
   ]) {
     const book = copy(original); change(book); const before = copy(book)
@@ -161,7 +162,9 @@ test('single-cell and complete-view mapping share raw values, formula caches, st
   const view = toExcelWorkbookView(book), edited = { ...view.sheets[0].cells.A1, value: '15', rawValue: 15, displayValue: '15.00' }
   view.sheets[0].cells.A1 = edited
   const single = applyExcelCellView({ row: 0, col: 0 }, edited, previous, { date1904: false, previousDate1904: false, numberFormatLocale: 'en-US' })
-  assert.deepEqual(single, applyExcelWorkbookView(book, view, 'en-US').sheets[0].cells['0:0'])
+  const singleWorkbook = copy(book); singleWorkbook.sheets[0].cells['0:0'] = single
+  refreshWorkbookCellStyles(singleWorkbook, book, true, 'en-US')
+  assert.deepEqual(copy(single), copy(applyExcelWorkbookView(book, view, 'en-US').sheets[0].cells['0:0']))
   assert.equal(sheetCellInputText(toExcelCellView(single)), '15')
 })
 
@@ -236,7 +239,7 @@ test('escaped forced text and explicit text formats project editor offsets to th
 
 test('explicit source paths still clear rich text for formula/numeric conversion and direct overwrite', () => {
   for (const [text, expected] of [['=1+2', 'formula'], ['12', 'number']]) {
-    const book = repeatedModel(), start = session(book)
+    const book = repeatedModel(), start = session(book, { mode: 'overwrite' })
     const plan = planSheetCellInput(book, input(text, { session: start,
       editTrace: rangeTrace(start, 'ababab', [splice(0, 6, text, 'ababab')]) }), defaults)
     assert.equal(plan.result.accepted, true); assert.equal(plan.cell.dataType, expected); assert.equal(plan.cell.richText, undefined)

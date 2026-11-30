@@ -33,9 +33,12 @@ export class FormulaPublicBatchService {
   private readonly pending = new Set<AbortController>()
   private readonly subscriptions: Disposable[]
   private disposed = false
-  constructor(private readonly studio: OfficeStudio, options: ComputeClientOptions = {}) {
-    this.compute = new OfficeComputeClient(options)
+  private readonly studio: OfficeStudio;
+  constructor(studio: OfficeStudio, options: ComputeClientOptions = {}) {
+    this.studio = studio;
+    
     this.memoryBudget = options.memoryBudgetBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes
+    this.compute = new OfficeComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
     this.subscriptions = [studio.events.addEvent('WorkbookDisposed', event => this.compute.forgetDocument(event.workbookId)),
       studio.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook') this.compute.setDocumentRevision(event.unitId, event.modelRevision) }),
       studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') this.dispose() })]
@@ -87,10 +90,10 @@ export class FormulaPublicBatchService {
           if (!isRecord(matrix)) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式字符串批次工作表矩阵无效')
           const sheetResult = unitResult[sheetId] = Object.create(null)
           for (const rowKey of Object.keys(matrix)) {
-            const row = coordinate(rowKey, 1_048_576), columns = matrix[rowKey], rowResult = sheetResult[row] = Object.create(null)
+            const row = coordinate(rowKey, 1_048_576), columns = matrix[row], rowResult = sheetResult[row] = Object.create(null)
             if (!isRecord(columns)) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式字符串批次行映射无效')
             for (const columnKey of Object.keys(columns)) {
-              const column = coordinate(columnKey, 16_384), strings = columns[columnKey]
+              const column = coordinate(columnKey, 16_384), strings = columns[column]
               if (!Array.isArray(strings) || strings.length > 1_000_000) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式字符串批次需要公式数组')
               const target: IFormulaExecuteResultItem[] = rowResult[column] = []
               for (const formula of strings) {

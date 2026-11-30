@@ -58,8 +58,11 @@ function nativeOptions(instruction: string): { options: DocumentTocOptions; hype
     if (token === '\\u' || token === '\\z') continue
     if (token === '\\n') {
       if (tokens[index + 1] && !tokens[index + 1]!.startsWith('\\')) {
-        index++
-        reason ??= '原生目录按标题级别隐藏页码的指令尚未接入完整重建。'
+        const value = tokens[++index]!, range = /^(\d+)\s*-\s*(\d+)$/.exec(value)
+        const minimum = Number(range?.[1]), maximum = Number(range?.[2])
+        if (!range || minimum < 1 || maximum > 9 || maximum < minimum) reason ??= '原生目录隐藏页码的标题级别范围无效。'
+        else options.hiddenPageNumberLevels = [...new Set([...(options.hiddenPageNumberLevels ?? []),
+          ...Array.from({ length: maximum - minimum + 1 }, (_, offset) => minimum + offset)])].sort((a, b) => a - b)
       } else options.showPageNumbers = false
       continue
     }
@@ -71,7 +74,8 @@ function nativeOptions(instruction: string): { options: DocumentTocOptions; hype
       index++
       if (token === '\\p') {
         options.rightAlignPageNumbers = false
-        if (value !== ' ') reason ??= '原生目录的自定义页码分隔符尚未接入完整重建。'
+        if (value.length > 256 || /[\r\n\u0000]/.test(value)) reason ??= '原生目录页码分隔符无效或超出容量。'
+        else options.pageNumberSeparator = value
       } else {
         const range = /^(\d+)\s*-\s*(\d+)$/.exec(value)
         const minimum = Number(range?.[1]), maximum = Number(range?.[2])
@@ -157,8 +161,8 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
     const reject = (reason: string) => { report.unmapped.push({ fieldId: outer.field.id, reason }) }
     const start = outer.startParagraph, tail = outer.endParagraph
     if (record(outer.field.metadata?.source).nestedInInstruction === true) { reject('TOC 位于其他字段指令中，尚未映射为正文目录。'); continue }
-    if (start.container !== model.blocks || tail.container !== model.blocks || outer.field.startOffset !== 0 || outer.field.endOffset !== tail.text.length) {
-      reject('原生 TOC 结果不是完整的顶层段落范围；保留原字段，部分范围的目录交互待接入。'); continue
+    if (start.container !== model.blocks || tail.container !== model.blocks) {
+      reject('原生 TOC 结果不属于顶层正文段落。'); continue
     }
     const blocks = model.blocks.slice(start.index, tail.index + 1)
     const span = paragraphs.filter(paragraph => paragraph.absoluteStart >= start.absoluteStart && paragraph.absoluteStart <= tail.absoluteStart)
@@ -184,13 +188,18 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
     const metadata: DocumentTocMetadata[] = []
     for (const block of blocks) {
       const localPages = pages.filter(range => range.block.id === block.id)
-      const page = localPages.length === 1 ? localPages[0] : undefined, reference = page && pageReference(page)
+      const page = localPages[0], reference = page && pageReference(page)
+      const pageHeadingIds: Record<string, string> = {}
+      for (const item of localPages) {
+        const target = pageReference(item), heading = target.target && resolve(target.target)
+        if (heading && !blocks.includes(heading)) pageHeadingIds[item.field.id] = heading.id
+      }
       const linked = linkedHeading(block, resolve), target = reference?.target && resolve(reference.target)
       const heading = target && !blocks.includes(target) ? target : !localPages.length && linked && !blocks.includes(linked) ? linked : undefined
       let rowPageReason: string | undefined
-      if (localPages.some(range => !documentFieldLocked(range.field))) {
-        if (localPages.length !== 1 || page?.endParagraph.block.id !== block.id) rowPageReason = '原生目录行包含多个或跨段 PAGEREF，目标范围尚未接入。'
-        else rowPageReason = reference?.reason ?? (!heading ? '原生目录的 PAGEREF 尚未关联到唯一的段首标题书签。' : undefined)
+      for (const item of localPages.filter(range => !documentFieldLocked(range.field))) {
+        if (item.endParagraph.block.id !== block.id) rowPageReason ??= '原生目录的跨段 PAGEREF 结果不能按单行更新。'
+        else rowPageReason ??= pageReference(item).reason ?? (!pageHeadingIds[item.field.id] ? '原生目录的 PAGEREF 尚未关联到唯一的段首标题书签。' : undefined)
       }
       pageReason ??= rowPageReason
       fullReason ??= reference?.reason ?? (!heading ? '原生目录结果含有尚未关联到真实标题的段落，不能安全重建。' : undefined)
@@ -199,7 +208,8 @@ export function hydrateDocumentTocsFromNativeFields(model: DocumentModel): Docum
       metadata.push({ id: tocId, role: 'entry', options: { ...options },
         ...(heading ? { headingId: heading.id, headingText: runText(heading.runs).replace(/[\r\n\t]/g, ' ').trim(), level: heading.level } : {}),
         ...(number !== undefined ? { pageNumber: number } : {}),
-        native: { fieldId: outer.field.id, instruction: outer.field.instruction ?? '', hyperlinks: parsed.hyperlinks || linked !== undefined } })
+        native: { fieldId: outer.field.id, instruction: outer.field.instruction ?? '', hyperlinks: parsed.hyperlinks || linked !== undefined,
+          ...(localPages.length > 1 ? { pageHeadingIds } : {}) } })
     }
     const provenance: Omit<DocumentNativeTocMetadata, 'hyperlinks'> = { fieldId: outer.field.id,
       ...(fullReason ? { fullUpdateUnavailableReason: fullReason } : {}), ...(pageReason ? { pageUpdateUnavailableReason: pageReason } : {}) }

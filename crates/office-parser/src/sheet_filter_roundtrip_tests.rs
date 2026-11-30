@@ -8,6 +8,8 @@ mod date_groups;
 mod calculated_arrays;
 #[path = "sheet_table_theme_roundtrip_tests.rs"]
 mod table_themes;
+#[path = "sheet_native_filter_scope_tests.rs"]
+mod native_filter_scope;
 
 use std::io::{Cursor, Read, Write};
 
@@ -137,7 +139,7 @@ fn typed_members_manual_filter_overlap_and_zero_dimensions_survive_export_and_re
     assert_eq!(sheet["autoFilter"]["columns"]["1"]["selectedItems"], json!([1, "1", null, ""]));
     assert_eq!(sheet["autoFilter"]["filteredRows"], json!([2, 3, 5]));
     assert_eq!(sheet["hiddenRows"], json!([3]));
-    assert_eq!(sheet["rowHeights"], json!([{ "index": 4, "size": 32.5 }, { "index": 5, "size": 0 }]));
+    assert_eq!(sheet["rowHeights"], json!([{ "index": 4, "size": 32.5 }, { "index": 5, "size": 0.0 }]));
     assert_eq!(sheet["sourceAxisDimensions"]["projectAutoFilterExtension"]["hiddenReasonsExact"], true);
     assert_eq!(sheet["sourceAutoFilter"]["name"], "autoFilter");
 }
@@ -329,7 +331,8 @@ fn externally_edited_criteria_use_the_standard_filter_instead_of_the_stale_snaps
     let edited = rewrite(&bytes, |xml| xml.replace("<filter val=\"1\"/>", "<filter val=\"2\"/>"));
     let reopened = parsed(&edited);
     let sheet = &reopened["payload"]["data"]["sheets"][0];
-    assert_eq!(sheet["autoFilter"]["columns"]["1"]["selectedItems"], json!([2]));
+    assert_eq!(sheet["autoFilter"]["columns"]["1"]["selectedItems"][0].as_f64(), Some(2.0));
+    assert_eq!(sheet["autoFilter"]["columns"]["1"]["selectedItems"].as_array().unwrap().len(), 1);
     assert_eq!(sheet["hiddenRows"], json!([3]));
     assert_eq!(sheet["sourceAxisDimensions"]["projectAutoFilterExtension"]["restored"], false);
     assert!(reopened["diagnostics"]["warnings"].as_array().unwrap().iter().any(|warning| warning.as_str().is_some_and(|value| value.contains("AutoFilter criteria changed"))));

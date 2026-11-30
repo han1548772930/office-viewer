@@ -3,6 +3,8 @@ import { officeLocaleDirection, supportedOfficeLocales, type OfficeDirection, ty
 import { getAntdvLocale } from './antdv-locales.ts'
 export { supportedOfficeLocales, type OfficeLocale } from './regional-settings.ts'
 import { createI18n } from 'vue-i18n'
+import { completeRibbonMessages } from './ribbon-labels'
+import { workbenchAdditions } from './workbench-additions.ts'
 import type { RibbonTab } from '../platform/ribbon/ribbon-schema.ts'
 import { coreEnUS } from './core/locales/en-US.ts'
 import { coreZhCN } from './core/locales/zh-CN.ts'
@@ -240,7 +242,9 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
         paragraphStyleLabels[locale][`options.doc.doc-block-style.heading${level}`],
       ])),
       ...appLabels[locale],
+      ...workbenchAdditions[locale],
     }
+    completeRibbonMessages(messages[locale], locale)
   }
   return messages
 }
@@ -252,7 +256,13 @@ export function createOfficeI18n() {
     legacy: false,
     locale,
     fallbackLocale: 'en-US',
-    flatJson: true,
+    // The catalogs deliberately contain both a menu label and its dotted
+    // option keys. Expanding them into nested objects loses those options.
+    messageResolver: (messages, key) => {
+      if (!messages || typeof messages !== 'object' || !Object.hasOwn(messages, key)) return null
+      const value = (messages as Record<string, unknown>)[key]
+      return typeof value === 'string' ? value : null
+    },
     messages: createOfficeMessages(),
   })
 }
@@ -293,7 +303,9 @@ export function localizeRibbon(tabs: RibbonTab[], namespace: 'sheet' | 'doc', tr
       ...option,
       label: localized(`options.${namespace}.${item.id}.${String(option.value)}`, option.label),
     }))
-    const title = localized(`items.${item.id}`, item.title)
+    const title = item.titleKey?.startsWith('common.')
+      ? translate(item.titleKey, item.title)
+      : localized(item.titleKey ?? `items.${item.id}`, item.title)
     return {
       ...item,
       title,

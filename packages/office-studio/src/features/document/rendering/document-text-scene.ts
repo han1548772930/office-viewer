@@ -11,9 +11,15 @@ interface NativeTextGroup {
  * outlines use individual glyph tiles with the same scene/clip ownership. */
 export class DocumentTextScenePainter {
   private group?: NativeTextGroup
-  constructor(private readonly commands: DrawCommand[], private readonly options: {
+  private readonly commands: DrawCommand[];
+  private readonly options: {
     x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner
-  }) {}
+  };
+  constructor(commands: DrawCommand[], options: {
+    x(value: number): number; y(value: number): number; scale: number; clip: RenderRect; raster?: DocumentGlyphRasterOwner
+  }) {
+    this.commands = commands; this.options = options;
+    }
   flush(): void {
     if (!this.group) return
     const { text, x, y, font, color, direction } = this.group

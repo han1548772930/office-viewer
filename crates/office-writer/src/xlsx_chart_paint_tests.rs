@@ -22,7 +22,7 @@ fn workbook(kind: &str, options: Value) -> super::super::WorkbookInput {
 }
 
 fn chart(book: &super::super::WorkbookInput) -> Node {
-    native_xml::parse(&super::super::chart_xml(book,&book.charts[0],0,None).unwrap()).unwrap()
+    native_xml::parse(&super::super::chart_xml(book,&book.charts.as_ref().unwrap()[0],0,None).unwrap()).unwrap()
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn automatic_defaults_and_negative_points_change_native_paint_without_persisting
     assert!(chart(&bar).descendants("gradFill").is_empty());
     let area = workbook("area",json!({}));
     assert!(!chart(&area).descendants("gradFill").is_empty());
-    assert!(area.charts[0].options.auto_gradient_fill.is_none());
+    assert!(area.charts.as_ref().unwrap()[0].options.auto_gradient_fill.is_none());
     let enabled = workbook("bar",json!({"autoGradientFill":true}));
     let native = chart(&enabled);
     let series = native.descendants("ser")[0];
@@ -83,7 +83,7 @@ fn automatic_defaults_and_negative_points_change_native_paint_without_persisting
     let point = series.children_named("dPt").next().unwrap();
     assert_eq!(point.value("idx"),Some("0"));
     assert_eq!(point.descendants("lin")[0].attrs["ang"],"5400000");
-    assert!(enabled.charts[0].options.series.is_empty());
+    assert!(enabled.charts.as_ref().unwrap()[0].options.series.is_empty());
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn explicit_gradients_and_patterns_do_not_add_unneeded_negative_point_overrides(
 #[test]
 fn secondary_axis_reverse_changes_only_its_series_automatic_gradient() {
     let mut book = workbook("bar",json!({"autoGradientFill":true,"series":{"2":{"rightAxis":true}},"rightYAxis":{"scaleType":"linear","reverse":true}}));
-    book.charts[0].value_fields = vec![1,2];
+    book.charts.as_mut().unwrap()[0].value_fields = vec![1,2];
     let native = chart(&book);
     let series = native.descendants("ser");
     assert_eq!(series[0].child("spPr").unwrap().descendants("lin")[0].attrs["ang"],"16200000");

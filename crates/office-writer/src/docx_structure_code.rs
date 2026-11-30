@@ -8,7 +8,7 @@ mod metrics;
 pub(super) use metrics::Metrics;
 fn error(message:&str)->ExportError{super::error(message)}
 
-pub(super) fn project(blocks:&mut [Value],config:&Value,family:Option<&str>,metrics:&mut Metrics,warnings:&mut Vec<ExportWarning>,native_table:bool)->Result<(),ExportError>{
+pub(super) fn project(blocks:&mut [Value],config:&Value,family:Option<&str>,force_family:bool,metrics:&mut Metrics,warnings:&mut Vec<ExportWarning>,native_table:bool)->Result<(),ExportError>{
     let tab=super::layout::number(config,"tabSize",4.0,1.0,16.0)?;
     if tab.fract()!=0.0{return Err(super::error("code tab size must be integral"));}
     let wrap=get(config,"wrap").as_bool().ok_or_else(||super::error("code wrapping must be boolean"))?;
@@ -22,8 +22,9 @@ pub(super) fn project(blocks:&mut [Value],config:&Value,family:Option<&str>,metr
         let family=family.or_else(||get(get(block,"metadata"),"documentCodeFontFamily").as_str()).unwrap_or("Consolas").to_owned();
         if let Some(runs)=block.get_mut("runs").and_then(Value::as_array_mut){for run in runs{
             let run=run.as_object_mut().ok_or_else(||super::error("code text runs must be objects"))?;
-            if !run.get("fontFamily").and_then(Value::as_str).is_some_and(|family|!family.is_empty()){
-                run.insert("fontFamily".into(),json!(family));run.entry("eastAsiaFontFamily").or_insert(json!(family));
+            if force_family || !run.get("fontFamily").and_then(Value::as_str).is_some_and(|family|!family.is_empty()){
+                run.insert("fontFamily".into(),json!(family));
+                if force_family {run.insert("eastAsiaFontFamily".into(),json!(family));}else{run.entry("eastAsiaFontFamily").or_insert(json!(family));}
             }
             run.entry("fontSize").or_insert(json!(10));
         }}

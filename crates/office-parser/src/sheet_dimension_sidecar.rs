@@ -110,6 +110,9 @@ impl SheetDimensionSidecar {
                     sheet.hidden_rows.retain(|row| manual.contains(row) || state.row_hidden_spans.iter().any(|span| span.value && *row >= span.start && *row <= span.end) || !filtered.contains(row));
                 }
             }
+            if let Some(source) = sheet.source_axis_dimensions.as_object_mut() {
+                source.insert("projectAxisExtension".into(), json!({ "version": 1, "restored": false, "projectionMatched": false }));
+            }
             return;
         }
         sheet.axis_unit = state.axis_unit;

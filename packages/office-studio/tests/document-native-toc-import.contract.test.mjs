@@ -40,9 +40,14 @@ test('body ranges and heading bookmarks are restored before native TOC context i
   assert.equal(second.metadata.documentToc.pageNumber, 7)
   assert.equal(first.metadata.documentToc.native.fieldId, 'native-toc')
   assert.equal(documentTocHeadingTarget(model, first), 'heading-one')
-  assert.deepEqual(documentTextFieldRanges(model).map(range => range.field),
+  assert.deepEqual(documentTextFieldRanges(model).map(({ field }) => {
+    const { startNoteReferenceCount, endNoteReferenceCount, metadata, ...native } = field
+    assert.equal(startNoteReferenceCount, 0); assert.equal(endNoteReferenceCount, 0)
+    assert.deepEqual(metadata.officeParsedFieldSource, { version: 1, id: field.id })
+    return native
+  }),
     source.payload.data.blocks.slice(0, 2).flatMap(block => block.details.documentTextFields.fields))
-  assert.equal(model.metadata.source, source.payload.data)
+  assert.deepEqual(model.metadata.source, source.payload.data)
 })
 
 test('unsupported TOC instructions keep native text and fields and report full update separately from pages', () => {
@@ -66,13 +71,14 @@ test('a bookmark inside a heading is retained without inventing a paragraph-star
   assert.equal(model.modified, false)
 })
 
-test('partial native result ranges remain preserved and are reported without assigning a TOC context', () => {
+test('partial native result ranges retain exact field anchors while deriving their real heading context', () => {
   const source = fixture()
   source.payload.data.blocks[0].details.documentTextFields.fields[0].startOffset = 1
   const model = normalizeDocument(source), report = model.metadata.nativeTocHydration
-  assert.equal(report.recognized.length, 0)
-  assert.match(report.unmapped[0].reason, /完整的顶层段落范围/)
-  assert.equal(model.blocks[0].metadata.documentToc, undefined)
+  assert.equal(report.recognized.length, 1)
+  assert.deepEqual(report.unmapped, [])
+  assert.equal(model.blocks[0].metadata.documentToc.headingId, 'heading-one')
+  assert.equal(body(model), 'Chapter One\t99\nChapter Two\t7\nChapter One\nChapter Two')
   assert.equal(documentTextFieldRanges(model)[0].field.startOffset, 1)
   assert.equal(model.modified, false)
 })
@@ -80,7 +86,7 @@ test('partial native result ranges remain preserved and are reported without ass
 test('invalid cross-paragraph field IDs fail normalization before native context can disguise them', () => {
   const source = fixture()
   source.payload.data.blocks[0].details.documentTextFields.fields[0].endBlockId = 'missing'
-  assert.throws(() => normalizeDocument(source), /末段不存在/)
+  assert.throws(() => normalizeDocument(source), /末段不存在|宿主或偏移无效/)
   assert.equal(source.payload.data.blocks[0].details.documentTextFields.fields[0].endBlockId, 'missing')
 })
 

@@ -320,7 +320,7 @@ async function save(): Promise<void> {
     @cancel="close"
   >
     <Form v-if="selected" ref="form" :model="properties" :disabled="readOnly" layout="vertical" class="content-control-properties" :style="themeStyle"
-      @submit.prevent="save" @compositionstart="propertyComposing = true" @compositionend="propertyComposing = false">
+      @finish="save" @compositionstart="propertyComposing = true" @compositionend="propertyComposing = false">
       <Alert v-if="validationError" type="error" :message="validationError" show-icon />
       <Alert v-else-if="stale" type="warning" :message="t('doc.content-control.stale-properties', '文档已更新，请重新打开属性后再编辑。')" show-icon />
       <section class="properties-grid">
@@ -446,7 +446,7 @@ async function save(): Promise<void> {
         </FormItem>
         <FormItem v-else name="documentPartName" :label="t('doc.content-control.part-name', '部件名称')">
           <Space>
-            <Input :value="glossaryDraft.name" @update:value="updateGlossaryDraftName" />
+            <Input :value="glossaryDraft.name" :aria-label="t('doc.content-control.part-name', '部件名称')" @update:value="updateGlossaryDraftName" />
             <Button html-type="button" :disabled="false" @click="glossaryDraft = undefined">{{ t('common.cancel', '取消') }}</Button>
           </Space>
         </FormItem>

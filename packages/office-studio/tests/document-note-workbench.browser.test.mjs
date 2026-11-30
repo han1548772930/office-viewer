@@ -8,7 +8,11 @@ import { createServer } from 'vite'
 // They have not been run. Synthetic composition covers guards, not Windows IME acceptance.
 const fixturePath = '/__document-note-workbench-test__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs notes</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -16,7 +20,7 @@ import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWo
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
 import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const paragraph = (id, text = '') => { const block = createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 const story = blocks => projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
 const image = (id, anchorBlockId) => ({ ...paragraph(id), type: 'image', runs: [], metadata: {
@@ -42,7 +46,7 @@ const dormant = story([paragraph('dormant-anchor'), image('dormant-image', 'dorm
 }
 initial.noteSettings = { footnote: { separator: separatorContent, metadata: { officeDormantNoteDecorations: { version: 1, contents: [dormant] } } } }
 let studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic')
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic'), workbench = ref()
 const commands = [], notices = [], observed = []
 let subscription, cancellation, reentry
 function observe() {
@@ -80,6 +84,7 @@ function replace(source) {
   api.value = new FDocument(studio, source.id); model.value = api.value.getModel(); observe()
 }
 window.noteWorkbenchFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value), input: () => { const value = api.value.getInputState(); return value ? copy(value) : null },
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
   commands: () => [...commands], notices: () => [...notices], observed: () => copy(observed), listenerErrors: () => studio.getEventListenerErrors().map(value => String(value.error)),
@@ -91,20 +96,20 @@ window.noteWorkbenchFixture = {
   replaceSource: () => { const value = copy(initial); value.id = 'replacement-note-browser'; replace(value) },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
-  default: () => h(DocumentWorkbench, { modelValue: model.value, documentApi: api.value, permissionUserId: 'editor',
+  default: () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, permissionUserId: 'editor',
     canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message),
   }),
 }) })
-app.mount('#app'); window.addEventListener('pagehide', () => { subscription?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
+app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehide', () => { subscription?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-note-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
@@ -113,6 +118,7 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
+  await page.waitForFunction(() => window.noteWorkbenchFixture?.ready())
   await page.waitForFunction(() => !!window.noteWorkbenchFixture); await expect(inputBridge()).toBeAttached()
 })
 afterEach(async () => {
@@ -127,7 +133,7 @@ const inputBridge = () => page.getByRole('textbox', { name: '文档文字输入'
 const inspection = () => page.locator('[data-document-content-inspection]')
 const decorationRow = (dialog, key) => dialog.locator('[data-document-note-decoration="' + key + '"]')
 const noticeText = model => model.noteSettings?.footnote?.continuationNotice?.blocks.map(block => block.runs.map(run => run.text).join('')).join('\n')
-async function references() { await page.getByRole('tab', { name: '引用', exact: true }).click() }
+async function references() { await page.getByRole('tab', { name: /^引\s*用$/ }).click() }
 async function openSettings(kind = '脚注') {
   await references(); await page.getByRole('button', { name: kind + '设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: kind + '设置', exact: true }); await expect(dialog).toBeVisible(); return dialog
@@ -138,16 +144,17 @@ async function openNotes() {
 }
 async function editDecoration(key) {
   const dialog = await openSettings(); await decorationRow(dialog, key).getByRole('button', { name: '在画布中编辑', exact: true }).click()
-  await expect(inspection()).toBeVisible(); await expect(inputBridge()).toBeFocused(); return input()
+  try { await expect(inspection()).toBeVisible(); await expect(inputBridge()).toBeFocused(); return input() }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
 }
 async function returnBody() { await inspection().getByRole('button', { name: '返回正文', exact: true }).click(); await expect(inspection()).toHaveCount(0); await expect(inputBridge()).toBeFocused() }
 async function overlaysClosed() { await expect(page.locator('.ant-modal-wrap:visible')).toHaveCount(0) }
 async function chooseScope(dialog, label) {
   const item = dialog.locator('.ant-form-item').filter({ hasText: '应用范围' })
-  await item.getByRole('combobox').click(); await page.getByRole('option', { name: label, exact: true }).click(); return item
+  await item.getByRole('combobox').click(); await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).last().click(); return item
 }
 async function setZoom(value) {
-  await page.getByRole('combobox', { name: '文档缩放', exact: true }).click(); await page.getByRole('option', { name: value + '%', exact: true }).click()
+  await page.locator('.document-statusbar .zoom-value').click(); await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: value + '%' }).click()
   await expect(page.locator('.zoom-value')).toHaveText(value + '%')
 }
 async function scroll() { return page.locator('.document-scroll').evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop })) }
@@ -211,24 +218,27 @@ for (const [kind, label, reverse, dark, variant] of [
 }
 
 test('opening an orphan picture story paints its real image without model/history writes and restores body selection, scroll and zoom', async () => {
-  await page.evaluate(() => window.noteWorkbenchFixture.selectBody()); await setZoom(125); await settleFrames()
+  await page.evaluate(() => window.noteWorkbenchFixture.selectBody()); await setZoom(150); await settleFrames()
   await page.locator('.document-scroll').evaluate(element => { element.scrollTop = 410; element.scrollLeft = 0 }); await settleFrames()
   const before = await snapshot(), stack = await history(), bodyInput = await input(), offset = await scroll()
   const notes = await openNotes(); await notes.locator('[data-document-note-edit="footnote:orphan"]').click()
-  await overlaysClosed(); await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'footnote:orphan')
+  try { await overlaysClosed(); await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'footnote:orphan') }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
   assert.deepEqual((await input()).location.host, { kind: 'note', noteKind: 'footnote', noteId: 'orphan' })
   assert.equal((await input()).location.selection.focus.blockId, 'orphan-anchor')
   await expect.poll(picturePixels).toBeGreaterThan(40); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
   await expect(inputBridge()).toBeFocused(); await returnBody(); await settleFrames()
   assert.deepEqual((await input()).location, bodyInput.location); assert.deepEqual(await scroll(), offset)
-  await expect(page.locator('.zoom-value')).toHaveText('125%'); assert.deepEqual(await history(), stack)
+  await expect(page.locator('.zoom-value')).toHaveText('150%'); assert.deepEqual(await history(), stack)
 })
 
 test('separator-only and public dormant picture definitions open separate hosts and retain source IDs without ordinary notes', async () => {
   const before = await snapshot(), stack = await history()
   const initialSettings = await openSettings(); await expect(decorationRow(initialSettings, 'separator')).toContainText('公开 ID public-separator')
   await decorationRow(initialSettings, 'separator').getByRole('button', { name: '在画布中编辑', exact: true }).click()
-  await expect(inspection()).toBeVisible(); const separator = await input(); assert.equal(separator.location.selection.focus.blockId, 'separator-anchor')
+  try { await expect(inspection()).toBeVisible() }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => ({ input: window.noteWorkbenchFixture.input(), notices: window.noteWorkbenchFixture.notices() })))) }
+  const separator = await input(); assert.equal(separator.location.selection.focus.blockId, 'separator-anchor')
   await expect(inspection()).toHaveAttribute('data-document-inspection-host', 'noteDecoration:footnote:separator:active')
   await returnBody(); const dialog = await openSettings()
   await expect(decorationRow(dialog, 'dormant:0')).toContainText('公开 ID public-extra-separator')
@@ -249,7 +259,7 @@ test('the default continuation notice registers on its first Canvas edit, suppor
   await page.evaluate(() => window.noteWorkbenchFixture.undo()); await expect.poll(async () => noticeText(await snapshot())).toBe(undefined)
   await page.evaluate(() => window.noteWorkbenchFixture.redo()); await expect.poll(async () => noticeText(await snapshot())).toBe('Continue😀')
   assert.deepEqual((await snapshot()).noteSettings.footnote.continuationNotice, edited)
-  const saved = await page.evaluate(() => window.noteWorkbenchFixture.saveReopen()); await expect.poll(async () => (await input())?.valid).toBe(true)
+  const saved = await page.evaluate(() => window.noteWorkbenchFixture.saveReopen()); await page.waitForFunction(() => window.noteWorkbenchFixture.ready())
   assert.deepEqual((await snapshot()).noteSettings, saved.noteSettings); await editDecoration('continuationNotice')
   await expect(inputBridge()).toBeFocused(); assert.equal(noticeText(await snapshot()), 'Continue😀')
 })
@@ -258,15 +268,15 @@ test('settings drafts block scope changes and inspection, and custom mark drafts
   const before = await snapshot(), stack = await history(), dialog = await openSettings()
   const start = dialog.locator('.ant-form-item').filter({ hasText: '起始编号' }).getByRole('spinbutton'); await start.fill('3')
   await expect(decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true })).toBeDisabled()
-  let scope = await chooseScope(dialog, '当前节'); await expect(scope.locator('.ant-select-selection-item')).toHaveText('整个文档')
+  let scope = await chooseScope(dialog, '当前节'); await expect(scope.locator('.ant-select-content')).toHaveText('整个文档')
   await expect(dialog).toContainText('当前范围有未应用的设置'); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
   await dialog.getByRole('button', { name: '还原设置草稿', exact: true }).click(); scope = await chooseScope(dialog, '当前节')
-  await expect(scope.locator('.ant-select-selection-item')).toHaveText('当前节'); await chooseScope(dialog, '整个文档')
+  await expect(scope.locator('.ant-select-content')).toHaveText('当前节'); await chooseScope(dialog, '整个文档')
   await dialog.getByRole('checkbox', { name: '使用自定义标记', exact: true }).check(); await dialog.getByRole('textbox', { name: '自定义注释标记', exact: true }).fill('※')
   await expect(decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true })).toBeDisabled()
   await dialog.getByRole('button', { name: '清空标记草稿', exact: true }).click(); await expect(decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true })).toBeEnabled()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), stack)
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click(); await overlaysClosed(); await expect(inputBridge()).toBeFocused()
+  await dialog.getByRole('button', { name: /^关\s*闭$/ }).last().click(); await overlaysClosed(); await expect(inputBridge()).toBeFocused()
 })
 
 test('scoped view revocation clears Notes drafts and navigation, while an edit denial still permits inspection', async () => {
@@ -276,11 +286,11 @@ test('scoped view revocation clears Notes drafts and navigation, while an edit d
   await expect(linked.getByRole('textbox')).toHaveValue(''); await expect(linked.getByRole('textbox')).toBeDisabled()
   await expect(linked.locator('[data-document-note-edit]')).toBeDisabled(); await expect(linked.locator('.note-number')).toBeDisabled()
   await expect(notes).not.toContainText('SECRET note content'); await expect(notes).not.toContainText('USER DRAFT SECRET')
-  assert.equal((await snapshot()).footnotes.linked.text, 'SECRET note content'); await notes.getByRole('button', { name: '关闭', exact: true }).click(); await overlaysClosed()
+  assert.equal((await snapshot()).footnotes.linked.text, 'SECRET note content'); await notes.getByRole('button', { name: /^关\s*闭$/ }).last().click(); await overlaysClosed()
   await page.evaluate(() => window.noteWorkbenchFixture.setRules([{ id: 'hide-separator', scope: 'paragraph', targetId: 'separator-anchor', action: 'view', effect: 'deny', userIds: ['editor'] }]))
   let dialog = await openSettings(); await expect(decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true })).toBeDisabled()
   await expect(decorationRow(dialog, 'continuationNotice').getByRole('button', { name: '在画布中编辑', exact: true })).toBeEnabled()
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click(); await overlaysClosed()
+  await dialog.getByRole('button', { name: /^关\s*闭$/ }).last().click(); await overlaysClosed()
   await page.evaluate(() => window.noteWorkbenchFixture.setRules([{ id: 'lock-separator', scope: 'paragraph', targetId: 'separator-anchor', action: 'edit', effect: 'deny', userIds: ['editor'] }]))
   dialog = await openSettings(); await expect(decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true })).toBeEnabled()
   await decorationRow(dialog, 'separator').getByRole('button', { name: '在画布中编辑', exact: true }).click(); await expect(inspection()).toBeVisible()
@@ -313,8 +323,8 @@ test('light/dark themes and classic/grid Ribbon layouts keep real antd overlays 
   for (const [dark, variant] of [[false, 'classic'], [true, 'grid'], [false, 'grid'], [true, 'classic']]) {
     await page.evaluate(([dark, variant]) => window.noteWorkbenchFixture.appearance(dark, variant), [dark, variant])
     const dialog = await openSettings(); await expect(decorationRow(dialog, 'continuationNotice').getByRole('button', { name: '在画布中编辑', exact: true })).toBeEnabled()
-    colors.push(await dialog.locator('.ant-modal-content').evaluate(element => ({ background: getComputedStyle(element).backgroundColor, color: getComputedStyle(element).color })))
-    await dialog.getByRole('button', { name: '关闭', exact: true }).click(); await overlaysClosed(); await expect(inputBridge()).toBeFocused()
+    colors.push(await dialog.evaluate(element => ({ background: getComputedStyle(element).backgroundColor, color: getComputedStyle(element).color })))
+    await dialog.getByRole('button', { name: /^关\s*闭$/ }).last().click(); await overlaysClosed(); await expect(inputBridge()).toBeFocused()
     await expect(inputBridge()).toHaveClass(/ant-input/); assert.equal((await history()).undo, 0)
   }
   assert.notDeepEqual(colors[0], colors[1]); assert.deepEqual(colors[0], colors[2]); assert.deepEqual(colors[1], colors[3])

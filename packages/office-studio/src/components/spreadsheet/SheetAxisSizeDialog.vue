@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Form, FormItem, InputNumber, Modal } from 'antdv-next'
+import { Form, FormItem, InputNumber, Modal, type InputNumberRef } from 'antdv-next'
 import type { SheetAxisSizeRequest } from './use-sheet-axis-dimensions.ts'
 
 const props = defineProps<{ request: SheetAxisSizeRequest | null; error: string }>()
 const emit = defineEmits<{ confirm: [value: number]; cancel: []; closed: [] }>()
-const value = ref<number | null>(null), input = ref<InstanceType<typeof InputNumber> | null>(null), invalid = ref(''), composing = ref(false)
+const value = ref<number | null>(null), input = ref<InputNumberRef | null>(null), invalid = ref(''), composing = ref(false)
 const maximum = computed(() => props.request?.axis === 'row' ? 2000 : undefined)
 const errorMessage = computed(() => invalid.value || props.error)
 watch(() => props.request, request => { value.value = request?.value ?? null; invalid.value = ''; composing.value = false }, { immediate: true })
@@ -23,7 +23,7 @@ function afterOpenChange(open: boolean): void { if (open) input.value?.focus() }
 <template>
   <Modal :open="Boolean(request)" :title="request?.axis === 'row' ? '行高' : '列宽'" ok-text="确定" cancel-text="取消" :width="360"
     :mask="{ closable: false }" :focus-trigger-after-close="false" :after-open-change="afterOpenChange"
-    @ok="confirm()" @cancel="emit('cancel')" @after-close="emit('closed')">
+    @ok="confirm()" @cancel="emit('cancel')" :after-close="() => emit('closed')">
     <Form layout="vertical" :model="{ size: value }" @submit.prevent>
       <FormItem name="size" :label="request?.axis === 'row' ? '行高（像素）' : '列宽（像素）'" :validate-status="errorMessage ? 'error' : undefined" :help="errorMessage || undefined">
         <InputNumber ref="input" :value="value" :min="0" :max="maximum" :step="1" :aria-label="request?.axis === 'row' ? '行高' : '列宽'"

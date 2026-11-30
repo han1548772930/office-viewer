@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { ChartStatisticsJob, ChartStatisticsParams, ChartStatisticsTask } from '../../compute/chart-protocol.ts'
 import { CHART_COMPUTE_LIMITS } from '../../compute/chart-protocol.ts'
 import { estimateChartTaskMemory, isChartStatisticsParams, validateChartTask } from '../../compute/chart-tasks.ts'

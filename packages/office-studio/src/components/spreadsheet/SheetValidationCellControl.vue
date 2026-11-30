@@ -35,7 +35,8 @@ const listHeight = computed(() => Math.min(240, Math.max(1, items.value.length) 
 const frames = new Set<{ window: Window; id: number; resolve(): void }>()
 let activeComponent = true
 let focusGeneration = 0
-let focusRequest: { owner: SheetValidationCellPopup; search: boolean } | undefined
+let focusRequest: { owner: SheetValidationCellPopup; search: boolean; previous?: HTMLElement } | undefined
+let retainedActiveValue: string | undefined
 const navigation = createSheetValidationListNavigation({
   state: () => {
     const popup = owner.value, context = popup?.queryContext()
@@ -92,10 +93,24 @@ watch(() => [owner.value, items.value, stableQuery.value, query.value, composing
   owner.value?.queryContext()?.baseRevision] as const, (values, previous) => {
   navigation.invalidate()
   if (previous && values[0] === previous[0] && values[1] === previous[1] && values[2] === previous[2]) return
-  activeIndex.value = 0
+  const sameQuery = previous && values[0] === previous[0] && values[2] === previous[2]
+  if (!sameQuery) { activeIndex.value = 0; retainedActiveValue = undefined }
+  else {
+    const previousItems = previous[1]
+    if (previousItems[activeIndex.value]) retainedActiveValue = previousItems[activeIndex.value]!.value
+    const index = retainedActiveValue === undefined ? -1 : items.value.findIndex(item => item.value === retainedActiveValue)
+    if (items.value.length) activeIndex.value = index >= 0 ? index : Math.min(activeIndex.value, items.value.length - 1)
+    const focused = popupRoot.value?.ownerDocument.activeElement
+    if (!items.value.length && focused instanceof HTMLElement && list.value?.contains(focused) && owner.value) {
+      focusRequest = { owner: owner.value, search: false, previous: focused }
+    }
+  }
   const generation = navigation.generation, popup = owner.value
   void nextTick(() => {
-    if (popup?.visible && popup.current() && owner.value === popup && generation === navigation.generation) listControl.value?.scrollTo(0)
+    if (popup?.visible && popup.current() && owner.value === popup && generation === navigation.generation) {
+      const item = items.value[activeIndex.value]
+      listControl.value?.scrollTo(item ? { key: item.value, align: 'auto' } : 0)
+    }
   })
 }, { flush: 'sync' })
 watch(() => [owner.value?.ownerKey, owner.value?.visible, showSearch.value] as const, () => {
@@ -107,11 +122,21 @@ watch(() => [owner.value?.ownerKey, owner.value?.visible, showSearch.value] as c
 }, { immediate: true, flush: 'sync' })
 watch(() => [queryBusy.value, queryError.value, items.value, composing.value, owner.value?.disabled] as const,
   () => { if (focusRequest) void focusPopup() }, { flush: 'post' })
+watch(() => [owner.value, owner.value?.visible] as const, ([popup, visible], previous) => {
+  if (!popup || visible !== false || previous?.[1] !== true) return
+  // A controlled Popover can remove its empty overlay without delivering its motion callback.
+  void nextTick(() => { if (owner.value === popup && !popup.visible) popup.afterOpenChange(false) })
+}, { flush: 'post' })
 async function focusPopup(): Promise<void> {
   const request = focusRequest, generation = ++focusGeneration
   if (!request) return
   const popup = request.owner
   const current = () => {
+    const document = popupRoot.value?.ownerDocument, focused = document?.activeElement
+    if (request.previous && focused && focused !== document?.body && focused !== request.previous) {
+      if (focusRequest === request) focusRequest = undefined
+      return false
+    }
     const valid = activeComponent && generation === focusGeneration && focusRequest === request && owner.value === popup
       && popup.visible && !composing.value && popup.current()
     return valid && activeComponent && generation === focusGeneration && focusRequest === request && owner.value === popup
@@ -194,11 +219,11 @@ function keydown(event: KeyboardEvent): void {
 
 <template>
   <Popover :open="owner?.visible === true" :trigger="['click']" placement="bottomRight" :destroy-on-hidden="true" :after-open-change="callbacks.after"
-    :classes="{ root: 'sheet-validation-cell-popover' }" :styles="{ body: { padding: '12px' } }" @open-change="callbacks.open">
+    :classes="{ root: 'sheet-validation-cell-popover' }" :styles="{ container: { padding: '12px' } }" @open-change="callbacks.open">
     <Tooltip v-if="entry.triggerVisible !== false" :title="title" :open="owner?.visible ? false : undefined">
       <Button class="sheet-validation-cell-trigger" :style="position" size="small" type="text" :disabled="entry.disabled" :aria-label="`${title} ${entry.key}`"
         :aria-expanded="owner?.visible === true" aria-haspopup="dialog" :data-ribbon-editor-owner="entry.inputOwner"
-        @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop>
+        @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop @keydown.stop @click.stop="callbacks.open(true)">
         <CalendarDays v-if="entry.kind === 'date'" :size="14" aria-hidden="true" /><ChevronDown v-else :size="14" aria-hidden="true" />
       </Button>
     </Tooltip>

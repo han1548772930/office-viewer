@@ -71,7 +71,10 @@ export function createDocumentShapeHandleHost(document: FDocument, owner?: Docum
   return host
 }
 export class FDocumentShape extends FShape {
-  constructor(private readonly document: FDocument, id: string, owner?: DocumentDrawingHost) { super(createDocumentShapeHandleHost(document, owner), id) }
+  private readonly document: FDocument;
+  constructor(document: FDocument, id: string, owner?: DocumentDrawingHost) { super(createDocumentShapeHandleHost(document, owner), id)
+    this.document = document;
+     }
   getPlacement(): DocumentShapePlacement | null { const shape = requiredShape(this.document, this.getId()); return shape ? cloneModel(shape.placement) : null }
   setPlacement(placement: DocumentShapePlacement): this {
     assertDocumentShapeRequestData(placement)
@@ -80,7 +83,10 @@ export class FDocumentShape extends FShape {
   }
 }
 export class FDocumentConnectorShape extends FConnectorShape {
-  constructor(private readonly document: FDocument, id: string, owner?: DocumentDrawingHost) { super(createDocumentShapeHandleHost(document, owner), id) }
+  private readonly document: FDocument;
+  constructor(document: FDocument, id: string, owner?: DocumentDrawingHost) { super(createDocumentShapeHandleHost(document, owner), id)
+    this.document = document;
+     }
   getPlacement(): DocumentShapePlacement | null { const shape = requiredShape(this.document, this.getId()); return shape ? cloneModel(shape.placement) : null }
 }
 export function getDocumentShape(document: FDocument, shapeId: string): FDocumentShape | FDocumentConnectorShape | null {

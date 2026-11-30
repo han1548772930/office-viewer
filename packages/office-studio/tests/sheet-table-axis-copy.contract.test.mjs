@@ -141,6 +141,8 @@ test('all fully copied tables share one simultaneous source-name mapping and sou
   const next = plan(state), ownCopy = next.tables.find(table => table.range.startRow === 10 && table.range.startCol === 2)
   const peerCopy = next.tables.find(table => table.range.startRow === 10 && table.range.startCol === 6)
   assert.equal(ownCopy.name, 'Orders_3'); assert.equal(peerCopy.name, 'Orders_2_2')
+  assert.equal(ownCopy.sortInfo.criteria[0].columnId, ownCopy.columns[1].id)
+  assert.deepEqual(peerCopy.sortInfo.criteria, [])
   const expected = '=SUM(Orders_3[Input])+SUM(Orders_2_2[Input])'
   assert.equal(savedTotals(ownCopy).cell.formula, expected); assert.equal(peerCopy.columns[1].formula, expected)
   assert.equal(next.tables.find(table => table.id === 'peer').columns[1].formula, '=SUM(Orders[Input])+SUM(Orders_2[Input])')
@@ -467,7 +469,7 @@ test('API boundary refusal and explicit command cancellation retain model identi
     assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
     assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
     const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === command) event.cancel = true })
-    try { assert.throws(() => api.executeCommandSync(command, input), /canceled/) } finally { veto.dispose() }
+    try { assert.equal(api.executeCommandSync(command, input), false) } finally { veto.dispose() }
     assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
     assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
   } finally { studio?.dispose(); await server.close() }

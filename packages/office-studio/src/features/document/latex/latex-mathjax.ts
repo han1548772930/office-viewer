@@ -17,10 +17,13 @@ import type { DocumentMathClip, DocumentMathMatrix, DocumentMathPaint, DocumentM
 
 const adaptor = liteAdaptor(), visitor = new SerializedMmlVisitor()
 RegisterHTMLHandler(adaptor)
-const font = new MathJaxNewcmFont()
+class LocalMathFont extends MathJaxNewcmFont {
+  static localDynamicFiles() { return this.dynamicFiles }
+}
+const font = new LocalMathFont()
 // Registration modules supply every local range. Calling setup installs real
 // data; no Promise/CDN loader is used by the synchronous editor layout path.
-for (const range of Object.values(MathJaxNewcmFont.dynamicFiles)) {
+for (const range of Object.values(LocalMathFont.localDynamicFiles())) {
   range.setup(font)
   if (range.failed) throw new Error(`DOC_MATH_FONT_RANGE: 数学字体范围未注册：${range.file}`)
   range.promise = Promise.resolve()
@@ -148,7 +151,10 @@ export function compileDocumentMath(source: string, display = false): DocumentMa
   const input = new TeX<LiteElement, LiteText, LiteDocument>({ packages: ['base', ...DOCUMENT_MATHJAX_PACKAGES.filter(name => name !== 'base')], maxBuffer: 65_536,
     maxMacros: 10_000, maxTemplateSubtitutions: 10_000, tags: 'none', formatError: (jax: TeX<LiteElement, LiteText, LiteDocument>, error: TexError) => {
       const parser = jax.parseOptions.parsers[0], command = parser?.currentCS ?? ''
-      const offset = parser?.string === source ? Math.max(0, Math.min(source.length, parser.i - command.length)) : 0
+      const cursor = parser?.string === source ? Math.max(0, Math.min(source.length, parser.i)) : 0
+      const failedCommand = error.id === 'UndefinedControlSequence' ? /\\[a-zA-Z]+/.exec(error.message)?.[0] : undefined
+      const commandStart = failedCommand ? source.lastIndexOf(failedCommand, cursor) : -1
+      const offset = commandStart >= 0 ? commandStart : Math.max(0, cursor - command.length)
       throw new LatexFormulaError(error.message, offset)
     } })
   const doc = mathjax.document('', { InputJax: input, OutputJax: output }), item = new HTMLMathItem(source, input, display)

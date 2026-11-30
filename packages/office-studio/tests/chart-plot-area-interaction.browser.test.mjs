@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { resolve } from 'node:path'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
 
 // Written only. No Vite server, browser, type check or benchmark ran in this batch.
@@ -11,7 +11,7 @@ let server, browser, page, baseURL
 const errors = [], manual = { left: 0.2, top: 0.22, width: 0.55, height: 0.5 }
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} ≈ ${expected}`)
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-plot-area-interaction.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
@@ -184,6 +184,7 @@ test('plot keyboard edits share history, Delete restores automatic layout, title
   await hitbox().focus(); await hitbox().press('Delete'); const automatic = await waitUpdates(4)
   assert.equal(automatic.charts[0].options.plotArea, undefined); assert.equal(automatic.removals, 0)
   assert.deepEqual(automatic.charts[0].options.titleStyle, before.charts[0].options.titleStyle)
+  await expect(menu().getByRole('switch', { name: '绘图区手动布局', exact: true })).toHaveAttribute('aria-checked', 'false')
   await menu().getByRole('switch', { name: '绘图区手动布局', exact: true }).click()
   await number('宽度').fill('62')
   const old = await number('左侧位置').elementHandle()

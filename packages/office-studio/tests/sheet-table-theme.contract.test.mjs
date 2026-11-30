@@ -1,3 +1,4 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -156,7 +157,7 @@ test('public Worksheet addTableTheme and table builder API register/select once,
     const after = cloneModel(state.model()); assert.equal(state.depth().undo, depth.undo + 1)
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'theme-reopened' }, false)
     assert.deepEqual(reopened.rangeThemes, after.rangeThemes); assert.equal(reopened.tables[0].styleName, themeJSON.name)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
     state.table.addTheme(new api.RangeThemeStyle('table-custom-2', { firstRowStyle: { bg: { rgb: '#000000' } } }))
     assert.equal(state.model().tables[0].styleName, 'table-custom-2'); assert.equal(state.depth().undo, depth.undo + 2)
   } finally { state.studio.dispose() }
@@ -168,7 +169,7 @@ test('overwriting a shared definition has one history entry and undo restores it
     const before = cloneModel(state.model()), depth = state.depth(); state.table.addTheme(themeJSON)
     const after = cloneModel(state.model()); assert.equal(state.depth().undo, depth.undo + 1)
     assert.equal(resolveSheetTableStyle(after.sheets[1], 2, 2, after).fill, '#123456')
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -178,7 +179,7 @@ test('custom deletion restores all dependent tables, definition and removed rule
     const before = cloneModel(state.model()), depth = state.depth(); assert.equal(await state.sheet.removeTableTheme('orders', 'table-custom-1'), true)
     const after = cloneModel(state.model()); assert.equal(state.depth().undo, depth.undo + 1)
     assert.equal(after.tables[1].styleName, 'table-custom-2'); assert.deepEqual(after.sheets[1].rangeThemeRules.map(rule => rule.id), ['kept'])
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 

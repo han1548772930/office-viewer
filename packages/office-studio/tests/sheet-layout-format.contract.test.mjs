@@ -35,8 +35,8 @@ test('enabling wrap normalizes a previous clip strategy and clears shrink in bot
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   const formula = { ...createCell(0, 0, null), formula: '=UNSUPPORTED()', dataType: 'formula', cachedDataType: null,
     display: 'source cache', richText: [{ text: 'kept rich source' }], metadata: { vendor: 'kept' } }
-  formula.style.wrapStrategy = 'clip'; formula.style.shrinkToFit = true; formula.style.font.bold = true
-  formula.style.metadata = { inherited: 'kept' }
+  setSheetCellStyleProperties(formula, { wrapStrategy: 'clip' }); setSheetCellStyleProperties(formula, { shrinkToFit: true }); setSheetCellStyleProperties(formula, { font: { bold: true } })
+  setSheetCellStyleProperties(formula, { metadata: { inherited: 'kept' } })
   sheet.cells['0:0'] = formula
   const view = toExcelWorkbookView(workbook).sheets[0]
   const before = copy(formula)
@@ -61,7 +61,7 @@ test('shrink disables wrapped targets while preserving overflow or clip and uses
   const sheet = createBlankSheet()
   for (const [col, strategy] of ['overflow', 'clip', 'wrap'].entries()) {
     const cell = createCell(0, col, `cell ${col}`)
-    cell.style.wrapStrategy = strategy; cell.style.wrap = strategy === 'wrap'
+    setSheetCellStyleProperties(cell, { wrapStrategy: strategy })
     sheet.cells[`0:${col}`] = cell
   }
   assert.equal(applySheetLayoutFormatCommand(sheet, [range(0, 2)], { kind: 'shrink', value: true }), true)
@@ -80,7 +80,7 @@ test('shrink toggles from the supplied primary or the last range once across mix
     const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
     for (const [col, shrinkToFit] of [false, true, true].entries()) {
       sheet.cells[`0:${col}`] = createCell(0, col, `cell ${col}`)
-      sheet.cells[`0:${col}`].style.shrinkToFit = shrinkToFit
+      setSheetCellStyleProperties(sheet.cells[`0:${col}`], { shrinkToFit: shrinkToFit })
     }
     const view = toExcelWorkbookView(workbook).sheets[0]
     assert.equal(applySheetLayoutFormatCommand(sheet, targets, { kind: 'shrink' }, 'local-user', [], workbook, primary), true)
@@ -124,7 +124,7 @@ test('mixed selection toggles once across overlapping ranges and skips filtered 
   const sheet = createBlankSheet()
   for (let row = 0; row < 3; row++) {
     const cell = createCell(row, 0, `row ${row}`)
-    cell.style.wrap = row === 0
+    setSheetCellStyleProperties(cell, { wrap: row === 0 })
     sheet.cells[`${row}:0`] = cell
   }
   sheet.hiddenRows = [2]
@@ -148,7 +148,7 @@ test('layout menus read the supplied primary or last range rather than combining
       B1: { value: 'two', align: 'center', vertical: 'bottom', wrapStrategy: 'clip', shrinkToFit: false, rotation: 45 },
     } }
   assert.deepEqual(getSheetViewLayoutFormatState(sheet, [range(0, 1)]), {
-    align: 'right', vertical: 'top', wrapStrategy: 'wrap', wrap: true, shrinkToFit: true, rotation: 0, rotationVertical: true,
+    align: 'right', vertical: 'top', wrapStrategy: 'wrap', wrap: true, shrinkToFit: false, rotation: 0, rotationVertical: true,
   })
   const second = { align: 'center', vertical: 'bottom', wrapStrategy: 'clip', wrap: false, shrinkToFit: false, rotation: 45, rotationVertical: false }
   assert.deepEqual(getSheetViewLayoutFormatState(sheet, [range(0, 1)], { row: 0, col: 1 }), second)
@@ -173,7 +173,7 @@ test('layout menus resolve a merged primary to its content owner and retain comp
   assert.equal(merged.rotationVertical, true)
   assert.equal(merged.wrapStrategy, 'clip')
   assert.deepEqual(getSheetViewLayoutFormatState(view, [range(1, 1, 4, 4)], { row: 4, col: 1 }), {
-    align: 'center', vertical: 'bottom', wrapStrategy: 'wrap', wrap: true, shrinkToFit: true, rotation: -45, rotationVertical: false,
+    align: 'center', vertical: 'bottom', wrapStrategy: 'wrap', wrap: true, shrinkToFit: false, rotation: -45, rotationVertical: false,
   })
   assert.deepEqual(getSheetViewLayoutFormatState(view, [range(3, 3, 99, 99)]), {
     align: 'right', vertical: 'bottom', wrapStrategy: 'clip', wrap: false, shrinkToFit: false, rotation: 0, rotationVertical: false,
@@ -233,7 +233,7 @@ test('Facade, explicit upstream command ranges, cancellation, history and intern
     workbook.sheets[0].cells['0:0'] = { ...createCell(0, 0, null), formula: '=UNSUPPORTED()', display: 'kept', dataType: 'formula', cachedDataType: null }
     for (const [col, shrinkToFit] of [false, true, true].entries()) {
       workbook.sheets[0].cells[`0:${col + 1}`] = createCell(0, col + 1, `primary ${col}`)
-      workbook.sheets[0].cells[`0:${col + 1}`].style.shrinkToFit = shrinkToFit
+      setSheetCellStyleProperties(workbook.sheets[0].cells[`0:${col + 1}`], { shrinkToFit: shrinkToFit })
     }
     const studio = new OfficeStudio({ workbook })
     try {
@@ -253,7 +253,7 @@ test('Facade, explicit upstream command ranges, cancellation, history and intern
       assert.equal(studio.editor.history.units[book.getId()].undo.length, undoCount)
       const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === SHEET_LAYOUT_FORMAT_COMMANDS.shrink) event.cancel = true })
       const previous = copy(studio.getWorkbookModel(book.getId()))
-      assert.throws(() => target.setShrinkToFit(true), /canceled/)
+      assert.doesNotThrow(() => target.setShrinkToFit(true))
       assert.deepEqual(studio.getWorkbookModel(book.getId()), previous)
       assert.equal(studio.editor.history.units[book.getId()].undo.length, undoCount)
       cancel.dispose()

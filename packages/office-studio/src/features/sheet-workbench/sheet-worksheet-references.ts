@@ -140,7 +140,7 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
       if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange)
       if (cell.hyperlink) cell.hyperlink = rewriteLink(cell.hyperlink) ?? null
       if (cell.richText) cell.richText = cell.richText.map(run => {
-        if (!run.hyperlink) return run
+        if (typeof run.hyperlink !== 'string' || !run.hyperlink) return run
         const hyperlink = rewriteLink(run.hyperlink)
         if (hyperlink !== undefined) return { ...run, hyperlink }
         const { hyperlink: _removed, ...plain } = run

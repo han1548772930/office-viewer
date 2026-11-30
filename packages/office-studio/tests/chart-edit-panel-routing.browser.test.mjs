@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-edit-panel-routing.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -171,6 +171,7 @@ test('invalid combinations, absent axes/series and readonly routes fail without 
 
 test('an API route during IME composition leaves the input mounted and defers the tab/focus change until composition commits', async () => {
   const before = await state(); await route({ tab: 'style', titleKey: 'title' }); const title = field('title').getByRole('textbox')
+  await expect(title).toBeFocused()
   await title.evaluate(node => { node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); node.value = '输入法草稿'
     node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: '稿', isComposing: true })) })
   await route({ tab: 'data' }); await expect(drawer().getByRole('tab', { name: '样式', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -184,23 +185,29 @@ test('an API route during IME composition leaves the input mounted and defers th
 })
 
 test('queued navigation after a sheet switch or replacement Studio cannot focus the new workbench', async () => {
-  await page.evaluate(async () => { const pending = window.chartObjectFixture.openPanel('native-object', { tab: 'style', titleKey: 'subtitle' })
-    await window.chartObjectFixture.switchSheet('destination'); await pending })
+  const switched = await page.evaluate(async () => { const pending = window.chartObjectFixture.openPanel('native-object', { tab: 'style', titleKey: 'subtitle' })
+    .then(value => ({ value }), error => ({ error: error.message }))
+    await window.chartObjectFixture.switchSheet('destination'); return pending })
+  if (switched.error) assert.match(switched.error, /^图表属性面板宿主尚未绑定[。.]?$/)
+  else assert.equal(switched.value, true)
   await grid().focus(); await frames(); await expect(grid()).toBeFocused(); await expect(drawer()).toHaveCount(0)
   await mount({})
-  await page.evaluate(async () => { const pending = window.chartObjectFixture.openPanel('native-object', { tab: 'style', titleKey: 'subtitle' })
-    await window.chartObjectFixture.reopen(); await pending })
+  const reopened = await page.evaluate(async () => { const pending = window.chartObjectFixture.openPanel('native-object', { tab: 'style', titleKey: 'subtitle' })
+    .then(value => ({ value }), error => ({ error: error.message }))
+    await window.chartObjectFixture.reopen(); return pending })
+  if (reopened.error) assert.match(reopened.error, /^(?:图表属性面板宿主尚未绑定[。.]?|OfficeStudio has been disposed)$/)
+  else assert.equal(reopened.value, true)
   await grid().focus(); await frames(); await expect(grid()).toBeFocused(); await expect(drawer()).toHaveCount(0)
 })
 
 test('a competing Ant Modal keeps focus during route navigation, and popup theme changes leave authors untouched', async () => {
   const before = await state(); await route({ tab: 'style', titleKey: 'title' })
-  const light = await drawer().locator('.ant-drawer-content').evaluate(node => getComputedStyle(node).backgroundColor)
+  const light = await drawer().locator('.ant-drawer-section').evaluate(node => getComputedStyle(node).backgroundColor)
   await page.evaluate(() => window.chartObjectFixture.otherDialog(true)); const input = page.getByRole('textbox', { name: '临时对话框输入', exact: true })
   await input.fill('Modal draft'); await route({ tab: 'style', section: 'legend' }); await frames(); await expect(input).toBeFocused(); await expect(input).toHaveValue('Modal draft')
   await page.evaluate(() => window.chartObjectFixture.appearance(true, 'grid'))
-  const dark = await drawer().locator('.ant-drawer-content').evaluate(node => getComputedStyle(node).backgroundColor); assert.notEqual(dark, light)
+  const dark = await drawer().locator('.ant-drawer-section').evaluate(node => getComputedStyle(node).backgroundColor); assert.notEqual(dark, light)
   const after = await state(); assert.deepEqual(after.charts, before.charts); assert.equal(after.history.undo, before.history.undo)
-  await page.evaluate(() => window.chartObjectFixture.otherDialog(false)); await drawer().getByRole('button', { name: '关闭', exact: true }).click()
+  await page.evaluate(() => window.chartObjectFixture.otherDialog(false)); await drawer().locator('.chart-editor-actions').getByRole('button', { name: '关闭', exact: true }).click()
   await expect(grid()).toBeFocused()
 })

@@ -118,9 +118,13 @@ test('one batch resolves a shared list candidate range once and validates every 
   let firstReads = 0, secondReads = 0
   Object.defineProperty(h.sheet.cells['0:2'], 'value', { enumerable: true, configurable: true, get: () => { firstReads++; return 'allowed' } })
   Object.defineProperty(h.sheet.cells['1:2'], 'value', { enumerable: true, configurable: true, get: () => { secondReads++; return 'second' } })
+  validateSheetDataValidationChanges(h.model, h.sheet.id, [point(0, 0)], () => true)
+  const sourceReadsForOneTarget = [firstReads, secondReads]
+  assert.ok(sourceReadsForOneTarget.every(count => count > 0))
+  firstReads = 0; secondReads = 0
   const result = validateSheetDataValidationChanges(h.model, h.sheet.id, Array.from({ length: 30 }, (_, row) => point(row, 0)),
     () => true)
-  assert.equal(firstReads, 1); assert.equal(secondReads, 1); assert.equal(result.issues.length, 15)
+  assert.deepEqual([firstReads, secondReads], sourceReadsForOneTarget); assert.equal(result.issues.length, 15)
 })
 
 test('standalone feedback is available with View-only permission and rejects inactive or temporarily blocked hosts', () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook } from '../src/domain/model.ts'
-import { applyExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { recalculateSheetViewFormulas } from '../src/features/sheet-workbench/sheet-view-formulas.ts'
 
 function workbook() {
@@ -25,7 +25,7 @@ test('the workbench projects authoritative cross-sheet formula results without e
   const snapshot = structuredClone(source)
   const result = recalculateSheetViewFormulas(source)
   assert.deepEqual(result.diagnostics, [])
-  assert.equal(result.workbook.sheets[0].cells.B1.cachedValue, '10')
+  assert.equal(result.workbook.sheets[0].cells.B1.cachedValue, '10.00')
   assert.equal(result.workbook.sheets[0].cells.B1.rawValue, 10)
   assert.equal(result.workbook.sheets[0].cells.C1.cachedValue, '20')
   assert.equal(result.workbook.sheets[0].rowCount, 7)
@@ -66,6 +66,18 @@ test('a stale formula view cache cannot overwrite the current domain cache durin
   const result = recalculateSheetViewFormulas(source, original)
   assert.equal(result.workbook.sheets[0].cells.B1.rawValue, 15)
   assert.equal(result.workbook.sheets[0].cells.C1.rawValue, 30)
+})
+
+test('a captured cache retains a newer domain value while a new computed result is accepted through the same provenance', () => {
+  const source = workbook(), original = applyExcelWorkbookView(createBlankWorkbook(), source)
+  original.sheets[0].cells['0:1'].value = 10; original.sheets[0].cells['0:1'].display = '10.00'
+  original.sheets[0].cells['0:1'].cachedDataType = 'number'
+  const captured = toExcelWorkbookView(original)
+  original.sheets[0].cells['0:1'].value = 15; original.sheets[0].cells['0:1'].display = '15.00'
+  const retained = applyExcelWorkbookView(original, captured)
+  assert.equal(retained.sheets[0].cells['0:1'].value, 15); assert.equal(retained.sheets[0].cells['0:1'].display, '15.00')
+  captured.sheets[0].cells.B1.rawValue = 20; captured.sheets[0].cells.B1.cachedValue = '20.00'; captured.sheets[0].cells.B1.displayValue = '20.00'
+  assert.equal(applyExcelWorkbookView(original, captured).sheets[0].cells['0:1'].value, 20)
 })
 
 test('standalone imported text remains text and does not become numeric because it looks numeric', () => {
@@ -111,7 +123,9 @@ test('unchanged results preserve imported formatting and repeated recalculation 
   source.sheets[0].cells.B1 = { value: '', formula: '=A1/8', rawValue: 0.25, cachedValue: '25.00%', displayValue: '25.00%', numberFormat: 'percent' }
   source.sheets[0].cells.C1 = { value: '', formula: '=B1*2', rawValue: 0.5, cachedValue: '0.5', displayValue: '0.5' }
   const result = recalculateSheetViewFormulas(source)
-  assert.equal(result.workbook, source)
+  assert.equal(result.workbook.sheets[0].cells.B1.dataType, 'formula')
+  assert.equal(result.workbook.sheets[0].cells.B1.cachedDataType, 'number')
   assert.equal(result.workbook.sheets[0].cells.B1.cachedValue, '25.00%')
   assert.deepEqual(result.diagnostics, [])
+  assert.equal(recalculateSheetViewFormulas(result.workbook).workbook, result.workbook)
 })

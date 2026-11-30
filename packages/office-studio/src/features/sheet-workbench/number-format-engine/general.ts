@@ -74,7 +74,7 @@ function getShortestExp(number: number, exponent: number, locale: LocaleData): A
 
 export function general(
     output: Array<string | number>,
-    part: Partial<ParsedFormatSection>,
+    _part: Partial<ParsedFormatSection>,
     value: number | string,
     locale: LocaleData,
     decimalValue: IDecimalValue | null = null

@@ -25,7 +25,7 @@ function render(item: SheetFindMatch, index: number) {
   return h(Button, {
     type: 'text', block: true, size: 'small', title: text, class: 'sheet-find-result',
     'aria-label': [address, text].filter(Boolean).join(' '), 'aria-current': selected ? 'true' : undefined,
-    'data-find-index': index, tabIndex: index === focused.value ? 0 : -1,
+    'data-find-index': String(index), tabIndex: index === focused.value ? 0 : -1,
     onFocus: () => { focused.value = index },
     onClick: () => { if (props.matches[index] === item) emit('locate', index, item) },
   }, () => [h('strong', address), h('span', text)])

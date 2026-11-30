@@ -2,6 +2,7 @@ import { createCell } from '../../src/domain/model.ts'
 import { updateSlicerPresentation } from '../../src/features/slicer/slicer-engine.ts'
 import { patchTimelineSettings } from '../../src/features/slicer/timeline-settings.ts'
 import { setTimelineDateCondition, setTimelineDateRange } from '../../src/features/slicer/timeline-filter.ts'
+import { synchronizeLinkedPivotChartReports } from '../../src/features/pivot/services/pivot-chart-report-lifecycle.ts'
 import { timelineFilterWorkbook, timelineFirst, timelineViews } from './timeline-filter-fixture.mjs'
 
 export const timelineUiIds = { primary: 'timeline-primary', shared: 'timeline-copy', slicer: 'timeline-mixed-slicer',
@@ -10,6 +11,7 @@ export const timelineUiIds = { primary: 'timeline-primary', shared: 'timeline-co
 /** Real original date records, raw colliders, cached Date, shared views and all reports. No checks have run. */
 export function timelineSettingsUiWorkbook(options = {}) {
   const workbook = timelineFilterWorkbook(options), first = timelineFirst(workbook), views = timelineViews(workbook)
+  workbook.calculationMode = 'manual'
   workbook.activeSheetId = timelineUiIds.host
   views.forEach((view, index) => {
     updateSlicerPresentation(view, { layout: { left: 120, top: 200 + index * 220, width: 500, height: 180 } }, workbook)
@@ -34,9 +36,10 @@ export function timelineSettingsUiWorkbook(options = {}) {
     patchTimelineSettings(workbook, primary, { scrollPosition: 60.125 })
   }
   if (options.noDates) for (let row = 3; row <= 13; row += 1) source.cells[`${row}:4`] = createCell(row, 4, row)
-  if (options.hiddenSource) source.worksheetProtection = { id: 'timeline-hidden-source', ownerUserId: 'owner', allowedUserIds: [],
+  if (options.hiddenSource) source.worksheetProtection = { id: 'timeline-hidden-source', permissionId: 'timeline-hidden-permission', unitType: 'worksheet', ownerUserId: 'owner', allowedUserIds: [],
     editState: 'onlyMe', viewState: 'noOneElseCanView' }
   if (options.readonly) workbook.sheets.find(sheet => sheet.id === timelineUiIds.host).worksheetProtection = {
-    id: 'timeline-ui-readonly', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
+    id: 'timeline-ui-readonly', permissionId: 'timeline-ui-readonly-permission', unitType: 'worksheet', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
+  synchronizeLinkedPivotChartReports(workbook, workbook)
   return workbook
 }

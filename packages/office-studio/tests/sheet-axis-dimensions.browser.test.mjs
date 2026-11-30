@@ -5,7 +5,9 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-axis-dimensions-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>行列尺寸</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>行列尺寸</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -18,8 +20,9 @@ import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/sprea
 const copy = value => JSON.parse(JSON.stringify(value))
 const original = createBlankWorkbook(); original.id = 'axis-fixture'; original.name = '行列尺寸'; original.calculationMode = 'manual'
 original.sheets[0].defaultColumnWidth = 90; original.sheets[0].defaultRowHeight = 26
-original.sheets[0].cells['1:0'] = createCell(1, 0, '第一行\\n第二行\\n第三行')
+original.sheets[0].cells['1:0'] = createCell(1, 0, ['第一行', '第二行', '第三行'].join(String.fromCharCode(10)))
 original.sheets[0].cells['1:0'].style.wrap = true
+original.sheets[0].cells['1:0'].authoredStyle = { wrap: true, wrapStrategy: 'wrap' }
 const studio = new OfficeStudio({ workbook: original }), api = FOffice.newAPI(studio)
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(original)
@@ -45,8 +48,8 @@ window.axisFixture = {
     const bounds = element.getBoundingClientRect(), geometry = new SpreadsheetGeometry(view.value.sheets[0])
     const viewport = { width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: view.value.sheets[0].zoom ?? 1 }
     const rect = geometry.cellRect(axis === 'row' ? index : 0, axis === 'column' ? index : 0, viewport)
-    return axis === 'row' ? { x: bounds.left + 20, y: bounds.top + rect.y + (edge ? rect.height : rect.height / 2) }
-      : { x: bounds.left + rect.x + (edge ? rect.width : rect.width / 2), y: bounds.top + 13 }
+    return axis === 'row' ? { x: bounds.left + 20, y: bounds.top + rect.y + (edge ? rect.height - 1 : rect.height / 2) }
+      : { x: bounds.left + rect.x + (edge ? rect.width - 1 : rect.width / 2), y: bounds.top + 13 }
   },
 }
 createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
@@ -61,23 +64,23 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-axis-dimensions', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-axis-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const dialog = name => page.getByRole('dialog', { name, exact: true })
@@ -98,14 +101,14 @@ test('row height dialog preserves the header target, fractional size, shared und
   await select('D7'); await axisMenu('row', 2, '行高')
   await expect(dialog('行高')).toBeVisible(); const input = dialog('行高').getByRole('spinbutton')
   await expect(input).toBeFocused(); assert.equal((await history()).undo, 0)
-  await input.fill('31.125'); await dialog('行高').getByRole('button', { name: '确定', exact: true }).click()
+  await input.fill('31.125'); await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   await expect(dialog('行高')).toBeHidden(); await expect(grid()).toBeFocused()
   assert.equal(await height(2), 31.125); assert.equal(await height(6), 26); assert.equal((await history()).undo, 1)
   const saved = await page.evaluate(() => window.axisFixture.save())
-  const reopened = await page.evaluate(value => window.axisFixture.reopen(value), saved)
-  assert.equal(reopened.sheets[0].rowHeightSpans.find(span => span.start <= 2 && span.end >= 2).value, 31.125)
   await grid().press('Control+z'); assert.equal(await height(2), 26)
   await grid().press('Control+y'); assert.equal(await height(2), 31.125)
+  const reopened = await page.evaluate(value => window.axisFixture.reopen(value), saved)
+  assert.equal(reopened.sheets[0].rowHeightSpans.find(span => span.start <= 2 && span.end >= 2).value, 31.125)
 })
 
 test('manual column widths above the previous UI limit remain editable in dark grid Ribbon', async () => {
@@ -126,11 +129,11 @@ test('composition Enter does not confirm a dimension until composition ends', as
 })
 
 test('cancel and stale model revisions preserve the dialog or Canvas focus without applying dimensions', async () => {
-  await axisMenu('row', 2, '行高'); await dialog('行高').getByRole('button', { name: '取消', exact: true }).click()
+  await axisMenu('row', 2, '行高'); await dialog('行高').getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(dialog('行高')).toBeHidden(); await expect(grid()).toBeFocused(); assert.equal((await history()).undo, 0)
   await axisMenu('row', 2, '行高'); await dialog('行高').getByRole('spinbutton').fill('45')
   await page.evaluate(() => window.axisFixture.change())
-  await dialog('行高').getByRole('button', { name: '确定', exact: true }).click()
+  await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   await expect(dialog('行高')).toBeVisible(); await expect(dialog('行高')).toContainText('已更改')
   assert.equal(await height(2), 26); assert.equal((await history()).undo, 1)
 })
@@ -138,9 +141,9 @@ test('cancel and stale model revisions preserve the dialog or Canvas focus witho
 test('double-clicking a row boundary applies natural multiline height and later forced sizes stay manual', async () => {
   const point = await page.evaluate(() => window.axisFixture.point('row', 1, true))
   await page.mouse.dblclick(point.x, point.y)
-  assert.ok(await height(1) > 26); assert.equal(await page.evaluate(() => window.axisFixture.automatic(1)), true)
+  await expect.poll(() => height(1)).toBeGreaterThan(26); assert.equal(await page.evaluate(() => window.axisFixture.automatic(1)), true)
   await axisMenu('row', 1, '行高'); await dialog('行高').getByRole('spinbutton').fill('30.5')
-  await dialog('行高').getByRole('button', { name: '确定', exact: true }).click()
+  await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   assert.equal(await height(1), 30.5); assert.equal(await page.evaluate(() => window.axisFixture.automatic(1)), false)
 })
 
@@ -164,7 +167,7 @@ test('lost pointer capture cancels a resize preview without committing a history
 test('standalone dimensions use the same sparse model and one emitted workbook update', async () => {
   await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
   await axisMenu('row', 4, '行高'); await dialog('行高').getByRole('spinbutton').fill('0')
-  await dialog('行高').getByRole('button', { name: '确定', exact: true }).click()
+  await dialog('行高').getByRole('button', { name: /^确\s*定$/ }).click()
   await expect(dialog('行高')).toBeHidden(); await expect(grid()).toBeFocused()
   assert.equal(await height(4), 0); assert.equal((await history()).emits, 1)
 })

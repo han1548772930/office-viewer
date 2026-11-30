@@ -1,5 +1,5 @@
 import type { ChartAxisOptions, ChartAxisPointerOptions, ChartModel, ChartImageResource, ChartPlotAreaOptions, ChartParetoBarStyleOptions, ChartParetoLineStyleOptions, ChartSemanticOptions, ChartAreaLineStyle, ChartInvalidValueStrategy, ChartSeriesOptions, ChartSeriesSelector, ChartWaterfallConnectorOptions, ChartWaterfallSeriesStyle, ChartWaterfallStackType, ChartBubbleMappingOptions, ChartCandlestickCloseMarkerOptions, ChartCandlestickHighLowLineOptions, ChartCandlestickMappingOptions, ChartCandlestickStateStyleOptions, ChartTreemapOptions, ChartTreemapLabelOptions, ChartSunburstLabelOptions, ChartSunburstCenterLabelOptions, ChartChordMapping, ChartChordLayoutOptions, ChartChordNodeOptions, ChartChordLabelOptions, ChartChordRibbonOptions, ChartChordEmphasisOptions, ChartTrendlineOptions, ChartErrorBarOptions, ChartGaugeOptions, ChartGaugeMode, ChartGaugeScaleOptions, ChartGaugeAnglesOptions, ChartGaugeRangeOptions, ChartGaugeAxisLineOptions, ChartGaugeAxisTickOptions, ChartGaugeSplitLineOptions, ChartGaugeAxisLabelOptions, ChartGaugePointerOptions, ChartGaugeAnchorOptions, ChartGaugeProgressOptions, ChartGaugeTitleOptions, ChartGaugeDetailOptions, ChartGaugeNullablePatch, ChartGaugeTicksPatch, ChartNullablePatch, ChartRadarOptions, ChartRadarShape, ChartWordCloudShape, ChartPointShape, ChartRelationLayout, ChartRelationForceOptions, ChartRadarAxisLabelOptions, ChartType } from '../domain/model'
-import { cloneChartOptions, mergeChartOptions } from '../features/charts/chart-options'
+import { cloneChartOptions, cloneOptionValue, mergeChartOptions, validateChartOptions } from '../features/charts/chart-options'
 import { CHART_INVALID_VALUE_STRATEGY_DEFAULT, chartAreaLineStylePatch, chartAreaLineStyleValue, chartInvalidValueStrategyValue, resolveChartAreaLineStyle } from '../features/charts/chart-line-and-area'
 import { resolveChartType } from '../features/charts/chart-catalog'
 import { convertChartType } from '../features/charts/chart-type-conversion'
@@ -328,6 +328,11 @@ export type ChartStylePatch = Partial<ChartStyleModel>
 export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleModel> {
   protected abstract model(): T
   abstract update(info: ChartStylePatch): Promise<this>
+  async setValueFields(fields: readonly number[]): Promise<this> {
+    const values = [...fields]
+    for (const field of values) validateChartSeriesField(field)
+    return this.update({ valueFields: values })
+  }
   getType(): ChartType { return this.model().type }
   protected chartOptions(): ChartSemanticOptions { return cloneChartOptions(this.model().options) ?? {} }
   getAreaLineStyle(): ChartAreaLineStyle { return resolveChartAreaLineStyle(this.model()) }
@@ -338,7 +343,10 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
   async setSubtitle(subtitle: ChartSubtitleSpec | undefined): Promise<this> { const patch = chartTitlePatch(subtitle, 'subtitle'); return Object.keys(patch).length ? this.update(patch) : this }
   async clearSubtitle(): Promise<this> { return this.setSubtitle(undefined) }
   async setPalette(palette: readonly string[]): Promise<this> { return this.update({ palette: [...palette] }) }
-  protected async updateChartOptions(options: ChartSemanticOptions): Promise<this> { return this.update({ options: cloneChartOptions(options) }) }
+  protected async updateChartOptions(options: ChartSemanticOptions): Promise<this> {
+    validateChartOptions(options, { partial: true })
+    return this.update({ options: cloneOptionValue(options) as ChartSemanticOptions })
+  }
   async setOption<K extends keyof ChartSemanticOptions>(key: K, value: ChartSemanticOptions[K]): Promise<this> { return this.updateChartOptions(chartOptionPatch(key, value)) }
   async setAreaLineStyle(value: ChartAreaLineStyle): Promise<this> { return this.updateChartOptions(chartAreaLineStylePatch(this.model().type, chartAreaLineStyleValue(value))) }
   async clearAreaLineStyle(): Promise<this> { return this.updateChartOptions(chartAreaLineStylePatch(this.model().type, undefined)) }
@@ -589,7 +597,8 @@ export abstract class ChartStyleFacade<T extends ChartStyleModel = ChartStyleMod
 function chartOptionPatch<K extends keyof ChartSemanticOptions>(key: K, value: ChartSemanticOptions[K]): ChartSemanticOptions {
   const patch: ChartSemanticOptions = {}
   Object.assign(patch, { [key]: value })
-  return cloneChartOptions(patch)!
+  validateChartOptions(patch, { partial: true })
+  return cloneOptionValue(patch) as ChartSemanticOptions
 }
 function validateChartSeriesField(field: number): void { if (!Number.isSafeInteger(field) || field < 0) throw new RangeError('图表系列字段须为非负安全整数。') }
 function validateChartAutomaticGradientValue(value: boolean): void { if (typeof value !== 'boolean') throw new TypeError('自动渐变设置须为布尔值。') }

@@ -4,6 +4,7 @@ import { drawingAffineBounds, drawingAffineFromFrame, multiplyDrawingAffine, nor
   type DrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, type SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
+import { sheetImageProjectAnchor } from '../sheet-images/sheet-image-placement.ts'
 
 export type SlicerDrawing = NonNullable<SlicerModel['drawing']>
 export type SlicerAnchorType = SlicerDrawing['anchorType']
@@ -35,13 +36,14 @@ export function resolveSlicerAnchorBounds(model: SlicerModel, geometry: SlicerAx
   }
   const drawing = model.drawing
   if (!drawing || drawing.anchorType === 'none') return { ...absolute }
-  const left = GRID_HEADER_WIDTH + geometry.columns.offset(drawing.from.column) + drawing.from.offsetX
-  const top = GRID_HEADER_HEIGHT + geometry.rows.offset(drawing.from.row) + drawing.from.offsetY
+  const origin = sheetImageProjectAnchor(geometry, drawing.from), end = sheetImageProjectAnchor(geometry, drawing.to)
+  const left = GRID_HEADER_WIDTH + origin.left
+  const top = GRID_HEADER_HEIGHT + origin.top
   if (drawing.anchorType === 'position') return { ...absolute, left, top }
   return {
     left, top,
-    width: Math.max(0, GRID_HEADER_WIDTH + geometry.columns.offset(drawing.to.column) + drawing.to.offsetX - left),
-    height: Math.max(0, GRID_HEADER_HEIGHT + geometry.rows.offset(drawing.to.row) + drawing.to.offsetY - top),
+    width: Math.max(0, end.left - origin.left),
+    height: Math.max(0, end.top - origin.top),
   }
 }
 

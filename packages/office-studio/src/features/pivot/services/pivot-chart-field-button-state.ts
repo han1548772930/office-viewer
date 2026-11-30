@@ -47,7 +47,7 @@ export function pivotChartFieldButtonSections(config: PivotChartFieldsConfig): P
 }
 
 export function pivotChartFieldButtonsFacade(target: PivotChartFieldButtonsTarget): FSheetPivotChart {
-  const pivot = new FOffice(target.studio).getWorkbook(target.unitId)?.getSheetBySheetId(target.sheetId)?.getPivotChartByChartId(target.chartId)
+  const pivot = FOffice.newAPI(target.studio).getWorkbook(target.unitId)?.getSheetBySheetId(target.sheetId)?.getPivotChart(target.chartId)
   if (!pivot || pivot.getSubUnitId() !== target.sheetId) throw new Error('透视图已经不在原工作表中。')
   return pivot
 }

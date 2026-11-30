@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Form, FormItem, Input, InputNumber, Modal, Select, Switch, theme } from 'antdv-next'
+import { Form, FormItem, InputNumber, Modal, Select, Switch, theme , TextArea } from 'antdv-next'
 import type { DocumentCodeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredCodeLanguageOptions } from '../../features/document/code-blocks/document-code-languages'
 import { documentCodeFontFamilyOptions } from '../../features/document/code-blocks/document-code-fonts'
@@ -60,14 +60,14 @@ function guardKey(event: KeyboardEvent) {
     :focus-trigger-after-close="false" destroy-on-hidden
     :after-close="() => emit('closed')" :after-open-change="afterOpenChange"
     @ok="apply" @cancel="() => { if (!composing) emit('update:open', false) }">
-    <Form layout="vertical" class="code-block-panel" :style="{ '--code-panel-color': token.colorTextSecondary }"
+    <Form :model="{ language, fontFamily, lineNumbers, tabSize, wrap, source }" layout="vertical" class="code-block-panel" :style="{ '--code-panel-color': token.colorTextSecondary }"
       @compositionstart="composing = true" @compositionend="composing = false" @keydown.capture="guardKey">
-      <FormItem :label="t('document.code-block.language')"><Select ref="languageSelect" v-model:value="language" :options="languages" :aria-label="t('document.code-block.language-label')" show-search option-filter-prop="label" /></FormItem>
-      <FormItem label="等宽字体"><Select ref="fontSelect" v-model:value="fontFamily" :options="fonts" show-search option-filter-prop="label" aria-label="代码块等宽字体" /></FormItem>
+      <FormItem name="language" :label="t('document.code-block.language-label')"><Select ref="languageSelect" v-model:value="language" :options="languages" :aria-label="t('document.code-block.language-label')" show-search option-filter-prop="label" /></FormItem>
+      <FormItem name="fontFamily" label="代码块等宽字体"><Select ref="fontSelect" v-model:value="fontFamily" :options="fonts" show-search option-filter-prop="label" aria-label="代码块等宽字体" /></FormItem>
       <FormItem class="code-block-panel__toggle" :label="t('document.code-block.line-numbers')"><Switch v-model:checked="lineNumbers" :aria-label="t('document.code-block.show-line-numbers')" /></FormItem>
       <FormItem label="缩进空格数"><InputNumber ref="indentationInput" v-model:value="tabSize" :min="1" :max="16" :precision="0" aria-label="代码块缩进空格数" /></FormItem>
       <FormItem class="code-block-panel__toggle" label="自动换行"><Switch v-model:checked="wrap" aria-label="代码块自动换行" /></FormItem>
-      <FormItem :label="t('document.code-block.source')"><Input.TextArea v-model:value="source" :aria-label="t('document.code-block.source')" :auto-size="{ minRows: 10, maxRows: 24 }" spellcheck="false" /></FormItem>
+      <FormItem :label="t('document.code-block.source')"><TextArea v-model:value="source" :aria-label="t('document.code-block.source')" :auto-size="{ minRows: 10, maxRows: 24 }" spellcheck="false" /></FormItem>
     </Form>
   </Modal>
 </template>

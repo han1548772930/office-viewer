@@ -16,7 +16,7 @@
         { "weight": null, "keys": [2, 3] },
         { "weight": 2, "keys": [null, null] }
       ],
-      "values": [19, -3, 22, 22, 11, 4, 7, 7],
+      "values": [19, -3, 22, 22, 7, 4, 3, 3],
       "indices": [4, 2, 4294967295, 2, 2, 2, 0, 3, 3, 3, 4294967295, 0, 0, 0, 2, 1, 1, 1, 2, 0],
       "validSampleCount": 8,
       "available": true

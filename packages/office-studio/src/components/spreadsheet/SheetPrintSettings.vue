@@ -88,7 +88,7 @@ function footer(key: keyof SheetPrintRenderConfig['headerFooterSetting'], value:
         <FormItem label="预设页眉页脚"><Select mode="multiple" :value="render.headerFooter" :options="[{value:'PageSize',label:'页码'},{value:'WorkbookTitle',label:'工作簿标题'},{value:'WorksheetTitle',label:'工作表名称'},{value:'Date',label:'当前日期'},{value:'Time',label:'当前时间'}]" @change="setRender('headerFooter', $event)" /></FormItem>
         <FormItem><Checkbox :checked="render.isCustomHeaderFooter" @change="setRender('isCustomHeaderFooter', $event.target.checked)">使用自定义页眉页脚</Checkbox></FormItem>
         <template v-if="render.isCustomHeaderFooter">
-          <FormItem v-for="field in headerFields" :key="field.value" :label="field.label"><Input.TextArea :value="render.headerFooterSetting[field.value]" :rows="2" @focus="footerTarget = field.value" @update:value="footer(field.value, $event)" /></FormItem>
+          <FormItem v-for="field in headerFields" :key="field.value" :label="field.label"><Input.TextArea :value="render.headerFooterSetting[field.value]" :rows="2" @focus="footerTarget = field.value" @update:value="footer(field.value, String($event ?? ''))" /></FormItem>
           <FormItem label="插入字段至"><Select v-model:value="footerTarget" :options="headerFields" /></FormItem>
           <FormItem label="动态字段"><Select placeholder="选择字段" :options="symbolOptions" :value="undefined" @select="footer(footerTarget, render.headerFooterSetting[footerTarget] + $event)" /></FormItem>
         </template>

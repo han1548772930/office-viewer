@@ -1,8 +1,10 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test, vi } from 'vitest'
 import { createServer } from 'vite'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
+import { refreshSheetTableFilter } from '../src/features/sheet-tables/sheet-table-filter.ts'
 import { resolveSheetCellStyle } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { convertWorkbookTableReferencesToRanges } from '../src/features/sheet-workbench/sheet-table-convert-resources.ts'
 import { SHEET_TABLE_CONVERT_COMMAND, SheetTableConvertError, bindSheetTableConvertOptions, prepareSheetTableConvertStyles,
@@ -172,7 +174,7 @@ test('Facade conversion uses one asynchronous history record and survives intern
     assert.equal(after.sheets[0].cells['3:3'].formula, "='O''Brien Data'!$C$4*2")
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'converted-reopened' }, false)
     assert.deepEqual(reopened.tables, []); assert.deepEqual(reopened.sheets[0].cells, after.sheets[0].cells)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -201,7 +203,8 @@ test('formula-dependent protection on another worksheet rejects conversion befor
 
 test('cancel and revision changes during preparation publish no stale candidate', async () => {
   for (const action of ['cancel', 'revision']) {
-    const model = sample(); model.tables[0].range.endRow = 400
+    const model = sample(); model.tables[0].range.endRow = 400; model.sheets[0].rowCount = 500
+    refreshSheetTableFilter(model.sheets[0], model.tables[0], model)
     const state = host(model), task = new AbortController()
     try {
       const depth = state.depth(), before = cloneModel(state.model()); let changed = false

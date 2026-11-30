@@ -67,14 +67,15 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
       }
       if (typeof properties.instruction !== 'string' || !properties.instruction.trim()) throw new TypeError('文档字段必须包含指令。')
       const field = typeof properties.fieldType === 'string' ? properties.fieldType.toUpperCase() : properties.instruction.trim().split(/\s+/)[0]!.toUpperCase()
+      const retainedMetadata = documentBodySourceMetadata(documentBodyOfficeSource(raw, '字段').metadata, '字段', ['univerBodyFieldSource'])
       setDocumentTextFields(first.block, [...documentTextFields(first.block), { id, field, instruction: properties.instruction, startOffset, endOffset,
         ...(startNoteReferenceCount === undefined ? {} : { startNoteReferenceCount }), ...(endNoteReferenceCount === undefined ? {} : { endNoteReferenceCount }),
         ...(first !== last ? { endBlockId: last!.block.id } : {}),
         ...(typeof properties.cachedResult === 'string' ? { cachedResult: properties.cachedResult } : {}), locked: bodyBoolean(properties.locked),
         containsNestedFields: documentBodyArray(body.customRanges, 'customRanges').some(other => other.rangeType === 1 && other.rangeId !== id
           && typeof other.startIndex === 'number' && typeof other.endIndex === 'number' && other.startIndex > start && other.endIndex < inclusiveEnd),
-        metadata: { ...documentBodySourceMetadata(documentBodyOfficeSource(raw, '字段').metadata, '字段', ['univerBodyFieldSource']),
-          univerBodyFieldSource: cloneModel(raw), source: { properties: cloneModel(properties),
+        metadata: { ...retainedMetadata,
+          univerBodyFieldSource: cloneModel(raw), source: retainedMetadata.source ?? { properties: cloneModel(properties),
           ...(properties.instructionParts === undefined ? {} : { instructionParts: cloneModel(properties.instructionParts) }),
           ...(properties.instructionTextRuns === undefined ? {} : { instructionTextRuns: cloneModel(properties.instructionTextRuns) }) } } }])
       modeledRangeIds.add(id)
@@ -141,7 +142,7 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
     if (control.parentId) continue
     const own = bodyRecord(control.metadata?.univerBodySdtSource), containing = controls.filter(parent => {
       const raw = bodyRecord(parent.metadata?.univerBodySdtSource)
-      return parent !== control && ['group', 'repeatingSection', 'repeatingSectionItem'].includes(parent.type)
+      return parent !== control && ['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(parent.type)
         && typeof raw.startIndex === 'number' && typeof raw.endIndex === 'number'
         && typeof own.startIndex === 'number' && typeof own.endIndex === 'number' && raw.startIndex <= own.startIndex && raw.endIndex >= own.endIndex
         && (raw.startIndex < own.startIndex || raw.endIndex > own.endIndex)
@@ -152,7 +153,7 @@ export function applyDocumentBodyRanges(value: unknown, positions: readonly Docu
   for (const control of controls) if (control.parentId) {
     const parent = controls.find(parent => parent.id === control.parentId), own = bodyRecord(control.metadata?.univerBodySdtSource)
     const ancestor = bodyRecord(parent?.metadata?.univerBodySdtSource), seen = new Set([control.id])
-    if (!parent || !['group', 'repeatingSection', 'repeatingSectionItem'].includes(parent.type)
+    if (!parent || !['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(parent.type)
       || Number(ancestor.startIndex) > Number(own.startIndex) || Number(ancestor.endIndex) < Number(own.endIndex)) throw new RangeError('内容控件父身份不包含其真实公开范围。')
     let current: DocumentContentControl | undefined = control
     while (current?.parentId) {

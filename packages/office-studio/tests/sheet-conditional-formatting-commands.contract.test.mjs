@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -175,11 +176,11 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run, workbook = sample()) {
+async function withStudio(run, workbook = sample()) {
   const studio = new OfficeStudio({ workbook, currentUserId: 'local-user' })
-  try { return run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
+  try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 const undoCount = (studio, id = studio.activeWorkbookId) => studio.editor.history.units[id]?.undo.length ?? 0
 const input = (studio, rules, extra = {}) => ({ unitId: studio.activeWorkbookId, sheetId: studio.editor.workbook.model.sheets[0].id, rules, ...extra })
@@ -367,7 +368,7 @@ test('scoped list clear checks every range of a matched rule before removing any
   assert.deepEqual(cleared, [hidden])
   const view = toExcelWorkbookView(source), beforeView = cloneModel(view)
   assert.throws(() => applySheetConditionalFormatsCommand(view.sheets[0], cleared, 'local-user'), /保护/)
-  assert.deepEqual(view, beforeView)
+  assertModelSnapshot(view, beforeView)
   withStudio(studio => {
     const before = cloneModel(studio.editor.workbook.model), revision = studio.getWorkbookRevision(source.id)
     assert.throws(() => studio.executeCommandSync(command, input(studio, cleared)), /保护/)
@@ -495,7 +496,7 @@ test('panel-list actions preserve unrelated protected priorities while crossing 
     }
     const crossed = moveConditionalFormatRuleDraft(original, 'second', 1), view = toExcelWorkbookView(workbook), beforeView = cloneModel(view)
     assert.throws(() => applySheetConditionalFormatsCommand(view.sheets[0], crossed, 'local-user'), /保护/)
-    assert.deepEqual(view, beforeView)
+    assertModelSnapshot(view, beforeView)
     withStudio(studio => {
       const before = cloneModel(studio.editor.workbook.model), revision = studio.getWorkbookRevision(workbook.id)
       assert.throws(() => studio.executeCommandSync(command, input(studio, crossed)), /保护/)
@@ -524,7 +525,7 @@ test('BeforeCommandExecute cancellation preserves model and history and allows a
   const before = cloneModel(studio.editor.workbook.model), executed = []
   studio.events.addEvent('CommandExecuted', event => executed.push(event.id))
   const listener = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === command) event.cancel = true })
-  assert.throws(() => studio.executeCommandSync(command, input(studio, [rule()])), /canceled/)
+  assert.equal(studio.executeCommandSync(command, input(studio, [rule()])), false)
   assert.deepEqual(studio.editor.workbook.model, before); assert.deepEqual(executed, []); assert.equal(undoCount(studio), 0)
   listener.dispose(); assert.equal(studio.executeCommandSync(command, input(studio, [rule()])), true)
   assert.equal(undoCount(studio), 1)

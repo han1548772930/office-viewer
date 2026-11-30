@@ -38,7 +38,12 @@ function fileSession(editor, writer) {
   const files = createWorkspaceFileOperations({
     importFile: async () => false,
     cancelImport: () => {},
-    capture: (kind = editor.state.activeKind) => ({ kind, model: cloneModel(kind === 'workbook' ? editor.state.workbook : editor.state.document), fileName: 'Saved.xlsx', savepoint: editor.captureSavepoint(kind) }),
+    capture: (kind = editor.state.activeKind) => ({ kind, model: cloneModel(kind === 'workbook' ? editor.state.workbook : editor.state.document),
+      modelRevision: editor.captureSavepoint(kind).revision, fileName: 'Saved.xlsx', savepoint: editor.captureSavepoint(kind) }),
+    isCurrent: snapshot => {
+      const current = editor.captureSavepoint(snapshot.kind)
+      return current.unitId === snapshot.savepoint.unitId && current.revision === snapshot.savepoint.revision && current.generation === snapshot.savepoint.generation
+    },
     write: () => writer.promise,
     download: (_bytes, snapshot) => { downloaded.push(snapshot) },
     markSaved: (savepoint) => editor.markSaved(savepoint),
@@ -48,27 +53,28 @@ function fileSession(editor, writer) {
   return { files, downloaded, notices }
 }
 
-test('file save preserves edits made during writing and leaves the other active document dirty', async () => {
+test('file save discards an obsolete download and preserves edits and dirty states in both documents', async () => {
   const editor = useEditorStore(createPinia())
   editCell(editor, 'saved content')
-  const savedRevision = editor.captureSavepoint('workbook').revision
+  const savedRevision = editor.history.units[editor.state.workbook.id].savedRevision
   const writer = deferred()
   const session = fileSession(editor, writer)
   const save = session.files.exportFile('save')
+  await Promise.resolve()
   editCell(editor, 'newer unsaved edit')
   editor.setActiveKind('document')
   editor.replaceDocumentFromView({ ...cloneModel(editor.state.document), name: 'Also unsaved.docx' })
   writer.resolve({ bytes: new Uint8Array([0x50, 0x4b]), warnings: [] })
-  assert.equal(await save, true)
+  assert.equal(await save, false)
   assert.equal(editor.state.activeKind, 'document')
   assert.equal(editor.state.document.modified, true)
   assert.equal(editor.state.workbook.modified, true)
-  assert.equal(toExcelWorkbookView(session.downloaded[0].model).sheets[0].cells.A1.value, 'saved content')
+  assert.equal(session.downloaded.length, 0)
   assert.equal(toExcelWorkbookView(editor.state.workbook).sheets[0].cells.A1.value, 'newer unsaved edit')
   assert.equal(editor.history.units[editor.state.workbook.id].savedRevision, savedRevision)
   editor.setActiveKind('workbook')
   editor.undo()
-  assert.equal(editor.state.workbook.modified, false)
+  assert.equal(editor.state.workbook.modified, true)
   assert.equal(toExcelWorkbookView(editor.state.workbook).sheets[0].cells.A1.value, 'saved content')
 })
 

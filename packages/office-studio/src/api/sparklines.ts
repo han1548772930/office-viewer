@@ -46,7 +46,12 @@ export function sparklineGroupToPublic(group: SparklineGroupInfo, resolveSheetId
 
 class SparklineHandleOwner {
   private readonly generation: number
-  constructor(protected readonly studio: OfficeStudio, protected readonly worksheet: FWorksheet, protected groupId: string) {
+  protected readonly studio: OfficeStudio;
+  protected readonly worksheet: FWorksheet;
+  protected groupId: string;
+  constructor(studio: OfficeStudio, worksheet: FWorksheet, groupId: string) {
+    this.studio = studio; this.worksheet = worksheet; this.groupId = groupId;
+    
     this.generation = studio.editor.history.captureSavepoint(worksheet.unitId).generation
   }
   protected assertOwner(): void {
@@ -84,7 +89,11 @@ class SparklineHandleOwner {
 }
 
 export class FSparkline extends SparklineHandleOwner {
-  constructor(studio: OfficeStudio, worksheet: FWorksheet, groupId: string, private row: number, private column: number) { super(studio, worksheet, groupId) }
+  private row: number;
+  private column: number;
+  constructor(studio: OfficeStudio, worksheet: FWorksheet, groupId: string, row: number, column: number) { super(studio, worksheet, groupId)
+    this.row = row; this.column = column;
+     }
   changeDataSource(sourceRange: ApiRange, targetRange: ApiRange): this | undefined {
     const group = this.currentGroup(), address = sparklineCellAddress(this.row, this.column)
     if (!group.members.some(member => member.address === address)) throw new Error('原单元格的迷你图已移动或重新组合。')

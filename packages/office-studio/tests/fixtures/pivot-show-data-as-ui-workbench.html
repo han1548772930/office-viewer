@@ -1,7 +1,9 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Deferred Show Values As UI workbench</title>
-<style>html,body,#app{height:100%;margin:0;overflow:hidden}.fixture-shell{height:100%;display:flex;flex-direction:column}.fixture-shell>.excel-workbench{flex:1;min-height:0}.fixture-launchers{display:flex;gap:8px;padding:8px}.shared-picker{max-width:460px;padding:16px;position:fixed;right:16px;top:80px;z-index:2000;background:var(--ant-color-bg-elevated)}</style>
+<style>html,body,#app{height:100%;margin:0;overflow:hidden}.fixture-shell{height:100%;display:flex;flex-direction:column}.fixture-shell>.excel-workbench{flex:1;min-height:0}.fixture-launchers{display:flex;gap:8px;padding:8px}.shared-picker{max-width:460px;padding:16px;position:fixed;right:16px;top:80px;z-index:900;background:var(--ant-color-bg-elevated)}</style>
 </head><body><div id="app"></div><script type="module">
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { Button, ConfigProvider, Form, theme } from 'antdv-next'
 import { OfficeStudio, FOffice, FPivotTable, FSheetPivotChart } from '/packages/office-studio/src/index.ts'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter.ts'
@@ -20,7 +22,7 @@ const display = ref({ chrome: 'full', zoom: 100 }), shared = ref(false), sharedV
 const commands = [], notices = [], pending = [], reads = []
 const originals = { tableMembers: FPivotTable.prototype.getShowDataAsBaseItemOptions, tableSet: FPivotTable.prototype.setShowDataAs,
   tableSettings: FPivotTable.prototype.setFieldSetting, chartConfigure: FSheetPivotChart.prototype.configure }
-let app, stopView, holdShared = false
+let app, stopView, holdShared = false, lastLauncher
 const studio = () => slot.value, model = () => studio().getWorkbookModel(ids.unit), book = () => FOffice.newAPI(studio()).getWorkbook(ids.unit)
 const json = value => JSON.parse(JSON.stringify(value))
 const report = () => getPivotChartReport(model(), model().charts[0])
@@ -59,8 +61,8 @@ async function mount(options = {}) {
   studio().events.addEvent('CommandExecuted', event => commands.push({ id: event.id, params: json(event.params ?? {}) }))
   app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
     default: () => h('div', { class: 'fixture-shell' }, [
-      h('div', { class: 'fixture-launchers' }, [h(Button, { onClick: () => { mode.value = 'table'; open.value = true } }, () => '打开普通透视表'),
-        h(Button, { onClick: () => { mode.value = 'chart'; open.value = true } }, () => '打开透视图')]),
+      h('div', { class: 'fixture-launchers' }, [h(Button, { onClick: event => { lastLauncher = event.currentTarget; mode.value = 'table'; open.value = true } }, () => '打开普通透视表'),
+        h(Button, { onClick: event => { lastLauncher = event.currentTarget; mode.value = 'chart'; open.value = true } }, () => '打开透视图')]),
       h(ExcelWorkbench, { modelValue: view.value, studio: studio(), ribbonVariant: variant.value,
         canUndo: studio().editor.canUndo, canRedo: studio().editor.canRedo,
         'onUpdate:modelValue': value => studio().editor.replaceWorkbookFromView(value, 'en-US'),
@@ -68,7 +70,8 @@ async function mount(options = {}) {
       mode.value === 'table' ? h(PivotTablePanel, { open: open.value, studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId,
         sourceRange: 'C2:G10', 'onUpdate:open': value => { open.value = value } })
         : h(PivotChartPanel, { open: open.value, studio: studio(), workbookId: ids.unit, sheetId: model().activeSheetId, chartId: chartId.value,
-          sourceSheetId: ids.data, sourceRange: showAsUIRange, 'onUpdate:open': value => { open.value = value } }),
+          sourceSheetId: ids.data, sourceRange: showAsUIRange, 'onUpdate:open': value => { open.value = value },
+          onClosed: () => { if (!open.value && mode.value === 'chart' && lastLauncher?.isConnected) lastLauncher.focus({ preventScroll: true }) } }),
       shared.value ? h(Form, { layout: 'vertical', class: 'shared-picker', 'data-testid': 'shared-show-as-picker' }, () => h(PivotShowDataAsFields, {
         value: sharedValue.value, report: report(), loadBaseItems: loadSharedItems, readable: sharedReadable.value,
         contextKey: String(sharedEpoch.value), 'onUpdate:value': value => { sharedValue.value = value }, onValidityChange: value => { sharedValid.value = value },

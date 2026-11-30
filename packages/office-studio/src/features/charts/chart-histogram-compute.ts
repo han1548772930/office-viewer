@@ -6,7 +6,7 @@ import type { ChartStatisticsPlan } from './chart-statistics-compute'
 import type { HistogramBin, HistogramData } from './chart-statistics'
 
 type HistogramJob = Extract<ChartStatisticsJob, { kind: 'histogram' }>
-const reject = (message: string): never => { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
+function reject(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
 
 /** Validate materialized Rust bins against retained source observations. This
  * does not recalculate Scott deviation or create a second set of boundaries. */

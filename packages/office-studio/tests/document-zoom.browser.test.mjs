@@ -7,7 +7,10 @@ import { createServer } from 'vite'
 // Deferred actual Ant/Canvas/Facade/view-history integration drafts. Not executed.
 const fixturePath = '/__document-zoom-contract__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
-import { createApp, h, ref, shallowRef } from 'vue'
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, nextTick, ref, shallowRef, triggerRef } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
@@ -19,16 +22,23 @@ const api = shallowRef(new FDocument(studio, 'zoom-a')), model = shallowRef(api.
 let subscriptions = [], cancel
 function observe() {
   for (const subscription of subscriptions) subscription.dispose()
-  subscriptions = [api.value.onModelChanged(() => { model.value = api.value.getModel() }),
-    api.value.onZoomRatioChanged(() => { model.value = api.value.getModel() })]
+  subscriptions = [studio.events.addEvent('ContentChanged', event => { if (event.unitId === api.value.id) model.value = api.value.getModel() }),
+    api.value.onZoomRatioChanged(() => { model.value = api.value.getModel(); triggerRef(model) })]
 }
 observe()
 window.documentZoomFixture = {
   snapshot: () => api.value.getSnapshot(),
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(api.value.id), revision: api.value.getModelRevision() }),
-  appearance: (flavor, layout, isDark = false) => { const saved = api.value.getSnapshot(); saved.documentStyle.documentFlavor = flavor; studio.createDocument(saved); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); variant.value = layout; dark.value = isDark; observe() },
+  appearance: async (flavor, layout, isDark = false) => {
+    const saved = api.value.getSnapshot(); saved.documentStyle.documentFlavor = flavor
+    const previousStudio = studio
+    for (const subscription of subscriptions) subscription.dispose(); subscriptions = []
+    studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.createDocument(source('zoom-b'), false); studio.activateDocument(saved.id)
+    api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); variant.value = layout; dark.value = isDark; observe()
+    await nextTick(); previousStudio.dispose()
+  },
   switchUnit: id => { studio.activateDocument(id); api.value = new FDocument(studio, id); model.value = api.value.getModel(); observe() },
-  saveReopen: () => { const saved = api.value.save(); for (const subscription of subscriptions) subscription.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return saved },
+  saveReopen: async () => { const saved = api.value.save(); for (const subscription of subscriptions) subscription.dispose(); subscriptions = []; const previousStudio = studio; studio = new OfficeStudio({ document: saved, currentUserId: 'reader' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); await nextTick(); previousStudio.dispose(); return saved },
   setZoom: ratio => api.value.setZoomRatio(ratio),
   setDark: value => { dark.value = value },
   notices: () => [...notices],
@@ -39,18 +49,18 @@ window.documentZoomFixture = {
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } },
   () => h(DocumentWorkbench, { modelValue: model.value, documentApi: api.value, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: value => notices.push(value) })) })
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { cancel?.dispose(); for (const subscription of subscriptions) subscription.dispose(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-zoom-browser-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => { try {
       response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture))
     } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0 }, appType: 'custom', logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, appType: 'custom', logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a fixture port')
@@ -67,15 +77,15 @@ afterEach(async () => { await page?.close() })
 
 for (const flavor of [1, 2]) for (const variant of ['classic', 'grid']) test('real Ribbon and Footer persist source zoom in flavor ' + flavor + ' / ' + variant, async () => {
   await page.evaluate(([flavor, variant]) => window.documentZoomFixture.appearance(flavor, variant), [flavor, variant])
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
-  const control = page.locator('.ribbon-visible-groups [data-ribbon-item="doc-zoom"] .ant-select')
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
+  const control = page.locator('[data-ribbon-item="doc-zoom"]:visible .ant-select')
   await expect(control).toContainText('80%')
   const before = await page.evaluate(() => window.documentZoomFixture.history())
-  await control.click(); await page.getByRole('option', { name: '130%', exact: true }).click()
+  await control.click(); await page.locator('.ant-select-dropdown:visible').getByText('130%', { exact: true }).last().click()
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('130%')
   assert.equal((await page.evaluate(() => window.documentZoomFixture.snapshot())).settings.zoomRatio, 1.3)
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), before)
-  await page.getByRole('button', { name: '放大', exact: true }).click()
+  await page.getByRole('button', { name: /^放\s*大$/ }).click()
   assert.equal((await page.evaluate(() => window.documentZoomFixture.snapshot())).settings.zoomRatio, 1.4)
   await page.evaluate(() => window.documentZoomFixture.saveReopen())
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('140%')
@@ -90,20 +100,20 @@ test('unit switching restores each document zoom and API events update both real
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('200%')
   await page.evaluate(() => window.documentZoomFixture.switchUnit('zoom-a'))
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('170%')
-  await page.getByRole('tab', { name: '视图', exact: true }).click()
-  await expect(page.locator('.ribbon-visible-groups [data-ribbon-item="doc-zoom"]')).toContainText('170%')
+  await page.getByRole('tab', { name: /^视\s*图$/ }).click()
+  await expect(page.locator('[data-ribbon-item="doc-zoom"]:visible')).toContainText('170%')
   assert.deepEqual(errors, [])
 })
 
 test('canceled zoom retains real source ratio and read-only zoom stays available', async () => {
   const original = await page.evaluate(() => window.documentZoomFixture.snapshot())
   await page.evaluate(() => window.documentZoomFixture.denyZoom())
-  await page.getByRole('button', { name: '放大', exact: true }).click()
+  await page.getByRole('button', { name: /^放\s*大$/ }).click()
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.snapshot()), original)
-  assert.equal((await page.evaluate(() => window.documentZoomFixture.notices())).length, 1)
+  assert.equal((await page.evaluate(() => window.documentZoomFixture.notices())).length, 0)
   await page.evaluate(() => { window.documentZoomFixture.permitZoom(); window.documentZoomFixture.denyEdit() })
   const lockedHistory = await page.evaluate(() => window.documentZoomFixture.history())
-  await page.getByRole('button', { name: '放大', exact: true }).click()
+  await page.getByRole('button', { name: /^放\s*大$/ }).click()
   await expect(page.locator('.document-statusbar .zoom-value')).toContainText('90%')
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), lockedHistory)
   assert.deepEqual(errors, [])
@@ -115,7 +125,7 @@ test('Footer and its Ant zoom controls follow the shared theme while view settin
   const original = await page.evaluate(() => window.documentZoomFixture.snapshot())
   await page.evaluate(() => window.documentZoomFixture.setDark(true))
   await expect.poll(() => footer.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
-  await expect(page.getByRole('button', { name: '放大', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: /^放\s*大$/ })).toBeEnabled()
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.snapshot()), original)
   assert.deepEqual(errors, [])
 })

@@ -59,7 +59,10 @@ class LatexParser {
   private index = 0
   private depth = 0
   private nodes = 0
-  constructor(private readonly source: string) {}
+  private readonly source: string;
+  constructor(source: string) {
+    this.source = source;
+    }
   parse(): LatexNode {
     if (this.source.length > 65_536) throw this.error('公式超过当前单次排版文本预算。', 65_536)
     return this.readSequence(() => false)

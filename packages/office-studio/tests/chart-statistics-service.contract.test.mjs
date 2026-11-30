@@ -105,7 +105,7 @@ test('final invalid date bins reject only the candidate while a published cache 
     histogram: { binning: { mode: 'count', count: 2 }, underflowThreshold: -1, overflowThreshold: 1 } }
   for (let row = 0; row < 5; row++) candidate.sheets[0].cells[(row + 1) + ':1'] = createCell(row + 1, 1, row - 2)
   const request = service.requestCandidate(candidate, candidateChart, context())
-  const rejection = assert.rejects(request.promise, /日期|date|分类/)
+  const rejection = assert.rejects(request.promise, error => error.code === 'COMPUTE_PROTOCOL_MISMATCH')
   const call = await compute.waitForCall(1), invalid = output()
   invalid.values = new Float64Array([0, -1, -1, 0, 0, 1, 1, 0])
   call.complete(invalid); await rejection

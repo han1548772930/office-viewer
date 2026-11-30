@@ -443,7 +443,7 @@ mod tests {
                     let mut name = String::new();
                     for attribute in tag.attributes() {
                         let attribute = attribute.unwrap();
-                        let value = String::from_utf8(attribute.value.to_vec()).unwrap();
+                        let value = attribute.value.into_owned();
                         match attribute.key.local_name().as_ref().as_bytes() { b"id" => id = value, b"name" => name = value, _ => {} }
                     }
                     result.push((id, name));

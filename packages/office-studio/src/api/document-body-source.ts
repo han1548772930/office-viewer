@@ -1,9 +1,9 @@
-import type { DocumentBlock, InlineRun } from '../domain/model'
+import type { DocumentBlock, DocumentDefaultStyle, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { runText } from '../features/document/model/document-model'
 import { isListPreset, listKind } from '../features/document/model/document-lists'
 import { isDocumentStructuredBlock } from '../features/document/model/document-structural-blocks'
-import { bodyRecord, documentRunStyleFromBody, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
+import { bodyRecord, documentParagraphStyleFromBody, documentParagraphStyleToBody, documentRunStyleFromBody, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
 import { documentBodyIdentity } from './document-body-types'
 
 const BLOCK_TYPES: DocumentBlock['type'][] = ['paragraph', 'heading', 'bullet', 'numbered', 'checklist', 'quote', 'divider',
@@ -38,21 +38,31 @@ export function documentBodySourceMetadata(value: unknown, label: string, exclud
 }
 export function documentBodyBlockSource(block: DocumentBlock): UniverBodyRecord {
   const metadata = documentBodySourceMetadata(block.metadata, '块', BLOCK_DERIVED)
+  // Normal is already expressed by paragraphStyle.namedStyleType. Decoding
+  // applies that default; do not turn it into a new extension on every reopen.
+  if (metadata.namedStyleType === 'normal') delete metadata.namedStyleType
   if (metadata.codeBlock !== undefined) {
     const code = documentBodySourceMetadata(metadata.codeBlock, '代码块')
     delete code.source
     metadata.codeBlock = code
   }
   return { version: 1, blockType: block.type, level: block.level,
+    ...(isDocumentStructuredBlock(block) || STRUCTURAL_BLOCK_TYPES.has(block.type) ? { blockParagraphStyle: documentParagraphStyleToBody(block.style) } : {}),
     ...(block.list === undefined ? {} : { list: cloneModel(block.list) }),
     ...(block.checklist === undefined ? {} : { checklist: cloneModel(block.checklist) }),
     ...(Object.keys(metadata).length ? { metadata } : {}),
     ...(block.runs.length === 1 && !block.runs[0]!.text ? { emptyRun: { runId: block.runs[0]!.id,
       ts: documentRunStyleToBody(block.runs[0]!), metadata: documentBodySourceMetadata(block.runs[0]!.metadata, '空运行', RUN_DERIVED) } } : {}) }
 }
-export function applyDocumentBodyBlockSource(block: DocumentBlock, record: UniverBodyRecord): void {
+export function applyDocumentBodyBlockSource(block: DocumentBlock, record: UniverBodyRecord, defaults?: DocumentDefaultStyle): void {
   const source = documentBodyOfficeSource(record, '块')
   if (!Object.keys(source).length) return
+  const paragraphStyle = source.blockParagraphStyle !== undefined ? source.blockParagraphStyle : source.containerParagraphStyle
+  if (paragraphStyle !== undefined) {
+    if (!defaults || !(isDocumentStructuredBlock(block) || STRUCTURAL_BLOCK_TYPES.has(block.type)) || !paragraphStyle
+      || typeof paragraphStyle !== 'object' || Array.isArray(paragraphStyle)) throw new TypeError('非文本块的段落样式来源无效。')
+    block.style = documentParagraphStyleFromBody(paragraphStyle, { ...defaults, paragraph: block.style })
+  }
   if (source.blockType !== undefined) {
     if (!isBlockType(source.blockType)) throw new TypeError('公开块类型无效。')
     if (source.blockType !== block.type && (isDocumentStructuredBlock(block) || STRUCTURAL_BLOCK_TYPES.has(block.type) || STRUCTURAL_BLOCK_TYPES.has(source.blockType))) {

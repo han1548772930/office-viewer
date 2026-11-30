@@ -47,7 +47,7 @@ test('quote Enter and backward merge update the adjacent keepNext rule with one 
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before.blocks)
   assert.equal(document.redo(), true)
   const last = quote.getParagraphs().at(-1)
-  document.executeCommand({ id: 'doc.command.delete', direction: 'backward' }, { anchor: { blockId: last.getId(), offset: 0 }, focus: { blockId: last.getId(), offset: 0 } })
+  document.executeCommand({ id: 'doc.command.delete', direction: -1 }, { anchor: { blockId: last.getId(), offset: 0 }, focus: { blockId: last.getId(), offset: 0 } })
   assert.equal(quote.getParagraphs().length, 1); assert.equal(quote.getParagraphs()[0].getParagraphStyle().keepNext, false)
   assert.equal(document.getParagraph('tail').getParagraphStyle().keepLines, undefined)
 })
@@ -56,7 +56,7 @@ test('public snapshot save and reopen retain quote pagination and original autho
   const body = paragraph('body', 'Quote'); Object.assign(body.style, { keepLines: false, keepNext: true, widowControl: false, pageBreakBefore: true })
   const { document } = openDocument([body, paragraph('tail')]), quote = document.insertQuote(document.getParagraph('body'), { blockId: 'pagination-quote' })
   assert.deepEqual(quote.getParagraphs().map(paragraph => [paragraph.getParagraphStyle().keepLines, paragraph.getParagraphStyle().keepNext, paragraph.getParagraphStyle().widowControl]), [[true, false, true]])
-  const saved = document.save(), studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studios.add(studio); studio.activateDocument(saved.id)
+  const saved = document.saveModel(), studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studios.add(studio); studio.activateDocument(saved.id)
   const reopened = new FDocument(studio, saved.id); assert.equal(reopened.getQuote('pagination-quote').unwrap(), true)
   assert.deepEqual(pagination.documentParagraphPagination(reopened.getParagraph('body').getParagraphStyle()),
     { keepLines: false, keepNext: true, widowControl: false, pageBreakBefore: true })
@@ -82,7 +82,7 @@ test('quote pagination updates reject canceled commands, invalid booleans and wh
   const editable = openDocument(), original = copy(editable.document.getModel()), previousEditable = history(editable.studio, editable.document.id)
   for (const value of [0, 1, 'yes', null]) assert.throws(() => editable.document.getParagraph('body').setParagraphStyle({ keepNext: value }))
   const stop = editable.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.format-paragraph') event.cancel = true })
-  try { assert.throws(() => editable.document.getParagraph('body').setParagraphStyle({ pageBreakBefore: true }), /canceled/) } finally { stop.dispose() }
+  try { assert.equal(editable.document.getParagraph('body').setParagraphStyle({ pageBreakBefore: true }), false) } finally { stop.dispose() }
   assert.deepEqual(editable.document.getModel(), original); assert.deepEqual(history(editable.studio, editable.document.id), previousEditable)
 })
 
@@ -109,7 +109,7 @@ test('quote facade wraps the requested paragraph, shares commands/history and re
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: true })
   assert.equal(document.undo(), true); assert.notEqual(quote.getStyle().lineColor, '#123456')
   assert.equal(document.redo(), true); assert.equal(quote.getStyle().lineColor, '#123456')
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document
   assert.equal(reopened.getQuote('quote').getText(), 'Alpha')
   assert.deepEqual(reopened.getQuote('quote').getStyle(), quote.getStyle())
   assert.equal(reopened.getModel().modified, false)
@@ -130,7 +130,7 @@ test('callout facade persists independent configuration, real text color and bor
   assert.deepEqual(callout.getStyle(), { backgroundColor: '#ddeeff', border: { color: '#334455', width: 2, opacity: 0.5, style: 3 }, textColor: '#112233' })
   assert.equal(callout.getConfig().icon, '💡'); assert.equal(callout.getConfig().showIcon, false)
   assert.equal(document.getParagraph('body').getText(), 'Alpha')
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document
   assert.deepEqual(reopened.getCallout('callout').getConfig(), callout.getConfig())
   assert.deepEqual(reopened.getCallout('callout').getStyle(), callout.getStyle())
 })
@@ -148,7 +148,7 @@ test('code facade edits actual source paragraphs and code configuration through 
   assert.equal(document.undo(), true); assert.equal(code.getConfig().showLineNumbers, true)
   assert.equal(document.undo(), true); assert.equal(code.getText(), 'Alpha')
   assert.equal(document.redo(), true); assert.equal(code.getText(), 'let a = 1\nlet b = 2')
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document
   assert.equal(reopened.findCodeByText('let b').getId(), 'code')
   assert.deepEqual(reopened.getCode('code').getConfig(), code.getConfig())
 })
@@ -179,7 +179,7 @@ test('column facade preserves pt/px units, per-column text/paragraphs, public de
   const added = group.addColumn('right', 'left', 'new-column')
   assert.equal(added.getId(), 'new-column'); assert.equal(added.getIndex(), 1)
   assert.deepEqual(group.getWidthRatios(), [2, 1, 1])
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document.getColumnGroup('columns')
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document.getColumnGroup('columns')
   assert.equal(reopened.getColumn('left').getText(), left.getText())
   assert.equal(reopened.describe().gap, 18)
   assert.deepEqual(reopened.getWidthRatios(), group.getWidthRatios())
@@ -215,7 +215,7 @@ test('column padding and minimum-height APIs convert pt once, share document his
   assert.equal(document.undo(), true); assert.equal(group.getMinHeight(), 54); assert.equal(group.getHorizontalPadding(), 9)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before.blocks)
   assert.equal(document.redo(), true); assert.equal(document.redo(), true)
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document.getColumnGroup('columns')
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document.getColumnGroup('columns')
   assert.equal(reopened.getHorizontalPadding(), 9); assert.equal(reopened.getMinHeight(), 90)
   assert.equal(reopened.describe().horizontalPadding, 9); assert.equal(reopened.describe().minHeight, 90)
   const explicit = openDocument().document.insertColumnGroup(2, { horizontalPadding: 3, minHeight: 36 })
@@ -243,11 +243,11 @@ test('a paragraph from another document cannot be wrapped by the facade', () => 
 test('command cancellation and permissions reject facade structure changes with no history entry', () => {
   const { studio, document } = openDocument(), before = copy(document.getModel())
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.wrap-structured-block') event.cancel = true })
-  assert.throws(() => document.insertQuote(document.getParagraph('body'), { blockId: 'quote' }), /canceled/)
+  assert.equal(document.insertQuote(document.getParagraph('body'), { blockId: 'quote' }) === null, true)
   stop.dispose(); assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
   const denied = openDocument(before.blocks, { permissionRules: [{ id: 'deny', scope: 'paragraph', targetId: 'body', action: 'edit', effect: 'deny', userIds: [] }] })
   const snapshot = copy(denied.document.getModel())
-  assert.throws(() => denied.document.insertCallout(denied.document.getParagraph('body'), { blockId: 'callout' }))
+  assert.throws(() => denied.document.insertCallout(denied.document.getParagraph('body'), { blockId: 'callout' }), /permission denied/)
   assert.deepEqual(denied.document.getModel(), snapshot)
   assert.deepEqual(history(denied.studio, denied.document.id), { undo: 0, redo: 0, dirty: false })
 })
@@ -280,7 +280,7 @@ test('Code font facade formats every run and paragraph default once and persists
   assert.equal(codeFonts.documentCodeFontFamily(modelUtils.findDocumentBlock({ blocks: decoded }, 'code')), 'Consolas')
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before.blocks)
   assert.equal(document.redo(), true); assert.equal(code.getFontFamily(), 'Consolas')
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document
   assert.equal(reopened.getCode('code').getFontFamily(), 'Consolas')
   const at = history(studio, document.id).undo
   assert.equal(code.setFontFamily('Consolas'), false); assert.equal(history(studio, document.id).undo, at)
@@ -309,7 +309,7 @@ test('unsupported fonts, invalid More settings and canceled font commands publis
     assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), previous)
   }
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.set-code-font-family') event.cancel = true })
-  try { assert.throws(() => code.setFontFamily('Menlo'), /canceled/) } finally { stop.dispose() }
+  try { assert.equal(code.setFontFamily('Menlo'), false) } finally { stop.dispose() }
   assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), previous)
 })
 
@@ -337,7 +337,7 @@ test('explicitly registered monospace fonts are usable until disposal while load
   assert.equal(codeFonts.documentCodeFontFamilyOptions(name).find(value => value.value === name).disabled, true)
   assert.throws(() => code.setFontFamily(name), /等宽字体/)
   assert.deepEqual(document.getModel(), before); assert.deepEqual(history(studio, document.id), previous)
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved).document.getCode('code')
+  const saved = document.saveModel(), reopened = openDocument(saved.blocks, saved).document.getCode('code')
   assert.equal(reopened.getFontFamily(), name)
   assert.throws(() => codeFonts.registerDocumentCodeFontFamilies([{ value: 'Arial', category: 'sans-serif' }]), /等宽字体/)
 })

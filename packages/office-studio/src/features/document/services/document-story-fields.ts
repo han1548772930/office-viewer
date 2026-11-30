@@ -3,7 +3,7 @@ import { cloneModel } from '../../../domain/serialization'
 import { sectionStoryLinkedToPrevious } from '../model/document-section-stories'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, isDocumentTextBoundary, remapDocumentStoryFieldRuns, validateDocumentStoryLocks, type DocumentStoryKey, type DocumentStoryRange, type StoryDefaultsSource } from '../model/document-story'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, resolveDocumentPermission, type DocumentPermissionContext, type DocumentPermissionTarget } from '../permissions/document-permissions'
-import { blockAtPoint, runText, sameTarget, sliceRuns, textTargets, type DocumentPoint, type DocumentRun, type DocumentSelection } from '../model/document-model'
+import { blockAtPoint, createRun, runText, sameTarget, sliceRuns, textTargets, type DocumentPoint, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentRunStyleAt, splitDocumentRunRange } from '../model/document-run-range'
 import { documentFieldAutomaticRefreshBlocked, documentTextFieldParagraphs, documentTextFieldRangeContainsNested, documentTextFieldRangeIntersects, documentTextFieldRanges, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockRangeEdit, type DocumentTextFieldParagraph, type DocumentTextFieldRange } from '../model/document-text-fields'
@@ -289,7 +289,7 @@ function bodyFieldCacheRuns(range: DocumentTextFieldRange, paragraphs: readonly 
     cache.push(...sliceRuns(runs, start, end))
     if (index < selected.length - 1) {
       const inherited = cache.at(-1) ?? documentRunStyleAt(runs, start, end)
-      cache.push({ ...inherited, id: `${range.field.id}:paragraph:${index}`, text: '\n',
+      cache.push({ ...createRun('\n', inherited), id: `${range.field.id}:paragraph:${index}`, text: '\n',
         metadata: { ...inherited?.metadata, officeTextFieldStyleOutsideResult: true } })
     }
   }
@@ -303,7 +303,7 @@ function refreshedBodyRuns(range: DocumentTextFieldRange, paragraphs: readonly D
   const cache = bodyFieldCacheRuns(range, paragraphs)
   const inherited = documentRunStyleAt(runs, field.startOffset, range.block.id === range.endParagraph.block.id ? field.endOffset : runText(runs).length) ?? defaults
   const styled = cache.length ? cache : [{ ...inherited, id: `${field.id}:result`, text: '',
-    metadata: { ...inherited.metadata, officeTextFieldStyleOutsideResult: true } } as DocumentRun]
+    metadata: { ...createRun('', inherited).metadata, officeTextFieldStyleOutsideResult: true } } as DocumentRun]
   return [...before, ...remapDocumentStoryFieldRuns(styled, result, defaults), ...after]
 }
 

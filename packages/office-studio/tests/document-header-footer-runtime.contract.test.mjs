@@ -103,7 +103,7 @@ test('owner rejection and BeforeCommand cancellation preserve input marks and co
   const handle = document.bindHeaderFooterEditor({ execute: target => { calls.push(target.action); return false }, release() {} })
   assert.equal(handle.execute(controller.DOCUMENT_HEADER_FOOTER_COMMANDS.open), false)
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === controller.DOCUMENT_HEADER_FOOTER_COMMANDS.open) event.cancel = true })
-  assert.throws(() => handle.execute(controller.DOCUMENT_HEADER_FOOTER_COMMANDS.open), /canceled/)
+  assert.equal(handle.execute(controller.DOCUMENT_HEADER_FOOTER_COMMANDS.open), false)
   assert.deepEqual(calls, ['open']); assert.deepEqual(document.getModel(), before); assert.deepEqual(document.getInputState(), input)
   assert.deepEqual(history(studio, document.id), previous); cancel.dispose(); handle.dispose()
 })
@@ -151,6 +151,7 @@ test('history reset invalidates an owner even if its document ID and source mode
 test.each(['activate', 'reopen', 'edit', 'selection', 'owner'])('a BeforeCommand %s change cannot redirect an implicit public open to a new target', change => {
   const { studio, document, source } = fixture(), first = bind(document), otherSource = { ...copy(source), id: 'other-header-footer' }
   studio.createDocument(otherSource, false); const other = new FDocument(studio, otherSource.id); other.setInputSelection(selection()); const second = bind(other)
+  studio.activateDocument(document.id)
   const stop = studio.events.addEvent('BeforeCommandExecute', event => {
     if (event.id !== controller.DOCUMENT_HEADER_FOOTER_COMMANDS.open) return
     if (change === 'activate') studio.activateDocument(other.id)
@@ -200,7 +201,7 @@ test.each([['document', undefined], ['section', 'first'], ['entity', 'first:head
 test('linked headers check the previous story source as well as their displayed section scope', () => {
   const { document } = fixture(), source = copy(document.getModel())
   source.blocks.push({ id: 'section-b', type: 'sectionBreak', runs: [], metadata: { sectionBreak: { type: 'nextPage', sectionId: 'second' } } }, paragraph('after', 'After'))
-  source.sectionHeaderFooters.second = { ...sections.EMPTY_SECTION_HEADER_FOOTER, linkToPrevious: true }
+  source.sectionHeaderFooters['section-b'] = { ...sections.EMPTY_SECTION_HEADER_FOOTER, linkToPrevious: true }
   source.permissionRules = [{ id: 'previous-header-denied', scope: 'entity', targetId: 'first:header', action: 'view', effect: 'deny', userIds: ['viewer'] }]
-  assert.equal(controller.documentHeaderFooterStoryViewState(source, 'second', 'header', { documentId: source.id, userId: 'viewer' }).available, false)
+  assert.equal(controller.documentHeaderFooterStoryViewState(source, 'section-b', 'header', { documentId: source.id, userId: 'viewer' }).available, false)
 })

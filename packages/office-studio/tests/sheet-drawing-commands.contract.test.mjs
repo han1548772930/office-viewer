@@ -118,7 +118,7 @@ test('canonical public drawing references with numeric kinds infer their host an
     assert.equal(commands.sheetDrawingCommandInput({ drawings: [{ unitId: id, subUnitId: 'data', drawingId: 'a', drawingType: 0 }] }).unitId, id)
     assert.equal(await studio.executeCommand(ids.group, { groupId: 'g', frame,
       drawings: [{ unitId: id, subUnitId: 'data', drawingId: 'a', drawingType: 0 }, { unitId: id, subUnitId: 'data', drawingId: 'c', drawingType: 2 }] }), true)
-    assert.equal(history(studio, id), count + 1); assert.deepEqual(scene(studio, id).state.groups[0].frame, frame)
+    assert.equal(history(studio, id), count + 1); assert.deepEqual(scene(studio, id).state.groups[0].frame, json(frame))
     assert.deepEqual(drawings.drawingGeometryBounds(scene(studio, id).objects.find(item => item.ref.id === 'c').geometry), { left: 180, top: 260, width: 60, height: 60 })
     assert.deepEqual(broker.getSheetDrawingSelection(studio, id, 'data'), [ref('group', 'g')])
     const after = json(workbook.save()); workbook.undo(); assert.equal(scene(studio, id).state.groups.length, 0); workbook.redo(); assert.deepEqual(json(workbook.save()), after)

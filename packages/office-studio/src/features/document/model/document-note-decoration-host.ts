@@ -1,4 +1,4 @@
-import type { DocumentModel, DocumentStoryContent } from '../../../domain/model'
+import type { DocumentModel, DocumentStoryContent, DocumentFootnoteSettings, DocumentEndnoteSettings } from '../../../domain/model'
 import type { DocumentNoteDecorationHost } from './document-block-host'
 
 export const DOCUMENT_NOTE_DECORATION_HOST_KEYS = ['separator', 'continuationSeparator', 'continuationNotice'] as const
@@ -64,7 +64,7 @@ export function documentNoteDecorationContent(model: DocumentModel, host: Docume
 
 /** Publish only one story into a caller-owned candidate, preserving all source metadata. */
 export function setDocumentNoteDecorationContent(model: DocumentModel, host: DocumentNoteDecorationHost, content: DocumentStoryContent): void {
-  const settings = { ...model.noteSettings?.[host.noteKind] }
+  const settings: DocumentFootnoteSettings | DocumentEndnoteSettings = { ...model.noteSettings?.[host.noteKind] }
   if (host.dormantIndex === undefined) settings[host.decoration] = content
   else {
     documentNoteDecorationContent(model, host)

@@ -29,8 +29,15 @@ function overflowAnchor(section: PivotChartFieldButtonSection): string { return 
 function fieldAnchor(fieldId: string): string { return `field:${fieldId}` }
 function valuesOverflowAnchor(section: PivotChartFieldButtonSection): string { return `values:overflow:${section.area}` }
 function openValues(value: boolean, anchor = 'values:position'): void { if (value) controls.openValues(anchor); else if (openAnchor.value === anchor) controls.close() }
-function openField(value: boolean, fieldId: string): void { if (value) void controls.openField(fieldId, fieldAnchor(fieldId)); else controls.close() }
-function openOverflow(value: boolean, section: PivotChartFieldButtonSection): void { if (value) controls.openList(overflowAnchor(section)); else controls.close() }
+function openField(value: boolean, fieldId: string): void {
+  const anchor = fieldAnchor(fieldId)
+  if (value) void controls.openField(fieldId, anchor)
+  else if (openAnchor.value === anchor) controls.close()
+}
+function openOverflow(value: boolean, section: PivotChartFieldButtonSection): void {
+  if (value) controls.openList(overflowAnchor(section))
+  else if (openAnchor.value === overflowAnchor(section) || openAnchor.value === valuesOverflowAnchor(section)) controls.close()
+}
 async function action(value: PivotChartFieldButtonAction): Promise<void> {
   const id = field.value?.fieldId
   if (id && await controls.mutate(value)) emit('applied', id, value)
@@ -71,7 +78,7 @@ function filterPopup(): VNode {
 }
 function overflowPopup(section: UiSection): VNode {
   if (field.value && openAnchor.value === overflowAnchor(section)) return filterPopup()
-  return h('div', { class: 'pivot-chart-field-overflow', 'data-testid': 'pivot-chart-field-overflow', role: 'group',
+  return h('div', { class: 'pivot-chart-field-overflow', 'data-testid': 'pivot-chart-field-overflow', 'data-pivot-chart': props.chartId, role: 'group',
     'aria-label': `${section.label}全部字段`, style: { color: token.value.colorText, background: token.value.colorBgElevated,
       border: `1px solid ${token.value.colorBorderSecondary}`, borderRadius: '6px', padding: '4px', width: '224px',
       maxWidth: 'calc(100vw - 16px)', maxHeight: 'min(320px, calc(100vh - 24px))', overflowY: 'auto' },
@@ -105,8 +112,8 @@ defineExpose({ synchronize: controls.synchronize, close: controls.close })
         @change="valuesChange" @drag-start="startValuesDrag" @drag-end="endValuesDrag" @dragover.prevent @drop="dropValues(section.area, $event, item.values.effectiveIndex)" />
       <template v-else>
       <Dropdown :open="openAnchor === fieldAnchor(item.field.fieldId)" :menu="emptyMenu" :trigger="['click']"
-        :popup-render="filterPopup" :auto-focus="false" :destroy-on-hidden="true" :auto-adjust-overflow="true" placement="bottomLeft"
-        :disabled="navigationDisabled" @open-change="openField($event, item.field.fieldId)">
+        :popup-render="() => openAnchor === fieldAnchor(item.field.fieldId) ? filterPopup() : h('span')" :auto-focus="false" :destroy-on-hidden="true" :auto-adjust-overflow="true" placement="bottomLeft"
+        :disabled="navigationDisabled && openAnchor !== fieldAnchor(item.field.fieldId)" @open-change="openField($event, item.field.fieldId)">
         <Tooltip :title="tooltip(item.field)" :open="openAnchor === fieldAnchor(item.field.fieldId) ? false : undefined"><Button size="small" :type="item.field.filtered ? 'primary' : 'default'"
           :disabled="navigationDisabled" :aria-label="`打开透视图字段${item.field.label}`" :aria-pressed="item.field.filtered" :aria-expanded="openAnchor === fieldAnchor(item.field.fieldId)"
           aria-haspopup="dialog" :data-pivot-field="item.field.fieldId" @dragover.prevent @drop="dropValues(section.area, $event, item.field.field.position)"><Filter v-if="item.field.filtered" :size="12" aria-hidden="true" /><span class="field-label">{{ item.field.label }}</span><ChevronDown :size="12" aria-hidden="true" /></Button></Tooltip>
@@ -115,7 +122,7 @@ defineExpose({ synchronize: controls.synchronize, close: controls.close })
       </template>
       <Dropdown v-if="section.overflow" :open="openAnchor === overflowAnchor(section) || openAnchor === valuesOverflowAnchor(section)" :menu="emptyMenu" :trigger="['click']"
         :popup-render="() => overflowPopup(section)" :auto-focus="false" :destroy-on-hidden="true" :auto-adjust-overflow="true" placement="bottomLeft"
-        :disabled="navigationDisabled" @open-change="openOverflow($event, section)">
+        :disabled="navigationDisabled && openAnchor !== overflowAnchor(section) && openAnchor !== valuesOverflowAnchor(section)" @open-change="openOverflow($event, section)">
         <Tooltip :title="`${section.label}全部字段`" :open="openAnchor === overflowAnchor(section) ? false : undefined"><Button size="small" :disabled="navigationDisabled"
           :aria-label="`更多${section.label}字段`" :aria-expanded="openAnchor === overflowAnchor(section)" aria-haspopup="dialog">更多<ChevronDown :size="12" aria-hidden="true" /></Button></Tooltip>
       </Dropdown>

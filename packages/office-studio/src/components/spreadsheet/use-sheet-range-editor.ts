@@ -60,7 +60,7 @@ function clearUiOptions(params: unknown): SheetClearOptions | undefined {
   const result: SheetClearOptions = {}
   for (const key of ['contentsOnly', 'formatOnly', 'contents', 'format'] as const) {
     if (!(key in source)) continue
-    const value = source[key]
+    const value: unknown = Reflect.get(source, key)
     if (typeof value !== 'boolean') throw new TypeError('清除选项必须是布尔值。')
     result[key] = value
   }

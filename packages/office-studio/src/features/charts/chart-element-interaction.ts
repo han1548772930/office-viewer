@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel, ChartSemanticOptions, ChartSeriesSelector, ChartWaterfallStyleTarget } from '../../domain/model'
+import type { ChartSemanticOptions, ChartSeriesSelector, ChartWaterfallStyleTarget } from '../../domain/model';
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import type { ChartData } from './chart-engine'
 import type { ChartDateAxis } from './chart-date-axis'

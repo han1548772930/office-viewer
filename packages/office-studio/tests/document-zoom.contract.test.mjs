@@ -13,7 +13,7 @@ beforeAll(async () => {
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const history = (studio, id) => ({ undo: studio.editor.history.units[id]?.undo.length ?? 0,
   redo: studio.editor.history.units[id]?.redo.length ?? 0, dirty: studio.editor.history.isDirty(id) })
 const snapshot = (id, zoomRatio, flavor = 1) => ({ id, title: id, documentStyle: { documentFlavor: flavor },
@@ -120,11 +120,13 @@ test('view changes preserve the text input session and survive content undo and 
 test('cancel and same-ID replacement during BeforeCommandExecute cannot write into a reopened unit', () => {
   const { studio, document } = open()
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.operation.set-zoom-ratio') event.cancel = true })
-  assert.throws(() => studio.executeCommandSync('doc.operation.set-zoom-ratio', { unitId: document.id, zoomRatio: 2 }))
+  assert.equal(studio.executeCommandSync('doc.operation.set-zoom-ratio', { unitId: document.id, zoomRatio: 2 }), false)
   cancel.dispose()
   assert.equal(document.getZoomRatio(), 1)
   const replacement = studio.events.addEvent('BeforeCommandExecute', event => {
-    if (event.id === 'doc.operation.set-zoom-ratio') { replacement.dispose(); studio.createDocument(snapshot(document.id, 0.5)) }
+    if (event.id === 'doc.operation.set-zoom-ratio') {
+      replacement.dispose(); studio.disposeUnit(document.id); studio.createDocument(snapshot(document.id, 0.5))
+    }
   })
   assert.throws(() => studio.executeCommandSync('doc.operation.set-zoom-ratio', { unitId: document.id, zoomRatio: 2 }))
   assert.equal(new FDocument(studio, document.id).getZoomRatio(), 0.5)

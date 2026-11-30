@@ -1,6 +1,6 @@
 // Deferred shared command/owner/output authorization contracts. No execution.
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { onTestFinished, test } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FOffice } from '../src/api/facade.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -11,24 +11,24 @@ const rule = (id, action, scope = 'document', targetId) => ({ id, action, scope,
 function fixture(t, rules = []) {
   const model = createBlankDocument(); model.id = 'document-print-shared'; model.permissionRules = rules
   const studio = new OfficeStudio({ document: model, currentUserId: 'reader', permissionAdminUserId: 'admin' }), api = FOffice.newAPI(studio)
-  api.setActiveKind('document'); t.onTestFinished(() => studio.dispose())
+  api.setActiveKind('document'); onTestFinished(() => studio.dispose())
   return { studio, api, doc: api.getActiveDocument(), model: () => studio.getDocumentModel(model.id) }
 }
 test('headless print returns false and a mounted document receives one request without content history', t => {
   const { studio, doc, model } = fixture(t), before = cloneModel(model()), history = cloneModel(studio.editor.history.units[doc.id])
   assert.equal(doc.print(), false)
-  const requests = [], binding = doc.bindPrintEditor({ open(settings) { requests.push(settings); return true } }); t.onTestFinished(() => binding.dispose())
+  const requests = [], binding = doc.bindPrintEditor({ open(settings) { requests.push(settings); return true } }); onTestFinished(() => binding.dispose())
   assert.equal(doc.print({ scope: 'current', color: 'grayscale' }), true)
   assert.deepEqual(requests, [{ scope: 'current', color: 'grayscale' }]); assert.deepEqual(model(), before); assert.deepEqual(studio.editor.history.units[doc.id], history)
 })
 test('document edit denial permits printing while print and export denials remain independent', t => {
   const state = fixture(t, [rule('readonly', 'edit'), rule('no-export', 'export')])
   assert.deepEqual(state.doc.getOutputPermissions(), { print: true, export: false }); state.doc.assertCanPrint(); assert.throws(() => state.doc.assertCanExport(), /export permission denied/)
-  const binding = state.doc.bindPrintEditor({ open() { return true } }); t.onTestFinished(() => binding.dispose()); assert.equal(state.doc.print(), true)
+  const binding = state.doc.bindPrintEditor({ open() { return true } }); onTestFinished(() => binding.dispose()); assert.equal(state.doc.print(), true)
 })
 test('document-level print denial rejects before opening a bound owner', t => {
   const state = fixture(t, [rule('no-print', 'print')]); let opened = 0
-  const binding = state.doc.bindPrintEditor({ open() { opened++; return true } }); t.onTestFinished(() => binding.dispose())
+  const binding = state.doc.bindPrintEditor({ open() { opened++; return true } }); onTestFinished(() => binding.dispose())
   assert.throws(() => state.doc.print(), /print permission denied/); assert.equal(opened, 0); state.doc.assertCanExport()
 })
 test('export checks hidden and auxiliary content view scopes even when the export action itself is allowed', t => {
@@ -37,12 +37,12 @@ test('export checks hidden and auxiliary content view scopes even when the expor
 })
 test('before-command cancellation and parameter mutation never dispatch a print request', t => {
   const state = fixture(t); let opened = 0
-  const binding = state.doc.bindPrintEditor({ open() { opened++; return true } }); t.onTestFinished(() => binding.dispose())
+  const binding = state.doc.bindPrintEditor({ open() { opened++; return true } }); onTestFinished(() => binding.dispose())
   let cancel = true
   state.api.addEvent(state.api.Event.BeforeCommandExecute, event => { if (event.id === DOCUMENT_PRINT_COMMAND) {
     if (cancel) event.cancel = true; else event.params.settings.copies = 2
   } })
-  assert.throws(() => state.doc.print(), /canceled/); cancel = false
+  assert.equal(state.doc.print(), false); cancel = false
   assert.throws(() => state.doc.print({ copies: 1 }), /已更改/); assert.equal(opened, 0)
 })
 test('an accessor or invalid partial print setting fails before reading getters or reaching an owner', t => {

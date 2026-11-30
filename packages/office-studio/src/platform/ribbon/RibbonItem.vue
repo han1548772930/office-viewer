@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId, watch, watchPostEffect } from 'vue'
 import { Button, Menu, Popover, Select, Tooltip } from 'antdv-next'
 import type { MenuInfo, MenuRef } from 'antdv-next'
 import { ChevronDown } from 'lucide-vue-next'
@@ -51,6 +51,16 @@ const isDropdown = computed(() => (props.item.type === 'menu' || props.item.type
 const style = computed(() => props.item.width && !props.overflow && !props.grid ? { width: `${props.item.width}px` } : undefined)
 const itemStyle = computed(() => [classicStyle, style.value, themeStyle.value, { '--ribbon-icon-size': `${iconSize.value}px`, '--ribbon-grid-button-size': `${GRID_RIBBON.buttonSize}px`, '--ribbon-grid-row-height': `${GRID_RIBBON.rowHeight}px` }])
 
+watchPostEffect(() => {
+  // Ant Menu 1.8 forwards class/style but omits arbitrary ARIA and data attrs.
+  // Decorate its exposed list; rendering and keyboard navigation remain Ant's.
+  const list = menuRef.value?.menu?.list
+  if (!list) return
+  list.setAttribute('aria-label', props.item.title)
+  list.setAttribute('dir', direction.value)
+  if (editorFocusScope) list.setAttribute('data-ribbon-editor-owner', editorFocusScope.ownerId)
+})
+
 function execute(value?: unknown) {
   if (props.measurement) return
   const invocation = ribbonInvocation(props.item, typeof value === 'string' || typeof value === 'number' ? value : undefined)
@@ -92,6 +102,11 @@ function closeMenu() {
   if (target?.isConnected) target.focus({ preventScroll: true })
 }
 
+function onTriggerEscape(event: KeyboardEvent) {
+  if (!open.value || event.isComposing || event.keyCode === 229) return
+  event.preventDefault(); event.stopPropagation(); closeMenu()
+}
+
 function onPanelKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(); return }
@@ -131,7 +146,7 @@ onBeforeUnmount(() => { open.value = false })
           <span v-else-if="item.swatch" class="ribbon-color-swatch" :style="{ backgroundColor: item.swatch }" aria-hidden="true" /><span v-if="showLabel" class="ribbon-button-label">{{ item.title }}</span>
         </Button>
         <Popover v-model:open="open" trigger="click" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :align="{ overflow: { shiftX: true, adjustX: true, adjustY: true } }" :destroy-on-hidden="!item.popupComponent">
-          <Button type="text" size="small" class="ribbon-button" :styles="{ root: { border: 0 } }" :class="{ 'ribbon-split-arrow': item.type === 'split', 'is-active': item.activated }" :disabled="item.disabled || measurement" :aria-label="item.type === 'split' ? `${item.title}选项` : item.title" :aria-pressed="item.type === 'menu' ? item.activated : undefined" :aria-haspopup="item.popupComponent ? 'dialog' : 'menu'" :aria-expanded="open" :aria-controls="popupId" @mousedown.prevent @keydown.down.prevent.stop="openMenu" @keydown.up.prevent.stop="openMenu($event, true)" @keydown.esc.prevent.stop="closeMenu">
+          <Button type="text" size="small" class="ribbon-button" :styles="{ root: { border: 0 } }" :class="{ 'ribbon-split-arrow': item.type === 'split', 'is-active': item.activated }" :disabled="item.disabled || measurement" :aria-label="item.type === 'split' ? `${item.title}选项` : item.title" :aria-pressed="item.type === 'menu' ? item.activated : undefined" :aria-haspopup="item.popupComponent ? 'dialog' : 'menu'" :aria-expanded="open" :aria-controls="popupId" @mousedown.prevent @keydown.down.prevent.stop="openMenu" @keydown.up.prevent.stop="openMenu($event, true)" @keydown.esc="onTriggerEscape">
             <span v-if="item.type === 'menu' && item.icon" class="ribbon-button-icon" aria-hidden="true"><component :is="item.icon" :size="iconSize" :style="{ color: item.iconColor }" /></span>
             <span class="ribbon-dropdown-caption"><span v-if="item.type === 'menu' && showLabel" class="ribbon-button-label">{{ item.title }}</span><ChevronDown class="ribbon-dropdown-chevron" :size="12" aria-hidden="true" /></span>
           </Button>
@@ -139,7 +154,9 @@ onBeforeUnmount(() => { open.value = false })
             <div v-if="item.popupComponent" :id="popupId" ref="panel" class="ribbon-component-popup" role="dialog" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" :aria-label="item.title" @keydown="onPanelKeydown">
               <component :is="item.popupComponent" v-bind="item.popupProps" :disabled="item.disabled || measurement" :open="open" @insert="(value: unknown, options?: { keepOpen?: boolean }) => forward(item.popupCommandId ?? item.commandId ?? '', value, options)" @execute="forward" />
             </div>
-            <Menu v-else :id="popupId" ref="menuRef" class="ribbon-command-menu" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" :aria-label="item.title" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" @keydown.esc.capture.stop.prevent="closeMenu" />
+            <div v-else :id="popupId" ref="panel" class="ribbon-command-menu-host" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" @keydown.esc.capture.stop.prevent="closeMenu">
+              <Menu ref="menuRef" class="ribbon-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
+            </div>
           </template>
         </Popover>
       </span>

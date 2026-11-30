@@ -26,13 +26,14 @@ const percentages = (area: ChartPlotAreaOptions): Record<ChartPlotAreaCoordinate
   left: area.left * 100, top: area.top * 100, width: area.width * 100, height: area.height * 100,
 })
 const draft = ref<Record<ChartPlotAreaCoordinate, number | undefined>>(percentages(props.target.area))
+const baseline = ref<ChartPlotAreaOptions | undefined>(props.chart.options?.plotArea ? { ...props.chart.options.plotArea } : undefined)
 const candidate = computed<ChartPlotAreaOptions | undefined>(() => manual.value ? {
   left: draft.value.left === undefined ? props.target.automatic.left : draft.value.left / 100,
   top: draft.value.top === undefined ? props.target.automatic.top : draft.value.top / 100,
   width: draft.value.width === undefined ? props.target.automatic.width : draft.value.width / 100,
   height: draft.value.height === undefined ? props.target.automatic.height : draft.value.height / 100,
 } : undefined)
-const dirty = computed(() => !chartPlotAreasEqual(candidate.value, props.chart.options?.plotArea))
+const dirty = computed(() => !chartPlotAreasEqual(candidate.value, baseline.value))
 const validationError = computed(() => {
   try { validateChartPlotArea(candidate.value); return '' }
   catch (cause) { return cause instanceof Error ? cause.message : '绘图区矩形无效。' }
@@ -43,6 +44,7 @@ const menuStyle = computed(() => ({ background: token.value.colorBgElevated, col
   borderColor: token.value.colorBorder, boxShadow: token.value.boxShadowSecondary, borderRadius: `${token.value.borderRadiusLG}px` }))
 
 function syncDraft(): void {
+  baseline.value = props.chart.options?.plotArea ? { ...props.chart.options.plotArea } : undefined
   manual.value = props.chart.options?.plotArea !== undefined
   // The author can commit before the next Canvas frame. Use the authoritative
   // rectangle here rather than copying a still-retained preview bitmap.
@@ -102,7 +104,7 @@ defineExpose({ focusCoordinate })
 
 <template>
   <section ref="root" class="chart-plot-area-float-menu" :style="menuStyle" aria-label="图表绘图区浮动工具栏" @pointerdown.stop @click.stop @keydown="menuKeyDown">
-    <Form layout="vertical" size="small" :disabled="disabled || saving" @finish="applyArea">
+    <Form :model="draft" layout="vertical" size="small" :disabled="disabled || saving" @finish="applyArea">
       <div class="chart-plot-area-heading">
         <FormItem label="手动设置绘图区" class="chart-plot-area-mode">
           <Switch :checked="manual" :disabled="unavailable" aria-label="绘图区手动布局" @update:checked="setManual" />

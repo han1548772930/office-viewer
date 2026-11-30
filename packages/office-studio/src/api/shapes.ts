@@ -69,7 +69,10 @@ function enumValue<T>(values: readonly T[], input: number, label: string): T { c
 
 /** Detached text authoring value. No mutation reaches a Shape until setRichText. */
 export class FShapeRichTextValue {
-  constructor(private value: SheetShapeText) { this.value = normalizeSheetShapeData({ version: 1, text: value }).text! }
+  private value: SheetShapeText;
+  constructor(value: SheetShapeText) {
+    this.value = value;
+     this.value = normalizeSheetShapeData({ version: 1, text: value }).text! }
   copy(): FShapeRichTextValue { return new FShapeRichTextValue(this.value) }
   getData(): SheetShapeText { return copy(this.value) }
   getPlainText(): string { return this.value.text }
@@ -84,7 +87,11 @@ export class FShapeRichTextValue {
  * the same registered command used by Canvas, Ribbon and the format panel. */
 export class FShape {
   readonly unitId: string; readonly subUnitId: string
-  constructor(protected readonly host: ShapeHandleHost, protected readonly shapeId: string) { this.unitId = host.unitId; this.subUnitId = host.subUnitId }
+  protected readonly host: ShapeHandleHost;
+  protected readonly shapeId: string;
+  constructor(host: ShapeHandleHost, shapeId: string) {
+    this.host = host; this.shapeId = shapeId;
+     this.unitId = host.unitId; this.subUnitId = host.subUnitId }
   protected read() { const shape = this.host.read(this.shapeId); return shape ? { shape } : null }
   protected patch(patch: ShapeHandlePatch): this { this.host.patch(this.shapeId, patch); return this }
   protected data(): SheetShapeData { return required(this.read()).shape.shapeData ?? { version: 1 } }

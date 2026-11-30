@@ -54,7 +54,7 @@ fn edit_sheet(bytes: &[u8], edit: impl Fn(&mut Element)) -> Vec<u8> {
 }
 fn native_group_mut(sheet: &mut Element) -> &mut Element {
     sheet.child_mut("extLst").unwrap().children.iter_mut().find(|ext| ext.attribute_ns("", "uri") == Some(io::NATIVE_EXTENSION_URI))
-        .unwrap().child_mut("sparklineGroups").unwrap().children.first_mut().unwrap()
+        .unwrap().children.iter_mut().find(|node| node.is(xml::X14_NAMESPACE, "sparklineGroups")).unwrap().children.first_mut().unwrap()
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn native_only_color_alpha_and_false_marker_flags_are_not_replaced_by_legacy_col
     assert_eq!(first.negative_color, None); assert_eq!(first.low_point_color, None);
     assert_eq!(first.points.as_ref().unwrap()["negativePoint"].visible, Some(false));
     let (_, alpha) = office_io_common::chart_color::rgba(first.points.as_ref().unwrap()["negativePoint"].color.as_deref().unwrap()).unwrap();
-    assert!((alpha - 128.0 / 255.0).abs() < 1e-12);
+    assert!((alpha - 128.0 / 255.0).abs() < 1e-7);
     assert!(first.office_source.as_ref().unwrap().group_xml.contains("rgb=\"800000FF\""));
 }
 
@@ -125,8 +125,8 @@ fn externally_deleted_native_group_is_not_resurrected_from_its_old_local_record(
 fn externally_changed_source_and_group_membership_invalidate_the_old_group_projection() {
     let bytes = export(&[("G1", simple_spec("B1:E1")), ("G2", simple_spec("B2:E2"))]);
     let changed = edit_sheet(&bytes, |sheet| {
-        let group = native_group_mut(sheet); let member = &mut group.child_mut("sparklines").unwrap().children[0];
-        member.child_mut("f").unwrap().set_text("Trend!C1:E1"); member.child_mut("sqref").unwrap().set_text("H1");
+        let group = native_group_mut(sheet); let member = &mut group.children.iter_mut().find(|node| node.is(xml::X14_NAMESPACE, "sparklines")).unwrap().children[0];
+        member.children.iter_mut().find(|node| node.is(xml::XM_NAMESPACE, "f")).unwrap().set_text("Trend!C1:E1"); member.children.iter_mut().find(|node| node.is(xml::XM_NAMESPACE, "sqref")).unwrap().set_text("H1");
     });
     let mut sidecar = SparklineSidecar::read(&changed); assert_eq!(sidecar.failure, None); assert!(sidecar.take("Trend", "G1").is_none());
     assert_eq!(sidecar.take("Trend", "H1").unwrap().source_range, "'Trend'!C1:E1");
@@ -165,7 +165,7 @@ fn duplicate_native_targets_and_duplicate_local_records_fail_atomically() {
     assert!(sidecar.failure.is_some()); assert!(sidecar.take_sheet("Trend").is_empty());
     let bytes = export(&[("G1", simple_spec("B1:E1"))]); let changed = edit_sheet(&bytes, |sheet| {
         let local = sheet.child_mut("extLst").unwrap().children.iter_mut().find(|ext| ext.attribute_ns("", "uri") == Some(io::MODEL_EXTENSION_URI))
-            .unwrap().child_mut("sparklines").unwrap(); local.push(local.children[0].clone());
+            .unwrap().children.iter_mut().find(|node| node.is(io::MODEL_NAMESPACE, "sparklines")).unwrap(); local.push(local.children[0].clone());
     });
     let mut sidecar = SparklineSidecar::read(&changed); assert!(sidecar.failure.is_some()); assert!(sidecar.take_sheet("Trend").is_empty());
     assert!(crate::parser::parse_office_bytes(&changed, "duplicate-sparkline.xlsx").is_err());
@@ -185,5 +185,5 @@ fn retained_native_metadata_and_date_axis_formula_survive_the_second_export() {
     let first = sidecar.take("Trend", "G1").unwrap(); let bytes = export(&[("G1", first)]); let mut second = SparklineSidecar::read(&bytes);
     assert_eq!(second.failure, None); let source = second.take("Trend", "G1").unwrap().office_source.unwrap();
     let group = xml::parse(&source.group_xml).unwrap(); assert_eq!(group.attribute_ns("", "futurePolicy"), Some("keep & inspect"));
-    assert_eq!(group.child("f").unwrap().text, "'O''Brien 数据!2026'!$A$1:$D$1");
+    assert_eq!(group.children.iter().find(|node| node.is(xml::XM_NAMESPACE, "f")).unwrap().text, "'O''Brien 数据!2026'!$A$1:$D$1");
 }

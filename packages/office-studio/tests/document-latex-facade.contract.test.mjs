@@ -47,7 +47,7 @@ test('paragraph append and range replacement use public source offsets and rejec
   const { document } = open(), appended = document.getParagraph('p').appendLatex('a^2')
   assert.equal(appended.getRange().startOffset, 4)
   const range = document.getTextRange(0, 2), replacement = range.replaceWithLatex('\\frac{x}{y}')
-  assert.ok(replacement); assert.equal(document.getParagraph('p').getText(), '\\frac{x}{y}CDa^2')
+  assert.ok(replacement, JSON.stringify({ state: document.getInputState(), body: document.getBody(), formulas: document.getLatexFormulas().map(formula => formula.getRange()) })); assert.equal(document.getParagraph('p').getText(), '\\frac{x}{y}CDa^2')
   const before = copy(document.getModel()), formulaRange = replacement.getRange()
   assert.throws(() => document.insertLatexAtOffset(formulaRange.startOffset + 1, 'z'), /实体内部/)
   assert.throws(() => document.getTextRange(formulaRange.startOffset + 1, formulaRange.endOffset).replaceWithLatex('z'), /实体内部/)
@@ -95,7 +95,7 @@ test('selection insertion applies pending format overrides without creating a se
 test('canceled commands and locked formulas preserve model, pending marks and history atomically', () => {
   const unlocked = open(), formula = unlocked.document.insertLatexAtOffset(1, 'x'), before = copy(unlocked.document.getModel()), previous = history(unlocked.studio, unlocked.document.id)
   const stop = unlocked.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.update-latex-formula') event.cancel = true })
-  try { assert.throws(() => formula.update({ latex: 'y' }), /canceled/) } finally { stop.dispose() }
+  try { assert.equal(formula.update({ latex: 'y' }), false) } finally { stop.dispose() }
   assert.deepEqual(unlocked.document.getModel(), before); assert.deepEqual(history(unlocked.studio, unlocked.document.id), previous)
   const source = { ...domain.createBlankDocument(), id: 'locked-api', blocks: [{ ...paragraph('p'), runs: [latex.createLatexFormulaRun('x')] }] }
   controls.createDocumentContentControl(source, { id: 'locked', type: 'richText', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
@@ -108,7 +108,7 @@ test('observer navigation after an insertion keeps the new location and withhold
   const { studio, document } = open()
   document.setInputSelection(selection('p', 1))
   const observer = studio.events.addEvent('CommandExecuted', event => { if (event.id === 'doc.command.insert-latex-formula') document.setInputSelection(selection('tail', 1)) })
-  try { assert.equal(document.insertLatexAtSelection('x^2'), null) } finally { observer.dispose() }
+  try { assert.equal(document.insertLatexAtSelection('x^2') === null, true) } finally { observer.dispose() }
   assert.equal(document.getInputState().location.selection.focus.blockId, 'tail')
   assert.equal(document.getLatexFormulas().length, 1); assert.equal(history(studio, document.id).undo, 1)
 })

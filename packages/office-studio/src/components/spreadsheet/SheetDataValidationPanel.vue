@@ -398,7 +398,7 @@ function columnLabel(index: number): string {
               @update:value="value => updateItem(item.id, item.label, typeof value === 'string' ? value : '')">
               <Button type="text" size="small" :disabled="disabled || composing" :aria-label="`${t('sheet.validation.list.color', '列表项颜色')} ${index + 1}`"><span class="validation-color-swatch" :style="{ background: sheetOpaqueColorHex(item.color) ?? token.colorFillSecondary }" aria-hidden="true" /></Button>
             </ColorPicker>
-            <Input.TextArea :value="item.label" :auto-size="{ minRows: 1, maxRows: 3 }" :aria-label="`${t('sheet.validation.list.item', '列表项')} ${index + 1}`" @update:value="value => updateItem(item.id, value)" />
+            <Input.TextArea :value="item.label" :auto-size="{ minRows: 1, maxRows: 3 }" :aria-label="`${t('sheet.validation.list.item', '列表项')} ${index + 1}`" @update:value="value => updateItem(item.id, String(value ?? ''))" />
             <Button type="text" size="small" :disabled="composing || index === 0" :aria-label="`${t('sheet.validation.list.move-up', '上移列表项')} ${index + 1}`" @click="updateItems(moveValidationListItem(listItems, item.id, -1))"><ArrowUp :size="13" /></Button>
             <Button type="text" size="small" :disabled="composing || index === listItems.length - 1" :aria-label="`${t('sheet.validation.list.move-down', '下移列表项')} ${index + 1}`" @click="updateItems(moveValidationListItem(listItems, item.id, 1))"><ArrowDown :size="13" /></Button>
             <Button type="text" danger size="small" :disabled="composing" :aria-label="`${t('sheet.validation.list.remove', '删除列表项')} ${index + 1}`" @click="updateItems(listItems.filter(value => value.id !== item.id))"><Trash2 :size="13" /></Button>

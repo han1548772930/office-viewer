@@ -133,7 +133,7 @@ function singleSelection(context: SheetOutlineCommandContext): SheetSelectionRan
   const range = ranges[0]!
   if (![range.startRow, range.endRow, range.startCol, range.endCol].every(Number.isSafeInteger)
     || range.startRow < 0 || range.startCol < 0 || range.endRow < range.startRow || range.endCol < range.startCol
-    || range.endRow >= context.sheet.rowCount || range.endCol >= context.sheet.columnCount
+    || range.endRow >= (context.sheet.rowCount ?? 1_048_576) || range.endCol >= (context.sheet.columnCount ?? 16_384)
     || range.rangeType !== undefined && ![0, 1, 2, 3].includes(range.rangeType)) throw invalid('大纲选区无效。')
   return range
 }

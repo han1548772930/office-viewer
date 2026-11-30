@@ -7,7 +7,9 @@ import { SHEET_MERGE_COMMAND_IDS } from '../src/features/sheet-workbench/sheet-m
 import { SHEET_CLEAR_COMMAND_IDS } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 
 const fixturePath = '/__sheet-range-editor-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets range editing</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets range editing</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -27,6 +29,11 @@ sheet.cells['0:1'] = { ...createCell(0, 1, '首项'), richText: [{ text: '首项
 sheet.cells['0:1'].style.font.bold = true; sheet.cells['0:1'].style.fill = '#abcdef'
 sheet.cells['0:2'] = { ...createCell(0, 2, 11), formula: '=5+6', display: '11', dataType: 'formula', cachedDataType: 'number', hyperlink: 'https://example.test', metadata: { formulaError: 'obsolete', extension: 'kept' } }
 sheet.cells['0:2'].style.font.italic = true
+for (const cell of Object.values(sheet.cells)) {
+  cell.style.wrapStrategy ??= cell.style.wrap ? 'wrap' : 'overflow'
+  cell.authoredStyle = copy(cell.style); cell.styleMaterialized = true
+}
+Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(initial)
@@ -76,6 +83,10 @@ window.rangeEditorFixture = {
         { ...copy(sheet), id: 'find-after', name: '后表', cells: { '0:0': createCell(0, 0, 'alpha') } },
       ]
     }
+    for (const sheet of model.sheets) for (const cell of Object.values(sheet.cells)) {
+      cell.style.wrapStrategy ??= cell.style.wrap ? 'wrap' : 'overflow'
+      cell.authoredStyle = copy(cell.style); cell.styleMaterialized = true
+    }
     if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else { studio.editor.workbook.replace(model); studio.editor.history.clear(studio.activeWorkbookId) }
     emitted.length = 0
   },
@@ -110,24 +121,24 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-range-editor', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-range-editor-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const modal = () => page.getByRole('dialog', { name: '合并单元格', exact: true })
@@ -140,13 +151,13 @@ async function select(address) {
 async function menu(id, label) {
   const item = page.locator('[data-ribbon-item="' + id + '"]:visible').first()
   await expect(item).toBeVisible(); await item.getByRole('button').click()
-  await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label, exact: true }).click()
+  await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label === '全部合并' ? '合并单元格' : label, exact: true }).click()
 }
 async function command(id) { await page.locator('[data-ribbon-item="' + id + '"]:visible').first().getByRole('button').click() }
 async function contextClear(label, address = 'A1') {
   const point = await page.evaluate(value => window.rangeEditorFixture.rect(value), address)
   await page.mouse.click(point.x, point.y, { button: 'right' })
-  await page.getByRole('menuitem', { name: '清除', exact: true }).hover()
+  await page.getByRole('menuitem', { name: /^清\s*除$/ }).hover()
   await page.getByRole('menuitem', { name: label, exact: true }).click()
 }
 
@@ -154,7 +165,7 @@ test('toolbar merge confirmation cancels without history and restores Canvas foc
   await select('A1:C1'); await menu('sheet.menu.merge', '全部合并')
   await expect(modal()).toBeVisible(); await expect(modal()).toContainText('其余 1 项内容')
   assert.equal((await history()).undo, 0); assert.equal((await snapshot()).sheets[0].cells['0:2'].formula, '=5+6')
-  await modal().getByRole('button', { name: '取消', exact: true }).click()
+  await modal().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(modal()).toBeHidden(); await expect(grid()).toBeFocused()
   assert.equal((await history()).undo, 0); assert.deepEqual((await snapshot()).sheets[0].mergedRanges, [])
 })
@@ -295,8 +306,8 @@ test('toolbar protection creates a rule for the selected range and preserves exi
     await command('sheet.operation.open-range-protection')
     const panel = page.getByRole('dialog', { name: '范围保护', exact: true })
     await expect(panel).toBeVisible()
-    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3')
-    const description = panel.getByRole('textbox', { name: '保护说明', exact: true })
+    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3:D3')
+    const description = panel.getByRole('textbox', { name: '说明', exact: true })
     await expect(description).toBeEnabled(); await expect(description).toHaveValue('')
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
     await page.evaluate(value => window.rangeEditorFixture.appearance(true, value), variant)
@@ -309,7 +320,7 @@ test('toolbar protection creates a rule for the selected range and preserves exi
     assert.deepEqual(saved.sheets[0].cells, before.sheets[0].cells)
     assert.equal((await history()).undo, depth.undo + 1)
     const serialized = await page.evaluate(() => window.rangeEditorFixture.save())
-    await panel.getByRole('button', { name: '关闭', exact: true }).click(); await expect(panel).toBeHidden()
+    await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
     await command('sheet.command.undo'); assert.deepEqual(await snapshot(), before)
     await command('sheet.command.redo'); assert.deepEqual(await snapshot(), saved)
     await page.evaluate(value => window.rangeEditorFixture.reopen(value), serialized); await expect(grid()).toBeVisible()
@@ -317,12 +328,12 @@ test('toolbar protection creates a rule for the selected range and preserves exi
     await select('D3')
     const point = await page.evaluate(() => window.rangeEditorFixture.rect('D3'))
     await page.mouse.click(point.x, point.y, { button: 'right' })
-    await page.getByRole('menuitem', { name: '保护行列', exact: true }).hover()
+    await page.getByRole('menuitem', { name: '保护范围', exact: true }).hover()
     await page.getByRole('menuitem', { name: '查看所有保护范围', exact: true }).click()
     await expect(panel).toBeVisible()
     await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('A1:C1')
     assert.deepEqual((await snapshot()).sheets[0].rangeProtectionRules, rules)
-    await panel.getByRole('button', { name: '关闭', exact: true }).click(); await expect(panel).toBeHidden()
+    await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
   }
 })
 
@@ -353,9 +364,9 @@ test('new protection preserves cell and formula drafts and rejects protected sel
     await input.dispatchEvent('compositionend', { data: '未提交保护草稿' }); await expect(protection).toBeDisabled()
     await input.press('Escape'); await expect(grid()).toBeFocused(); await expect(protection).toBeEnabled(); await protection.click()
     await expect(panel).toBeVisible()
-    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3')
+    await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('D3:D3')
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
-    await panel.getByRole('button', { name: '关闭', exact: true }).click(); await expect(panel).toBeHidden()
+    await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
   }
   await page.goto(baseURL); await expect(grid()).toBeVisible()
   await page.evaluate(() => window.rangeEditorFixture.protect()); await select('B1')
@@ -367,9 +378,9 @@ test('new protection preserves cell and formula drafts and rejects protected sel
   await page.getByTestId('workbench-ribbon').evaluate((element, sheetId) => element.__vueParentComponent.emit('execute', 'sheet.operation.open-range-protection', { sheetId }), before.sheets[0].id)
   await expect(panel).toBeVisible()
   await expect(panel.getByRole('textbox', { name: '保护应用区域', exact: true })).toHaveValue('A1:C1')
-  await expect(panel.getByRole('textbox', { name: '保护说明', exact: true })).toBeDisabled()
+  await expect(panel.getByRole('textbox', { name: '说明', exact: true })).toBeDisabled()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
-  await panel.getByRole('button', { name: '关闭', exact: true }).click(); await expect(panel).toBeHidden()
+  await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
 })
 
 test('merge commands preserve cell and formula drafts until Escape, then confirm through the existing history and internal save paths', async () => {
@@ -437,7 +448,7 @@ test('a content revision arriving during confirmation rejects the original reque
   await modal().getByRole('button', { name: '继续合并', exact: true }).click()
   await expect(modal().getByRole('alert')).toContainText('工作簿已更改')
   assert.deepEqual((await snapshot()).sheets[0].mergedRanges, []); assert.equal((await history()).undo, 1)
-  await modal().getByRole('button', { name: '取消', exact: true }).click(); await expect(grid()).toBeFocused()
+  await modal().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(grid()).toBeFocused()
 })
 
 test('a permission change during confirmation never clears the protected contents', async () => {
@@ -446,7 +457,7 @@ test('a permission change during confirmation never clears the protected content
   await modal().getByRole('button', { name: '继续合并', exact: true }).click()
   await expect(modal().getByRole('alert')).toContainText('工作簿已更改')
   assert.equal((await snapshot()).sheets[0].cells['0:1'].value, '首项'); assert.equal((await history()).undo, 0)
-  await modal().getByRole('button', { name: '取消', exact: true }).click()
+  await modal().getByRole('button', { name: /^取\s*消$/ }).click()
   const item = page.locator('[data-ribbon-item="sheet.menu.merge"]:visible').first()
   await expect(item.getByRole('button')).toBeDisabled()
   const before = await snapshot(), depth = await history(), revision = await page.evaluate(() => window.rangeEditorFixture.revision())
@@ -491,7 +502,7 @@ for (const variant of ['classic', 'grid']) test('standalone ' + variant + ' merg
   await grid().press('Tab')
   await menu('sheet.menu.merge', '全部合并')
   const before = await snapshot()
-  await modal().getByRole('button', { name: '取消', exact: true }).click()
+  await modal().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(grid()).toBeFocused()
   assert.deepEqual(await snapshot(), before)
   assert.equal((await history()).emits, 0)
@@ -620,7 +631,7 @@ test('cell input selects two independent hyperlink spans and Canvas opens the in
     ['End', 'ArrowLeft', 6, 'Second', 'https://example.test/second'],
   ]) {
     await grid().press('F2')
-    const editor = page.locator('.canvas-cell-input textarea')
+    const editor = page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
     await expect(editor).toBeFocused(); await editor.press(from)
     for (let index = 0; index < length; index++) await editor.press(`Shift+${arrow}`)
     await editor.press('Control+k')
@@ -628,7 +639,7 @@ test('cell input selects two independent hyperlink spans and Canvas opens the in
     await expect(dialog.getByRole('textbox', { name: '显示文字' })).toHaveValue(label)
     await dialog.getByRole('textbox', { name: '链接地址' }).fill(target)
     await dialog.getByRole('textbox', { name: '屏幕提示' }).fill(`${label} tooltip`)
-    await dialog.getByRole('button', { name: '确定', exact: true }).click()
+    await dialog.getByRole('button', { name: /^确\s*定$/ }).click()
     await expect(dialog).toBeHidden()
   }
   const current = (await snapshot()).sheets[0].cells['0:0']
@@ -638,16 +649,27 @@ test('cell input selects two independent hyperlink spans and Canvas opens the in
   for (const offset of [10, 0]) {
     const location = await page.evaluate(value => window.rangeEditorFixture.hyperlinkPoint('A1', value), offset)
     await page.mouse.move(location.x, location.y)
-    await expect(page.getByRole('tooltip')).toHaveText(offset === 10 ? 'Second tooltip' : 'First tooltip')
+    await expect(page.locator('.canvas-hyperlink-popup')).toContainText(offset === 10 ? 'Second tooltip' : 'First tooltip')
     await page.keyboard.down('Control'); await page.mouse.click(location.x, location.y); await page.keyboard.up('Control')
   }
   assert.deepEqual(await page.evaluate(() => window.openedCellLinks), ['https://example.test/second', 'https://example.test/first'])
+  const firstPoint = await page.evaluate(() => window.rangeEditorFixture.hyperlinkPoint('A1', 0))
+  await page.mouse.move(firstPoint.x, firstPoint.y)
+  await page.locator('.canvas-hyperlink-popup').getByRole('button', { name: '编辑超链接' }).click()
+  const edit = page.getByRole('dialog', { name: '编辑超链接' })
+  await expect(edit.getByRole('textbox', { name: '链接地址' })).toHaveValue('https://example.test/first')
+  await edit.getByRole('textbox', { name: '屏幕提示' }).fill('Edited from popup')
+  await edit.getByRole('button', { name: /^确\s*定$/ }).click()
+  const edited = (await snapshot()).sheets[0].cells['0:0']
+  assert.equal(edited.richText[0].hyperlinkTooltip, 'Edited from popup')
+  assert.equal(edited.richText[2].hyperlinkTooltip, 'Second tooltip')
+  await expect(grid()).toBeFocused()
 })
 
 test.each(['classic', 'grid'])('%s hyperlinks use the active range for restrictions and labels through history and internal reopen', async variant => {
   await page.evaluate(value => { window.rangeEditorFixture.seed('hyperlink-selection'); window.rangeEditorFixture.appearance(false, value) }, variant)
   const before = await snapshot()
-  await page.getByRole('tab', { name: '插入', exact: true }).click(); await select('A1')
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click(); await select('A1')
   const formulaPoint = await page.evaluate(() => window.rangeEditorFixture.rect('C1'))
   await page.keyboard.down('Control'); await page.mouse.click(formulaPoint.x, formulaPoint.y); await page.keyboard.up('Control')
   const insert = page.locator('[data-ribbon-item="sheet.operation.insert-hyperlink"]:visible').first().getByRole('button')
@@ -663,7 +685,7 @@ test.each(['classic', 'grid'])('%s hyperlinks use the active range for restricti
   await target.fill('https://example.test/report')
   await page.evaluate(value => window.rangeEditorFixture.appearance(true, value), variant)
   await expect(target).toBeFocused(); await expect(target).toHaveValue('https://example.test/report')
-  await dialog.getByRole('button', { name: '确定', exact: true }).click(); await expect(dialog).toBeHidden(); await expect(grid()).toBeFocused()
+  await dialog.getByRole('button', { name: /^确\s*定$/ }).click(); await expect(dialog).toBeHidden(); await expect(grid()).toBeFocused()
   await expect.poll(async () => (await snapshot()).sheets[0].cells['0:1'].hyperlink).toBe('https://example.test/report')
   const linked = (await snapshot()).sheets[0].cells['0:1']
   assert.equal(linked.value, '首项'); assert.deepEqual(linked.richText, before.sheets[0].cells['0:1'].richText)

@@ -34,7 +34,10 @@ export class OfficeHistorySession {
   private operation?: Operation
   private generation = 0
   private disposed = false
-  constructor(private readonly client: HistoryClient) {}
+  private readonly client: HistoryClient;
+  constructor(client: HistoryClient) {
+    this.client = client;
+    }
   private cancelJob(operation: Operation): void {
     if (operation.ownsJob && !operation.cancelRequested && operation.job?.unitId === operation.unitId
       && ['queued', 'running'].includes(operation.job.status)) {

@@ -1,9 +1,9 @@
 //! Persistence for an Office workbench embed's author identity.
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::conditional_format_xml::{self as xml, Element};
 
@@ -78,15 +78,23 @@ impl EmbeddedAnchor {
             let model = &snapshot.model;
             let valid_kind = match model.get("kind").and_then(Value::as_str) {
                 Some("workbook") => model.get("sheets").is_some_and(Value::is_array),
-                Some("document") => model.get("blocks").is_some_and(Value::is_array)
-                    && model.get("page").is_some_and(Value::is_object),
+                Some("document") => {
+                    model.get("blocks").is_some_and(Value::is_array)
+                        && model.get("page").is_some_and(Value::is_object)
+                }
                 _ => false,
             };
             if model.get("id").and_then(Value::as_str) != Some(self.child_id.as_str())
-                || !valid_kind || snapshot.revision > 9_007_199_254_740_991
-                || serde_json::to_vec(model).map_err(|error| error.to_string())?.len() > SNAPSHOT_BYTES
+                || !valid_kind
+                || snapshot.revision > 9_007_199_254_740_991
+                || serde_json::to_vec(model)
+                    .map_err(|error| error.to_string())?
+                    .len()
+                    > SNAPSHOT_BYTES
             {
-                return Err("An embedded snapshot has an invalid child, revision or byte budget.".into());
+                return Err(
+                    "An embedded snapshot has an invalid child, revision or byte budget.".into(),
+                );
             }
         }
         Ok(())
@@ -108,12 +116,25 @@ impl EmbeddedAnchor {
             .map_or(String::new(), |target| {
                 format!(" subUnitId=\"{}\"", xml::escape(&target.sub_unit_id))
             });
-        let payload = self.snapshot.as_ref().map(|snapshot| {
-            serde_json::to_vec(&snapshot.model).map(|data| format!(
-                "<ov:snapshot revision=\"{}\">{}</ov:snapshot>", snapshot.revision, STANDARD.encode(data)
-            )).map_err(|error| error.to_string())
-        }).transpose()?.unwrap_or_default();
-        Ok(format!("<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}>{payload}</ov:anchor>"))
+        let payload = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                serde_json::to_vec(&snapshot.model)
+                    .map(|data| {
+                        format!(
+                            "<ov:snapshot revision=\"{}\">{}</ov:snapshot>",
+                            snapshot.revision,
+                            STANDARD.encode(data)
+                        )
+                    })
+                    .map_err(|error| error.to_string())
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(format!(
+            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}>{payload}</ov:anchor>"
+        ))
     }
 
     /// Reads one namespaced anchor element from a package or DrawingML extension.
@@ -137,18 +158,28 @@ impl EmbeddedAnchor {
                     sub_unit_id: sub_unit_id.to_owned(),
                 }
             }),
-            snapshot: element.children.first().map(|child| {
-                if !child.is(NAMESPACE, "snapshot") || !child.children.is_empty()
-                    || child.text.len() > SNAPSHOT_BYTES.div_ceil(3) * 4
-                {
-                    return Err("Invalid embedded snapshot XML.".to_owned());
-                }
-                let revision = child.attribute_ns("", "revision").ok_or("Missing snapshot revision")?
-                    .parse().map_err(|_| "Invalid snapshot revision")?;
-                let data = STANDARD.decode(&child.text).map_err(|error| error.to_string())?;
-                let model = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
-                Ok(Snapshot { revision, model })
-            }).transpose()?,
+            snapshot: element
+                .children
+                .first()
+                .map(|child| {
+                    if !child.is(NAMESPACE, "snapshot")
+                        || !child.children.is_empty()
+                        || child.text.len() > SNAPSHOT_BYTES.div_ceil(3) * 4
+                    {
+                        return Err("Invalid embedded snapshot XML.".to_owned());
+                    }
+                    let revision = child
+                        .attribute_ns("", "revision")
+                        .ok_or("Missing snapshot revision")?
+                        .parse()
+                        .map_err(|_| "Invalid snapshot revision")?;
+                    let data = STANDARD
+                        .decode(&child.text)
+                        .map_err(|error| error.to_string())?;
+                    let model = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
+                    Ok(Snapshot { revision, model })
+                })
+                .transpose()?,
         };
         anchor.validate()?;
         Ok(anchor)

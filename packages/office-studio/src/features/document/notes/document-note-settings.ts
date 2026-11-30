@@ -36,7 +36,7 @@ export function getDocumentNoteSettings(model: DocumentModel, kind: DocumentNote
 
 export function effectiveDocumentNoteSettings(model: DocumentModel, kind: DocumentNoteKind, sectionId: string): EffectiveDocumentNoteSettings {
   const document = getDocumentNoteSettings(model, kind), section = getDocumentNoteSettings(model, kind, sectionId)
-  const merged = { ...document, ...section }
+  const merged: Partial<EffectiveDocumentNoteSettings> = { ...(document ?? {}), ...(section ?? {}) }
   return { ...merged, position: merged.position ?? (kind === 'footnote' ? 'pageBottom' : 'docEnd'),
     restart: merged.restart ?? 'continuous', numberFormat: merged.numberFormat ?? (kind === 'footnote' ? 'decimal' : 'lowerRoman'),
     startNumber: merged.startNumber ?? 1,

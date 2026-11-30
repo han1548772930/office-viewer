@@ -3,9 +3,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 
 const fixturePath = '/__sheet-border-format-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets border commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets border commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -30,18 +33,18 @@ sheet.mergedRanges = [merge]
 sheet.cells['0:3'] = createCell(0, 3, '合并')
 sheet.cells['0:3'].style.border = { left: { style: 'thin', color: '#3f83f8' }, top: { style: 'thin', color: '#333333' }, bottom: { style: 'thin', color: '#333333' }, right: { style: 'thin', color: '#333333' } }
 const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user' }), api = FOffice.newAPI(studio)
-const view = ref(toExcelWorkbookView(studio.editor.workbook.model)), dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], states = [], notifications = []
+const view = ref(toExcelWorkbookView(studio.editor.workbook.model)), dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], states = [], notifications = [], cancellations = []
 const direction = computed(() => ['ar-SA', 'fa-IR'].includes(studio.regionalSettings.locale.value) ? 'rtl' : 'ltr')
 watch(() => studio.editor.workbook.model, model => { view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('CommandExecuted', event => commands.push(copy(event)))
 studio.events.addEvent('SheetBorderFormatStateChanged', event => states.push(copy(event)))
-studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && event.id.startsWith('sheet.command.set-border')) event.cancel = true })
+studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && event.id.startsWith('sheet.command.set-border')) { cancellations.push(event.id); event.cancel = true } })
 window.sheetBorderFixture = {
   snapshot: () => copy(studio.editor.workbook.model),
   revision: () => studio.getWorkbookRevision(studio.activeWorkbookId),
   history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   state: () => copy(studio.getSheetBorderFormatState(studio.activeWorkbookId, studio.editor.workbook.model.activeSheetId)),
-  commands: () => copy(commands), states: () => copy(states), notifications: () => copy(notifications),
+  commands: () => copy(commands), states: () => copy(states), notifications: () => copy(notifications), cancellations: () => [...cancellations],
   cancel: value => { canceled.value = value },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
@@ -76,28 +79,28 @@ window.addEventListener('pagehide', () => studio.dispose(), { once: true })
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-border-format', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-border-format-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(grid()).toBeVisible()
   await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.borderTestMount = 'original' })
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
@@ -127,9 +130,7 @@ async function openBorder() {
   const panel = page.locator('.border-selector:visible'); await expect(panel).toBeVisible(); return panel
 }
 async function setStyle(panel, label) {
-  await panel.getByRole('combobox', { name: '边框样式', exact: true }).click()
-  const menu = page.locator('.ant-select-dropdown:visible'); await expect(menu.locator('.ant-select-item-option')).toHaveCount(12)
-  await menu.getByText(label, { exact: true }).click()
+  await chooseAntSelect(page, panel.getByRole('combobox', { name: '边框样式', exact: true }), label)
 }
 async function openColor(panel) {
   await panel.getByRole('button', { name: '边框颜色', exact: true }).click()
@@ -177,7 +178,7 @@ for (const variant of ['classic', 'grid']) test('the main border icon follows th
   await page.evaluate(layout => window.sheetBorderFixture.variant(layout), variant)
   await selectRange('A1:A3')
   await expect((await homeItem('sheet.menu.borders')).locator('.ribbon-button-icon .border-preview')).toHaveAttribute('data-border-preset', 'all')
-  const panel = await openBorder(); await panel.getByRole('button', { name: '外侧框线', exact: true }).click()
+  const panel = await openBorder(); await panel.locator('.border-preset:has([data-border-preset="outside"])').click()
   await expect.poll(async () => (await state()).type).toBe('outside')
   const item = await homeItem('sheet.menu.borders')
   await expect(item.locator('.ribbon-button-icon .border-preview')).toHaveAttribute('data-border-preset', 'outside')
@@ -195,7 +196,7 @@ test('right-click presets preserve the selected range and use the registered pos
   const menu = await contextMenu(); await menu.getByText('边框', { exact: true }).hover()
   const submenu = page.locator('.sheet-context-menu__submenu:visible')
   await expect(submenu.getByRole('menuitem')).toHaveCount(15)
-  await submenu.getByText('下框线', { exact: true }).click()
+  await submenu.getByRole('menuitem', { name: '下边框', exact: true }).click()
   await expect.poll(async () => (await border(2)).bottom).toEqual({ style: 'thin', color: '#000000' })
   assert.equal((await border()).bottom, undefined)
   assert.equal((await executed()).at(-1).id, 'sheet.command.set-border-position')
@@ -206,7 +207,7 @@ test('right-click presets preserve the selected range and use the registered pos
 test('clearing next to an imported merged cell changes one physical segment and survives undo, redo and reopen', async () => {
   await selectRange('C2')
   const before = modelContent(await snapshot()), panel = await openBorder()
-  await panel.getByRole('button', { name: '无框线', exact: true }).click()
+  await panel.locator('.border-preset:has([data-border-preset="none"])').click()
   const mergedLeft = () => page.evaluate(() => window.sheetBorderFixture.mergedEdges().filter(segment => segment.side === 'left').map(segment => segment.edge))
   const blue = { style: 'thin', color: '#3f83f8' }
   await expect.poll(mergedLeft).toEqual([blue, null, blue])
@@ -224,9 +225,9 @@ test('Facade border changes update the open selector and retain their explicit w
   await selectRange('A1:A3')
   const panel = await openBorder()
   await page.evaluate(() => { window.sheetBorderFixture.apiBorder('outside', 7, '#AbC', 'A1:A3') })
-  await expect(panel.getByRole('button', { name: '外侧框线', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(panel.locator('.border-preset:has([data-border-preset="outside"])')).toHaveAttribute('aria-pressed', 'true')
   await expect((await homeItem('sheet.menu.borders')).locator('.ribbon-button-icon .border-preview')).toHaveAttribute('data-border-preset', 'outside')
-  await expect(panel.locator('.ant-select-selection-item')).toHaveText('双线')
+  await expect(panel.locator('.ant-select')).toContainText('双线')
   assert.deepEqual(await state(), { type: 'outside', style: 'double', color: '#aabbcc', active: true })
   assert.deepEqual((await executed()).at(-1).params.ranges, [{ startRow: 0, endRow: 2, startCol: 0, endCol: 0 }])
   assert.equal((await border(1)).top, undefined)
@@ -236,40 +237,48 @@ test('inactive API pens synchronize their displayed labels without adding menu c
   await selectRange('A1')
   const before = await snapshot(), panel = await openBorder()
   assert.equal(await page.evaluate(() => window.sheetBorderFixture.configure('style', 12)), false)
-  await expect(panel.locator('.ant-select-selection-item')).toHaveText('倾斜点划线')
+  await expect(panel.locator('.ant-select')).toContainText('倾斜点划线')
   assert.equal(await page.evaluate(() => window.sheetBorderFixture.configure('style', 0)), false)
-  await expect(panel.locator('.ant-select-selection-item')).toHaveText('无边框线')
+  await expect(panel.locator('.ant-select')).toContainText('无边框线')
   assert.equal(await page.evaluate(() => window.sheetBorderFixture.configure('color', '#AbC')), false)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await panel.getByRole('combobox', { name: '边框样式', exact: true }).click()
-  await expect(page.locator('.ant-select-dropdown:visible .ant-select-item-option')).toHaveCount(12)
+  const labels = new Set()
+  const input = panel.getByRole('combobox', { name: '边框样式', exact: true })
+  for (let index = 0; index < 12; index++) {
+    for (const label of await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').allTextContents()) labels.add(label)
+    await input.press('ArrowDown')
+  }
+  assert.equal(labels.size, 12)
+  assert.ok(!labels.has('无边框线') && !labels.has('倾斜点划线'))
   await page.keyboard.press('Escape')
   assert.deepEqual(await state(), { type: 'all', style: 'none', color: '#aabbcc', active: false })
 })
 
 test('canceled style and color requests leave the selector and its previous pen unchanged', async () => {
   await selectRange('A1')
-  const original = await snapshot(), originalState = await state(), panel = await openBorder()
+  const original = await snapshot(), originalState = await state(), originalCommands = await executed(), panel = await openBorder()
   await page.evaluate(() => window.sheetBorderFixture.cancel(true))
   await setStyle(panel, '双线')
-  await expect(panel.locator('.ant-select-selection-item')).toHaveText('细实线')
+  await expect(panel.locator('.ant-select')).toContainText('细实线')
   const color = await openColor(panel); await color.getByRole('button', { name: '#F05252', exact: true }).click()
-  await expect.poll(async () => page.evaluate(() => window.sheetBorderFixture.notifications().length)).toBe(2)
+  await expect.poll(() => page.evaluate(() => window.sheetBorderFixture.cancellations())).toEqual(['sheet.command.set-border-basic', 'sheet.command.set-border-basic'])
+  assert.deepEqual(await page.evaluate(() => window.sheetBorderFixture.notifications()), [])
   assert.deepEqual(await state(), originalState); assert.deepEqual(await snapshot(), original)
-  assert.deepEqual(await history(), { undo: 0, redo: 0 }); assert.deepEqual(await executed(), [])
+  assert.deepEqual(await history(), { undo: 0, redo: 0 }); assert.deepEqual(await executed(), originalCommands)
 })
 
 test('a protected reverse neighbor rejects UI application without changing content or selected preset', async () => {
   await selectRange('A1')
   await page.evaluate(() => window.sheetBorderFixture.protect(0, 1))
   const original = await snapshot(), panel = await openBorder()
-  await expect(panel.getByRole('button', { name: '右框线', exact: true })).toBeEnabled()
-  await panel.getByRole('button', { name: '右框线', exact: true }).click()
+  await expect(panel.locator('.border-preset:has([data-border-preset="right"])')).toBeEnabled()
+  await panel.locator('.border-preset:has([data-border-preset="right"])').click()
   await expect.poll(async () => page.evaluate(() => window.sheetBorderFixture.notifications().length)).toBe(1)
   assert.deepEqual(await snapshot(), original); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   assert.deepEqual(await state(), { type: 'all', style: 'thin', color: '#000000', active: false })
   await expect((await homeItem('sheet.menu.borders')).locator('.ribbon-button-icon .border-preview')).toHaveAttribute('data-border-preset', 'all')
-  const reopened = await openBorder(); await expect(reopened.getByRole('button', { name: '所有边框', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  const reopened = await openBorder(); await expect(reopened.locator('.border-preset:has([data-border-preset="all"])')).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('selection protection disables Ribbon and right-click border choices through the same capability', async () => {
@@ -283,7 +292,7 @@ test('selection protection disables Ribbon and right-click border choices throug
 
 test('filtered and manually hidden rows remain included in border operations', async () => {
   await page.evaluate(() => window.sheetBorderFixture.hiddenRows()); await selectRange('A1:A3')
-  const panel = await openBorder(); await panel.getByRole('button', { name: '所有边框', exact: true }).click()
+  const panel = await openBorder(); await panel.locator('.border-preset:has([data-border-preset="all"])').click()
   await expect.poll(async () => [await border(0), await border(1), await border(2)].map(value => value.left?.color)).toEqual(['#000000', '#000000', '#000000'])
   assert.deepEqual((await snapshot()).sheets[0].hiddenRows, [2]); assert.deepEqual(await history(), { undo: 1, redo: 0 })
 })
@@ -343,7 +352,7 @@ for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid'
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth); assert.deepEqual(await state(), pen)
   await selectRange('A1')
   const panel = await openBorder()
-  await panel.getByRole('button', { name: '右框线', exact: true }).click()
+  await panel.locator('.border-preset:has([data-border-preset="right"])').click()
   await expect.poll(async () => (await border()).right).toEqual({ style: 'thin', color: '#000000' })
   const formatted = await snapshot()
   assert.deepEqual(modelContent(formatted), modelContent(before))
@@ -375,7 +384,7 @@ test('recent border pens and content histories remain isolated across workbooks'
   await page.evaluate(() => window.sheetBorderFixture.activate('sheet-border-fixture'))
   await expect.poll(state).toEqual({ type: 'right', style: 'double', color: '#ff0000', active: true })
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
-  const panel = await openBorder(); await expect(panel.locator('.ant-select-selection-item')).toHaveText('双线')
+  const panel = await openBorder(); await expect(panel.locator('.ant-select')).toContainText('双线')
 })
 
 test('grid overflow preserves border controls and right-click surfaces follow theme and RTL tokens', async () => {

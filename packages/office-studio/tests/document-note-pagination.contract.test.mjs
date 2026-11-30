@@ -18,7 +18,7 @@ beforeAll(async () => {
   codec = await server.ssrLoadModule('/packages/office-studio/src/api/document-body-codec.ts')
 })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value)), measurer = { measure: text => [...text].length * 6 }
+const copy = value => structuredClone(value), measurer = { measure: text => [...text].length * 6 }
 function paragraph(id, text = '') {
   const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; block.runs[0].fontSize = 15
   block.style = { ...block.style, indent: 0, lineHeight: 1, spacingRule: 'auto', spaceBefore: 0, spaceAfter: 0, wordWrap: true }

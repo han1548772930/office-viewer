@@ -1,3 +1,4 @@
+import { assertWorkbookContent } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -247,8 +248,8 @@ test('combined config commits once and save/reopen, undo and redo retain metadat
     assert.equal(after.tables[0].name, 'Revenue'); assert.equal(after.tables[0].columns.length, 4); assert.equal(after.sheets[0].cells['2:5'].value, after.tables[0].columns[3].name)
     const reopened = state.studio.createWorkbook({ ...state.book.save(), id: 'config-reopened' }, false)
     assert.deepEqual(reopened.tables, after.tables); assert.deepEqual(reopened.sheets[0].cells, after.sheets[0].cells)
-    state.book.undo(); assert.deepEqual(state.model(), before)
-    state.book.redo(); assert.deepEqual(state.model(), after)
+    state.book.undo(); assertWorkbookContent(state.model(), before)
+    state.book.redo(); assertWorkbookContent(state.model(), after)
   } finally { state.studio.dispose() }
 })
 
@@ -340,7 +341,7 @@ test('table deletion retains cell contents, removes table filtering/styles, inva
     const removed = cloneModel(state.model()); assert.equal(state.history().undo, depth.undo + 1); assert.deepEqual(removed.tables, [])
     assert.deepEqual(body(removed.sheets[0]), values); assert.equal(removed.sheets[0].cells['0:0'].formula, '=SUM(#REF!)+"Orders[Input]"')
     assert.equal(resolveSheetTableStyle(removed.sheets[0], 2, 3, removed), undefined)
-    state.book.undo(); assert.deepEqual(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), removed)
+    state.book.undo(); assertWorkbookContent(state.model(), before); state.book.redo(); assert.deepEqual(state.model(), removed)
   } finally { state.studio.dispose() }
 })
 

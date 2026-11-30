@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartData } from './chart-engine'
 import { chartCompoundPieData, type ChartPiePart } from './chart-derived'

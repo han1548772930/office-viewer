@@ -69,7 +69,13 @@ export function documentStructuredSelection(document: FDocument, block?: Documen
 
 /** ID-based wrappers resolve the current model and never retain a mutable tree snapshot. */
 export class FDocumentStructuredBlock {
-  constructor(protected readonly document: FDocument, protected readonly blockId: string, protected readonly kind: DocumentStructuredKind, protected readonly segmentId = '') {}
+  protected readonly document: FDocument;
+  protected readonly blockId: string;
+  protected readonly kind: DocumentStructuredKind;
+  protected readonly segmentId: string;
+  constructor(document: FDocument, blockId: string, kind: DocumentStructuredKind, segmentId = '') {
+    this.document = document; this.blockId = blockId; this.kind = kind; this.segmentId = segmentId;
+    }
   getId(): string { return this.blockId }
   getSegmentId(): string { return this.segmentId }
   protected source(): DocumentBlock | undefined {

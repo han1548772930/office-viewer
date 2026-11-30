@@ -487,6 +487,15 @@ impl FormulaNumeric {
                     }
                 }
                 State::Gauss(g) => {
+                    if self.params.operation == FormulaNumericOperation::Determinant && n <= 2 {
+                        self.output[0] = if n == 1 {
+                            self.left[0]
+                        } else {
+                            self.left[0] * self.left[3] - self.left[1] * self.left[2]
+                        };
+                        self.done = true;
+                        continue;
+                    }
                     if g.pivot == n {
                         if self.params.operation == FormulaNumericOperation::Determinant {
                             self.output[0] = g.sign * g.log_determinant.exp();
@@ -508,7 +517,11 @@ impl FormulaNumeric {
                             g.cursor += 1;
                             if g.cursor == n {
                                 g.divisor = self.left[g.best * n + g.pivot];
-                                if g.divisor == 0.0 {
+                                if g.divisor == 0.0
+                                    || self.params.operation == FormulaNumericOperation::Determinant
+                                        && n >= 3
+                                        && g.divisor.abs() <= 1e-11
+                                {
                                     self.done = true;
                                     if self.params.operation == FormulaNumericOperation::Inverse {
                                         self.status = 1;

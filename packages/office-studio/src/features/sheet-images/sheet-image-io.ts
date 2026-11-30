@@ -9,7 +9,10 @@ function assertLive(signal?: AbortSignal, current?: () => boolean): void {
   if (signal?.aborted || current && !current()) throw abortError()
 }
 export class SheetImageLoadError extends Error {
-  constructor(readonly code: 'NETWORK' | 'DECODE' | 'TIMEOUT', message: string) { super(message); this.name = 'SheetImageLoadError' }
+  readonly code: 'NETWORK' | 'DECODE' | 'TIMEOUT';
+  constructor(code: 'NETWORK' | 'DECODE' | 'TIMEOUT', message: string) { super(message);
+    this.code = code;
+     this.name = 'SheetImageLoadError' }
 }
 function readImageFile(file: Blob, signal?: AbortSignal): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {

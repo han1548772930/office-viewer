@@ -12,7 +12,7 @@ import { SHEET_IMAGE_OBJECT_COMMANDS, sheetImageObjectClipboardFromHtml, sheetIm
 import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditable, captureSheetClipboard, createSheetClipboardPastePlan,
   cloneSheetClipboardWorkbookResources, parseSheetClipboardHtml, parseSheetClipboardText,
   resolveSheetClipboardCommand, SHEET_CLIPBOARD_COMMAND_IDS, sheetClipboardContent, sheetClipboardIdFromHtml, sheetClipboardPasteMode,
-  sheetClipboardChangedColumnWidthRanges, sheetClipboardChangedValueRanges, normalizeSheetClipboardContentAliases,
+  sheetClipboardChangedColumnWidthRanges, sheetClipboardChangedValueRanges, equivalentSheetClipboardWorkbooks, normalizeSheetClipboardContentAliases,
   type SheetClipboardCommandInput, type SheetClipboardCopyResult, type SheetClipboardLocation, type SheetClipboardPasteResult,
   type SheetClipboardRecentPaste, type SheetClipboardSnapshot, type SheetClipboardWorkbookResources } from '../features/sheet-workbench/sheet-clipboard.ts'
 
@@ -199,7 +199,7 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       if (validations.some(result => result.blocked)) return { accepted: false, changed: false, reason: 'validation', ranges: cloneModel(plan.result.ranges), issues }
       plan.result.issues = issues
     }
-    const differs = !equivalentModelData(current, candidate, ['modified', 'activeSheetId'])
+    const differs = !equivalentSheetClipboardWorkbooks(current, candidate)
     if (!differs) {
       if (recent) api.sheetClipboard.setRecentPaste({ ...recent, mode, ranges: cloneModel(plan.result.ranges) })
       if (clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
@@ -215,6 +215,7 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
       Object.assign(draft, cloneModel(candidate))
     }, {
       expectedRevision: baseRevision, expectedHistoryGeneration: baseSavepoint.generation, amend: recent?.savepoint,
+      preserveStyleInheritance: true,
       selections: selection, prepareView: draft => { toExcelWorkbookView(draft) }, onHistoryCommitted: savepoint => { committed = savepoint },
     })
     if (changed && committed && api.getWorkbookRevision(target.unitId) === baseRevision + 1

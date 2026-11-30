@@ -27,7 +27,10 @@ export interface DocumentTextPreparationOptions {
   fonts?: DocumentLoadedFontSet
 }
 export class DocumentTextPreparationError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentTextPreparationError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentTextPreparationError' }
 }
 interface BidiRequest { key: string; text: string; direction: DocumentTextDirection }
 interface ShapingRequest { key: string; text: string; font: string; direction: 'ltr' | 'rtl'; context: DocumentShapingContext; loaded: DocumentLoadedFont }
@@ -51,7 +54,10 @@ export class DocumentTextPreparation {
   private residentBytes = 0
   private generation = 0
   private disposed = false
-  constructor(client?: OfficeComputeClient, private readonly maximumCacheBytes = 64 * 1024 * 1024) {
+  private readonly maximumCacheBytes: number;
+  constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024) {
+    this.maximumCacheBytes = maximumCacheBytes;
+
     this.client = client ?? new OfficeComputeClient()
     this.ownsClient = !client
   }

@@ -17,8 +17,9 @@ async function table(page: Page): Promise<DocumentTable | undefined> {
   return (await state(page)).model.blocks.find((block) => block.type === 'table')?.metadata.table as DocumentTable | undefined
 }
 async function tableAction(page: Page, label: string): Promise<void> {
-  await ribbon(page).getByRole('tab', { name: '表格工具', exact: true }).click()
-  await ribbon(page).getByRole('button', { name: label, exact: true }).click()
+  await ribbon(page).getByRole('tab', { name: '表格', exact: true }).click()
+  await ribbon(page).getByRole('button', { name: label.includes('插入') ? '插入' : '删除表格', exact: true }).click()
+  await page.getByRole('menuitem', { name: label === '删除行' ? '删除所选行' : label === '删除列' ? '删除所选列' : label, exact: true }).click()
 }
 async function history(page: Page, label: '撤销' | '重做'): Promise<void> {
   await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
@@ -27,13 +28,13 @@ async function history(page: Page, label: '撤销' | '重做'): Promise<void> {
 async function insertTable(page: Page): Promise<void> {
   await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '表格', exact: true }).click()
-  await page.getByRole('menu', { name: '表格', exact: true }).getByRole('button', { name: '插入表格', exact: true }).click()
+  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await dialog.getByRole('spinbutton').nth(0).fill('2')
   await dialog.getByRole('spinbutton').nth(1).fill('2')
-  await dialog.getByRole('button', { name: /^确\s*定$/ }).click()
+  await dialog.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect(dialog).toBeHidden()
-  await expect(ribbon(page).getByRole('tab', { name: '表格工具', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(ribbon(page).getByRole('tab', { name: '表格', exact: true })).toHaveAttribute('aria-selected', 'true')
 }
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
@@ -44,7 +45,7 @@ test.beforeEach(async ({ page }) => {
 test('header session preserves the body caret while inserting a field and restores the previous tab', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await bridge(page).focus(); await bridge(page).pressSequentially('body')
-  await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
+  await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '页眉和页脚', exact: true }).click()
   const story = page.getByRole('textbox', { name: '编辑页眉', exact: true })
   await expect(story).toBeFocused()
@@ -56,7 +57,7 @@ test('header session preserves the body caret while inserting a field and restor
   await expect(story).toBeFocused()
   await story.press('Escape')
   await expect(story).toHaveCount(0)
-  await expect(ribbon(page).getByRole('tab', { name: '插入', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(ribbon(page).getByRole('tab', { name: '开始', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(bridge(page)).toBeFocused()
   await bridge(page).pressSequentially('!')
   await expect.poll(async () => (await state(page)).text.trim()).toBe('body!')
@@ -64,12 +65,12 @@ test('header session preserves the body caret while inserting a field and restor
 
 test('compact position control edits the active section without closing the story session', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
+  await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '页眉和页脚', exact: true }).click()
   await page.setViewportSize({ width: 820, height: 900 })
   await ribbon(page).getByRole('button', { name: '位置', exact: true }).click()
   const margin = page.getByRole('spinbutton', { name: '页眉距顶端' }).filter({ visible: true })
-  await margin.fill('25.5'); await margin.press('Enter')
+  await margin.fill('25.5')
   await expect.poll(async () => (await state(page)).model.sectionSetup?.marginHeader).toBe(25.5)
   await expect(page.getByRole('textbox', { name: '编辑页眉' })).toBeVisible()
 })
@@ -86,13 +87,13 @@ test('table context edits real rows and columns, restores a valid caret, and rec
   await expect.poll(async () => (await table(page))?.rows[0]?.cells.length).toBe(2)
   await history(page, '重做')
   await expect.poll(async () => (await table(page))?.rows[0]?.cells.length).toBe(3)
-  await tableAction(page, '删除所选列')
+  await tableAction(page, '删除列')
   await expect.poll(async () => (await table(page))?.rows[0]?.cells.length).toBe(2)
-  await tableAction(page, '删除所选行')
+  await tableAction(page, '删除行')
   await expect.poll(async () => (await table(page))?.rows.length).toBe(2)
   await tableAction(page, '删除表格')
   await expect.poll(async () => (await table(page)) === undefined).toBe(true)
-  await expect(ribbon(page).getByRole('tab', { name: '表格工具', exact: true })).toHaveCount(0)
+  await expect(ribbon(page).getByRole('tab', { name: '表格', exact: true })).toHaveCount(0)
   await bridge(page).focus(); await bridge(page).pressSequentially('Z')
   await expect.poll(async () => (await state(page)).text.trim()).toBe('Z')
   await history(page, '撤销')
@@ -110,8 +111,8 @@ test('a locked cell control prevents deleting its table and the failed command c
     const table = document.getModel().blocks.find((block) => block.type === 'table')!.metadata.table as DocumentTable
     document.addContentControl({ id: 'protected-cell', type: 'text', blockId: table.rows[0]!.cells[0]!.blocks[0]!.id, startOffset: 0, endOffset: 2, lock: 'sdtLocked' })
   })
-  await tableAction(page, '删除表格')
-  await expect(page.locator('.document-notice')).toContainText('wrapper is locked')
+  await ribbon(page).getByRole('tab', { name: '表格', exact: true }).click()
+  await expect(ribbon(page).getByRole('button', { name: '删除表格', exact: true })).toBeDisabled()
   expect((await table(page))?.rows.length).toBe(2)
   expect((await state(page)).model.contentControls?.map((control) => control.id)).toContain('protected-cell')
   await history(page, '撤销')
@@ -124,16 +125,18 @@ test('symbol and compound emoji pickers replace the preserved Canvas selection a
   await bridge(page).press('Control+A')
   await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '符号', exact: true }).click()
-  await page.getByRole('dialog', { name: '插入符号', exact: true }).getByRole('button', { name: '插入 ©', exact: true }).click()
+  const symbolPicker = page.getByRole('dialog', { name: '符号', exact: true })
+  await symbolPicker.getByRole('textbox', { name: '搜索', exact: true }).fill('©')
+  await symbolPicker.locator('[data-character-value="©"]').click()
   await expect.poll(async () => (await state(page)).text).toBe('©')
   await history(page, '撤销')
   await expect.poll(async () => (await state(page)).text).toBe('replace')
   await bridge(page).focus(); await bridge(page).press('Control+A')
   await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '表情', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '插入表情', exact: true })
+  const dialog = page.getByRole('dialog', { name: '表情', exact: true })
   await dialog.getByRole('textbox', { name: '自定义字符', exact: true }).fill('👨‍👩‍👧‍👦')
-  await dialog.getByRole('button', { name: '插入字符', exact: true }).click()
+  await dialog.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect.poll(async () => (await state(page)).text).toBe('👨‍👩‍👧‍👦')
   await bridge(page).focus(); await bridge(page).press('Backspace')
   await expect.poll(async () => (await state(page)).text).toBe('')
@@ -142,10 +145,7 @@ test('symbol and compound emoji pickers replace the preserved Canvas selection a
 test('the content-control split menu starts the chosen real control type', async ({ page }) => {
   await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '内容控件选项', exact: true }).click()
-  await page.getByRole('button', { name: '复选框控件', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '内容控件', exact: true })
-  await expect(dialog.getByRole('region', { name: '新增内容控件', exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: '插入到当前范围', exact: true }).click()
+  await page.getByRole('menuitem', { name: '复选框控件', exact: true }).click()
   await expect.poll(async () => (await state(page)).model.contentControls?.[0]?.type).toBe('checkbox')
 })
 
@@ -160,10 +160,11 @@ test('toolbar cut writes the real browser clipboard and removes content only as 
     const item = (await navigator.clipboard.read()).find(candidate => candidate.types.includes('text/html'))
     return item ? (await item.getType('text/html')).text() : ''
   })
-  expect(html).toMatch(/<strong>Clipboard<\/strong>/)
+  expect(await page.evaluate(value => [...new DOMParser().parseFromString(value, 'text/html').querySelectorAll('strong')].map(node => node.textContent).join(''), html)).toBe('Clipboard')
   await history(page, '撤销')
   await expect.poll(async () => (await state(page)).text).toBe('Clipboard')
-  expect((await state(page)).model.blocks.flatMap(block => block.runs).some(run => run.text === 'Clipboard' && run.bold)).toBe(true)
+  const restored = (await state(page)).model.blocks.flatMap(block => block.runs).filter(run => run.text.length > 0)
+  expect(restored.map(run => run.text).join('')).toBe('Clipboard'); expect(restored.every(run => run.bold)).toBe(true)
   await history(page, '重做')
   await expect.poll(async () => (await state(page)).text).toBe('')
 })
@@ -225,7 +226,8 @@ test('native Ctrl+Shift+V shares plain paste semantics and the following ordinar
 test('match destination keeps the source emphasis in the destination character formatting', async ({ page }) => {
   await bridge(page).focus()
   await bridge(page).pressSequentially('Base')
-  const before = (await state(page)).model.blocks.flatMap(block => block.runs).find(run => run.text.includes('Base'))
+  const before = (await state(page)).model.blocks.flatMap(block => block.runs).find(run => run.text.length > 0)
+  expect(before).toBeDefined()
   await page.evaluate(async () => navigator.clipboard.write([new ClipboardItem({
     'text/plain': new Blob(['Mixed'], { type: 'text/plain' }),
     'text/html': new Blob(['<p><strong style="font-family:Georgia;font-size:32pt">Mixed</strong></p>'], { type: 'text/html' }),
@@ -251,3 +253,4 @@ test('a pending clipboard read cannot overwrite newer Canvas input', async ({ pa
   await expect(page.locator('.document-notice')).toContainText('文档或选区已变化')
   expect((await state(page)).text).toBe('N')
 })
+

@@ -1,7 +1,7 @@
 import { computed, nextTick, onScopeDispose, ref, shallowReactive, shallowRef, toRaw, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { Disposable } from '../../api/events.ts'
-import { createBlankWorkbook, type CellRange, type SheetDataValidationRule, type WorkbookModel } from '../../domain/model.ts'
+import { createBlankWorkbook, type CellRange, type WorkbookModel } from '../../domain/model.ts';
 import { applyExcelWorkbookView, cellKey, parseCellKey, sheetModelCellViewAt, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
 import { createSheetCellEditSession, getSheetCellEditConflict, resolveSheetDate1904, type SheetCellEditSession } from '../../features/sheet-workbench/sheet-cell-edit-session.ts'
@@ -74,7 +74,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       : copyWorkbookFormulaClock(toRaw(state.model), applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region))
   })
   function info(requestedKey?: string, force = false) {
-    const state = options.state(), workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
+    const state = { ...options.state() }, workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
     const position = parseCellKey(requestedKey ?? state.key)
     if (!workbook || !sheet || !position) return undefined
     const merge = sheet.mergedRanges.find(range => position.row >= range.startRow && position.row <= range.endRow
@@ -199,7 +199,8 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       const studio = owner.studio, unitId = owner.unitId, baseRevision = owner.revision
       let result: SheetCellInputCommandResult
       if (studio && unitId) {
-        result = studio.executeCommandSync(command, { ...target, ...values })
+        const response = studio.executeCommandSync<unknown, SheetCellInputCommandResult | false>(command, { ...target, ...values })
+        result = response === false ? reject('选择操作已取消，草稿已保留。') : response
         const workbook = studio.getWorkbookModel(unitId), expectedRevision = (baseRevision ?? 0) + (result.changed ? 1 : 0)
         if (!workbook || context.value !== owner || !hostCurrent(owner)
           || studio.getWorkbookRevision(unitId) !== expectedRevision || studio.editor.history.captureSavepoint(unitId).generation !== owner.historyGeneration) {
@@ -265,13 +266,17 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     const { state, workbook, sheet, rule, key, kind, hostKey } = current, view = sheetModelCellViewAt(workbook, sheet, current.row, current.column)
     const session = state.inputSession ?? createSheetCellEditSession({ documentId: workbook.id, sheetId: sheet.id, key,
       date1904: resolveSheetDate1904(undefined, workbook), cell: view }, { region: state.region, currentYear: state.currentYear })
-    const listOptions = computed(() => {
+    const readListOptions = () => {
       const model = sourceModel.value, target = model?.sheets.find(candidate => candidate.id === sheet.id)
       const activeRule = target && dataValidationsAt(target, current.row, current.column).find(candidate => candidate.id === rule.id)
       return kind === 'list' && model && activeRule ? listCache.read(activeRule, model, sheet.id, state.userId, session.region) : []
-    })
-    const selected = computed(() => sheetValidationListSelected(listOptions.value,
-      sourceModel.value?.sheets.find(candidate => candidate.id === sheet.id)?.cells[`${current.row}:${current.column}`]?.value, rule.type === 'listMultiple'))
+    }
+    // Keep one stable candidate array per reactive source state. Dynamic formulas
+    // still re-evaluate when their source model changes; repeated current checks
+    // within the same query must compare the same candidate ownership.
+    const listOptions = computed(readListOptions)
+    const readSelected = () => sheetValidationListSelected(listOptions.value,
+      sourceModel.value?.sheets.find(candidate => candidate.id === sheet.id)?.cells[`${current.row}:${current.column}`]?.value, rule.type === 'listMultiple')
     const owner: ValidationCellOwner = shallowReactive({ ownerKey: baseSequence + 1, hostKey, key, kind, visible: true, inputOwner: state.inputOwner,
       studio: state.studio, unitId: state.model.id, sheetId: sheet.id, userId: state.userId, ruleId: rule.id, ruleSignature: JSON.stringify(rule),
       inputSessionId: state.inputSession?.sessionId, session, source: workbook, viewSource: toRaw(state.model),
@@ -283,7 +288,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       get options() { if (!popupCurrent(owner)) return noListOptions
         const values = listOptions.value; return popupCurrent(owner) ? values : noListOptions },
       get selected() { if (!popupCurrent(owner)) return noSelection
-        const values = selected.value; return popupCurrent(owner) ? values : noSelection }, multiple: rule.type === 'listMultiple',
+        const values = readSelected(); return popupCurrent(owner) ? values : noSelection }, multiple: rule.type === 'listMultiple',
       region: session.region, currentYear: session.currentYear, hostRegion: state.region,
       current: () => popupCurrent(owner),
       queryContext: () => { if (!popupCurrent(owner)) return undefined
@@ -391,8 +396,8 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
   watch(() => {
     const state = options.state(), workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
     const position = parseCellKey(cellKeyForState(state) ?? '')
-    return [workbook, state.model, state.studio && state.model.id ? state.studio.getWorkbookRevision(state.model.id) : undefined,
-      state.studio && state.model.id ? state.studio.editor.history.captureSavepoint(state.model.id).generation : undefined,
+    return [workbook, state.model, state.studio && state.model.id && workbook ? state.studio.getWorkbookRevision(state.model.id) : undefined,
+      state.studio && state.model.id && workbook ? state.studio.editor.history.captureSavepoint(state.model.id).generation : undefined,
       position ? JSON.stringify([sheet?.cells[`${position.row}:${position.col}`], sheet && dataValidationsAt(sheet, position.row, position.col),
         sheet?.worksheetProtection, sheet?.rangeProtectionRules]) : undefined] as const
   }, (values, previous) => {
@@ -402,7 +407,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     inspect()
   }, { flush: 'sync' })
   watch(() => { const state = options.state(); return [state.studio, state.model.id, state.sheetId, state.userId, state.region, state.active] as const },
-    () => listCache.clear(), { flush: 'sync' })
+    (values, previous) => { if (!previous || values.some((value, index) => value !== previous[index])) listCache.clear() }, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; listCache.clear(); invalidate() })
   return { entry, popup: context, open: computed(() => context.value?.visible === true), receiveView }
 }

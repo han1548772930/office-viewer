@@ -22,7 +22,7 @@ fn reopen(bytes:&[u8])->Value{serde_json::to_value(crate::parser::parse_office_b
 fn controls(data:&Value)->Vec<&Value>{data["nativeContentControls"].as_array().unwrap().iter().filter(|control|control["properties"]["tag"].as_str().is_some_and(|tag|tag.starts_with("office-structure:v1:"))).collect()}
 fn edit(bytes:&[u8],target:&str,change:impl FnOnce(String)->String)->Vec<u8>{
     let mut archive=ZipArchive::new(Cursor::new(bytes)).unwrap();let mut result=ZipWriter::new(Cursor::new(Vec::new()));let mut change=Some(change);
-    for index in 0..archive.len(){let mut file=archive.by_index(index).unwrap();let name=file.name().to_owned();let mut data=Vec::new();file.read_to_end(&mut data).unwrap();
+    for index in 0..archive.len(){let mut file=archive.by_index(index).unwrap();let name=file.name().expect("the ZIP entry has a valid name").into_owned();let mut data=Vec::new();file.read_to_end(&mut data).unwrap();
         if name==target{data=change.take().unwrap()(String::from_utf8(data).unwrap()).into_bytes();}
         result.start_file(name,SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();result.write_all(&data).unwrap();
     }
@@ -145,7 +145,7 @@ fn header_footer_structure_sources_are_current_real_story_ranges_and_nested_user
     model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["blocks"][0]["children"][0]["metadata"]["headingCollapsed"]=json!(false);
     let bytes=edit(&export(&model),"word/header1.xml",|xml|xml.replace("quote current text","quote external text"));let data=reopen(&bytes);
     let sources=controls(&data);assert_eq!(sources.len(),2);assert!(sources.iter().any(|control|control["story"]=="header"&&control["partName"]=="word/header1.xml"));
-    assert!(sources.iter().any(|control|control["story"]=="footer"&&control["partName"]=="word/footer1.xml"));
+    assert!(sources.iter().any(|control|control["story"]=="footer"&&control["partName"]=="word/footer2.xml"));
     let user=data["nativeContentControls"].as_array().unwrap().iter().find(|control|control["id"]=="user").unwrap();assert_eq!(user["properties"]["alias"],"User alias");assert_eq!(user["properties"]["lock"],"sdtLocked");assert!(user["parentId"].is_string());
 }
 
@@ -184,7 +184,10 @@ fn native_unequal_section_columns_reopen_current_widths_spacing_and_unknown_prop
 fn real_native_fit_metadata_preserves_requested_columns_until_an_external_column_or_host_edit(){
     let mut input=model();input["page"]=json!({"width":600,"height":800,"marginLeft":50,"marginRight":50,"marginTop":40,"marginBottom":40});
     input["sectionSetup"]=json!({"columnProperties":[{"width":400,"paddingEnd":40},{"width":600,"paddingEnd":10}]});let bytes=export(&input);
-    assert_eq!(reopen(&bytes)["sectionLayout"][0]["geometry"]["columnProperties"],input["sectionSetup"]["columnProperties"]);
+    let parsed = reopen(&bytes);
+    for (actual, expected) in parsed["sectionLayout"][0]["geometry"]["columnProperties"].as_array().unwrap().iter().zip(input["sectionSetup"]["columnProperties"].as_array().unwrap()) {
+        for property in ["width", "paddingEnd"] { assert_eq!(actual[property].as_f64(), expected[property].as_f64()); }
+    }
     for change_column in [true,false]{let changed=edit(&bytes,"word/document.xml",|xml|if change_column{xml.replace("<w:col w:w=\"3000\"","<w:col w:w=\"3150\"")}else{xml.replace("w:left=\"750\"","w:left=\"900\"")});
         let data=reopen(&changed);let columns=&data["sectionLayout"][0]["geometry"]["columnProperties"];assert_eq!(columns[1]["width"],300.0);assert_eq!(columns[0]["width"],if change_column{210.0}else{200.0});
     }
@@ -224,7 +227,12 @@ fn multiline_implicit_code_reopens_actual_native_text_breaks_and_one_decimal_sto
           "officeCodeTabSource":{"version":1,"tabSize":4,"font":{"family":"Consolas","sizePt":10,"bold":false,"italic":false,"verticalAlign":"baseline"},"stops":[{"alignment":"decimal","positionTwips":1800}],"defaultStopTwips":720}});
         let input=json!({"kind":"document","blocks":[block]});let before=input.clone();let data=reopen(&export(&input));assert_eq!(input,before);
         let serialized=data["blocks"].to_string();assert!(serialized.contains("123.45 kg")&&serialized.contains("67.89 kg")&&serialized.contains("\\n"));
-        assert!(serialized.contains("\"alignment\":\"decimal\"")&&serialized.contains("\"positionTwips\":1800"));assert!(!serialized.contains("\\t"));
+        assert!(serialized.contains("\"alignment\":\"decimal\"")&&serialized.contains("\"positionTwips\":1800"));
+        fn visible(blocks:&Value)->Vec<&str>{blocks.as_array().into_iter().flatten().flat_map(|block|{
+            let mut text=Vec::new();if block["details"]["kind"]=="paragraph"{if let Some(content)=block["content"].as_str(){text.push(content);}}
+            text.extend(visible(&block["children"]));text
+        }).collect()}
+        let actual=visible(&data["blocks"]);assert!(actual.iter().any(|text|text.contains("123.45 kg\n67.89 kg")));assert!(actual.iter().all(|text|!text.contains('\t')));
         let sources=controls(&data);assert_eq!(sources.len(),1);assert_eq!(sources[0]["properties"]["metadata"]["officeStructure"]["block"]["code"]["wrap"],false);
     }
 }
@@ -312,7 +320,7 @@ fn native_continuous_columns_keep_real_images_tables_and_editable_column_group_s
     assert_eq!(data["sectionLayout"][1]["geometry"]["columnCount"],1);
     let text=data["blocks"].to_string();assert!(text.contains("Flow image")&&text.contains("Left current text")&&text.contains("Following section"));
     assert!(controls(&data).iter().any(|control|control["properties"]["metadata"]["officeStructure"]["kind"]=="columns"));
-    assert!(data["blocks"].to_string().contains("\"kind\":\"table\""));
+    assert!(data["blocks"].to_string().contains("\"type\":\"table\""));
 }
 
 #[test]
@@ -337,7 +345,7 @@ fn native_docx_keeps_complete_table_rows_and_unequal_section_columns_for_source_
     assert_eq!(part(&bytes,"word/document.xml").matches("<w:tr>").count(),10);
     assert_eq!(data["sectionLayout"][0]["geometry"]["columnProperties"],json!([{"width":80.0,"paddingEnd":20.0},{"width":200.0,"paddingEnd":0.0}]));
     assert_eq!(data["sectionLayout"][1]["geometry"]["columnCount"],1);assert!(data["blocks"].to_string().contains("ABCDEFGHIJKL"));
-    assert!(data["blocks"].to_string().contains("\"kind\":\"table\""));
+    assert!(data["blocks"].to_string().contains("\"type\":\"table\""));
 }
 
 #[test]

@@ -266,19 +266,20 @@ function assertPivot(pivot: PivotTableModel): void {
   }
   for (const field of pivot.fields) assertPivotField(field, pivot)
   const output = pivot.outputRange ?? { startRow: pivot.anchor.row, endRow: pivot.anchor.row, startCol: pivot.anchor.col, endCol: pivot.anchor.col }
-  const assertOutputKey = (key: string): void => {
+  const assertOutputKey = (key: string, relative = false): void => {
     const match = /^(\d+):(\d+)$/.exec(key)
     if (!match || !index(Number(match[1]), 1_048_576) || !index(Number(match[2]), 16_384)
-      || !sheetRangeContainsCell(output, Number(match[1]), Number(match[2]))) throw new RangeError('剪贴板透视生成坐标无效。')
+      || !(sheetRangeContainsCell(output, Number(match[1]), Number(match[2])) || relative
+        && Number(match[1]) <= output.endRow - output.startRow && Number(match[2]) <= output.endCol - output.startCol)) throw new RangeError(`剪贴板透视生成坐标无效：${pivot.id} ${key}。`)
   }
   if (pivot.generatedCellKeys !== undefined) {
     if (!stringItems(pivot.generatedCellKeys) || new Set(pivot.generatedCellKeys).size !== pivot.generatedCellKeys.length) throw new TypeError('剪贴板透视生成坐标无效。')
-    pivot.generatedCellKeys.forEach(assertOutputKey)
+    pivot.generatedCellKeys.forEach(key => assertOutputKey(key))
   }
   if (pivot.drillDownMap !== undefined) {
     if (!record(pivot.drillDownMap)) throw new TypeError('剪贴板透视下钻数据无效。')
     for (const [key, entry] of Object.entries(pivot.drillDownMap)) {
-      assertOutputKey(key)
+      assertOutputKey(key, true)
       if (!record(entry) || typeof entry.valueFieldId !== 'string' || !record(entry.fieldFilters) || !Object.values(entry.fieldFilters).every(scalar)
         || entry.fieldMembers !== undefined && (!record(entry.fieldMembers) || Object.values(entry.fieldMembers).some(items => !Array.isArray(items) || !items.every(scalar)))) {
         throw new TypeError('剪贴板透视下钻数据无效。')

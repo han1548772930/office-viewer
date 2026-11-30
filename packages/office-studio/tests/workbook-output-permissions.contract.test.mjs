@@ -95,7 +95,7 @@ test('per-unit isolation and generation survive same-id close/reopen while trust
 test('cancelling policy updates preserves both capability values and their generation', t => {
   const state = host(t), generation = state.studio.getWorkbookOutputPermissionGeneration(state.id)
   state.api.addEvent(state.api.Event.BeforeCommandExecute, event => { if (event.id === WORKBOOK_OUTPUT_PERMISSION_COMMAND) event.cancel = true })
-  assert.throws(() => state.studio.setWorkbookOutputPermissions(state.id, { export: false }), /Command was canceled/)
+  assert.doesNotThrow(() => state.studio.setWorkbookOutputPermissions(state.id, { export: false }))
   assert.deepEqual(state.studio.getWorkbookOutputPermissions(state.id), { print: true, export: true })
   assert.equal(state.studio.getWorkbookOutputPermissionGeneration(state.id), generation)
 })

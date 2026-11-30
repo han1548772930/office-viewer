@@ -89,7 +89,7 @@ for (const invalid of [
 
 test('date capability uses real number formatting and ISO adapters, rather than the field name', () => {
   const workbook = pivotFilterWorkbook(), report = ordinary(workbook)
-  assert.deepEqual(getPivotFieldFilterCapabilities(workbook, report, 'date-local'), { supportsDateFilter: true, date1904: false })
+  assert.deepEqual(getPivotFieldFilterCapabilities(workbook, report, 'date-local'), { supportsDateFilter: true, supportsTimelineRange: true, date1904: false })
   assert.equal(getPivotFieldFilterCapabilities(workbook, report, 'number-local').supportsDateFilter, false)
   assert.equal(getPivotFieldFilterCapabilities(workbook, report, 'amount-local').supportsDateFilter, false)
   const before = clone(workbook)

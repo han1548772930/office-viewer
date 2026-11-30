@@ -11,7 +11,7 @@ import { normalizeTimelineSettingsPatch, readTimelineSettings } from './timeline
 import { applyTimelineReportFilter, readTimelineFilterState } from './timeline-filter.ts'
 import { applySlicerReportFilter } from './slicer-report-filter.ts'
 
-const invalid = (message: string): never => { throw new SlicerConnectionError('invalid-target', message) }
+function invalid(message: string): never { throw new SlicerConnectionError('invalid-target', message) }
 /** Linked chart references normalize to their owner; every identity remains in this Workbook's original cache. */
 export function canonicalSheetSlicerSource(workbook: WorkbookModel, input: SheetSlicerSourceSpec): SheetSlicerSourceSpec {
   const source = normalizeSheetSlicerSource(input)

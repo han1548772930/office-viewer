@@ -10,27 +10,27 @@ const fixturePath = '/__sheet-rich-text-input-test__'
 const fixture = readFileSync(new URL('./fixtures/sheet-rich-text-input.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-rich-text-input', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-rich-text-input-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
@@ -201,14 +201,14 @@ test('old native host events cannot overwrite a replacement studio session with 
   assert.equal((await history()).undo, 1)
 })
 
-test('validation AutoComplete choices use an explicit whole-input replacement instead of a value-only inferred update', async () => {
-  await page.evaluate(() => window.richInputFixture.validation()); await edit()
-  const choice = page.locator('.ant-select-item-option-content').filter({ hasText: /^choice$/u })
-  await expect(choice).toBeVisible(); await choice.click(); await expect(editor()).toHaveValue('choice'); await editor().press('Enter')
-  const operations = (await attempts()).at(-1).editTrace.operations
-  assert.ok(operations.some(edit => edit.origin === 'programmatic' && edit.inputType === 'insertReplacementText'
-    && edit.start === 0 && edit.end === 6 && edit.text === 'choice'))
+test('canonical validation choices replace the full rich value through their typed command and preserve history', async () => {
+  await page.evaluate(() => window.richInputFixture.validation()); const before = await snapshot()
+  await page.getByRole('button', { name: '选择列表项 A1', exact: true }).click()
+  const choice = page.getByRole('dialog', { name: '选择列表项 A1', exact: true }).getByRole('checkbox', { name: 'choice', exact: true })
+  await choice.click(); await expect(grid()).toBeFocused()
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, 'choice')
+  assert.equal((await snapshot()).sheets[0].cells['0:0'].richText, undefined); assert.equal((await history()).undo, 1)
+  await grid().press('Control+z'); assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], before.sheets[0].cells['0:0'])
 })
 
 test('the same input bridge works in standalone mode and keeps theme, focus and library-owned overlays', async () => {

@@ -76,7 +76,7 @@ test('invalid catalog order, identity, sparse data and case-colliding native nam
 
 test('unused native resources survive full snapshot adoption and another detached Office export context', () => {
   const raw = envelope(); raw.payload.data.nativeTableThemes = { Independent: native() }
-  const book = normalizeWorkbook(raw), before = cloneModel(book), output = workbookTableThemeExportContext(book)
+  const book = normalizeWorkbook(raw), before = structuredClone(book), output = workbookTableThemeExportContext(book)
   assert.deepEqual(output.nativeTableThemes, before.nativeTableThemes); assert.deepEqual(book, before)
   assert.equal(Object.keys(output.rangeThemes).length, 2)
 })

@@ -11,7 +11,12 @@ export function sheetShapeTextBlocks(text: SheetShapeText): DocumentBlock[] {
     commit = () => { blocks.push({ id: `shape-paragraph-${index++}`, type: 'paragraph', level: 0, runs: runs.length ? runs : [run('', { text: '' })], style: { align: text.align === 'distributed' ? 'justify' : text.align ?? 'left', indent: 0, lineHeight: 1.2 * (1 - (text.lineSpaceReduction ?? 0) / 100000), spaceBefore: 0, spaceAfter: 0, wordWrap: text.wrap !== false }, metadata: {} }); runs = [] }
   for (const sourceRun of source) {
     const parts = sourceRun.text.replace(/\r\n/g, '\n').split('\n')
-    for (const [part, content] of parts.entries()) { if (part) commit(); runs.push(run(content, sourceRun)) }
+    for (const [part, content] of parts.entries()) {
+      if (part) commit()
+      // Splitting a run that begins with a newline must not append an empty,
+      // unformatted run to the preceding nonempty paragraph.
+      if (content || !runs.length || parts.length === 1) runs.push(run(content, sourceRun))
+    }
   }
   commit(); return blocks
 }

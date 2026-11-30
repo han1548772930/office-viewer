@@ -1,8 +1,9 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
-vi.mock('../src/features/sheet-images/sheet-image-io.ts', () => ({ prepareSheetImageResources: vi.fn(async resources => resources), decodeSheetImageSource: vi.fn(async () => ({ naturalWidth: 10, naturalHeight: 10, src: 'decoded' })) }))
+vi.mock('../src/features/sheet-images/sheet-image-io.ts', () => ({ readSheetImageResources: vi.fn(async resources => resources), decodeSheetImageSource: vi.fn(async () => ({ naturalWidth: 10, naturalHeight: 10, src: 'decoded' })) }))
 import { prepareSheetPrint } from '../src/features/sheet-print/sheet-print-preparation.ts'
-import { prepareSheetImageResources, decodeSheetImageSource } from '../src/features/sheet-images/sheet-image-io.ts'
+import { readSheetImageResources, decodeSheetImageSource } from '../src/features/sheet-images/sheet-image-io.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
 import { defaultCellStyle } from '../src/domain/model.ts'
@@ -26,7 +27,7 @@ test('a merged cell image prepares its owner even when the requested range start
   const { workbook, sheet, settings } = sample(), resource = { id: 'merged', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10, height: 10 }
   sheet.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]; sheet.cells['0:0'].image = { resource }
   settings.layout.area = 'CurrentSelection'; const output = await prepareSheetPrint(workbook, settings, { selections: [{ sheetId: 's', ranges: [{ startRow: 0, endRow: 0, startCol: 1, endCol: 1 }] }] })
-  assert.equal(prepareSheetImageResources.mock.calls.length, 1); const source = output.imageSource(resource); assert.equal(source.src, 'decoded'); output.dispose(); assert.equal(source.src, '')
+  assert.equal(readSheetImageResources.mock.calls.length, 1); const source = output.imageSource(resource); assert.equal(source.src, 'decoded'); output.dispose(); assert.equal(source.src, '')
 })
 test('out-of-range unsupported shapes cannot block a safe selected print area', async () => {
   const { workbook, sheet, settings } = sample(); sheet.shapes = [{ id: 'offpage', sheetId: 's', geometry: { width: 20, height: 20, matrix: { a: 1, b: 0, c: 0, d: 1, e: 400, f: 400 } }, source: { kind: 'preset', preset: 'unmapped' } }]
@@ -42,6 +43,6 @@ test('font cancellation settles even if the browser font promise never resolves'
   controller.abort(); await assert.rejects(output, /取消/)
 })
 test('rich text fonts are prepared alongside the cell base font', async () => {
-  const { workbook, sheet, settings, load } = sample(); sheet.cells['0:0'].style = defaultCellStyle(); sheet.cells['0:0'].richText = [{ text: 'Data', fontFamily: 'Print Font', fontSize: 20, bold: true }]
-  const output = await prepareSheetPrint(workbook, settings); assert.ok(load.mock.calls.some(([font]) => font.includes('Print Font') && font.includes('20'))); output.dispose()
+  const { workbook, sheet, settings, load } = sample(); setSheetCellStyleProperties(sheet.cells['0:0'], defaultCellStyle()); sheet.cells['0:0'].richText = [{ text: 'Data', fontFamily: 'Print Font', fontSize: 20, bold: true }]
+  const output = await prepareSheetPrint(workbook, settings); assert.ok(load.mock.calls.some(([font]) => font.includes('Print Font') && font.includes(String(20 * 4 / 3)))); output.dispose()
 })

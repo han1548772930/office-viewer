@@ -77,7 +77,7 @@ export function createSlicerMemberWorkerRuntime() {
         const filterSheet = { ...sheet, autoFilter: undefined }; setAutoFilter(filterSheet, table.range)
         setFilterCriteria(filterSheet, 3, { kind: 'condition', operator: 'equals', value: 'North' }); table.autoFilter = filterSheet.autoFilter
       } else for (const report of filterReports(workbook)) {
-        report.fields.find(field => field.sourceFieldId === 'region-source').filter = { mode: 'include', values: ['North'] }
+        report.fields.find(field => field.sourceFieldId === 'region-source').selectedItems = ['North']
       }
       setSlicerRecordSelection(workbook, slicer, { mode: 'include', values: [{ type: 'number', value: 1 }] })
       patchSlicerCacheOptions(workbook, slicer, options); slicer.startItem = 3

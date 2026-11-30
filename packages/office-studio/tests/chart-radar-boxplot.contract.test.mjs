@@ -141,10 +141,15 @@ test('native Radar draws scale-label text and uses the same bounds, direction an
     for (const axis of coordinate.getIndicatorAxes()) assert.deepEqual(axis.scale.getExtent(), [0, 100])
     const east = coordinate.dataToPoint(25, 1), expected = polar.point(1, 25)
     near(east[0], expected.x, 1e-4); near(east[1], expected.y, 1e-4)
+    native.renderToSVGString()
     const display = native.getZr().storage.getDisplayList(), labels = display.filter(element => element.type === 'tspan')
     assert.ok(labels.some(element => element.style.text === '20.0' && /Georgia/.test(element.style.font ?? '')))
     assert.ok(labels.some(element => element.style.text === '100.0'))
-    assert.ok(display.some(element => element.type === 'circle' && Math.abs(element.shape.r - polar.radius) < 1e-4))
+    assert.ok(display.some(element => {
+      if (element.type !== 'path') return false
+      const bounds = element.path.getBoundingRect()
+      return Math.abs(bounds.width - 2 * polar.radius) < 1e-4 && Math.abs(bounds.height - 2 * polar.radius) < 1e-4
+    }), JSON.stringify({ expectedRadius: polar.radius, paths: display.filter(element => element.type === 'path').map(element => element.path.getBoundingRect()) }))
     assert.ok(!/NaN|Infinity/.test(native.renderToSVGString()))
   } finally { native.dispose() }
   model.options.radar.axisLabel.visible = false
@@ -243,7 +248,7 @@ test('Boxplot logarithmic projection retains original statistics and excludes on
   assertFiniteScene(draw.drawDerivedChartData(result, model))
   assert.deepEqual(result.boxes, originalStatistics)
   assert.deepEqual(source, original)
-  model.options = { allSeriesStyle: { label: { visible: true, contentType: 'series', color: 'green' } } }
+  model.options = { ...model.options, allSeriesStyle: { label: { visible: true, contentType: 'series', color: 'green' } } }
   const commands = scene(source, model)
   assert.ok(!commands.some(command => command.kind === 'text' && command.text === 'Crosses zero' && command.color === 'rgba(0, 128, 0, 1)'))
   assert.ok(commands.some(command => command.kind === 'text' && command.text === 'Positive whiskers' && command.color === 'rgba(0, 128, 0, 1)'))

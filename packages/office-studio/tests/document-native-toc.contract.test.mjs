@@ -8,7 +8,7 @@ import { applyDocumentTocMutation, buildDocumentTocBlocks, buildDocumentTocInstr
   documentTocHeadingTarget, documentTocIdForSelection, documentTocOptionsAtBlock } from '../src/features/document/toc/document-toc.ts'
 import { documentTocActionState, prepareDocumentTocAction } from '../src/features/document/toc/document-toc-command.ts'
 
-// Deferred native-range/model contracts. No DOCX, browser, or test execution is claimed.
+// Native range/model contracts; separate browser fixtures exercise real DOCX workflows.
 function nativeFixture(instruction = 'TOC \\o "1-3" \\h \\z \\u') {
   const model = createBlankDocument(); model.id = 'native-toc-document'
   const one = createParagraph('Alpha'), two = createParagraph('Beta')
@@ -82,6 +82,22 @@ test('native outline ranges starting above one rebuild only the specified headin
   assert.equal(first.id, 'native-row-one'); assert.equal(second.id, 'native-row-two')
 })
 
+test('full update maps controls through longer headings and shorter numeric results from sequential source text', () => {
+  const { model, first, second, one, selection, context } = nativeFixture()
+  hydrateDocumentTocsFromNativeFields(model)
+  one.runs[0].text = 'Revised heading'
+  model.contentControls = [
+    { id: 'first-page-control', type: 'richText', blockId: first.id, startOffset: 6, endOffset: 7 },
+    { id: 'second-page-control', type: 'richText', blockId: second.id, startOffset: 5, endOffset: 7 },
+  ]
+  const before = structuredClone(model)
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { one: 1, two: 2 }, context, 0)
+  assert.deepEqual(model, before)
+  applyDocumentTocMutation(model, plan)
+  assert.deepEqual([runText(first.runs), runText(second.runs)], ['Revised heading\t1', 'Beta\t2'])
+  assert.deepEqual(model.contentControls.map(control => [control.startOffset, control.endOffset]), [[16, 17], [5, 6]])
+})
+
 test('native custom sources keep page-only and deletion available while full rebuilding reports unsupported semantics', () => {
   const { model, first, selection, context } = nativeFixture('TOC \\t "Custom,1" \\h')
   const report = hydrateDocumentTocsFromNativeFields(model), source = structuredClone(model)
@@ -97,8 +113,8 @@ test('native custom sources keep page-only and deletion available while full reb
   assert.equal(first.metadata.documentTextFields.fields[0].instruction, source.blocks[0].metadata.documentTextFields.fields[0].instruction)
 })
 
-test('partial native TOC results and nontext ranges remain unchanged and explicitly unmapped', () => {
-  for (const form of ['partial', 'pageBreak']) {
+test('nontext native TOC ranges remain unchanged and explicitly unmapped', () => {
+  for (const form of ['pageBreak']) {
     const { model, first } = nativeFixture()
     if (form === 'partial') documentTextFields(first)[0].startOffset = 1
     else model.blocks.splice(1, 0, { ...createParagraph(), id: 'break', type: 'pageBreak', runs: [] })
@@ -106,6 +122,51 @@ test('partial native TOC results and nontext ranges remain unchanged and explici
     assert.equal(report.recognized.length, 0); assert.equal(report.unmapped.length, 1)
     assert.ok(report.unmapped[0].reason); assert.deepEqual(model, source)
   }
+})
+
+test.each(['all', 'delete'])('a native TOC sharing author paragraphs preserves outside text during %s', action => {
+  const { model, first, second, selection, context } = nativeFixture()
+  first.runs[0].text = 'Before Alpha\t9'; second.runs[0].text = 'Beta\t99 After'
+  const outer = documentTextFields(first)[0], page = documentTextFields(first)[1]
+  outer.startOffset = 7; outer.endOffset = 7; page.startOffset += 7; page.endOffset += 7
+  const report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized.length, 1)
+  const before = structuredClone(model), plan = prepareDocumentTocAction(model, selection, 'native-toc', action, { one: 2, two: 3 }, context, 0)
+  assert.deepEqual(model, before)
+  applyDocumentTocMutation(model, plan)
+  const text = model.blocks.map(block => runText(block.runs))
+  assert.equal(text[0], 'Before ')
+  assert.ok(text.includes(' After'))
+  if (action === 'all') { assert.ok(text.includes('Alpha\t2')); assert.ok(text.includes('Beta\t3')) }
+  else assert.equal(model.blocks.some(block => block.metadata.documentToc), false)
+})
+
+test('native level exclusions and literal separators rebuild their actual row text and fields', () => {
+  const { model, first, second, selection, context } = nativeFixture('TOC \\o "1-3" \\n "1-1" \\p " → " \\h')
+  const report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized[0].fullUpdateUnavailableReason, undefined)
+  const options = documentTocOptionsAtBlock(first)
+  assert.deepEqual(options.hiddenPageNumberLevels, [1]); assert.equal(options.pageNumberSeparator, ' → ')
+  const plan = prepareDocumentTocAction(model, selection, 'native-toc', 'all', { two: 12 }, context, 0)
+  applyDocumentTocMutation(model, plan)
+  assert.equal(runText(first.runs), 'Alpha'); assert.equal(runText(second.runs), 'Beta → 12')
+  assert.equal(documentTextFields(first).some(field => field.field === 'PAGEREF'), false)
+  assert.equal(documentTextFields(second).find(field => field.field === 'PAGEREF').cachedResult, '12')
+})
+
+test('each native PAGEREF in one row updates its own heading target from right to left', () => {
+  const { model, first, selection, context } = nativeFixture()
+  first.runs[0].text = 'Alpha\t9,99'
+  const fields = documentTextFields(first)
+  fields.push({ id: 'page-extra', field: 'PAGEREF', instruction: 'PAGEREF _TocBeta \\h', cachedResult: '99', startOffset: 8, endOffset: 10,
+    metadata: { source: { parentFieldId: 'native-toc' } } })
+  const report = hydrateDocumentTocsFromNativeFields(model)
+  assert.equal(report.recognized[0].pageUpdateUnavailableReason, undefined)
+  applyDocumentTocMutation(model, prepareDocumentTocAction(model, selection, 'native-toc', 'pageNumbersOnly', { one: 123, two: 4 }, context, 0))
+  assert.equal(runText(first.runs), 'Alpha\t123,4')
+  const current = documentTextFields(first)
+  assert.equal(current.find(field => field.id === 'page-extra').startOffset, 10)
+  assert.equal(current.find(field => field.id === 'page-extra').cachedResult, '4')
 })
 
 test('matching display text cannot replace a missing, duplicate or non-start bookmark target', () => {

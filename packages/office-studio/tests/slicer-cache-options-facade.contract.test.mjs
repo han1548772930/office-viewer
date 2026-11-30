@@ -1,11 +1,14 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
+import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
 // Real command/history/cancellation drafts only. This setup and every test remain unexecuted.
-let server, api, fixture
+let server, api, fixture, computeOptions
 beforeAll(async () => {
+  computeOptions = await nodeComputeWorkerOptions()
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;[api, fixture] = await Promise.all([server.ssrLoadModule('/packages/office-studio/src/index.ts'),
@@ -16,7 +19,8 @@ const json = value => JSON.parse(JSON.stringify(value)), kinds = ['pivot', 'tabl
 const authored = book => { const snapshot = json(book.save()); delete snapshot.modified; return snapshot }
 function setup(t, kind) {
   const workbook = kind === 'table' ? fixture.slicerTableRecordSelectionWorkbook() : fixture.slicerRecordSelectionWorkbook()
-  const studio = new api.OfficeStudio({ workbook }); t.onTestFinished(() => studio.dispose())
+  const computeClient = new OfficeComputeClient(computeOptions)
+  const studio = new api.OfficeStudio({ workbook, computeClient }); t.onTestFinished(() => { studio.dispose(); computeClient.dispose() })
   const book = api.FOffice.newAPI(studio).getActiveWorkbook(), unitId = book.getId(), id = workbook.slicers[0].id
   const control = book.getSlicerById(id), shared = book.getSlicerById(workbook.slicers[1].id)
   return { studio, book, control, shared, unitId, model: () => studio.getWorkbookModel(unitId),

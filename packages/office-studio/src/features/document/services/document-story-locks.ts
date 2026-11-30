@@ -48,7 +48,7 @@ function lockedTableTopology(content: DocumentStoryContent, start: number, end: 
       const selected = table.rows.flatMap((row, rowIndex) => row.cells.flatMap((cell, cellIndex) => {
         if (!documentTableCellContentContainers(cell).some(contains)) return []
         const { nativeContinuationContent: _continuations, ...style } = cell.style ?? {}
-        return [{ row: rowIndex, cell: cellIndex, rowSpan: cell.rowSpan, colSpan: cell.colSpan, covered: cell.covered,
+        return [{ row: rowIndex, cell: cellIndex, rowSpan: cell.rowSpan, colSpan: cell.colSpan,
           rowStyle: row.style, style }]
       }))
       if (selected.length) result.push({ columnWidths: table.columnWidths, style: table.style, selected })

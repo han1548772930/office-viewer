@@ -16,7 +16,7 @@ beforeAll(async () => {
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-field-draft.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-panel-owner.ts'),
     server.ssrLoadModule('/packages/office-studio/src/features/charts/views/use-sheet-chart-panels.ts'),
-    server.ssrLoadModule('vue'),
+    import('vue'),
     server.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts'),
   ])
 })

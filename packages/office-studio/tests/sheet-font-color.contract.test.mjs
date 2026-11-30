@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -18,7 +19,7 @@ const sample = () => {
   sheet.cells['0:0'] = { ...createCell(0, 0, '00123'), dataType: 'text' }
   sheet.cells['1:0'] = { ...createCell(1, 0, .25), formula: '=1/4', dataType: 'formula', cachedDataType: 'number' }
   sheet.cells['2:0'] = createCell(2, 0, 7)
-  sheet.cells['2:0'].style.font.bold = true
+  setSheetCellStyleProperties(sheet.cells['2:0'], { font: { bold: true } })
   sheet.cells['4:4'] = createCell(4, 4, 'outside')
   return workbook
 }
@@ -170,7 +171,7 @@ test('sparse full-row resets touch existing cells only in both model and standal
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   for (const row of [0, 2, 1_048_575]) {
     const cell = createCell(row, 0, 'kept')
-    cell.style.font.color = '#123456'; cell.style.fill = '#abcdef'; cell.style.font.italic = true
+    setSheetCellStyleProperties(cell, { font: { color: '#123456' } }); setSheetCellStyleProperties(cell, { fill: '#abcdef' }); setSheetCellStyleProperties(cell, { font: { italic: true } })
     sheet.cells[row + ':0'] = cell
   }
   const view = toExcelWorkbookView(workbook).sheets[0], before = content(sheet)
@@ -221,8 +222,8 @@ test('color resets retain explicit no-color overrides above inherited and refere
   }
   assert.deepEqual(sheet.cells['1:0'], filtered)
   assert.deepEqual(sheet.cells['4:4'], outside)
-  assert.equal(Object.keys(sheet.cells).length, 5)
-  assert.equal(Object.keys(view.cells).length, 5)
+  assert.equal(Object.keys(sheet.cells).length, 4)
+  assert.equal(Object.keys(view.cells).length, 4)
   assert.equal(sheet.cells['0:0'].authoredStyleReference, 'colored')
   assert.equal(sheet.cells['0:0'].authoredStyle.font.color, null)
   assert.equal(sheet.cells['0:0'].authoredStyle.fill, null)
@@ -287,11 +288,11 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
   ;({ createSheetRibbon } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run) {
+async function withStudio(run) {
   const studio = new OfficeStudio({ workbook: sample(), currentUserId: 'local-user' })
-  try { return run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
+  try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 
 test('font ribbon retains eleven classic roots and the exact seven second-row positions', () => {
@@ -380,7 +381,7 @@ test('canceled, invalid and protected API commands leave model, command events a
   const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), events = [], before = structuredClone(studio.getWorkbookModel(book.getId()))
   studio.events.addEvent('CommandExecuted', event => events.push(event.id))
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.set-font-color') event.cancel = true })
-  assert.throws(() => sheet.getRange('A1').setFontColor('#f05252'), /canceled/)
+  assert.doesNotThrow(() => sheet.getRange('A1').setFontColor('#f05252'))
   cancel.dispose()
   assert.throws(() => sheet.getRange('A1').setFontStyle('oblique'), TypeError)
   assert.deepEqual(studio.getWorkbookModel(book.getId()), before)
@@ -400,11 +401,12 @@ test('font history is isolated when a second workbook is active and unchanged co
   firstSheet.getRange('A1').setFontColor('#f05252')
   assert.equal(studio.editor.history.units[first.getId()].undo.length, 1)
   const second = api.createWorkbook({ ...sample(), id: 'font-color-second' })
+  studio.activateWorkbook(second.getId())
   second.getActiveSheet().getRange('A1').setBackground('#3f83f8')
   first.undo()
   assert.equal(studio.getWorkbookModel(first.getId()).sheets[0].cells['0:0'].style.font.color, null)
   assert.equal(studio.getWorkbookModel(second.getId()).sheets[0].cells['0:0'].style.fill, '#3f83f8')
-  assert.equal(studio.activeWorkbookId, second.getId())
+  assert.equal(studio.activeWorkbookId, first.getId())
   first.redo()
   assert.equal(studio.getWorkbookModel(first.getId()).sheets[0].cells['0:0'].style.font.color, '#f05252')
 }))

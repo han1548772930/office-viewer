@@ -176,7 +176,7 @@ fn authored_library_entries_and_native_gallery_edits_are_written_as_word_parts()
     );
     let relationships = text_part(&bytes, "word/glossary/_rels/document.xml.rels");
     assert!(
-        relationships.contains("Target=\"/word/media/image"),
+        relationships.contains("Target=\"/word/media/"),
         "glossary media must point to the actual package image from its nested owner"
     );
     let projected = read(&bytes);
@@ -187,8 +187,17 @@ fn authored_library_entries_and_native_gallery_edits_are_written_as_word_parts()
     );
     assert_eq!(
         projected["glossaryEntries"][1]["blocks"][1]["type"],
-        "image"
+        "figure"
     );
+    let picture = &projected["glossaryEntries"][1]["blocks"][1]["details"];
+    assert_eq!(picture["kind"], "image");
+    assert!(picture["imageUrl"].as_str().unwrap().starts_with("data:image/"));
+    assert_eq!(picture["presentation"]["assets"][0]["embeddedAssetAvailable"], true);
+    let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut actual_image = Vec::new();
+    archive.by_name(picture["asset"].as_str().unwrap()).unwrap().read_to_end(&mut actual_image).unwrap();
+    let image_source = model["metadata"]["documentGlossaryEntries"][1]["blocks"][1]["metadata"]["image"]["src"].as_str().unwrap();
+    assert_eq!(actual_image, opc::decode_resource(image_source.split_once(',').unwrap().1).unwrap());
     assert!(
         projected["glossaryEntries"][1]["blocks"][2]
             .to_string()
@@ -430,8 +439,8 @@ fn an_authored_field_keeps_its_document_theme_within_a_different_catalog_theme()
         "dataBase64": opc::encode_resource(catalog.as_bytes())
     }));
     model["metadata"]["source"]["officeSource"] = json!({ "version": 1,
-        "styles": { "xml": format!(r#"<w:styles xmlns:w="{WORD_NAMESPACE}"/>"#) },
-        "theme": { "xml": theme("FF0000", "Body font") }
+        "styles": { "partName": "word/styles.xml", "xml": format!(r#"<w:styles xmlns:w="{WORD_NAMESPACE}"/>"#) },
+        "theme": { "partName": "word/theme/theme1.xml", "xml": theme("FF0000", "Body font") }
     });
     model["metadata"]["documentGlossaryModified"] = json!(true);
     model["metadata"]["documentGlossaryNativeIndices"] = json!([0]);

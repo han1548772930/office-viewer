@@ -21,7 +21,7 @@ function converge(base, local, remote, localId = identity('a'), remoteId = ident
   const a = sync.prepareSyncTransaction(base, local), b = sync.prepareSyncTransaction(base, remote)
   const left = sync.applySyncMutations(b.model, sync.rebaseSyncMutations(a.mutations, b.mutations, localId, remoteId))
   const right = sync.applySyncMutations(a.model, sync.rebaseSyncMutations(b.mutations, a.mutations, remoteId, localId))
-  assert.deepEqual(plain(left), plain(right))
+  assert.deepEqual(plain(left), plain(right), JSON.stringify({local, remote}))
   return plain(left)
 }
 function permutations(items) {
@@ -36,7 +36,7 @@ test('stable author order diff applies without replacing fields and converges fo
     const changes = sync.diffSyncModels(base, target)
     assert.equal(changes.some(change => change.kind === 'set' && change.path.length === 1), false)
     assert.deepEqual(plain(sync.applySyncMutations(base, changes)), target)
-    for (const other of versions) converge(base, changes, sync.diffSyncModels(base, other))
+    for (const other of versions) { try { converge(base, changes, sync.diffSyncModels(base, other)) } catch(error) { error.message += JSON.stringify({target,other}); throw error } }
   }
 })
 

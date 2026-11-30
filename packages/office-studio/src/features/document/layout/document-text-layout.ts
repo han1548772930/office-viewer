@@ -3,7 +3,7 @@ import { hasEastAsianLetters } from '../model/document-font'
 import type { DocumentRun, TextTarget } from '../model/document-model'
 import { getLatexFormula, LatexFormulaError, layoutLatexFormula, type LatexLayout } from '../latex/latex-formula'
 import { documentImageAtom } from '../images/document-image-atom'
-import { documentImageBox,documentImageGroupBox } from './document-image-layout'
+import { documentImageGroupBox } from './document-image-layout';
 import { documentCodeTabAdvance, type DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
 import { documentCodeDecimalAnchor, type DocumentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
 import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'

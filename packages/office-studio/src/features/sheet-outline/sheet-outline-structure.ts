@@ -13,7 +13,7 @@ export function transformSheetOutlineForAxisEdit(state: SheetOutlineState | unde
   assertSheetAxisEdit(edit)
   if (!state) return undefined
   validateSheetOutlineState(state, beforeExtent)
-  const count = edit.axis === 'row' ? beforeExtent.rowCount : beforeExtent.columnCount
+  const count = edit.axis === 'row' ? beforeExtent.rowCount ?? 1_048_576 : beforeExtent.columnCount ?? 16_384
   if (edit.kind === 'insert' ? edit.start > count : edit.start + edit.count > count) {
     throw new SheetOutlineError(DimensionOutlineErrorReason.OUT_OF_BOUNDS, '大纲结构编辑超出源行列。')
   }

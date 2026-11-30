@@ -11,7 +11,7 @@ const errors = []
 const ids = { unit: 'slicer-connections-book', host: 'reports', other: 'other', primary: 'primary-report', secondary: 'secondary-report',
   incompatible: 'other-cache-report', owned: 'owned-chart', linked: 'linked-chart', slicer: 'slicer-a', shared: 'slicer-b', timeline: 'timeline-a', table: 'table-slicer' }
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ cacheDir: 'test-results/vite-cache/slicer-connections-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/slicer-connections-workbench.html`
@@ -19,7 +19,7 @@ beforeAll(async () => {
 }, 60_000)
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); page = await context.newPage()
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.slicerConnectionsFixture?.state().model.slicers.length === 4)
 }, 60_000)
@@ -64,7 +64,7 @@ test('checked reports publish one command, filter all targets, share view connec
   await page.evaluate(id => window.slicerConnectionsFixture.setItems(id, ['North']), ids.slicer)
   await page.evaluate(() => window.slicerConnectionsFixture.markSaved())
   const before = await state(); await openConnections(); await secondary().check(); await owned().check()
-  await dialog().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(before.history.undo + 1)
+  await dialog().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1)
   await expect(dialog()).not.toBeVisible(); await expect(grid()).toBeFocused()
   const after = await state()
   assert.deepEqual(after.connections[ids.slicer], after.connections[ids.shared]); assert.equal(after.connections[ids.slicer].pivotTables.length, 2)
@@ -82,11 +82,11 @@ test('checked reports publish one command, filter all targets, share view connec
 test('unchecking every report disconnects the shared cache and a later checked report receives retained values', async () => {
   await page.evaluate(id => window.slicerConnectionsFixture.setItems(id, ['North']), ids.slicer)
   const before = await state(); await openConnections(); await primary().uncheck()
-  await dialog().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(before.history.undo + 1)
+  await dialog().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(before.history.undo + 1)
   const disconnected = await state()
-  assert.deepEqual(disconnected.connections[ids.slicer], { pivotTables: [], ownedPivotCharts: [] })
+  assert.deepEqual(disconnected.connections[ids.slicer].pivotTables, []); assert.deepEqual(disconnected.connections[ids.slicer].ownedPivotCharts ?? [], [])
   assert.deepEqual(control(disconnected, ids.shared).selectedItems, ['North']); assert.equal(control(disconnected).cacheId, control(before).cacheId)
-  await openConnections(); await secondary().check(); await dialog().getByRole('button', { name: '确定', exact: true }).click()
+  await openConnections(); await secondary().check(); await dialog().getByRole('button', { name: /^确\s*定$/ }).click()
   await waitHistory(before.history.undo + 2); assert.deepEqual(reportSelection(await state(), ids.secondary), ['North'])
 })
 
@@ -111,7 +111,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} retains the three ap
 })
 
 test('selecting a timeline switches the settings root and ending the context restores the previous regular tab', async () => {
-  const previous = await page.locator('[role="tab"][aria-selected="true"]').getAttribute('data-tab-id')
+  const previous = await page.getByTestId('workbench-ribbon').locator('[role="tab"][aria-selected="true"]').getAttribute('data-tab-id')
   await select(ids.timeline)
   await expect(formatToolbar().getByRole('button', { name: '时间线设置', exact: true })).toBeVisible()
   await expect(formatToolbar().getByRole('button', { name: '切片器设置', exact: true })).toHaveCount(0)
@@ -124,7 +124,7 @@ test('quick style tiles commit the real presentation command without changing af
   await select(); const before = await state()
   await formatToolbar().getByRole('button', { name: '快速样式', exact: true }).click()
   const gallery = page.getByRole('group', { name: '切片器快速样式', exact: true }); await expect(gallery).toBeVisible()
-  await gallery.getByRole('button', { name: '样式 2', exact: true }).click(); await waitHistory(before.history.undo + 1)
+  await gallery.getByRole('button', { name: 'SlicerStyleLight2', exact: true }).click(); await waitHistory(before.history.undo + 1)
   const after = await state(); assert.equal(control(after).style, 'SlicerStyleLight2')
   assert.deepEqual(control(after).drawingGeometry, control(before).drawingGeometry); assert.deepEqual(after.connections, before.connections)
   assert.deepEqual(after.selection, before.selection); assert.equal(after.commands.filter(command => command.id === 'sheet.command.update-slicer-presentation').length, 1)
@@ -135,10 +135,10 @@ test('a changed settings draft keeps its text after external edits, requires rer
   await openSettings(); const before = await state(), caption = settings().getByRole('textbox', { name: '标题', exact: true })
   await caption.fill('Unsaved draft'); await page.evaluate(() => window.slicerConnectionsFixture.changeCaption())
   await expect(caption).toHaveValue('Unsaved draft'); await expect(settings().getByRole('alert')).toContainText('重新读取')
-  await expect(settings().getByRole('button', { name: '确定', exact: true })).toBeDisabled()
+  await expect(settings().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled()
   await settings().getByRole('button', { name: '重新读取', exact: true }).click(); await expect(caption).toHaveValue('Changed externally')
   const baseline = (await state()).history.undo
-  await caption.fill('Accepted draft'); await settings().getByRole('button', { name: '确定', exact: true }).click(); await waitHistory(baseline + 1)
+  await caption.fill('Accepted draft'); await settings().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(baseline + 1)
   const after = await state(); assert.equal(control(after).caption, 'Accepted draft'); assert.deepEqual(control(after).drawingGeometry, control(before).drawingGeometry)
 })
 
@@ -146,7 +146,7 @@ test('Escape closes nested connections and restores the Ant settings trigger, th
   await openSettings(); const button = settings().getByRole('button', { name: '报表连接', exact: true }), before = await state()
   await button.click(); await expect(dialog().getByRole('checkbox')).toHaveCount(3)
   await page.keyboard.press('Escape'); await expect(dialog()).not.toBeVisible(); await expect(button).toBeFocused()
-  await settings().getByRole('button', { name: '取消', exact: true }).click(); await expect(settings()).not.toBeVisible(); await expect(grid()).toBeFocused()
+  await settings().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(settings()).not.toBeVisible(); await expect(grid()).toBeFocused()
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, before.history.undo)
 })
 
@@ -159,7 +159,7 @@ test('Escape from a directly opened connection dialog returns Canvas focus witho
 test('a delayed old panel cannot replace a reopened timeline panel or keep its new controls busy', async () => {
   await page.evaluate(() => window.slicerConnectionsFixture.delayCandidates()); await openConnections(ids.slicer, false)
   await page.waitForFunction(() => window.slicerConnectionsFixture.pendingCandidates() === 1)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog()).not.toBeVisible()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog()).not.toBeVisible()
   await openConnections(ids.timeline, false); await page.waitForFunction(() => window.slicerConnectionsFixture.pendingCandidates() === 2)
   const before = await state(); await page.evaluate(() => window.slicerConnectionsFixture.releaseCandidates())
   await expect(dialog().getByRole('checkbox')).toHaveCount(3); await expect(dialog().locator('.slicer-muted').first()).toContainText('Date')
@@ -179,11 +179,11 @@ test('candidate results from before an external edit remain unavailable until th
 
 test('an old connection completion cannot clear the busy state of a newer pending settings operation', async () => {
   await page.evaluate(() => window.slicerConnectionsFixture.delayMutation('connections')); await openConnections()
-  await secondary().check(); await dialog().getByRole('button', { name: '确定', exact: true }).click()
+  await secondary().check(); await dialog().getByRole('button', { name: /^确\s*定$/ }).click()
   await page.waitForFunction(() => window.slicerConnectionsFixture.pendingMutations('connections') === 1)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await openSettings()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click(); await openSettings()
   await page.evaluate(() => window.slicerConnectionsFixture.delayMutation('settings'))
-  const caption = settings().getByRole('textbox', { name: '标题', exact: true }), save = settings().getByRole('button', { name: '确定', exact: true })
+  const caption = settings().getByRole('textbox', { name: '标题', exact: true }), save = settings().getByRole('button', { name: /^确\s*定$/ })
   const before = await state(); await caption.fill('New pending draft'); await save.click()
   await page.waitForFunction(() => window.slicerConnectionsFixture.pendingMutations('settings') === 1)
   await page.evaluate(() => window.slicerConnectionsFixture.releaseMutation('connections')); await waitHistory(before.history.undo + 1)
@@ -205,20 +205,20 @@ test('replacing the Studio while candidates are delayed cannot apply old options
 test('history replacement invalidates a checked connection draft even when the content revision is unchanged', async () => {
   await openConnections(); await secondary().check(); const before = await state()
   await page.evaluate(() => window.slicerConnectionsFixture.clearHistory())
-  await expect(dialog().getByRole('alert')).toContainText('过期'); await expect(dialog().getByRole('button', { name: '确定', exact: true })).toBeDisabled()
+  await expect(dialog().getByRole('alert')).toContainText('过期'); await expect(dialog().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled()
   assert.equal((await state()).revision, before.revision); assert.deepEqual((await state()).connections, before.connections)
   await dialog().getByRole('button', { name: '重新读取', exact: true }).click(); await expect(secondary()).not.toBeChecked()
 })
 
 test('the open connection modal and quick-style tiles follow ConfigProvider light/dark tokens across layout switches', async () => {
   await openConnections(); const before = await state()
-  const light = await dialog().locator('.slicer-connections').evaluate(node => ({ text: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-content')).backgroundColor }))
+  const light = await dialog().locator('.slicer-connections').evaluate(node => ({ text: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-container') ?? node.closest('[role=dialog]')).backgroundColor }))
   await page.evaluate(() => window.slicerConnectionsFixture.appearance(true, 'grid'))
-  const dark = await dialog().locator('.slicer-connections').evaluate(node => ({ text: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-content')).backgroundColor }))
+  const dark = await dialog().locator('.slicer-connections').evaluate(node => ({ text: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-container') ?? node.closest('[role=dialog]')).backgroundColor }))
   assert.notEqual(dark.text, light.text); assert.notEqual(dark.surface, light.surface)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
   await formatToolbar().getByRole('button', { name: '快速样式', exact: true }).click()
-  const tile = page.getByRole('group', { name: '切片器快速样式', exact: true }).getByRole('button', { name: '样式 1', exact: true })
+  const tile = page.getByRole('group', { name: '切片器快速样式', exact: true }).getByRole('button', { name: 'SlicerStyleLight1', exact: true })
   const darkTile = await tile.evaluate(node => getComputedStyle(node).backgroundColor)
   await page.evaluate(() => window.slicerConnectionsFixture.appearance(false, 'grid'))
   assert.notEqual(await tile.evaluate(node => getComputedStyle(node).backgroundColor), darkTile)

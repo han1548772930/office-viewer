@@ -100,6 +100,7 @@ export function isChartStatisticsParams(value: unknown): value is ChartStatistic
     || !isBoundedDenseArray(value.jobs, CHART_COMPUTE_LIMITS.maxJobs, isJob)
     || value.rowCount * value.columnCount > COMPUTE_LIMITS.maxElements) return false
   const positions = new Set<number>(), slots = new Set<string>()
+  const { series: validatedSeries, rowCount, columnCount } = value
   for (const series of value.series) {
     if (positions.has(series.seriesPosition) || series.column >= value.columnCount || series.xColumn !== undefined && series.xColumn >= value.columnCount) return false
     positions.add(series.seriesPosition)
@@ -109,8 +110,8 @@ export function isChartStatisticsParams(value: unknown): value is ChartStatistic
     if (slots.has(slot) || job.seriesIndex >= value.series.length) return false
     slots.add(slot)
     if (job.kind === 'waterfall' && job.totalColumn !== undefined && job.totalColumn >= value.columnCount) return false
-    if (job.kind === 'waterfallLayout' && (job.seriesIndices.some(item => item >= value.series.length)
-      || job.totalColumns?.some(column => column !== null && column >= value.columnCount))) return false
+    if (job.kind === 'waterfallLayout' && (job.seriesIndices.some(item => item >= validatedSeries.length)
+      || job.totalColumns?.some(column => column !== null && column >= columnCount))) return false
     if (job.kind === 'waterfallLayout') {
       const sourcePoints = value.rowCount * job.seriesIndices.length
       const points = value.rowCount === 0 ? 0 : sourcePoints + (job.useSubtotal ? job.stackType === 'stacked' ? 1 : job.seriesIndices.length : 0)
@@ -118,20 +119,20 @@ export function isChartStatisticsParams(value: unknown): value is ChartStatistic
     }
     if (job.kind === 'hierarchy') {
       const columns = [...job.hierarchyColumns, ...job.labelColumns, value.series[job.seriesIndex]!.column]
-      if (columns.some(column => column >= value.columnCount) || new Set(columns).size !== columns.length
+      if (columns.some(column => column >= columnCount) || new Set(columns).size !== columns.length
         || job.keyCount > value.rowCount * job.hierarchyColumns.length || job.labelCount > value.rowCount * job.hierarchyColumns.length) return false
     }
     if (job.kind === 'chord') {
       const columns = [job.sourceColumn, job.targetColumn, value.series[job.seriesIndex]!.column]
-      if (columns.some(column => column >= value.columnCount) || new Set(columns).size !== columns.length
+      if (columns.some(column => column >= columnCount) || new Set(columns).size !== columns.length
         || job.labelCount > value.rowCount * 2) return false
     }
     if (job.kind === 'wordCloud' && (job.glyphColumn >= value.columnCount || job.maskColumn >= value.columnCount
       || job.glyphColumn === job.maskColumn || job.width * job.height > value.rowCount
-      || job.glyphs.some(glyph => glyph.offset + glyph.length > value.rowCount || glyph.length > glyph.width * glyph.height))) return false
+      || job.glyphs.some(glyph => glyph.offset + glyph.length > rowCount || glyph.length > glyph.width * glyph.height))) return false
     if (job.kind === 'relationLayout') {
       const columns = [value.series[job.seriesIndex]!.column, job.seedColumn, job.sourceColumn, job.targetColumn, job.linkValueColumn]
-      if (columns.some(column => column >= value.columnCount) || new Set(columns).size !== columns.length
+      if (columns.some(column => column >= columnCount) || new Set(columns).size !== columns.length
         || job.nodeCount > value.rowCount || job.linkCount > value.rowCount || job.nodeCount === 0 && job.linkCount > 0) return false
     }
     if (job.kind === 'errorBars') {

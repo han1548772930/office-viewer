@@ -103,12 +103,16 @@ export function validateDocumentParagraphStylePatch(patch: DocumentParagraphStyl
   if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) throw new TypeError('Paragraph style patch must be an object')
   for (const [key, value] of Object.entries(patch)) {
     if (!paragraphStyleFields.has(key)) throw new TypeError(`Unsupported paragraph setting: ${key}`)
+    if (key === 'direction') {
+      if (value !== 'auto' && value !== 'ltr' && value !== 'rtl') throw new TypeError('Unsupported paragraph direction')
+      continue
+    }
     if (key === 'align') {
-      if (!['left', 'center', 'right', 'justify'].includes(value)) throw new TypeError('Unsupported paragraph alignment')
+      if (typeof value !== 'string' || !['left', 'center', 'right', 'justify'].includes(value)) throw new TypeError('Unsupported paragraph alignment')
       continue
     }
     if (key === 'spacingRule') {
-      if (!['auto', 'atLeast', 'exact'].includes(value)) throw new TypeError('Unsupported line spacing rule')
+      if (typeof value !== 'string' || !['auto', 'atLeast', 'exact'].includes(value)) throw new TypeError('Unsupported line spacing rule')
       continue
     }
     if (['wordWrap', 'snapToGrid', 'keepLines', 'keepNext', 'widowControl', 'pageBreakBefore'].includes(key)) {

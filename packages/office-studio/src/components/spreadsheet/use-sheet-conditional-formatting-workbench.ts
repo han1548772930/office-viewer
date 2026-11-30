@@ -1,5 +1,6 @@
 import { computed, nextTick, onScopeDispose, shallowRef, toRaw, watch, type Ref } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
+import { executeSheetWorkbenchCommand } from '../../features/sheet-workbench/sheet-workbench-command.ts'
 import type { Disposable } from '../../api/events.ts'
 import type { CellRange, SheetConditionalFormatRule, SpreadsheetSheet } from '../../domain/model.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -106,7 +107,7 @@ export function useSheetConditionalFormattingWorkbench(options: ConditionalWorkb
     try {
       const { studio, unitId } = owner
       if (studio && unitId) {
-        changed = studio.executeCommandSync<SetSheetConditionalFormatsInput, boolean>(SET_SHEET_CONDITIONAL_FORMATS_COMMAND,
+        changed = executeSheetWorkbenchCommand<SetSheetConditionalFormatsInput, boolean>(studio, SET_SHEET_CONDITIONAL_FORMATS_COMMAND,
           { unitId, sheetId: owner.sheetId, rules, host: 'workbench', expectedRevision: owner.revision,
             expectedHistoryGeneration: owner.historyGeneration, expectedUserId: owner.userId })
         const source = studio.getWorkbookModel(unitId), revision = (owner.revision ?? 0) + (changed ? 1 : 0)
@@ -179,8 +180,8 @@ export function useSheetConditionalFormattingWorkbench(options: ConditionalWorkb
     const state = options.state(), studio = state.studio, unitId = state.model.id
     return [state.studio, unitId, state.sheetId, state.active, state.userId, state.inputSessionId,
       studio && unitId ? studio.getWorkbookModel(unitId) : toRaw(state.model),
-      studio && unitId ? studio.getWorkbookRevision(unitId) : undefined,
-      studio && unitId ? studio.editor.history.captureSavepoint(unitId).generation : undefined] as const
+      studio && unitId && studio.getWorkbookModel(unitId) ? studio.getWorkbookRevision(unitId) : undefined,
+      studio && unitId && studio.getWorkbookModel(unitId) ? studio.editor.history.captureSavepoint(unitId).generation : undefined] as const
   }, inspect, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; invalidate() })
   return { context, disabled, canCreate, previewRanges, openPanel, receiveView }

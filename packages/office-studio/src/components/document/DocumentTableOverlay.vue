@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Button, Checkbox, Divider, Select, Tooltip, theme } from 'antdv-next'
 import { AlignCenter, AlignLeft, AlignRight, Bold, GripHorizontal, GripVertical, Italic, Move, PaintBucket, Palette, Plus, RotateCcw, Strikethrough, Table2, Underline } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
@@ -29,11 +29,12 @@ const emit = defineEmits<{ selection: [selection: DocumentSelection]; command: [
   preview: [preview?: DocumentTableGesturePreview]; 'drag-pointer': [pointer?: DocumentTableDragPointer]; focus: []; notify: [message: string] }>()
 const { token } = theme.useToken()
 const root = ref<HTMLDivElement>()
+const overlayId = useId()
 const popup = ref<string>()
 const context = computed(() => props.permission ?? { documentId: props.model.id ?? '', userId: 'local-user' })
 const selected = computed(() => props.storyActive ? undefined : documentTableSelection(props.model, props.selection))
 const tableId = computed(() => selected.value?.blockId ?? (!props.storyActive ? props.hover?.fragment.tableId : undefined))
-const source = computed(() => { const block = tableId.value && findDocumentBlock(props.model, tableId.value); return block && tableForBlock(block) })
+const source = computed(() => { const block = tableId.value ? findDocumentBlock(props.model, tableId.value) : undefined; return block ? tableForBlock(block) : undefined })
 const offset = computed(() => sceneOffset(props.layout, props.viewport))
 const scale = computed(() => props.viewport.zoom / 100)
 const overlayStyle = computed(() => ({ '--table-overlay-primary': token.value.colorPrimary, '--table-overlay-background': token.value.colorBgElevated,
@@ -92,6 +93,9 @@ function prepareGesture(kind: Gesture['kind'], fragment: LayoutTableFragment, in
   const block = findDocumentBlock(props.model, fragment.tableId), table = block && tableForBlock(block)
   if (!table) return undefined
   const grid = documentTableGrid(table), axis = kind === 'row-move' ? 'row' : kind === 'column-move' ? 'column' : 'table'
+  if (index !== undefined && (!Number.isSafeInteger(index) || index < 0
+    || (kind === 'row-size' || kind === 'row-move') && index >= grid.rowCount
+    || (kind === 'column-size' || kind === 'column-move') && index >= grid.columnCount)) return undefined
   const selectedAxis = documentTableAxisSelection(props.model, fragment.tableId, axis, index, fragment.page, props.selection)
   const existing = props.selection.tableSelection
   const keepSelection = existing?.tableId === fragment.tableId && index !== undefined
@@ -137,8 +141,9 @@ function startGesture(kind: Gesture['kind'], fragment: LayoutTableFragment, inde
   popup.value = undefined
   if (kind === 'table-move' || kind === 'row-move' || kind === 'column-move') emit('selection', { ...selection, tableSelection: { ...selection.tableSelection!, range } })
   if (source !== props.model) return
-  event.currentTarget.setPointerCapture(event.pointerId)
-  gesture.value = { kind, source, fragment, index, size, range, pointerId: event.pointerId, element: event.currentTarget, start, moved: false }
+  const capture = root.value ?? event.currentTarget
+  capture.setPointerCapture(event.pointerId)
+  gesture.value = { kind, source, fragment, index, size, range, pointerId: event.pointerId, element: capture, start, moved: false }
   emit('drag-pointer', event)
 }
 function moveGesture(event: PointerEvent) {
@@ -228,8 +233,8 @@ function escape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || event.isComposing) return
   if (gesture.value || popup.value) { event.preventDefault(); event.stopPropagation(); cancelInteraction(); emit('focus') }
 }
-watch(() => [props.model, props.permission, props.disabled, props.storyActive, props.viewport.zoom] as const, cancelInteraction)
-watch(() => [tableId.value, JSON.stringify(selectedRange.value)] as const, () => { popup.value = undefined })
+watch([() => props.model, () => JSON.stringify(props.permission), () => props.disabled, () => props.storyActive, () => props.viewport.zoom], cancelInteraction)
+watch([() => tableId.value, () => JSON.stringify(selectedRange.value)], () => { popup.value = undefined })
 onBeforeUnmount(cancelInteraction)
 defineExpose({ cancelGesture, cancelInteraction, continueGesture })
 
@@ -250,7 +255,9 @@ function toggleChecklist(control: typeof checklistControls.value[number]) {
   if (source === props.model) commit({ id: 'doc.command.toggle-checklist-item', blockId: block.id })
 }
 const typedControls = computed(() => !props.storyActive && source.value && tableId.value ? props.layout.cells.filter(cell => cell.tableId === tableId.value && cell.cellId && visible(documentTableVisibleRect(cell))).flatMap(cell => {
-  const table = source.value!, grid = documentTableGrid(table), owner = grid.cellAt(cell.row!, cell.columnIndex!)!, config = table.columnTypes?.[owner.column]
+  const table = source.value!, grid = documentTableGrid(table), owner = grid.cellAt(cell.row!, cell.columnIndex!)
+  if (!owner || owner.cell.id !== cell.cellId) return []
+  const config = table.columnTypes?.[owner.column]
   const blocks = documentTableCellBlocks(owner.cell)
   if (!config || config.type !== 'checkbox' && config.type !== 'dropdown' || blocks.length !== 1 || blocks.some(block => ['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(block.type))) return []
   if (owner.row < Math.max(table.headerRowCount ?? 0, table.titleRow ? 1 : 0)) return []
@@ -282,8 +289,9 @@ const firstTextPoint = computed(() => textTargets.value[0] ? { ...textTargets.va
 const marks = computed(() => firstTextPoint.value ? marksAtPoint(props.model, firstTextPoint.value) : {})
 const textState = computed(() => !props.disabled && selected.value ? documentTextFormattingState(props.model, props.selection, context.value) : { available: false })
 const resetState = computed(() => !props.disabled && selected.value ? documentClearFormattingState(props.model, props.selection, context.value) : { available: false })
-const border = computed(() => source.value && selectedRange.value ? documentTableCellBorder(documentTableGrid(source.value), documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn)!, 'top') : undefined)
-const background = computed(() => source.value && selectedRange.value ? documentTableCellFill(source.value, documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn)!.cell) : undefined)
+const selectedOwner = computed(() => source.value && selectedRange.value ? documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn) : undefined)
+const border = computed(() => source.value && selectedOwner.value ? documentTableCellBorder(documentTableGrid(source.value), selectedOwner.value, 'top') : undefined)
+const background = computed(() => source.value && selectedOwner.value ? documentTableCellFill(source.value, selectedOwner.value.cell) : undefined)
 const vertical = computed(() => source.value && selectedRange.value ? documentTableGrid(source.value).cellAt(selectedRange.value.startRow, selectedRange.value.startColumn)?.cell.style.verticalAlign ?? 'top' : 'top')
 const textButtons = [{ field: 'bold', label: '粗体', icon: Bold }, { field: 'italic', label: '斜体', icon: Italic }, { field: 'underline', label: '下划线', icon: Underline }, { field: 'strike', label: '删除线', icon: Strikethrough }] as const
 const alignButtons = [{ value: 'left', label: '左对齐', icon: AlignLeft }, { value: 'center', label: '居中', icon: AlignCenter }, { value: 'right', label: '右对齐', icon: AlignRight }] as const
@@ -333,7 +341,10 @@ function namedStyle(value: unknown) {
     </div>
     <div v-for="control in typedControls" :key="control.key" class="document-typed-cell-control" :style="{ ...at(control.rectangle.x, control.rectangle.y, false), width: `${control.rectangle.width * scale}px`, maxHeight: `${control.rectangle.height * scale}px` }" @pointerdown.stop @dblclick.stop>
       <Checkbox v-if="control.config.type === 'checkbox'" :checked="control.checked" :disabled="!state({ ...control.command, id: 'doc.command.table-set-cell-text', row: control.cell.row!, column: control.cell.columnIndex!, text: control.checked ? 'false' : 'true' }).available" :aria-label="`第 ${control.cell.row! + 1} 行复选框`" @change="typedValue(control, !control.checked)" />
-      <Select v-else class="table-cell-choice-action" variant="borderless" size="small" :value="control.option?.id" :options="control.choiceOptions" :open="popup === control.key" :disabled="disabled || !control.choiceOptions.some(option => !option.disabled)" :aria-label="`第 ${control.cell.row! + 1} 行下拉选项，当前 ${control.text || '空值'}`" @open-change="value => popup = value ? control.key : undefined" @change="value => typedValue(control, value)" />
+      <template v-else>
+        <label class="table-cell-choice-label" :for="`${overlayId}-${control.key}`">{{ `第 ${control.cell.row! + 1} 行下拉选项，当前 ${control.text || '空值'}` }}</label>
+        <Select :id="`${overlayId}-${control.key}`" class="table-cell-choice-action" variant="borderless" size="small" :value="control.option?.id" :options="control.choiceOptions" :popup-match-select-width="160" :open="popup === control.key" :disabled="disabled || !control.choiceOptions.some(option => !option.disabled)" @open-change="value => popup = value ? control.key : undefined" @change="value => typedValue(control, value)" />
+      </template>
     </div>
     <div v-if="floatingToolbar && selected && target && anchorFragment" class="document-table-floating-toolbar" :style="toolbarStyle" role="toolbar" aria-label="表格浮动工具栏" @pointerdown.stop @dblclick.stop @contextmenu.prevent.stop>
       <div class="table-floating-row">
@@ -372,6 +383,7 @@ function namedStyle(value: unknown) {
 .document-typed-cell-control { position: absolute; overflow: hidden; pointer-events: auto; background: var(--table-overlay-background); }
 .document-typed-cell-control :deep(.ant-select) { width: 100%; }
 .table-cell-choice-action :deep(.ant-select-selection-item), .table-cell-choice-action :deep(.ant-select-selection-placeholder) { opacity: 0; }
+.table-cell-choice-label { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .document-table-floating-toolbar { position: absolute; z-index: 6; pointer-events: auto; padding: 5px; border: 1px solid var(--table-overlay-border); border-radius: 7px; background: var(--table-overlay-background); box-shadow: var(--table-overlay-shadow); }
 .table-floating-row { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
 .table-floating-row + .table-floating-row { margin-top: 4px; }

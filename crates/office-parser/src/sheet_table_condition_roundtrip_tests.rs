@@ -119,7 +119,8 @@ fn iso_date_native_projection_uses_workbook_calendar_while_retaining_absolute_op
         let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).unwrap(); let reopened = parsed(&bytes);
         let sheet = &reopened["payload"]["data"]["sheets"][0];
         assert_eq!(sheet["autoFilter"]["columns"]["1"], criterion(info));
-        assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"], expected);
+        let actual = sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"].as_str().unwrap().parse::<f64>().unwrap();
+        assert_eq!(actual, expected.parse::<f64>().unwrap());
     }
 }
 

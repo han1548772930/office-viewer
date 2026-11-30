@@ -9,6 +9,8 @@ import {
   createParagraph,
   createRun,
   documentBlockAncestry,
+  findDocumentBlock,
+  findDocumentBlockContainer,
   documentId,
   runText,
   runsForTarget,
@@ -39,7 +41,7 @@ import { resolveSectionHeaderFooter } from './section-header-footer'
 import { contentControlCheckboxGlyph, formatContentControlDate, validContentControlIsoDate } from './content-control-presentation'
 import { validateContentControlPropertyPatch } from './content-control-properties'
 import { synchronizeDocumentContentControlsAfterEdit, unwrapDocumentContentControlShells } from './content-control-editing'
-import { documentRunStyleAt, splitDocumentRunRange } from '../model/document-run-range'
+import { documentRunStyleAt } from '../model/document-run-range'
 import { documentContentControlSourceOrders } from '../model/content-control-source-order'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/document-comment-anchors'
 import { documentContentControlContains, documentContentControlContainsBlockRange, documentContentControlContainsSelection,
@@ -500,6 +502,11 @@ function replacePictureContentControlImageInModel(model: DocumentModel, id: stri
   if (control.type !== 'picture') throw new TypeError(`Content control ${id} is not a picture control`)
   if (isContentLocked(control)) throw new Error(`Content control content is locked: ${id}`)
   assertAncestorContentEditable(model, control)
+  const previousId = control.metadata?.pictureBlockId
+  const previousImage = typeof previousId === 'string' ? documentImageEntries(model).find(entry => entry.imageId === previousId)?.image : undefined
+  if (previousImage?.resourceId && previousImage.src === image.src && previousImage.mimeType === image.mimeType) {
+    image = { ...image, resourceId: previousImage.resourceId }
+  }
   if (control.blockRange) {
     const pictureId = replaceDocumentBlockContentControlImage(model, control, image)
     control.value = undefined; control.showingPlaceholder = false
@@ -1369,7 +1376,7 @@ function replaceControlText(model: DocumentModel, control: DocumentContentContro
     { text: runText(block.runs), noteReferences: sourceNoteReferences }, sourceRange.start, sourceRange.end)
   const original = new Map((model.contentControls ?? []).filter(candidate => candidate.blockId === control.blockId).map(candidate => [candidate.id, cloneControl(candidate)]))
   for (const candidate of model.contentControls ?? []) {
-    if (candidate.id === control.id || candidate.blockId !== control.blockId) continue
+    if (inside.has(candidate.id) || candidate.blockId !== control.blockId) continue
     if (candidate.blockRange || candidate.tableRowRange) continue
     const overlaps = documentContentControlNoteRangesOverlap(candidate, control, sourceNoteReferences)
     if (hasAncestor(model.contentControls ?? [], candidate, control.id) || overlaps && documentContentControlNoteRangeContains(control, candidate, sourceNoteReferences)) {
@@ -1468,20 +1475,7 @@ function segmentAt<T extends { startOffset: number; endOffset: number }>(segment
 }
 
 function findBlock(model: DocumentModel, id: string): DocumentBlock | undefined {
-  const visit = (blocks: DocumentBlock[]): DocumentBlock | undefined => {
-    for (const block of blocks) {
-      if (block.id === id) return block
-      const table = tableForBlock(block)
-      for (const row of table?.rows ?? []) {
-        for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) {
-          const nested = visit(content)
-          if (nested) return nested
-        }
-      }
-    }
-    return undefined
-  }
-  return visit(model.blocks)
+  return findDocumentBlock(model, id)
 }
 
 function blockContainerForTarget(model: DocumentModel, target: TextTarget): DocumentBlock[] | undefined {
@@ -1503,19 +1497,7 @@ function blockContainerForTarget(model: DocumentModel, target: TextTarget): Docu
 }
 
 function blockContainerContaining(model: DocumentModel, blockId: string): DocumentBlock[] | undefined {
-  const visit = (blocks: DocumentBlock[]): DocumentBlock[] | undefined => {
-    if (blocks.some(block => block.id === blockId)) return blocks
-    for (const block of blocks) {
-      for (const row of tableForBlock(block)?.rows ?? []) {
-        for (const cell of row.cells) for (const content of documentTableCellContentContainers(cell)) {
-          const nested = visit(content)
-          if (nested) return nested
-        }
-      }
-    }
-    return undefined
-  }
-  return visit(model.blocks)
+  return findDocumentBlockContainer(model, blockId)
 }
 
 function validateControl(model: DocumentModel, control: DocumentContentControl): void {
@@ -1548,13 +1530,15 @@ function validateControl(model: DocumentModel, control: DocumentContentControl):
   if (control.parentId) {
     if (control.parentId === control.id || hasAncestor(model.contentControls ?? [], control, control.id)) throw new RangeError('Content control parent relationships must not contain a cycle')
     const parent = model.contentControls?.find((candidate) => candidate.id === control.parentId)
-    if (!parent || !['group', 'repeatingSection', 'repeatingSectionItem'].includes(parent.type)) throw new Error(`Invalid content control parent: ${control.parentId}`)
+    if (!parent || !['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj'].includes(parent.type)) throw new Error(`Invalid content control parent: ${control.parentId}`)
     if (!documentContentControlContains(model, parent, control)) throw new RangeError(`Child content control must be within its parent: ${control.parentId}`)
   }
 }
 
 function assertNoPartialOverlap(model: DocumentModel, controls: DocumentContentControl[], next: DocumentContentControl,
   geometry?: ReadonlyMap<string, readonly DocumentNoteReferenceOffset[]>): void {
+  const sourceOrders = documentContentControlSourceOrders(controls.filter(control => findBlock(model,
+    control.blockRange?.blockIds[0] ?? control.tableRowRange?.tableId ?? control.blockId) || geometry?.has(control.blockId)))
   const references = (blockId: string) => geometry?.get(blockId) ?? documentNoteReferenceOffsets(findBlock(model, blockId)?.runs ?? [])
   const contains = (parent: DocumentContentControl, child: DocumentContentControl) => parent.blockRange || child.blockRange || parent.tableRowRange || child.tableRowRange
     ? documentContentControlContains(model, parent, child) : documentContentControlNoteRangeContains(parent, child, references(parent.blockId))
@@ -1577,9 +1561,13 @@ function assertNoPartialOverlap(model: DocumentModel, controls: DocumentContentC
     if (!overlaps) continue
     const nextContains = contains(next, current)
     const currentContains = contains(current, next)
-    const parentTypes = ['group', 'repeatingSection', 'repeatingSectionItem']
+    const parentTypes = ['richText', 'group', 'repeatingSection', 'repeatingSectionItem', 'docPartObj']
+    const inferredParent = (parent: DocumentContentControl, child: DocumentContentControl) => !child.parentId
+      && sourceOrders.has(parent.id) && sourceOrders.has(child.id) && sourceOrders.get(parent.id)! > sourceOrders.get(child.id)!
     const validParent = (currentContains && hasAncestor(controls, next, current.id) && parentTypes.includes(current.type))
       || (nextContains && hasAncestor(controls, current, next.id) && parentTypes.includes(next.type))
+      || (currentContains && inferredParent(current, next) && parentTypes.includes(current.type))
+      || (nextContains && inferredParent(next, current) && parentTypes.includes(next.type))
     if (!validParent) throw new RangeError(`Content control ranges overlap without a valid parent relationship: ${current.id} and ${next.id}`)
   }
 }

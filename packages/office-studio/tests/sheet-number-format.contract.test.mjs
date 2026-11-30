@@ -245,7 +245,7 @@ test('Canvas format runs reserve underscore widths and repeat fill characters wi
   assert.deepEqual(positionSheetNumberFormatRuns(presentation.runs, 5, measure), { runs: [{ text: '12', offset: 0 }], width: 13 })
   assert.deepEqual(renderSheetNumberFormat(12, '*\\x0_\\)').runs, presentation.runs)
   const negative = renderSheetNumberFormat(-12, '0_);[Red](0)')
-  assert.equal(negative.color, '#ff0000')
+  assert.equal(negative.color, 'red')
   assert.equal(negative.text, '(12)')
   assert.equal(negative.runs, undefined)
 })

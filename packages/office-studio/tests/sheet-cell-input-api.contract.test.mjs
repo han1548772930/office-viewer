@@ -1,9 +1,11 @@
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
-let server, module
+let server, module, formulaRecalculationOptions
 beforeAll(async () => {
+  formulaRecalculationOptions = await nodeComputeWorkerOptions()
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
@@ -13,7 +15,7 @@ function runtime(t, options = {}) {
   const model = module.createBlankWorkbook(); model.id = 'input-api-book'; model.calculationMode = 'manual'
   model.sheets = ['First', 'Second'].map((name, index) => ({ ...module.createBlankSheet(name), id: 'input-api-sheet-' + index, rowCount: 20, columnCount: 8 }))
   model.activeSheetId = model.sheets[0].id
-  const studio = new module.OfficeStudio({ workbook: model, sheetTextMeasure: text => [...text].length * 8, ...options })
+  const studio = new module.OfficeStudio({ workbook: model, formulaRecalculationOptions, sheetTextMeasure: text => [...text].length * 8, ...options })
   t.onTestFinished(() => studio.dispose())
   const api = module.FOffice.newAPI(studio), book = api.getActiveWorkbook(), [first, second] = book.getSheets()
   return { studio, api, book, first, second }
@@ -61,7 +63,7 @@ test('canceling cell input preserves content, complete selection, Tab origin, re
   const state = copy(studio.getWorkbookModel(book.getId())), selection = studio.getSelectionState(), before = history(studio)
   const origin = studio.sheetSelections.getTabStart(book.getId(), first.getSheetId())
   const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === module.COMMIT_SHEET_CELL_INPUT_COMMAND) event.cancel = true })
-  assert.throws(() => first.getRange('C2').setInputText('99'), /canceled/)
+  assert.doesNotThrow(() => first.getRange('C2').setInputText('99'))
   veto.dispose()
   assert.deepEqual(copy(studio.getWorkbookModel(book.getId())), state); assert.deepEqual(studio.getSelectionState(), selection)
   assert.deepEqual(studio.sheetSelections.getTabStart(book.getId(), first.getSheetId()), origin); assert.deepEqual(history(studio), before)
@@ -93,11 +95,11 @@ test('a SheetValueChanged subscriber failure cannot turn a committed cell into a
   assert.deepEqual(received, [0]); assert.ok(studio.getEventListenerErrors().some(item => item.eventName === 'SheetValueChanged' && item.error === failure))
 })
 
-test('automatic formula commits recalculate their caches and manual commits keep source formulas distinct', t => {
+test('automatic formula commits recalculate their caches and manual commits keep source formulas distinct', async t => {
   const { studio, api, first, book } = runtime(t)
   api.executeCommandSync('sheet.command.set-calculation-mode', { unitId: book.getId(), mode: 'automatic' })
   assert.equal(first.getRange('A1').setInputText('=1+2').accepted, true)
-  assert.equal(first.getRange('A1').getFormula(), '=1+2'); assert.equal(first.getRange('A1').getValue(), 3)
+  assert.equal(first.getRange('A1').getFormula(), '=1+2'); await book.waitForCalculation(); assert.equal(first.getRange('A1').getValue(), 3)
   book.setCalculationMode('manual')
   assert.equal(first.getRange('A1').setInputText('=2+3').accepted, true)
   assert.equal(first.getRange('A1').getFormula(), '=2+3'); assert.equal(first.getRange('A1').getValue(), null)

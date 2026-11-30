@@ -39,10 +39,10 @@ export interface SheetTableSelectorRequest {
   expectedUserId: string
 }
 
-export function assertSheetTableCommandContext(input: unknown): asserts input is SheetTableCommandContext & { unitId?: string; sheetId?: string; subUnitId?: string } {
+export function assertSheetTableCommandContext(input: unknown): asserts input is SheetTableCommandContext & Record<string, unknown> & { unitId?: string; sheetId?: string; subUnitId?: string } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('表格命令参数无效。')
   for (const key of ['unitId', 'sheetId', 'subUnitId', 'expectedUserId'] as const) {
-    const id = key in input ? input[key] : undefined
+    const id: unknown = Reflect.get(input, key)
     if (id !== undefined && (typeof id !== 'string' || !id.trim())) throw new TypeError('表格命令身份无效。')
   }
   if ('sheetId' in input && 'subUnitId' in input && input.sheetId !== undefined && input.subUnitId !== undefined && input.sheetId !== input.subUnitId) throw new TypeError('表格目标工作表不一致。')

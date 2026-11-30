@@ -124,7 +124,7 @@ test('worksheet edit protection blocks all six Sunburst operations and direct ch
   let visitor
   try {
     studio.executeCommandSync('sheet.command.add-worksheet-protection', { unitId: workbook.getId(), sheetId: sheet.getSheetId(),
-      rule: { id: 'sunburst-protection', permissionId: 'sunburst-permission', unitType: 'worksheet', ownerUserId: 'owner',
+      rule: { id: 'sunburst-protection', permissionId: 'sunburst-permission', unitType: 'worksheet', ownerUserId: studio.currentUserId,
         editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [] } })
     const compute = transport(); visitor = new api.OfficeStudio({ workbook: json(workbook.save()), currentUserId: 'visitor', computeClient: compute })
     const targetWorkbook = api.FOffice.newAPI(visitor).getActiveWorkbook(), targetSheet = targetWorkbook.getActiveSheet(), target = targetSheet.getChartById(chart.getChartId())

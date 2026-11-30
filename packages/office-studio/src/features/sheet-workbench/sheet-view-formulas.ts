@@ -80,7 +80,7 @@ export function projectSheetViewFormulaResult(view: ExcelWorkbookView, result: P
     }
     if (!changed && computed.rowCount === sheet.rowCount && computed.columnCount === sheet.columnCount) return sheet
     workbookChanged = true
-    return { ...sheet, cells, rowCount: computed.rowCount, columnCount: computed.columnCount }
+    return { ...sheet, cells, rowCount: computed.rowCount ?? sheet.rowCount, columnCount: computed.columnCount ?? sheet.columnCount }
   })
   return { workbook: workbookChanged ? { ...view, sheets } : view, diagnostics: result.diagnostics }
 }

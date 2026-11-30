@@ -212,8 +212,8 @@ test('Code font mutation changes actual glyph measurement and Canvas scene fonts
   const draw = scene.sceneFromDocument(model, result, { width: 600, height: 600, scrollLeft: 0, scrollTop: 0, zoom: 100 },
     { selection: { anchor: { blockId: 'inside', offset: 0 }, focus: { blockId: 'inside', offset: 0 } },
       focused: true, caretVisible: false, composing: false, images: new Map() })
-  const glyphCommands = draw.commands.filter(command => command.kind === 'text' && ['a', 'b', 'c', 'd'].includes(command.text))
-  assert.equal(glyphCommands.length, 4); assert.ok(glyphCommands.every(command => command.font.includes('Menlo')))
+  const glyphCommands = draw.commands.filter(command => command.kind === 'text' && /^[abcd]+$/.test(command.text))
+  assert.equal(glyphCommands.map(command => command.text).join(''), 'abcd'); assert.ok(glyphCommands.every(command => command.font.includes('Menlo')))
   assert.equal(modelUtils.runText(model.blocks[0].children[0].runs), modelUtils.runText(original.blocks[0].children[0].runs))
   assert.deepEqual(model.blocks[0].children[0].runs.map(run => run.id), original.blocks[0].children[0].runs.map(run => run.id))
 })

@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -74,7 +75,7 @@ test('blank-cell view reads use inherited formatting without allocating document
   const model = sample(), view = toExcelWorkbookView(model).sheets[0], before = cloneModel(view.cells)
   const blank = sheetViewCellAt(view, 9, 0)
   assert.equal(blank.fontFamily, 'Courier New'); assert.equal(blank.fontSize, 16); assert.equal(blank.background, '#ddeeff')
-  assert.deepEqual(view.cells, before); assert.equal(blank.rawValue, null)
+  assertModelSnapshot(view.cells, before); assert.equal(blank.rawValue, null)
 })
 
 test('family and size null reset clear direct and rich-run properties then inherit', () => {
@@ -209,7 +210,7 @@ test('selection probes include inherited blanks, direct cells and axis intersect
   const probes = sheetStyleSelectionProbes(view, [range(0, 1_048_575, 0, 16_383)])
   assert.equal(probes.complete, true); assert.ok(probes.cells.length < 100)
   assert.ok(probes.cells.some(cell => cell.fontFamily === 'Georgia'))
-  assert.ok(probes.cells.some(cell => cell.fontFamily === 'Arial')); assert.deepEqual(view.cells, before)
+  assert.ok(probes.cells.some(cell => cell.fontFamily === 'Arial')); assertModelSnapshot(view.cells, before)
   assert.equal(sheetStyleSelectionProbes(view, [range(0, 10, 0, 10)], 1).complete, false)
 })
 
@@ -522,7 +523,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const withStudio = run => {
   const studio = new OfficeStudio({ workbook: sample(), currentUserId: 'local-user' })

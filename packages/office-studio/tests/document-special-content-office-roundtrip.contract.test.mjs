@@ -87,15 +87,22 @@ test('DOCX section references normalize header variants and linked section inher
       ]).payload.data.blocks,
     } },
   })
-  assert.deepEqual(model.sectionHeaderFooters.first, {
+  const withoutLinks = section => { const { storyLinkToPrevious, ...content } = section; return content }
+  assert.deepEqual(model.sectionHeaderFooters.first.storyLinkToPrevious, Object.fromEntries(['header', 'footer', 'firstPageHeader', 'firstPageFooter', 'evenPageHeader', 'evenPageFooter'].map(story => [story, false])))
+  assert.deepEqual(withoutLinks(model.sectionHeaderFooters.first), {
     header: 'Main header', footer: 'Main footer', firstPageHeader: '', firstPageFooter: '',
     evenPageHeader: '', evenPageFooter: '', pageFields: [], differentFirstPage: false, differentOddEven: true, linkToPrevious: false,
   })
-  assert.deepEqual(model.sectionHeaderFooters['docx:sample-section-break-1'], {
-    header: 'Main header', footer: 'Main footer', firstPageHeader: 'Cover header', firstPageFooter: '',
+  assert.deepEqual(withoutLinks(model.sectionHeaderFooters['docx:sample-section-break-1']), {
+    header: '', footer: '', firstPageHeader: 'Cover header', firstPageFooter: '',
     evenPageHeader: 'Even header', evenPageFooter: '', pageFields: [], differentFirstPage: true, differentOddEven: true, linkToPrevious: false,
   })
-  assert.deepEqual(model.sectionHeaderFooters['docx:sample-section-break-2'], {
+  assert.equal(model.sectionHeaderFooters['docx:sample-section-break-1'].storyLinkToPrevious.header, true)
+  assert.equal(model.sectionHeaderFooters['docx:sample-section-break-1'].storyLinkToPrevious.footer, true)
+  assert.equal(model.sectionHeaderFooters['docx:sample-section-break-1'].storyLinkToPrevious.firstPageHeader, false)
+  assert.equal(resolveSectionHeaderFooter(model, 'docx:sample-section-break-1').header, 'Main header')
+  assert.equal(resolveSectionHeaderFooter(model, 'docx:sample-section-break-1').footer, 'Main footer')
+  assert.deepEqual(withoutLinks(model.sectionHeaderFooters['docx:sample-section-break-2']), {
     header: '', footer: '', firstPageHeader: '', firstPageFooter: '',
     evenPageHeader: '', evenPageFooter: '', pageFields: [], differentFirstPage: false, differentOddEven: true, linkToPrevious: true,
   })

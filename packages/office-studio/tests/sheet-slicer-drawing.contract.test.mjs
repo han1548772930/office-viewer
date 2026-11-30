@@ -77,7 +77,7 @@ test('locked position prevents an entire mixed transform but allows grouping and
   const input = grouped(workbook), before = structuredClone(workbook)
   assert.equal(planDrawingGroupTransform(input, { groupId: 'outer', delta: { a: 1, b: 0, c: 0, d: 1, e: 5, f: 0 } }).reason, 'not-transformable')
   assert.deepEqual(workbook, before)
-  applySheetDrawingTransaction(workbook, 'data', ready(planDrawingArrange(input, { selection: [ref('group', 'outer')], arrangeType: 'back' })))
+  assert.equal(planDrawingArrange(input, { selection: [ref('group', 'outer')], arrangeType: 'back' }).status, 'noop')
   assert.deepEqual(workbook.slicers, before.slicers)
 })
 

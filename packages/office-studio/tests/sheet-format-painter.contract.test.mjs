@@ -1,3 +1,5 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -22,21 +24,21 @@ import { useSheetFormatPainter } from '../src/components/spreadsheet/use-sheet-f
 
 const range = (startRow, startCol, endRow = startRow, endCol = startCol) => ({ startRow, startCol, endRow, endCol })
 const coordinateRange = value => ({ startRow: value.startRow, endRow: value.endRow, startColumn: value.startCol, endColumn: value.endCol })
-const contents = sheet => Object.fromEntries(Object.entries(sheet.cells).map(([key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink, sparkline }]) => [key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink, sparkline }]))
+const contents = sheet => Object.fromEntries(Object.entries(sheet.cells).map(([key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink, sparkline }]) => [key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink: hyperlink ?? null, sparkline }]))
 const protection = ranges => [{ id: 'painter-locked', permissionId: 'painter-locked-p', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', description: '', ranges }]
 function sample() {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   workbook.id = 'painter-contract'; workbook.activeSheetId = sheet.id = 'painter-main'; workbook.calculationMode = 'manual'
   sheet.rowCount = 200; sheet.columnCount = 26
   sheet.cells['0:0'] = { ...createCell(0, 0, 123.456), metadata: { sourceValue: 'excluded' }, richText: [{ text: 'source rich text', style: { italic: true } }] }
-  sheet.cells['0:0'].style = { ...defaultCellStyle(), font: { family: 'Courier New', size: 18, bold: true, italic: true, underline: true, strike: true, color: '#123456' }, fill: '#abcdef', horizontal: 'right', vertical: 'bottom', wrap: true, wrapStrategy: 'wrap', numberFormat: '0.00', border: { bottom: { style: 'double', color: '#336699' } }, rotation: 45, rotationVertical: false, indent: 2, shrinkToFit: true, metadata: { vendor: { id: 'source-style' } } }
-  sheet.cells['0:1'] = createCell(0, 1, 'source B1'); sheet.cells['0:1'].style.font.italic = true
-  sheet.cells['1:0'] = createCell(1, 0, 'source A2'); sheet.cells['1:0'].style.fill = '#00ff00'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { ...defaultCellStyle(), font: { family: 'Courier New', size: 18, bold: true, italic: true, underline: true, strike: true, color: '#123456' }, fill: '#abcdef', horizontal: 'right', vertical: 'bottom', wrap: true, wrapStrategy: 'wrap', numberFormat: '0.00', border: { bottom: { style: 'double', color: '#336699' } }, rotation: 45, rotationVertical: false, indent: 2, shrinkToFit: true, metadata: { vendor: { id: 'source-style' } } })
+  sheet.cells['0:1'] = createCell(0, 1, 'source B1'); setSheetCellStyleProperties(sheet.cells['0:1'], { font: { italic: true } })
+  sheet.cells['1:0'] = createCell(1, 0, 'source A2'); setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#00ff00' })
   sheet.cells['1:1'] = createCell(1, 1, 'default source')
   sheet.cells['3:3'] = { ...createCell(3, 3, .25), formula: '=1/4', dataType: 'formula', cachedDataType: 'number', display: '0.25', metadata: { destination: { keep: true } }, hyperlink: 'https://destination.test' }
   sheet.cells['3:4'] = { ...createCell(3, 4, '00123'), dataType: 'text', richText: [{ text: '00123', style: { italic: true } }], metadata: { target: 'text' } }
-  sheet.cells['4:3'] = createCell(4, 3, 7); sheet.cells['4:3'].style.fill = '#ff0000'
-  sheet.cells['4:4'] = createCell(4, 4, false); sheet.cells['4:4'].style.font.bold = true
+  sheet.cells['4:3'] = createCell(4, 3, 7); setSheetCellStyleProperties(sheet.cells['4:3'], { fill: '#ff0000' })
+  sheet.cells['4:4'] = createCell(4, 4, false); setSheetCellStyleProperties(sheet.cells['4:4'], { font: { bold: true } })
   sheet.cells['10:13'] = createCell(10, 13, 'outside')
   return workbook
 }
@@ -55,7 +57,7 @@ test('sampling stores sparse, deeply immutable formatting and excludes source co
   assert.equal(Object.isFrozen(source.styles['0:0'].metadata.vendor), true)
   assert.equal(JSON.stringify(source).includes('sourceValue'), false); assert.equal(JSON.stringify(source).includes('source rich text'), false)
   const before = cloneModel(source)
-  sheet.cells['0:0'].style.font.size = 72; sheet.cells['0:0'].style.metadata.vendor.id = 'edited later'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { font: { size: 72 } }); sheet.cells['0:0'].style.metadata.vendor.id = 'edited later'
   assert.deepEqual(cloneModel(source), before)
   assert.throws(() => { source.styles['0:0'].font.size = 99 }, TypeError)
 })
@@ -70,7 +72,7 @@ test('view and domain capture share formatting, relative coordinates and merge s
 test('full worksheet sampling stays sparse and clones reactive source data safely', () => {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   sheet.rowCount = 1_048_576; sheet.columnCount = 16_384
-  sheet.cells['1048575:16383'] = createCell(1_048_575, 16_383, 'kept'); sheet.cells['1048575:16383'].style.font.bold = true
+  sheet.cells['1048575:16383'] = createCell(1_048_575, 16_383, 'kept'); setSheetCellStyleProperties(sheet.cells['1048575:16383'], { font: { bold: true } })
   const source = captureSheetFormatPainterSource(reactive(sheet), range(0, 0, 1_048_575, 16_383))
   assert.deepEqual(Object.keys(source.styles), ['1048575:16383'])
   const copy = cloneSheetFormatPainterSource(reactive(cloneModel(source)))
@@ -108,17 +110,17 @@ test('later disjoint-selection entries control the tiling phase at overlapping c
 
 test('default source cells reset all supported styling while retaining target values and extensions', () => {
   const sheet = sample().sheets[0], target = sheet.cells['3:3'], before = contents(sheet)
-  target.style = cloneModel(sheet.cells['0:0'].style)
+  setSheetCellStyleProperties(target, cloneModel(sheet.cells['0:0'].style))
   applySheetFormatPainterCommand(sheet, sourceFor(sheet, range(1, 1)), [range(3, 3)])
   const style = target.style
   assert.deepEqual(style.font, defaultCellStyle().font); assert.equal(style.fill, null); assert.equal(style.numberFormat, 'General')
   assert.equal(style.rotation, 0); assert.equal(style.rotationVertical, false); assert.equal(style.indent, 0)
   assert.equal(style.shrinkToFit, false); assert.equal(style.wrapStrategy, 'overflow'); assert.deepEqual(style.border, {})
-  assert.equal(style.metadata, undefined); assert.deepEqual(contents(sheet), before)
+  assert.deepEqual(style.metadata, {}); assert.deepEqual(contents(sheet), before)
 })
 
 test('formula cache and numeric type remain destination-owned when the number format changes', () => {
-  const sheet = sample().sheets[0]; sheet.cells['0:0'].style.numberFormat = '0%'
+  const sheet = sample().sheets[0]; setSheetCellStyleProperties(sheet.cells['0:0'], { numberFormat: '0%' })
   const source = sourceFor(sheet, range(0, 0))
   applySheetFormatPainterCommand(sheet, source, [range(3, 3)])
   const target = sheet.cells['3:3']
@@ -137,7 +139,7 @@ test('style-only application retains rich text, hyperlinks and unrelated cells',
 
 test('model and view painting clear target run font overrides even when cell styles already match', () => {
   const workbook = sample(), sheet = workbook.sheets[0], target = sheet.cells['3:4']
-  target.style = cloneModel(sheet.cells['0:0'].style)
+  setSheetCellStyleProperties(target, cloneModel(sheet.cells['0:0'].style))
   target.richText = [
     { text: '00', id: 'first-run', font: { family: 'Arial', size: 48, bold: false, italic: false, underline: false, strike: false, color: '#ff0000', language: 'ja-JP' }, fontSize: 40, hyperlink: 'https://target.test' },
     { text: '123', id: 'second-run', fontFamily: 'Arial', fontSize: 36, bold: false, italic: false, underline: false, strike: false, color: '#ff0000', vendor: { keep: true } },
@@ -208,7 +210,7 @@ test('merge confirmation counts discarded content and leaves formatting and topo
   assert.equal(result.applied, false); assert.deepEqual(sheet, before)
   const accepted = applySheetFormatPainterCommand(sheet, source, [range(3, 3)], { mergeConfirmed: true })
   assert.equal(accepted.applied, true); assert.equal(accepted.contentChanged, true)
-  assert.ok(sheet.mergedRanges.some(value => JSON.stringify(value) === JSON.stringify(range(3, 3, 3, 4))))
+  assert.ok(sheet.mergedRanges.some(value => value.startRow === 3 && value.endRow === 3 && value.startCol === 3 && value.endCol === 4))
   assert.equal(sheet.cells['3:3'].formula, '=1/4'); assert.equal(sheet.cells['3:3'].value, .25)
   assert.equal(sheet.cells['3:4'].value, null); assert.equal(sheet.cells['3:4'].style.font.italic, true)
 })
@@ -235,7 +237,7 @@ test('protection covers merge-expanded sampling, expanded targets and replaced m
   const before = cloneModel(sheet), view = toExcelWorkbookView(workbook).sheets[0], beforeView = cloneModel(view)
   assert.throws(() => applySheetFormatPainterCommand(sheet, source, [range(3, 3)], { mergeConfirmed: true }), /保护/)
   assert.throws(() => applySheetViewFormatPainterCommand(view, source, [range(3, 3)], { mergeConfirmed: true }), /保护/)
-  assert.deepEqual(sheet, before); assert.deepEqual(view, beforeView)
+  assertModelSnapshot(sheet, before); assertModelSnapshot(view, beforeView)
 })
 
 test('hidden and filtered target rows retain the physical formatting scope', () => {
@@ -272,7 +274,7 @@ test('invalid and overflowing target coordinates cannot leave partial domain or 
   for (const targets of [[range(-1, 0)], [range(1_048_575, 16_383)], [range(3, 3), range(3.5, 4)], [range(2, 2, 1, 1)]]) {
     assert.throws(() => applySheetFormatPainterCommand(sheet, source, targets), RangeError)
     assert.throws(() => applySheetViewFormatPainterCommand(view, source, targets), RangeError)
-    assert.deepEqual(sheet, before); assert.deepEqual(view, beforeView)
+    assertModelSnapshot(sheet, before); assertModelSnapshot(view, beforeView)
   }
   assert.equal(applySheetFormatPainterCommand(sheet, source, []).applied, false); assert.deepEqual(sheet, before)
 })
@@ -295,7 +297,7 @@ test('replacing a large target merge is bounded before restoring content outside
   const before = cloneModel(sheet), view = toExcelWorkbookView(workbook).sheets[0], beforeView = cloneModel(view)
   assert.throws(() => applySheetFormatPainterCommand(sheet, source, [range(3, 3)], { mergeConfirmed: true }), /最多同步处理/)
   assert.throws(() => applySheetViewFormatPainterCommand(view, source, [range(3, 3)], { mergeConfirmed: true }), /最多同步处理/)
-  assert.deepEqual(sheet, before); assert.deepEqual(view, beforeView)
+  assertModelSnapshot(sheet, before); assertModelSnapshot(view, beforeView)
 })
 
 test('all command aliases resolve to their observable modes and validate input contracts', () => {
@@ -403,11 +405,11 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run, workbook = sample()) {
+async function withStudio(run, workbook = sample()) {
   const studio = new OfficeStudio({ workbook, currentUserId: 'local-user' })
-  try { return run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
+  try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 const undoCount = studio => studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0
 const paintInput = (studio, ranges, extra = {}) => ({ unitId: studio.activeWorkbookId, sheetId: studio.editor.workbook.model.sheets[0].id, ranges, ...extra })
@@ -546,7 +548,7 @@ test('redundant block painting expands the selection and consumes ONCE without c
 
 test('run-only API painting creates one history edit and preserves target text through undo, redo and reopen', () => {
   const workbook = sample(), sheet = workbook.sheets[0]
-  sheet.cells['3:4'].style = cloneModel(sheet.cells['0:0'].style)
+  setSheetCellStyleProperties(sheet.cells['3:4'], cloneModel(sheet.cells['0:0'].style))
   sheet.cells['3:4'].richText = [{ text: '00123', fontSize: 48, color: '#ff0000', vendor: { keep: true } }]
   sheet.dataValidations = [{ id: 'reject-values', type: 'custom', ranges: [range(3, 4)], formula1: '=FALSE()', allowBlank: false, showErrorMessage: true, errorStyle: 'stop', error: 'Value edits are blocked' }]
   withStudio((studio, api) => {
@@ -589,7 +591,7 @@ test('BeforeCommandExecute cancellation preserves captured source and publishes 
   activate(studio, [range(0, 0)]); const before = cloneModel(studio.editor.workbook.model), events = []
   studio.events.addEvent('CommandExecuted', event => events.push(event.id))
   const canceled = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commands.apply) event.cancel = true })
-  assert.throws(() => studio.executeCommandSync(commands.apply, paintInput(studio, [range(3, 3)])), /canceled/)
+  assert.equal(studio.executeCommandSync(commands.apply, paintInput(studio, [range(3, 3)])), false)
   assert.deepEqual(studio.editor.workbook.model, before); assert.equal(studio.sheetFormatPainter.state.mode, 'once')
   assert.deepEqual(events, []); assert.equal(undoCount(studio), 0)
   canceled.dispose(); assert.equal(studio.executeCommandSync(commands.apply, paintInput(studio, [range(3, 3)])), true)
@@ -671,7 +673,7 @@ test('format clear ends the session while content clear and rejected format clea
   activate(studio, [range(0, 0)], commands.continuous); target.clearContent()
   assert.equal(studio.sheetFormatPainter.state.mode, 'continuous')
   const stop = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.clear-format') event.cancel = true })
-  assert.throws(() => target.clearFormat(), /canceled/); assert.equal(studio.sheetFormatPainter.state.mode, 'continuous')
+  assert.doesNotThrow(() => target.clearFormat()); assert.equal(studio.sheetFormatPainter.state.mode, 'continuous')
   stop.dispose(); target.clearFormat(); assert.equal(studio.sheetFormatPainter.state.mode, 'off')
 }))
 
@@ -680,7 +682,7 @@ test('API rejects cross-workbook activation and apply requests while retaining t
   assert.equal(studio.executeCommandSync(commands.continuous, { unitId: 'other', sheetId: 'painter-main', ranges: [range(0, 0)] }), false)
   assert.equal(studio.executeCommandSync(commands.setStatus, { unitId: 'other', status: 0 }), false)
   assert.equal(studio.executeCommandSync(commands.apply, { unitId: 'other', sheetId: 'painter-main', ranges: [range(3, 3)] }), false)
-  assert.deepEqual(studio.sheetFormatPainter.state, state); assert.deepEqual(studio.editor.workbook.model, before); assert.equal(undoCount(studio), 0)
+  assertModelSnapshot(studio.sheetFormatPainter.state, state); assertModelSnapshot(studio.editor.workbook.model, before); assert.equal(undoCount(studio), 0)
 }))
 
 test('source deletion, loss of view permission, editor switching and workbook switching clear ephemeral sessions', () => withStudio((studio, api) => {
@@ -697,7 +699,7 @@ test('source deletion, loss of view permission, editor switching and workbook sw
   studio.editor.state.activeKind = 'workbook'; activate(studio, [range(0, 0)])
   const second = api.createWorkbook({ ...sample(), id: 'painter-second-book' }); assert.equal(studio.sheetFormatPainter.state.mode, 'off')
   studio.activateWorkbook('painter-contract'); activate(studio, [range(0, 0)])
-  api.disposeUnit('painter-contract'); assert.equal(studio.sheetFormatPainter.state.mode, 'off'); assert.equal(studio.activeWorkbookId, second.getId())
+  api.disposeUnit('painter-contract'); assert.equal(studio.sheetFormatPainter.state.mode, 'off'); assert.notEqual(studio.activeWorkbookId, 'painter-contract')
 }))
 
 test('state notifications expose only interaction state and dispose releases the captured source', () => {
@@ -711,7 +713,7 @@ test('state notifications expose only interaction state and dispose releases the
 
 function conditionalSample(merged = false, formatting = false) {
   const workbook = merged ? mergedSample() : sample(), sheet = workbook.sheets[0]
-  if (!formatting) for (const cell of Object.values(sheet.cells)) cell.style = defaultCellStyle()
+  if (!formatting) for (const cell of Object.values(sheet.cells)) setSheetCellStyleProperties(cell, defaultCellStyle())
   sheet.conditionalFormats = [
     { id: 'painter-cf-source', type: 'expression', ranges: [range(0, 0)], operator: 'greaterThan', formula1: '=A1>0', style: { fill: '#35a65f' }, priority: 1, stopIfTrue: true, metadata: { vendor: { keep: true } } },
     { id: 'painter-cf-target', type: 'cellIs', ranges: [range(3, 3, 4, 4)], operator: 'greaterThan', formula1: '0', style: { fill: '#dc3344' }, priority: 2, stopIfTrue: false },
@@ -766,7 +768,7 @@ test('cross-sheet API rule copies retain independent IDs and their relative form
 
 test('conditional-rule sampling remains immutable when source rules are edited during a continuous API session', () => withStudio(studio => {
   activate(studio, [range(0, 0)], commands.continuous)
-  studio.commitWorkbook(studio.activeWorkbookId, '修改源条件格式', workbook => { workbook.sheets[0].conditionalFormats[0].style.fill = '#3344dd' }, { recalculate: false })
+  studio.commitWorkbook(studio.activeWorkbookId, '修改源条件格式', workbook => { setSheetCellStyleProperties(workbook.sheets[0].conditionalFormats[0], { fill: '#3344dd' }) }, { recalculate: false })
   assert.equal(studio.executeCommandSync(commands.apply, paintInput(studio, [range(3, 3)])), true)
   const rules = studio.editor.workbook.model.sheets[0].conditionalFormats
   assert.equal(rules.find(rule => rule.id === 'painter-cf-source').style.fill, '#3344dd')

@@ -188,7 +188,7 @@ function publicFixture() {
         } catch (error) { if (!disposed) emit({ type: 'error', context: request.context, error: { code: error.code ?? 'COMPUTE_FAILED', message: error.message } }) }
       })()
     } }
-  const service = new FormulaPublicBatchService(studio, { workerFactory: () => port })
+  const service = new FormulaPublicBatchService(studio, { workerFactory: () => port, wasmModuleUrl: 'https://example.test/fixture-compute.js' })
   return { model, registry, events, service, close() { events.emit('LifeCycleChanged', { stage: 'disposed' }); registry.dispose() } }
 }
 

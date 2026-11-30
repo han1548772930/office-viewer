@@ -16,9 +16,12 @@ export const SLICER_STYLE_DIAGNOSTICS_METADATA_KEY = 'slicerStyleResourceDiagnos
 
 export class SlicerStyleResourceError extends Error {
   readonly code = 'SLICER_INVALID_STYLE_RESOURCE'
-  constructor(readonly path: string, message: string) { super(`${message}（${path}）`); this.name = 'SlicerStyleResourceError' }
+  readonly path: string;
+  constructor(path: string, message: string) { super(`${message}（${path}）`);
+    this.path = path;
+     this.name = 'SlicerStyleResourceError' }
 }
-const invalid = (path: string, message = '切片器或时间线样式资源无效。'): never => { throw new SlicerStyleResourceError(path, message) }
+function invalid(path: string, message = '切片器或时间线样式资源无效。'): never { throw new SlicerStyleResourceError(path, message) }
 function styleName(value: unknown, path: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 255) return invalid(path, '样式名称须为 1–255 个字符。')
   return value

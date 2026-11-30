@@ -1,6 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartLineOptions, ChartModel, ChartParetoBarStyleOptions, ChartParetoLineStyleOptions,
-  ChartPieAggregateStyleOptions, ChartSeriesOptions, ChartWaterfallSeriesStyle } from '../../domain/model'
+import type { ChartLineOptions, ChartParetoBarStyleOptions, ChartParetoLineStyleOptions, ChartPieAggregateStyleOptions, ChartSeriesOptions, ChartWaterfallSeriesStyle } from '../../domain/model';
 import type { ChartConfig, ChartUpdatePatch } from './chart-engine'
 import type { ChartCanvasMarkDirectEditTarget } from './chart-element-interaction'
 import { supportsChartSeriesStyleMark } from './chart-element-interaction'
@@ -25,10 +24,10 @@ const seriesFields = ['color', 'fillOpacity', 'fillPattern', 'border', 'point', 
 function fields<T extends object, K extends keyof T>(value: T | undefined, keys: readonly K[]): Pick<T, K> {
   return Object.fromEntries(keys.map(key => [key, value?.[key]])) as Pick<T, K>
 }
-function sliceFields(config: ChartConfig, target: Extract<ChartCanvasMarkDirectEditTarget, { kind: 'pieSliceStyle' }>) {
+function sliceFields(config: Pick<ChartConfig, 'type' | 'options'>, target: Extract<ChartCanvasMarkDirectEditTarget, { kind: 'pieSliceStyle' }>) {
   return chartPieSliceAllowsExplosion(config, target.sourcePointIndex, undefined, target.plot) ? aggregateFields : aggregateFields.filter(key => key !== 'explosion')
 }
-export function chartSpecialMarkCompatible(config: ChartConfig, target: ChartCanvasMarkDirectEditTarget): boolean {
+export function chartSpecialMarkCompatible(config: Pick<ChartConfig, 'type' | 'options'>, target: ChartCanvasMarkDirectEditTarget): boolean {
   if (target.kind === 'seriesStyle') return supportsChartSeriesStyleMark(config.type)
   if (target.kind === 'pieStyle' || target.kind === 'pieSliceStyle') {
     const descriptor = resolveChartType(config.type)
@@ -39,13 +38,13 @@ export function chartSpecialMarkCompatible(config: ChartConfig, target: ChartCan
   return sameType && (target.kind !== 'waterfallStyle' || !!target.binding
     || target.part === 'subtotal' && config.options?.waterfall?.stackType === 'stacked' && config.options?.waterfall?.useSubtotal !== false)
 }
-function assertType(config: ChartConfig, target: ChartCanvasMarkDirectEditTarget): void {
+function assertType(config: Pick<ChartConfig, 'type' | 'options'>, target: ChartCanvasMarkDirectEditTarget): void {
   if (target.kind === 'waterfallStyle' && !target.binding
     && (target.part !== 'subtotal' || config.options?.waterfall?.stackType !== 'stacked' || config.options?.waterfall?.useSubtotal === false))
     throw new TypeError('全局瀑布图元仅适用于堆积瀑布图的自动合计。')
   if (!chartSpecialMarkCompatible(config, target)) throw new TypeError('所选专属图元不属于当前图表类型。')
 }
-function waterfallStyle(config: ChartConfig, target: Extract<ChartCanvasMarkDirectEditTarget, { kind: 'waterfallStyle' }>): ChartWaterfallSeriesStyle | undefined {
+function waterfallStyle(config: Pick<ChartConfig, 'type' | 'options'>, target: Extract<ChartCanvasMarkDirectEditTarget, { kind: 'waterfallStyle' }>): ChartWaterfallSeriesStyle | undefined {
   return target.binding ? chartSeriesOverride(config.options, target.binding.selector)?.waterfallStyles?.[target.part]
     : config.options?.waterfall?.styles?.[target.part]
 }
@@ -91,7 +90,7 @@ export function chartSpecialMarkControls(target: ChartCanvasMarkDirectEditTarget
   return target.kind === 'pieAggregateStyle' ? chartPieAggregateControls({ field: target.sourceField, name: target.sourceName, sourceName: target.sourceName }, target.aggregateIndex)
     : chartPieConnectorControls()
 }
-export function chartSpecialMarkAuthorSignature(config: ChartConfig, target: ChartCanvasMarkDirectEditTarget): string {
+export function chartSpecialMarkAuthorSignature(config: Pick<ChartConfig, 'type' | 'options'>, target: ChartCanvasMarkDirectEditTarget): string {
   if (target.kind === 'seriesStyle') return JSON.stringify(fields<ChartSeriesOptions, typeof seriesFields[number]>(chartSeriesOverride(config.options, target.binding.selector), seriesFields))
   if (target.kind === 'pieStyle') return JSON.stringify(config.options?.pie?.label) ?? ''
   if (target.kind === 'pieSliceStyle') return JSON.stringify(fields(config.options?.pie?.sliceStyles?.[target.sourcePointIndex], sliceFields(config, target)))

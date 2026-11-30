@@ -24,7 +24,7 @@ beforeAll(async () => {
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const permission = { documentId: 'row-control', userId: 'editor' }
 function paragraph(id, text) { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 function tableBlock(id, count = 4, columns = 2) {
@@ -157,7 +157,7 @@ test('copy remaps fields, child controls, pictures, comments and note bodies wit
   table(value).rows[1].cells[1].blocks.push(picture)
   controls.createDocumentContentControl(value, { id: 'image-control', type: 'picture', blockId: 'table-p1-1', startOffset: 0, endOffset: 4,
     parentId: 'item', metadata: { pictureBlockId: 'picture', anchorBlockId: 'table' } })
-  first.runs[0].metadata = { note: { type: 'footnote', noteId: 'note' } }
+  model.findDocumentBlock(value, first.id).runs[0].metadata = { note: { type: 'footnote', noteId: 'note' } }
   const noteBlock = paragraph('note-p', 'Note'), noteImage = { ...picture, id: 'note-image', metadata: { ...picture.metadata, anchorBlockId: 'note-p' } }
   value.footnotes = { note: { id: 'note', text: 'Note', referenceBlockId: first.id, referenceRunId: first.runs[0].id,
     content: { blocks: [noteBlock, noteImage], runs: copy(noteBlock.runs), paragraphs: [{ startOffset: 0, endOffset: 4, style: {} }] } } }
@@ -293,7 +293,7 @@ test('registered add cancellation and stale generation leave content and automat
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.add-content-control') event.cancel = true })
   try {
     const selectionBefore = copy(document.getInputState())
-    assert.throws(() => document.executeContentControlCommand('doc.command.add-content-control', { control: input }), /Command was canceled/)
+    assert.equal(document.executeContentControlCommand('doc.command.add-content-control', { control: input }), false)
     assert.deepEqual(document.getModel(), before); assert.equal(insertion.documentContentControlSelectionAfterInsertion(before, document.getModel(), input), undefined)
     assert.deepEqual(document.getInputState(), selectionBefore); assert.equal(studio.editor.history.units[document.id]?.undo.length ?? 0, 0)
     cancel.dispose(); document.setInputSelection(fullRowSelection(document.getModel())); const session = document.getInputState(); document.setInputSelection(model.collapsedSelection({ ...target(document.getModel(), 'before'), offset: 0 }))

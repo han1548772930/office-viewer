@@ -3,6 +3,8 @@ import { test } from 'vitest'
 import { addressToPosition, createPivotChartDraft, pivotChartConfig, pivotChartPatch } from '../src/features/pivot/services/pivot-chart-panel-state.ts'
 import { chartPlacementGeometry } from '../src/features/charts/chart-placement.ts'
 import { CHART_TYPE_CATALOG } from '../src/features/charts/chart-catalog.ts'
+const standardGeometry = chartPlacementGeometry({ sheets: [{ id: 'sheet-1', name: 'Fixture', cells: {}, rowCount: 1000, columnCount: 1000,
+  defaultColumnWidth: 96, defaultRowHeight: 24 }] }, 'sheet-1')
 
 test('pivot chart draft maps linked chart settings and creates a valid facade update patch', () => {
   const chart = {
@@ -12,13 +14,13 @@ test('pivot chart draft maps linked chart settings and creates a valid facade up
     legend: { visible: false, position: 'right' }, categoryField: 0, valueFields: [2],
     xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear' }, revision: 1,
   }
-  const draft = createPivotChartDraft(chart)
+  const draft = createPivotChartDraft(chart, '', standardGeometry)
   assert.equal(draft.position, 'F2')
   assert.equal(draft.pivotTableId, 'pivot-1')
   draft.title = 'Revenue by month'
   draft.legendVisible = true
   draft.legendPosition = 'top'
-  const patch = pivotChartPatch(draft)
+  const patch = pivotChartPatch(draft, standardGeometry)
   assert.equal(patch.type, 'line')
   assert.equal(patch.title, 'Revenue by month')
   assert.deepEqual(patch.position, { x: 480, y: 24 })
@@ -27,7 +29,7 @@ test('pivot chart draft maps linked chart settings and creates a valid facade up
 })
 
 test('pivot chart position rejects invalid spreadsheet addresses', () => {
-  assert.deepEqual(addressToPosition('AA12'), { x: 2496, y: 264 })
+  assert.deepEqual(addressToPosition('AA12', standardGeometry), { x: 2496, y: 264 })
   for (const address of ['', 'A0', '1A', 'A1:B2']) assert.throws(() => addressToPosition(address), /有效的放置单元格/)
 })
 
@@ -57,10 +59,10 @@ test('pivot settings preserve precise dragged coordinates until the placement ad
   const chart = { id: 'chart', sheetId: 'sheet', pivotTableId: 'pivot', type: 'line3D', source: { range: { startRow: 0, startCol: 0, endRow: 1, endCol: 1 }, orientation: 'columns' },
     position: { x: 487.5, y: 25.25 }, size: { width: 500, height: 300 }, legend: { visible: true, position: 'bottom' }, categoryField: 0, valueFields: [1],
     options: { threeD: { view: { rotY: 42 } }, depthAxis: { title: 'Region' }, series: { 1: { fillOpacity: 0.35 } } }, xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear' }, revision: 2 }
-  const draft = createPivotChartDraft(chart)
+  const draft = createPivotChartDraft(chart, '', standardGeometry)
   assert.equal(draft.position, 'F2')
-  assert.deepEqual(pivotChartPatch(draft).position, chart.position)
+  assert.deepEqual(pivotChartPatch(draft, standardGeometry).position, chart.position)
   assert.deepEqual(pivotChartPatch(draft).options, chart.options)
   draft.position = 'G3'
-  assert.deepEqual(pivotChartPatch(draft).position, { x: 576, y: 48 })
+  assert.deepEqual(pivotChartPatch(draft, standardGeometry).position, { x: 576, y: 48 })
 })

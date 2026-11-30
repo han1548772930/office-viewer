@@ -1,8 +1,8 @@
 import { FORMULA_FUNCTION_REGISTRATIONS } from './formula-function-registry.ts'
 
 const categories = new Map(FORMULA_FUNCTION_REGISTRATIONS.map(function_ => [function_.name, function_.category]))
-const aggregateMath = new Set(['AGGREGATE', 'SUBTOTAL', 'SUM', 'PRODUCT', 'SUMPRODUCT', 'SUMSQ', 'SUMX2MY2', 'SUMX2PY2', 'SUMXMY2', 'SERIESSUM', 'MULTINOMIAL', 'MDETERM', 'MMULT', 'MINVERSE', 'MUNIT', 'RANDARRAY', 'SEQUENCE'])
-const scalarInformation = new Set(['ISBLANK', 'ISERR', 'ISERROR', 'ISEVEN', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISTEXT', 'ERROR.TYPE', 'N', 'NA'])
+const aggregateMath = new Set(['AGGREGATE', 'SUBTOTAL', 'SUM', 'PRODUCT', 'SUMPRODUCT', 'SUMSQ', 'SUMX2MY2', 'SUMX2PY2', 'SUMXMY2', 'SERIESSUM', 'GCD', 'LCM', 'MULTINOMIAL', 'MDETERM', 'MMULT', 'MINVERSE', 'MUNIT', 'RANDARRAY', 'SEQUENCE'])
+const scalarInformation = new Set(['ISBLANK', 'ISERR', 'ISERROR', 'ISEVEN', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISODD', 'ISTEXT', 'ERROR.TYPE', 'NA'])
 const aggregateFinancial = new Set(['FVSCHEDULE', 'IRR', 'MIRR', 'NPV', 'XNPV', 'XIRR'])
 const aggregateText = new Set(['ARRAYTOTEXT', 'CONCAT', 'CONCATENATE', 'TEXTJOIN', 'TEXTSPLIT', 'REGEXEXTRACT', 'EUROCONVERT'])
 const scalarLogical = new Set(['NOT'])

@@ -9,8 +9,11 @@ export type ContentHistoryDirection = 'undo' | 'redo'
 
 export class ContentHistoryCanceledError extends Error {
   readonly code = 'CONTENT_HISTORY_CANCELED'
-  constructor(readonly direction: ContentHistoryDirection) {
+  readonly direction: ContentHistoryDirection;
+  constructor(direction: ContentHistoryDirection) {
     super(`${direction === 'undo' ? 'Undo' : 'Redo'} was canceled`)
+    this.direction = direction;
+    
     this.name = 'ContentHistoryCanceledError'
   }
 }

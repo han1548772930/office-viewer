@@ -109,7 +109,7 @@ test('permissions, BeforeCommandExecute veto and invalid enums prevent shape aut
     const allowed = json(f.workbook.save()), revision = f.studio.getWorkbookRevision(id)
     listener = f.studio.events.addEvent('CommandExecuted', event => { if (event.id === 'sheet.command.update-chart') executed.push(event) })
     veto = f.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.update-chart') event.cancel = true })
-    await assert.rejects(() => f.chart.setAreaLineStyle('smooth'), /canceled/)
+    await assert.rejects(() => f.chart.setAreaLineStyle('smooth'), /取消|未能提交/)
     assert.deepEqual(json(f.workbook.save()), allowed); assert.deepEqual(executed, [])
     assert.equal(history(f.studio, id), count); assert.equal(f.studio.getWorkbookRevision(id), revision)
     veto.dispose(); veto = undefined

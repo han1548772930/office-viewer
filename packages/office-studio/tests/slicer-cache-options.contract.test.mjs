@@ -5,7 +5,7 @@ import { getRecordValueKey } from '../src/domain/record-value.ts'
 import { setAutoFilter, setFilterCriteria } from '../src/features/sheet-sort-filter/sort-filter-engine.ts'
 import { setPivotLabelFilter } from '../src/features/pivot/services/pivot-engine.ts'
 import { getSlicerCache } from '../src/features/slicer/slicer-connections.ts'
-import { createSlicer, readSlicerRecordSelection, setSlicerConnections, setSlicerRecordSelection } from '../src/features/slicer/slicer-engine.ts'
+import { createSlicer, getSlicerItems, readSlicerRecordSelection, setSlicerConnections, setSlicerItems, setSlicerRecordSelection } from '../src/features/slicer/slicer-engine.ts'
 import { applySlicerCacheItemOptions, effectiveSlicerCacheOptions, normalizeSlicerCacheOptionsPatch,
   patchSlicerCacheOptions, readSlicerCacheOptions } from '../src/features/slicer/slicer-cache-options.ts'
 import { SlicerMemberQueryService } from '../src/features/slicer/slicer-member-query.ts'
@@ -112,10 +112,11 @@ for (const kind of kinds) for (const crossFilter of ['none', 'showItemsWithDataA
     const f = setup(kind); northOnly(f)
     patchSlicerCacheOptions(f.workbook, f.slicer, { sortOrder: 'ascending', crossFilter, hideItemsWithNoData })
     const before = clone(f.workbook), window = await query(f), available = window.items.filter(item => item.hasData)
-    assert.equal(window.total, crossFilter !== 'none' && hideItemsWithNoData ? 3 : 7)
+    const availableValues = kind === 'table' ? [1, '', '1', true] : [1, '', '1']
+    assert.equal(window.total, crossFilter !== 'none' && hideItemsWithNoData ? availableValues.length : 7)
     if (crossFilter === 'none') assert.equal(available.length, 7)
-    else assert.deepEqual(available.map(item => scalar(item.value)), [1, '', '1'])
-    if (crossFilter === 'showItemsWithDataAtTop' && !hideItemsWithNoData) assert.ok(window.items.slice(0, 3).every(item => item.hasData))
+    else assert.deepEqual(available.map(item => scalar(item.value)), availableValues)
+    if (crossFilter === 'showItemsWithDataAtTop' && !hideItemsWithNoData) assert.ok(window.items.slice(0, availableValues.length).every(item => item.hasData))
     assert.deepEqual(f.workbook, before)
     const service = new SlicerMemberQueryService({ computeClient: createSlicerMemberTestClient() })
     try {
@@ -129,8 +130,25 @@ for (const kind of kinds) test(`${kind} own typed member selection does not make
   const f = setup(kind); northOnly(f); setSlicerRecordSelection(f.workbook, f.slicer, { mode: 'include', values: [1] })
   patchSlicerCacheOptions(f.workbook, f.slicer, { crossFilter: 'showItemsWithNoData', hideItemsWithNoData: true })
   const selection = clone(readSlicerRecordSelection(f.workbook, f.slicer)), window = await query(f)
-  assert.equal(window.total, 3); assert.deepEqual(window.items.map(item => scalar(item.value)), [1, '', '1'])
+  const expected = kind === 'table' ? [1, '', '1', true] : [1, '', '1']
+  assert.equal(window.total, expected.length); assert.deepEqual(window.items.map(item => scalar(item.value)), expected)
   assert.deepEqual(readSlicerRecordSelection(f.workbook, f.slicer), selection)
+})
+
+for (const kind of kinds) test(`${kind} no-data hiding retains valid source members for explicit item selection`, async () => {
+  const f = setup(kind); northOnly(f)
+  patchSlicerCacheOptions(f.workbook, f.slicer, { crossFilter: 'showItemsWithNoData', hideItemsWithNoData: true })
+  assert.ok(!getSlicerItems(f.workbook, f.slicer).includes('beta'))
+  setSlicerItems(f.workbook, f.slicer, ['beta'])
+  assert.deepEqual(readSlicerRecordSelection(f.workbook, f.slicer), { mode: 'include', values: ['beta'] })
+  assert.deepEqual(readSlicerRecordSelection(f.workbook, f.shared), { mode: 'include', values: ['beta'] })
+  assert.ok(!(await query(f)).items.some(item => item.value.value === 'beta'))
+  const beforeInvalid = clone(f.workbook)
+  assert.throws(() => setSlicerItems(f.workbook, f.slicer, ['beta', 'absent-source-value']), /unknown item/)
+  assert.deepEqual(f.workbook, beforeInvalid)
+  patchSlicerCacheOptions(f.workbook, f.slicer, { hideItemsWithNoData: false })
+  assert.ok(getSlicerItems(f.workbook, f.slicer).includes('beta'))
+  assert.deepEqual(readSlicerRecordSelection(f.workbook, f.slicer), { mode: 'include', values: ['beta'] })
 })
 
 for (const kind of kinds) test(`${kind} JSON reopening retains authored cache options and exact shared member ordering`, async () => {

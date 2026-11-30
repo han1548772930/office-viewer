@@ -10,7 +10,7 @@ import { paragraphLineHeight, positionLine, runFont, wrapRunSteps, type RawLine 
 import { documentTocPageTab } from '../toc/document-toc-layout'
 import { planDocumentParagraphFragment } from './document-pagination-rules'
 import { documentImageAtom } from '../images/document-image-atom'
-import { appendDocumentInlineImages, documentImageBox, documentImageGroupBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
+import { appendDocumentInlineImages, documentImageGroupBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentParagraphDirection } from './document-bidi-line'
 
@@ -130,7 +130,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
     offset: pageTab.offset - baseOffset,
     ...(stop.right === undefined ? {} : { right: Math.max(0, stop.right - (index + lineIndex === 0 ? geometry.firstIndent : geometry.indent)) }),
   }))
-  const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length)
+  const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length, true)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
   const lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
     { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined }, wrapping)

@@ -1,6 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { documentModelForStoredBlockHost, resolveDocumentStoredBlockHost } from '../services/document-block-host'
+import { documentModelForInspectionBlockHost, resolveDocumentBlockHost, resolveDocumentStoredBlockHost } from '../services/document-block-host'
+import { documentNoteDecorationContent } from '../model/document-note-decoration-host'
 import { documentEffectiveSectionSetup } from '../services/document-settings'
 import { appendDocumentBlocks } from './document-block-layout'
 import { createDocumentFlowResult, documentFlowContentFragments } from './document-note-layout-common'
@@ -17,7 +18,9 @@ import {appendDocumentGroupImages} from './document-drawing-group-layout'
  */
 export function layoutDocumentBlockHostInspection(model: DocumentModel, host: DocumentAuxiliaryBlockHost,
   measurer: LayoutMeasurer): DocumentLayout {
-  const view = resolveDocumentStoredBlockHost(model, host), scoped = documentModelForStoredBlockHost(model, host)
+  const virtualDecoration = host.kind === 'noteDecoration' && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
+  const view = virtualDecoration ? resolveDocumentBlockHost(model, host) : resolveDocumentStoredBlockHost(model, host)
+  const scoped = documentModelForInspectionBlockHost(model, host)
   const setup = documentEffectiveSectionSetup(model, view.sectionId)
   const flow = new DocumentSectionFlow({ ...scoped, page: { ...setup.page },
     sectionSetup: { columnCount: 1, columnGap: 0, columnSeparator: 'none' } })

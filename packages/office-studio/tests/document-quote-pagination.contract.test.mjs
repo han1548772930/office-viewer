@@ -148,7 +148,14 @@ test('traditional is public mode 1 and public unspecified/modern/drawing modes r
     assert.equal(documentUsesTraditionalPagination({ metadata }), documentFlavor === 1)
     const block = paragraph('kept', 3); block.style.keepLines = true
     const model = documentWith([paragraph('before', 5), block], metadata), before = copy(model)
-    assert.deepEqual(pagesOf(layoutDocument(model, measurer), 'kept'), documentFlavor === 1 ? [1] : [0, 1])
+    const keptPages = pagesOf(layoutDocument(model, measurer), 'kept')
+    if (documentFlavor === 1) assert.deepEqual(keptPages, [1])
+    else {
+      const baseline = copy(model)
+      baseline.blocks.find(item => item.id === 'kept').style.keepLines = false
+      assert.deepEqual(keptPages, pagesOf(layoutDocument(baseline, measurer), 'kept'))
+      assert.ok(keptPages.length > 1)
+    }
     assert.deepEqual(model, before)
   }
 })

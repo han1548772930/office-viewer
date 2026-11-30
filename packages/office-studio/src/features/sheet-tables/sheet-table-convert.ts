@@ -16,8 +16,11 @@ export interface SheetTableConvertOptions { signal?: AbortSignal; onProgress?(pr
 export interface SheetTableConvertMetrics extends SheetTableConvertTaskIdentity { cellCount: number; createdCells: number; estimatedMaterializationBytes: number }
 export interface SheetTableConvertStylePlan { workbook: WorkbookModel; sheetId: string; range: CellRange; metrics: SheetTableConvertMetrics }
 export class SheetTableConvertError extends Error {
-  constructor(readonly code: 'TABLE_CONVERT_STYLE_UNSUPPORTED' | 'TABLE_CONVERT_MEMORY_LIMIT' | 'TABLE_CONVERT_CANCELLED' | 'TABLE_CONVERT_TIMEOUT', message: string) {
-    super(message); this.name = 'SheetTableConvertError'
+  readonly code: 'TABLE_CONVERT_STYLE_UNSUPPORTED' | 'TABLE_CONVERT_MEMORY_LIMIT' | 'TABLE_CONVERT_CANCELLED' | 'TABLE_CONVERT_TIMEOUT';
+  constructor(code: 'TABLE_CONVERT_STYLE_UNSUPPORTED' | 'TABLE_CONVERT_MEMORY_LIMIT' | 'TABLE_CONVERT_CANCELLED' | 'TABLE_CONVERT_TIMEOUT', message: string) {
+    super(message);
+    this.code = code;
+     this.name = 'SheetTableConvertError'
   }
 }
 const contexts = new WeakMap<object, Readonly<SheetTableConvertOptions>>()

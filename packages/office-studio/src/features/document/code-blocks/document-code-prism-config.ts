@@ -3,4 +3,4 @@ export const DOCUMENT_CODE_PRISM_CONFIG = { manual: true, disableWorkerMessageHa
 
 const scope = globalThis as typeof globalThis & { Prism?: { manual?: boolean; disableWorkerMessageHandler?: boolean } }
 if (scope.Prism) Object.assign(scope.Prism, DOCUMENT_CODE_PRISM_CONFIG)
-else scope.Prism = { ...DOCUMENT_CODE_PRISM_CONFIG }
+else Reflect.set(scope, 'Prism', { ...DOCUMENT_CODE_PRISM_CONFIG })

@@ -30,9 +30,9 @@ test('values paste calculated/raw values while retaining destination formatting'
     sourceStartRow: 0, sourceStartColumn: 0, targetStartRow: 0, targetStartColumn: 3,
   })
   assert.deepEqual(plan.cellPatches.map(patch => patch.cell), [
-    { value: '17', rawValue: 17, dataType: 'number', cachedDataType: null, displayValue: undefined, bold: true, numberFormat: 'percent' },
-    { value: 'text', rawValue: 'text', dataType: 'text', cachedDataType: null, displayValue: undefined, italic: true },
-    { value: '', rawValue: null, dataType: 'blank', cachedDataType: null, displayValue: undefined, underline: true },
+    { value: '17', rawValue: 17, dataType: 'number', cachedDataType: null, displayValue: undefined, richText: null, bold: true, numberFormat: 'percent' },
+    { value: 'text', rawValue: 'text', dataType: 'text', cachedDataType: null, displayValue: undefined, richText: null, italic: true },
+    { value: '', rawValue: null, dataType: 'blank', cachedDataType: null, displayValue: undefined, richText: null, underline: true },
   ])
 })
 
@@ -45,8 +45,8 @@ test('formula-only paste shifts references, preserves destination formatting and
   })
 
   assert.deepEqual(plan.cellPatches.map(({ rowOffset, columnOffset, cell }) => ({ rowOffset, columnOffset, cell })), [
-    { rowOffset: 0, columnOffset: 0, cell: { value: '', formula: '=B3+$B$2', bold: true, background: '#fafafa', cachedValue: undefined, rawValue: null, dataType: 'formula', cachedDataType: null, displayValue: undefined } },
-    { rowOffset: 1, columnOffset: 1, cell: { value: '', formula: '=D5+$A6+C$2+$D$8', italic: true, cachedValue: undefined, rawValue: null, dataType: 'formula', cachedDataType: null, displayValue: undefined } },
+    { rowOffset: 0, columnOffset: 0, cell: { value: '', formula: '=B3+$B$2', bold: true, background: '#fafafa', cachedValue: undefined, rawValue: null, dataType: 'formula', cachedDataType: null, displayValue: undefined, richText: null, metadata: { chartDependencyFormulaSource: undefined } } },
+    { rowOffset: 1, columnOffset: 1, cell: { value: '', formula: '=D5+$A6+C$2+$D$8', italic: true, cachedValue: undefined, rawValue: null, dataType: 'formula', cachedDataType: null, displayValue: undefined, richText: null, metadata: { chartDependencyFormulaSource: undefined } } },
   ])
 })
 

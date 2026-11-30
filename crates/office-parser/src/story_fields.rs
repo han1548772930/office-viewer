@@ -18,6 +18,8 @@ pub struct StoryText {
     pub source_xml: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relationships_xml: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_package: Option<office_io_common::document_drawing_package::Package>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unsupported_features: Vec<String>,
 }
@@ -113,6 +115,24 @@ pub fn read_story(archive: &mut ZipArchive<Cursor<&[u8]>>, part: &str, sheet: &P
         }
     }
     let mut story = parse_story_with_styles(&xml, sheet, relationships)?;
+    if let Some(relationships_xml) = &relations_xml {
+        use crate::document_custom_xml::{PackageNames, ContentTypes, bytes, related};
+        use office_io_common::{conditional_format_xml as native_xml, document_custom_xml as opc, document_drawing_package as native};
+        let relationships = opc::relationships(relationships_xml)?.into_iter().map(native::Relationship::from).collect::<Vec<_>>();
+        let root = native_xml::parse(&xml)?;
+        if !native::references(&root).is_empty() {
+            let names = PackageNames::read(archive)?;
+            let types = ContentTypes::read(archive, &names)?;
+            story.native_package = Some(native::capture(part, &root, &relationships, |name| {
+                let content_type = types.for_part(name)?;
+                let data = bytes(archive, &names, name, native::MAX_PART_BYTES)?
+                    .ok_or_else(|| format!("DOCX_STORY_RESOURCE_MISSING: {name}"))?;
+                let relationships = related(archive, &names, name)?.map(|(_, values)| values).unwrap_or_default()
+                    .into_iter().map(native::Relationship::from).collect();
+                Ok((content_type, data, relationships))
+            })?);
+        }
+    }
     story.relationships_xml = relations_xml;
     Ok(Some(story))
 }

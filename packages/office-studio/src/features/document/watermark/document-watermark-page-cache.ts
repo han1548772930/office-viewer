@@ -21,7 +21,11 @@ export class DocumentWatermarkPageCache {
   private entries = new Map<string, Entry>()
   private plans: Plan[] = []
   private disposed = false
-  constructor(private changed: () => void, private failed: (message: string) => void) {}
+  private changed: () => void;
+  private failed: (message: string) => void;
+  constructor(changed: () => void, failed: (message: string) => void) {
+    this.changed = changed; this.failed = failed;
+    }
   sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, user: SheetWatermarkUser,
     permission?: DocumentPermissionContext, refreshModels = true): void {
     if (this.disposed) return

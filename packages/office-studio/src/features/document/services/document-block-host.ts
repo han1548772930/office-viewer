@@ -117,6 +117,12 @@ export function documentModelForStoredBlockHost(model: DocumentModel, host: Docu
   return modelForBlockHostView(model, host, resolveDocumentStoredBlockHost(model, host))
 }
 
+/** An unregistered default decoration stays a detached editor draft until its first edit. */
+export function documentModelForInspectionBlockHost(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {
+  return host.kind === 'noteDecoration' && host.dormantIndex === undefined && !documentNoteDecorationContent(model, host)
+    ? documentModelForBlockHost(model, host) : documentModelForStoredBlockHost(model, host)
+}
+
 function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBlockHost, view: DocumentBlockHostView): DocumentModel {
   const blocks = view.content.blocks!, ids = blockIds(blocks), sourceId = documentBlockHostId(view.sourceHost)
   const geometry = documentHostContentGeometry(model, view.sourceHost)
@@ -129,7 +135,7 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
   }
   return { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
     defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
-    sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, watermark: undefined,
+    sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, noteSettings: undefined, watermark: undefined,
     contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),charts:model.charts?.filter(chart=>sameDocumentBlockHost(chart.placement.host,view.sourceHost)),
     drawingState: documentDrawingStateForHost(model, view.sourceHost),
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
@@ -184,7 +190,9 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   if ([...nextIds].some(id => foreignIds.has(id))) throw new TypeError('块标识不能被多个内容区共享。')
   let content: DocumentStoryContent = { ...previous.content, blocks: scoped.blocks }
   content = projectDocumentStoryBlocks(content, host.kind === 'story' ? 'literal' : 'display').content
-  content.locks = projectedStoryLocks(content, scoped, previous.sourceHost)
+  const locks = projectedStoryLocks(content, scoped, previous.sourceHost)
+  if (locks === undefined) delete content.locks
+  else content.locks = locks
   if (host.kind === 'story') {
     const section = resolveSectionHeaderFooter(model, host.sectionId), projection = projectDocumentStoryBlocks(content)
     section[host.story] = projection.text

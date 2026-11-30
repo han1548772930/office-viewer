@@ -176,7 +176,7 @@ test('reads and writes text styles through the public range facade with undo and
   assert.ok(document)
 
   const range = document.getTextRange(1, 6)
-  assert.equal(range.getText(), 'BCD\nE')
+  assert.equal(range.getText(), 'BCD\rE')
   assert.deepEqual(range.getTextStyleRuns().map(({ startOffset, endOffset, textStyle }) => ({
     startOffset,
     endOffset,
@@ -271,7 +271,7 @@ test('paragraph style facade updates paragraphs inside table cells', () => {
 
   const tableModel = document.getModel().blocks[0].metadata.table
   const movedParagraph = tableModel.rows[0].cells[0].blocks[0]
-  tableModel.rows[0].cells = []
+  tableModel.rows[0].cells[0].blocks = [paragraph('replacement-cell-paragraph', '')]
   document.getModel().blocks.push(movedParagraph)
   assert.equal(paragraphFacade.getInfo().row, undefined)
   assert.equal(paragraphFacade.getInfo().blockId, 'cell-paragraph')

@@ -14,7 +14,7 @@ pub(crate) use text::restore_text_documents;
 #[derive(Default)]
 pub(crate) struct Restoration {pub sanitized_package:Option<Vec<u8>>,pub shapes:Vec<Value>,pub charts:Vec<Value>,pub drawing_state:Option<Value>,pub retained_native:Vec<Value>,pub warnings:Vec<String>,pub markers:BTreeMap<String,Value>,equations:BTreeMap<String,Value>,equation_bytes:usize,fresh_count:usize,current_groups:Vec<Value>,current_roots:Vec<Value>}
 fn invalid(message:&str)->String{format!("DOCUMENT_SHAPE_NATIVE_INVALID: {message}")}
-fn read(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str,maximum:usize)->Result<Vec<u8>,String>{let file=archive.by_name(path).map_err(|e|invalid(&e.to_string()))?;if file.size()>maximum as u64{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}let mut bytes=Vec::new();file.take(maximum as u64+1).read_to_end(&mut bytes).map_err(|e|invalid(&e.to_string()))?;if bytes.len()>maximum{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}Ok(bytes)}
+fn read(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str,maximum:usize)->Result<Vec<u8>,String>{let file=archive.by_name(path).map_err(|e|invalid(&format!("{path}: {e}")))?;if file.size()>maximum as u64{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}let mut bytes=Vec::new();file.take(maximum as u64+1).read_to_end(&mut bytes).map_err(|e|invalid(&e.to_string()))?;if bytes.len()>maximum{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}Ok(bytes)}
 fn text(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str)->Result<String,String>{opc::decode_xml_text(&read(archive,path,16*1024*1024)?,16*1024*1024).map(|value|value.0)}
 fn relations(archive:&mut ZipArchive<Cursor<&[u8]>>,part:&str)->Result<Vec<opc::CustomXmlRelationship>,String>{let name=opc::relationship_part(part);let exists=match archive.by_name(&name){Ok(_)=>true,Err(zip::result::ZipError::FileNotFound)=>false,Err(e)=>return Err(invalid(&e.to_string()))};if exists{opc::relationships(&text(archive,&name)?)}else{Ok(Vec::new())}}
 fn package(archive:&mut ZipArchive<Cursor<&[u8]>>,part:&str,drawing:&Element,relationships:&[opc::CustomXmlRelationship])->Result<native_package::Package,String>{
@@ -264,22 +264,22 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
         if ["header","footer","footnotes","endnotes"].iter().any(|kind|opc::relationship_is(&relation.kind,kind)){parts.insert(target.clone());}
         if opc::relationship_is(&relation.kind,"theme"){let source=text(&mut archive,&target)?;if theme.replace(xml::parse(&source)?.fingerprint()).is_some(){return Err(invalid("multiple native themes"));}theme_xml=Some(source);}
         if opc::relationship_is(&relation.kind,"customXml"){
-            let mut file=archive.by_name(&target).map_err(|e|invalid(&e.to_string()))?;let mut prefix=[0u8;4096];let length=file.read(&mut prefix).map_err(|e|invalid(&e.to_string()))?;
+            let mut file=match archive.by_name(&target){Ok(file)=>file,Err(zip::result::ZipError::FileNotFound) if target!=contract::SOURCE_PART=>continue,Err(error)=>return Err(invalid(&format!("{target}: {error}")))};let mut prefix=[0u8;4096];let length=file.read(&mut prefix).map_err(|e|invalid(&e.to_string()))?;
             if target!=contract::SOURCE_PART&&!String::from_utf8_lossy(&prefix[..length]).contains(contract::SOURCE_NS){continue;}
             drop(file);let source=contract::Source::from_xml(&opc::decode_xml_text(&read(&mut archive,&target,shapes::MAX_BYTES)?,shapes::MAX_BYTES)?.0)?;if saved.replace(source).is_some(){return Err(invalid("duplicate document shape sources"));}
         }
     }
     let mut restoration=Restoration::default();let mut replacements=BTreeMap::new();
     for part in parts{
-        let file=archive.by_name(&part).map_err(|e|invalid(&e.to_string()))?;
+        let file=archive.by_name(&part).map_err(|e|invalid(&format!("{part}: {e}")))?;
         if file.size()>512*1024*1024{return Err("DOCUMENT_SHAPE_LIMIT: native story scan exceeds 512 MiB".into());}
         let selected=xml::extract(BufReader::new(file),xml::XmlSelectionLimits::default(),|_,node|Ok(node.is(contract::WORD_NS,"drawing") || document_math::is_equation(node)))?;
         if !selected.fragments.iter().any(|node| drawing_host(node) || document_math::is_equation(node)){continue;}
         let source=text(&mut archive,&part)?;
         let mut root=xml::parse(&source)?;let part_relations=relations(&mut archive,&part)?;
         let mut bookmark_counts=BTreeMap::<String,usize>::new();for node in root.descendants("bookmarkStart"){if let Some(name)=node.attribute_ns(contract::WORD_NS,"name"){*bookmark_counts.entry(name.into()).or_default()+=1;}}
-        let mut bookmark_tokens=BTreeMap::<String,String>::new();
-        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,theme_xml:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,String>,inherited:&BTreeMap<String,String>,in_word_run:bool)->Result<bool,String>{
+        let mut bookmark_tokens=BTreeMap::<String,(String,String)>::new();
+        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,theme_xml:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,(String,String)>,inherited:&BTreeMap<String,String>,in_word_run:bool)->Result<bool,String>{
             let mut scope=inherited.clone();for(key,value)in &node.attrs{if key=="xmlns"||key.starts_with("xmlns:"){scope.insert(key.clone(),value.clone());}}
             if document_math::is_equation(node) {
                 return project_equation_marker(node, part, &scope, in_word_run, output);
@@ -315,9 +315,9 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
                     if let Some(theme)=theme_xml{for author in &mut authors{if author["metadata"]["officeDocumentShapeSource"].is_object(){author["metadata"]["officeDocumentShapeSource"]["themeXml"]=json!(theme);}}for group in &mut groups{if group["metadata"]["officeDocumentGroupSource"].is_object(){group["metadata"]["officeDocumentGroupSource"]["themeXml"]=json!(theme);}}}
                     output.current_groups.extend(groups);output.current_roots.extend(roots);
                     let use_bookmarks=previous.is_some_and(|group|authors.iter().all(|author|author["id"].as_str().and_then(|id|group.child_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1)))&&images.iter().all(|image|image["id"].as_str().and_then(|id|group.image_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1)))&&charts.iter().all(|chart|chart["id"].as_str().and_then(|id|group.chart_ids.get(id)).is_some_and(|native_id|bookmark_counts.get(&format!("_OfficeShapeRef{native_id}"))==Some(&1))));
-                    let mut tokens=Vec::new();for author in authors{let native_id=previous.and_then(|group|author["id"].as_str().and_then(|id|group.child_ids.get(id))).copied();let token=add_marker(output,author)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
-                    for image in images{let native_id=previous.and_then(|group|image["id"].as_str().and_then(|id|group.image_ids.get(id))).copied();let token=add_image_marker(output,image)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
-                    for chart in charts{let native_id=previous.and_then(|group|chart["id"].as_str().and_then(|id|group.chart_ids.get(id))).copied();let token=add_chart_marker(output,chart)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),token);}else{tokens.push(token);}}
+                    let mut tokens=Vec::new();for author in authors{let native_id=previous.and_then(|group|author["id"].as_str().and_then(|id|group.child_ids.get(id))).copied();let token=add_marker(output,author)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),(token,format!("{part}/{id}")));}else{tokens.push(token);}}
+                    for image in images{let native_id=previous.and_then(|group|image["id"].as_str().and_then(|id|group.image_ids.get(id))).copied();let token=add_image_marker(output,image)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),(token,format!("{part}/{id}")));}else{tokens.push(token);}}
+                    for chart in charts{let native_id=previous.and_then(|group|chart["id"].as_str().and_then(|id|group.chart_ids.get(id))).copied();let token=add_chart_marker(output,chart)?;if use_bookmarks{bookmark_tokens.insert(format!("_OfficeShapeRef{}",native_id.unwrap()),(token,format!("{part}/{id}")));}else{tokens.push(token);}}
                     let mut atom=Element::prefixed(contract::WORD_NS,"w","t");if !tokens.is_empty(){atom.set_attr_ns(contract::SOURCE_NS,"osDocShape:shapeRefs",serde_json::to_string(&tokens).map_err(|error|invalid(&error.to_string()))?);atom.set_attr("xmlns:osDocShape",contract::SOURCE_NS);atom.set_text("\u{fffc}".repeat(tokens.len()));}*node=atom;return Ok(true);
                 }
                 let mut author=if fresh{prior.unwrap().author.clone()}else if top_graphic.is_none_or(|graphic|graphic.attribute_ns("","uri")!=Some(contract::WPS_NS)){whole_native_author(node,part,id,resources,&package,prior.map(|projection|&projection.author))?}else{let mut author=current_author(node,part,id,resources,prior.map(|p|&p.author))?;author["metadata"]["officeDocumentShapeSource"]["package"]=json!(package);author};
@@ -341,13 +341,18 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
         }
         if walk(&mut root,&part,&mut archive,&part_relations,saved.as_ref(),theme.as_ref(),theme_xml.as_ref(),&mut restoration,&bookmark_counts,&mut bookmark_tokens,&BTreeMap::new(),false)?{
             let known=saved.as_ref().map(|source|source.groups.iter().filter(|group|group.part_name==part).flat_map(|group|group.child_ids.values().chain(group.image_ids.values()).chain(group.chart_ids.values())).map(|id|id.to_string()).collect::<BTreeSet<_>>()).unwrap_or_default();
-            fn replace_bookmarks(node:&mut Element,tokens:&BTreeMap<String,String>,known:&BTreeSet<String>){
+            fn replace_bookmarks(node:&mut Element,tokens:&BTreeMap<String,(String,String)>,known:&BTreeSet<String>){
                 if node.is(contract::WORD_NS,"bookmarkStart"){
-                    if let Some(token)=node.attribute_ns(contract::WORD_NS,"name").and_then(|name|tokens.get(name)){let mut run=Element::prefixed(contract::WORD_NS,"w","r");run.push(marker_atom(token));*node=run;return;}
+                    if let Some((token,owner))=node.attribute_ns(contract::WORD_NS,"name").and_then(|name|tokens.get(name)){let mut run=Element::prefixed(contract::WORD_NS,"w","r");let mut atom=marker_atom(token);atom.set_attr_ns(contract::SOURCE_NS,"osDocShape:objectOwner",owner);run.push(atom);*node=run;return;}
                     if node.attribute_ns(contract::WORD_NS,"id").is_some_and(|id|known.contains(id))&&node.attribute_ns(contract::WORD_NS,"name").is_some_and(|name|name.starts_with("_OfficeShapeRef")){*node=Element::prefixed(contract::WORD_NS,"w","r");return;}
                 }else if node.is(contract::WORD_NS,"bookmarkEnd")&&node.attribute_ns(contract::WORD_NS,"id").is_some_and(|id|known.contains(id)){*node=Element::prefixed(contract::WORD_NS,"w","r");return;}
                 for child in &mut node.children{replace_bookmarks(child,tokens,known);}
-            }replace_bookmarks(&mut root,&bookmark_tokens,&known);replacements.insert(part,root.render().into_bytes());
+            }replace_bookmarks(&mut root,&bookmark_tokens,&known);
+            // Duke retains extension attributes in paragraph source fragments
+            // while hoisting their bindings only from the owning story root.
+            // Keep the temporary reference vocabulary valid in those fragments.
+            root.set_attr("xmlns:osDocShape",contract::SOURCE_NS);
+            replacements.insert(part,root.render().into_bytes());
         }
     }
     if replacements.is_empty(){return Ok(restoration);}

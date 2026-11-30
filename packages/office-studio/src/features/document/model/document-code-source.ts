@@ -27,7 +27,8 @@ export function documentCodeIndentEdits(source: string, startOffset: number, end
   if (startOffset === endOffset && direction === 1) return [{ startOffset, endOffset, text: '\t' }]
   const starts = [0]
   for (let offset = 0; offset < source.length; offset++) if (source[offset] === '\n' || source[offset] === '\u2028') starts.push(offset + 1)
-  const first = starts.findLastIndex(offset => offset <= startOffset), last = starts.findLastIndex(offset => offset <= (endOffset > startOffset ? endOffset - 1 : endOffset))
+  const lastAt = (limit: number) => { let index = starts.length - 1; while (index > 0 && starts[index]! > limit) index--; return index }
+  const first = lastAt(startOffset), last = lastAt(endOffset > startOffset ? endOffset - 1 : endOffset)
   const edits: DocumentCodeSourceEdit[] = []
   for (let index = last; index >= first; index--) {
     const start = starts[index]!

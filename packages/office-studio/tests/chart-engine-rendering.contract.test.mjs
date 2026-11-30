@@ -9,6 +9,7 @@ let createChart
 let chartLayout
 let chartRenderCommands
 let readChartData
+let chartCanvasCommandElement
 
 beforeAll(async () => {
   server = await createServer({
@@ -25,6 +26,7 @@ beforeAll(async () => {
   chartLayout = engine.chartLayout
   chartRenderCommands = engine.chartRenderCommands
   readChartData = engine.readChartData
+  ;({ chartCanvasCommandElement } = await server.ssrLoadModule('/packages/office-studio/src/features/charts/chart-element-interaction.ts'))
 })
 
 afterAll(async () => {
@@ -150,8 +152,9 @@ test('scatter charts map independent numeric X fields to Y series and render two
     assert.ok(Math.abs(point.x - (layout.plot.x + expectedX[seriesIndex][index] / 12 * layout.plot.width)) < 1e-9)
   }))
   const commands = chartRenderCommands(workbook, chart)
-  assert.equal(commands.filter((command) => command.kind === 'rect' && command.width === 6).length, 6)
-  assert.equal(commands.filter((command) => command.kind === 'line' && command.x1 !== command.x2 && command.y1 !== command.y2).length, 0)
+  const markers = commands.filter(command => command.kind === 'polygon' && chartCanvasCommandElement(command)?.kind === 'dataPoint')
+  assert.equal(new Set(markers.map(command => { const item = chartCanvasCommandElement(command); return `${item.binding.seriesId}:${item.dataIndex}` })).size, 6)
+  assert.equal(commands.filter((command) => command.kind === 'line' && chartCanvasCommandElement(command)?.directEdit?.kind === 'seriesStyle').length, 0)
   assert.equal(commands.filter((command) => command.kind === 'text').filter((command) => /^\d/.test(command.text)).length, 10)
 })
 

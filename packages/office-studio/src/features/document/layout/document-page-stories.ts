@@ -13,8 +13,8 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
     const section = resolveSectionHeaderFooter(model, page.sectionId), setup = settings.get(page.sectionId)!
     const firstPage = section.differentFirstPage && page.sectionPageIndex === 0
     const evenPage = section.differentOddEven && page.pageNumber % 2 === 0
-    const headerStory = firstPage ? 'firstPageHeader' : evenPage ? 'evenPageHeader' : 'header'
-    const footerStory = firstPage ? 'firstPageFooter' : evenPage ? 'evenPageFooter' : 'footer'
+    const headerStory: DocumentPageField['story'] = firstPage ? 'firstPageHeader' : evenPage ? 'evenPageHeader' : 'header'
+    const footerStory: DocumentPageField['story'] = firstPage ? 'firstPageFooter' : evenPage ? 'evenPageFooter' : 'footer'
     const headerTop = page.y + setup.marginHeader, footerBottom = page.y + page.height - setup.marginFooter
     const base = { page: page.index, sectionId: page.sectionId, pageNumber: page.pageNumber, pageNumberStart: page.pageNumberStart,
       isParityBlank: page.isParityBlank, headerStory, footerStory, x: page.content.x, y: page.y + 6, width: page.content.width,
@@ -25,7 +25,7 @@ export function layoutDocumentPageStories(model: DocumentModel, pages: readonly 
       const output: LayoutStoryLine[] = []
       let cursor = 0
       for (const paragraph of display.paragraphs) {
-        const style = paragraph.style, runs = sliceRuns(display.runs, paragraph.start, paragraph.end)
+        const style = paragraph.style, runs = sliceRuns(display.runs, paragraph.start, paragraph.end, true)
         if (!runs.length) runs.push(paragraph.emptyRun)
         const left = style.indentStart ?? style.indent * 24, right = style.indentEnd ?? 0
         const first = (style.indentFirstLine ?? 0) - (style.hanging ?? 0)

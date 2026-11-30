@@ -12,7 +12,10 @@ export interface SmartArtComputeResult {data:SheetSmartArtData;metrics:SmartArtW
 export class SheetSmartArtComputeService {
   private pending=new Set<{cancel():void}>()
   private disposed=false
-  constructor(private readonly workerFactory:()=>Worker=()=>new Worker(new URL('./sheet-smart-art.worker.ts',import.meta.url),{type:'module'})){}
+  private readonly workerFactory: ()=>Worker;
+  constructor(workerFactory:()=>Worker=()=>new Worker(new URL('./sheet-smart-art.worker.ts',import.meta.url),{type:'module'})){
+    this.workerFactory = workerFactory;
+    }
   run(data:SheetSmartArtData,operations:readonly SheetSmartArtOperation[],options:SmartArtComputeOptions):Promise<SmartArtComputeResult>{
     if(this.disposed)return Promise.reject(new SheetShapeError('SHEET_SHAPE_SMARTART_WORKER_DISPOSED','SmartArt计算服务已释放。'))
     assertSheetSmartArtTheme(options.theme);assertSheetShapeJson({data,operations,...(options.theme?{theme:options.theme}:{})});options.assertCurrent?.()

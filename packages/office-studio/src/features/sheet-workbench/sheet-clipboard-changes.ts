@@ -1,4 +1,5 @@
-import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetSheet } from '../../domain/model.ts'
+import type { CellRange, SheetConditionalFormatRule, SheetDataValidationRule, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
 import { inferSheetCellValueType, normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { sheetColumnWidth } from '../../domain/sheet-axis.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -10,6 +11,13 @@ import { sheetRangesIntersect, subtractSheetCommandRange } from './sheet-range-c
 import { sheetRangeThemeChangedRanges } from './sheet-range-theme-structure.ts'
 
 const MAX_RANGE_WORK = 5_000_000, MAX_RANGES = 100_000
+
+/** A measured automatic height is derived from unchanged cell and column data. */
+export function equivalentSheetClipboardWorkbooks(before: WorkbookModel, after: WorkbookModel): boolean {
+  return equivalentModelData(before, after, ['modified', 'activeSheetId', 'sheets'])
+    && before.sheets.length === after.sheets.length
+    && before.sheets.every((sheet, index) => equivalentModelData(sheet, after.sheets[index], ['rowAutoHeights']))
+}
 
 /** Coalesce adjacent points without replacing sparse changes by a bounding rectangle. */
 export function compactSheetClipboardRanges(input: readonly CellRange[]): CellRange[] {

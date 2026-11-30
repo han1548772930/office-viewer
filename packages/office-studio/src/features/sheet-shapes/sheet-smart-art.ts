@@ -28,7 +28,7 @@ export type SheetSmartArtOperation =
   | { kind: 'presentationImage'; id: string; resource: SheetImageResource }
   | { kind: 'presentation'; id: string; update: SheetSmartArtPresentationUpdate }
   | { kind: 'reset' }
-const invalid = (message: string): never => { throw new SheetShapeError('SHEET_SHAPE_SMARTART', message) }
+function invalid(message: string): never { throw new SheetShapeError('SHEET_SHAPE_SMARTART', message) }
 export function normalizeSheetSmartArt(data: SheetSmartArtData): SheetSmartArtData { return normalizeSheetShapeData({ version: 1, smartArt: data }).smartArt! }
 function node(data: SheetSmartArtData, id: string): SheetSmartArtNode { if (!Object.hasOwn(data.nodes, id)) invalid('SmartArt节点不存在。'); return data.nodes[id]! }
 function siblings(data: SheetSmartArtData, value: SheetSmartArtNode): string[] { return value.parentId ? node(data, value.parentId).childIds : data.rootNodeIds }

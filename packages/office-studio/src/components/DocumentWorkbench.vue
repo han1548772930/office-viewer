@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { cloneModel } from '../domain/serialization'
+import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import { FileText, FileUp, Printer, Save, X } from 'lucide-vue-next'
-import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
+import { Alert, Button, ConfigProvider, Form, FormItem, Input, Menu, Modal, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next';
 import type { MenuItemType } from 'antdv-next'
 import { createPinia, getActivePinia } from 'pinia'
-import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import { OfficeFontListKey } from '../platform/ribbon/ribbon-fonts'
 import { selectionFontPatch } from '../features/document/model/document-font'
@@ -52,12 +54,13 @@ import { documentShapeCanvasTargetCurrent, documentShapeCanvasCommandMatchesTarg
 import { documentShapePlaceholderIndex } from '../features/document/shapes/document-shape-anchors'
 import type { DocumentDrawingShapeDTO } from '../domain/document-shapes'
 import type {DocumentDrawingRef} from '../domain/document-shapes'
-import {documentDrawingEditable,type DocumentDrawingCanvasRequest,type DocumentCanvasDrawing} from '../features/document/controllers/document-drawing-canvas'
+import { type DocumentDrawingCanvasRequest, type DocumentCanvasDrawing } from '../features/document/controllers/document-drawing-canvas';
 import {isDocumentChartCommand} from '../features/document/commands/document-chart-commands'
 import {isDocumentDrawingCommand} from '../features/document/commands/document-drawing-commands'
 import {useDocumentChartEditor} from './document/use-document-chart-editor'
 import DocumentChartPanel from './document/DocumentChartPanel.vue'
 import { documentShapeClipboardData, documentShapeClipboardPermissions } from '../features/document/services/document-clipboard'
+import { documentDrawingClipboardData, documentDrawingClipboardPermissions } from '../features/document/services/document-drawing-clipboard'
 import { assertDocumentImageEditable, isDocumentImageCommand } from '../features/document/commands/document-image-commands'
 import { documentImageFromResource, prepareDocumentImageSource } from '../api/document-images'
 import { trackDocumentImageTask } from '../api/document-image-editors'
@@ -95,7 +98,7 @@ import { emptyLayout, lineForPoint, type DocumentLayout } from '../features/docu
 import { findDocumentStoryPage } from '../features/document/layout/document-story-navigation'
 import { createDocumentNumericPageField } from '../features/document/model/document-page-field-result'
 import type { DocumentScrollOffset, DocumentViewportLocation } from '../features/document/layout/document-viewport'
-import { blocksFromHtml, clampPoint, cloneDocument, collapsedSelection, documentHtml, documentRunFormatPatch, marksAtPoint, normalizeDocument, orderedSelection, runText, runsForTarget, safeUrl, sameTarget, selectedPlainText, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch } from '../features/document/model/document-model'
+import { blocksFromHtml, cloneDocument, collapsedSelection, documentHtml, documentRunFormatPatch, marksAtPoint, normalizeDocument, orderedSelection, runText, runsForTarget, safeUrl, sameTarget, selectedPlainText, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch } from '../features/document/model/document-model';
 import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColorMemory } from '../features/document/services/document-colors'
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
 import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
@@ -144,7 +147,7 @@ import { createDocumentThreadComment, documentCommentAnchorsForSelection, docume
 import { canManageDocumentPermissions, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
 import { documentPermissionTargetOptions } from '../features/document/permissions/permission-rules.ts'
 import { pointForMatch } from '../features/document/services/document-search.ts'
-import { findDocumentContentMatchesAsync, prepareDocumentContentSearchReplacement, type DocumentContentSearchMatch, type DocumentSearchScope } from '../features/document/services/document-content-search'
+import { findDocumentContentMatchesAsync, prepareDocumentContentSearchReplacement, type DocumentContentSearchMatch } from '../features/document/services/document-content-search';
 import { DocumentTextSearchComputeService } from '../features/document/compute/document-text-search-service'
 import type { DocumentSearchReplaceResult } from '../api/document-search-commands'
 import type { DocumentHyperlinkOperationRequest } from '../api/document-hyperlink-operations'
@@ -165,10 +168,8 @@ import type { DocumentInputSession, DocumentStoryInputCommit } from '../features
 import { sameDocumentInputLocation, sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import { cloneDocumentSelection, documentTableSelectedTextTargets, sameDocumentTableViewSelection } from '../features/document/model/document-table-selection'
 import { documentBlockHostForId, documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
-import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
+import { applyDocumentBlockHostModel, documentBlockHostSelectionFromLegacyRange, documentModelForBlockHost, documentModelForInspectionBlockHost, documentModelForStoredBlockHost, resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../features/document/layout/document-auxiliary-layout'
-import { assertDocumentStoryLocksPreserved } from '../features/document/services/document-story-locks'
-import { permissionTargetsForChangedBlocks } from '../features/document/permissions/document-permissions'
 import DocumentWatermarkDialog from './document/DocumentWatermarkDialog.vue'
 import { useDocumentWatermarkEditor } from './document/use-document-watermark-editor'
 import { DOCUMENT_WATERMARK_COMMAND, DOCUMENT_WATERMARK_EDITOR_OPERATION, documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark'
@@ -182,16 +183,21 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
 }
 
 const props = withDefaults(defineProps<{ studio?: OfficeStudio; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+// Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
+const liveDocumentApi = computed(() => {
+  const api = props.documentApi
+  return api && !api.isDisposed ? api : undefined
+})
 const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
-watch([() => props.documentApi, () => props.documentApi?.instanceWatermarkGeneration], () => {
-  instanceWatermark.value = props.documentApi?.getInstanceWatermark()
+watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.instanceWatermarkGeneration], () => {
+  instanceWatermark.value = liveDocumentApi.value?.getInstanceWatermark()
 }, { immediate: true })
 const effectiveWatermark = computed(() => instanceWatermark.value === undefined ? props.watermark : instanceWatermark.value)
 const watermarkUser = computed(() => {
-  const userId = props.documentApi?.getCurrentUserId() ?? props.permissionUserId
+  const userId = liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId
   return { name: userId, uid: userId, ...props.watermarkUser }
 })
-const { locale: officeLocale, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => props.documentApi?.regionalSettings)
+const { locale: officeLocale, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => liveDocumentApi.value?.regionalSettings)
 const documentTranslator = computed(() => createRibbonTranslator(officeLocale.value, 'doc'))
 function t(key: string, fallback = key): string { return documentTranslator.value(key, fallback) }
 const emit = defineEmits<{
@@ -232,7 +238,7 @@ const inspectionCaption = computed(() => {
   const kind = host.noteKind === 'footnote' ? '脚注' : '尾注'
   return host.kind === 'note' ? `${kind}内容` : `${kind}${({ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' })[host.decoration]}`
 })
-const editingModel = computed(() => editingHost.value ? (blockHostInspection.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(model.value, editingHost.value) : model.value)
+const editingModel = computed(() => editingHost.value ? (blockHostInspection.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(model.value, editingHost.value) : model.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(blockHostInspection.value ? inspectionLayout.value : layout.value, editingHost.value))
 const editingLayoutSource = computed(() => blockHostInspection.value ? inspectionLayoutSource.value : layoutSource.value)
 const canvasRef = ref<InstanceType<typeof DocumentCanvasViewport> | null>(null)
@@ -256,7 +262,7 @@ const colorMemory = shallowRef<DocumentColorMemory>({})
 const inheritedCharacterPinia = getActivePinia()
 const documentPreferencePinia = inheritedCharacterPinia ?? createPinia()
 const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(documentPreferencePinia)
-const characterPreferences = computed(() => props.documentApi?.getCharacterPreferences() ?? standaloneCharacterPreferences)
+const characterPreferences = computed(() => liveDocumentApi.value?.getCharacterPreferences() ?? standaloneCharacterPreferences)
 const documentTitle = ref(props.fileName || '无标题文档')
 const displayPreference = useWorkbenchDisplay()
 const chrome = computed(() => workbenchVisibility(displayPreference?.value.chrome ?? 'full'))
@@ -305,13 +311,13 @@ watch([searchText, searchCaseSensitive, searchWholeWord, searchScope, searchInSe
 const searchHost = computed(() => searchInSelection.value ? searchSelectionHost.value : editingHost.value)
 const searchResult = shallowRef<{ matches: DocumentContentSearchMatch[]; error: string }>({ matches: [], error: '' })
 const searchMatches = computed(() => searchResult.value.matches)
-const searchDisabled = computed(() => !inputStateActive || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
+const searchDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || imageOverlayActive.value || legacyStoryActive.value)
 const canReplaceCurrentSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && !!searchMatches.value[currentSearchMatchIndex()]?.replaceable)
 const canReplaceAllSearch = computed(() => !searchDisabled.value && !searchBusy.value && !searchInputComposing.value && searchMatches.value.some(match => match.replaceable))
 const activePageIndex = ref(0)
 const standalonePendingMarks = shallowRef<RunPatch>({})
 let modelReceived = false
-let inputStateActive = true
+const inputStateActive = ref(true)
 let inputStateEpoch = 0
 const inputStateVersion = ref(0)
 const storyActionVersion = ref(0)
@@ -319,13 +325,18 @@ let applyingInputState = false
 let applyingOpenFieldCache = false
 let applyingPageSetup = false
 let applyingHeaderFooterOperation = false
-const pendingMarks = computed<RunPatch>(() => props.documentApi
-  ? props.documentApi.id === model.value.id ? props.documentApi.getInputMarks(selection.value, currentStoryRange.value, editingHost.value) : {}
-  : standalonePendingMarks.value)
+const pendingMarks = computed<RunPatch>(() => {
+  void inputStateVersion.value
+  return liveDocumentApi.value
+    ? liveDocumentApi.value.id === model.value.id ? liveDocumentApi.value.getInputMarks(selection.value, currentStoryRange.value, editingHost.value) : {}
+    : standalonePendingMarks.value
+})
 const modalOpen = ref(false)
 const modalKind = ref<'image' | 'link'>('image')
 const modalValue = ref('')
 const modalLabel = ref('')
+const insertModalFormId = useId()
+const insertModalFormModel = computed(() => ({ label: modalLabel.value, value: modalValue.value }))
 const modalError = ref('')
 const hyperlinkDialog = shallowRef<{ target: StructureDialogTarget; link?: DocumentHyperlink }>()
 let pendingHyperlinkFocus: StructureDialogTarget | undefined
@@ -413,7 +424,7 @@ const paragraphContext = computed(() => {
 })
 const hyperlinkState = computed(() => {
   const state = documentHyperlinkSelectionState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value)
-  if (!inputStateActive || documentInputComposing.value) return { ...state, available: false, reason: t('document.hyperlink.finish-input', '请先完成当前输入。') }
+  if (!inputStateActive.value || documentInputComposing.value) return { ...state, available: false, reason: t('document.hyperlink.finish-input', '请先完成当前输入。') }
   if (paragraphContext.value.host?.kind === 'story' && (!canEditStory.value || storyLinkedToPrevious.value)) {
     return { ...state, available: false, reason: t('document.hyperlink.story-unavailable', '当前页眉或页脚不能编辑链接。') }
   }
@@ -471,12 +482,12 @@ const latexDialogData = shallowRef<LatexFormula>()
 const latexDialogRangeId = ref<string>()
 const latexError = ref('')
 const latexTargetCurrent = computed(() => !!latexDialogTarget.value && structureTargetCurrent(latexDialogTarget.value))
-const latexReadOnly = computed(() => !latexTargetCurrent.value || !!props.documentApi && !latexPopupOwner.value?.isCurrent()
+const latexReadOnly = computed(() => !latexTargetCurrent.value || !!liveDocumentApi.value && !latexPopupOwner.value?.isCurrent()
   || !documentLatexSelectionState(editingModel.value, selection.value, permissionContext.value).available)
 let latexClosingTarget: StructureDialogTarget | undefined
 const notesPanelOpen = ref(false)
 const fontsPanelOpen = ref(false)
-const fontAssetsDisabled = computed(() => !inputStateActive || documentInputComposing.value
+const fontAssetsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const notesError = ref('')
 const noteSettings = shallowRef<{ open: boolean; kind: DocumentNoteKind; source: DocumentModel; selection: DocumentSelection; sectionId: string }>()
@@ -494,33 +505,33 @@ const commentDraftHost = shallowRef<DocumentAuxiliaryBlockHost>()
 const commentDraftReference = ref('')
 const permissionContext = computed(() => ({
   documentId: model.value.id ?? '',
-  userId: props.documentApi?.getCurrentUserId() ?? props.permissionUserId,
-  permissionAdminUserId: props.permissionAdminUserId ?? props.documentApi?.getPermissionAdminUserId(),
+  userId: liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId,
+  permissionAdminUserId: props.permissionAdminUserId ?? liveDocumentApi.value?.getPermissionAdminUserId(),
   defaultAllow: props.permissionDefaultAllow,
 }))
 const permissionTargets = computed(() => documentPermissionTargetOptions(model.value, createRibbonTranslator(officeLocale.value, 'doc')))
 const canManagePermissionRules = computed(() => canManageDocumentPermissions(permissionContext.value))
 const canComment = computed(() => resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
-const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => props.documentApi, permission: () => permissionContext.value,
-  composing: () => !inputStateActive || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
+const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
+  composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
   apply: watermark => {
     const feedback = { selectionCurrent: true, error: undefined as string | undefined }
     if (!execute({ id: DOCUMENT_WATERMARK_COMMAND, watermark }, false, feedback)) throw new Error(feedback.error ?? '当前文档无法应用作者水印。')
   }, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()) })
-const watermarkEditorDisabled = computed(() => !inputStateActive || documentInputComposing.value
+const watermarkEditorDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
     (model.value.watermark?.rules ?? []).flatMap(rule => documentWatermarkRuleTargets(model.value, rule))).allowed)
-const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => props.documentApi, permission: () => permissionContext.value,
-  composing: () => !inputStateActive || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
+const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
+  composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()) })
-const pageSettingsDisabled = computed(() => !inputStateActive || documentInputComposing.value
+const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
-const zoomDisabled = computed(() => !inputStateActive || documentInputComposing.value
+const zoomDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
 const noteInsertState = computed(() => documentNoteInsertState(model.value, selection.value, {
   permission: permissionContext.value, host: editingHost.value,
-  disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value,
+  disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
 }))
 const noteAdjacent = computed(() => {
   const position = { selection: selection.value, host: editingHost.value }
@@ -536,11 +547,11 @@ const canRefreshFields = computed(() => !documentInputComposing.value && canRefr
 const fieldCacheState = computed(() => props.fieldCacheAdapter?.getState())
 const fieldOpenHistoryGeneration = computed(() => {
   void inputStateVersion.value
-  return props.documentApi
-    ? props.documentApi.id === model.value.id ? props.documentApi.getHistoryGeneration() : undefined
-    : fieldCacheState.value?.unitId === model.value.id ? fieldCacheState.value.historyGeneration : undefined
+  return liveDocumentApi.value
+    ? liveDocumentApi.value.id === model.value.id ? liveDocumentApi.value.getHistoryGeneration() : undefined
+    : fieldCacheState.value?.unitId === model.value.id ? fieldCacheState.value?.historyGeneration : undefined
 })
-watch([() => props.documentApi, () => props.fieldCacheAdapter, () => model.value.id, fieldOpenHistoryGeneration], () => {
+watch([() => liveDocumentApi.value, () => props.fieldCacheAdapter, () => model.value.id, fieldOpenHistoryGeneration], () => {
   if (pageSettingsOpen.value && !pageSettingsTargetCurrent()) setPageSettingsOpen(false, false)
 }, { flush: 'sync' })
 const canCreateComment = computed(() => {
@@ -589,7 +600,7 @@ const tableRibbonContext = computed<DocumentTableRibbonContext>(() => {
   const fragment = layoutSource.value === model.value ? editingLayout.value.tableFragments?.find(fragment => fragment.tableId === id && !fragment.repeatedHeader) : undefined
   const heights = fragment?.rows.map(row => row.contentHeight ?? row.height)
   return { model: editingModel.value, selection: selection.value, permission: permissionContext.value, mode: pageMode.value,
-    composing: !inputStateActive || documentInputComposing.value || legacyStoryActive.value || !!editingHost.value && storyLinkedToPrevious.value, floatingToolbarOpen: tableFloatingToolbarOpen.value,
+    composing: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !!editingHost.value && storyLinkedToPrevious.value, floatingToolbarOpen: tableFloatingToolbarOpen.value,
     lastBackgroundColor: tableColors.value.background, lastBorderColor: tableColors.value.border,
     ...(table && heights?.length === table.rows.length ? { measuredRowHeights: heights } : {}) }
 })
@@ -630,15 +641,15 @@ const selectedEmbeddingBlock = computed(() => {
   return readOfficeEmbeddedDocBlock(block?.metadata) ? block : undefined
 })
 function openDocumentEmbedding(blockId: string): void {
-  if (inputStateActive && props.studio && !documentInputComposing.value && !editingHost.value) openEmbeddingBlockId.value = blockId
+  if (inputStateActive.value && props.studio && !documentInputComposing.value && !editingHost.value) openEmbeddingBlockId.value = blockId
 }
 function closeDocumentEmbedding(): void {
   openEmbeddingBlockId.value = undefined
-  if (inputStateActive) void nextTick(() => canvasRef.value?.focus())
+  if (inputStateActive.value) void nextTick(() => canvasRef.value?.focus())
 }
 const currentStoryRange = computed<DocumentStoryRange | undefined>(() => legacyStoryActive.value && storyKey.value
   ? { sectionId: headerFooterSectionId.value, story: storyKey.value, ...clampDocumentTextRange(storyValue.value ?? '', storySelection.value) } : undefined)
-watch([model, () => props.documentApi, currentStoryRange, editingHost, selection, pendingMarks], () => { storyActionVersion.value++ }, { flush: 'sync' })
+watch([model, () => liveDocumentApi.value, currentStoryRange, editingHost, selection, pendingMarks], () => { storyActionVersion.value++ }, { flush: 'sync' })
 const currentStorySelection = computed(() => currentStoryRange.value ?? storySelection.value)
 const textFormattingState = computed(() => documentInputComposing.value ? { available: false, reason: '请先完成当前输入法输入。' }
   : currentStoryRange.value ? documentStoryTextFormattingState(model.value, currentStoryRange.value, permissionContext.value)
@@ -671,7 +682,7 @@ const tocContextActionStates = computed<DocumentTocContextActionStates>(() => ({
   delete: selectedTocActionStates.value.delete,
 }))
 const canEditSelectedToc = computed(() => tocContextActionStates.value.update.available)
-const canInsertToc = computed(() => inputStateActive && !documentInputComposing.value && !editingHost.value && !legacyStoryActive.value
+const canInsertToc = computed(() => inputStateActive.value && !documentInputComposing.value && !editingHost.value && !legacyStoryActive.value
   && tocLayoutPublication.value?.complete === true && tocLayoutPublication.value.source === model.value
   && documentTocInsertionState(model.value, selection.value, permissionContext.value).available)
 watch(selectedTocId, (tocId) => {
@@ -695,19 +706,23 @@ const tocDialogError = ref('')
 let tocDialogClosingTarget: StructureDialogTarget | undefined
 const tocDialogDisabled = computed(() => !tocDialogTarget.value || !structureTargetCurrent(tocDialogTarget.value)
   || (tocDialog.value.mode === 'insert' ? !canInsertToc.value : !canEditSelectedToc.value))
-watch([() => props.documentApi, () => model.value.id, fieldOpenHistoryGeneration], () => {
+watch([() => liveDocumentApi.value, () => model.value.id, fieldOpenHistoryGeneration], () => {
   const target = tocDialogTarget.value
-  if (tocDialog.value.open && target && (target.api !== props.documentApi || target.unitId !== (model.value.id ?? '')
+  if (tocDialog.value.open && target && (target.api !== liveDocumentApi.value || target.unitId !== (model.value.id ?? '')
     || target.api && target.historyGeneration !== target.api.getHistoryGeneration())) setTocDialogOpen(false, false)
 }, { flush: 'sync' })
 const contextMenuActions = computed(() => {
   const translate = createRibbonTranslator(officeLocale.value, 'doc')
   const story = currentStoryRange.value
-  if (story) return documentStoryRangeHasField(resolveSectionHeaderFooter(model.value, story.sectionId), story.story, story) ? [{
+  if (story) return [{
+    id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
+    commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
+    disabled: !inputStateActive.value || documentInputComposing.value || !canEditStory.value || storyLinkedToPrevious.value, group: 'layout' as const,
+  }, ...(documentStoryRangeHasField(resolveSectionHeaderFooter(model.value, story.sectionId), story.story, story) ? [{
     id: 'doc-context-update-fields', title: translate('docs-ui.headerFooter.refreshFields', '更新字段'),
     commandId: 'doc.command.update-selected-fields', params: undefined,
     disabled: !canEditStory.value || storyLinkedToPrevious.value || storyComposing.value, group: 'format' as const,
-  }] : []
+  }] : [])]
   const pasteSpecialActions = DOCUMENT_PASTE_OPTIONS.map(({ value: mode, label }) => ({
     id: `doc-context-paste-special-${mode}`,
     title: translate(`doc.context.paste-special.${mode}`, label),
@@ -725,7 +740,7 @@ const contextMenuActions = computed(() => {
   const paragraphSettings = {
     id: 'doc-context-paragraph-settings', title: translate('doc.context.paragraph-settings', 'Paragraph settings'),
     commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined,
-    disabled: !inputStateActive || documentInputComposing.value || !canEditContextSelection.value, group: 'layout' as const,
+    disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value, group: 'layout' as const,
   }
   const layoutActions = [paragraphSettings]
   if (!editingHost.value && supportsDocumentTableOfContents(model.value) && selection.value.focus.row == null) layoutActions.push({
@@ -752,19 +767,19 @@ const contextMenuActions = computed(() => {
     ? documentStructureContextItems({ blockId: structured.id, type: structured.type,
       code: structured.code, columns: structured.columns,
       columnId: structured.columns?.columns.find(column => !!documentBlockAncestry({ blocks: column.blocks }, selection.value.focus.cellBlockId ?? selection.value.focus.blockId))?.id,
-      disabled: !inputStateActive || documentInputComposing.value || !canEditContextSelection.value }).map(action => ({ ...action, group: 'layout' as const })) : []
+      disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value }).map(action => ({ ...action, group: 'layout' as const })) : []
   const latex = activeLatexFormula.value
   const latexActions = latex ? documentLatexContextItems(latex,
-    documentLatexSelectionState(editingModel.value, selection.value, permissionContext.value, !inputStateActive || documentInputComposing.value), t)
+    documentLatexSelectionState(editingModel.value, selection.value, permissionContext.value, !inputStateActive.value || documentInputComposing.value), t)
     .map(action => ({ ...action, group: 'layout' as const })) : []
   const paragraph = blockAtPoint(editingModel.value, selection.value.focus), paragraphId = selection.value.focus.cellBlockId ?? selection.value.focus.blockId
   const emptyLatexActions = paragraph && isDocumentTextBlock(paragraph) && runText(paragraph.runs).length === 0 && selectionCollapsed(selection.value)
     ? [{ ...documentLatexMountedMenuItem('empty-layout', documentLatexSelectionState(editingModel.value, selection.value, permissionContext.value,
-      !inputStateActive || documentInputComposing.value || legacyStoryActive.value), t), group: 'layout' as const }] : []
+      !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value), t), group: 'layout' as const }] : []
   const columnGroup = documentStructuredBlockAtSelection(editingModel.value, selection.value, 'columns')
   const afterBlockId = selection.value.tableSelection?.tableId ?? structured?.id ?? paragraphId
   const menuContext: DocumentStructuredParagraphMenuContext = { paragraphId, afterBlockId,
-    disabled: !inputStateActive || documentInputComposing.value || !canEditContextSelection.value,
+    disabled: !inputStateActive.value || documentInputComposing.value || !canEditContextSelection.value,
     inColumns: !!columnGroup, belowInColumns: !!documentBlockAncestry(editingModel.value, afterBlockId)?.slice(0, -1).some(block => block.type === 'columns'),
     activeBlockId: structured?.id, activeType: structured && ['quote', 'callout', 'code', 'columns'].includes(structured.type) ? structured.type as DocumentStructuredParagraphMenuContext['activeType'] : undefined,
     codeAllowed: structured?.children ? structured.children.every(isDocumentTextBlock) : !!paragraph && isDocumentTextBlock(paragraph),
@@ -809,7 +824,7 @@ function documentContextMenuItem(item: { id: string; title: string; disabled?: b
 const currentMarks = computed(() => toolbarState.value.marks)
 const namedStyleState = computed(() => documentNamedParagraphStyleState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value))
 const shortcutPanelOpen = ref(false)
-const workbenchUiHost = computed(() => props.documentApi?.workbenchUiHost())
+const workbenchUiHost = computed(() => liveDocumentApi.value?.workbenchUiHost())
 const ribbonShortcuts = computed(() => [
   { title: t('items.doc-redo', '重做'), shortcut: 'Ctrl+Shift+Z' },
   { title: t('items.doc-copy', '复制'), shortcut: 'Ctrl+C' },
@@ -852,8 +867,8 @@ const documentFontList = computed(() => {
 function applyFontAsset(asset: DocumentFontAsset) { execute({ id: 'doc.command.set-font-asset', asset }, false) }
 function removeFontAsset(fontId: string) { execute({ id: 'doc.command.remove-font-asset', fontId }, false) }
 function onFontsPanelClosed() {
-  const source = model.value, api = props.documentApi
-  scheduleInputFocus(() => { if (!fontsPanelOpen.value && source === model.value && api === props.documentApi) canvasRef.value?.focus() })
+  const source = model.value, api = liveDocumentApi.value
+  scheduleInputFocus(() => { if (!fontsPanelOpen.value && source === model.value && api === liveDocumentApi.value) canvasRef.value?.focus() })
 }
 const painter = shallowRef<{ format: DocumentPainterFormat; continuous: boolean }>()
 const modalTitle = computed(() => modalKind.value === 'link'
@@ -874,13 +889,13 @@ const ribbonTabs = computed(() => {
   const resetPlaceholder = control && contentControlValueCommandState(model.value,
     { id: 'doc.command.reset-content-control-placeholder', params: { controlId: control.id } },
     { host: editingHost.value, permission: permissionContext.value,
-      disabled: !props.documentApi || !inputStateActive || documentInputComposing.value || legacyStoryActive.value })
+      disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
   const parentSelection = control && documentContentControlParentSelection(model.value, control.id, editingHost.value)
   const pictureReplacement = control && contentControlPictureCommandState(model.value, control.id,
     { host: editingHost.value, permission: permissionContext.value,
-      disabled: !props.documentApi || !inputStateActive || documentInputComposing.value || legacyStoryActive.value })
+      disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
   const repeatingOptions = { host: editingHost.value, permission: permissionContext.value,
-    disabled: !props.documentApi || !inputStateActive || documentInputComposing.value || legacyStoryActive.value }
+    disabled: !liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value }
   const duplicateItem = control && contentControlRepeatingItemCommandState(model.value,
     { id: 'doc.command.duplicate-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   const deleteItem = control && contentControlRepeatingItemCommandState(model.value,
@@ -892,8 +907,8 @@ const ribbonTabs = computed(() => {
     structuredBlock: activeStructuredBlock.value && ['quote', 'callout', 'code', 'columns'].includes(activeStructuredBlock.value.type)
       ? { blockId: activeStructuredBlock.value.id, type: activeStructuredBlock.value.type as 'quote' | 'callout' | 'code' | 'columns', disabled: !canEditContextSelection.value || documentInputComposing.value } : undefined,
     notes: { visible: documentSupportsNotes(model.value), insert: noteInsertState.value,
-      settings: documentNoteSettingsState(model.value, { permission: permissionContext.value, disabled: !inputStateActive || documentInputComposing.value }),
-      adjacent: noteAdjacent.value, disabled: !inputStateActive || documentInputComposing.value },
+      settings: documentNoteSettingsState(model.value, { permission: permissionContext.value, disabled: !inputStateActive.value || documentInputComposing.value }),
+      adjacent: noteAdjacent.value, disabled: !inputStateActive.value || documentInputComposing.value },
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
     fontList: documentFontList.value,
     fontsDisabled: fontAssetsDisabled.value,
@@ -907,16 +922,16 @@ const ribbonTabs = computed(() => {
     clearFormatting: clearFormattingState.value,
     clipboard: clipboardRibbonState.value,
     hyperlink: hyperlinkState.value,
-    bookmarks: { disabled: !inputStateActive || documentInputComposing.value },
+    bookmarks: { disabled: !inputStateActive.value || documentInputComposing.value },
     shortcutPanelOpen: shortcutPanelOpen.value,
     mode: pageMode.value,
-    editingDisabled: !inputStateActive || documentInputComposing.value || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
+    editingDisabled: !inputStateActive.value || documentInputComposing.value || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
     selectionHasCode: selectionHasCode.value,
     pageSettingsDisabled: pageSettingsDisabled.value,
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
       || !canViewHeaderFooterStory(headerFooterDefaultLocation.value),
-    textFormattingDisabled: !inputStateActive || !textFormattingState.value.available,
-    namedStyleDisabled: !inputStateActive || documentInputComposing.value || !namedStyleState.value.available
+    textFormattingDisabled: !inputStateActive.value || !textFormattingState.value.available,
+    namedStyleDisabled: !inputStateActive.value || documentInputComposing.value || !namedStyleState.value.available
       || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
     namedStyleDisabledReason: namedStyleState.value.reason,
     editingHeaderFooter: !!storyLocation.value,
@@ -942,7 +957,7 @@ const ribbonTabs = computed(() => {
       differentOddEven: storySection.value.differentOddEven, marginHeader: activeSectionSetup.value.marginHeader ?? 48,
       marginFooter: activeSectionSetup.value.marginFooter ?? 48,
     },
-    state: { ...toolbarState.value, paragraph: paragraphSettingsStyle.value, mixedParagraph: [] },
+    state: toolbarState.value,
     canUndo: !!props.canUndo,
     canRedo: !!props.canRedo,
     outline: showOutline.value,
@@ -952,7 +967,7 @@ const ribbonTabs = computed(() => {
     orientation: orientation.value,
     zoom: zoom.value,
     zoomDisabled: zoomDisabled.value,
-    contentControlsAvailable: !!props.documentApi,
+    contentControlsAvailable: !!liveDocumentApi.value,
     selectedContentControl: control ? {
       id: control.id,
       type: control.type,
@@ -967,7 +982,7 @@ const ribbonTabs = computed(() => {
       dateValue: control.dateValue,
       parentId: control.parentId,
       placement: control.placement,
-      canSelectParent: !!parentSelection && !!props.documentApi && inputStateActive
+      canSelectParent: !!parentSelection && !!liveDocumentApi.value && inputStateActive.value
         && !documentInputComposing.value && !legacyStoryActive.value,
       canResetPlaceholder: resetPlaceholder?.available ?? false,
       resetPlaceholderDisabledReason: resetPlaceholder?.reason,
@@ -995,7 +1010,7 @@ onMounted(() => {
   fullscreenDocument.value = workbenchRef.value?.ownerDocument
   fullscreenDocument.value?.addEventListener('fullscreenchange', syncFullscreen)
   syncFullscreen()
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api) applyInputState(api, { unitId: api.id, state: api.getInputState() })
   if (!workbenchRef.value) return
   resizeObserver = new ResizeObserver(([entry]) => { if (entry) workbenchWidth.value = entry.contentRect.width })
@@ -1009,17 +1024,17 @@ onActivated(() => {
     hostDocument?.addEventListener('fullscreenchange', syncFullscreen)
   }
   syncFullscreen()
-  inputStateActive = true
+  inputStateActive.value = true
   bindTocLayout()
   storyActionVersion.value++
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api) applyInputState(api, { unitId: api.id, state: api.getInputState() })
   refreshDocumentFieldsOnOpen()
   refreshContentSearch()
 })
-onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
+onUnmounted(() => { inputStateActive.value = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; clipboardMediaAbort?.abort(); if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
-  inputStateActive = false
+  inputStateActive.value = false
   recentPaste.value = undefined
   clipboardMediaAbort?.abort()
   openEmbeddingBlockId.value = undefined
@@ -1063,27 +1078,27 @@ watch(latexPanelOpen, open => {
   if (open) { previousTabBeforeLatex.value = activeTab.value; activeTab.value = DOCUMENT_LATEX_RIBBON_TAB }
   else if (activeTab.value === DOCUMENT_LATEX_RIBBON_TAB) activeTab.value = previousTabBeforeLatex.value
 }, { flush: 'sync' })
-watch([latexPanelOpen, () => props.documentApi], ([open, api], _previous, onCleanup) => {
+watch([latexPanelOpen, () => liveDocumentApi.value], ([open, api], _previous, onCleanup) => {
   if (open && api) {
     const handle = api.bindLatexTemplateEditor(insertLatexTemplateDraft)
     onCleanup(() => handle.dispose())
   }
 }, { flush: 'post' })
-watch(() => props.documentApi, (api, _previous, onCleanup) => {
+watch(() => liveDocumentApi.value, (api, _previous, onCleanup) => {
   if (!api) return
   const handle = api.bindHyperlinkEditor({ execute: request => acceptHyperlinkOperation(api, request), hideInfo: force => hideHyperlinkInfo(force) })
   onCleanup(() => handle.dispose())
 }, { immediate: true, flush: 'sync' })
-watch(() => props.documentApi, (api, _previous, onCleanup) => {
+watch(() => liveDocumentApi.value, (api, _previous, onCleanup) => {
   if (!api) return
   const handle = api.bindLatexPopupEditor({ open: acceptLatexPopupTarget, close: closeLatexPopup })
   latexPopupOwner.value = handle
   onCleanup(() => { if (latexPopupOwner.value === handle) latexPopupOwner.value = undefined; handle.dispose() })
 }, { immediate: true, flush: 'sync' })
-watch([() => props.documentApi, () => props.documentApi?.getHistoryGeneration()], ([api], _previous, onCleanup) => {
+watch([() => liveDocumentApi.value, () => liveDocumentApi.value?.getHistoryGeneration(), inputStateActive], ([api, , enabled], _previous, onCleanup) => {
   // Opening a story can create the first input session after document load.
   // The owner belongs to the mounted workbench, not to a pre-existing caret.
-  if (!api) return
+  if (!api || !enabled) return
   const handle = api.bindHeaderFooterEditor({ execute: target => acceptHeaderFooterEditorTarget(api, target), release: releaseHeaderFooterEditorView })
   headerFooterEditorOwner.value = handle
   onCleanup(() => { handle.dispose(); if (headerFooterEditorOwner.value === handle) headerFooterEditorOwner.value = undefined })
@@ -1093,10 +1108,10 @@ watch(() => toolbarState.value.table?.blockId, (id, previous) => {
   else if (!id && activeTab.value === 'table') activeTab.value = previousTabBeforeTable.value === 'table' ? 'home' : previousTabBeforeTable.value
 })
 watch(selectedContentControlId, (id) => {
-  if (id) activeTab.value = 'content-control'
+  if (id && !selectedTocId.value) activeTab.value = 'content-control'
   else if (activeTab.value === 'content-control') activeTab.value = 'home'
 })
-watch([() => props.documentApi, () => model.value, () => selection.value, () => editingHost.value,
+watch([() => liveDocumentApi.value, () => model.value, () => selection.value, () => editingHost.value,
   () => permissionContext.value, () => documentInputComposing.value, () => legacyStoryActive.value, inputStateVersion], () => {
   const request = pictureReplacementRequest.value
   if (modalOpen.value && request && !pictureRequestCurrent(request)) { abortPictureImageRead(); modalOpen.value = false }
@@ -1108,37 +1123,48 @@ watch([() => props.documentApi, () => model.value, () => selection.value, () => 
 watch(modalOpen, open => { insertModalComposing.value = false; if (!open) abortPictureImageRead() }, { flush: 'sync' })
 
 watch(() => props.fileName, (value) => { if (value) documentTitle.value = value })
-watch(() => props.documentApi, (next, previous, onCleanup) => {
+watch(() => liveDocumentApi.value, (next, previous, onCleanup) => {
   inputStateEpoch++
   if (next !== previous) setPageSettingsOpen(false, false)
+  if (previous && previous !== next && previous.isDisposed) {
+    blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined; editingHost.value = undefined
+    storyLocation.value = undefined; returnBodySelection.value = undefined; noteSettings.value = undefined; notesPanelOpen.value = false
+  }
   if (previous && previous !== next) canvasRef.value?.cancelInput(false)
   if (previous && previous.id !== next?.id && previous.getInputState()) previous.clearInputMarks()
   standalonePendingMarks.value = {}
   if (!next) return
   const subscription = next.onInputStateChanged(event => applyInputState(next, event))
   const zoomSubscription = next.onZoomRatioChanged(event => {
-    if (next !== props.documentApi || next.id !== model.value.id || event.documentId !== next.id
+    if (next !== liveDocumentApi.value || next.id !== model.value.id || event.documentId !== next.id
       || next.getZoomRatio() !== event.zoomRatio) return
-    model.value = { ...model.value, metadata: { ...model.value.metadata, documentZoomRatio: event.zoomRatio } }
+    model.value = next.getModel()
     zoom.value = Math.round(event.zoomRatio * 100)
   })
   onCleanup(() => { inputStateEpoch++; subscription.dispose(); zoomSubscription.dispose() })
   void nextTick(() => {
-    if (inputStateActive && next === props.documentApi) applyInputState(next, { unitId: next.id, state: next.getInputState() })
+    if (inputStateActive.value && next === liveDocumentApi.value) applyInputState(next, { unitId: next.id, state: next.getInputState() })
   })
 }, { immediate: true, flush: 'sync' })
-watch([() => props.documentApi, () => model.value.id, () => props.documentApi?.getHistoryGeneration()], bindTocLayout, { immediate: true, flush: 'sync' })
+watch([() => liveDocumentApi.value, () => model.value.id, () => liveDocumentApi.value?.getHistoryGeneration()], bindTocLayout, { immediate: true, flush: 'sync' })
 watch(documentInputComposing, () => { for (const listener of tocLayoutListeners) listener() }, { flush: 'sync' })
 watch(() => props.modelValue, (value) => {
   if (value == null) return
+  const owner = liveDocumentApi.value?.getModel()
+  const authoritative = typeof value !== 'string' && owner?.id === value.id && JSON.stringify(owner) === JSON.stringify(value) ? owner : undefined
   // A parent history undo/redo can legitimately return to a previously
   // emitted snapshot. Skip only when the local model is already at that
   // snapshot; comparing against lastEmitted alone would leave the canvas on
   // the undo state and make redo appear to do nothing.
-  if (typeof value !== 'string' && JSON.stringify(value) === JSON.stringify(model.value)) return
-  const next = normalizeDocument(typeof value === 'string' ? { ...createBlankDocument(), blocks: blocksFromHtml(value) } : value)
+  if (typeof value !== 'string' && JSON.stringify(value) === JSON.stringify(model.value)) {
+    if (authoritative && authoritative !== model.value) model.value = authoritative
+    return
+  }
+  // A Facade already owns a normalized model. Its identity is part of image,
+  // drawing and asynchronous editor guards, so keep that authoritative owner.
+  const next = authoritative ?? normalizeDocument(typeof value === 'string' ? { ...createBlankDocument(), blocks: blocksFromHtml(value) } : value)
   inputStateEpoch++
-  if (modelReceived && !props.documentApi) clearInputMarks()
+  if (modelReceived && !liveDocumentApi.value) clearInputMarks()
   modelReceived = true
   if (typeof value === 'string' || next.id !== model.value.id) painter.value = undefined
   const sameDocument = next.id === model.value.id
@@ -1158,12 +1184,12 @@ watch(() => props.modelValue, (value) => {
   paperSize.value = documentPaperSize(next.page)
   orientation.value = documentPageOrientation(next)
 }, { immediate: true })
-watch([() => props.documentApi, () => props.fieldCacheAdapter, () => model.value,
+watch([() => liveDocumentApi.value, () => props.fieldCacheAdapter, () => model.value,
   () => fieldCacheState.value?.modelRevision, fieldOpenHistoryGeneration, canRefreshFields], () => refreshDocumentFieldsOnOpen(), { immediate: true, flush: 'post' })
 function refreshDocumentFieldsOnOpen() {
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   const adapter = props.fieldCacheAdapter, state = api ? undefined : fieldCacheState.value
-  if (!inputStateActive || !canRefreshFields.value || documentInputComposing.value
+  if (!inputStateActive.value || !canRefreshFields.value || documentInputComposing.value
     || api && api.id !== model.value.id || !api && (!adapter || state?.unitId !== model.value.id)) return
   const identity = api?.regionalSettings ?? adapter!.identity, unitId = model.value.id!
   const generation = fieldOpenHistoryGeneration.value
@@ -1180,16 +1206,20 @@ function refreshDocumentFieldsOnOpen() {
 }
 function clearInputMarks() {
   standalonePendingMarks.value = {}
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api?.getInputState()) api.clearInputMarks()
 }
 function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateChanged']) {
   const epoch = ++inputStateEpoch
-  if (api === props.documentApi) inputStateVersion.value++
+  if (api === liveDocumentApi.value) inputStateVersion.value++
   const state = event.state
+  const activeElement = workbenchRef.value?.ownerDocument.activeElement
+  const controlInputFocused = !!activeElement?.closest('.content-control-overlay, .content-control-editor, .document-character-picker, .document-character-picker__variants, .document-character-picker__tone-menu')
   const restoreFocus = !applyingOpenFieldCache && !applyingPageSetup && !applyingHeaderFooterOperation && !pageSettingsOpen.value
+  const controlFocusReleased = () => !controlInputFocused || !activeElement?.isConnected
+    && workbenchRef.value?.ownerDocument.activeElement === workbenchRef.value?.ownerDocument.body
   const current = () => {
-    if (!inputStateActive || api !== props.documentApi || api.id !== model.value.id || event.unitId !== api.id || !state?.valid) return false
+    if (!inputStateActive.value || api !== liveDocumentApi.value || api.id !== model.value.id || event.unitId !== api.id || !state?.valid) return false
     const latest = api.getInputState()
     return latest?.valid === true && latest.generation === state.generation && latest.modelRevision === state.modelRevision
       && state.modelRevision === api.getModelRevision() && epoch === inputStateEpoch
@@ -1198,7 +1228,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const next = api.getModel()
   applyingInputState = true
   try {
-    if (JSON.stringify(next) !== JSON.stringify(model.value)) {
+    if (next !== model.value) {
       model.value = next
       documentTitle.value = next.name
       paperSize.value = documentPaperSize(next.page)
@@ -1223,8 +1253,16 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
         if (!host) returnBodySelection.value = undefined
       }
       selection.value = cloneDocumentSelection(range)
+      if (activeContentControlId.value) {
+        try { resolveDocumentContentControlTextInputId(editingModel.value, range, activeContentControlId.value) }
+        catch (error) {
+          if (!(error instanceof RangeError)) throw error
+          activeContentControlId.value = undefined
+          activeContentControlPopupMode.value = 'value'
+        }
+      }
       visibleBlockId.value = range.focus.cellBlockId ?? range.focus.blockId
-      void nextTick(() => { if (restoreFocus && current() && sameDocumentBlockHost(host, editingHost.value)) canvasRef.value?.focus() })
+      void nextTick(() => { if (restoreFocus && controlFocusReleased() && current() && sameDocumentBlockHost(host, editingHost.value)) canvasRef.value?.focus() })
       return
     }
   } finally { applyingInputState = false }
@@ -1239,16 +1277,17 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
     if (!previous || previous.sectionId !== range.sectionId || previous.story !== range.story || previous.start !== range.start || previous.end !== range.end) canvasRef.value?.cancelInput(false)
     applyingInputState = true
     try {
-      if (!storyLocation.value) { previousStoryTab.value = activeTab.value; headerFooterRibbonVisible.value = true }
+      const enteringStory = !storyLocation.value
+      if (enteringStory) { previousStoryTab.value = activeTab.value; headerFooterRibbonVisible.value = true }
       if (!returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(model.value, selection.value)
       editingHost.value = undefined
       blockHostInspection.value = undefined
       selection.value = sanitizeDocumentInputSelection(model.value, returnBodySelection.value)
       storyLocation.value = { page, area }
       storySelection.value = { start: range.start, end: range.end }
-      if (headerFooterRibbonVisible.value) activeTab.value = 'header-footer'
+      if (enteringStory && headerFooterRibbonVisible.value) activeTab.value = 'header-footer'
     } finally { applyingInputState = false }
-    void nextTick(() => { if (restoreFocus && current()) canvasRef.value?.focusStory(range.start, range.end) })
+    void nextTick(() => { if (restoreFocus && controlFocusReleased() && current()) canvasRef.value?.focusStory(range.start, range.end) })
   })
 }
 function publish(next: DocumentModel, preserveInputStyle = false) {
@@ -1260,19 +1299,6 @@ function publish(next: DocumentModel, preserveInputStyle = false) {
   emit('update:modelValue', next)
   emit('document-change', next)
 }
-function editingCandidate(next: DocumentModel, host = editingHost.value): DocumentModel {
-  return host ? documentModelForBlockHost(next, host, true) : next
-}
-function publishEditingCandidate(next: DocumentModel, scoped: DocumentModel, preserveInputStyle = false, host = editingHost.value) {
-  if (host) {
-    if (!sameDocumentBlockHost(host, editingHost.value)) throw new Error('内容区已切换，请重新执行编辑。')
-    applyDocumentBlockHostModel(next, host, scoped)
-    if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model.value, host.sectionId), resolveSectionHeaderFooter(next, host.sectionId), host.story, model.value)
-    if (!canDocumentPermission('edit', permissionTargetsForChangedBlocks(model.value, next))) return false
-  }
-  publish(next, preserveInputStyle)
-  return true
-}
 function activateStoryBlockEditing(point?: DocumentSelection) {
   if (editingHost.value || !storyLocation.value || !storyKey.value) return
   const host: DocumentAuxiliaryBlockHost = { kind: 'story', sectionId: headerFooterSectionId.value, story: storyKey.value }
@@ -1282,28 +1308,28 @@ function activateStoryBlockEditing(point?: DocumentSelection) {
   selection.value = sanitizeDocumentInputSelection(scoped, point ?? documentBlockHostSelectionFromLegacyRange(model.value, host.sectionId, host.story, range.start, range.end))
   editingHost.value = host
   standalonePendingMarks.value = {}
-  props.documentApi?.setInputSelection(selection.value, undefined, host)
+  liveDocumentApi.value?.setInputSelection(selection.value, undefined, host)
 }
 function scheduleInputFocus(focus: () => void) {
-  const epoch = inputStateEpoch, documentId = model.value.id, api = props.documentApi
+  const epoch = inputStateEpoch, documentId = model.value.id, api = liveDocumentApi.value
   void nextTick(() => {
-    if (inputStateActive && !imageOverlayActive.value && epoch === inputStateEpoch && documentId === model.value.id && api === props.documentApi) focus()
+    if (inputStateActive.value && !imageOverlayActive.value && epoch === inputStateEpoch && documentId === model.value.id && api === liveDocumentApi.value) focus()
   })
 }
 function captureNoteOverlayFocus(): () => void {
-  const api = props.documentApi, source = model.value, session = api?.getInputState()
+  const api = liveDocumentApi.value, source = model.value, session = api?.getInputState()
+  const revision = api && !api.isDisposed ? api.getModelRevision() : undefined
   const epoch = inputStateEpoch, uiVersion = noteUiVersion, selected = cloneDocumentSelection(selection.value)
   const host = editingHost.value && { ...editingHost.value }
   return () => {
-    if (!inputStateActive || documentInputComposing.value || epoch !== inputStateEpoch || uiVersion !== noteUiVersion
-      || api !== props.documentApi || source.id !== model.value.id || notesPanelOpen.value || noteSettings.value?.open
+    if (!inputStateActive.value || documentInputComposing.value || epoch !== inputStateEpoch || uiVersion !== noteUiVersion
+      || api !== liveDocumentApi.value || source.id !== model.value.id || notesPanelOpen.value || noteSettings.value?.open
       || modalOpen.value || imageOverlayActive.value || tableProperties.value?.open || pageSettingsOpen.value || headerFooterPanelOpen.value
       || permissionPanelOpen.value || tocDialog.value.open || !sameDocumentBlockHost(host, editingHost.value)
       || JSON.stringify(selected) !== JSON.stringify(selection.value)) return
     const latest = api?.getInputState()
-    if (api ? !session?.valid || !latest?.valid || latest.generation !== session.generation
-      || latest.modelRevision !== session.modelRevision || api.getModelRevision() !== session.modelRevision
-      || !sameDocumentInputLocation(latest.location, session.location) : source !== model.value) return
+    if (api ? api.isDisposed || api.getModelRevision() !== revision || (session ? !latest || latest.valid !== session.valid || latest.generation !== session.generation
+      || latest.modelRevision !== session.modelRevision || !sameDocumentInputLocation(latest.location, session.location) : latest !== undefined) : source !== model.value) return
     if (!resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
       permissionTargetsForSelection(editingModel.value, selected)).allowed) return
     canvasRef.value?.focus()
@@ -1327,7 +1353,7 @@ function onNoteSettingsClosed() {
   if (focus) scheduleInputFocus(focus)
 }
 function syncCurrentInput(api: FDocument) {
-  if (!inputStateActive || api !== props.documentApi || api.id !== model.value.id) return
+  if (!inputStateActive.value || api !== liveDocumentApi.value || api.id !== model.value.id) return
   inputStateEpoch++
   canvasRef.value?.cancelInput(false)
   // A commit observer can close the document. Its missing session must not
@@ -1345,13 +1371,13 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
   const identity = adapter?.identity
   const state = adapter?.getState(), selected = cloneDocumentSelection(selection.value)
   if (!adapter || !state || state.unitId !== source.id || JSON.stringify(state.model) !== JSON.stringify(source)
-    || !inputStateActive || documentInputComposing.value) return false
+    || !inputStateActive.value || documentInputComposing.value) return false
   const result = adapter.refresh({ unitId: state.unitId, expectedRevision: state.modelRevision,
     expectedHistoryGeneration: state.historyGeneration, inputGeneration: state.inputGeneration, locale, timestamp, selection: selected })
   if (!result.accepted) return false
   if (feedback) feedback.modelRevision = result.modelRevision
   const latest = adapter.getState()
-  if (!result.selectionCurrent || !inputStateActive || documentInputComposing.value || props.documentApi
+  if (!result.selectionCurrent || !inputStateActive.value || documentInputComposing.value || liveDocumentApi.value
     || adapter !== props.fieldCacheAdapter || identity !== adapter.identity || source !== model.value || epoch !== inputStateEpoch
     || JSON.stringify(selection.value) !== JSON.stringify(selected) || !latest || latest.unitId !== state.unitId
     || latest.historyGeneration !== result.historyGeneration || latest.modelRevision !== result.modelRevision
@@ -1371,7 +1397,7 @@ function refreshStandaloneDocumentFieldCaches(locale: string, timestamp: number,
 function execute(command: DocumentCommand, restoreFocus = true, feedback?: { selectionCurrent: boolean; modelRevision?: number; error?: string; pasteReceipt?: string },
   sourceCommandId?: 'doc.command.insert-special-character', fromClipboard = false) {
   if (isDocumentFontCommand(command) && fontAssetsDisabled.value) return false
-  if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
+  if (command.id === SET_DOCUMENT_HEADING_COLLAPSED_COMMAND && (!inputStateActive.value || documentInputComposing.value || editingHost.value || legacyStoryActive.value)) return false
   if ((editingHost.value || legacyStoryActive.value)
     && (command.id === 'doc.command.insert-page-break'
       || command.id === 'doc.command.insert-column-break'
@@ -1381,7 +1407,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
-    && (!inputStateActive || documentInputComposing.value)) return false
+    && (!inputStateActive.value || documentInputComposing.value)) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting') activateStoryBlockEditing()
   if (editingHost.value && documentCommandSupportsBlockHost(command)) {
@@ -1393,7 +1419,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     if (!state.available) { if (state.reason) notify(state.reason); return false }
   }
   if (command.id === 'doc.command.clear-formatting' && !clearFormattingState.value.available) return false
-  const documentApi = props.documentApi
+  const documentApi = liveDocumentApi.value
   const fieldRefresh = command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields'
   const derivedFieldRefresh = (command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields') && command.onOpen === true
   if (documentApi && documentApi.id !== model.value.id) { notify('文档切换尚未完成，请稍后重试。'); return false }
@@ -1435,13 +1461,14 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       const pageHistoryGeneration = globalCommand ? documentApi.getHistoryGeneration() : undefined
       const result: DocumentEditorCommandResult & { pasteReceipt?: string } = fromClipboard && isDocumentClipboardCommand(nextCommand)
         ? documentApi.executeClipboardCommand(nextCommand, selection.value) : documentApi.executeCommand(nextCommand, selection.value, sourceCommandId)
+      if (result.accepted === false) { if (feedback) feedback.error = '命令已取消。'; return false }
       if (feedback) { feedback.modelRevision = result.modelRevision; feedback.pasteReceipt = result.pasteReceipt }
       const latestPageInput = globalCommand ? documentApi.getInputState() : undefined
       const pageCurrent = !globalCommand || documentApi.getHistoryGeneration() === pageHistoryGeneration
         && documentApi.getModelRevision() === result.modelRevision && (!pageInput?.valid || latestPageInput?.valid === true
           && latestPageInput.generation === pageInput.generation + (result.changed ? 1 : 0)
           && sameDocumentInputLocation(latestPageInput.location, pageInput.location))
-      if (result.selectionCurrent === false || !pageCurrent || documentApi !== props.documentApi || documentApi.id !== model.value.id || !inputStateActive) {
+      if (result.selectionCurrent === false || !pageCurrent || documentApi !== liveDocumentApi.value || documentApi.id !== model.value.id || !inputStateActive.value) {
         if (feedback) feedback.selectionCurrent = false
         syncCurrentInput(documentApi)
         return true
@@ -1498,15 +1525,15 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
   }
 }
 function captureStructureTarget(requireEdit = true): StructureDialogTarget | undefined {
-  if (!inputStateActive || documentInputComposing.value || requireEdit && !canEditContextSelection.value) return undefined
+  if (!inputStateActive.value || documentInputComposing.value || requireEdit && !canEditContextSelection.value) return undefined
   if (legacyStoryActive.value) activateStoryBlockEditing()
-  const api = props.documentApi, source = model.value, input = api && captureInputSession(source)
+  const api = liveDocumentApi.value, source = model.value, input = api && captureInputSession(source)
   if (api && (!input?.valid || input.location.kind !== 'body' || api.id !== source.id)) return undefined
   return { unitId: source.id ?? '', source, api, ...(api ? { revision: api.getModelRevision(), historyGeneration: api.getHistoryGeneration(), inputGeneration: input!.generation }
     : { standaloneSnapshot: JSON.stringify(source), standaloneEpoch: inputStateEpoch, standaloneParentSource: props.modelValue }), selection: cloneDocumentSelection(selection.value), ...(editingHost.value ? { host: { ...editingHost.value } } : {}) }
 }
 function structureTargetCurrent(target: StructureDialogTarget): boolean {
-  if (!inputStateActive || documentInputComposing.value || target.unitId !== (model.value.id ?? '') || target.api !== props.documentApi
+  if (!inputStateActive.value || documentInputComposing.value || target.unitId !== (model.value.id ?? '') || target.api !== liveDocumentApi.value
     || !sameDocumentBlockHost(target.host, editingHost.value) || JSON.stringify(target.selection) !== JSON.stringify(selection.value)) return false
   if (!target.api) return documentStandaloneStructureTargetCurrent(target, { model: model.value, epoch: inputStateEpoch, parentSource: props.modelValue })
   const state = captureInputSession()
@@ -1515,8 +1542,8 @@ function structureTargetCurrent(target: StructureDialogTarget): boolean {
 }
 function structuredCanvasTargetCurrent(target: DocumentStructuredCanvasTarget): boolean {
   return documentStructuredCanvasTargetCurrent(target, { source: model.value, selection: selection.value, host: editingHost.value,
-    session: captureInputSession(), requireSession: !!props.documentApi,
-    disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value })
+    session: captureInputSession(), requireSession: !!liveDocumentApi.value,
+    disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
 }
 function onStructuredCanvasCommand(request: DocumentStructuredCanvasCommandRequest) {
   if (structuredCanvasTargetCurrent(request)) execute(request.command)
@@ -1532,8 +1559,8 @@ function onStructuredCanvasOperation(request: DocumentStructuredCanvasOperationR
 }
 function onLatexCanvasEdit(request: DocumentLatexCanvasEditRequest) {
   if (documentLatexCanvasRequestCurrent(request, { source: model.value, selection: selection.value, host: editingHost.value,
-    session: captureInputSession(), requireSession: !!props.documentApi,
-    disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value })) openLatexPanel(request.rangeId)
+    session: captureInputSession(), requireSession: !!liveDocumentApi.value,
+    disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })) openLatexPanel(request.rangeId)
 }
 function closeStructureDialog(target?: StructureDialogTarget) {
   if (target && structureTargetCurrent(target)) {
@@ -1565,7 +1592,7 @@ function openStructurePanel(kind: 'quote' | 'callout' | 'columns', blockId?: str
   if (!target) return
   const block = blockId ? findDocumentBlock(editingModel.value, blockId) : documentStructuredBlockAtSelection(editingModel.value, target.selection, kind)
   if (blockId && block?.type !== kind) return
-  structureDialog.value = { open: true, kind, ...(block ? { block: cloneDocument(block) } : {}), target }
+  structureDialog.value = { open: true, kind, ...(block ? { block: cloneModel(block) } : {}), target }
 }
 function executeStructurePanelCommand(command: DocumentStructureCommand) {
   const dialog = structureDialog.value
@@ -1590,7 +1617,7 @@ function applyStructurePanel(value: DocumentStructurePanelValue) {
 }
 function showLatexPanel(rangeId?: string, initialLatex?: string): boolean {
   const target = captureStructureTarget()
-  if (!target || selection.value.tableSelection || props.documentApi && !latexPopupOwner.value?.isCurrent()) return false
+  if (!target || selection.value.tableSelection || liveDocumentApi.value && !latexPopupOwner.value?.isCurrent()) return false
   const item = rangeId ? getLatexFormulas(editingModel.value).find(item => item.rangeId === rangeId) : activeLatexFormula.value
   if (rangeId && (!item || selectedLatexFormula(editingModel.value, target.selection)?.rangeId !== rangeId)) return false
   const state = documentLatexSelectionState(editingModel.value, target.selection, permissionContext.value)
@@ -1602,8 +1629,8 @@ function showLatexPanel(rangeId?: string, initialLatex?: string): boolean {
 }
 function openLatexPanel(rangeId?: string) { requestLatexPopup(rangeId ? { rangeId } : {}) }
 function requestLatexPopup(params?: unknown): boolean {
-  const request = params ?? {}, api = props.documentApi
-  if (!inputStateActive || documentInputComposing.value || latexComposing.value) return false
+  const request = params ?? {}, api = liveDocumentApi.value
+  if (!inputStateActive.value || documentInputComposing.value || latexComposing.value) return false
   try {
     assertDocumentLatexPopupRequest(request)
     if (legacyStoryActive.value) activateStoryBlockEditing()
@@ -1624,8 +1651,8 @@ function requestLatexPopup(params?: unknown): boolean {
   }
 }
 function acceptLatexPopupTarget(target: DocumentLatexPopupTarget): boolean {
-  const api = props.documentApi, current = api?.getInputState()
-  if (!api || !inputStateActive || documentInputComposing.value || latexComposing.value || !latexPopupOwner.value?.isCurrent()
+  const api = liveDocumentApi.value, current = api?.getInputState()
+  if (!api || !inputStateActive.value || documentInputComposing.value || latexComposing.value || !latexPopupOwner.value?.isCurrent()
     || api.getModel() !== target.source || target.unitId !== model.value.id || target.unitId !== api.id || api.getModelRevision() !== target.modelRevision
     || api.getHistoryGeneration() !== target.historyGeneration || !current?.valid || current.location.kind !== 'body'
     || current.generation !== target.inputGeneration) return false
@@ -1645,14 +1672,14 @@ function acceptLatexPopupTarget(target: DocumentLatexPopupTarget): boolean {
   const inputGeneration = next.generation, viewSource = model.value
   void nextTick(() => {
     const latest = api.getInputState()
-    if (generation !== latexOpeningGeneration || api !== props.documentApi || model.value !== viewSource || !inputStateActive
+    if (generation !== latexOpeningGeneration || api !== liveDocumentApi.value || model.value !== viewSource || !inputStateActive.value
       || documentInputComposing.value || !latexPopupOwner.value?.isCurrent() || api.getModelRevision() !== target.modelRevision
       || api.getModel() !== target.source
       || api.getHistoryGeneration() !== target.historyGeneration || !latest?.valid || latest.location.kind !== 'body'
       || latest.generation !== inputGeneration || !sameDocumentInputLocation(latest.location, targetLocation) || !viewMatches()) return
     showLatexPanel(target.rangeId, target.initialLatex)
   }).catch((cause: unknown) => {
-    if (generation === latexOpeningGeneration && api === props.documentApi && inputStateActive) notify(cause instanceof Error ? cause.message : t('document.latex.failed'))
+    if (generation === latexOpeningGeneration && api === liveDocumentApi.value && inputStateActive.value) notify(cause instanceof Error ? cause.message : t('document.latex.failed'))
   })
   return true
 }
@@ -1671,13 +1698,13 @@ function insertLatexTemplateDraft(templateId: string): boolean {
 function requestLatexTemplate(params: unknown): boolean {
   if (!params || typeof params !== 'object' || !('templateId' in params) || typeof params.templateId !== 'string') return false
   if (!latexPanelOpen.value || latexReadOnly.value || latexComposing.value) return false
-  try { return props.documentApi ? props.documentApi.insertLatexTemplate(params.templateId) : insertLatexTemplateDraft(params.templateId) }
+  try { return liveDocumentApi.value ? liveDocumentApi.value.insertLatexTemplate(params.templateId) : insertLatexTemplateDraft(params.templateId) }
   catch (cause) { latexError.value = cause instanceof Error ? cause.message : t('document.latex.failed'); return false }
 }
 function closeLatexPanel(open: boolean) {
   if (open) { latexPanelOpen.value = true; return }
   try {
-    if (props.documentApi) props.documentApi.closeLatexPopup()
+    if (liveDocumentApi.value) { if (!liveDocumentApi.value.closeLatexPopup()) latexError.value = '关闭操作已取消。' }
     else closeLatexPopup()
   } catch (cause) { latexError.value = cause instanceof Error ? cause.message : t('document.latex.failed') }
 }
@@ -1705,8 +1732,8 @@ function insertNote(kind: DocumentNoteKind) {
 }
 /** API feedback protects observer re-entry; standalone editing uses the same candidate planner. */
 function executeNoteMutation(request: DocumentNoteMutationRequest, source = model.value): boolean {
-  if (!inputStateActive || documentInputComposing.value || source !== model.value) { notesError.value = '文档或输入位置已变化，请重新执行注释操作。'; return false }
-  const api = props.documentApi, previousHost = editingHost.value && { ...editingHost.value }, previousSelection = cloneDocumentSelection(selection.value)
+  if (!inputStateActive.value || documentInputComposing.value || source !== model.value) { notesError.value = '文档或输入位置已变化，请重新执行注释操作。'; return false }
+  const api = liveDocumentApi.value, previousHost = editingHost.value && { ...editingHost.value }, previousSelection = cloneDocumentSelection(selection.value)
   const previousStory = storyLocation.value && { ...storyLocation.value }, dialog = noteSettings.value, uiVersion = noteUiVersion
   const savedBody = !previousHost && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, previousSelection) : returnBodySelection.value
   if (api && api.id !== source.id) { notesError.value = '文档切换尚未完成，请稍后重试。'; return false }
@@ -1716,7 +1743,7 @@ function executeNoteMutation(request: DocumentNoteMutationRequest, source = mode
       const result = api.executeNoteCommand(request)
       const inputCurrent = () => {
         const state = api.getInputState()
-        return result.selectionCurrent && api === props.documentApi && api.id === model.value.id && inputStateActive
+        return result.selectionCurrent && api === liveDocumentApi.value && api.id === model.value.id && inputStateActive.value
           && !documentInputComposing.value && state?.valid === true && state.modelRevision === result.modelRevision
           && api.getModelRevision() === result.modelRevision && state.generation === result.inputGeneration
           && state.location.kind === 'body' && sameDocumentBlockHost(state.location.host, result.host)
@@ -1753,7 +1780,7 @@ function executeNoteMutation(request: DocumentNoteMutationRequest, source = mode
       const nextSelection = usePlannedSelection && plan.selection ? plan.selection : mapDocumentNoteSelection(source, plan.model, previousSelection, previousHost)
       const host = usePlannedSelection ? plan.host : previousHost
       canvasRef.value?.cancelInput(false)
-      if (source !== model.value || api !== props.documentApi || !inputStateActive) return false
+      if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return false
       clearInputMarks()
       updateBlockHostInspection(plan.model, host)
       editingHost.value = host ? { ...host } : undefined; storyLocation.value = request.type === 'settings' ? previousStory : undefined
@@ -1761,7 +1788,7 @@ function executeNoteMutation(request: DocumentNoteMutationRequest, source = mode
       returnBodySelection.value = host || request.type === 'settings' && previousStory ? savedBody : undefined
       const epoch = inputStateEpoch
       publish(plan.model)
-      if (epoch !== inputStateEpoch || api !== props.documentApi || !inputStateActive || documentInputComposing.value
+      if (epoch !== inputStateEpoch || api !== liveDocumentApi.value || !inputStateActive.value || documentInputComposing.value
         || model.value !== plan.model || !sameDocumentBlockHost(host, editingHost.value)
         || JSON.stringify(nextSelection) !== JSON.stringify(selection.value)) return false
       scheduleInputFocus(() => canvasRef.value?.focus())
@@ -1787,14 +1814,14 @@ function openNoteCanvas(kind: DocumentNoteKind, id: string) {
 }
 function onNoteCanvasNavigation(request: DocumentNoteCanvasNavigationRequest) {
   if (!documentNoteCanvasRequestCurrent(request, { source: model.value, host: editingHost.value, session: captureInputSession(),
-    requireSession: !!props.documentApi, disabled: !inputStateActive || documentInputComposing.value, permission: permissionContext.value })) return
+    requireSession: !!liveDocumentApi.value, disabled: !inputStateActive.value || documentInputComposing.value, permission: permissionContext.value })) return
   if (request.type === 'body') { activateNotePosition({ selection: collapsedSelection(request.point) }); return }
   if (!request.toReference && request.point) {
     activateNotePosition({ host: { kind: 'note', noteKind: request.kind, noteId: request.noteId }, selection: collapsedSelection(request.point) })
   } else navigateNote(request.kind, request.noteId, request.toReference)
 }
 function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean) {
-  if (!inputStateActive || documentInputComposing.value) return
+  if (!inputStateActive.value || documentInputComposing.value) return
   try {
     const position = documentNoteNavigationPosition(model.value, kind, id, toReference)
     if (!position) throw new RangeError('注释没有可导航的引用或内容。')
@@ -1802,16 +1829,16 @@ function navigateNote(kind: DocumentNoteKind, id: string, toReference: boolean) 
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
 function updateBlockHostInspection(source: DocumentModel, host?: DocumentAuxiliaryBlockHost, force = false, stored = false) {
-  const required = !!host && (force || stored || blockHostInspection.value?.stored !== true && blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value.host, host) || host.kind === 'noteDecoration'
+  const required = !!host && (force || stored || blockHostInspection.value?.stored !== true && blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(blockHostInspection.value?.host, host) || host.kind === 'noteDecoration'
     || host.kind === 'note' && !documentNoteReferenceLocation(source, host.noteKind, host.noteId))
   if (!required || !host) { blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined; return }
-  if (blockHostInspection.value?.documentId === source.id && blockHostInspection.value.stored === (stored ? true : undefined) && sameDocumentBlockHost(blockHostInspection.value.host, host)) return
+  if (blockHostInspection.value?.documentId === source.id && blockHostInspection.value?.stored === (stored ? true : undefined) && sameDocumentBlockHost(blockHostInspection.value?.host, host)) return
   blockHostInspection.value = { host: { ...host }, documentId: source.id,
     scroll: blockHostInspection.value?.scroll ?? canvasRef.value?.captureScrollOffset(), zoom: blockHostInspection.value?.zoom ?? zoom.value, ...(stored ? { stored: true as const } : {}) }
   inspectionLayout.value = emptyLayout(); inspectionLayoutSource.value = undefined
 }
 function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryBlockHost) {
-  if (source !== model.value || !inputStateActive || documentInputComposing.value) return
+  if (source !== model.value || !inputStateActive.value || documentInputComposing.value) return
   try {
     const scoped = documentModelForBlockHost(source, host), target = textTargets(scoped)[0]
     if (!target) throw new RangeError('此内容区没有可输入段落，请先保留原始内容并补齐其输入锚点。')
@@ -1820,8 +1847,8 @@ function openBlockHostInspection(source: DocumentModel, host: DocumentAuxiliaryB
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
 function activateNotePosition(position: DocumentNoteNavigationPosition, inspect = false) {
-  const source = model.value, api = props.documentApi
-  const previousSession = api?.getInputState(), closingNotes = notesPanelOpen.value
+  const source = model.value, api = liveDocumentApi.value
+  const previousSession = api ? captureInputSession(source) : undefined, closingNotes = notesPanelOpen.value
   if (api && (api.id !== source.id || !previousSession?.valid)) return
   const revision = api?.getModelRevision()
   const body = !editingHost.value && !legacyStoryActive.value ? sanitizeDocumentInputSelection(source, selection.value) : returnBodySelection.value
@@ -1831,10 +1858,11 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   }
   noteNavigationMemory.observe(source, { selection: selection.value, host: editingHost.value })
   canvasRef.value?.cancelInput(false); clearInputMarks()
-  if (source !== model.value || api !== props.documentApi || !inputStateActive) return
+  if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return
   const afterMarks = api?.getInputState()
-  if (api && (!afterMarks?.valid || api.getModelRevision() !== revision || previousSession?.valid
-    && !sameDocumentInputLocation(previousSession.location, afterMarks.location))) return
+  if (api && (!afterMarks || api.getModelRevision() !== revision || previousSession?.valid
+    && (!sameDocumentInputLocation(previousSession.location, afterMarks.location)
+      || afterMarks.generation < previousSession.generation || afterMarks.generation > previousSession.generation + 1))) return
   if (!editingHost.value && !storyLocation.value) previousStoryTab.value = activeTab.value
   clipboardRequest++; abortPictureImageRead(); inputStateEpoch++
   updateBlockHostInspection(source, position.host, inspect)
@@ -1852,7 +1880,7 @@ function activateNotePosition(position: DocumentNoteNavigationPosition, inspect 
   if (closingNotes) notesClosingFocus = positionCurrent ? captureNoteOverlayFocus() : undefined
   scheduleInputFocus(() => {
     const current = api?.getInputState()
-    if (epoch === inputStateEpoch && api === props.documentApi && inputStateActive && !documentInputComposing.value
+    if (epoch === inputStateEpoch && api === liveDocumentApi.value && inputStateActive.value && !documentInputComposing.value
       && (api ? api.id === model.value.id && current?.valid && api.getModelRevision() === revision && current.generation === session?.generation
         && current.modelRevision === session?.modelRevision && api.getModelRevision() === session?.modelRevision : source === model.value)
       && sameDocumentBlockHost(position.host, editingHost.value) && JSON.stringify(position.selection) === JSON.stringify(selection.value)) canvasRef.value?.focus()
@@ -1867,7 +1895,7 @@ function returnFromNote() {
   if (host?.kind === 'note') navigateToNote(host.noteKind, host.noteId)
 }
 function openNoteSettings(kind: DocumentNoteKind) {
-  if (!inputStateActive || documentInputComposing.value || !documentSupportsNotes(model.value)) return
+  if (!inputStateActive.value || documentInputComposing.value || !documentSupportsNotes(model.value)) return
   const host = editingHost.value, reference = host?.kind === 'note' ? documentNoteReferenceLocation(model.value, host.noteKind, host.noteId) : undefined
   const sectionId = editingHost.value?.kind === 'story' ? editingHost.value.sectionId
     : reference?.sectionId ?? currentStoryRange.value?.sectionId ?? sectionIdForBlock(model.value, returnBodySelection.value?.focus.blockId ?? selection.value.focus.blockId)
@@ -1891,12 +1919,12 @@ function onSelection(value: DocumentSelection) {
   selection.value = value
   visibleBlockId.value = value.focus.cellBlockId ?? value.focus.blockId
   if (outlineNavigationTarget.value !== (value.focus.cellBlockId ?? value.focus.blockId)) outlineNavigationTarget.value = undefined
-  props.documentApi?.setInputSelection(value, undefined, editingHost.value, blockHostInspection.value?.stored === true)
+  liveDocumentApi.value?.setInputSelection(value, undefined, editingHost.value, blockHostInspection.value?.stored === true)
 }
 function contentControlRequestCurrent(request: DocumentContentControlSelectionRequest, requireSession = false): boolean {
   return documentContentControlInteractionCurrent(request, {
-    source: model.value, host: editingHost.value, session: captureInputSession(), requireSession: requireSession && !!props.documentApi,
-    disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value,
+    source: model.value, host: editingHost.value, session: captureInputSession(), requireSession: requireSession && !!liveDocumentApi.value,
+    disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
   })
 }
 function onContentControlSelection(request: DocumentContentControlSelectionRequest) {
@@ -1907,7 +1935,7 @@ function onContentControlSelection(request: DocumentContentControlSelectionReque
 }
 function contentControlPropertiesViewCurrent(): boolean {
   const owner = contentControlPropertiesTarget.value
-  return !!owner && inputStateActive && !legacyStoryActive.value && owner.target.api === props.documentApi
+  return !!owner && inputStateActive.value && !legacyStoryActive.value && owner.target.api === liveDocumentApi.value
     && owner.target.unitId === model.value.id && sameDocumentBlockHost(owner.target.host, editingHost.value)
     && JSON.stringify(owner.target.selection) === JSON.stringify(selection.value)
     && selectedContentControlId.value === owner.controlId
@@ -1942,8 +1970,8 @@ function afterSaveContentControlProperties() {
   const target = contentControlPropertiesTarget.value?.target
   closeContentControlProperties(false)
   const api = target?.api
-  if (!target || !api || target.revision === undefined || target.inputGeneration === undefined || api !== props.documentApi
-    || !inputStateActive || documentInputComposing.value || legacyStoryActive.value || target.unitId !== model.value.id
+  if (!target || !api || target.revision === undefined || target.inputGeneration === undefined || api !== liveDocumentApi.value
+    || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || target.unitId !== model.value.id
     || !sameDocumentBlockHost(target.host, editingHost.value) || api.getModelRevision() !== target.revision + 1
     || api.getHistoryGeneration() !== target.historyGeneration) return
   const latest = api.getInputState()
@@ -1966,7 +1994,7 @@ function focusAfterContentControlProperties() {
   })
 }
 function onContentControlCommand(request: DocumentContentControlCommandRequest) {
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (!api || request.command.params.controlId !== request.controlId || !contentControlRequestCurrent(request, true)) return
   const state = contentControlValueCommandState(model.value, request.command, { host: editingHost.value, permission: permissionContext.value })
   if (!state.available) { notify(state.reason ?? '无法修改此内容控件。'); return }
@@ -1977,7 +2005,7 @@ function onContentControlCommand(request: DocumentContentControlCommandRequest) 
     if (!session?.valid) return
     const changed = api.executeContentControlCommand(request.command.id, { ...request.command.params, host,
       expectedRevision: session.modelRevision, inputGeneration: session.generation })
-    if (!inputStateActive || api !== props.documentApi || sourceId !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)) return
+    if (!inputStateActive.value || api !== liveDocumentApi.value || sourceId !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)) return
     const latest = api.getInputState()
     // General history publication invalidates the captured session without
     // changing its generation. An observer selection/edit must keep its caret.
@@ -1992,49 +2020,52 @@ function onContentControlCommand(request: DocumentContentControlCommandRequest) 
 }
 function toggleFormat(field: 'bold' | 'italic' | 'underline' | 'strike' | 'subscript' | 'superscript', source?: DocumentModel, story?: DocumentStoryRange) {
   if (source || story) {
-    const api = props.documentApi, scope = storyActionVersion.value
+    const api = liveDocumentApi.value, scope = storyActionVersion.value, previous = api?.getInputState()
     const current = () => {
       const range = currentStoryRange.value
-      return inputStateActive && source === model.value && api === props.documentApi && (!api || api.id === model.value.id) && !!story && !!range
+      return inputStateActive.value && source === model.value && api === liveDocumentApi.value && (!api || api.id === model.value.id) && !!story && !!range
         && range.sectionId === story.sectionId && range.story === story.story && range.start === story.start && range.end === story.end
     }
     if (!source || !story || !current()) return
     const input = captureInputSession(source)
-    if (!current() || scope !== storyActionVersion.value || api && (!input?.valid || input.location.kind !== 'story'
+    const ownRenewal = previous?.valid === false && input?.valid === true && input.generation === previous.generation + 1
+      && JSON.stringify(input.marks) === JSON.stringify(previous.marks)
+    if (!current() || scope !== storyActionVersion.value && !ownRenewal || api && (!input?.valid || input.location.kind !== 'story'
       || input.location.range.sectionId !== story.sectionId || input.location.range.story !== story.story
       || input.location.range.start !== story.start || input.location.range.end !== story.end)) {
       if (api) syncCurrentInput(api)
       return
     }
   }
+  const marks = story ? documentStoryToolbarState(model.value, story, pendingMarks.value).marks : currentMarks.value
   if (field === 'subscript' || field === 'superscript') {
-    execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { verticalAlign: currentMarks.value.verticalAlign === field ? 'baseline' : field } })
+    execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { verticalAlign: marks.verticalAlign === field ? 'baseline' : field } })
     return
   }
-  execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { [field]: currentMarks.value[field] !== true } })
+  execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { [field]: marks[field] !== true } })
 }
 function undo() {
-  if (!inputStateActive || props.documentApi && props.documentApi.id !== model.value.id) return
+  if (!inputStateActive.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
   emit('undo', model.value.id)
   scheduleInputFocus(() => canvasRef.value?.focus())
 }
 function redo() {
-  if (!inputStateActive || props.documentApi && props.documentApi.id !== model.value.id) return
+  if (!inputStateActive.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
   emit('redo', model.value.id)
   scheduleInputFocus(() => canvasRef.value?.focus())
 }
 function pageSettingsTargetCurrent() {
   const target = pageSettingsTarget.value
-  return !!target && target.unitId === model.value.id && target.api === props.documentApi && target.adapter === props.fieldCacheAdapter
+  return !!target && target.unitId === model.value.id && target.api === liveDocumentApi.value && target.adapter === props.fieldCacheAdapter
     && target.historyGeneration === (target.api?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value)
 }
 function setPageSettingsOpen(open: boolean, restoreFocus = true) {
   if (open) {
-    if (pageSettingsDisabled.value || props.documentApi && props.documentApi.id !== model.value.id) return
+    if (pageSettingsDisabled.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
     pageSettingsClosingFocus = undefined
     pageSettingsError.value = ''
-    pageSettingsTarget.value = { unitId: model.value.id, api: props.documentApi, adapter: props.fieldCacheAdapter,
-      historyGeneration: props.documentApi?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value }
+    pageSettingsTarget.value = { unitId: model.value.id, api: liveDocumentApi.value, adapter: props.fieldCacheAdapter,
+      historyGeneration: liveDocumentApi.value?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value }
     pageSettingsOpen.value = true
     return
   }
@@ -2054,8 +2085,8 @@ function changePageSetup(paper = paperSize.value, direction = orientation.value)
 function applyPageSetup(page: DocumentPageSetup, mode: DocumentPageMode = pageMode.value,
   direction: 'portrait' | 'landscape' = mode === 'modern' ? orientation.value : page.width > page.height ? 'landscape' : 'portrait') {
   if (pageSettingsOpen.value && !pageSettingsTargetCurrent()) { setPageSettingsOpen(false, false); return }
-  if (!inputStateActive || documentInputComposing.value) return
-  const api = props.documentApi, unitId = model.value.id, generation = api?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value
+  if (!inputStateActive.value || documentInputComposing.value) return
+  const api = liveDocumentApi.value, unitId = model.value.id, generation = api?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value
   const target = pageSettingsOpen.value ? pageSettingsTarget.value : undefined
   const feedback: { selectionCurrent: boolean; modelRevision?: number; error?: string } = { selectionCurrent: true }
   pageSettingsError.value = ''
@@ -2066,7 +2097,7 @@ function applyPageSetup(page: DocumentPageSetup, mode: DocumentPageMode = pageMo
       pageOrient: direction === 'landscape' ? 1 : 0, documentFlavor: mode === 'modern' ? 2 : 1,
       marginTop: page.marginTop, marginBottom: page.marginBottom, marginLeft: page.marginLeft, marginRight: page.marginRight }, false, feedback)
     if (!accepted) { pageSettingsError.value = feedback.error ?? '页面设置未应用。'; return }
-    if (!feedback.selectionCurrent || api !== props.documentApi || unitId !== model.value.id
+    if (!feedback.selectionCurrent || api !== liveDocumentApi.value || unitId !== model.value.id
       || generation !== (api?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value)
       || target && pageSettingsTarget.value !== target) return
     paperSize.value = documentPaperSize(model.value.page)
@@ -2108,19 +2139,19 @@ function selectSection(sectionId: string) {
   }
 }
 function insertContentControl(type: DocumentContentControlType) {
-  if (!props.documentApi) return
+  if (!liveDocumentApi.value) return
   if (legacyStoryActive.value) activateStoryBlockEditing()
-  if (!inputStateActive || !canEditContextSelection.value || documentInputComposing.value) return
-  const api = props.documentApi, source = model.value, host = editingHost.value && { ...editingHost.value }
+  if (!inputStateActive.value || !canEditContextSelection.value || documentInputComposing.value) return
+  const api = liveDocumentApi.value, source = model.value, host = editingHost.value && { ...editingHost.value }
   const selected = cloneDocumentSelection(selection.value), inputSession = captureInputSession(source)
-  if (!inputSession?.valid || api !== props.documentApi || source !== model.value || inputSession.location.kind !== 'body'
+  if (!inputSession?.valid || api !== liveDocumentApi.value || source !== model.value || inputSession.location.kind !== 'body'
     || !sameDocumentBlockHost(inputSession.location.host, host) || JSON.stringify(inputSession.location.selection) !== JSON.stringify(selected)) return
   try {
     const input = documentContentControlInputForSelection(editingModel.value, type, selected)
     const changed = api.executeContentControlCommand('doc.command.add-content-control', { control: input, host,
       expectedRevision: inputSession.modelRevision, inputGeneration: inputSession.generation })
     const latest = api.getInputState()
-    if (!changed || !inputStateActive || documentInputComposing.value || legacyStoryActive.value || api !== props.documentApi
+    if (!changed || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value
       || source.id !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)
       || api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
       || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return
@@ -2128,7 +2159,7 @@ function insertContentControl(type: DocumentContentControlType) {
     if (!result) return
     model.value = current; onSelection(result.selection)
     const restored = captureInputSession()
-    if (!inputStateActive || documentInputComposing.value || legacyStoryActive.value || api !== props.documentApi || model.value !== current
+    if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value || model.value !== current
       || !sameDocumentBlockHost(host, editingHost.value) || !restored?.valid || restored.modelRevision !== inputSession.modelRevision + 1
       || restored.generation !== inputSession.generation + 1 || restored.location.kind !== 'body'
       || !sameDocumentBlockHost(restored.location.host, host) || JSON.stringify(restored.location.selection) !== JSON.stringify(result.selection)) return
@@ -2139,9 +2170,9 @@ function insertContentControl(type: DocumentContentControlType) {
     const request = { source, controlId: result.controlId, selection: selected, host, inputSession }
     const token = captureDocumentContentControlFocusToken(request, restored), epoch = inputStateEpoch
     if (token) void nextTick(() => {
-      if (api === props.documentApi && epoch === inputStateEpoch && documentContentControlFocusCurrent(token, {
+      if (api === liveDocumentApi.value && epoch === inputStateEpoch && documentContentControlFocusCurrent(token, {
         source: model.value, host: editingHost.value, session: captureInputSession(), selection: selection.value,
-        disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value,
+        disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
       })) canvasRef.value?.focus()
     })
   } catch (error) {
@@ -2294,22 +2325,22 @@ function setActivePage(index: number) {
   else canvasRef.value?.scrollToPage(index)
 }
 function jumpToHeading(id: string) {
-  if (!inputStateActive || documentInputComposing.value) return
-  const source = model.value, api = props.documentApi
+  if (!inputStateActive.value || documentInputComposing.value) return
+  const source = model.value, api = liveDocumentApi.value
   const target = outlineItems.value.find(item => item.id === id)?.target ?? textTargets(source).find(target => (target.cellBlockId ?? target.blockId) === id)
   if (!target) return
   const next = normalizeDocumentHeadingSelection(model.value, collapsedSelection({ ...target, offset: 0 }))
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(source, next)).allowed) return
   if ((storyLocation.value || editingHost.value || blockHostInspection.value) && !closeStory(false)) return
-  if (model.value !== source || props.documentApi !== api) return
+  if (model.value !== source || liveDocumentApi.value !== api) return
   const paragraphId = next.focus.cellBlockId ?? next.focus.blockId
   outlineNavigationTarget.value = paragraphId; onSelection(next)
-  if (model.value !== source || props.documentApi !== api) return
+  if (model.value !== source || liveDocumentApi.value !== api) return
   scheduleInputFocus(() => { canvasRef.value?.scrollToBlock(paragraphId); canvasRef.value?.focus() })
 }
 function onDocumentLayout(value: DocumentLayout, source: DocumentModel) {
   if (value.inspectionHost) {
-    if (blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(value.inspectionHost, blockHostInspection.value.host)) {
+    if (blockHostInspection.value?.documentId === source.id && sameDocumentBlockHost(value.inspectionHost, blockHostInspection.value?.host)) {
       inspectionLayout.value = value; inspectionLayoutSource.value = source
     }
     return
@@ -2318,8 +2349,8 @@ function onDocumentLayout(value: DocumentLayout, source: DocumentModel) {
   layoutSource.value = source
 }
 function bindTocLayout() {
-  const api = props.documentApi
-  if (!inputStateActive || !api || api.id !== model.value.id) { tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); return }
+  const api = liveDocumentApi.value
+  if (!inputStateActive.value || !api || api.id !== model.value.id) { tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); return }
   if (tocLayoutApi === api && tocLayoutHandle?.isCurrent() && tocDialogEditorHandle?.isCurrent()) return
   tocLayoutHandle?.dispose()
   tocDialogEditorHandle?.dispose()
@@ -2327,7 +2358,7 @@ function bindTocLayout() {
   tocLayoutHandle = api.bindTocLayout({
     read: () => {
       const snapshot = tocLayoutSnapshot.value, publication = tocLayoutPublication.value
-      if (!inputStateActive || documentInputComposing.value || api !== props.documentApi || !snapshot
+      if (!inputStateActive.value || documentInputComposing.value || api !== liveDocumentApi.value || !snapshot
         || snapshot.unitId !== api.id || publication?.source !== model.value || api.getModel() !== snapshot.source
         || api.getModelRevision() !== snapshot.modelRevision || api.getHistoryGeneration() !== snapshot.historyGeneration) return undefined
       return snapshot
@@ -2335,7 +2366,7 @@ function bindTocLayout() {
     subscribe: listener => { tocLayoutListeners.add(listener); return () => tocLayoutListeners.delete(listener) },
   })
   tocDialogEditorHandle = api.bindTocDialogEditor({ openUpdate: () => {
-    if (!inputStateActive || api !== props.documentApi || api.id !== model.value.id || !selectedTocId.value) return false
+    if (!inputStateActive.value || api !== liveDocumentApi.value || api.id !== model.value.id || !selectedTocId.value) return false
     return openTocUpdateDialog(selectedTocId.value)
   } })
 }
@@ -2346,8 +2377,8 @@ function onDocumentLayoutState(publication: DocumentTocLayoutPublication) {
     && previous.fontVersion === publication.fontVersion && previous.complete === publication.complete
     && previous.pending === publication.pending && previous.layout === publication.layout && previous.engine === publication.engine) return
   tocLayoutSnapshot.value = undefined
-  const api = props.documentApi
-  if (inputStateActive && api && api.id === model.value.id && publication.source === model.value) {
+  const api = liveDocumentApi.value
+  if (inputStateActive.value && api && !api.isDisposed && api.id === model.value.id && publication.source === model.value) {
     const source = api.getModel()
     if (source === publication.source || JSON.stringify(source) === JSON.stringify(publication.source)) {
       tocLayoutSnapshot.value = { ...publication, source, unitId: api.id, modelRevision: api.getModelRevision(), historyGeneration: api.getHistoryGeneration() }
@@ -2370,13 +2401,13 @@ function onViewportChange(location: DocumentViewportLocation) {
   visibleBlockId.value = outlineItems.value.find(item => item.id === outlineId)?.blockId ?? location.firstVisibleParagraphId ?? location.firstVisibleBlockId
 }
 function navigateOutline(item: DocumentOutlineItem) {
-  if (!inputStateActive || documentInputComposing.value || !outlineItems.value.some(current => current.id === item.id)) return
+  if (!inputStateActive.value || documentInputComposing.value || !outlineItems.value.some(current => current.id === item.id)) return
   if (item.blockId) jumpToHeading(item.blockId)
   else if (resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed) setActivePage(0)
 }
 function captureDocumentContextTarget(story = currentStoryRange.value): DocumentContextTarget {
   return {
-    ...(!story ? { structuredTarget: captureDocumentStructuredCanvasTarget(model.value, selection.value, editingHost.value, props.documentApi ? captureInputSession(model.value) : undefined) } : {}),
+    ...(!story ? { structuredTarget: captureDocumentStructuredCanvasTarget(model.value, selection.value, editingHost.value, liveDocumentApi.value ? captureInputSession(model.value) : undefined) } : {}),
     fieldRequest: { source: model.value, requestScope: storyActionVersion.value,
       ...(editingHost.value ? { host: { ...editingHost.value } } : {}),
       ...(story ? { story: { ...story } } : { bodySelection: cloneDocumentSelection(selection.value) }) },
@@ -2458,7 +2489,7 @@ function selectDocumentContextMenuItem(info: { key: string | number; commandId?:
   if (action) runContextMenuAction(info.commandId ? { ...action, commandId: info.commandId, params: info.params } : action, context)
 }
 function openTableProperties(params?: unknown) {
-  if (!inputStateActive || documentInputComposing.value || legacyStoryActive.value || !params || typeof params !== 'object' || Array.isArray(params)) return
+  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !params || typeof params !== 'object' || Array.isArray(params)) return
   const parsed = documentCommandFromRibbon('doc.command.table-set-background', { ...params, color: null })
   if (!parsed || !isDocumentTableCommand(parsed)) return
   const tableId = parsed.tableId ?? toolbarState.value.table?.blockId, block = tableId && findDocumentBlock(editingModel.value, tableId), table = block && tableForBlock(block)
@@ -2507,7 +2538,7 @@ function openTocUpdateDialog(tocId: string) {
   return true
 }
 function captureTocDialogTarget(): StructureDialogTarget | undefined {
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api && !api.getInputState()) {
     if (api.id !== model.value.id || !api.setInputSelection(selection.value)) return undefined
   }
@@ -2559,21 +2590,24 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && editingHost.value?.kind === 'note') { event.preventDefault(); closeStory() }
 }
 const imageEditor = useDocumentImageEditor({ source: () => model.value, model: () => editingModel.value, host: () => editingHost.value, selection: () => selection.value,
-  api: () => props.documentApi, session: () => captureInputSession(), permission: () => permissionContext.value,
-  inactive: () => !inputStateActive || documentInputComposing.value || legacyStoryActive.value,
+  api: () => liveDocumentApi.value, session: () => captureInputSession(), permission: () => permissionContext.value,
+  inactive: () => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
   layout: () => editingLayoutSource.value === model.value ? editingLayout.value : undefined, execute, focus: () => canvasRef.value?.focus(), notify })
 const { selectedId: selectedImageId, selectedIds: selectedImageIds, open: imagePanelOpen, mode: imagePanelMode, image: imagePanelImage, editorKey: imagePanelKey,
-  busy: imagePanelBusy, error: imagePanelError, readOnly: imagePanelReadOnly, composing: imagePanelComposing } = imageEditor
+  busy: imagePanelBusy, error: imagePanelError, readOnly: imagePanelReadOnly, composing: imagePanelComposing,
+  close: closeImageEditor, apply: applyImageEditor, choose: chooseImageEditor, closed: closedImageEditor } = imageEditor
 const shapeEditor=useDocumentShapes({source:()=>model.value,model:()=>editingModel.value,host:()=>editingHost.value,selection:()=>selection.value,
-  api:()=>props.documentApi,session:()=>captureInputSession(),permission:()=>permissionContext.value,inactive:()=>!inputStateActive||documentInputComposing.value||legacyStoryActive.value,
+  api:()=>liveDocumentApi.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,
   layout:()=>editingLayoutSource.value===model.value?editingLayout.value:undefined,execute,focus:()=>canvasRef.value?.focus(),navigate:navigateShapeOwner})
 const {selectedId:selectedShapeId,toolbarVisible:shapeToolbarVisible}=shapeEditor
 const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,
-  inactive:()=>!inputStateActive||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
-const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError}=chartEditor
+  inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
+const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError,
+  apply:applyChartEditor,remove:removeChartEditor,close:closeChartEditor,closed:closedChartEditor}=chartEditor
+const chartEditorDisabled=computed(()=>!chartEditor.current())
 function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select()}}
-function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive||documentInputComposing.value
-  ||props.documentApi&&(!request.session?.valid||!session?.valid||request.session.generation!==session.generation||request.session.modelRevision!==session.modelRevision||!sameDocumentInputLocation(request.session.location,session.location)))return
+function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive.value||documentInputComposing.value
+  ||liveDocumentApi.value&&(!request.session?.valid||!session?.valid||request.session.generation!==session.generation||request.session.modelRevision!==session.modelRevision||!sameDocumentInputLocation(request.session.location,session.location)))return
   execute({...request.command,...(request.host?{host:request.host}:{})});selectedDrawingRefs.value=[]}
 function onDrawingOperation(object:DocumentCanvasDrawing){if(object.ref.kind==='chart')chartEditor.show(object.ref.id)}
 function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
@@ -2584,7 +2618,7 @@ function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
   return sameDocumentBlockHost(editingHost.value,shape.placement.host)
 }
 function shapeCanvasCurrent(target:DocumentShapeCanvasTarget):boolean{return documentShapeCanvasTargetCurrent(target,{source:model.value,model:editingModel.value,selection:selection.value,host:editingHost.value,
-  session:captureInputSession(),requireSession:!!props.documentApi,disabled:!inputStateActive||documentInputComposing.value||legacyStoryActive.value})}
+  session:captureInputSession(),requireSession:!!liveDocumentApi.value,disabled:!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value})}
 function onShapeSelection(target?:DocumentShapeCanvasTarget){if(!target){shapeEditor.select();return}if(shapeCanvasCurrent(target)){selectedImageId.value=undefined;shapeEditor.select(target.shapeId);documentContextMenu.value=undefined}}
 function onShapeCommand(request:DocumentShapeCanvasCommandRequest){if(shapeCanvasCurrent(request.target)&&documentShapeCanvasCommandMatchesTarget(request)&&shapeEditor.select(request.target.shapeId))shapeEditor.commit(request.command)}
 function onShapeOperation(request:DocumentShapeCanvasOperationRequest){if(shapeCanvasCurrent(request.target)&&shapeEditor.select(request.target.shapeId))shapeEditor.show(request.mode==='text'?'text':'format')}
@@ -2594,7 +2628,7 @@ watch(imagePanelOpen, open => { imageOverlayActive.value = open; if (open) input
 function imageCanvasCurrent(target: DocumentImageCanvasTarget, requireImageSelection = false): boolean {
   return documentImageCanvasTargetCurrent(target, { source: model.value, model: editingModel.value, selection: selection.value, host: editingHost.value,
     ...(requireImageSelection ? { imageIds: selectedImageIds.value } : {}),
-    session: captureInputSession(), requireSession: !!props.documentApi, disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value })
+    session: captureInputSession(), requireSession: !!liveDocumentApi.value, disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value })
 }
 function onImageSelection(target?: DocumentImageCanvasTarget) {
   if (!target) { selectedImageId.value = undefined; return }
@@ -2610,7 +2644,7 @@ function onImageOperation(request: DocumentImageCanvasOperationRequest) {
 }
 function insertImage(paragraphMenuPlacement?: 'below') { imageEditor.show('insert', undefined, paragraphMenuPlacement) }
 function insertLink(params?: unknown) {
-  if (!inputStateActive || documentInputComposing.value || insertModalComposing.value) return
+  if (!inputStateActive.value || documentInputComposing.value || insertModalComposing.value) return
   hideHyperlinkInfo()
   const resolved = resolveDocumentHyperlinkOperation(model.value, 'doc.operation.show-hyper-link-edit-popup', params, permissionContext.value)
   if (!resolved) return
@@ -2643,9 +2677,9 @@ function applyHyperlink(command: DocumentHyperlinkCommand) {
   }
   modalOpen.value = false
   if (!feedback.selectionCurrent) return
-  const source = model.value, api = props.documentApi, epoch = inputStateEpoch
+  const source = model.value, api = liveDocumentApi.value, epoch = inputStateEpoch
   void nextTick(() => {
-    if (!modalOpen.value && source === model.value && api === props.documentApi && epoch === inputStateEpoch) pendingHyperlinkFocus = captureStructureTarget()
+    if (!modalOpen.value && source === model.value && api === liveDocumentApi.value && epoch === inputStateEpoch) pendingHyperlinkFocus = captureStructureTarget()
   })
 }
 function removeHyperlink() {
@@ -2653,7 +2687,7 @@ function removeHyperlink() {
   if (link) applyHyperlink({ id: 'docs.command.delete-hyper-link', linkId: link.id })
 }
 function openHyperlink(target: string) {
-  if (!inputStateActive || documentInputComposing.value) return false
+  if (!inputStateActive.value || documentInputComposing.value) return false
   if (!target.startsWith('#')) {
     const url = safeUrl(target)
     if (!url) return false
@@ -2665,7 +2699,7 @@ function openHyperlink(target: string) {
   return !!destination && activateSearchSelection(destination.selection, destination.host)
 }
 function acceptHyperlinkOperation(api: FDocument, request: DocumentHyperlinkOperationRequest): boolean {
-  if (!inputStateActive || documentInputComposing.value || insertModalComposing.value || api !== props.documentApi || api.id !== model.value.id
+  if (!inputStateActive.value || documentInputComposing.value || insertModalComposing.value || api !== liveDocumentApi.value || api.id !== model.value.id
     || request.unitId !== api.id || request.source !== api.getModel() || request.revision !== api.getModelRevision()
     || request.historyGeneration !== api.getHistoryGeneration() || request.inputGeneration !== api.getInputState()?.generation || request.userId !== api.getCurrentUserId()) return false
   if (request.id === 'doc.operation.toggle-hyper-link-info-popup') return toggleHyperlinkInfo(request.params)
@@ -2692,7 +2726,7 @@ function deferHyperlinkInfoHide() {
 }
 function toggleHyperlinkInfo(params?: unknown): boolean {
   if (params === undefined) return hideHyperlinkInfo()
-  if (!inputStateActive || documentInputComposing.value || insertModalComposing.value || bookmarkPanelComposing.value || !params || typeof params !== 'object' || Array.isArray(params)) return false
+  if (!inputStateActive.value || documentInputComposing.value || insertModalComposing.value || bookmarkPanelComposing.value || !params || typeof params !== 'object' || Array.isArray(params)) return false
   const input = params as Record<string, unknown>
   if (input.source !== undefined && input.source !== model.value) return false
   const resolved = resolveDocumentHyperlinkOperation(model.value, 'doc.operation.toggle-hyper-link-info-popup', params, permissionContext.value)
@@ -2774,14 +2808,14 @@ function onBookmarkAction(action: DocumentBookmarkDialogAction) {
   } catch (error) { bookmarkPanelError.value = error instanceof Error ? error.message : String(error) }
 }
 function pictureRequestCurrent(request: DocumentPictureReplacementRequest): boolean {
-  return request === pictureReplacementRequest.value && request.api === props.documentApi && contentControlRequestCurrent(request, true)
+  return request === pictureReplacementRequest.value && request.api === liveDocumentApi.value && contentControlRequestCurrent(request, true)
     && contentControlPictureCommandState(model.value, request.controlId, { host: editingHost.value, permission: permissionContext.value }).available
 }
 function openSelectedPictureReplacement() {
-  const control = selectedContentControl.value, source = model.value, api = props.documentApi
+  const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
   if (control?.type !== 'picture' || !api) return
   const inputSession = captureInputSession(source)
-  if (!inputSession?.valid || api !== props.documentApi) return
+  if (!inputSession?.valid || api !== liveDocumentApi.value) return
   const request: DocumentPictureReplacementRequest = { api, source, controlId: control.id, selection: cloneDocumentSelection(selection.value),
     host: editingHost.value && { ...editingHost.value }, inputSession }
   if (!contentControlRequestCurrent(request, true)) return
@@ -2792,10 +2826,10 @@ function openSelectedPictureReplacement() {
   modalKind.value = 'image'; modalValue.value = ''; modalError.value = ''; modalOpen.value = true
 }
 function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCommand['id']) {
-  const control = selectedContentControl.value, source = model.value, api = props.documentApi
+  const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
   if (control?.type !== 'repeatingSectionItem' || !api) return
   const inputSession = captureInputSession(source), host = editingHost.value && { ...editingHost.value }
-  if (!inputSession?.valid || api !== props.documentApi) return
+  if (!inputSession?.valid || api !== liveDocumentApi.value) return
   const command: DocumentContentControlRepeatingItemCommand = { id, params: { controlId: control.id } }
   const request = { source, controlId: control.id, selection: cloneDocumentSelection(selection.value), host, inputSession, command }
   if (!contentControlRequestCurrent(request, true)) return
@@ -2805,7 +2839,7 @@ function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCom
     const changed = api.executeContentControlCommand(id, { ...command.params, host,
       expectedRevision: inputSession.modelRevision, inputGeneration: inputSession.generation })
     const latest = api.getInputState()
-    if (!changed || !inputStateActive || documentInputComposing.value || legacyStoryActive.value || api !== props.documentApi
+    if (!changed || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value
       || source.id !== model.value.id || !sameDocumentBlockHost(host, editingHost.value)
       || api.getModelRevision() !== inputSession.modelRevision + 1 || latest?.generation !== inputSession.generation
       || latest.location.kind !== 'body' || !sameDocumentBlockHost(latest.location.host, host)) return
@@ -2813,7 +2847,7 @@ function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCom
     if (!result) return
     model.value = current; onSelection(result.selection)
     const selected = captureInputSession()
-    if (!inputStateActive || documentInputComposing.value || legacyStoryActive.value || api !== props.documentApi || model.value !== current
+    if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || api !== liveDocumentApi.value || model.value !== current
       || !sameDocumentBlockHost(host, editingHost.value) || !selected?.valid || selected.modelRevision !== inputSession.modelRevision + 1
       || selected.generation !== inputSession.generation + 1 || selected.location.kind !== 'body'
       || !sameDocumentBlockHost(selected.location.host, host) || JSON.stringify(selected.location.selection) !== JSON.stringify(result.selection)) return
@@ -2822,11 +2856,11 @@ function executeSelectedRepeatingItem(id: DocumentContentControlRepeatingItemCom
   } catch (error) {
     notify(error instanceof Error ? error.message : String(error))
   } finally {
-    const token = api === props.documentApi && captureDocumentContentControlFocusToken(request, captureInputSession()), epoch = inputStateEpoch
+    const token = api === liveDocumentApi.value && captureDocumentContentControlFocusToken(request, captureInputSession()), epoch = inputStateEpoch
     if (token) void nextTick(() => {
-      if (api === props.documentApi && epoch === inputStateEpoch && documentContentControlFocusCurrent(token, {
+      if (api === liveDocumentApi.value && epoch === inputStateEpoch && documentContentControlFocusCurrent(token, {
         source: model.value, host: editingHost.value, session: captureInputSession(), selection: selection.value,
-        disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value,
+        disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
       })) canvasRef.value?.focus()
     })
   }
@@ -2842,11 +2876,11 @@ function onInsertModalClosed() {
   const request = pictureReplacementRequest.value
   const token = pendingPictureFocus ?? (request && captureDocumentContentControlFocusToken(request, captureInputSession()))
   abortPictureImageRead(); pictureReplacementRequest.value = undefined; pendingPictureFocus = undefined
-  if (!token || !request || request.api !== props.documentApi) return
+  if (!token || !request || request.api !== liveDocumentApi.value) return
   void nextTick(() => {
-    if (request.api === props.documentApi && documentContentControlFocusCurrent(token, { source: model.value, host: editingHost.value,
+    if (request.api === liveDocumentApi.value && documentContentControlFocusCurrent(token, { source: model.value, host: editingHost.value,
       session: captureInputSession(), selection: selection.value,
-      disabled: !inputStateActive || documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value })) canvasRef.value?.focus()
+      disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value })) canvasRef.value?.focus()
   })
 }
 function confirmModal() {
@@ -2876,12 +2910,12 @@ async function applyPictureImageSource(source: string | File) {
   const host = editingHost.value && { ...editingHost.value }
   const range = cloneDocumentSelection(selection.value)
   const replacement = pictureReplacementRequest.value
-  const api = props.documentApi, input = api ? captureInputSession() : undefined
+  const api = liveDocumentApi.value, input = api ? captureInputSession() : undefined
   if (replacement && !pictureRequestCurrent(replacement) || api && !input?.valid) return
   const active = new AbortController(); pictureImageAbort?.abort(); pictureImageAbort = active; pictureImageBusy.value = true; modalError.value = ''
   const release = trackDocumentImageTask(base, active)
   const current = () => {
-    if (active.signal.aborted || request !== imageRequest || !modalOpen.value || modalKind.value !== 'image' || model.value !== base || api !== props.documentApi
+    if (active.signal.aborted || request !== imageRequest || !modalOpen.value || modalKind.value !== 'image' || model.value !== base || api !== liveDocumentApi.value
       || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(range) !== JSON.stringify(selection.value)
       || replacement && !pictureRequestCurrent(replacement)) return false
     const latest = input && captureInputSession()
@@ -2902,7 +2936,7 @@ async function applyPictureImageSource(source: string | File) {
   }
 }
 function replaceSelectedPicture(image: DocumentImage): boolean {
-  const request = pictureReplacementRequest.value, api = props.documentApi
+  const request = pictureReplacementRequest.value, api = liveDocumentApi.value
   if (!request || !api || !pictureRequestCurrent(request) || !request.inputSession?.valid) return false
   const input = request.inputSession, host = request.host, controlId = request.controlId
   try {
@@ -2910,14 +2944,14 @@ function replaceSelectedPicture(image: DocumentImage): boolean {
       controlId, image, host, expectedRevision: input.modelRevision, inputGeneration: input.generation,
     })
     const latest = api.getInputState()
-    if (changed && inputStateActive && !documentInputComposing.value && !legacyStoryActive.value && api === props.documentApi && request.source.id === model.value.id
+    if (changed && inputStateActive.value && !documentInputComposing.value && !legacyStoryActive.value && api === liveDocumentApi.value && request.source.id === model.value.id
       && sameDocumentBlockHost(host, editingHost.value) && api.getModelRevision() === input.modelRevision + 1
       && latest?.generation === input.generation && latest.location.kind === 'body' && sameDocumentBlockHost(latest.location.host, host)) {
       const current = api.getModel(), nextSelection = documentContentControlSelectionForId(current, controlId, host)
       if (nextSelection) {
         model.value = current; onSelection(nextSelection)
         const selected = captureInputSession()
-        if (inputStateActive && api === props.documentApi && request === pictureReplacementRequest.value && model.value === current
+        if (inputStateActive.value && api === liveDocumentApi.value && request === pictureReplacementRequest.value && model.value === current
           && !documentInputComposing.value && !legacyStoryActive.value && sameDocumentBlockHost(host, editingHost.value)
           && selected?.valid && selected.modelRevision === input.modelRevision + 1 && selected.generation === input.generation + 1
           && selected.location.kind === 'body' && sameDocumentBlockHost(selected.location.host, host)
@@ -2928,7 +2962,7 @@ function replaceSelectedPicture(image: DocumentImage): boolean {
         }
       }
     }
-    pendingPictureFocus = api === props.documentApi ? captureDocumentContentControlFocusToken(request, captureInputSession()) : undefined
+    pendingPictureFocus = api === liveDocumentApi.value ? captureDocumentContentControlFocusToken(request, captureInputSession()) : undefined
     return true
   } catch (error) {
     modalError.value = error instanceof Error ? error.message : String(error)
@@ -2944,16 +2978,16 @@ function cancelContentSearch(status = '') {
 function refreshContentSearch() {
   cancelContentSearch()
   searchResult.value = { matches: [], error: '' }
-  if (!inputStateActive || !showFind.value || !searchText.value || searchInputComposing.value || documentInputComposing.value) return
-  const epoch = searchEpoch, source = model.value, api = props.documentApi
+  if (!inputStateActive.value || !showFind.value || !searchText.value || searchInputComposing.value || documentInputComposing.value) return
+  const epoch = searchEpoch, source = model.value, api = liveDocumentApi.value
   const owner = api?.getModel(), revision = api?.getModelRevision(), history = api?.getHistoryGeneration(), permission = permissionContext.value
   const query = searchText.value, host = searchHost.value ? { ...searchHost.value } : undefined
   const options = { scope: searchScope.value, host, caseSensitive: searchCaseSensitive.value, wholeWord: searchWholeWord.value,
     locale: officeLocale.value.replaceAll('_', '-'), selection: searchInSelection.value && searchScopeSelection.value ? cloneDocumentSelection(searchScopeSelection.value) : undefined,
     permissionContext: permission }
   const abort = new AbortController(); searchAbort = abort; searchBusy.value = true; searchProgress.value = 0
-  const current = () => epoch === searchEpoch && !abort.signal.aborted && inputStateActive && showFind.value
-    && source === model.value && api === props.documentApi && permission === permissionContext.value
+  const current = () => epoch === searchEpoch && !abort.signal.aborted && inputStateActive.value && showFind.value
+    && source === model.value && api === liveDocumentApi.value && permission === permissionContext.value
     && !searchInputComposing.value && !documentInputComposing.value
     && (!api || api.id === source.id && api.getModel() === owner && api.getModelRevision() === revision && api.getHistoryGeneration() === history)
   searchSchedule = setTimeout(() => {
@@ -2967,10 +3001,10 @@ function refreshContentSearch() {
     }).finally(() => { if (epoch === searchEpoch) { searchAbort = undefined; searchBusy.value = false; searchProgress.value = undefined } })
   }, 100)
 }
-watch([model, () => props.documentApi, showFind, searchText, searchCaseSensitive, searchWholeWord, searchScope,
+watch([model, () => liveDocumentApi.value, showFind, searchText, searchCaseSensitive, searchWholeWord, searchScope,
   searchInSelection, searchScopeSelection, () => searchHost.value ? documentBlockHostId(searchHost.value) : '',
   officeLocale, permissionContext, searchInputComposing, documentInputComposing,
-  () => { void inputStateVersion.value; return props.documentApi?.getModelRevision() },
+  () => { void inputStateVersion.value; const api = liveDocumentApi.value; return api && !api.isDisposed ? api.getModelRevision() : undefined },
 ], refreshContentSearch, { immediate: true, flush: 'sync' })
 
 function currentSearchMatchIndex() {
@@ -2978,7 +3012,7 @@ function currentSearchMatchIndex() {
 }
 function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxiliaryBlockHost, stored = false): boolean {
   if (searchDisabled.value || searchInputComposing.value) return false
-  const source = model.value, api = props.documentApi
+  const source = model.value, api = liveDocumentApi.value
   const scoped = host ? (stored ? documentModelForStoredBlockHost : documentModelForBlockHost)(source, host) : source
   if (!resolveDocumentPermission(source.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(scoped, range)).allowed) return false
   canvasRef.value?.cancelInput(false)
@@ -2989,12 +3023,12 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
     // range is still a successful navigation after its actual state is checked.
     api.setInputSelection(range, undefined, host, stored)
     const state = api.getInputState()
-    if (api !== props.documentApi || source !== model.value || api.getModel() !== owner || api.getModelRevision() !== revision
+    if (api !== liveDocumentApi.value || source !== model.value || api.getModel() !== owner || api.getModelRevision() !== revision
       || !state?.valid || state.location.kind !== 'body' || state.location.stored !== (stored ? true : undefined) || !sameDocumentBlockHost(state.location.host, host)
       || JSON.stringify(state.location.selection) !== JSON.stringify(range)) return false
     syncCurrentInput(api)
   } else {
-    if (source !== model.value || !inputStateActive) return false
+    if (source !== model.value || !inputStateActive.value) return false
     if (host && !editingHost.value && !returnBodySelection.value) returnBodySelection.value = sanitizeDocumentInputSelection(source, selection.value)
     updateBlockHostInspection(source, host, stored, stored)
     editingHost.value = host ? { ...host } : undefined
@@ -3016,7 +3050,7 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
   activeContentControlId.value = undefined; documentContextMenu.value = undefined
   const state = api?.getInputState(), epoch = inputStateEpoch
   void nextTick(() => {
-    if (api !== props.documentApi || !inputStateActive || searchInputComposing.value || documentInputComposing.value || epoch !== inputStateEpoch
+    if (api !== liveDocumentApi.value || !inputStateActive.value || searchInputComposing.value || documentInputComposing.value || epoch !== inputStateEpoch
       || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(selection.value) !== JSON.stringify(range)) return
     const latest = api?.getInputState()
     if (api && (!state?.valid || !latest?.valid || state.generation !== latest.generation || state.modelRevision !== api.getModelRevision())) return
@@ -3047,7 +3081,7 @@ function replaceAll() {
 }
 function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
   if (!matches.length || searchDisabled.value || searchBusy.value || searchInputComposing.value) return
-  const source = model.value, api = props.documentApi
+  const source = model.value, api = liveDocumentApi.value
   try {
     searchActionError.value = ''
     if (api) {
@@ -3055,7 +3089,7 @@ function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
       const result = api.replaceMatches({ findString: searchText.value, caseSensitive: searchCaseSensitive.value, matchesTheWholeWord: searchWholeWord.value },
         replaceText.value, { scope: searchScope.value, host: searchHost.value, matches,
           selection: searchInSelection.value ? searchScopeSelection.value : undefined })
-      if (api !== props.documentApi || api.id !== model.value.id || !inputStateActive) return
+      if (api !== liveDocumentApi.value || api.id !== model.value.id || !inputStateActive.value) return
       searchFeedback.value = { success: result.success, failure: result.failure }
       if (result.selectionCurrent) {
         model.value = api.getModel(); syncCurrentInput(api)
@@ -3063,7 +3097,7 @@ function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[]) {
       }
     } else {
       const result = prepareDocumentContentSearchReplacement(source, matches, replaceText.value, permissionContext.value)
-      if (source !== model.value || api !== props.documentApi || !inputStateActive) return
+      if (source !== model.value || api !== liveDocumentApi.value || !inputStateActive.value) return
       if (result.changed) publish(result.model)
       searchFeedback.value = { success: result.success, failure: result.failure }
       if (result.changed && result.selection) activateSearchSelection(result.selection, result.host)
@@ -3078,6 +3112,8 @@ function closeFind() {
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
+  : selectedDrawingRefs.value.length ? documentDrawingClipboardPermissions(editingModel.value, selectedDrawingRefs.value, permissionContext.value,
+    !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
   : selectedShapeId.value ? documentShapeClipboardPermissions(editingModel.value,selectedShapeId.value,permissionContext.value)
   : documentClipboardPermissions(editingModel.value, selection.value, permissionContext.value, selectedImageIds.value,
     !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value)))
@@ -3095,29 +3131,32 @@ const clipboardRibbonState = computed(() => {
 function captureClipboardTarget() {
   clipboardMediaAbort?.abort()
   const request = ++clipboardRequest, scope = storyActionVersion.value, epoch = inputStateEpoch
-  const api = props.documentApi, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
-  const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value
-  return (clearedImages = false) => inputStateActive && !documentInputComposing.value && !imageOverlayActive.value
+  const api = liveDocumentApi.value, source = api?.getModel(), historyGeneration = api?.getHistoryGeneration()
+  const permission = permissionContext.value, images = selectedImageIds.value,shapeId=selectedShapeId.value, drawings = selectedDrawingRefs.value
+  return (clearedImages = false) => inputStateActive.value && !documentInputComposing.value && !imageOverlayActive.value
     && clipboardRequest === request && storyActionVersion.value === scope && inputStateEpoch === epoch
-    && api === props.documentApi && permissionContext.value === permission && (clearedImages ? !selectedImageIds.value.length : selectedImageIds.value === images)
+    && api === liveDocumentApi.value && permissionContext.value === permission && (clearedImages ? !selectedImageIds.value.length : selectedImageIds.value === images)
     && selectedShapeId.value===shapeId
+    && selectedDrawingRefs.value === drawings
     && (!api || api.getModel() === source && api.getHistoryGeneration() === historyGeneration)
 }
 
 async function copySelection(cut = false, transfer?: DataTransfer) {
-  if (!inputStateActive || legacyStoryActive.value || documentInputComposing.value || imageOverlayActive.value) return
+  if (!inputStateActive.value || legacyStoryActive.value || documentInputComposing.value || imageOverlayActive.value) return
   if (!clipboardPermissions.value[cut ? 'cut' : 'copy']) {
     notify(cut ? '此选区不允许剪切。' : '此选区不允许复制。')
     return
   }
   try {
-    if (props.documentApi) props.documentApi.assertCanCopyContent()
+    if (liveDocumentApi.value) liveDocumentApi.value.assertCanCopyContent()
     else if (model.value.id) props.studio?.assertCanCopyContent(model.value.id)
     const images = selectedImageIds.value
     const shapeId=selectedShapeId.value
+    const drawings = selectedDrawingRefs.value
     if (cut) for (const imageId of images) assertDocumentImageEditable(editingModel.value, imageId, true)
     const current = captureClipboardTarget()
-    const data = shapeId?documentShapeClipboardData(editingModel.value,shapeId):documentSelectionClipboardData(editingModel.value, selection.value, images)
+    const data = drawings.length ? documentDrawingClipboardData(editingModel.value, drawings)
+      : shapeId?documentShapeClipboardData(editingModel.value,shapeId):documentSelectionClipboardData(editingModel.value, selection.value, images)
     if (transfer) {
       transfer.setData('text/plain', data.text)
       if (data.html) transfer.setData('text/html', data.html)
@@ -3126,8 +3165,12 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
       if (current()) scheduleInputFocus(() => canvasRef.value?.focus())
       throw new Error(cut ? '无法访问剪贴板，请使用 Ctrl+X 剪切。' : '无法访问剪贴板，请使用 Ctrl+C 复制。')
     })
-    if (!current()) { if (cut && inputStateActive) notify('文档或选区已变化，请重新剪切。'); return }
+    if (!current()) { if (cut && inputStateActive.value) notify('文档或选区已变化，请重新剪切。'); return }
     if (cut && rich) {
+      if (drawings.length) {
+        if (execute({ id: 'doc.command.remove-drawings', selection: cloneModel(drawings) }, !transfer)) selectedDrawingRefs.value = []
+        return
+      }
       if(shapeId){execute({id:'doc.command.remove-shapes',shapeIds:[shapeId]},!transfer);return}
       const imageId = images[0]
       execute(images.length > 1
@@ -3138,7 +3181,7 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     if (!rich) notify(cut ? '请使用 Ctrl+X 保留格式并剪切。' : '请使用 Ctrl+C 复制格式。')
     if (!transfer) scheduleInputFocus(() => canvasRef.value?.focus())
   } catch (error) {
-    if (inputStateActive) notify(error instanceof Error ? error.message : String(error))
+    if (inputStateActive.value) notify(error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -3155,7 +3198,7 @@ interface RecentDocumentPaste {
 const recentPaste = shallowRef<RecentDocumentPaste>()
 const visiblePasteOptions = computed(() => {
   const paste = recentPaste.value
-  return paste && inputStateActive && canPasteSelection.value && !legacyStoryActive.value && paste.api === props.documentApi
+  return paste && inputStateActive.value && canPasteSelection.value && !legacyStoryActive.value && paste.api === liveDocumentApi.value
     && paste.api.id === model.value.id && paste.revision === paste.api.getModelRevision() && paste.permission === permissionContext.value
     && sameDocumentInputLocation({ kind: 'body', selection: paste.selection, host: paste.host },
       { kind: 'body', selection: selection.value, host: editingHost.value }) ? paste : undefined
@@ -3169,7 +3212,7 @@ function changeRecentPasteMode(mode: DocumentPasteMode): void {
     const command = paste.build(mode)
     if (!command) return
     const result = paste.api.changePasteMode(paste.receipt, command)
-    if (result.selectionCurrent === false || props.documentApi !== paste.api || !inputStateActive) {
+    if (result.selectionCurrent === false || liveDocumentApi.value !== paste.api || !inputStateActive.value) {
       recentPaste.value = undefined; syncCurrentInput(paste.api); return
     }
     if (result.changed) {
@@ -3189,13 +3232,13 @@ function changeRecentPasteMode(mode: DocumentPasteMode): void {
 }
 
 function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMode) {
-  if (!inputStateActive || !canStartPaste.value) return
+  if (!inputStateActive.value || !canStartPaste.value) return
   recentPaste.value = undefined
   try {
     if (legacyStoryActive.value) {
-      const source = model.value, api = props.documentApi
+      const source = model.value, api = liveDocumentApi.value
       activateStoryBlockEditing()
-      if (!inputStateActive || source !== model.value || api !== props.documentApi || legacyStoryActive.value || !canPasteSelection.value) return
+      if (!inputStateActive.value || source !== model.value || api !== liveDocumentApi.value || legacyStoryActive.value || !canPasteSelection.value) return
     }
     const target = cloneDocumentSelection(selection.value), destination = editingModel.value, code = !!activeCodeBlockData.value
     const paragraph = target.tableSelection || code ? undefined : blockAtPoint(destination, target.focus)
@@ -3215,8 +3258,8 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
       if (!current(true)) return
     }
     const feedback: { selectionCurrent: boolean; modelRevision?: number; pasteReceipt?: string } = { selectionCurrent: true }
-    const api = props.documentApi
-    if (execute(command, true, feedback, undefined, !code) && api === props.documentApi && api && feedback.pasteReceipt
+    const api = liveDocumentApi.value
+    if (execute(command, true, feedback, undefined, !code) && api === liveDocumentApi.value && api && feedback.pasteReceipt
       && feedback.selectionCurrent && feedback.modelRevision !== undefined) {
       recentPaste.value = { api, receipt: feedback.pasteReceipt, revision: feedback.modelRevision, permission: permissionContext.value, mode, build,
         selection: cloneDocumentSelection(selection.value), host: editingHost.value ? { ...editingHost.value } : undefined }
@@ -3228,19 +3271,20 @@ function applyClipboardPaste(data: DocumentClipboardData, mode: DocumentPasteMod
 }
 
 async function pasteSelection(mode: DocumentPasteMode = 'source') {
-  if (!inputStateActive || !canStartPaste.value) return
+  if (!inputStateActive.value || !canStartPaste.value) return
   try {
     const current = captureClipboardTarget()
     const data = await readDocumentClipboard(navigator.clipboard).catch(() => {
       if (current()) scheduleInputFocus(() => canvasRef.value?.focus())
       throw new Error('无法读取剪贴板，请在文档中使用 Ctrl+V 或 Ctrl+Shift+V 粘贴。')
     })
-    if (!current()) { if (inputStateActive) notify('文档或选区已变化，请重新粘贴。'); return }
+    if (!current()) { if (inputStateActive.value) notify('文档或选区已变化，请重新粘贴。'); return }
     await publishClipboardData(data, mode, current)
-  } catch (error) { if (inputStateActive) notify(error instanceof Error ? error.message : String(error)) }
+  } catch (error) { if (inputStateActive.value) notify(error instanceof Error ? error.message : String(error)) }
 }
+function onNativeClipboardCopy(transfer: DataTransfer, cut: boolean) { void copySelection(cut, transfer) }
 function pasteFromCanvas(data: DocumentClipboardData, mode: DocumentPasteMode) {
-  if (!inputStateActive || !canStartPaste.value) return
+  if (!inputStateActive.value || !canStartPaste.value) return
   void publishClipboardData(data, mode, captureClipboardTarget())
 }
 async function publishClipboardData(data: DocumentClipboardData, mode: DocumentPasteMode, current: () => boolean): Promise<void> {
@@ -3268,11 +3312,11 @@ function savePermissionRules(rules: DocumentPermissionRule[]) {
 function setZoom(value: number): boolean {
   if (zoomDisabled.value) return false
   const percent = clampDocumentZoom(value), ratio = percent / 100
-  const api = props.documentApi, unitId = model.value.id
+  const api = liveDocumentApi.value, unitId = model.value.id
   if (api) {
     if (api.id !== unitId) return false
     try {
-      if (!api.setZoomRatio(ratio) || api !== props.documentApi || unitId !== model.value.id) return false
+      if (!api.setZoomRatio(ratio) || api !== liveDocumentApi.value || unitId !== model.value.id) return false
       zoom.value = Math.round(api.getZoomRatio() * 100)
       return true
     } catch (error) { emit('notify', error instanceof Error ? error.message : '文档缩放未应用。'); return false }
@@ -3287,7 +3331,7 @@ function setZoom(value: number): boolean {
 }
 function printDocument() {
   if (!canDocumentPermission('print')) return
-  if (props.documentApi) props.documentApi.print()
+  if (liveDocumentApi.value) liveDocumentApi.value.print()
   else printEditor.open()
 }
 function canDocumentPermission(action: 'edit' | 'copy' | 'comment' | 'print' | 'export', targets: Array<{ scope: 'section' | 'paragraph' | 'entity'; id: string }> = []): boolean {
@@ -3325,7 +3369,7 @@ const editableHeaderFooterStories = computed(() => DOCUMENT_STORY_KEYS.filter(st
 ]).allowed))
 const headerFooterNavigationAvailable = computed(() => {
   void storyActionVersion.value; void inputStateVersion.value
-  return inputStateActive && !documentInputComposing.value && !imageOverlayActive.value
+  return inputStateActive.value && !documentInputComposing.value && !imageOverlayActive.value
     && !modalOpen.value && !pageSettingsOpen.value && !tableInsertOpen.value && !tableProperties.value?.open
     && !headerFooterPanelOpen.value && !latexPanelOpen.value && !codeBlockPanelOpen.value && !structureDialog.value?.open
 })
@@ -3378,18 +3422,18 @@ function runHeaderFooterRequest(request: DocumentHeaderFooterRequest): boolean {
   return true
 }
 function acceptHeaderFooterEditorTarget(api: FDocument, target: DocumentHeaderFooterEditorTarget): boolean {
-  if (api !== props.documentApi || api.id !== model.value.id || target.unitId !== api.id
+  if (api !== liveDocumentApi.value || api.id !== model.value.id || target.unitId !== api.id
     || !headerFooterEditorOwner.value?.isCurrent() || target.source !== api.getModel()
     || target.revision !== api.getModelRevision() || target.historyGeneration !== api.getHistoryGeneration()) return false
   const input = api.getInputState()
-  if (input && (!input.valid || input.modelRevision !== target.revision)
-    || target.inputGeneration !== undefined && input?.generation !== target.inputGeneration) return false
+  if (input?.valid && input.modelRevision !== target.revision
+    || target.inputGeneration !== undefined && (!input?.valid || input.generation !== target.inputGeneration)) return false
   applyingHeaderFooterOperation = true
   try { return runHeaderFooterRequest(target) } finally { applyingHeaderFooterOperation = false }
 }
 function requestHeaderFooterOperation(commandId: string, params?: unknown): boolean {
   try {
-    if (props.documentApi) return headerFooterEditorOwner.value?.execute(commandId, params) ?? false
+    if (liveDocumentApi.value) return headerFooterEditorOwner.value?.execute(commandId, params) ?? false
     const request = resolveDocumentHeaderFooterRequest(commandId, params)
     if (request.unitId !== undefined && request.unitId !== model.value.id) return false
     return runHeaderFooterRequest(request)
@@ -3401,8 +3445,8 @@ function closeActiveStory(): boolean {
 function openStory(location: StoryLocation, point?: DocumentPoint): boolean {
   const page = layout.value.pageHeaderFooters[location.page]
   if (!headerFooterNavigationAvailable.value || !page || !canViewHeaderFooterStory(location)) return false
-  const api = props.documentApi, documentId = model.value.id, source = api?.getModel(), revision = api?.getModelRevision(), historyGeneration = api?.getHistoryGeneration()
-  const current = () => inputStateActive && api === props.documentApi && documentId === model.value.id
+  const api = liveDocumentApi.value, documentId = model.value.id, source = api?.getModel(), revision = api?.getModelRevision(), historyGeneration = api?.getHistoryGeneration()
+  const current = () => inputStateActive.value && api === liveDocumentApi.value && documentId === model.value.id
     && (!api || api.id === documentId && api.getModel() === source && api.getModelRevision() === revision && api.getHistoryGeneration() === historyGeneration)
   painter.value = undefined
   clipboardRequest++
@@ -3432,13 +3476,18 @@ function closeStory(refocus = true): boolean {
   if (!storyLocation.value && !editingHost.value && !blockHostInspection.value) return false
   const restore = returnBodySelection.value
   const inspection = blockHostInspection.value
-  const api = props.documentApi, documentId = model.value.id, previousSession = api?.getInputState()
+  const api = liveDocumentApi.value, documentId = model.value.id, previousSession = api?.getInputState()
   const revision = previousSession ? api?.getModelRevision() : undefined
   canvasRef.value?.cancelInput(false)
+  const beforeMarks = api?.getInputState()
+  if (inputStateActive.value && api && (api !== liveDocumentApi.value || documentId !== model.value.id
+    || previousSession?.valid && (!beforeMarks?.valid || beforeMarks.generation !== previousSession.generation
+      || api.getModelRevision() !== revision || !sameDocumentInputLocation(previousSession.location, beforeMarks.location)))) return false
   clearInputMarks()
   const afterMarks = api?.getInputState()
-  if (inputStateActive && api && (api !== props.documentApi || documentId !== model.value.id
-    || previousSession?.valid && (!afterMarks?.valid || api.getModelRevision() !== revision
+  if (inputStateActive.value && api && (api !== liveDocumentApi.value || documentId !== model.value.id
+    || previousSession?.valid && (!afterMarks || afterMarks.valid || afterMarks.generation !== previousSession.generation + 1
+      || afterMarks.modelRevision !== previousSession.modelRevision || api.getModelRevision() !== revision
       || !sameDocumentInputLocation(previousSession.location, afterMarks.location)))) return false
   blockHostInspection.value = undefined; inspectionLayoutSource.value = undefined
   storyLocation.value = undefined
@@ -3452,17 +3501,17 @@ function closeStory(refocus = true): boolean {
   searchScopeSelection.value = undefined; searchInSelection.value = false
   if (activeTab.value === 'header-footer' || activeTab.value === 'table' || activeTab.value === 'content-control') validTabAfterHeaderFooter()
   const restoredSelection = cloneDocumentSelection(selection.value)
-  if (inputStateActive && api?.getInputState() && !api.setInputSelection(restoredSelection)) { syncCurrentInput(api); return false }
+  if (inputStateActive.value && api?.getInputState() && !api.setInputSelection(restoredSelection)) { syncCurrentInput(api); return false }
   const session = api?.getInputState()
   if (refocus) scheduleInputFocus(() => {
-    if (storyLocation.value || editingHost.value || documentInputComposing.value || documentId !== model.value.id || api !== props.documentApi
+    if (storyLocation.value || editingHost.value || documentInputComposing.value || documentId !== model.value.id || api !== liveDocumentApi.value
       || JSON.stringify(selection.value) !== JSON.stringify(restoredSelection)) return
     const current = api?.getInputState()
     if (api && (!session?.valid || !current?.valid || current.generation !== session.generation
       || current.modelRevision !== session.modelRevision || api.getModelRevision() !== revision
       || !sameDocumentInputLocation(current.location, { kind: 'body', selection: restoredSelection }))) return
     canvasRef.value?.focus()
-    if (inspection?.documentId === model.value.id && inspection.scroll) {
+    if (inspection && inspection.documentId === model.value.id && inspection.scroll) {
       const ratio = zoom.value / inspection.zoom
       canvasRef.value?.restoreScrollOffset({ left: inspection.scroll.left * ratio, top: inspection.scroll.top * ratio })
     }
@@ -3470,13 +3519,18 @@ function closeStory(refocus = true): boolean {
   return true
 }
 function restoreStoryAfterOptions(location: StoryLocation, sectionId: string, range: { start: number; end: number }, modelRevision?: number) {
-  const epoch = ++inputStateEpoch, documentId = model.value.id, source = model.value, api = props.documentApi
+  const epoch = ++inputStateEpoch, documentId = model.value.id, source = model.value, api = liveDocumentApi.value
   const host = editingHost.value && { ...editingHost.value }, previousSelection = cloneDocumentSelection(selection.value)
   storyOptionsPendingEpoch = epoch
-  void nextTick(() => {
+  let stop: (() => void) | undefined
+  const restore = () => {
+    const current = inputStateActive.value && epoch === inputStateEpoch && documentId === model.value.id && source === model.value && api === liveDocumentApi.value
+      && (!api || !api.isDisposed && (modelRevision === undefined || api.getModelRevision() === modelRevision))
+    const publication = tocLayoutPublication.value
+    if (current && (!publication?.complete || publication.source !== source || layoutSource.value !== source)) return
+    stop?.()
     try {
-      if (!inputStateActive || epoch !== inputStateEpoch || documentId !== model.value.id || source !== model.value || api !== props.documentApi
-        || api && modelRevision !== undefined && api.getModelRevision() !== modelRevision) return
+      if (!current) return
       const page = findDocumentStoryPage(layout.value, { area: location.area, sectionId, preferredPage: location.page })
       if (page === undefined) { closeStory(false); return }
       storyLocation.value = { page, area: location.area }
@@ -3496,7 +3550,11 @@ function restoreStoryAfterOptions(location: StoryLocation, sectionId: string, ra
       }
       scheduleInputFocus(() => canvasRef.value?.revealStory({ page, area: location.area }))
     } finally { if (storyOptionsPendingEpoch === epoch) storyOptionsPendingEpoch = undefined }
-  })
+  }
+  // Font/Worker layout preparation can outlast nextTick. Retarget the story
+  // only after this exact content revision publishes its page variants.
+  stop = watch([tocLayoutPublication, model, liveDocumentApi, inputStateActive, inputStateVersion], restore, { flush: 'post' })
+  restore()
 }
 watch([pageMode, () => model.value.id, storyPage], ([mode, id, page], [, oldId, previousPage]) => {
   const location = storyLocation.value
@@ -3530,11 +3588,13 @@ function onStorySelection(range: { start: number; end: number }, preserveInputSt
   if (preserveInputStyle) return
   standalonePendingMarks.value = {}
   const story = currentStoryRange.value
-  if (story) props.documentApi?.setInputSelection(selection.value, story)
+  const api = liveDocumentApi.value, state = api?.getInputState()
+  if (story && !(state?.valid && state.location.kind === 'story' && state.location.range.sectionId === story.sectionId
+    && state.location.range.story === story.story && state.location.range.start === story.start && state.location.range.end === story.end)) api?.setInputSelection(selection.value, story)
 }
 function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession | undefined {
-  const api = props.documentApi
-  if (!inputStateActive || !api || api.id !== model.value.id) return undefined
+  const api = liveDocumentApi.value
+  if (!inputStateActive.value || !api || api.isDisposed || api.id !== model.value.id) return undefined
   let state = api.getInputState()
   const locationCurrent = (candidate: DocumentInputSession | undefined) => {
     const story = currentStoryRange.value
@@ -3552,7 +3612,7 @@ function captureInputSession(sourceModel?: DocumentModel): DocumentInputSession 
       if (JSON.stringify(api.getModel()) !== JSON.stringify(sourceModel)) return state ? { ...state, valid: false } : undefined
       if (!state?.valid || state.modelRevision !== api.getModelRevision() || !locationCurrent(state)) {
         api.setInputSelection(selection.value, currentStoryRange.value, editingHost.value)
-        if (!inputStateActive || api !== props.documentApi || api.id !== model.value.id) return undefined
+        if (!inputStateActive.value || api !== liveDocumentApi.value || api.id !== model.value.id) return undefined
         state = api.getInputState()
         if (sourceModel !== model.value || JSON.stringify(api.getModel()) !== JSON.stringify(sourceModel)) return state ? { ...state, valid: false } : undefined
       }
@@ -3571,12 +3631,12 @@ function captureStoryInputCommit(caret: number, source = model.value): DocumentS
 function advanceStoryInput(caret: number, marks: RunPatch, input?: DocumentStoryInputCommit, modelRevision = input ? input.modelRevision + 1 : undefined): boolean {
   const story = currentStoryRange.value
   if (!story) return false
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api) {
     if (!input || input.range.sectionId !== story.sectionId || input.range.story !== story.story) { syncCurrentInput(api); return false }
     const target = { ...input.range, start: caret, end: caret }
-    const advanced = api.advanceInputMarks(selection.value, target), state = captureInputSession()
-    if (!advanced || api !== props.documentApi || !state?.valid || state.modelRevision !== modelRevision || state.generation !== input.generation + 1
+    const advanced = api.advanceInputMarks(selection.value, target), state = api.getInputState()
+    if (!advanced || api !== liveDocumentApi.value || !state?.valid || state.modelRevision !== modelRevision || state.generation !== input.generation + 1
       || state.location.kind !== 'story' || state.location.range.sectionId !== target.sectionId || state.location.range.story !== target.story
       || state.location.range.start !== caret || state.location.range.end !== caret) { syncCurrentInput(api); return false }
     storySelection.value = { start: caret, end: caret }
@@ -3592,7 +3652,7 @@ function editStory(value: string, caret: number, marks: RunPatch = pendingMarks.
   if (!storyKey.value || value === storyValue.value && (!range || range.start === range.end)) return
   if (storyLinkedToPrevious.value || !canEditStory.value) { canvasRef.value?.focusStory(); return }
   try {
-    if (props.documentApi && !input) throw new Error('页眉页脚输入会话已更改，请重新输入。')
+    if (liveDocumentApi.value && !input) throw new Error('页眉页脚输入会话已更改，请重新输入。')
     const result = applyHeaderFooter(editStoryBuffer(storySection.value, storyKey.value, value, caret, model.value, marks, range), input)
     if (!result.selectionCurrent) return
     if (result.accepted) {
@@ -3601,18 +3661,18 @@ function editStory(value: string, caret: number, marks: RunPatch = pendingMarks.
     }
   }
   catch (error) { notify(error instanceof Error ? error.message : String(error)) }
-  const api = props.documentApi
+  const api = liveDocumentApi.value
   if (api) { syncCurrentInput(api); return }
   if (range) storySelection.value = clampDocumentTextRange(storyValue.value ?? '', range)
   scheduleInputFocus(() => canvasRef.value?.focusStory(currentStorySelection.value.start, currentStorySelection.value.end))
 }
 function captureHeaderFooterDateTimeFocus(): () => void {
-  const api = props.documentApi, source = model.value, epoch = inputStateEpoch, scope = storyActionVersion.value
+  const api = liveDocumentApi.value, source = model.value, epoch = inputStateEpoch, scope = storyActionVersion.value
   const location = storyLocation.value && { ...storyLocation.value }, host = editingHost.value && { ...editingHost.value }
   const range = { ...currentStorySelection.value }, generation = api?.getHistoryGeneration()
   return () => {
-    if (!inputStateActive || documentInputComposing.value || epoch !== inputStateEpoch || scope !== storyActionVersion.value
-      || api !== props.documentApi || source !== model.value || generation !== api?.getHistoryGeneration()
+    if (!inputStateActive.value || documentInputComposing.value || epoch !== inputStateEpoch || scope !== storyActionVersion.value
+      || api !== liveDocumentApi.value || source !== model.value || generation !== api?.getHistoryGeneration()
       || !location || location.page !== storyLocation.value?.page || location.area !== storyLocation.value?.area
       || !sameDocumentBlockHost(host, editingHost.value)) return
     scheduleInputFocus(() => host?.kind === 'story' ? canvasRef.value?.focus() : canvasRef.value?.focusStory(range.start, range.end))
@@ -3620,10 +3680,10 @@ function captureHeaderFooterDateTimeFocus(): () => void {
 }
 function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
   const action = parseHeaderFooterAction(raw), currentLocation = storyLocation.value, key = storyKey.value
-  if (!inputStateActive || !currentLocation || !key || !action || !headerFooterRequestScopeMatches({ requestScope: storyActionVersion.value }, action)) return
+  if (!inputStateActive.value || !currentLocation || !key || !action || !headerFooterRequestScopeMatches({ requestScope: storyActionVersion.value }, action)) return
   if (editingHost.value?.kind === 'story') { handleBlockStoryAction(action, currentLocation, key, feedback); return }
-  const location = { ...currentLocation }, source = model.value, api = props.documentApi, sectionId = headerFooterSectionId.value, captureScope = storyActionVersion.value
-  const targetCurrent = () => inputStateActive && api === props.documentApi && source.id === model.value.id
+  const location = { ...currentLocation }, source = model.value, api = liveDocumentApi.value, sectionId = headerFooterSectionId.value, captureScope = storyActionVersion.value
+  const targetCurrent = () => inputStateActive.value && api === liveDocumentApi.value && source.id === model.value.id
     && (!api || api.id === model.value.id) && sectionId === headerFooterSectionId.value && key === storyKey.value
     && location.page === storyLocation.value?.page && location.area === storyLocation.value?.area
   const sourceCurrent = () => targetCurrent() && source === model.value
@@ -3632,8 +3692,8 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
     return !!range && range.start === start && range.end === end
   }
   const recoverCurrentInput = () => {
-    if (!inputStateActive) return
-    const currentApi = props.documentApi
+    if (!inputStateActive.value) return
+    const currentApi = liveDocumentApi.value
     if (currentApi) syncCurrentInput(currentApi)
     else scheduleInputFocus(() => { if (storyLocation.value) canvasRef.value?.focusStory(currentStorySelection.value.start, currentStorySelection.value.end) })
   }
@@ -3691,7 +3751,7 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
           return
         }
       } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
-      const currentApi = props.documentApi
+      const currentApi = liveDocumentApi.value
       if (currentApi) syncCurrentInput(currentApi)
       else scheduleInputFocus(() => canvasRef.value?.focusStory(start, end))
       return
@@ -3732,15 +3792,15 @@ function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeade
     }
     else if (action.action === 'insert-field' || action.action === 'insert-date-time') {
       const field = action.action === 'insert-field' ? createDocumentNumericPageField(action.field, page.pageNumber, layout.value.pages.length) : date!
-      const accepted = execute({ id: 'doc.command.insert-page-field', sectionId, story: key, ...field, textStyle: { ...pendingMarks.value, ...field.textStyle } })
+      const accepted = execute({ id: 'doc.command.insert-page-field', sectionId, story: key, ...field, textStyle: { ...documentDefaultStyle(model.value).text, ...pendingMarks.value } })
       if (feedback) feedback.accepted = accepted
     }
   }
   scheduleInputFocus(() => canvasRef.value?.focus())
 }
 function refreshSelectedFields(source = model.value, story?: DocumentStoryRange, bodySelection?: DocumentSelection) {
-  if (!inputStateActive || source !== model.value || documentInputComposing.value) return
-  const current = currentStoryRange.value, api = props.documentApi
+  if (!inputStateActive.value || source !== model.value || documentInputComposing.value) return
+  const current = currentStoryRange.value, api = liveDocumentApi.value
   if (story ? !current || current.sectionId !== story.sectionId || current.story !== story.story || current.start !== story.start || current.end !== story.end : legacyStoryActive.value) return
   if (bodySelection && (!sameTarget(bodySelection.anchor, selection.value.anchor) || !sameTarget(bodySelection.focus, selection.value.focus)
     || bodySelection.anchor.offset !== selection.value.anchor.offset || bodySelection.focus.offset !== selection.value.focus.offset
@@ -3748,7 +3808,7 @@ function refreshSelectedFields(source = model.value, story?: DocumentStoryRange,
   const feedback: { selectionCurrent: boolean; modelRevision?: number } = { selectionCurrent: true }
   if (!execute({ id: 'doc.command.update-selected-fields', locale: officeLocale.value.replaceAll('_', '-'), timestamp: Date.now(), stories: story ? [{ ...story }] : [],
     ...(!story ? { bodySelection: bodySelection ?? cloneDocumentSelection(selection.value) } : {}) }, false, feedback)) return
-  if (!feedback.selectionCurrent || api !== props.documentApi || api && feedback.modelRevision !== undefined && feedback.modelRevision !== api.getModelRevision()) return
+  if (!feedback.selectionCurrent || api !== liveDocumentApi.value || api && feedback.modelRevision !== undefined && feedback.modelRevision !== api.getModelRevision()) return
   scheduleInputFocus(() => story ? canvasRef.value?.focusStory(story.start, story.end) : canvasRef.value?.focus())
 }
 function activatePainter(continuous: boolean) {
@@ -3776,7 +3836,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     && params && typeof params === 'object' && 'blockId' in params && typeof params.blockId === 'string') { execute({ id, blockId: params.blockId }); return }
   if (id === 'doc.operation.open-table-properties') { openTableProperties(params); return }
   if (id === 'doc.operation.toggle-table-floating-toolbar') {
-    if (!inputStateActive) return
+    if (!inputStateActive.value) return
     tableFloatingToolbarOpen.value = !tableFloatingToolbarOpen.value
     return
   }
@@ -3794,7 +3854,7 @@ function onRibbonExecute(id: string, params?: unknown) {
   }
   switch (id) {
     case DOCUMENT_WATERMARK_EDITOR_OPERATION:
-      if (props.documentApi) props.documentApi.openWatermarkEditor()
+      if (liveDocumentApi.value) liveDocumentApi.value.openWatermarkEditor()
       else watermarkEditor.open()
       break
     case 'doc.operation.insert-table-of-contents':
@@ -3803,8 +3863,8 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.operation.update-table-of-contents':
     case 'doc.operation.open-table-of-contents-dialog':
       if (params && typeof params === 'object' && 'tocId' in params && params.tocId !== selectedTocId.value) break
-      if (props.documentApi) {
-        try { props.documentApi.openTableOfContentsDialog() }
+      if (liveDocumentApi.value) {
+        try { liveDocumentApi.value.openTableOfContentsDialog() }
         catch (error) { notify(error instanceof Error ? error.message : String(error)) }
       }
       else if (selectedTocId.value) openTocUpdateDialog(selectedTocId.value)
@@ -3871,7 +3931,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.command.update-selected-fields': refreshSelectedFields(model.value, currentStoryRange.value); break
     case 'doc.operation.create-table':
     case 'doc.operation.open-table':
-      if (!inputStateActive || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value) break
+      if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value) break
       tableInsertOpen.value = true
       break
     case 'doc.operation.open-image':
@@ -3901,18 +3961,18 @@ function onRibbonExecute(id: string, params?: unknown) {
       openContentControlProperties()
       break
     case 'doc.operation.select-parent-sdt': {
-      const control = selectedContentControl.value, source = model.value, api = props.documentApi
+      const control = selectedContentControl.value, source = model.value, api = liveDocumentApi.value
       const host = editingHost.value && { ...editingHost.value }
       const parent = control && documentContentControlParentSelection(source, control.id, host, selection.value.focus.pageAffinity)
-      if (!parent || !api || !inputStateActive || documentInputComposing.value || legacyStoryActive.value) break
+      if (!parent || !api || !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value) break
       const input = captureInputSession(source)
       if (!input?.valid || input.location.kind !== 'body' || !sameDocumentBlockHost(input.location.host, host)) break
       try {
         canvasRef.value?.cancelContentControlPopup()
         onSelection(cloneDocumentSelection(parent.selection))
         const current = captureInputSession()
-        if (!inputStateActive || documentInputComposing.value || legacyStoryActive.value
-          || api !== props.documentApi || source !== model.value || !sameDocumentBlockHost(host, editingHost.value)
+        if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value
+          || api !== liveDocumentApi.value || source !== model.value || !sameDocumentBlockHost(host, editingHost.value)
           || !current?.valid || current.modelRevision !== input.modelRevision || current.generation !== input.generation + 1
           || current.location.kind !== 'body' || !sameDocumentBlockHost(current.location.host, host)
           || JSON.stringify(current.location.selection) !== JSON.stringify(parent.selection)) break
@@ -3929,7 +3989,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     }
     case 'doc.command.reset-selected-sdt-placeholder': {
       const control = selectedContentControl.value, source = model.value
-      if (control && props.documentApi) {
+      if (control && liveDocumentApi.value) {
         const inputSession = captureInputSession(source)
         if (inputSession?.valid) canvasRef.value?.executeContentControlCommand({ source, controlId: control.id,
           selection: cloneDocumentSelection(selection.value), host: editingHost.value && { ...editingHost.value }, inputSession,
@@ -3949,16 +4009,16 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
     }
     case 'doc.command.remove-selected-sdt':
-      if (selectedContentControlId.value && props.documentApi) {
+      if (selectedContentControlId.value && liveDocumentApi.value) {
         try {
-          props.documentApi.getContentControl(selectedContentControlId.value)?.remove()
+          liveDocumentApi.value.getContentControl(selectedContentControlId.value)?.remove()
         } catch (error) {
           notify(error instanceof Error ? error.message : String(error))
         }
       }
       break
     case 'doc.command.set-selected-sdt-checkbox-style':
-      if (selectedContentControl.value && props.documentApi && params && typeof params === 'object' && 'value' in params) {
+      if (selectedContentControl.value && liveDocumentApi.value && params && typeof params === 'object' && 'value' in params) {
         const styles = {
           Cross: { checkedState: { value: '2612', font: 'Segoe UI Symbol' }, uncheckedState: { value: '2610', font: 'Segoe UI Symbol' } },
           Check: { checkedState: { value: '2611', font: 'Segoe UI Symbol' }, uncheckedState: { value: '2610', font: 'Segoe UI Symbol' } },
@@ -3968,7 +4028,7 @@ function onRibbonExecute(id: string, params?: unknown) {
         const name = params.value
         if (typeof name === 'string' && name in styles && selectedContentControl.value.type === 'checkbox') {
           const style = styles[name as keyof typeof styles]
-          props.documentApi.getContentControl(selectedContentControl.value.id)?.update({
+          liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({
             checkbox: { checked: selectedContentControl.value.checkbox?.checked ?? false, ...style },
             metadata: { ...selectedContentControl.value.metadata, checkboxStyle: name },
           })
@@ -3978,19 +4038,19 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.command.set-selected-sdt-appearance':
     case 'doc.command.set-selected-sdt-lock':
     case 'doc.command.set-selected-sdt-date-format':
-      if (selectedContentControl.value && props.documentApi && params && typeof params === 'object' && 'value' in params && typeof params.value === 'string') {
+      if (selectedContentControl.value && liveDocumentApi.value && params && typeof params === 'object' && 'value' in params && typeof params.value === 'string') {
         const value = params.value
-        const control = props.documentApi.getContentControl(selectedContentControl.value.id)
+        const control = liveDocumentApi.value.getContentControl(selectedContentControl.value.id)
         if (id === 'doc.command.set-selected-sdt-appearance' && ['boundingBox', 'tags', 'hidden'].includes(value)) control?.update({ appearance: value })
         if (id === 'doc.command.set-selected-sdt-lock' && ['unlocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].includes(value)) control?.update({ lock: value as DocumentContentControl['lock'] })
         if (id === 'doc.command.set-selected-sdt-date-format' && selectedContentControl.value.type === 'date') control?.update({ dateFormat: value })
       }
       break
     case 'doc.command.toggle-selected-sdt-multiline':
-      if (selectedContentControl.value?.type === 'text' && props.documentApi) props.documentApi.getContentControl(selectedContentControl.value.id)?.update({ multiLine: !selectedContentControl.value.multiLine })
+      if (selectedContentControl.value?.type === 'text' && liveDocumentApi.value) liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({ multiLine: !selectedContentControl.value.multiLine })
       break
     case 'doc.command.toggle-selected-sdt-temporary':
-      if ((selectedContentControl.value?.type === 'text' || selectedContentControl.value?.type === 'richText') && props.documentApi) props.documentApi.getContentControl(selectedContentControl.value.id)?.update({ temporary: !selectedContentControl.value.temporary })
+      if ((selectedContentControl.value?.type === 'text' || selectedContentControl.value?.type === 'richText') && liveDocumentApi.value) liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({ temporary: !selectedContentControl.value.temporary })
       break
     case 'doc.operation.toggle-outline': showOutline.value = !showOutline.value; break
     case 'doc.operation.toggle-focus': isFocusMode.value = !isFocusMode.value; void nextTick(() => canvasRef.value?.focus()); break
@@ -4003,7 +4063,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       if (!params || typeof params !== 'object' || !('zoomRatio' in params) || typeof params.zoomRatio !== 'number') break
       if (setZoom(params.zoomRatio * 100)) scheduleInputFocus(() => canvasRef.value?.focus())
       break
-    case 'doc.operation.toggle-find': if (!searchInputComposing.value) { showFind.value = !showFind.value; if (showFind.value) void nextTick(() => { if (showFind.value && inputStateActive) searchPanelRef.value?.focus() }) }; break
+    case 'doc.operation.toggle-find': if (!searchInputComposing.value) { showFind.value = !showFind.value; if (showFind.value) void nextTick(() => { if (showFind.value && inputStateActive.value) searchPanelRef.value?.focus() }) }; break
     case 'doc.operation.open-page-settings':
       setPageSettingsOpen(true)
       break
@@ -4025,6 +4085,11 @@ function onRibbonExecute(id: string, params?: unknown) {
   }
 }
 defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
+const { request: watermarkRequest, busy: watermarkBusy, error: watermarkError, readonlyReason: watermarkReadonlyReason,
+  apply: applyWatermarkEditor, cancel: cancelWatermarkEditor, closed: closedWatermarkEditor } = watermarkEditor
+const { request: printRequest, busy: printBusy, error: printError, progress: printProgress, readonlyReason: printReadonlyReason,
+  print: printDocumentEditor, cancel: cancelPrintEditor, closed: closedPrintEditor } = printEditor
+const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value)
 </script>
 
 <template>
@@ -4077,7 +4142,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
-            @clipboard-copy="(transfer, cut) => copySelection(cut, transfer)" @clipboard-paste="pasteFromCanvas"
+            @clipboard-copy="onNativeClipboardCopy" @clipboard-paste="pasteFromCanvas"
             :paste-options-mode="visiblePasteOptions?.mode" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="recentPaste = undefined"
             @selection-committed="applyPainter(painter?.format)"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
@@ -4085,7 +4150,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
         </SplitterPanel>
         <SplitterPanel :size="documentDockOpen ? documentDockWidth : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
-            <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :font-size="paragraphSettingsFontSize"
+            <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :mixed="toolbarState.mixedParagraph" :font-size="paragraphSettingsFontSize"
               :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="!inputStateActive || !canEditContextSelection || documentInputComposing" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
           </aside>
           <aside v-else-if="commentsPanelOpen" class="document-comments-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.comments.title', 'Comments')">
@@ -4131,9 +4196,9 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       :focus-trigger-after-close="modalKind === 'image' && !pictureReplacementRequest" :after-close="onInsertModalClosed"
       :keyboard="!insertModalComposing" :closable="!insertModalComposing" :mask-closable="!insertModalComposing" :cancel-button-props="{ disabled: insertModalComposing }"
       :confirm-loading="pictureImageBusy" :ok-button-props="{ disabled: insertModalComposing || pictureImageBusy || !insertModalAvailable }" @ok="confirmModal">
-      <Form layout="vertical" class="insert-form" :disabled="pictureImageBusy || !insertModalAvailable" @submit.prevent @compositionstart="insertModalComposing = true" @compositionend="insertModalComposing = false">
-        <FormItem v-if="modalKind === 'link' && hyperlinkDialog?.link" :label="t('document.hyperlink.label', '显示文字')"><Input v-model:value="modalLabel" :disabled="!insertModalAvailable" @press-enter="confirmModal" /></FormItem>
-        <FormItem :label="modalKind === 'image' ? '图片地址' : t('document.hyperlink.address', '链接地址')"><Input v-model:value="modalValue" placeholder="https://" allow-clear :disabled="pictureImageBusy || !insertModalAvailable" @press-enter="confirmModal" @compositionstart="insertModalComposing = true" @compositionend="insertModalComposing = false" /></FormItem>
+      <Form layout="vertical" class="insert-form" :model="insertModalFormModel" :disabled="pictureImageBusy || !insertModalAvailable" @submit.prevent @compositionstart="insertModalComposing = true" @compositionend="insertModalComposing = false">
+        <FormItem v-if="modalKind === 'link' && hyperlinkDialog?.link" name="label" :html-for="`${insertModalFormId}-label`" :label="t('document.hyperlink.label', '显示文字')"><Input :id="`${insertModalFormId}-label`" v-model:value="modalLabel" :disabled="!insertModalAvailable" @press-enter="confirmModal" /></FormItem>
+        <FormItem name="value" :html-for="`${insertModalFormId}-value`" :label="modalKind === 'image' ? '图片地址' : t('document.hyperlink.address', '链接地址')"><Input :id="`${insertModalFormId}-value`" v-model:value="modalValue" placeholder="https://" allow-clear :disabled="pictureImageBusy || !insertModalAvailable" @press-enter="confirmModal" @compositionstart="insertModalComposing = true" @compositionend="insertModalComposing = false" /></FormItem>
         <FormItem v-if="modalKind === 'image'" label="本地图片"><Upload accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" :show-upload-list="false" :before-upload="beforeImageUpload" :disabled="pictureImageBusy || !pictureReplacementState.available">
           <Button type="primary" :disabled="pictureImageBusy || !pictureReplacementState.available"><FileUp :size="15" />选择本地图片</Button>
         </Upload></FormItem>
@@ -4145,14 +4210,14 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
         <Button type="primary" :disabled="insertModalComposing || !insertModalAvailable" @click="confirmModal">{{ t('common.apply', '应用') }}</Button>
       </template>
     </Modal>
-    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :inserting="chartInserting" :disabled="!chartEditor.current()" :error="chartError" @apply="chartEditor.apply" @remove="chartEditor.remove" @close="chartEditor.close" @closed="chartEditor.closed" />
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
     <DocumentShapePanels :editor="shapeEditor" />
     <DocumentImagePanel :open="imagePanelOpen" :mode="imagePanelMode" :image="imagePanelImage" :editor-key="imagePanelKey" :busy="imagePanelBusy" :error="imagePanelError" :read-only="imagePanelReadOnly"
-      @update:open="value => { if (!value) imageEditor.close() }" @apply="imageEditor.apply" @source="imageEditor.choose" @closed="imageEditor.closed" @composing="value => imagePanelComposing = value" />
-    <DocumentWatermarkDialog :request="watermarkEditor.request.value" :busy="watermarkEditor.busy.value" :error="watermarkEditor.error.value"
-      :readonly-reason="watermarkEditor.readonlyReason.value" @apply="watermarkEditor.apply" @cancel="watermarkEditor.cancel" @closed="watermarkEditor.closed" />
-    <DocumentPrintDialog :request="printEditor.request.value" :busy="printEditor.busy.value" :error="printEditor.error.value" :progress="printEditor.progress.value"
-      :readonly-reason="printEditor.readonlyReason.value" @print="printEditor.print" @cancel="printEditor.cancel" @closed="printEditor.closed" />
+      @update:open="value => { if (!value) closeImageEditor() }" @apply="applyImageEditor" @source="chooseImageEditor" @closed="closedImageEditor" @composing="value => imagePanelComposing = value" />
+    <DocumentWatermarkDialog :request="watermarkRequest" :busy="watermarkBusy" :error="watermarkError"
+      :readonly-reason="watermarkReadonlyReason" @apply="applyWatermarkEditor" @cancel="cancelWatermarkEditor" @closed="closedWatermarkEditor" />
+    <DocumentPrintDialog :request="printRequest" :busy="printBusy" :error="printError" :progress="printProgress"
+      :readonly-reason="printReadonlyReason" @print="printDocumentEditor" @cancel="cancelPrintEditor" @closed="closedPrintEditor" />
     <DocumentContentControlPanel :open="contentControlPanelOpen" :selected-control-id="contentControlPropertiesTarget?.controlId"
       :document-api="contentControlPropertiesTarget?.target.api" :input-target="contentControlPropertiesTarget?.target"
       :glossary-entries="contentControlGlossary"
@@ -4160,7 +4225,7 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       :read-only="!canEditContextSelection || legacyStoryActive || contentControlPropertiesStale"
       :stale="canEditContextSelection && contentControlPropertiesStale" @update:open="open => { if (!open) closeContentControlProperties() }"
       @saved="afterSaveContentControlProperties" @error="notify" />
-    <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="!inputStateActive || documentInputComposing || legacyStoryActive || !canEditContextSelection" @insert="insertTableFromDialog" />
+    <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="tableInsertionDisabled" @insert="insertTableFromDialog" />
     <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel" :selection="selection" :permission="permissionContext"
       :table-id="tableProperties.tableId" :range="tableProperties.range" :kind="tableProperties.kind" :type="tableProperties.type" :composing="tableRibbonContext.composing"
       :layout="editingLayoutSource === model ? editingLayout : undefined"
@@ -4173,11 +4238,11 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
     <DocumentStructuredBlockPanel v-if="structureDialog" :open="structureDialog.open" :kind="structureDialog.kind" :block="structureDialog.block"
       :read-only="!canEditContextSelection || documentInputComposing" @submit="applyStructurePanel" @command="executeStructurePanelCommand"
       @update:open="open => { if (structureDialog) structureDialog = { ...structureDialog, open } }" @closed="closeStructureDialog(structureDialog?.target)" />
-    <DocumentLatexPanel ref="latexPanelRef" :open="latexPanelOpen" :initial="latexDialogData" :initial-source="latexDialogSource" :editor-key="latexEditorKey" :compact="workbenchWidth <= 640" :readonly="latexReadOnly"
+    <DocumentLatexPanel ref="latexPanelRef" :host="workbenchRef" :open="latexPanelOpen" :initial="latexDialogData" :initial-source="latexDialogSource" :editor-key="latexEditorKey" :compact="workbenchWidth <= 640" :readonly="latexReadOnly"
       :error="latexError || (latexPanelOpen && !latexTargetCurrent ? t('document.latex.stale') : '')"
       @update:open="closeLatexPanel" @apply="applyLatexFormula" @template-request="templateId => requestLatexTemplate({ templateId })"
       @composition-change="value => latexComposing = value" @draft-change="latexError = ''" @closed="onLatexPanelClosed" />
-    <DocumentNotesPanel :open="notesPanelOpen" :model="model" :labels="layoutSource === model ? layout.noteLabels : undefined" :permission="permissionContext" :disabled="documentInputComposing" :error="notesError" @update:open="setNotesPanelOpen" @closed="onNotesPanelClosed" @apply="applyNotes" @remove="removeNote" @navigate="navigateToNote" @edit="openNoteCanvas" />
+    <DocumentNotesPanel :open="notesPanelOpen" :model="model" :labels="layoutSource === model ? Object.fromEntries([...(layout.noteLabels ?? [])].map(([id, value]) => [id, value.label])) : undefined" :permission="permissionContext" :disabled="documentInputComposing" :error="notesError" @update:open="setNotesPanelOpen" @closed="onNotesPanelClosed" @apply="applyNotes" @remove="removeNote" @navigate="navigateToNote" @edit="openNoteCanvas" />
     <DocumentFontsPanel v-model:open="fontsPanelOpen" :model="model" :disabled="fontAssetsDisabled" @apply="applyFontAsset" @remove="removeFontAsset" @closed="onFontsPanelClosed" />
     <DocumentNoteSettingsDialog v-if="noteSettings" :open="noteSettings.open" :model="model" :kind="noteSettings.kind" :section-id="noteSettings.sectionId" :selection="noteSettings.selection"
       :permission="permissionContext" :disabled="documentInputComposing" :insert-disabled="!!editingHost || legacyStoryActive" :error="notesError"

@@ -158,7 +158,7 @@ test('fixed boxplot planner requests half medians and full range without materia
   }
   const singleton = await prepareChartStatisticsTask(data([null, 7]), model)
   const unavailable = { kind: 'chartStatistics', values: new Float64Array(), indices: new Uint32Array(),
-    segments: [segment(singleton.task.params.jobs[0], { validSampleCount: 1 })] }
+    segments: [segment(singleton.task.params.jobs[0], { validSampleCount: 1, available: false })] }
   assert.equal((await decodeChartStatistics(singleton, unavailable)).boxplots[0].statistics, undefined)
 })
 

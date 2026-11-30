@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createOfficeMessages, createOfficeTranslator, supportedOfficeLocales } from '../src/i18n/office-i18n.ts'
+import { createOfficeI18n, createOfficeMessages, createOfficeTranslator, supportedOfficeLocales } from '../src/i18n/office-i18n.ts'
 import { sheetsEnUS } from '../src/i18n/sheets/locales/en-US.ts'
 import { docsEnUS } from '../src/i18n/docs/locales/en-US.ts'
 import { coreEnUS } from '../src/i18n/core/locales/en-US.ts'
@@ -8,12 +8,55 @@ import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts
 import { createDocumentRibbon } from '../src/components/document/document-ribbon.ts'
 import { localizeRibbon } from '../src/i18n/office-i18n.ts'
 
+test('explicit shared Ribbon state keys resolve the current enter/exit action in every locale', () => {
+  const messages = createOfficeMessages()
+  for (const locale of supportedOfficeLocales) for (const namespace of ['doc', 'sheet']) {
+    const tabs = [{ id: 'view', title: 'View', groups: [{ id: 'display', title: 'Display', items:
+      ['enter', 'exit'].map(state => ({ id: `${namespace}-fullscreen`, type: 'button',
+        title: state, titleKey: `common.fullscreen.${state}` })) }] }]
+    const items = localizeRibbon(tabs, namespace, createOfficeTranslator(locale))[0].groups[0].items
+    assert.deepEqual(items.map(item => item.title), ['enter', 'exit'].map(state => messages[locale][`common.fullscreen.${state}`]))
+    assert.notEqual(items[0].title, items[1].title)
+  }
+})
+
+test('function category captions preserve meaning in every locale and statistical is distinct from date/time', () => {
+  const messages = createOfficeMessages()
+  for (const locale of supportedOfficeLocales) {
+    const entries = createSheetRibbon({ hasSheet: true }, createOfficeTranslator(locale)).find(tab => tab.id === 'formulas').groups[0].items
+    assert.equal(entries.length, 11)
+    for (const [index, entry] of entries.entries()) {
+      assert.ok(entry.titleKey.startsWith('function-categories.'))
+      assert.equal(entry.title, messages[locale][entry.titleKey])
+      assert.equal(entry.id, `sheet.operation.open-function.category-${index}`)
+    }
+    assert.notEqual(entries[4].title, entries[7].title)
+  }
+  const entries = createSheetRibbon({ hasSheet: true }, createOfficeTranslator('zh-CN')).find(tab => tab.id === 'formulas').groups[0].items
+  assert.deepEqual(entries.map(entry => entry.title), ['常用与统计', '财务', '逻辑', '文本', '日期与时间', '查找与引用', '数学', '统计', '工程', '信息', '数据库'])
+})
+
+test('Vue i18n resolves parent menu labels and dotted option keys independently in every locale', () => {
+  const i18n = createOfficeI18n(), messages = createOfficeMessages()
+  try {
+    for (const locale of supportedOfficeLocales) {
+      i18n.global.locale.value = locale
+      for (const key of ['items.sheet.operation.open-function', 'items.sheet.operation.open-function.category-0',
+        'items.sheet.menu.text-rotation', 'items.sheet.menu.text-rotation.0', 'items.sheet.menu.text-rotation.-45']) {
+        assert.equal(i18n.global.t(key), messages[locale][key], `${locale} ${key}`)
+      }
+    }
+  } finally { i18n.dispose() }
+})
+
 test('document settings labels and the current Docs Ribbon groups come from the Docs locale catalog', () => {
   const messages = createOfficeMessages()
   assert.equal(messages['en-US']['doc.paragraph-settings.title'], 'Paragraph settings')
   assert.equal(messages['en-US']['doc.section-settings.title'], 'Section settings')
   assert.equal(messages['zh-CN']['doc.paragraph-settings.title'], '段落设置')
   assert.equal(messages['zh-CN']['doc.section-settings.title'], '分节设置')
+  assert.equal(messages['zh-CN']['header-footer.margin-header'], '页眉距顶端')
+  assert.equal(messages['zh-TW']['header-footer.margin-footer'], '頁尾距底端')
   for (const locale of supportedOfficeLocales) {
     for (const groupId of ['doc-others', 'doc-insert-media', 'doc-insert-cell', 'doc-insert-extensions', 'doc-view-visibility', 'doc-view-others']) {
       assert.ok(messages[locale][`groups.${groupId}`], `${locale} missing groups.${groupId}`)
@@ -31,6 +74,7 @@ test('all fixed Univer locales have complete non-empty fallback catalogs', () =>
   for (const locale of supportedOfficeLocales) {
     assert.ok(Object.keys(messages[locale]).length >= 300, `${locale} catalog is incomplete`)
     assert.ok(Object.values(messages[locale]).every(value => typeof value === 'string' && value.length > 0), `${locale} has an empty translation`)
+    assert.ok(Object.values(messages[locale]).every(value => !/^[?]+$/.test(value) && !value.includes('\ufffd')), `${locale} has a damaged translation`)
   }
 })
 
@@ -54,14 +98,14 @@ test('each supported locale translates every Ribbon and registered panel key', (
   ])]
   const expected = supportedOfficeLocales.filter(locale => locale !== 'en-US')
   const identicalTerms = {
-    'ca-ES': ['groups.font', 'items.sheet.command.set-font-family', 'items.sheet.operation.set-zoom', 'items.sheet.operation.open-function.category-3', 'options.sheet.command.set-number-format.general', 'options.sheet.command.set-number-format.text', 'options.sheet.command.set-calculation-mode.manual', 'items.doc-font-family', 'items.doc-emoji', 'items.doc-zoom', 'common.general', 'common.text', 'common.no', 'workspace.document', 'workspace.pending-document', 'workspace.severity-error', 'number-format.text', 'validation.type.decimal'],
-    'de-DE': ['items.sheet.operation.open-function.category-3', 'items.sheet.menu.text-rotation.0', 'options.sheet.command.set-number-format.text', 'items.doc-link', 'items.doc-symbol', 'items.doc-emoji', 'document.latex.inline', 'common.standard', 'common.text', 'number-format.text', 'page-settings.margin-top', 'colors.orange'],
-    'es-ES': ['common.no'],
-    'fr-FR': ['options.sheet.command.set-number-format.date', 'items.doc-orientation', 'document.code-block.source', 'common.date', 'common.portrait', 'sparkline.minimum', 'number-format.date', 'validation.type.date', 'content-control.type.date', 'colors.orange'],
+    'ca-ES': ['sheet.validation.preset.no', 'workspace.zoom', 'groups.font', 'items.sheet.command.set-font-family', 'items.sheet.operation.set-zoom', 'items.sheet.operation.open-function.category-3', 'options.sheet.command.set-number-format.general', 'options.sheet.command.set-number-format.text', 'options.sheet.command.set-calculation-mode.manual', 'items.doc-font-family', 'items.doc-emoji', 'items.doc-zoom', 'common.general', 'common.text', 'common.no', 'workspace.document', 'workspace.pending-document', 'workspace.severity-error', 'number-format.text', 'validation.type.decimal'],
+    'de-DE': ['sheet.validation.preset.option1', 'sheet.validation.preset.option2', 'workspace.region', 'workspace.theme-orange', 'items.sheet.operation.open-function.category-3', 'items.sheet.menu.text-rotation.0', 'options.sheet.command.set-number-format.text', 'items.doc-link', 'items.doc-symbol', 'items.doc-emoji', 'document.latex.inline', 'common.standard', 'common.text', 'number-format.text', 'page-settings.margin-top', 'colors.orange'],
+    'es-ES': ['workspace.zoom', 'common.no'],
+    'fr-FR': ['sheet.validation.preset.option1', 'sheet.validation.preset.option2', 'workspace.theme-orange', 'workspace.direction', 'options.sheet.command.set-number-format.date', 'items.doc-orientation', 'document.code-block.source', 'common.date', 'common.portrait', 'sparkline.minimum', 'number-format.date', 'validation.type.date', 'content-control.type.date', 'colors.orange'],
     'id-ID': ['tabs.data'],
-    'it-IT': ['items.sheet.operation.set-zoom', 'items.doc-emoji', 'items.doc-zoom', 'common.no'],
-    'pl-PL': ['items.doc-link', 'items.doc-symbol', 'items.doc-emoji'],
-    'pt-BR': ['items.sheet.operation.set-zoom', 'items.doc-emoji', 'items.doc-zoom'],
+    'it-IT': ['sheet.validation.preset.no', 'workspace.zoom', 'items.sheet.operation.set-zoom', 'items.doc-emoji', 'items.doc-zoom', 'common.no'],
+    'pl-PL': ['workspace.region', 'items.doc-link', 'items.doc-symbol', 'items.doc-emoji'],
+    'pt-BR': ['workspace.zoom', 'items.sheet.operation.set-zoom', 'items.doc-emoji', 'items.doc-zoom'],
     'sk-SK': ['items.sheet.data.filter', 'items.sheet.operation.set-zoom', 'items.sheet.operation.open-function.category-3', 'options.sheet.command.set-number-format.text', 'items.doc-symbol', 'items.doc-emoji', 'items.doc-zoom', 'document.latex.inline', 'common.text', 'sparkline.minimum', 'number-format.text'],
   }
 

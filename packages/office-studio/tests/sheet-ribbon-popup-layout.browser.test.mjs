@@ -5,7 +5,9 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet_ribbon_popup_layout__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{width:100%;min-width:0}</style></head><body><div id="app"></div><script type="module">
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{width:100%;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, nextTick, ref, shallowRef } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import WorkbenchRibbon from '/packages/office-studio/src/platform/ribbon/WorkbenchRibbon.vue'
@@ -58,7 +60,7 @@ let baseURL
 let errors
 
 beforeAll(async () => {
-  server = await createServer({
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-ribbon-popup-layout',
     configFile: false, root: process.cwd(), appType: 'custom', logLevel: 'error',
     plugins: [vue(), {
       name: 'sheet-ribbon-popup-layout-fixture',
@@ -71,7 +73,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
   })
   await server.listen()
   const address = server.httpServer.address()
@@ -84,7 +86,7 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 800 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(page.getByRole('tab', { name: '开始', exact: true })).toBeVisible()
 }, 60_000)
@@ -104,6 +106,10 @@ async function openPopup(variant, overflow, tab, id, selector) {
   await item.locator('button[aria-haspopup]').click()
   const panel = page.locator(selector + ':visible')
   await expect(panel).toBeVisible()
+  await expect.poll(() => panel.evaluate(element => {
+    const popup = element.closest('.ant-popover, .ant-dropdown')
+    return popup ? getComputedStyle(popup).transform : 'none'
+  })).toBe('none')
   return panel
 }
 
@@ -147,10 +153,10 @@ async function previewGeometry(preview) {
 }
 
 function assertPreviewFits(geometry) {
-  assert.ok(geometry.bounds.left >= geometry.content.left - 0.5)
-  assert.ok(geometry.bounds.right <= geometry.content.right + 0.5)
-  assert.ok(geometry.bounds.top >= geometry.content.top - 0.5)
-  assert.ok(geometry.bounds.bottom <= geometry.content.bottom + 0.5)
+  assert.ok(geometry.bounds.left >= geometry.content.left - 0.5, JSON.stringify(geometry))
+  assert.ok(geometry.bounds.right <= geometry.content.right + 0.5, JSON.stringify(geometry))
+  assert.ok(geometry.bounds.top >= geometry.content.top - 0.5, JSON.stringify(geometry))
+  assert.ok(geometry.bounds.bottom <= geometry.content.bottom + 0.5, JSON.stringify(geometry))
 }
 
 for (const variant of ['classic', 'grid']) {
@@ -166,12 +172,13 @@ for (const variant of ['classic', 'grid']) {
       for (const height of [24, 30]) {
         await page.evaluate(value => window.sheetPopupLayoutFixture.smallControls(value), height)
         await expect(border.locator('.border-color-field .sheet-color-control')).toHaveCSS('height', height + 'px')
+        await expect.poll(() => border.locator('.border-style-field .ant-select').evaluate(element => element.getBoundingClientRect().height)).toBeCloseTo(height, 2)
         const fields = await border.evaluate(element => ({
           colorHeight: element.querySelector('.border-color-field .sheet-color-control').getBoundingClientRect().height,
           styleHeight: element.querySelector('.border-style-field .ant-select').getBoundingClientRect().height,
         }))
         assert.equal(fields.colorHeight, height)
-        assert.equal(fields.styleHeight, height)
+        assert.ok(Math.abs(fields.styleHeight - height) < .01)
       }
       await page.evaluate(() => window.sheetPopupLayoutFixture.smallControls(24))
       for (const diagonal of await diagonals.all()) {

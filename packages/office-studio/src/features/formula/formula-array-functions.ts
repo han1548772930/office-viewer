@@ -47,18 +47,24 @@ export function evaluateArrayFunctions(name: string, context: FormulaFunctionCon
   if (name === 'MINVERSE' || name === 'MMULT' || name === 'MDETERM') {
     formulaArity(context, name === 'MMULT' ? 2 : 1)
     const source = context.matrix(0), second = name === 'MMULT' ? context.matrix(1) : undefined
-    if (second ? source.columns !== second.rows : source.rows !== source.columns) failFormula('#VALUE!')
     const pack = (matrix: FormulaMatrix) => {
       if (matrix.rows * matrix.columns > MAX_FORMULA_ARRAY_CELLS) failFormula('#NUM!')
       return Float64Array.from({ length: matrix.rows * matrix.columns }, (_value, index) => {
         const value = matrix.at(Math.floor(index / matrix.columns), index % matrix.columns)
+        if (name === 'MDETERM') {
+          if (value === null || typeof value === 'boolean') failFormula('#VALUE!')
+          return typeof value === 'number' ? value : context.number(value, true)
+        }
         if (typeof value !== 'number') failFormula(isFormulaError(value) ? value.code : '#VALUE!')
         return context.number(value)
       })
     }
+    const left = pack(source), right = second ? pack(second) : new Float64Array()
+    if (second ? source.columns !== second.rows : source.rows !== source.columns) failFormula('#VALUE!')
+    if (name === 'MDETERM' && source.rows === 1) return left[0]!
     const columns = second?.columns ?? source.columns
     if (name !== 'MDETERM' && source.rows * columns > MAX_FORMULA_ARRAY_CELLS) failFormula('#NUM!')
-    const values = formulaMatrixKernel(context, { kind: 'formulaNumeric', left: pack(source), right: second ? pack(second) : new Float64Array(),
+    const values = formulaMatrixKernel(context, { kind: 'formulaNumeric', left, right,
       params: { operation: name === 'MMULT' ? 'multiply' : name === 'MINVERSE' ? 'inverse' : 'determinant', rows: source.rows,
         columns: source.columns, rightColumns: second?.columns ?? 0, constant: false } })
     return name === 'MDETERM' ? values[0]! : formulaArray(source.rows, columns, Array.from(values))

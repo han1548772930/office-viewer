@@ -16,7 +16,10 @@ export interface DocumentPrintOptions {
   beforePrint?(): void
 }
 export class DocumentPrintError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'DocumentPrintError' }
+  readonly code: string;
+  constructor(code: string, message: string) { super(message);
+    this.code = code;
+     this.name = 'DocumentPrintError' }
 }
 export function normalizeDocumentPrintSettings(value: Partial<DocumentPrintSettings> = {}): DocumentPrintSettings {
   assertDocumentWatermarkJson(value)

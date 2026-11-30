@@ -22,6 +22,18 @@ function fixture(type, patch = {}) {
 const control = (controls, key) => { const result = controls.find(item => item.key === key); assert.ok(result?.reset, key); return result }
 const json = value => JSON.parse(JSON.stringify(value))
 
+test.each([[false, false], [false, true], [true, false], [true, true]])('settings preserve independent pivot controls %s/%s without changing the author', (fields, expand) => {
+  const controls = { showFieldButtons: fields, showExpandCollapseButtons: expand }
+  const { workbook, chart } = fixture('line', { controls }), before = structuredClone(chart)
+  const draft = createChartSettingsDraft(chart)
+  assert.deepEqual(draft.config.controls, controls)
+  assert.notEqual(draft.config.controls, chart.controls)
+  updateChart(workbook, chart, chartSettingsPatch(draft))
+  assert.deepEqual(chart.controls, controls)
+  draft.config.controls.showFieldButtons = !fields
+  assert.deepEqual(chart.controls, before.controls)
+})
+
 test('date unit, toggle, numeric interval and whole-axis title resets survive the actual settings patch merge', () => {
   const { workbook, chart } = fixture('line', { options: { mapping: { useDateAxis: true }, appearance: { font: { family: 'Georgia' } } },
     xAxis: { scaleType: 'linear', baseTimeUnit: 'months', majorTimeUnit: 'years', majorUnit: 2, reverse: true,

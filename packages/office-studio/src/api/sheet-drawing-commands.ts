@@ -228,6 +228,7 @@ export function runSheetDrawingCommand(api: OfficeStudio, command: SheetDrawingC
   }
   const target = resolveSheetRangeCommandTarget(api, input), revision = api.getWorkbookRevision(target.unitId), userId = api.currentUserId
   const historySavepoint = api.editor.history.captureSavepoint(target.unitId), historyGeneration = historySavepoint.generation
+  const sourceSignature = JSON.stringify(target.workbook)
   const publicRefs = [...(input.drawings ?? []), ...(publicBatch ?? []).flatMap(update => [update.parent, ...update.children])]
   if (publicRefs.some(ref => ref.unitId !== undefined && ref.unitId !== target.unitId || ref.subUnitId !== undefined && ref.subUnitId !== target.sheetId)) {
     throw new TypeError('绘图操作需要同一工作簿及工作表。')
@@ -238,6 +239,7 @@ export function runSheetDrawingCommand(api: OfficeStudio, command: SheetDrawingC
   const assertCurrent = () => {
     if (input.signal?.aborted) throw new DOMException('绘图操作已取消。', 'AbortError')
     if (api.isDisposed || api.getWorkbookModel(target.unitId) !== target.workbook || api.getWorkbookRevision(target.unitId) !== revision
+      || JSON.stringify(target.workbook) !== sourceSignature
       || api.editor.history.captureSavepoint(target.unitId).generation !== historyGeneration || api.currentUserId !== userId
       || input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration) throw new Error('绘图目标内容或历史已更改。')

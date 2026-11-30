@@ -1,0 +1,24 @@
+[
+  {
+    "fileName": "exported-exchange-synthetic-docs.docx",
+    "kind": "document",
+    "contains": ["生产文档回环验证-", "Exchange Synthetic Document", "Fictional data table"]
+  },
+  {
+    "fileName": "exported-exchange-synthetic-sheets.xlsx",
+    "kind": "workbook",
+    "cells": { "A2": "生产表格回环验证" },
+    "formulas": { "D2": "=B2*C2" }
+  },
+  {
+    "fileName": "exported-poi-simple.docx",
+    "kind": "document",
+    "contains": ["旧版文档读取回环-", "Word 97-SR2."]
+  },
+  {
+    "fileName": "exported-poi-Simple.xlsx",
+    "kind": "workbook",
+    "cells": { "A1": "旧版表格读取回环" },
+    "formulas": {}
+  }
+]

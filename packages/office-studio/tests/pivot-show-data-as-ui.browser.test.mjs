@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { showAsUICases, showAsUIIds as ids, showAsUIRule as rule } from './fixtures/pivot-show-data-as-ui-fixture.mjs'
 
 // Deferred real Ant panels, Workbench/Canvas2D, report engine and Facade/history; never executed in this batch.
@@ -10,14 +11,14 @@ import { showAsUICases, showAsUIIds as ids, showAsUIRule as rule } from './fixtu
 let server, browser, context, page, url
 const errors = [], surfaces = [['table', 'linked'], ['chart', 'owned'], ['chart', 'linked']]
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-show-data-as', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-show-data-as-ui-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.showAsUIFixture?.state().model.charts.length >= 1)
@@ -39,20 +40,21 @@ const sourceCells = value => value.model.sheets.find(sheet => sheet.id === ids.d
 const closeNumber = (actual, expected) => assert.ok(typeof actual === 'number' && Math.abs(actual - expected) < 1e-10, `${actual} ~= ${expected}`)
 const baseLabels = { [ids.region]: 'Region', [ids.product]: 'Product', [ids.year]: 'Year', [ids.quarter]: 'Quarter' }
 const inputName = kind => kind === 'table' ? '值字段显示名称' : 'Amount的显示名称'
-const apply = (kind, all = false) => kind === 'table' ? settings(all).getByRole('button', { name: '确定', exact: true })
+const apply = (kind, all = false) => kind === 'table' ? settings(all).getByRole('button', { name: /^确\s*定$/ })
   : main(kind).getByRole('button', { name: '应用透视图', exact: true })
 const mutationKind = kind => kind === 'table' ? 'tableSet' : 'chartConfigure'
 async function choose(name, label, target) {
-  await target.getByRole('combobox', { name, exact: true }).click()
-  await dropdown().getByText(label, { exact: true }).click()
+  const scoped = name.startsWith('Amount的') && await target.locator(`[data-pivot-field="${ids.amount}"]`).count()
+    ? target.locator(`[data-pivot-field="${ids.amount}"]`) : target
+  await chooseAntSelect(page, scoped.getByRole('combobox', { name, exact: true }), label)
 }
 async function openMain(kind) {
   await page.getByRole('button', { name: kind === 'table' ? '打开普通透视表' : '打开透视图', exact: true }).click()
   await expect(main(kind)).toBeVisible()
   if (kind === 'table') {
     await main(kind).getByRole('combobox', { name: '选择数据透视表', exact: true }).click()
-    await dropdown().getByText(/^数据透视表 1 ·/).click()
-  } else await expect(main(kind).getByRole('combobox', { name: 'Amount的值显示方式', exact: true })).toBeVisible()
+    await dropdown().getByText(/^数据透视表 1 ·/).filter({ visible: true }).click()
+  } else await expect(main(kind).locator(`[data-pivot-field="${ids.amount}"]`).getByRole('combobox', { name: 'Amount的值显示方式', exact: true })).toBeVisible()
 }
 async function openTableSettings(all = false) {
   await main('table').locator(`.pivot-area-grid [data-field-id="${ids.amount}"]`).getByRole('button', { name: '字段 Amount 操作', exact: true }).click()
@@ -76,7 +78,7 @@ async function commit(kind, count, all = false) {
   if (kind === 'table') await expect(settings(all)).not.toBeVisible()
   else await expect(apply(kind)).not.toHaveClass(/ant-btn-loading/)
 }
-async function closeMain(kind) { await main(kind).getByRole('button', { name: '关闭', exact: true }).click(); await expect(main(kind)).not.toBeVisible() }
+async function closeMain(kind) { await main(kind).getByRole('button', { name: /^关\s*闭$/ }).last().click(); await expect(main(kind)).not.toBeVisible() }
 
 test('the report layout Ant select updates the real pivot range and follows history', async () => {
   await mount({ ownership: 'linked' }); await openMain('table')
@@ -118,18 +120,18 @@ test('specified-parent UI permits only actual parent fields on both axes', async
   await page.evaluate(() => window.showAsUIFixture.sharedPicker({ type: 'normal', baseFieldId: '', baseItem: '' }))
   await choose('值显示方式', '指定父项汇总的百分比', shared()); await shared().getByRole('combobox', { name: '基准字段', exact: true }).click()
   assert.deepEqual(await dropdown().locator('.ant-select-item-option-content').allTextContents(), ['Region', 'Year'])
-  await dropdown().getByText('Year', { exact: true }).click(); assert.equal((await state()).shared.value.baseFieldId, ids.year)
+  await dropdown().getByText('Year', { exact: true }).filter({ visible: true }).click(); assert.equal((await state()).shared.value.baseFieldId, ids.year)
   assert.equal((await state()).shared.valid, true); await expect(shared().getByRole('combobox', { name: '基准项', exact: true })).toHaveCount(0)
 })
 
 test.each(surfaces)('%s/%s selects grouped real members and leaves a repeated value instance independent', async (kind, ownership) => {
   await mount({ ownership, grouping: true, repeated: true }); await openSurface(kind); const before = await state()
-  const target = kind === 'table' ? settings() : main(kind), prefix = kind === 'table' ? '' : 'Amount的'
+  const target = kind === 'table' ? settings() : main(kind).locator(`[data-pivot-field="${ids.amount}"]`), prefix = kind === 'table' ? '' : 'Amount的'
   await choose(`${prefix}值显示方式`, '指定项的百分比', target); await choose(`${prefix}基准字段`, 'Product', target)
   await expect(target.getByRole('combobox', { name: `${prefix}基准项`, exact: true })).toBeEnabled()
   await target.getByRole('combobox', { name: `${prefix}基准项`, exact: true }).click()
   assert.deepEqual(await dropdown().locator('.ant-select-item-option-content').allTextContents(), ['Mix', 'C', 'D'])
-  await dropdown().getByText('Mix', { exact: true }).click(); await commit(kind, before.history.undo + 1)
+  await dropdown().getByText('Mix', { exact: true }).filter({ visible: true }).click(); await commit(kind, before.history.undo + 1)
   const after = await state(); closeNumber(after.value, 1); assert.equal(field(after).showDataAs.baseFieldId, ids.product)
   assert.equal(field(after, 'amount-second').showDataAs, undefined); assert.deepEqual(sourceCells(after), sourceCells(before))
 })
@@ -141,7 +143,7 @@ test('duplicate labels and canonical/local identity collisions stay distinct in 
   await shared().getByRole('combobox', { name: '基准字段', exact: true }).click()
   await expect(dropdown().getByText('Region · 行 · product-data', { exact: true })).toBeVisible()
   await expect(dropdown().getByText(`Region · 列 · ${ids.year}`, { exact: true })).toBeVisible()
-  await dropdown().getByText('Region · 行 · product-data', { exact: true }).click()
+  await dropdown().getByText('Region · 行 · product-data', { exact: true }).filter({ visible: true }).click()
   assert.equal((await state()).shared.value.baseFieldId, 'product-data'); assert.equal((await state()).shared.valid, true)
 })
 
@@ -165,7 +167,8 @@ test.each(surfaces)('%s/%s reset removes authority and accepting normal again re
   if (kind === 'table') await expect(settings()).not.toBeVisible()
   else await expect(main(kind).locator('[role="status"]')).toContainText('设置没有变化')
   const unchanged = await state(); assert.deepEqual(unchanged.model, normal.model); assert.deepEqual(unchanged.history, normal.history)
-  assert.equal(unchanged.revision, normal.revision); assert.equal(unchanged.commands.length, normal.commands.length)
+  assert.equal(unchanged.revision, normal.revision); assert.equal(unchanged.commands.length, normal.commands.length + 1)
+  assert.equal(unchanged.commands.at(-1).id, kind === 'table' ? 'sheet.command.set-pivot-show-data-as' : 'sheet.command.configure-pivot-chart')
 })
 
 test('ordinary field settings combine rename, aggregation, number format and Show As in one transaction', async () => {
@@ -174,7 +177,7 @@ test('ordinary field settings combine rename, aggregation, number format and Sho
   await settings(true).getByRole('radio', { name: '平均值', exact: true }).check()
   await settings(true).getByRole('button', { name: '数字格式', exact: true }).click()
   const format = page.getByRole('dialog', { name: '数字格式', exact: true })
-  await format.getByRole('textbox', { name: '数字格式代码', exact: true }).fill('0.00'); await format.getByRole('button', { name: '确定', exact: true }).click()
+  await format.getByRole('textbox', { name: '数字格式代码', exact: true }).fill('0.00'); await format.getByRole('button', { name: /^确\s*定$/ }).click()
   await selectRule('table', rule('percentOfGrandTotal'), '总计的百分比', true); await commit('table', before.history.undo + 1, true)
   const after = await state(); assert.equal(field(after).displayName, 'Average amount'); assert.equal(field(after).aggregation, 'average')
   assert.equal(field(after).format, '0.00'); closeNumber(after.value, .4)
@@ -254,7 +257,7 @@ test('losing readable access clears visible members and a pending read cannot ex
 test('the blank real member is selectable and keeps its canonical key in the shared picker', async () => {
   await mount({ blank: true }); await page.evaluate(() => window.showAsUIFixture.sharedPicker({ type: 'percentOf', baseFieldId: 'product-label', baseItem: 'B' }))
   await shared().getByRole('combobox', { name: '基准项', exact: true }).click()
-  await dropdown().getByText('（空白）', { exact: true }).click()
+  await dropdown().getByText('（空白）', { exact: true }).filter({ visible: true }).click()
   assert.equal((await state()).shared.value.baseItem, '-$-blk-$-')
   assert.equal((await state()).shared.valid, true)
 })
@@ -262,7 +265,7 @@ test('the blank real member is selectable and keeps its canonical key in the sha
 test.each(surfaces)('%s/%s imported compatibility stays preserved until an explicit reset', async (kind, ownership) => {
   await mount({ ownership, compatibility: true }); await openSurface(kind); const before = await state(), target = kind === 'table' ? settings() : main(kind)
   await expect(target.getByRole('alert').first()).toContainText('保留导入')
-  if (kind === 'table') await settings().getByRole('button', { name: '取消', exact: true }).click()
+  if (kind === 'table') await settings().getByRole('button', { name: /^取\s*消$/ }).click()
   await closeMain(kind); assert.deepEqual(field(await state()).showDataAs, field(before).showDataAs)
   await openSurface(kind); await (kind === 'table' ? settings() : main(kind)).getByRole('button', { name: kind === 'table' ? '恢复无计算' : 'Amount的恢复无计算', exact: true }).click()
   await commit(kind, before.history.undo + 1); assert.equal(field(await state()).showDataAs, undefined)
@@ -298,7 +301,7 @@ test('ordinary Facade member completion becomes stale after a real source edit',
 test('an ordinary old member completion cannot clear loading in a reopened settings session', async () => {
   await openSurface('table'); await page.evaluate(() => window.showAsUIFixture.delayMembers())
   await choose('值显示方式', '指定项的百分比', settings()); await choose('基准字段', 'Product', settings())
-  await page.waitForFunction(() => window.showAsUIFixture.state().pending.length === 1); await settings().getByRole('button', { name: '取消', exact: true }).click()
+  await page.waitForFunction(() => window.showAsUIFixture.state().pending.length === 1); await settings().getByRole('button', { name: /^取\s*消$/ }).click()
   await openTableSettings(); await choose('值显示方式', '指定项的百分比', settings()); await choose('基准字段', 'Quarter', settings())
   await page.waitForFunction(() => window.showAsUIFixture.state().pending.length === 2)
   await page.evaluate(() => window.showAsUIFixture.releaseGate('table-members', 0, false))
@@ -335,7 +338,7 @@ test.each(['table', 'chart'])('%s synthetic composition preserves the final name
   await selectRule(kind, rule('percentOfGrandTotal'), '总计的百分比', all)
   const target = all ? settings(true) : main(kind), input = target.getByRole('textbox', { name: inputName(kind), exact: true })
   await input.focus(); await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(apply(kind, all)).toBeDisabled(); await expect(target.getByRole('button', { name: all ? '取消' : '关闭', exact: true })).toBeDisabled()
+  await expect(apply(kind, all)).toBeDisabled(); await expect(target.getByRole('button', { name: all ? /^取\s*消$/ : /^关\s*闭$/ })).toBeDisabled()
   await input.evaluate(node => {
     node.value = '收入草稿'; node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '收入草稿', inputType: 'insertCompositionText', isComposing: true }))
     node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '收入草稿' }))
@@ -362,7 +365,7 @@ test.each(surfaces.flatMap(([kind, ownership]) => ['classic', 'grid'].map(varian
   ('%s/%s Ant controls retain text while dark theme and %s layout change', async (kind, ownership, variant) => {
     await mount({ ownership, variant }); await openSurface(kind, kind === 'table'); const before = await state(), all = kind === 'table'
     const target = all ? settings(true) : main(kind), input = target.getByRole('textbox', { name: inputName(kind), exact: true })
-    await input.fill('Theme draft'); const style = node => ({ color: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-content')).backgroundColor })
+    await input.fill('Theme draft'); const style = node => ({ color: getComputedStyle(node).color, surface: getComputedStyle(node.closest('.ant-modal-container, .ant-modal-content')).backgroundColor })
     const light = await target.getByTestId(all ? 'pivot-field-settings' : 'pivot-chart-panel').evaluate(style)
     await page.evaluate(variant => window.showAsUIFixture.appearance(true, variant), variant)
     const dark = await target.getByTestId(all ? 'pivot-field-settings' : 'pivot-chart-panel').evaluate(style)

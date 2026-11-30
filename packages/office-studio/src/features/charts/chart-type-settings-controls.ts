@@ -35,7 +35,7 @@ export function chartDataMappingControls(config: ChartConfig, fieldCount: number
   if (config.type === 'histogram') return [fieldControl('valueFields.histogram', '样本字段', item => item.valueFields?.[0],
     (item, value) => { item.valueFields = value === undefined ? [] : [value] })]
   if (config.type === 'chord') return chartChordMappingControls(fieldCount)
-  if (config.type === 'relation') return chartRelationMappingControls(fieldCount, source ?? data)
+  if (config.type === 'relation') return chartRelationMappingControls(fieldCount, source ?? (data?.fields && data.records ? { fields: data.fields, records: data.records } : undefined))
   if (descriptor.dataShape === 'bubble') return [
     fieldControl('mapping.bubble.xIndex', 'X 数值字段', item => item.options?.mapping?.bubble?.xIndex ?? item.categoryField ?? 0, (item, value) => { bubble(item).xIndex = value ?? 0 }),
     fieldControl('mapping.bubble.yIndex', 'Y 数值字段', item => item.options?.mapping?.bubble?.yIndex ?? item.valueFields?.[0] ?? 1, (item, value) => { bubble(item).yIndex = value ?? 1 }),

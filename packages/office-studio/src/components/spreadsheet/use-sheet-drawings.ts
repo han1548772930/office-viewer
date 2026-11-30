@@ -63,7 +63,7 @@ export function useSheetDrawings(context: SheetDrawingUiContext) {
           context.select(getSheetDrawingSelection(studio, view.id, sheetId))
         }
       } else {
-        const model = applyExcelWorkbookView(createBlankWorkbook(view.name), cloneModel(view)), sheet = model.sheets.find(sheet => sheet.id === sheetId)
+        const model = applyExcelWorkbookView(createBlankWorkbook(), cloneModel(view)), sheet = model.sheets.find(sheet => sheet.id === sheetId)
         if (!sheet || !canViewWorksheetProtection(sheet, userId) || !canEditWorksheetProtection(sheet, userId)) throw new Error('没有操作工作表绘图的权限。')
         const scene = createSheetDrawingScene(model, sheetId), selection = input.selection,
           before = cloneModel(model), ranges: CellRange[] = []

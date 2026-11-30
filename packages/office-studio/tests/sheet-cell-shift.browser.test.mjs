@@ -9,25 +9,25 @@ import { createServer } from 'vite'
 const route = '/__sheet-cell-shift__', fixture = readFileSync(new URL('./fixtures/sheet-cell-shift.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-cell-shift', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-cell-shift-fixture', configureServer(vite) {
       vite.middlewares.use(route, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(route, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${route}`; browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const dialog = () => page.getByRole('dialog', { name: '合并单元格', exact: true })
@@ -40,7 +40,7 @@ async function select(address = 'B2') {
 async function openInsertMenu(primary = false) {
   if (primary) await page.evaluate(() => window.cellShiftFixture.primary()); else await select()
   await grid().click({ button: 'right', position: { x: 240, y: 76 } })
-  await page.getByRole('menuitem', { name: '插入', exact: true }).hover()
+  await page.getByRole('menuitem', { name: /^插\s*入$/ }).hover()
 }
 async function insertDown(primary = false) {
   await openInsertMenu(primary)
@@ -61,13 +61,13 @@ test('canceling the Ant merge confirmation leaves content and history intact and
   await page.evaluate(() => window.cellShiftFixture.merge()); const before = await snapshot(), depth = await history()
   await insertDown(); await expect(dialog()).toBeVisible(); await expect(dialog()).toContainText('A3:C4')
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog()).toBeHidden(); await expect(grid()).toBeFocused()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog()).toBeHidden(); await expect(grid()).toBeFocused()
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })
 
 test('accepting the captured merge request commits one complete edit and undo restores the merge and references', async () => {
   await page.evaluate(() => window.cellShiftFixture.merge()); const before = await snapshot(), depth = await history()
-  await insertDown(); await expect(dialog()).toBeVisible(); await dialog().getByRole('button', { name: '继续', exact: true }).click()
+  await insertDown(); await expect(dialog()).toBeVisible(); await dialog().getByRole('button', { name: /^继\s*续$/ }).click()
   await expect(dialog()).toBeHidden(); await expect(grid()).toBeFocused(); const after = await snapshot()
   assert.deepEqual(after.sheets[0].mergedRanges, []); assert.equal(after.sheets[0].cells['2:1'].value, '移动内容')
   assert.equal(after.sheets[1].cells['0:0'].formula, '=Data!B3'); assert.equal((await history()).undo, depth.undo + 1)
@@ -78,9 +78,9 @@ test('accepting the captured merge request commits one complete edit and undo re
 test('a newer content revision keeps the pending dialog and its visible error without applying the stale move', async () => {
   await page.evaluate(() => window.cellShiftFixture.merge()); await insertDown(); await expect(dialog()).toBeVisible()
   await page.evaluate(() => window.cellShiftFixture.newer()); const newer = await snapshot(), depth = await history()
-  await dialog().getByRole('button', { name: '继续', exact: true }).click(); await expect(dialog().getByRole('alert')).toBeVisible()
+  await dialog().getByRole('button', { name: /^继\s*续$/ }).click(); await expect(dialog().getByRole('alert')).toBeVisible()
   await expect(dialog()).toContainText('更改'); assert.deepEqual(await snapshot(), newer); assert.deepEqual(await history(), depth)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await expect(grid()).toBeFocused()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(grid()).toBeFocused()
 })
 
 test('switching worksheet dismisses the captured confirmation and never shifts either replacement content or the old merge', async () => {
@@ -97,21 +97,22 @@ test('protected tail members disable the context-menu shift before any merge req
   await expect(dialog()).toBeHidden(); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })
 
-test('the real confirm menu rejects a filtered tail before a merge dialog or content update', async () => {
+test('the real confirm menu disables a filtered tail before a merge dialog or content update', async () => {
   await page.evaluate(() => { window.cellShiftFixture.merge(); window.cellShiftFixture.filtered() })
-  const before = await snapshot(), depth = await history(); await insertDown()
+  const before = await snapshot(), depth = await history(); await openInsertMenu()
+  await expect(page.getByRole('menuitem', { name: '下移单元格', exact: true })).toBeDisabled()
   await expect(dialog()).toBeHidden(); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
-  assert.ok((await page.evaluate(() => window.cellShiftFixture.notifications())).some(event => /筛选隐藏行/.test(event.message)))
+  assert.deepEqual(await page.evaluate(() => window.cellShiftFixture.notifications()), [])
 })
 
 test('dark/grid confirmation preserves Ant focus and the Canvas input still honors synthetic composition after cancellation', async () => {
   await page.evaluate(() => window.cellShiftFixture.merge()); await insertDown(); await expect(dialog()).toBeVisible()
-  const button = dialog().getByRole('button', { name: '继续', exact: true }); await button.focus()
-  const light = await dialog().evaluate(element => getComputedStyle(element.querySelector('.ant-modal-content') ?? element).backgroundColor)
+  const button = dialog().getByRole('button', { name: /^继\s*续$/ }); await button.focus()
+  const light = await dialog().evaluate(element => getComputedStyle(element.querySelector('.ant-modal-container') ?? element).backgroundColor)
   await page.evaluate(() => window.cellShiftFixture.appearance(true, 'grid')); await expect(button).toBeFocused()
-  const dark = await dialog().evaluate(element => getComputedStyle(element.querySelector('.ant-modal-content') ?? element).backgroundColor)
+  const dark = await dialog().evaluate(element => getComputedStyle(element.querySelector('.ant-modal-container') ?? element).backgroundColor)
   assert.notEqual(dark, light)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await expect(grid()).toBeFocused(); await grid().press('F2')
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click(); await expect(grid()).toBeFocused(); await grid().press('F2')
   const input = page.locator('.canvas-cell-input input, .canvas-cell-input textarea'); await expect(input).toBeFocused()
   assert.match(await input.evaluate(element => element.className), /ant-/)
   await input.dispatchEvent('compositionstart', { data: '中' }); await input.fill('中文编辑'); await input.press('Enter')

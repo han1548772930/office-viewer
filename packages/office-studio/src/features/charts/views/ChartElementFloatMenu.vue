@@ -84,7 +84,7 @@ async function focusFirst(): Promise<void> {
   const ticket = generation
   await nextTick()
   if (disposed || ticket !== generation || props.disabled) return
-  root.value?.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled), [role="combobox"]:not([aria-disabled="true"]), button:not(:disabled)')?.focus({ preventScroll: true })
+  root.value?.querySelector('form')?.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled), [role="combobox"]:not([aria-disabled="true"]), button:not(:disabled)')?.focus({ preventScroll: true })
 }
 onBeforeUnmount(() => { disposed = true; ++generation })
 defineExpose({ focusFirst })
@@ -102,7 +102,7 @@ defineExpose({ focusFirst })
           <Button type="text" size="small" aria-label="关闭图表元素工具栏" @click="emit('close')"><X :size="14" /></Button>
         </Tooltip>
       </div>
-      <Form layout="vertical" size="small" :disabled="disabled || saving" @finish="applyDraft">
+      <Form :model="draft" layout="vertical" size="small" :disabled="disabled || saving" @finish="applyDraft">
         <ChartOptionFields :config="draft" :controls="controls" :disabled="disabled || saving" @update:config="updateDraft" />
         <p v-if="scopeNote" class="chart-element-scope">{{ scopeNote }}</p>
         <div class="chart-element-actions">

@@ -41,7 +41,7 @@ struct Planner {
 }
 
 #[derive(Clone)]
-struct CodeContext { config:Value, family:Option<String> }
+struct CodeContext { config:Value, family:Option<String>, force_family:bool }
 
 impl Planner {
     fn generated_id(&mut self, label: &str) -> String {
@@ -85,11 +85,11 @@ impl Planner {
                 let table = block.get_mut("metadata").and_then(|metadata|metadata.get_mut("table")).ok_or_else(|| error("table contents are missing"))?;
                 self.project_table(table,available,depth,inherited_code)?;
             } else if let Some(code)=inherited_code {
-                code::project(std::slice::from_mut(block),&code.config,code.family.as_deref(),&mut self.code_metrics,&mut self.warnings,depth>0)?;
+                code::project(std::slice::from_mut(block),&code.config,code.family.as_deref(),code.force_family,&mut self.code_metrics,&mut self.warnings,depth>0)?;
             } else if get(get(block,"metadata"),"codeBlock").get("source").is_some() {
                 let legacy=get(get(block,"metadata"),"codeBlock");
                 let config=json!({"tabSize":get(legacy,"tabSize").as_u64().unwrap_or(4),"wrap":get(legacy,"wrap").as_bool().unwrap_or(true)});
-                code::project(std::slice::from_mut(block),&config,None,&mut self.code_metrics,&mut self.warnings,depth>0)?;
+                code::project(std::slice::from_mut(block),&config,None,false,&mut self.code_metrics,&mut self.warnings,depth>0)?;
             }
         }
         Ok(())
@@ -111,7 +111,13 @@ impl Planner {
     fn project(&mut self, mut block: Value, available: f64, depth: usize, inherited_code:Option<&CodeContext>) -> Result<Value, ExportError> {
         let kind = get(&block,"type").as_str().unwrap_or_default().to_owned();
         let id = get(&block,"id").as_str().ok_or_else(|| error("container ID is missing"))?.to_owned();
-        let code_context=if kind=="code"{Some(CodeContext{config:get(&block,"code").clone(),family:get(get(&block,"metadata"),"documentCodeFontFamily").as_str().map(str::to_owned)})}else{inherited_code.cloned()};
+        let code_context=if kind=="code"{
+            let metadata=get(&block,"metadata");
+            let native=get(metadata,"officeStructureNative");
+            let family=get(metadata,"documentCodeFontFamily");
+            let baseline=get(get(get(native,"author"),"metadata"),"documentCodeFontFamily");
+            Some(CodeContext{config:get(&block,"code").clone(),family:family.as_str().map(str::to_owned),force_family:get(native,"version").as_u64()==Some(1)&&family!=baseline})
+        }else{inherited_code.cloned()};
         self.table_host_widths.insert(id.clone(),(available*15.0).round()as i64);
         let mut groups = if kind == "columns" {
             array_mut(block.get_mut("columns").ok_or_else(||error("column configuration is missing"))?,"columns")?.iter_mut()

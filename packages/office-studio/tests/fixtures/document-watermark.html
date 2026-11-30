@@ -1,7 +1,10 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Docs instance watermark contracts</title><style>body{margin:0}#app{height:100vh}</style></head>
 <body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, KeepAlive, ref, shallowRef } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument, FOffice } from '/packages/office-studio/src/api/facade'
@@ -70,7 +73,7 @@ const fallback = shallowRef(), user = ref({ name: '显示用户', email: 'visibl
 let subscription
 function activate(id) {
   subscription?.dispose(); studio.activateDocument(id); api.value = new FDocument(studio, id); model.value = api.value.getModel()
-  subscription = api.value.onModelChanged(() => { model.value = api.value.getModel() })
+  subscription = studio.events.addEvent('ContentChanged', event => { if (event.unitId === api.value.id) model.value = api.value.getModel() })
 }
 activate('first')
 window.documentWatermarkFixture = {
@@ -86,7 +89,7 @@ window.documentWatermarkFixture = {
     const surface = await createRenderSurface(host, { preferredBackend: backend })
     try {
       const pages = []
-      for (const physical of prepared.pages) { const scene = owner.scene(prepared, physical); surface.resize(physical.width, physical.height, 1); surface.render(scene); await new Promise(resolve => setTimeout(resolve, 0)); pages.push({ page: physical.index, width: physical.width, height: physical.height, images: scene.commands.filter(command => command.kind === 'image').length, texts: scene.commands.filter(command => command.kind === 'text').length, fingerprint: fingerprint(surface.canvas) }) }
+      for (const physical of prepared.pages) { await owner.preparePage(prepared, physical, 128 * 1024 * 1024); const scene = owner.scene(prepared, physical); surface.resize(physical.width, physical.height, 1); surface.render(scene); await new Promise(resolve => setTimeout(resolve, 0)); pages.push({ page: physical.index, width: physical.width, height: physical.height, images: scene.commands.filter(command => command.kind === 'image').length, texts: scene.commands.filter(command => command.kind === 'text').length, fingerprint: fingerprint(surface.canvas) }); owner.clear() }
       return { backend: surface.backend, pages }
     } finally { surface.dispose(); host.remove(); owner.dispose(); prepared.dispose() }
   },
@@ -144,6 +147,6 @@ const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: da
     documentApi: api.value, ribbonVariant: variant.value, watermark: fallback.value, watermarkUser: user.value,
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: value => notices.push(value) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台已隐藏') })
 }) })
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { subscription?.dispose(); app.unmount(); studio.dispose(); resetOfficeWriter(); resetParser() }, { once: true })
 </script></body></html>

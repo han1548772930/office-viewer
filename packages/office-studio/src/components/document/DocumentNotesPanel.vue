@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Tabs, Tooltip, theme } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Modal, Tabs, Tooltip, theme , TextArea } from 'antdv-next'
 import { Trash2 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentNoteKind } from '../../features/document/notes/document-note-types'
@@ -47,7 +47,7 @@ function apply() {
           <Button type="text" class="note-number" :disabled="disabled || !entry.referenceAvailable" @click="emit('navigate', active, entry.note.id)">{{ entry.viewable ? entry.label || '空标记' : '受限' }}</Button>
         </Tooltip>
         <FormItem class="note-field" :label="`${active === 'footnote' ? '脚注' : '尾注'} ${entry.label}`">
-          <Input.TextArea v-model:value="drafts[entry.key]" :auto-size="{ minRows: 1, maxRows: 4 }" :readonly="!entry.textEditable" :disabled="disabled || !entry.editable" :aria-label="`${active === 'footnote' ? '脚注' : '尾注'} ${entry.label}`" />
+          <TextArea v-model:value="drafts[entry.key]" :auto-size="{ minRows: 1, maxRows: 4 }" :readonly="!entry.textEditable" :disabled="disabled || !entry.editable" :aria-label="`${active === 'footnote' ? '脚注' : '尾注'} ${entry.label}`" />
           <span v-if="!entry.viewable" class="note-hint" :style="{ color: token.colorTextSecondary }">{{ entry.reason }}</span>
           <span v-else-if="!entry.textEditable" class="note-hint" :style="{ color: token.colorTextSecondary }">此注释包含结构化内容，请在画布中编辑。</span>
         </FormItem>

@@ -17,12 +17,12 @@ function scene(sheetId = 'data') {
   return { sheetId, objects, state: normalizeDrawingState({ sheetId, objects }) }
 }
 const owner = () => ({ isDisposed: false, activeWorkbookId: 'book', editor: { state: { activeKind: 'workbook' } } })
-function fixture(initial = []) {
+function fixture(initial = [], selectionScene, nativeProjection = refs => refs) {
   const scope = effectScope(), slot = shallowRef(owner()), unitId = ref('book'), sheetId = ref('data'), active = ref(true), native = shallowRef(json(initial))
   const scenes = shallowRef({ data: scene(), other: scene('other') }), writes = []
   const ui = scope.run(() => useSheetDrawingSelection({ studio: () => slot.value, unitId: () => unitId.value, sheetId: () => sheetId.value,
-    active: () => active.value, scene: () => scenes.value[sheetId.value], nativeSelection: () => native.value,
-    applyNative: refs => { writes.push(json(refs)); native.value = json(refs) },
+    active: () => active.value, scene: () => scenes.value[sheetId.value], selectionScene, nativeSelection: () => native.value,
+    applyNative: refs => { writes.push(json(refs)); native.value = json(nativeProjection(refs)) },
   }))
   return { scope, slot, unitId, sheetId, active, native, scenes, ui, writes,
     dispose() { scope.stop(); clearSheetDrawingSelections(slot.value) } }
@@ -37,6 +37,17 @@ test('initial native selection is normalized once and broker feedback cannot rec
     assert.ok(f.writes.length - count <= 3)
     f.native.value = [c]
     assert.deepEqual(f.ui.refs.value, [c]); assert.deepEqual(getSheetDrawingSelection(f.slot.value, 'book', 'data'), [c])
+  } finally { f.dispose() }
+})
+
+test('an empty legacy-native projection does not clear mixed owners, while an explicit editor clear does', () => {
+  const f = fixture([a, c], undefined, refs => refs.every(ref => ref.kind === 'image') ? refs : [])
+  try {
+    assert.deepEqual(f.ui.refs.value, [a, c]); assert.deepEqual(f.native.value, [])
+    f.native.value = []
+    assert.deepEqual(f.ui.refs.value, [a, c])
+    f.ui.set([])
+    assert.deepEqual(f.ui.refs.value, []); assert.deepEqual(getSheetDrawingSelection(f.slot.value, 'book', 'data'), [])
   } finally { f.dispose() }
 })
 
@@ -98,6 +109,23 @@ test('scene changes prune deleted objects without retaining an invalid native se
     next.state = normalizeDrawingState({ sheetId: next.sheetId, objects: next.objects })
     f.scenes.value = { ...f.scenes.value, data: next }
     assert.deepEqual(f.ui.refs.value, [c]); assert.deepEqual(f.native.value, [c])
+  } finally { f.dispose() }
+})
+
+test('a committed group selection survives API publication before the parent refreshes its render scene', () => {
+  const author = shallowRef(scene()), f = fixture([a, c], () => author.value), group = drawingRef('group', 'new-group')
+  try {
+    const plan = planDrawingGroup(author.value, { selection: [a, c], groupId: group.id })
+    assert.equal(plan.status, 'ready')
+    author.value = applyDrawingTransaction(author.value, plan.transaction).scene
+    assert.equal(f.ui.scene.value.state.groups.length, 0, 'the parent still supplies its previous render frame')
+    setSheetDrawingSelection(f.slot.value, 'book', 'data', [group])
+    assert.deepEqual(f.ui.refs.value, [group])
+    assert.deepEqual(getSheetDrawingSelection(f.slot.value, 'book', 'data'), [group])
+    f.scenes.value = { ...f.scenes.value, data: author.value }
+    assert.deepEqual(f.ui.refs.value, [group])
+    author.value = scene()
+    assert.deepEqual(f.ui.refs.value, [], 'a real author deletion still clears the removed owner')
   } finally { f.dispose() }
 })
 

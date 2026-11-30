@@ -13,7 +13,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row, column = 0, endRow = row, endCol = column) => ({ startRow: row, endRow, startCol: column, endCol })
 function modelFixture(configure = () => {}) {
@@ -125,12 +125,15 @@ test('a merged rule materializes only its main cell and permission planning incl
   assert.deepEqual(plan(model, sheet, rule([area(0, 0, 1, 1)])).cells.map(cell => cell.id), ['0:0'])
 })
 
-test('formula operands use the rule anchor and current scalar source, while missing or cyclic operands prevent initialization', () => {
+test('formula operands use the rule anchor and shared circular-cache semantics while errors prevent initialization', () => {
   const { model, sheet } = modelFixture((_model, sheet) => { sheet.cells['2:3'] = createCell(2, 3, 9); sheet.cells['2:4'] = createCell(2, 4, 8) })
   const next = rule([area(0)], { formula1: '=D3', formula2: '=E3', formulaAnchor: { row: 2, col: 0 } })
   assert.equal(plan(model, sheet, next).cells[0].value, 8)
   sheet.cells['2:4'].value = 7; assert.equal(plan(model, sheet, next).cells[0].value, 7)
-  sheet.cells['2:4'].formula = '=E3'; assert.throws(() => plan(model, sheet, next), /无法读取/); assert.equal(sheet.cells['0:0'], undefined)
+  sheet.cells['2:4'] = { ...createCell(2, 4, null), formula: '=E3', dataType: 'formula' }
+  assert.equal(plan(model, sheet, next).cells[0].value, 0)
+  sheet.cells['2:4'].formula = '=1/0'
+  assert.throws(() => plan(model, sheet, next), /无法读取/); assert.equal(sheet.cells['0:0'], undefined)
 })
 
 test('View denial is checked before target scalar getters and formula source permissions prevent copying hidden defaults', () => {
@@ -204,7 +207,7 @@ test('cancellation and preparation-time revocation retain the exact rule/cell sn
   const h = commandFixture(), before = cloneModel(h.current())
   try {
     const cancel = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === SHEET_DATA_VALIDATION_COMMANDS.set) event.cancel = true })
-    assert.throws(() => h.execute('set', { rule: rule([area(0, 0, 2)]) }), /canceled/); cancel.dispose(); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
+    assert.equal(h.execute('set', { rule: rule([area(0, 0, 2)]) }), false); cancel.dispose(); assert.deepEqual(h.current(), before); assert.equal(h.count(), 0)
     const original = h.studio.assertCanEditRange.bind(h.studio); let candidatePrepared = false
     const commit = h.studio.commitWorkbook.bind(h.studio)
     h.studio.commitWorkbook = (id, label, mutate, options) => commit(id, label, model => { mutate(model); candidatePrepared = true }, options)

@@ -126,7 +126,7 @@ test('flags are inert outside modern mode and on nonheadings, and empty/duplicat
 
 test('the command enforces heading edit ACL and content locks before touching the candidate', () => {
   const { model, context } = fixture()
-  model.permissionRules = [{ id: 'deny-heading', scope: 'entity', targetId: 'parent', action: 'edit', effect: 'deny', userIds: [] }]
+  model.permissionRules = [{ id: 'deny-heading', scope: 'paragraph', targetId: 'parent', action: 'edit', effect: 'deny', userIds: [] }]
   const before = copy(model)
   assert.equal(documentHeadingCollapseState(model, 'parent', true, context).available, false)
   assert.throws(() => setDocumentHeadingCollapsed(model, caret('intro'), 'parent', true, context))
@@ -205,7 +205,7 @@ test('BeforeCommand cancellation/navigation cannot redirect a captured fold to a
       if (canceled) event.cancel = true
       else document.setInputSelection(caret('next'))
     })
-    assert.throws(() => document.setHeadingCollapsed('parent', true), /canceled/)
+    assert.equal(document.setHeadingCollapsed('parent', true), false)
     canceled = false
     assert.throws(() => document.setHeadingCollapsed('parent', true), /已更改/)
     assert.deepEqual(document.getModel(), before)

@@ -27,9 +27,12 @@ export interface FormulaCalculationProcessingInfo {
 export class FFormula {
   private readonly lexer = new FormulaLexerTreeBuilder()
   private readonly queries: FormulaPublicQueryService
-  constructor(private readonly studio: OfficeStudio) { this.queries = new FormulaPublicQueryService(studio) }
-  executeCalculation(): void { this.studio.executeCommandSync('formula.command.calculate') }
-  stopCalculation(): void { this.studio.executeCommandSync('formula.command.stop-calculation') }
+  private readonly studio: OfficeStudio;
+  constructor(studio: OfficeStudio) {
+    this.studio = studio;
+     this.queries = new FormulaPublicQueryService(studio) }
+  executeCalculation(): void { this.studio.executeCommandSync('formula.command.calculate', undefined) }
+  stopCalculation(): void { this.studio.executeCommandSync('formula.command.stop-calculation', undefined) }
   calculationStart(callback: (forceCalculation: boolean) => void): Disposable {
     return this.studio.events.addEvent('FormulaCalculationStarted', event => callback(event.forceCalculation))
   }

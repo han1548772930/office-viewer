@@ -13,7 +13,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row = 0, column = 0, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
 function fixture(configure = () => {}) {
@@ -122,7 +122,7 @@ test.each(['value', 'richText', 'image'])('existing incompatible %s is not overw
     if (kind === 'value') sheet.cells['0:0'].value = 'invalid'
     else if (kind === 'richText') sheet.cells['0:0'].richText = [{ text: 'retained text' }]
     else sheet.cells['0:0'].image = { id: 'cell-image', altText: 'retained image', title: 'Image', resource: {
-      id: 'image-resource', name: 'pixel.png', mimeType: 'image/png', width: 1, height: 1, byteLength: 68,
+      id: 'image-resource', name: 'pixel.png', mimeType: 'image/png', width: 1, height: 1, byteLength: 70,
       source: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' } }
   })
   try {
@@ -177,14 +177,14 @@ test('stale revision and target session, cancellation and prepare-view reentry n
   const h = fixture()
   try {
     const old = h.target(), canceled = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === COMMIT_SHEET_CHECKBOX_INPUT_COMMAND) event.cancel = true })
-    const before = cloneModel(h.current()); assert.throws(() => h.studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, old), /canceled/)
+    const before = cloneModel(h.current()); assert.equal(h.studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, old), false)
     assert.deepEqual(h.current(), before); assert.equal(h.count(), 0); canceled.dispose()
     h.studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, old); const saved = cloneModel(h.current())
     assert.throws(() => h.studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, old), /更改|版本/)
     assert.deepEqual(h.current(), saved); assert.equal(h.count(), 1)
     const commit = h.studio.commitWorkbook.bind(h.studio)
     h.studio.commitWorkbook = (id, label, mutate, options) => commit(id, label, mutate, { ...options, prepareView: candidate => {
-      h.studio.currentUserId = 'peer'; options.prepareView(candidate)
+      Object.defineProperty(h.studio, 'currentUserId', { configurable: true, value: 'peer' }); options.prepareView(candidate)
     } })
     assert.throws(() => h.studio.executeCommandSync(COMMIT_SHEET_CHECKBOX_INPUT_COMMAND, h.target()), /用户|更改|权限/)
     assert.deepEqual(h.current(), saved); assert.equal(h.count(), 1)

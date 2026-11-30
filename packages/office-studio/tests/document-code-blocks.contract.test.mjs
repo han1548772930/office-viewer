@@ -92,8 +92,9 @@ test('changing only code presentation preserves source runs and an identical upd
 
 test('code edits shift content controls and comment anchors through multiline insertion and grapheme deletion', () => {
   const document = createBlankDocument()
-  const block = insertCodeBlock(document, document.blocks[0].id, 'a😀b', 'typescript')
+  let block = insertCodeBlock(document, document.blocks[0].id, 'a😀b', 'typescript')
   const control = createDocumentContentControl(document, { id: 'code-control', type: 'text', blockId: block.id, startOffset: 3, endOffset: 4 })
+  block = document.blocks.find(candidate => candidate.id === block.id)
   const comment = createDocumentThreadComment(document, {
     anchor: { blockId: block.id, offset: 3 }, focus: { blockId: block.id, offset: 4 },
   }, 'Review b', { documentId: document.id, userId: 'local-user', displayName: 'Editor' }, '2026-01-01T00:00:00.000Z')

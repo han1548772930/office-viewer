@@ -1,4 +1,7 @@
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
+import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model'
+import type { ApiRange } from './events'
+import { getPivotGroupedFieldItems } from '../features/pivot/services/pivot-engine'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { DocumentChartBuilder, FDocumentChart, insertDocumentChart, getDocumentCharts, getDocumentChart, type DocumentChartInfo } from './document-charts.ts'
 import { DOCUMENT_SEARCH_REPLACE_COMMAND, type DocumentSearchQuery, type DocumentSearchReplaceRequest, type DocumentSearchReplaceResult } from './document-search-commands.ts'
@@ -11,107 +14,7 @@ export { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 export type { ChartStyleDraft, ChartStyleModel, ChartStylePatch } from './chart-style.ts'
 import type { OfficeDirection } from '../i18n/regional-settings.ts'
 import type { DocumentCharacterPreferencesStore } from '../features/document/stores/document-character-preferences-store'
-import type {
-  CellScalar,
-  ChartAxisOptions,
-  ChartAxisPointerOptions,
-  ChartModel,
-  ChartImageResource,
-  ChartPlotAreaOptions,
-  ChartParetoBarStyleOptions,
-  ChartParetoLineStyleOptions,
-  ChartSemanticOptions,
-  ChartAreaLineStyle,
-  ChartInvalidValueStrategy,
-  ChartSeriesOptions,
-  ChartSeriesSelector,
-  ChartWaterfallConnectorOptions,
-  ChartWaterfallSeriesStyle,
-  ChartWaterfallStackType,
-  ChartBubbleMappingOptions,
-  ChartCandlestickCloseMarkerOptions,
-  ChartCandlestickHighLowLineOptions,
-  ChartCandlestickMappingOptions,
-  ChartCandlestickStateStyleOptions,
-  ChartTreemapOptions,
-  ChartTreemapLabelOptions,
-  ChartSunburstLabelOptions,
-  ChartSunburstCenterLabelOptions,
-  ChartChordMapping,
-  ChartChordLayoutOptions,
-  ChartChordNodeOptions,
-  ChartChordLabelOptions,
-  ChartChordRibbonOptions,
-  ChartChordEmphasisOptions,
-  ChartTrendlineOptions,
-  ChartErrorBarOptions,
-  ChartGaugeOptions,
-  ChartGaugeMode,
-  ChartGaugeScaleOptions,
-  ChartGaugeAnglesOptions,
-  ChartGaugeRangeOptions,
-  ChartGaugeAxisLineOptions,
-  ChartGaugeAxisTickOptions,
-  ChartGaugeSplitLineOptions,
-  ChartGaugeAxisLabelOptions,
-  ChartGaugePointerOptions,
-  ChartGaugeAnchorOptions,
-  ChartGaugeProgressOptions,
-  ChartGaugeTitleOptions,
-  ChartGaugeDetailOptions,
-  ChartGaugeNullablePatch,
-  ChartGaugeTicksPatch,
-  ChartNullablePatch,
-  ChartRadarOptions,
-  ChartRadarShape,
-  ChartWordCloudShape,
-  ChartPointShape,
-  ChartRelationLayout,
-  ChartRelationForceOptions,
-  ChartRadarAxisLabelOptions,
-  ChartSource,
-  ChartSourceOrientation,
-  ChartType,
-  CellRange,
-  DocumentContentControl,
-  DocumentContentControlType,
-  DocumentCustomXmlPart,
-  DocumentFootnoteSettings,
-  DocumentEndnoteSettings,
-  DocumentModel,
-  DocumentParagraphStyle,
-  PivotAggregation,
-  PivotChartControls,
-  PivotDateFilter,
-  PivotDateGroupType,
-  PivotDateGroupingMode,
-  PivotFieldArea,
-  PivotFieldFilter,
-  PivotFieldModel,
-  PivotLabelConditionFilter,
-  PivotManualGroup,
-  PivotNumberGroup,
-  PivotRecordSelection,
-  PivotShowDataAsInfo,
-  PivotTableModel,
-  PivotTableOptions,
-  SlicerModel,
-  SheetSlicerConnections,
-  SlicerConnectionCandidate,
-  SlicerTimelineRange,
-  SpreadsheetCell,
-  SpreadsheetSheet,
-  SparklineSpec,
-  SheetDataValidationRule,
-  SheetConditionalFormatRule,
-  SheetRangeProtectionDraft,
-  SheetRangeProtectionRule,
-  SheetFilterCriteria,
-  SheetSortCriterion,
-  SheetTableModel,
-  WorkbookModel,
-} from '../domain/model'
-import { createCell } from '../domain/model'
+import type { CellScalar, ChartModel, ChartSemanticOptions, ChartSource, ChartSourceOrientation, ChartType, CellRange, DocumentContentControl, DocumentContentControlType, DocumentCustomXmlPart, DocumentFootnoteSettings, DocumentEndnoteSettings, DocumentModel, DocumentParagraphStyle, PivotAggregation, PivotChartControls, PivotDateFilter, PivotDateGroupType, PivotDateGroupingMode, PivotFieldArea, PivotFieldFilter, PivotFieldModel, PivotLabelConditionFilter, PivotManualGroup, PivotNumberGroup, PivotRecordSelection, PivotShowDataAsInfo, PivotTableModel, PivotTableOptions, SlicerModel, SheetSlicerConnections, SlicerConnectionCandidate, SlicerTimelineRange, SpreadsheetCell, SpreadsheetSheet, SparklineSpec, SheetDataValidationRule, SheetConditionalFormatRule, SheetRangeProtectionDraft, SheetRangeProtectionRule, SheetFilterCriteria, SheetSortCriterion, SheetTableModel, WorkbookModel } from '../domain/model';
 import { cloneModel } from '../domain/serialization'
 import { SHEET_TABLE_FILTER_COMMANDS, requireSheetTable, refreshSheetTableFilter, sheetTableColumnIndex,
   type SheetTableFilterTarget, type SheetTableFilterButtonsInput } from '../features/sheet-tables/sheet-table-filter.ts'
@@ -135,38 +38,29 @@ import type { SheetFillApplyType } from '../features/sheet-workbench/sheet-fill.
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { SET_DOCUMENT_CUSTOM_XML_PARTS_COMMAND, type DocumentCustomXmlPartsWriteOptions } from './document-custom-xml-commands'
 import { assertDocumentPermission, permissionTargetsForSelection } from '../features/document/permissions/document-permissions'
-import { cloneChartOptions, mergeChartOptions } from '../features/charts/chart-options'
-import { ChartAreaLineStyles, ChartInvalidValueTypes, CHART_INVALID_VALUE_STRATEGY_DEFAULT,
-  chartAreaLineStylePatch, chartAreaLineStyleValue, chartInvalidValueStrategyValue, resolveChartAreaLineStyle } from '../features/charts/chart-line-and-area'
+import '../features/charts/chart-options';
+import { ChartAreaLineStyles, ChartInvalidValueTypes } from '../features/charts/chart-line-and-area';
 import { chartTypeSelectOptions, resolveChartType } from '../features/charts/chart-catalog'
-import { convertChartType } from '../features/charts/chart-type-conversion'
-import { chartGaugeNullableValues, chartGaugeRangesOptions, chartGaugeTicksOptions, patchChartGaugeOptions } from '../features/charts/chart-gauge-api'
-import { assertChartCandlestickType, chartCandleWidth, chartCandlestickFields, chartCandlestickStateStyleValues,
-  chartCandlestickHighLowLineValues, chartCandlestickCloseMarkerValues } from '../features/charts/chart-candlestick-api'
-import { assertChartHistogramType, isChartHistogramAuthoredNumber } from '../features/charts/chart-histogram-api'
-import { assertChartTreemapType, chartTreemapHierarchyFields, chartTreemapValueField, chartTreemapParentLabelLayout,
-  chartTreemapLabelValues } from '../features/charts/chart-treemap-api'
-import { assertChartSunburstType, chartSunburstHierarchyFields, chartSunburstValueField, chartSunburstLabelValues,
-  chartSunburstCenterLabelValues } from '../features/charts/chart-sunburst-api'
-import { assertChartChordType, chartChordMappingValues, chartChordLayoutPatch, chartChordNodeValues,
-  chartChordLabelValues, chartChordRibbonPatch, chartChordEmphasisValues } from '../features/charts/chart-chord-api'
-import { ChartGaugeModes, ChartGaugePointerShapes, chartGaugePresetOptions, type ChartGaugePreset } from '../features/charts/chart-gauge'
-import { ChartRadarShapes, patchChartRadarOptions } from '../features/charts/chart-radar'
-import { ChartWordCloudShapes, ChartWordCloudShapeSources, assertChartWordCloudType, chartWordCloudShape,
-  chartWordCloudMaskImageId, chartWordCloudRepeat } from '../features/charts/chart-word-cloud'
-import { normalizeChartImageResource } from '../features/charts/chart-image-resources'
-import { ChartRelationLayouts, assertChartRelationType, chartRelationLayoutValue, chartRelationBoolean,
-  chartRelationForce, chartRelationNodeShape } from '../features/charts/chart-relation'
-import { assertChartWaterfallType, chartWaterfallConnectorValues, patchChartWaterfallStyle } from '../features/charts/chart-waterfall'
-import { assertChartParetoType, chartParetoBarStyleValues, chartParetoLineStyleValues } from '../features/charts/chart-pareto'
-import { ChartVisualMapTypes, assertChartHeatmapType, chartHeatmapVisualMapType, chartHeatmapValueRange, chartHeatmapCellLabelValues, chartHeatmapValueUnit,
-  type ChartHeatmapVisualMapType, type ChartHeatmapLabelOptions } from '../features/charts/chart-heatmap-api'
-import { ChartAllSeriesStyleTargets, ChartAxisTargets, ChartAxisTitleAlignments, ChartAxisPointerTargets, ChartSeriesClearTargets, chartCartesianAxisPatch, chartAxisPointerValues, chartSeriesStyleValues, clearChartAllSeriesStyle, clearChartAxis, clearChartAxisPointer, clearChartSeriesStyle, patchChartSeriesOverride,
-  type ChartAllSeriesStyleTarget, type ChartAxisTarget, type ChartAxisPointerTarget, type ChartSeriesClearTarget } from '../features/charts/chart-cartesian-api'
-import { chartSeriesOverride, validateChartSeriesSelector } from '../features/charts/chart-series-selector'
-import { validateChartPlotArea } from '../features/charts/chart-plot-area'
-import { validateChartGradientAuthoring, validateChartGradientSeriesPatch } from '../features/charts/chart-gradient'
-import { describeChartConfiguration, type ChartDescription, type ChartDescriptionContext } from '../features/charts/chart-description'
+import '../features/charts/chart-type-conversion';
+import '../features/charts/chart-gauge-api';
+import '../features/charts/chart-candlestick-api';
+import '../features/charts/chart-histogram-api';
+import '../features/charts/chart-treemap-api';
+import '../features/charts/chart-sunburst-api';
+import '../features/charts/chart-chord-api';
+import { ChartGaugeModes, ChartGaugePointerShapes } from '../features/charts/chart-gauge';
+import { ChartRadarShapes } from '../features/charts/chart-radar';
+import { ChartWordCloudShapes, ChartWordCloudShapeSources } from '../features/charts/chart-word-cloud';
+import '../features/charts/chart-image-resources';
+import { ChartRelationLayouts } from '../features/charts/chart-relation';
+import '../features/charts/chart-waterfall';
+import '../features/charts/chart-pareto';
+import { ChartVisualMapTypes } from '../features/charts/chart-heatmap-api';
+import { ChartAllSeriesStyleTargets, ChartAxisTargets, ChartAxisTitleAlignments, ChartAxisPointerTargets, ChartSeriesClearTargets } from '../features/charts/chart-cartesian-api';
+import '../features/charts/chart-series-selector';
+import '../features/charts/chart-plot-area';
+import '../features/charts/chart-gradient';
+import { describeChartConfiguration, type ChartDescription } from '../features/charts/chart-description';
 import { chartDescriptionSourceContext } from './chart-description-host'
 import type { ChartComputedStatistics } from '../features/charts/chart-derived'
 import { assertChartReadPermission, chartStatisticsSignature, type ChartStatisticsRequestContext } from '../features/charts/services/chart-statistics-service'
@@ -367,18 +261,10 @@ import { PivotNumericFilterOperators } from '../features/pivot/services/pivot-fi
 import { PIVOT_REPORT_FILTER_COMMANDS } from './pivot-filter-commands.ts'
 import type { PivotAxisArea, PivotAxisState } from '../features/pivot/services/pivot-axis-state.ts'
 import { pivotChartControls } from '../features/pivot/services/pivot-chart-controls.ts'
-import {
-  chartLayout,
-  chartRenderCommands,
-  createChartDefinition,
-  defaultChartLegend,
-  readChartData,
-  type ChartData,
-  type ChartConfig,
-} from '../features/charts/chart-engine'
-import { ChartLegendPositions, ChartLegendSelectModes, chartLegendPatch, type ChartLegendSpec } from '../features/charts/chart-legend'
-import { ChartTitlePositions, ChartTextAlignments, chartTitlePatch, type ChartTitleSpec, type ChartSubtitleSpec } from '../features/charts/chart-titles'
-import { getSlicer, getSlicerItems, readSlicerItemState, readSlicerRecordSelection, readSlicerSelection, type SlicerCreateInput } from '../features/slicer/slicer-engine'
+import { chartLayout, chartRenderCommands, createChartDefinition, readChartData, type ChartData, type ChartConfig } from '../features/charts/chart-engine';
+import { ChartLegendPositions, ChartLegendSelectModes, type ChartLegendSpec } from '../features/charts/chart-legend';
+import { ChartTitlePositions, ChartTextAlignments, type ChartTitleSpec, type ChartSubtitleSpec } from '../features/charts/chart-titles';
+import { getSlicerItems, readSlicerItemState, readSlicerRecordSelection, readSlicerSelection, type SlicerCreateInput } from '../features/slicer/slicer-engine';
 import { RecordValueType, FilterSelectionMode, isRecordValue, normalizeRecordSelection, type RecordSelection } from '../domain/record-value.ts'
 import { getPivotValuesPosition, normalizePivotValuesPosition, normalizePivotValuePositionInput, PIVOT_VALUE_POSITIONS } from '../features/pivot/services/pivot-values-position.ts'
 import type { PivotValuePosition } from '../domain/model.ts'
@@ -518,8 +404,8 @@ export class FOffice {
     this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.set, { watermark: createSheetWatermark(type, config) })
     return this
   }
-  deleteWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.remove); return this }
-  useWorkbookWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.reset); return this }
+  deleteWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.remove, {}); return this }
+  useWorkbookWatermark(): this { this.studio.executeCommandSync(SHEET_INSTANCE_WATERMARK_COMMANDS.reset, {}); return this }
   setRegion(region: string): void { this.studio.regionalSettings.setRegion(region) }
   setDirection(direction: OfficeDirection): void { this.studio.regionalSettings.setDirection(direction) }
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
@@ -603,15 +489,22 @@ export class FOffice {
 }
 
 export class FWorkbook {
-  private readonly api: OfficeStudio
+  private readonly studio: OfficeStudio
+  private released = false
   readonly id: string
 
   constructor(api: OfficeStudio, id: string) {
-    this.api = api
+    this.studio = api
     this.id = id
   }
 
   getId(): string { return this.id }
+  /** Release this facade; the document remains owned by OfficeStudio. */
+  dispose(): void { this.released = true }
+  private get api(): OfficeStudio {
+    if (this.released) throw new Error('Workbook facade has been disposed')
+    return this.studio
+  }
   getName(): string { return this.model().name }
   getOutputPermissions(): WorkbookOutputPermissions { return this.api.getWorkbookOutputPermissions(this.id) }
   setOutputPermissions(permissions: Partial<WorkbookOutputPermissions>): this { this.api.setWorkbookOutputPermissions(this.id, permissions); return this }
@@ -674,7 +567,14 @@ export class FWorkbook {
   }
   registerRangeTheme(style: RangeThemeStyle): void {
     if (!(style instanceof RangeThemeStyle)) throw new TypeError('请提供 RangeThemeStyle 配置。')
-    this.api.executeCommandSync(SHEET_RANGE_THEME_COMMANDS.register, { unitId: this.id, rangeThemeStyleJson: style.toJson() })
+    const model = this.model(), expectedRevision = this.api.getWorkbookRevision(this.id)
+    const expectedHistoryGeneration = this.api.editor.history.captureSavepoint(this.id).generation, userId = this.api.currentUserId
+    const rangeThemeStyleJson = style.toJson()
+    if (this.api.isDisposed || this.api.getWorkbookModel(this.id) !== model || this.api.getWorkbookRevision(this.id) !== expectedRevision
+      || this.api.editor.history.captureSavepoint(this.id).generation !== expectedHistoryGeneration || this.api.currentUserId !== userId) {
+      throw new Error('工作簿内容或历史已更改，请重新配置范围主题。')
+    }
+    this.api.executeCommandSync(SHEET_RANGE_THEME_COMMANDS.register, { unitId: this.id, rangeThemeStyleJson, expectedRevision, expectedHistoryGeneration })
   }
   unregisterRangeTheme(name: string): void { this.api.executeCommandSync(SHEET_RANGE_THEME_COMMANDS.unregister, { unitId: this.id, themeName: name }) }
   setDefaultStyle(style: SheetStyleInput): this {
@@ -905,6 +805,7 @@ export class FWorksheet {
 
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.id }
+  getWorkbook(): FWorkbook { return new FWorkbook(this.api, this.unitId) }
   getUrl(): string { return `#gid=${encodeURIComponent(this.id)}` }
   getSheetName(): string { return this.sheet().name }
   insertShape(input: SheetShapePublicCreateInput): FSheetShape | FConnectorShape | null {
@@ -1070,7 +971,8 @@ export class FWorksheet {
   private addDimensionOutline(axis: DimensionOutlineAxis, start: number, count: number): this {
     const sheet = this.sheet()
     try {
-      const range = sheetOutlinePublicAddRange(axis, start, count, axis === DimensionOutlineAxis.ROW ? sheet.rowCount : sheet.columnCount)
+      const range = sheetOutlinePublicAddRange(axis, start, count, axis === DimensionOutlineAxis.ROW
+        ? sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT : sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT)
       this.api.executeCommandSync('sheet.command.add-dimension-outline', { unitId: this.unitId, subUnitId: this.id, ...range,
         expectedRevision: this.api.getWorkbookRevision(this.unitId), expectedHistoryGeneration: this.api.editor.history.captureSavepoint(this.unitId).generation,
         expectedUserId: this.api.currentUserId, host: 'api' })
@@ -1101,8 +1003,8 @@ export class FWorksheet {
   getDimensionOutlines(axis?: DimensionOutlineAxis): IDimensionOutline[] {
     const sheet = this.sheet(), outlines = getSheetDimensionOutlines(sheet.outline, sheetOutlineScope(this.workbook(), sheet), axis)
     for (const group of outlines) this.api.assertCanViewRange(this.unitId, this.id, group.axis === 'row'
-      ? { startRow: group.start, endRow: group.end, startCol: 0, endCol: sheet.columnCount - 1 }
-      : { startRow: 0, endRow: sheet.rowCount - 1, startCol: group.start, endCol: group.end })
+      ? { startRow: group.start, endRow: group.end, startCol: 0, endCol: (sheet.columnCount ?? DEFAULT_SHEET_COLUMN_COUNT) - 1 }
+      : { startRow: 0, endRow: (sheet.rowCount ?? DEFAULT_SHEET_ROW_COUNT) - 1, startCol: group.start, endCol: group.end })
     return outlines
   }
   getSparkline(address: string): SparklineSpec | null {
@@ -1394,6 +1296,7 @@ export class FWorksheet {
     && chart.sheetId === this.id && (chart.ownedPivot || chart.pivotTableId)) ? new FSheetPivotChart(this.api, this.unitId, pivotChartId) : null }
   getCharts(): FChart[] { return (this.workbook().charts ?? []).filter((chart) => chart.sheetId === this.id).map((chart) => new FChart(this.api, this.unitId, chart.id)) }
   getChartById(chartId: string): FChart | null { return this.workbook().charts?.some((chart) => chart.id === chartId && chart.sheetId === this.id) ? new FChart(this.api, this.unitId, chartId) : null }
+  getChart(chartId: string): FChart | null { return this.getChartById(chartId) }
   newSlicer(fieldId: string): FSheetSlicerBuilder { return new FSheetSlicerBuilder(this.api, this.unitId, fieldId) }
   newTimeline(fieldId: string): FSheetTimelineBuilder { return new FSheetTimelineBuilder(this.api, this.unitId, fieldId) }
   async insertSlicer(info: ISheetSlicerInfo, context: import('./slicer-command-context.ts').SlicerCommandContext = {}): Promise<FSheetSlicer> {
@@ -2057,7 +1960,12 @@ export class PivotChartConfigBuilder {
   private readonly visual: ChartConfigBuilder
   private source?: PivotChartSourceSpec
   private fields?: PivotChartFieldsConfig
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string, private readonly sheetId: string, type: ChartType) { this.visual = new ChartConfigBuilder(type) }
+  private readonly api: OfficeStudio;
+  private readonly unitId: string;
+  private readonly sheetId: string;
+  constructor(api: OfficeStudio, unitId: string, sheetId: string, type: ChartType) {
+    this.api = api; this.unitId = unitId; this.sheetId = sheetId;
+     this.visual = new ChartConfigBuilder(type) }
   setSource(input: string | FRange | FRangeCoordinates | PivotTableSourceInput): this {
     if (typeof input === 'object' && !(input instanceof FRange) && 'subUnitId' in input) {
       if (input.unitId !== this.unitId) throw new Error('透视图来源必须属于同一工作簿。')
@@ -2100,7 +2008,12 @@ export class PivotChartConfigBuilder {
 
 /** Structured-table filter and sort facade. Numeric filter indices are relative; sort criteria use absolute columns. */
 export class FSheetTable {
-  constructor(private readonly api: OfficeStudio, readonly unitId: string, readonly id: string) {}
+  private readonly api: OfficeStudio;
+  readonly unitId: string;
+  readonly id: string;
+  constructor(api: OfficeStudio, unitId: string, id: string) {
+    this.api = api; this.unitId = unitId; this.id = id;
+    }
   private model(): { workbook: WorkbookModel; sheet: SpreadsheetSheet; table: SheetTableModel } {
     const workbook = this.api.getWorkbookModel(this.unitId)
     if (!workbook) throw new Error('表格工作簿已关闭。')
@@ -2558,19 +2471,6 @@ export class FRange {
     return this
   }
   activate(): this { this.api.setSelection(this.unitId, this.sheetId, this.range); return this }
-
-  private mutateStyle(id: string, label: string, change: (cell: SpreadsheetCell) => void): this {
-    this.mutate(id, label, (model) => {
-      const sheet = this.sheet(model)
-      for (let row = this.range.startRow; row <= this.range.endRow; row++) for (let column = this.range.startColumn; column <= this.range.endColumn; column++) {
-        const key = `${row}:${column}`
-        const cell = sheet.cells[key] ?? createCell(row, column, null)
-        change(cell)
-        sheet.cells[key] = cell
-      }
-    })
-    return this
-  }
 
   private formattedCell(cell: SpreadsheetCell | undefined): string {
     if (!cell) return ''
@@ -3156,7 +3056,12 @@ export class FSheetSlicer {
 export class FSheetTimeline {
   private readonly control: FSheetSlicer
   readonly subUnitId: string
-  constructor(private readonly api: OfficeStudio, readonly unitId: string, readonly id: string) {
+  private readonly api: OfficeStudio;
+  readonly unitId: string;
+  readonly id: string;
+  constructor(api: OfficeStudio, unitId: string, id: string) {
+    this.api = api; this.unitId = unitId; this.id = id;
+    
     this.control = new FSheetSlicer(api, unitId, id)
     this.subUnitId = this.control.getSubUnitId()
   }
@@ -3257,6 +3162,7 @@ export class FSheetTimeline {
 }
 
 export class FDocument {
+  get isDisposed(): boolean { return !this.api.hasDocument(this.id) }
   get regionalSettings() { return this.api.regionalSettings }
   workbenchUiHost() { return this.api.workbenchUiHost(this.id) }
   private readonly api: OfficeStudio

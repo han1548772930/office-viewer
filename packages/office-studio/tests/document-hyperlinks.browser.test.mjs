@@ -6,7 +6,11 @@ import { createServer } from 'vite'
 
 const fixturePath = '/__document-hyperlinks__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -22,7 +26,7 @@ import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/feature
 import { documentStoryParagraphs } from '/packages/office-studio/src/features/document/model/document-story'
 import { createTextMeasurer, caretRect, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => cloneDocsFixtureModel(value)
 const decoded = decodeDocumentBody({
   dataStream: 'Alpha Beta\\rBookmark target\\rHeading target\\r\\n',
   paragraphs: [{ startIndex: 10, paragraphId: 'link-text' }, { startIndex: 26, paragraphId: 'bookmark-target' },
@@ -35,11 +39,11 @@ const initial = normalizeDocument({ ...createBlankDocument(), id: 'hyperlink-bro
   blocks: decoded.content.blocks, metadata: decoded.content.metadata, contentControls: decoded.contentControls })
 initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Header link',
   storyContent: { header: { runs: [createRun('Header ', { bold: true }), createRun('link', { italic: true })],
-    paragraphs: documentStoryParagraphs('Header link') } } } }
+    paragraphs: documentStoryParagraphs('Header link', initial.defaultStyle.paragraph) } } } }
 let studio = new OfficeStudio({ document: initial, currentUserId: 'local-user' })
 studio.activateDocument(initial.id)
 const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(documentApi.value.getModel())
-const dark = ref(false), variant = ref('classic'), visible = ref(true), commands = []
+const dark = ref(false), variant = ref('classic'), visible = ref(true), workbench = ref(), commands = []
 let stopWatching
 function observe() {
   stopWatching?.()
@@ -52,11 +56,17 @@ function replace(next) {
   studio.editor.document.replace(normalizeDocument(next)); model.value = documentApi.value.getModel()
 }
 window.documentHyperlinkFixture = {
-  snapshot: () => copy(model.value), commands: () => [...commands],
+  diagnose: () => { const state = workbench.value.$.setupState; return copy({ modal: state.modalOpen, story: state.currentStoryRange, hyperlink: state.hyperlinkState,
+    host: state.editingHost, target: state.hyperlinkDialog, selection: state.selection, input: documentApi.value.getInputState() }) },
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  snapshot: () => copy(model.value), commands: () => commands.filter(id => id.startsWith('docs.command.')),
   links: (host) => copy(documentHyperlinks(host ? documentModelForBlockHost(model.value, host) : model.value)),
   history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
   select: (start, end = start, blockId = 'link-text') => documentApi.value.setInputSelection(selection(start, end, blockId)),
-  selectStory: (start, end = start) => documentApi.value.setInputSelection(selection(0), { sectionId: 'first', story: 'header', start, end }),
+  selectStory: async (start, end = start) => {
+    while (!window.documentHyperlinkFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))
+    return documentApi.value.setInputSelection(selection(0), { sectionId: 'first', story: 'header', start, end })
+  },
   input: () => copy(documentApi.value.getInputState()),
   add: (target, start = 0, end = 10) => documentApi.value.executeCommand({ id: 'docs.command.add-hyper-link', payload: target }, selection(start, end)),
   publicLink: host => {
@@ -85,7 +95,7 @@ window.documentHyperlinkFixture = {
   show: value => { visible.value = value },
   point: (offset = 1) => {
     const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
-    const layout = layoutDocument(model.value, createTextMeasurer())
+    const layout = workbench.value.$refs.canvasRef.getLayout()
     const transform = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const caret = caretRect(layout, { blockId: 'link-text', offset })
     return { x: bounds.left + transform.x + caret.x + 1, y: bounds.top + transform.y + caret.y + caret.height / 2 }
@@ -99,39 +109,39 @@ window.documentHyperlinkFixture = {
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, {
-    key: 'editor', modelValue: model.value, documentApi: documentApi.value, ribbonVariant: variant.value,
+    ref: workbench, key: 'editor', modelValue: model.value, documentApi: documentApi.value, ribbonVariant: variant.value,
     canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo,
     'onUpdate:modelValue': value => { model.value = value },
     onUndo: () => documentApi.value.undo(), onRedo: () => documentApi.value.redo(),
   }) : h('div', { key: 'away' }, '工作台暂时隐藏') }),
 }) })
-app.mount('#app')
+app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { stopWatching(); app.unmount(); studio.dispose() }, { once: true })
 </script></body></html>`
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-hyperlinks-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(bridge()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const bridge = () => page.getByLabel('文档文字输入', { exact: true })
@@ -141,7 +151,7 @@ const snapshot = () => page.evaluate(() => window.documentHyperlinkFixture.snaps
 const history = () => page.evaluate(() => window.documentHyperlinkFixture.history())
 const authoredRuns = model => model.blocks[0].runs.map(({ id, text, bold, italic, underline, color, fontFamily, fontSize }) => ({ id, text, bold, italic, underline, color, fontFamily, fontSize }))
 async function linkButton() {
-  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
   const selector = '[data-ribbon-item="doc-link"]'
   const visible = page.locator('.ribbon-visible-groups ' + selector + ', .ribbon-grid-group:not(.is-hidden) ' + selector)
   if (await visible.count()) return visible.getByRole('button')
@@ -154,7 +164,7 @@ async function openByShortcut() {
 }
 async function submit(target) {
   await dialog().getByRole('textbox', { name: '链接地址', exact: true }).fill(target)
-  await dialog().getByRole('button', { name: '应用', exact: true }).click()
+  await dialog().getByRole('button', { name: /^应\s*用$/ }).click()
 }
 
 for (const variant of ['classic', 'grid']) test(`${variant} toolbar and Ctrl+K edit one real hyperlink with history, style preservation and reopen`, async () => {
@@ -180,10 +190,10 @@ for (const variant of ['classic', 'grid']) test(`${variant} toolbar and Ctrl+K e
   await openByShortcut(); await dialog().getByRole('button', { name: '移除链接', exact: true }).click()
   await expect(dialog()).toBeHidden(); await expect(bridge()).toBeFocused()
   assert.deepEqual(await links(), []); assert.deepEqual(authoredRuns(await snapshot()), original)
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(links).toHaveLength(1)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(links).toEqual([])
   assert.deepEqual(await page.evaluate(() => window.documentHyperlinkFixture.commands()), [
     'docs.command.add-hyper-link', 'docs.command.update-hyper-link', 'docs.command.delete-hyper-link',
@@ -199,7 +209,7 @@ test('an edited label replaces the full entity and keeps a single undo transacti
   assert.equal((await links())[0].label, '新显示文字😀')
   assert.equal((await snapshot()).blocks[0].runs.map(run => run.text).join(''), '新显示文字😀')
   assert.deepEqual(await history(), { undo: 2, redo: 0 })
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   assert.equal((await links())[0].label, 'Alpha Beta'); assert.equal((await links())[0].target, 'https://example.org')
 })
 
@@ -212,12 +222,13 @@ test('blank and unsafe targets and missing anchors leave the popup and the docum
     await expect(dialog()).toBeVisible(); await expect(dialog().getByRole('alert')).toBeVisible()
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), { undo: 0, redo: 0 })
   }
-  await dialog().getByRole('button', { name: '取消', exact: true }).click()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(bridge()).toBeFocused()
 })
 
 for (const target of ['#bookmark-alias', '#heading-alias']) test(`${target} navigates to the retained public target without creating an external page`, async () => {
   await page.evaluate(value => { window.documentHyperlinkFixture.add(value); window.documentHyperlinkFixture.select(2) }, target)
+  await page.waitForFunction(() => window.documentHyperlinkFixture.ready())
   const before = await history(), pages = page.context().pages().length
   const point = await page.evaluate(() => window.documentHyperlinkFixture.point())
   await page.keyboard.down('Control'); await page.mouse.click(point.x, point.y); await page.keyboard.up('Control')
@@ -229,6 +240,7 @@ for (const target of ['#bookmark-alias', '#heading-alias']) test(`${target} navi
 
 test('an external Canvas link opens a real browser page through the shared operation', async () => {
   await page.evaluate(target => window.documentHyperlinkFixture.add(target), baseURL)
+  await page.waitForFunction(() => window.documentHyperlinkFixture.ready())
   const before = await history(), point = await page.evaluate(() => window.documentHyperlinkFixture.point())
   const opened = page.waitForEvent('popup')
   await page.keyboard.down('Control'); await page.mouse.click(point.x, point.y); await page.keyboard.up('Control')
@@ -268,7 +280,9 @@ test('legacy header links use the existing host and survive a real snapshot reop
   await page.evaluate(() => window.documentHyperlinkFixture.selectStory(0, 11))
   await page.getByLabel('编辑页眉', { exact: true }).focus()
   await page.getByLabel('编辑页眉', { exact: true }).press('Control+k')
-  await expect(dialog()).toBeVisible(); await submit('header.example.org')
+  try { await expect(dialog()).toBeVisible() }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => window.documentHyperlinkFixture.diagnose()))) }
+  await submit('header.example.org')
   await expect(dialog()).toBeHidden()
   const host = { kind: 'story', sectionId: 'first', story: 'header' }
   const headerLinks = () => page.evaluate(value => window.documentHyperlinkFixture.links(value), host)
@@ -286,7 +300,7 @@ test('link forms follow the theme and synthetic composition blocks confirmation 
   await expect.poll(() => dialog().locator('.ant-modal-container').evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
   const input = dialog().getByRole('textbox', { name: '链接地址', exact: true })
   await input.fill('example.org'); await input.dispatchEvent('compositionstart')
-  await expect(dialog().getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(dialog().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
   await input.press('Escape'); await expect(dialog()).toBeVisible()
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   await input.dispatchEvent('compositionend'); await input.press('Enter')
@@ -297,10 +311,10 @@ for (const variant of [
   { layout: 'classic', dark: false, field: '链接地址' },
   { layout: 'grid', dark: true, field: '显示文字' },
 ]) test(`${variant.layout} delayed link opens preserve a composing ${variant.field} and its body target`, async () => {
-  await page.evaluate(value => {
+  await page.evaluate(async value => {
     window.documentHyperlinkFixture.appearance(value.dark, value.layout)
     window.documentHyperlinkFixture.add('example.org')
-    window.documentHyperlinkFixture.selectStory(0, 11)
+    await window.documentHyperlinkFixture.selectStory(0, 11)
   }, variant)
   await page.getByLabel('编辑页眉', { exact: true }).focus()
   await page.getByLabel('编辑页眉', { exact: true }).press('Control+k')
@@ -318,7 +332,7 @@ for (const variant of [
   await address.fill('draft.example.org'); await label.fill('Draft label 😀')
   const input = dialog().getByRole('textbox', { name: variant.field, exact: true })
   await input.focus(); await input.dispatchEvent('compositionstart')
-  await expect(dialog().getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(dialog().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
   const before = await snapshot(), inputState = await page.evaluate(() => window.documentHyperlinkFixture.input())
   const headerLink = (await page.evaluate(host => window.documentHyperlinkFixture.links(host), host))[0]
   const count = await history(), commands = await page.evaluate(() => window.documentHyperlinkFixture.commands())
@@ -332,25 +346,25 @@ for (const variant of [
     await page.evaluate(request => window.documentHyperlinkFixture.operation(request.id, request.params), operation)
     await expect(dialog()).toBeVisible(); await expect(address).toHaveValue('draft.example.org')
     await expect(label).toHaveValue('Draft label 😀'); await expect(input).toBeFocused(); await expect(input).toBeEnabled()
-    await expect(dialog().getByRole('button', { name: '应用', exact: true })).toBeDisabled()
-    await expect(dialog().getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+    await expect(dialog().getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+    await expect(dialog().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), count)
     assert.deepEqual(await page.evaluate(() => window.documentHyperlinkFixture.input()), inputState)
     assert.deepEqual(await page.evaluate(() => window.documentHyperlinkFixture.commands()), commands)
   }
   await input.dispatchEvent('compositionend')
-  await expect(dialog().getByRole('button', { name: '应用', exact: true })).toBeEnabled()
-  await dialog().getByRole('button', { name: '应用', exact: true }).click()
+  await expect(dialog().getByRole('button', { name: /^应\s*用$/ })).toBeEnabled()
+  await dialog().getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(dialog()).toBeHidden(); await expect(bridge()).toBeFocused()
   assert.equal((await links())[0].id, requests.body.linkId)
   assert.equal((await links())[0].target, 'https://draft.example.org')
   assert.equal((await links())[0].label, 'Draft label 😀')
   assert.deepEqual((await page.evaluate(host => window.documentHyperlinkFixture.links(host), host))[0], headerLink)
   assert.deepEqual(await history(), { undo: 3, redo: 0 })
-  await page.getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(snapshot).toEqual(before)
-  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await page.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(async () => (await links())[0].label).toBe('Draft label 😀')
   assert.deepEqual(await history(), { undo: 3, redo: 0 })
   await page.evaluate(() => window.documentHyperlinkFixture.saveReopen())
@@ -441,12 +455,11 @@ test('public header segment edit activates its real host from a body caret and p
 })
 
 test('Canvas Ctrl click rejects a link whose actual source paragraph denies View', async () => {
-  await page.evaluate(() => {
-    window.documentHyperlinkFixture.add('#bookmark-alias')
-    window.documentHyperlinkFixture.denyView(); window.documentHyperlinkFixture.select(2)
-  })
-  const before = await snapshot(), input = await page.evaluate(() => window.documentHyperlinkFixture.input()), count = await history()
+  await page.evaluate(() => window.documentHyperlinkFixture.add('#bookmark-alias'))
+  await page.waitForFunction(() => window.documentHyperlinkFixture.ready())
   const point = await page.evaluate(() => window.documentHyperlinkFixture.point())
+  await page.evaluate(() => { window.documentHyperlinkFixture.denyView(); window.documentHyperlinkFixture.select(2) })
+  const before = await snapshot(), input = await page.evaluate(() => window.documentHyperlinkFixture.input()), count = await history()
   await page.keyboard.down('Control'); await page.mouse.click(point.x, point.y); await page.keyboard.up('Control')
   assert.deepEqual(await page.evaluate(() => window.documentHyperlinkFixture.input()), input)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), count)

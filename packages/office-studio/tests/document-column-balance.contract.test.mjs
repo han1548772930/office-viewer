@@ -9,7 +9,7 @@ import { balanceDocumentSection } from '../src/features/document/layout/document
 import { caretRect, hitTestDocument, layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { insertDocumentNote, updateDocumentNote } from '../src/features/document/notes/document-notes.ts'
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const measurer = { measure: text => [...text].length * 10 }
 function paragraph(id, text) {
   const block = { ...createParagraph(text), id }

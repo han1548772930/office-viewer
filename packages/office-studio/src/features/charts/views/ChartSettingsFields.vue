@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, useId, watch } from 'vue'
 import { Alert, Collapse, CollapsePanel, FormItem, Input, Select } from 'antdv-next'
 import type { ChartConfig, ChartData } from '../chart-engine'
 import { chartDataHint, chartTypeSelectOptions, isChartType, resolveChartType, supportsChartErrorDirection, supportsChartStatistics } from '../chart-catalog'
@@ -39,6 +39,7 @@ import { chartEditPanelCapabilities, type ChartEditPanelNavigation, type ChartEd
 
 const props = defineProps<{ draft: ChartSettingsDraft; sheets?: ChartSettingsSourceSheet[]; hostSheetId?: string; data?: ChartData; projection?: ChartSettingsProjection; date1904?: boolean; lockedSource?: boolean; active?: boolean; sessionKey?: number | string; panelTab?: ChartEditPanelTab; navigation?: ChartEditPanelNavigation; navigationKey?: number; navigationReady?: boolean; navigationCurrent?: () => boolean; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:draft': [value: ChartSettingsDraft]; 'resource-loading': [value: boolean] }>()
+const fieldId = `chart-settings-${useId()}`
 const config = computed(() => props.draft.config), descriptor = computed(() => resolveChartType(config.value.type))
 const sourceSheetId = computed(() => config.value.source.sheetId ?? props.hostSheetId)
 const sourceSheet = computed(() => props.sheets?.find(sheet => sheet.id === sourceSheetId.value))
@@ -62,7 +63,10 @@ const fields = computed<ChartSettingsField[]>(() => {
   return sourceFields ? sourceFields.map((label, value) => ({ label: label || `字段 ${value + 1}`, value })) : chartDraftFields(props.draft, sourceSheet.value)
 })
 const categories = computed(() => projection.value.data?.categories ?? [])
-const relationFormat = computed(() => chartRelationSourceFormat(config.value, projection.value.source ?? projection.value.data))
+const relationFormat = computed(() => {
+  const data = projection.value.data
+  return chartRelationSourceFormat(config.value, projection.value.source ?? (data?.fields && data.records ? { fields: data.fields, records: data.records } : undefined))
+})
 const pointCategories = computed(() => {
   if (descriptor.value.family === 'histogram') return chartHistogramCategories(projection.value.statistics?.histogram)
   if (descriptor.value.family === 'pareto') {
@@ -217,7 +221,7 @@ function chartType(value: unknown): void { if (isChartType(value)) change(conver
 
 <template>
   <div ref="root" class="chart-settings-fields" :data-chart-route-tab="panelTab" :data-chart-route-section="navigation?.route.section" @compositionstart.capture="compositionStart" @compositionend.capture="composing = false">
-    <FormItem label="图表类型"><Select :value="descriptor.value" :options="typeOptions" show-search option-filter-prop="label" aria-label="图表类型" :disabled="disabled" @update:value="chartType" /></FormItem>
+    <FormItem label="图表类型" :html-for="`${fieldId}-type`"><Select :id="`${fieldId}-type`" :value="descriptor.value" :options="typeOptions" show-search option-filter-prop="label" aria-label="图表类型" :disabled="disabled" @update:value="chartType" /></FormItem>
     <Alert type="info" :message="chartDataHint(config.type)" show-icon />
     <Alert v-if="projection.error" type="warning" :message="projection.error" show-icon />
     <Alert v-if="namedBindingError" type="warning" :message="namedBindingError" show-icon />
@@ -226,9 +230,9 @@ function chartType(value: unknown): void { if (isChartType(value)) change(conver
     <Collapse :active-key="openPanels" @update:active-key="openPanels = collapseKeys($event)">
       <CollapsePanel v-if="visiblePanel('data')" key="data" header="数据源与字段">
         <div data-chart-settings-group="data">
-        <FormItem v-if="sheets?.length" label="数据所在工作表"><Select :value="sourceSheetId" :options="sheets.map(sheet => ({ value: sheet.id, label: sheet.name }))" aria-label="图表数据工作表" :disabled="sourceLocked || disabled" @update:value="sourceSheetChange" /></FormItem>
-        <FormItem label="数据区域" data-chart-source-range><Input :value="draft.sourceText" placeholder="A1:C4" aria-label="图表数据区域" :disabled="sourceLocked || disabled" @update:value="sourceText" /></FormItem>
-        <FormItem label="系列方向"><Select :value="config.source.orientation" :options="[{ value: 'columns', label: '按列，首行为字段名' }, { value: 'rows', label: '按行，首列为字段名' }]" aria-label="图表系列方向" :disabled="sourceLocked || disabled" @update:value="orientation" /></FormItem>
+        <FormItem v-if="sheets?.length" label="图表数据工作表" :html-for="`${fieldId}-sheet`"><Select :id="`${fieldId}-sheet`" :value="sourceSheetId" :options="sheets.map(sheet => ({ value: sheet.id, label: sheet.name }))" aria-label="图表数据工作表" :disabled="sourceLocked || disabled" @update:value="sourceSheetChange" /></FormItem>
+        <FormItem label="图表数据区域" :html-for="`${fieldId}-range`" data-chart-source-range><Input :id="`${fieldId}-range`" :value="draft.sourceText" placeholder="A1:C4" aria-label="图表数据区域" :disabled="sourceLocked || disabled" @update:value="sourceText" /></FormItem>
+        <FormItem label="图表系列方向" :html-for="`${fieldId}-orientation`"><Select :id="`${fieldId}-orientation`" :value="config.source.orientation" :options="[{ value: 'columns', label: '按列，首行为字段名' }, { value: 'rows', label: '按行，首列为字段名' }]" aria-label="图表系列方向" :disabled="sourceLocked || disabled" @update:value="orientation" /></FormItem>
         <ChartHierarchyMappingFields v-if="descriptor.dataShape === 'hierarchy'" :config="config" :fields="fields" :numeric-fields="numericFields" :field-count="fieldCount" :disabled="disabled" @update:config="change" />
         <ChartChordMappingFields v-else-if="config.type === 'chord'" :config="config" :fields="fields" :numeric-fields="numericFields" :field-count="fieldCount" :disabled="disabled" @update:config="change" />
         <ChartOptionFields v-else :config="config" :controls="chartDataMappingControls(config, fieldCount, projection.data, projection.source)" :fields="fields" :field-count="fieldCount" :disabled="disabled" @update:config="change" />

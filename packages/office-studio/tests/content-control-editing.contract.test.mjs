@@ -17,7 +17,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const blockText = block => block.runs.map(run => run.text).join('')
 const bodyText = model => model.blocks.map(blockText).join('\n')
 const info = (model, id = 'control') => model.contentControls.find(control => control.id === id)
@@ -120,7 +120,7 @@ test('temporary ancestors reparent surviving descendants to the nearest retained
 })
 
 test('a locked ancestor rejects explicit child values before either text or wrapper state is published', () => {
-  const model = fixture('abcd'); add(model, { id: 'parent', type: 'group' })
+  const model = fixture('abcd'); add(model, { id: 'parent', type: 'richText' })
   add(model, { value: 'bc', startOffset: 1, endOffset: 3, parentId: 'parent', temporary: true })
   info(model, 'parent').lock = 'contentLocked'; const before = copy(model)
   assert.throws(() => controls.setDocumentContentControlValue(model, 'control', 'XX'), /locked|锁定/)
@@ -311,11 +311,13 @@ test('inside affinity includes coincident ancestors and rejects stale identities
     assert.deepEqual(candidate, before)
   }
   for (const planner of ['block', 'body']) {
-    const locked = copy(source); info(locked, 'parent').lock = 'contentLocked'; const before = copy(locked)
+    const locked = copy(source); info(locked, 'parent').type = 'richText'; info(locked, 'parent').lock = 'contentLocked'; const before = copy(locked)
+    if (planner === 'body') locked.blocks[0].runs = [modelUtils.createRun('AXB')]
+    const unchanged = copy(locked)
     assert.throws(() => planner === 'block'
       ? controls.transformContentControlsForBlockEdit(locked, 'p', 1, 1, 1, undefined, false, { activeControlId: 'control' })
-      : controls.transformContentControlsForBodyRangeEdit(locked, fields.documentTextFieldParagraphs(before), 1, 1, 1, false, { activeControlId: 'control' }), /locked|锁定/)
-    assert.deepEqual(locked, before)
+      : controls.transformContentControlsForBodyRangeEdit(locked, fields.documentTextFieldParagraphs(before), 1, 1, 1, false, { activeControlId: 'control', sourceModel: before }), /locked|锁定/)
+    assert.deepEqual(locked, unchanged)
   }
 })
 
@@ -331,7 +333,9 @@ function hostedFixture() {
   model.sectionHeaderFooters = { first: { header: 'HEAD', footer: 'FOOT', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
     differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
     storyContent: { header: storyContent('header-p', 'HEAD'), footer: storyContent('footer-p', 'FOOT') } } }
-  model.footnotes = { note: { id: 'note', text: 'NOTE', referenceBlockId: 'p', referenceRunId: model.blocks[0].runs[0].id, content: storyContent('note-p', 'NOTE') } }
+  const noteReference = modelUtils.createRun('1', { metadata: { note: { type: 'footnote', noteId: 'note' } } })
+  model.blocks[0].runs.push(noteReference)
+  model.footnotes = { note: { id: 'note', text: 'NOTE', referenceBlockId: 'p', referenceRunId: noteReference.id, content: storyContent('note-p', 'NOTE') } }
   for (const [id, blockId, value] of [['body', 'p', 'BODY'], ['cell', 'cell-p', 'CELL'], ['header', 'header-p', 'HEAD'], ['footer', 'footer-p', 'FOOT'], ['note', 'note-p', 'NOTE']]) {
     add(model, { id, blockId, startOffset: 0, endOffset: 4, value, dataBinding: { dirty: false } })
   }
@@ -412,6 +416,7 @@ test('value replacement preserves boundary note entities exactly once and does n
   model.blocks[0].runs = [{ ...copy(original), id: 'prefix', text: 'A' }, { ...copy(original), id: 'note', text: '', metadata: { noteReference: { id: 'note-1' } } },
     { ...copy(original), id: 'selected', text: 'BC' }, { ...copy(original), id: 'end-field', text: '', metadata: { fieldEntity: 'retain' } },
     { ...copy(original), id: 'suffix', text: 'D' }]
+  Object.assign(info(model), { startNoteReferenceCount: 1, endNoteReferenceCount: 1 })
   controls.setDocumentContentControlValue(model, 'control', 'XYZ')
   assert.equal(bodyText(model), 'AXYZD'); assert.equal(model.blocks[0].runs.filter(run => run.id === 'note').length, 1)
   assert.equal(model.blocks[0].runs.filter(run => run.id === 'end-field').length, 1)

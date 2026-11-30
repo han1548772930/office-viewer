@@ -10,15 +10,15 @@ const fixturePath = '/__sheet-watermark-test__'
 let server, browser, page, url, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/sheet-watermark.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'sheet-watermark-fixture', configureServer(vite) {
+  server = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-drawing/sheet-watermark-workbench', plugins: [vue(), { name: 'sheet-watermark-fixture', configureServer(vite) {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
-  } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  } }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture server port')
   url = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
@@ -31,13 +31,13 @@ const dialog = () => page.getByRole('dialog', { name: '工作簿水印', exact: 
 const author = () => page.evaluate(() => window.sheetWatermarkFixture.author())
 const history = () => page.evaluate(() => window.sheetWatermarkFixture.history())
 async function open() { await page.evaluate(() => window.sheetWatermarkFixture.open()); await expect(dialog()).toBeVisible() }
-async function type(value) { await dialog().getByLabel('水印类型', { exact: true }).click(); await page.getByRole('option', { name: value, exact: true }).click() }
+async function type(value) { await dialog().getByRole('combobox', { name: '水印类型', exact: true }).click(); await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: value }).click() }
 
 test('the actual Ant text editor commits once, supports undo/redo and reopens the author configuration', async () => {
   const cells = await page.evaluate(() => window.sheetWatermarkFixture.cells()); await open()
   await dialog().getByRole('textbox', { name: '水印文字', exact: true }).fill('编辑后的中文😀')
   await dialog().getByRole('spinbutton', { name: '水印旋转角度', exact: true }).fill('-30')
-  await dialog().getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog()).toBeHidden()
+  await dialog().getByRole('button', { name: /^应\s*用$/u, exact: true }).click(); await expect(dialog()).toBeHidden()
   assert.equal((await author()).config.text.content, '编辑后的中文😀'); assert.equal((await author()).config.text.rotate, -30)
   assert.equal((await history()).undo, 1); assert.deepEqual(await page.evaluate(() => window.sheetWatermarkFixture.cells()), cells)
   await page.evaluate(() => window.sheetWatermarkFixture.undo()); assert.equal((await author()).config.text.content, 'Initial author')
@@ -52,7 +52,7 @@ test('real Ant Upload prepares PNG bytes and ratio without changing cells or add
   await dialog().locator('input[type=file]').setInputFiles({ name: 'actual-watermark.png', mimeType: 'image/png', buffer: Buffer.from(png.split(',')[1], 'base64') })
   await expect(dialog().getByRole('textbox', { name: '水印图片地址', exact: true })).toHaveValue('actual-watermark.png')
   assert.equal((await history()).undo, 0)
-  await dialog().getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog()).toBeHidden()
+  await dialog().getByRole('button', { name: /^应\s*用$/u, exact: true }).click(); await expect(dialog()).toBeHidden()
   const result = await author(); assert.equal(result.type, 'image'); assert.equal(result.config.image.resource.source, png)
   assert.equal(result.config.image.resource.width, 1); assert.equal(result.config.image.originRatio, 1); assert.equal((await history()).undo, 1)
   assert.equal(result.config.image.maintainAspectRatio, false); assert.equal(result.config.image.height, 77)
@@ -60,7 +60,7 @@ test('real Ant Upload prepares PNG bytes and ratio without changing cells or add
 
 test('optional user context supplies only the selected fields to both author preview and runtime raster', async () => {
   await open(); await type('当前用户信息'); await dialog().getByRole('checkbox', { name: '邮箱', exact: true }).check()
-  await dialog().getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog()).toBeHidden()
+  await dialog().getByRole('button', { name: /^应\s*用$/u, exact: true }).click(); await expect(dialog()).toBeHidden()
   assert.equal(await page.evaluate(() => window.sheetWatermarkFixture.renderedUser()), '测试者 author@example.test ')
   assert.equal((await author()).config.userInfo.name, true); assert.equal((await author()).config.userInfo.email, true)
   assert.equal(JSON.stringify(await author()).includes('author@example.test'), false)
@@ -68,13 +68,13 @@ test('optional user context supplies only the selected fields to both author pre
 
 test('live tokens, no-change apply and cancel preserve author/history and restore canvas focus', async () => {
   const before = await author(); await open()
-  const light = await dialog().locator('.ant-modal-content').evaluate(element => getComputedStyle(element).backgroundColor)
+  const light = await dialog().locator('.ant-modal-container').evaluate(element => getComputedStyle(element).backgroundColor)
   await page.evaluate(() => window.sheetWatermarkFixture.appearance(true, 'grid'))
-  await page.waitForFunction(previous => getComputedStyle(document.querySelector('.ant-modal-content')).backgroundColor !== previous, light)
-  await dialog().getByRole('button', { name: '应用', exact: true }).click(); await expect(dialog()).toBeHidden()
+  await page.waitForFunction(previous => getComputedStyle(document.querySelector('.ant-modal-container')).backgroundColor !== previous, light)
+  await dialog().getByRole('button', { name: /^应\s*用$/u, exact: true }).click(); await expect(dialog()).toBeHidden()
   await expect(page.locator('.spreadsheet-canvas')).toBeFocused(); assert.deepEqual(await author(), before); assert.equal((await history()).undo, 0)
   await open(); await dialog().getByRole('textbox', { name: '水印文字', exact: true }).fill('Unpublished')
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); await expect(dialog()).toBeHidden()
+  await dialog().getByRole('button', { name: /^取\s*消$/u, exact: true }).click(); await expect(dialog()).toBeHidden()
   await expect(page.locator('.spreadsheet-canvas')).toBeFocused(); assert.deepEqual(await author(), before)
 })
 
@@ -82,8 +82,8 @@ test('synthetic composition blocks modal apply/Escape and a later close retains 
   const before = await author(), cells = await page.evaluate(() => window.sheetWatermarkFixture.cells()); await open()
   const input = dialog().getByRole('textbox', { name: '水印文字', exact: true })
   await input.dispatchEvent('compositionstart', { data: '拼' }); await input.fill('尚在组合输入')
-  await expect(dialog().getByRole('button', { name: '应用', exact: true })).toBeDisabled(); await page.keyboard.press('Escape'); await expect(dialog()).toBeVisible()
-  await input.dispatchEvent('compositionend', { data: '拼' }); await dialog().getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog().getByRole('button', { name: /^应\s*用$/u, exact: true })).toBeDisabled(); await page.keyboard.press('Escape'); await expect(dialog()).toBeVisible()
+  await input.dispatchEvent('compositionend', { data: '拼' }); await dialog().getByRole('button', { name: /^取\s*消$/u, exact: true }).click()
   assert.deepEqual(await author(), before); assert.deepEqual(await page.evaluate(() => window.sheetWatermarkFixture.cells()), cells)
 })
 
@@ -92,7 +92,7 @@ test('an explicit hidden instance keeps author data and the dialog reset delegat
   await open(); await expect(dialog().getByText('当前画布由全局水印设置控制。使用工作簿水印后可查看此处的修改。')).toBeVisible()
   await dialog().getByRole('button', { name: '使用工作簿水印', exact: true }).click()
   assert.deepEqual(await page.evaluate(() => window.sheetWatermarkFixture.effective()), before); assert.equal((await history()).undo, 0)
-  await dialog().getByRole('button', { name: '取消', exact: true }).click(); assert.deepEqual(await author(), before)
+  await dialog().getByRole('button', { name: /^取\s*消$/u, exact: true }).click(); assert.deepEqual(await author(), before)
 })
 
 test('sheet navigation discards an old modal draft without applying it to either sheet', async () => {

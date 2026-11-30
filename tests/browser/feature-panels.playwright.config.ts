@@ -23,6 +23,7 @@ export default defineConfig({
     trace: { mode: 'retain-on-failure', screenshots: false, snapshots: true, sources: false },
   },
   webServer: {
+    env: { OFFICE_BROWSER_TEST: '1' },
     command: 'pnpm --filter @office-studio/workbench dev --host 127.0.0.1 --port 4197 --strictPort',
     url: 'http://127.0.0.1:4197/',
     reuseExistingServer: !process.env.CI,

@@ -75,8 +75,8 @@ test('every hierarchy node resolves the same point color, opacity and border in 
     const model = chart(type, { options: { series: { 1: { dataPoints: { 2: { color: 'magenta', fillOpacity: 0.4, border: { color: 'navy', width: 3 } } } } } } })
     const source = { categories: ['Small', 'Large'], hierarchy: nodes, series: [{ field: 1, name: 'Weight', values: [1, 9] }] }
     const leaf = option(source, model).series[0].data.find(node => node.name === 'Large').children[0]
-    assert.equal(color.normalizeChartColor(leaf.itemStyle.color), 'rgba(255, 0, 255, 1)')
-    assert.equal(leaf.itemStyle.opacity, 0.4)
+    assert.equal(color.normalizeChartColor(leaf.itemStyle.color), type === 'treemap' ? 'rgba(255, 0, 255, 0.4)' : 'rgba(255, 0, 255, 1)')
+    assert.equal(leaf.itemStyle.opacity, type === 'treemap' ? 1 : 0.4)
     assert.equal(leaf.itemStyle.borderWidth, 3)
     assert.ok(commands(source, model).some(command => (command.kind === 'rect' || command.kind === 'polygon') && command.fill === 'rgba(255, 0, 255, 0.4)'))
   }
@@ -84,7 +84,7 @@ test('every hierarchy node resolves the same point color, opacity and border in 
 
 test('single-ended gauge, chord and word-cloud parameters validate against effective defaults', () => {
   for (const invalid of [{ gauge: { min: 100 } }, { gauge: { max: 0 } }, { gauge: { ranges: [{ from: -1, to: 20, color: 'red' }] } },
-    { chord: { innerRadiusRatio: 0.9 } }, { chord: { outerRadiusRatio: 0.6 } }, { wordCloud: { minFontSize: 60 } }, { wordCloud: { maxFontSize: 5 } }]) assert.throws(() => options.cloneChartOptions(invalid), RangeError)
+    { chord: { innerRadiusRatio: 0.9 } }, { chord: { outerRadiusRatio: 0.5 } }, { wordCloud: { minFontSize: 60 } }, { wordCloud: { maxFontSize: 5 } }]) assert.throws(() => options.cloneChartOptions(invalid), RangeError)
   assert.doesNotThrow(() => options.cloneChartOptions({ gauge: { min: -10 }, chord: { innerRadiusRatio: 0.5 }, wordCloud: { minFontSize: 8 } }))
 })
 
@@ -374,7 +374,7 @@ test('public compound-pie anchors use actual sectors and secondary bar centers, 
     near(point.x, bar.rect.x + bar.rect.width / 2); near(point.y, bar.rect.y + bar.rect.height / 2)
   }
   assert.equal(geometry.categories[3], '其他')
-  assert.equal(geometry.series[0].points.find(point => point.categoryIndex === 3).value, 50)
+  near(geometry.series[0].points.find(point => point.categoryIndex === 3).value, 50)
 })
 
 test('funnel sorting retains source point indices and ends at a finite zero-width tip', () => {
@@ -717,7 +717,7 @@ test('Gauge settings resolve implicit single-field roles and preserve explicit l
 
 test('Gauge draft preset and reset actions reach model updates while retaining mapping and other chart configuration', () => {
   const records = { fields: ['Name', 'Value'], records: [['A', 10], ['B', 20], ['C', 30]] }, workbook = { id: 'workbook', sheets: [{ id: 'sheet', name: 'Host', cells: {}, rowCount: 4, columnCount: 2 }] }
-  const model = engine.createChart(workbook, 'sheet', chart('gauge', { options: { mapping: { gauge: { valueIndex: 1, labelIndex: 0 } }, appearance: { background: 'navy' }, gauge: { mode: 'classic' } } }), 'gauge-draft', records)
+  const model = engine.createChart(workbook, 'sheet', chart('gauge', { source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } }, options: { mapping: { gauge: { valueIndex: 1, labelIndex: 0 } }, appearance: { background: 'navy' }, gauge: { mode: 'classic' } } }), 'gauge-draft', records)
   const draft = drafts.createChartSettingsDraft(model)
   gaugeControls.applyChartGaugePreset(draft.config, 'progress')
   engine.updateChart(workbook, model, drafts.chartSettingsPatch(draft), records)
@@ -751,7 +751,7 @@ test('Gauge ranges leave uncovered scale portions in the axis color and pointer 
 })
 
 test('horizontal series controls bind the top value axis and retain its authored axis title', () => {
-  const model = chart('bar', { options: { rightYAxis: { scaleType: 'linear', title: 'Top values' } } })
+  const model = chart('bar-horizontal', { options: { rightYAxis: { scaleType: 'linear', title: 'Top values' } } })
   const field = controls.chartSeriesControls(undefined, false, true, true).find(control => control.key === 'allSeriesStyle.rightAxis')
   assert.equal(field.label, '使用顶部数值轴')
   field.write(model, true)

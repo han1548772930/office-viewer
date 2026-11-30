@@ -112,7 +112,7 @@ const SETTINGS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
 const EMU_PER_PIXEL: f64 = 9_525.0;
 const TWIPS_PER_PIXEL: f64 = 15.0;
-const CONTENT_NAMESPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
+const CONTENT_NAMESPACES: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:ov="urn:office-studio:document-tables:1" xmlns:officeNote="urn:office-studio:document-notes:1" xmlns:officeNoteMc="http://schemas.openxmlformats.org/markup-compatibility/2006" officeNoteMc:Ignorable="ov officeNote""#;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum NoteKind {
@@ -1803,7 +1803,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         let value=tab_default.as_i64().filter(|value|(1..=31680).contains(value)).ok_or_else(||ExportError::invalid("DOCX default tab stop must be an integer between 1 and 31680 twips"))?;
         format!("<w:defaultTabStop w:val=\"{value}\"/>")
     };
-    if has_different_odd_even || has_story_fields || has_text_fields || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
+    let has_sequence_fields = context.sequences.paragraphs.values().any(|paragraph| paragraph.sequence) || !context.preserved_markers.paragraphs.is_empty();
+    if has_different_odd_even || has_story_fields || has_text_fields || has_sequence_fields || !notes.footnotes.is_empty() || !notes.endnotes.is_empty() || !get(&model, "noteSettings").is_null() || !tab_settings.is_empty() {
         let notes_settings = note_writer::document_properties(get(&model, "noteSettings"), &notes)?;
         context
             .package
@@ -1861,7 +1862,7 @@ fn document_xml_with_headers(
     header_footer_refs: Option<&SectionHeaderFooterRefs>,
 ) -> String {
     format!(
-        "{}<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>{body}{}</w:body></w:document>",
+        "{}<w:document {CONTENT_NAMESPACES}><w:body>{body}{}</w:body></w:document>",
         xml::DECL,
         section_properties_with_headers(page, None, header_footer_refs)
     )
@@ -2322,6 +2323,7 @@ fn xml_attribute(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use super::source_xml;
 
     use crate::opc::Package;
 
@@ -2516,7 +2518,7 @@ mod tests {
             .iter()
             .map(|break_type| {
                 json!({
-                    "type": "sectionBreak",
+                    "id": format!("section-{break_type}"), "type": "sectionBreak",
                     "sectionBreak": { "type": break_type },
                     "runs": []
                 })
@@ -2587,8 +2589,10 @@ mod tests {
         assert!(document.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr>"));
         assert!(numbering.contains("w:abstractNumId=\"2\""));
         assert!(numbering.contains("w:abstractNumId=\"3\""));
-        assert!(numbering.contains("w:lvlText w:val=\"&#x2610;\""));
-        assert!(numbering.contains("w:lvlText w:val=\"&#x2611;\""));
+        let numbering_tree = office_io_common::chart_xml::parse(&numbering).unwrap();
+        for symbol in ["\u{2610}", "\u{2611}"] {
+            assert!(numbering_tree.descendants("lvlText").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "val") == Some(symbol)));
+        }
         assert!(numbering.contains("w:ascii=\"Segoe UI Symbol\""));
         assert!(document.contains("Open the document"));
         assert!(document.contains("Review the checklist"));
@@ -2693,13 +2697,14 @@ mod tests {
             .read_to_string(&mut content_types)
             .unwrap();
 
-        assert!(document.contains("<w:footnoteReference w:id=\"1\"/>"));
-        assert!(document.contains("<w:endnoteReference w:id=\"1\"/>"));
-        assert!(footnotes.contains("w:type=\"separator\" w:id=\"-1\""));
+        let tree = office_io_common::chart_xml::parse(&document).unwrap();
+        for kind in ["footnoteReference", "endnoteReference"] { assert!(tree.descendants(kind).iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1"))); }
+        let footnotes_tree = office_io_common::chart_xml::parse(&footnotes).unwrap();
+        assert!(footnotes_tree.descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "type") == Some("separator")));
         assert!(footnotes.contains("Footnote body"));
-        assert!(footnotes.contains("<w:footnote w:id=\"1\">"));
+        assert!(footnotes_tree.descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
         assert!(endnotes.contains("Endnote body"));
-        assert!(endnotes.contains("<w:endnote w:id=\"1\">"));
+        assert!(office_io_common::chart_xml::parse(&endnotes).unwrap().descendants("endnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
         assert!(relationships.contains(&format!(
             "Type=\"{}\" Target=\"footnotes.xml\"",
             super::REL_FOOTNOTES
@@ -2740,8 +2745,10 @@ mod tests {
             .unwrap()
             .read_to_string(&mut footnotes)
             .unwrap();
-        assert!(document.contains("<w:footnoteReference w:id=\"1\"/>"));
-        assert!(document.contains("<w:sdt><w:sdtPr><w:id w:val=\"1\"/><w:text/></w:sdtPr>"));
+        let tree = office_io_common::chart_xml::parse(&document).unwrap();
+        assert!(tree.descendants("footnoteReference").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert_eq!(tree.descendants("sdt").len(), 1);
+        assert_eq!(tree.descendants("sdtPr").iter().flat_map(|node| node.descendants("text")).count(), 1);
         assert!(footnotes.contains("Cell footnote"));
     }
 
@@ -2770,9 +2777,9 @@ mod tests {
             .unwrap()
             .read_to_string(&mut footnotes)
             .unwrap();
-        assert!(document.contains("<w:footnoteReference w:id=\"1\"/>"));
-        assert!(footnotes.contains("<w:footnote w:id=\"1\">"));
-        assert!(footnotes.contains("<w:footnoteRef/>"));
+        assert!(office_io_common::chart_xml::parse(&document).unwrap().descendants("footnoteReference").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert!(office_io_common::chart_xml::parse(&footnotes).unwrap().descendants("footnote").iter().any(|node| node.attribute_ns(source_xml::WORD_NAMESPACE, "id") == Some("1")));
+        assert_eq!(office_io_common::chart_xml::parse(&footnotes).unwrap().descendants("footnoteRef").len(), 1);
     }
 
     #[test]
@@ -2819,7 +2826,7 @@ mod tests {
         assert!(document.contains("<w:t xml:space=\"preserve\"> beta</w:t>"));
         assert!(document.contains("<w14:checked w14:val=\"1\"/>"));
         assert!(document.contains("<w:dropDownList><w:listItem w:displayText=\"Red\" w:value=\"r\"/><w:listItem w:displayText=\"Blue &amp; green\" w:value=\"b\"/></w:dropDownList>"));
-        assert_eq!(document.matches("<w:sdt>").count(), 5);
+        assert_eq!(office_io_common::chart_xml::parse(&document).unwrap().descendants("sdt").len(), 5);
     }
 
     #[test]

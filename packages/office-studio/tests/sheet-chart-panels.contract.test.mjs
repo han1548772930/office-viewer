@@ -31,7 +31,12 @@ function model(sheetId = 'sheet-a', id = 'chart-a') {
 function fixture(handlers = {}) {
   const makeStudio = () => {
     const hub = new EventHub(), subscriptions = new Set()
-    return { hub, subscriptions, events: { addEvent(name, listener) {
+    return { hub, subscriptions, currentUserId: 'editor',
+      get activeWorkbookId() { return unitId.value },
+      getWorkbookRevision: () => 0,
+      getWorkbookModel: id => id === unitId.value ? { id, activeSheetId: sheetId.value, sheets: [{ id: sheetId.value }] } : undefined,
+      editor: { state: { activeKind: 'workbook' }, history: { captureSavepoint: () => ({ generation: 1 }) } },
+      events: { addEvent(name, listener) {
       const handle = hub.addEvent(name, listener)
       const disposable = { dispose() { handle.dispose(); subscriptions.delete(disposable) } }
       subscriptions.add(disposable)

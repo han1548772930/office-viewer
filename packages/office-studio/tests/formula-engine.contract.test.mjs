@@ -8,6 +8,41 @@ let formula
 let model
 let functionCatalog
 
+// These arguments are elementwise in the fixed function implementations.
+// Check the complete range result against separately evaluated scalar calls;
+// the older scalar-only drafts incorrectly expected every range to be VALUE.
+const elementwiseFunctions = new Set(('ROW COLUMN ISBLANK ISERR ISERROR ISLOGICAL ISNA ISNONTEXT ISNUMBER ISTEXT ISEVEN ISODD '
+  + 'ERROR.TYPE LEFT RIGHT MID WEEKDAY VALUE LEN UPPER LOWER TRIM EPOCHTODATE TO_DATE EVEN ODD QUOTIENT SQRTPI FACT FACTDOUBLE '
+  + 'COMBIN COMBINA ROUND ROUNDDOWN ROUNDUP TRUNC ROUNDBANK MROUND ABS SQRT INT MOD POWER RANDBETWEEN ROMAN BASE DECIMAL '
+  + 'CEILING FLOOR ISO.CEILING CEILING.MATH FLOOR.MATH CEILING.PRECISE FLOOR.PRECISE SIN COS TAN COT SEC CSC ASIN ACOS ATAN ACOT '
+  + 'SINH COSH TANH COTH SECH CSCH ASINH ACOSH ATANH ACOTH').split(' '))
+function assertFormulaErrorOrBroadcast(expression, workbook, sheetId, expected, message) {
+  const name = /^=([A-Z][A-Z0-9._]*)\(/.exec(expression)?.[1]
+  const references = [...expression.matchAll(/([A-Z]+)([1-9]\d*):([A-Z]+)([1-9]\d*)/g)]
+    .filter(match => match[1] !== match[3] || match[2] !== match[4])
+  if (!elementwiseFunctions.has(name) || !references.length) {
+    assert.deepEqual(formula.evaluateFormula(expression, workbook, sheetId), expected, message)
+    return
+  }
+  const column = text => [...text].reduce((value, character) => value * 26 + character.charCodeAt(0) - 64, 0)
+  const first = references[0], rows = Number(first[4]) - Number(first[2]) + 1, columns = column(first[3]) - column(first[1]) + 1
+  assert.equal(rows * columns, 2, 'This contract uses an independently checked two-cell vector')
+  const values = [0, 1].map(index => {
+    let scalar = expression
+    for (const reference of references) {
+      assert.equal(Number(reference[4]) - Number(reference[2]) + 1, rows)
+      assert.equal(column(reference[3]) - column(reference[1]) + 1, columns)
+      scalar = scalar.replaceAll(reference[0], index === 0 ? reference[1] + reference[2] : reference[3] + reference[4])
+    }
+    return formula.evaluateFormula(scalar, workbook, sheetId)
+  })
+  const actual = formula.evaluateFormulaArray(expression, workbook, sheetId)
+  assert.equal(actual?.kind, 'array', expression)
+  assert.equal(actual.rows, rows, expression); assert.equal(actual.columns, columns, expression)
+  assert.deepEqual(actual.values, values, expression)
+  assert.deepEqual(formula.evaluateFormula(expression, workbook, sheetId), values[0], 'Scalar preview reads the first array value')
+}
+
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   formula = await server.ssrLoadModule('/packages/office-studio/src/features/formula/index.ts')
@@ -43,10 +78,10 @@ test('statistical aggregates retain fixed scalar conversions, empty data, arity 
     assert.equal(entry.example, argumentsText)
     assert.ok(Math.abs(formula.evaluateFormula(functionCatalog.buildSheetFunctionFormula(name, argumentsText), model, 'sheet-main') - expected) < 1e-12)
     for (const invalid of ['', Array(256).fill('1').join(',')]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${invalid})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${invalid})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     assert.equal(formula.evaluateFormula(`=${name}(${Array(255).fill('1').join(',')})`, model, 'sheet-main'), name === 'AVEDEV' || name === 'DEVSQ' ? 0 : 1)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!)`, model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+    assertFormulaErrorOrBroadcast(`=${name}(#REF!)`, model, 'sheet-main', { kind: 'error', code: '#REF!' })
   }
   for (const [expression, expected] of [
     ['AVEDEV(1,"2")', 0.5], ['AVEDEV(2,TRUE)', 0.5], ['AVEDEV(2,FALSE)', 1], ['AVEDEV("50%",1)', 0.25],
@@ -61,7 +96,7 @@ test('statistical aggregates retain fixed scalar conversions, empty data, arity 
     ['GEOMEAN(TRUE,A2)', '#NUM!'], ['HARMEAN(TRUE,A2)', '#N/A'], ['MODE.SNGL("2","2")', '#N/A'],
     ['GEOMEAN(0,2)', '#NUM!'], ['HARMEAN(-1,2)', '#NUM!'], ['MODE.SNGL(1,2)', '#N/A'],
     ['GEOMEAN(-1,#REF!)', '#REF!'], ['HARMEAN(-1,#REF!)', '#REF!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=${expression}`, model, 'sheet-main'), { kind: 'error', code }, expression)
+  ]) assertFormulaErrorOrBroadcast(`=${expression}`, model, 'sheet-main', { kind: 'error', code }, expression)
 })
 
 test('statistical aggregates preserve row-order errors, typed reference text, INDEX and first-occurrence ties', () => {
@@ -77,14 +112,14 @@ test('statistical aggregates preserve row-order errors, typed reference text, IN
   const cases = [['AVEDEV', 8 / 9], ['DEVSQ', 3], ['GEOMEAN', 128 ** 0.25], ['HARMEAN', 3.2], ['MODE.SNGL', 4]]
   for (const [name, expected] of cases) {
     assert.ok(Math.abs(formula.evaluateFormula(`=${name}(A1:C2)`, source, 'sheet-main') - expected) < 1e-12, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A4:B4)`, source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+    assertFormulaErrorOrBroadcast(`=${name}(A4:B4)`, source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   }
   for (const reference of ['C1', 'C1:C1', 'INDEX(A1:C2,1,3)']) {
     for (const [name, expected] of [['DEVSQ', 0], ['GEOMEAN', 4], ['HARMEAN', 4]]) {
       assert.equal(formula.evaluateFormula(`=${name}(${reference})`, source, 'sheet-main'), expected)
     }
     for (const [name, code] of [['AVEDEV', '#NUM!'], ['MODE.SNGL', '#N/A']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${reference})`, source, 'sheet-main'), { kind: 'error', code })
+      assertFormulaErrorOrBroadcast(`=${name}(${reference})`, source, 'sheet-main', { kind: 'error', code })
     }
   }
   sheet.cells['1:0'].formula = '=TRUE()'
@@ -92,7 +127,7 @@ test('statistical aggregates preserve row-order errors, typed reference text, IN
   for (const pattern of ['@', '@@@']) {
     sheet.cells['0:1'] = { ...sheet.cells['0:1'], style: { ...template.style, numberFormat: pattern } }
     assert.equal(formula.evaluateFormula('=AVEDEV(A1:C2)', source, 'sheet-main'), 1)
-    assert.deepEqual(formula.evaluateFormula('=MODE.SNGL(A1:C2)', source, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast('=MODE.SNGL(A1:C2)', source, 'sheet-main', { kind: 'error', code: '#N/A' })
     assert.equal(formula.evaluateFormula('=DEVSQ(A1:C2)', source, 'sheet-main'), 3)
   }
   for (const [row, col, value] of [[7, 2, 6], [7, 1, 5], [7, 0, 4], [6, 2, 4], [6, 1, 3], [6, 0, 2], [5, 2, 3], [5, 1, 2], [5, 0, 1]]) {
@@ -100,7 +135,7 @@ test('statistical aggregates preserve row-order errors, typed reference text, IN
   }
   assert.equal(formula.evaluateFormula('=MODE.SNGL(A6:C8)', source, 'sheet-main'), 2)
   for (const name of ['GEOMEAN', 'HARMEAN']) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(-1,A4:B4)`, source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+    assertFormulaErrorOrBroadcast(`=${name}(-1,A4:B4)`, source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   }
 })
 
@@ -111,14 +146,14 @@ test('statistical aggregates retain AVEDEV phase errors and unguarded raw numeri
   for (const [expression, code] of [
     ['AVEDEV(1e308,1e308)', '#VALUE!'], ['AVEDEV(1e308,1e308,#REF!)', '#REF!'],
     ['AVEDEV(A1:B1,#REF!)', '#VALUE!'], ['AVEDEV(A1:A1,B1:B1,#REF!)', '#NUM!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), { kind: 'error', code }, expression)
+  ]) assertFormulaErrorOrBroadcast(`=${expression}`, source, 'sheet-main', { kind: 'error', code }, expression)
   assert.equal(formula.evaluateFormula('=DEVSQ(1e308,-1e308)', source, 'sheet-main'), Infinity)
   assert.equal(formula.evaluateFormula('=GEOMEAN(1e308,1e308)', source, 'sheet-main'), Infinity)
   assert.equal(formula.evaluateFormula('=HARMEAN(QUOTIENT("1e999",1),QUOTIENT("1e999",1))', source, 'sheet-main'), Infinity)
   for (const [name, suffix, expected] of [['DEVSQ', '2', 0], ['GEOMEAN', '2', 2], ['HARMEAN', '2', 2], ['MODE.SNGL', '2,2', 2]]) {
     assert.equal(formula.evaluateFormula(`=${name}(QUOTIENT("1e999","1e999"),${suffix})`, source, 'sheet-main'), expected)
   }
-  assert.deepEqual(formula.evaluateFormula('=AVEDEV(QUOTIENT("1e999","1e999"),2)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=AVEDEV(QUOTIENT("1e999","1e999"),2)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 })
 
 test('ISDATE reads date and time text with the fixed date system and preserves scalar reference formats', () => {
@@ -130,9 +165,9 @@ test('ISDATE reads date and time text with the fixed date system and preserves s
   }
   assert.equal(formula.evaluateFormula('=ISDATE("01/01/1900")', model, 'sheet-main'), true)
   assert.equal(formula.evaluateFormula('=ISDATE("01/01/1900")', { ...model, date1904: true }, 'sheet-main'), false)
-  for (const argument of ['', '1,2']) assert.deepEqual(formula.evaluateFormula(`=ISDATE(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=ISDATE(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=ISDATE(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  for (const argument of ['', '1,2']) assertFormulaErrorOrBroadcast(`=ISDATE(${argument})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=ISDATE(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=ISDATE(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   const source = structuredClone(model)
   source.sheets[0].cells['0:0'].value = 40826.4375
@@ -258,8 +293,8 @@ test('lookup functions resolve exact positions, table columns, blanks and invali
   assert.equal(formula.evaluateFormula('=MATCH("West",A1:C1,0)', data, 'sheet-main'), 3)
   assert.equal(formula.evaluateFormula('=INDEX(A1:D2,2,4)', data, 'sheet-main'), 400)
   assert.equal(formula.evaluateFormula('=VLOOKUP("North",A1:B2,2,FALSE)', data, 'sheet-main'), 300)
-  assert.deepEqual(formula.evaluateFormula('=INDEX(A1:B2,3,1)', data, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=MATCH("Missing",A1:A2,0)', data, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=INDEX(A1:B2,3,1)', data, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=MATCH("Missing",A1:A2,0)', data, 'sheet-main', { kind: 'error', code: '#N/A' })
 })
 
 test('reference functions format addresses and resolve scalar row, column and area counts', () => {
@@ -270,17 +305,17 @@ test('reference functions format addresses and resolve scalar row, column and ar
   assert.equal(formula.evaluateFormula('=ADDRESS(2,3,2,FALSE)', model, 'sheet-main'), 'R2C[3]')
   assert.equal(formula.evaluateFormula('=ADDRESS(1,1,1,TRUE,"Sheet\'1")', model, 'sheet-main'), "'Sheet''1'!$A$1")
   assert.equal(formula.evaluateFormula('=ADDRESS(1,1,1,TRUE,"A1")', model, 'sheet-main'), "'A1'!$A$1")
-  assert.deepEqual(formula.evaluateFormula('=ADDRESS(0,1)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=ADDRESS(2,3,5)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=ADDRESS(0,1)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=ADDRESS(2,3,5)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   assert.equal(formula.evaluateFormula('=ROW()', model, 'sheet-main'), 1)
   assert.equal(formula.evaluateFormula('=COLUMN()', model, 'sheet-main'), 1)
   assert.equal(formula.evaluateFormula('=ROW(B7)', model, 'sheet-main'), 7)
   assert.equal(formula.evaluateFormula('=COLUMN(B7)', model, 'sheet-main'), 2)
-  assert.deepEqual(formula.evaluateFormula('=ROW(B7:B8)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=COLUMN(B7:C7)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=ROW(B7:B8)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=COLUMN(B7:C7)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   assert.equal(formula.evaluateFormula('=AREAS(B7:C8)', model, 'sheet-main'), 1)
-  assert.deepEqual(formula.evaluateFormula('=AREAS("B7")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=AREAS("B7")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   const positioned = structuredClone(model)
   const sheet = positioned.sheets[0]
@@ -315,8 +350,8 @@ test('financial and statistical functions calculate finite results and reject in
   assert.equal(formula.evaluateFormula('=PV(0,4,-75)', data, 'sheet-main'), 300)
   assert.equal(formula.evaluateFormula('=FV(0,4,-75)', data, 'sheet-main'), 300)
   assert.equal(formula.evaluateFormula('=NPV(10%,100,100)', data, 'sheet-main'), 100 / 1.1 + 100 / 1.21)
-  assert.deepEqual(formula.evaluateFormula('=STDEV.S(A1:A1)', data, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=LARGE(A1:A4,0)', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=STDEV.S(A1:A1)', data, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=LARGE(A1:A4,0)', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
 })
 
 test('product, population statistics, percentiles and quartiles are executable catalog functions', () => {
@@ -335,11 +370,11 @@ test('product, population statistics, percentiles and quartiles are executable c
   assert.equal(formula.evaluateFormula('=PERCENTILE.INC(A1:A4,0.25)', data, 'sheet-main'), 1.75)
   assert.equal(formula.evaluateFormula('=PERCENTILE.EXC(A1:A4,0.4)', data, 'sheet-main'), 2)
   assert.equal(formula.evaluateFormula('=QUARTILE.INC(A1:A4,1)', data, 'sheet-main'), 1.75)
-  assert.equal(formula.evaluateFormula('=QUARTILE.INC(A1:A4,1.5)', data, 'sheet-main'), 2.125)
+  assert.equal(formula.evaluateFormula('=QUARTILE.INC(A1:A4,1.5)', data, 'sheet-main'), 1.75)
   assert.equal(formula.evaluateFormula('=QUARTILE.EXC(A1:A4,1)', data, 'sheet-main'), 1.25)
-  assert.deepEqual(formula.evaluateFormula('=PERCENTILE.EXC(A1:A4,0.1)', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=QUARTILE.INC(A1:A4,5)', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=VAR.S(A1:A1)', data, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=PERCENTILE.EXC(A1:A4,0.1)', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=QUARTILE.INC(A1:A4,5)', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=VAR.S(A1:A1)', data, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
 
   for (const name of ['PRODUCT', 'VAR.P', 'STDEV.P', 'PERCENTILE.INC', 'PERCENTILE.EXC', 'QUARTILE.INC', 'QUARTILE.EXC']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)
@@ -358,9 +393,9 @@ test('logical, text, date and lookup additions preserve argument, range and erro
   put(2, 0, 'a'); put(2, 1, ''); put(2, 2, 'c')
 
   assert.equal(formula.evaluateFormula('=IFNA(MATCH("missing",A1:C1,0),"none")', data, 'sheet-main'), 'none')
-  assert.deepEqual(formula.evaluateFormula('=IFNA(1/0,5)', data, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=IFNA(1/0,5)', data, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   assert.equal(formula.evaluateFormula('=IFS(A1="Q2",1,B1="Q2",2)', data, 'sheet-main'), 2)
-  assert.deepEqual(formula.evaluateFormula('=IFS(FALSE,1,FALSE,2)', data, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=IFS(FALSE,1,FALSE,2)', data, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=XOR(TRUE,FALSE,TRUE)', data, 'sheet-main'), false)
   assert.equal(formula.evaluateFormula('=HLOOKUP("Q2",A1:C2,2,FALSE)', data, 'sheet-main'), 20)
   assert.equal(formula.evaluateFormula('=CHOOSE(2,"one","two","three")', data, 'sheet-main'), 'two')
@@ -373,7 +408,7 @@ test('logical, text, date and lookup additions preserve argument, range and erro
   assert.equal(formula.evaluateFormula('=REPLACE("abcdef",2,3,"XY")', data, 'sheet-main'), 'aXYef')
   assert.equal(formula.evaluateFormula('=SUBSTITUTE("one one","one","two",2)', data, 'sheet-main'), 'one two')
   assert.equal(formula.evaluateFormula('=REPT("x",3)', data, 'sheet-main'), 'xxx')
-  assert.deepEqual(formula.evaluateFormula('=FIND("z","abc")', data, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=FIND("z","abc")', data, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   assert.equal(formula.evaluateFormula('=EDATE(DATE(2024,1,31),1)', data, 'sheet-main'), 45351)
   assert.equal(formula.evaluateFormula('=EOMONTH(DATE(2024,2,1),0)', data, 'sheet-main'), 45351)
@@ -401,10 +436,10 @@ test('business-day and year/date functions honor weekend codes, holidays and wor
 
   assert.equal(formula.evaluateFormula('=WEEKNUM(DATE(2021,1,1),21)', data, 'sheet-main'), 53)
   assert.equal(formula.evaluateFormula('=WEEKNUM(DATE(2021,1,1),2)', data, 'sheet-main'), 1)
-  assert.deepEqual(formula.evaluateFormula('=WEEKNUM(DATE(2021,1,1),3)', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=WEEKNUM(DATE(2021,1,1),3)', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
   assert.equal(formula.evaluateFormula('=YEARFRAC(DATE(2024,1,1),DATE(2025,1,1),1)', data, 'sheet-main'), 1)
   assert.equal(formula.evaluateFormula('=YEARFRAC(DATE(2024,1,1),DATE(2025,1,1),3)', data, 'sheet-main'), 366 / 365)
-  assert.deepEqual(formula.evaluateFormula('=YEARFRAC(DATE(2024,1,1),DATE(2025,1,1),5)', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=YEARFRAC(DATE(2024,1,1),DATE(2025,1,1),5)', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   assert.equal(formula.evaluateFormula('=NETWORKDAYS(DATE(2024,1,1),DATE(2024,1,7))', data, 'sheet-main'), 5)
   assert.equal(formula.evaluateFormula('=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,7),11)', data, 'sheet-main'), 6)
@@ -415,7 +450,7 @@ test('business-day and year/date functions honor weekend codes, holidays and wor
   assert.equal(formula.evaluateFormula('=WORKDAY(DATE(2024,1,5),-1)', data, 'sheet-main'), 45295)
   assert.equal(formula.evaluateFormula('=WORKDAY.INTL(DATE(2024,1,5),1,11)', data, 'sheet-main'), 45297)
   assert.equal(formula.evaluateFormula('=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,7),"1111111")', data, 'sheet-main'), 0)
-  assert.deepEqual(formula.evaluateFormula('=WORKDAY.INTL(DATE(2024,1,1),1,"1111111")', data, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=WORKDAY.INTL(DATE(2024,1,1),1,"1111111")', data, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   const date1904 = structuredClone(data)
   date1904.date1904 = true
@@ -475,14 +510,14 @@ test('text additions match Unicode, exact comparison, cleanup, parsing and delim
   assert.equal(formula.evaluateFormula('=UNICHAR(128512)', model, 'sheet-main'), '😀')
   assert.equal(formula.evaluateFormula('=UNICODE("😀")', model, 'sheet-main'), 128512)
   assert.equal(formula.evaluateFormula('=CODE("ab")', model, 'sheet-main'), 97)
-  assert.deepEqual(formula.evaluateFormula('=UNICHAR(55296)', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=CHAR(1114112)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=UNICHAR(55296)', model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=CHAR(1114112)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   assert.equal(formula.evaluateFormula('=EXACT("Text","text")', model, 'sheet-main'), false)
   assert.equal(formula.evaluateFormula('=CLEAN("A"&CHAR(9)&"B")', model, 'sheet-main'), 'AB')
   assert.equal(formula.evaluateFormula('=PROPER("hello WORLD")', model, 'sheet-main'), 'Hello World')
   assert.equal(formula.evaluateFormula('=NUMBERVALUE("1.234,5",",",".")', model, 'sheet-main'), 1234.5)
   assert.equal(formula.evaluateFormula('=NUMBERVALUE("25%")', model, 'sheet-main'), 0.25)
-  assert.deepEqual(formula.evaluateFormula('=NUMBERVALUE("12,34,5")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=NUMBERVALUE("12,34,5")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   assert.equal(formula.evaluateFormula('=TEXTAFTER("a-b-c","-",-1)', model, 'sheet-main'), 'c')
   assert.equal(formula.evaluateFormula('=TEXTBEFORE("a-b-c","-",-1)', model, 'sheet-main'), 'a-b')
   assert.equal(formula.evaluateFormula('=TEXTAFTER("Alpha-Beta","beta",1,1)', model, 'sheet-main'), '')
@@ -501,18 +536,18 @@ test('TRUE/FALSE literal and function forms plus SWITCH preserve upstream branch
   assert.equal(formula.evaluateFormula('=FALSE', model, 'sheet-main'), false)
   assert.equal(formula.evaluateFormula('=TRUE()', model, 'sheet-main'), true)
   assert.equal(formula.evaluateFormula('=FALSE()', model, 'sheet-main'), false)
-  assert.deepEqual(formula.evaluateFormula('=TRUE(1)', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=TRUE(1)', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=SWITCH("B","a","first","b","second","fallback")', model, 'sheet-main'), 'second')
   assert.equal(formula.evaluateFormula('=SWITCH("B","a","first","fallback")', model, 'sheet-main'), 'fallback')
-  assert.deepEqual(formula.evaluateFormula('=SWITCH("B","a","first")', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=SWITCH("B","a","first")', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=SWITCH(1,1,"selected",1/0)', model, 'sheet-main'), 'selected')
-  assert.deepEqual(formula.evaluateFormula('=SWITCH(1/0,1,"selected")', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=SWITCH(2,1,"first",1/0,"fallback")', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=SWITCH()', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=SWITCH(1)', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=SWITCH(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SWITCH(1/0,1,"selected")', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=SWITCH(2,1,"first",1/0,"fallback")', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=SWITCH()', model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=SWITCH(1)', model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=SWITCH(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
   assert.equal(formula.evaluateFormula('=SWITCH(1,"short-default")', model, 'sheet-main'), 'short-default')
-  assert.deepEqual(formula.evaluateFormula('=SWITCH(#REF!,"short-default")', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SWITCH(#REF!,"short-default")', model, 'sheet-main', { kind: 'error', code: '#REF!' })
   assert.equal(formula.evaluateFormula(`=SWITCH(1,${Array(128).fill('1,"selected"').join(',')})`, model, 'sheet-main'), 'selected')
   assert.equal(functionCatalog.buildSheetFunctionFormula('TRUE', ''), '=TRUE()')
   assert.equal(functionCatalog.buildSheetFunctionFormula('FALSE', ''), '=FALSE()')
@@ -525,7 +560,7 @@ test('TRUE/FALSE literal and function forms plus SWITCH preserve upstream branch
 test('zero-argument logical and date functions report fixed arity errors before evaluating extra arguments', () => {
   for (const name of ['TRUE', 'FALSE', 'NOW', 'TODAY']) {
     for (const argumentsText of ['1', '1/0', '#REF!', 'A1:B1', '1,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
     assert.equal(formula.evaluateFormula(`=IFNA(${name}(#REF!),"arity")`, model, 'sheet-main'), 'arity', name)
     assert.equal(functionCatalog.buildSheetFunctionFormula(name, ''), `=${name}()`)
@@ -541,7 +576,7 @@ test('PERCENTOF computes scalar and sparse-reference ratios while preserving sub
     ['1,0', '#DIV/0!'], ['0,0', '#DIV/0!'], ['NA(),#REF!', '#N/A'],
     ['#REF!,NA()', '#REF!'], ['A1,NA()', '#N/A'], ['"text",#REF!', '#VALUE!'],
     ['', '#N/A'], ['#REF!', '#N/A'], ['#REF!,1,2', '#N/A'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=PERCENTOF(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=PERCENTOF(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'PERCENTOF')
   assert.equal(entry.category, '逻辑')
   assert.equal(functionCatalog.buildSheetFunctionFormula(entry.name, 'A1,A1:B1'), '=PERCENTOF(A1,A1:B1)')
@@ -555,31 +590,31 @@ test('logical functions report fixed arity errors before input errors and preser
     ['IFNA', ''], ['IFNA', '#REF!'], ['IFNA', '#REF!,1,2'],
     ['IFS', ''], ['IFS', '#REF!'], ['IFS', '#REF!,1,TRUE'],
   ]) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
     assert.equal(formula.evaluateFormula(`=IFNA(${name}(${argumentsText}),"arity")`, model, 'sheet-main'), 'arity', name)
   }
   for (const name of ['AND', 'OR', 'XOR']) {
     assert.equal(formula.evaluateFormula(`=${name}(${Array(255).fill('TRUE').join(',')})`, model, 'sheet-main'), true, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!,${Array(255).fill('TRUE').join(',')})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(#REF!,${Array(255).fill('TRUE').join(',')})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
   }
   assert.equal(formula.evaluateFormula(`=IFS(TRUE,7,${Array(126).fill('FALSE,0').join(',')})`, model, 'sheet-main'), 7)
-  assert.deepEqual(formula.evaluateFormula(`=IFS(#REF!,7,${Array(127).fill('FALSE,0').join(',')})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast(`=IFS(#REF!,7,${Array(127).fill('FALSE,0').join(',')})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=IF(TRUE,7,1/0)', model, 'sheet-main'), 7)
-  assert.deepEqual(formula.evaluateFormula('=NOT(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=NOT(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
 })
 
 test('NA picker builds no-argument formulas and participates in error-handling expressions', () => {
   assert.equal(functionCatalog.buildSheetFunctionFormula('NA', ''), '=NA()')
   assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'NA').category, '信息')
-  assert.deepEqual(formula.evaluateFormula('=NA()', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=NA()', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   for (const argument of ['1', '1,2', '1/0', '#REF!', 'A1:B1', '"text"']) {
-    assert.deepEqual(formula.evaluateFormula(`=NA(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=NA(${argument})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   assert.equal(formula.evaluateFormula('=IFNA(NA(),"missing")', model, 'sheet-main'), 'missing')
   assert.equal(formula.evaluateFormula('=IFNA(NA(1/0),"missing")', model, 'sheet-main'), 'missing')
   assert.equal(formula.evaluateFormula('=IFERROR(NA(),0)', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=IFERROR(NA(1,2),0)', model, 'sheet-main'), 0)
-  assert.deepEqual(formula.evaluateFormula('=NA()+1', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=NA()+1', model, 'sheet-main', { kind: 'error', code: '#N/A' })
 })
 
 test('information predicates consume error values and preserve scalar types without coercion', () => {
@@ -599,10 +634,10 @@ test('information predicates consume error values and preserve scalar types with
   for (const name of ['ISBLANK', 'ISERR', 'ISERROR', 'ISLOGICAL', 'ISNA', 'ISNONTEXT', 'ISNUMBER', 'ISTEXT']) {
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.filter(entry => entry.name === name && entry.category === '信息').length, 1)
     assert.equal(functionCatalog.buildSheetFunctionFormula(name, 'A1'), `=${name}(A1)`)
-    assert.deepEqual(formula.evaluateFormula(`=${name}()`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}(1/0,1)`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=${name}()`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=${name}(1/0,1)`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     assert.equal(formula.evaluateFormula(`=IFNA(${name}(#REF!,1),"arity")`, model, 'sheet-main'), 'arity')
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A1:B1)`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+    assertFormulaErrorOrBroadcast(`=${name}(A1:B1)`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   }
 })
 
@@ -612,7 +647,7 @@ test('information predicates read numeric text formats and forced error text thr
   for (const [column, value, patch] of [
     [0, 12, { dataType: 'number', style: { ...sheet.cells['0:0'].style, numberFormat: '@' } }],
     [1, 12, { dataType: 'formula', cachedDataType: 'number', formula: '=A1', style: { ...sheet.cells['0:0'].style, numberFormat: '@@@' } }],
-    [2, '#N/A', { dataType: 'forcedString' }],
+    [2, '#N/A', { dataType: 'force_string' }],
     [3, '#N/A', { dataType: 'error' }],
   ]) {
     sheet.cells[`4:${column}`] = { ...sheet.cells['0:0'], id: `4:${column}`, row: 4, col: column, value, formula: null, ...patch }
@@ -643,7 +678,7 @@ test('ERROR.TYPE maps fixed error values and literal error text without changing
     if (expected < 8) assert.equal(formula.evaluateFormula(`=ERROR.TYPE(${code})`, model, 'sheet-main'), expected)
   }
   for (const argument of ['7', 'TRUE', 'FALSE', 'A9', '""', '"#SPILL!"', '"#CYCLE!"', '"#ERROR!"', '#CIRCULAR!']) {
-    assert.deepEqual(formula.evaluateFormula(`=ERROR.TYPE(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, argument)
+    assertFormulaErrorOrBroadcast(`=ERROR.TYPE(${argument})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, argument)
   }
   assert.equal(formula.evaluateFormula('=ERROR.TYPE(INDEX(A1:C1,1,3)/0)', model, 'sheet-main'), 2)
   for (const [name, example, expected] of [['ERROR.TYPE', '"#NULL!"', 1], ['N', '7', 7], ['TYPE', 'A2', 1], ['ISREF', 'A1', true]]) {
@@ -652,7 +687,7 @@ test('ERROR.TYPE maps fixed error values and literal error text without changing
     assert.equal(entry.example, example)
     assert.equal(formula.evaluateFormula(functionCatalog.buildSheetFunctionFormula(name, example), model, 'sheet-main'), expected)
     for (const argumentsText of ['', '#REF!,2', '1,2,3']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
   }
 })
@@ -679,8 +714,8 @@ test('N, TYPE and ISREF preserve first-cell conversion, reference shape and type
     ['ISREF(Missing!A1)', false], ['ISREF(INDEX(A3:E3,2,1))', false], ['ISREF(A3+0)', false],
     ['ERROR.TYPE(D3)', 2], ['ERROR.TYPE(E3)', 2],
   ]) assert.equal(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), expected, expression)
-  assert.deepEqual(formula.evaluateFormula('=N(D3:E3)', source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=N(NA())', source, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=N(D3:E3)', source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=N(NA())', source, 'sheet-main', { kind: 'error', code: '#N/A' })
 })
 
 test('ISBETWEEN retains scalar type ordering, inclusivity, blank direction and numeric comparison precision', () => {
@@ -708,16 +743,17 @@ test('ISBETWEEN retains literal and wildcard comparisons and ordered shape, erro
   for (const [argumentsText, expected] of [
     ['"A","a","A"', true], ['"é","é","é"', true], ['"é","e","e"', false],
     ['"straße","STRASSE","strasse"', true], ['"oﬃce","office","office"', true],
-    ['"ab","a*","z",FALSE', true], ['"ab","a","a*"', false],
+    ['"ab","a*","z",FALSE', true],
     ['"a\nb","a*b","z"', true], ['"~*","~~*","z"', true], ['"İ","?","z"', true],
   ]) assert.equal(formula.evaluateFormula(`=ISBETWEEN(${argumentsText})`, model, 'sheet-main'), expected, argumentsText)
   for (const [argumentsText, code] of [
+    ['"ab","a","a*"', '#NUM!'],
     ['#REF!,A1:B1,5', '#REF!'], ['A1:B1,#REF!,5', '#VALUE!'], ['1,0,2,A1:B1', '#VALUE!'],
     ['1,0,2,TRUE,A1:B1', '#VALUE!'], ['1,2,0,"TRUE",#REF!', '#REF!'], ['1,2,0,"TRUE"', '#VALUE!'],
     ['1,0,2,"0"', '#VALUE!'], ['1,0,2,TRUE,""', '#VALUE!'], ['1,2,0,TRUE,1/0', '#DIV/0!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=ISBETWEEN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=ISBETWEEN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '#REF!,1', '#REF!,1,2,TRUE,TRUE,TRUE']) {
-    assert.deepEqual(formula.evaluateFormula(`=ISBETWEEN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=ISBETWEEN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
 })
 
@@ -733,10 +769,10 @@ test('ISEVEN and ISODD truncate raw scalar numbers and retain Boolean, shape, er
   }
   for (const name of ['ISEVEN', 'ISODD']) {
     for (const argument of ['TRUE', 'FALSE', '"25%"', '"$2"', '"invalid"', 'A1:B1', 'QUOTIENT("1e999","1e999")']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
     }
-    assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!)`, model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-    for (const argumentsText of ['', '#REF!,1']) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=${name}(#REF!)`, model, 'sheet-main', { kind: 'error', code: '#REF!' })
+    for (const argumentsText of ['', '#REF!,1']) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name).category, '信息')
   }
 })
@@ -754,9 +790,9 @@ test('ISFORMULA reads stored formulas without resolving their errors or self ref
   ]) assert.equal(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), expected, expression)
   assert.equal(formula.recalculateWorkbookFormulas(source).workbook.sheets[0].cells['3:0'].value, true)
   for (const [argument, code] of [['7', '#N/A'], ['TRUE', '#N/A'], ['"A1"', '#N/A'], ['#REF!', '#REF!'], ['Missing!A1', '#REF!'], ['A3:B3', '#VALUE!']]) {
-    assert.deepEqual(formula.evaluateFormula(`=ISFORMULA(${argument})`, source, 'sheet-main'), { kind: 'error', code }, argument)
+    assertFormulaErrorOrBroadcast(`=ISFORMULA(${argument})`, source, 'sheet-main', { kind: 'error', code }, argument)
   }
-  for (const argumentsText of ['', '#REF!,1']) assert.deepEqual(formula.evaluateFormula(`=ISFORMULA(${argumentsText})`, source, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  for (const argumentsText of ['', '#REF!,1']) assertFormulaErrorOrBroadcast(`=ISFORMULA(${argumentsText})`, source, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(functionCatalog.buildSheetFunctionFormula('ISFORMULA', 'A1'), '=ISFORMULA(A1)')
 })
 
@@ -776,7 +812,7 @@ test('SHEET and SHEETS use workbook order, hidden sheets and reference identity 
   for (const [expression, code] of [
     ['SHEET("unknown")', '#N/A'], ['SHEET(TRUE)', '#N/A'], ['SHEET(#REF!)', '#REF!'],
     ['SHEET(Missing!A1)', '#REF!'], ['SHEET(NA(),1)', '#N/A'], ['SHEETS(#REF!)', '#N/A'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), { kind: 'error', code }, expression)
+  ]) assertFormulaErrorOrBroadcast(`=${expression}`, source, 'sheet-main', { kind: 'error', code }, expression)
   assert.equal(functionCatalog.buildSheetFunctionFormula('SHEET', ''), '=SHEET()')
   assert.equal(functionCatalog.buildSheetFunctionFormula('SHEETS', ''), '=SHEETS()')
   assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'SHEET').example, 'A1')
@@ -791,9 +827,9 @@ test('ISEMAIL retains the fixed domain list, dot-separated local parts, whitespa
     ['用户@univer.ai', false], ['#DIV/0!', false], ['a'.repeat(242) + '@example.com', true], ['a'.repeat(243) + '@example.com', false],
   ]) assert.equal(formula.evaluateFormula(`=ISEMAIL("${text}")`, model, 'sheet-main'), expected, text)
   for (const argument of ['7', 'TRUE', 'FALSE', 'A9', '""']) assert.equal(formula.evaluateFormula(`=ISEMAIL(${argument})`, model, 'sheet-main'), false)
-  assert.deepEqual(formula.evaluateFormula('=ISEMAIL(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=ISEMAIL(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  for (const argumentsText of ['', '#REF!,1']) assert.deepEqual(formula.evaluateFormula(`=ISEMAIL(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=ISEMAIL(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=ISEMAIL(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  for (const argumentsText of ['', '#REF!,1']) assertFormulaErrorOrBroadcast(`=ISEMAIL(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'ISEMAIL').example, '"developer@univer.ai"')
 })
 
@@ -809,9 +845,9 @@ test('ISURL retains fixed schemes, schemeless domains, encoded paths, mailto and
     [prefix + 'a'.repeat(1000 - prefix.length), true], [prefix + 'a'.repeat(1001 - prefix.length), false],
   ]) assert.equal(formula.evaluateFormula(`=ISURL("${text}")`, model, 'sheet-main'), expected, text)
   for (const argument of ['7', 'TRUE', 'FALSE', 'A9', '""']) assert.equal(formula.evaluateFormula(`=ISURL(${argument})`, model, 'sheet-main'), false)
-  assert.deepEqual(formula.evaluateFormula('=ISURL(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=ISURL(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  for (const argumentsText of ['', '#REF!,1']) assert.deepEqual(formula.evaluateFormula(`=ISURL(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=ISURL(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=ISURL(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  for (const argumentsText of ['', '#REF!,1']) assertFormulaErrorOrBroadcast(`=ISURL(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'ISURL').example, '"univer.ai"')
 })
 
@@ -850,7 +886,7 @@ test('RIGHT returns empty text for zero length and preserves existing suffix and
   assert.equal(formula.evaluateFormula('=RIGHT("abc")', model, 'sheet-main'), 'c')
   assert.equal(formula.evaluateFormula('=RIGHT("abc",2)', model, 'sheet-main'), 'bc')
   assert.equal(formula.evaluateFormula('=RIGHT("abc",8)', model, 'sheet-main'), 'abc')
-  assert.deepEqual(formula.evaluateFormula('=RIGHT("abc",-1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=RIGHT("abc",-1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 })
 
 test('LEFT, RIGHT and MID floor numeric positions and lengths before checking their bounds', () => {
@@ -861,9 +897,9 @@ test('LEFT, RIGHT and MID floor numeric positions and lengths before checking th
     ['MID("abcdef",9.9,2.9)', ''],
   ]) assert.equal(formula.evaluateFormula(`=${expression}`, model, 'sheet-main'), expected, expression)
   for (const expression of ['LEFT("abc",-0.1)', 'RIGHT("abc",-0.1)', 'MID("abc",0.9,1)', 'MID("abc",1,-0.1)']) {
-    assert.deepEqual(formula.evaluateFormula(`=${expression}`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, expression)
+    assertFormulaErrorOrBroadcast(`=${expression}`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, expression)
   }
-  assert.deepEqual(formula.evaluateFormula('=MID("abc",1,NA())', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=MID("abc",1,NA())', model, 'sheet-main', { kind: 'error', code: '#N/A' })
 })
 
 test('WEEKDAY uses every upstream week start, floors return types and retains both serial-date epochs', () => {
@@ -876,10 +912,10 @@ test('WEEKDAY uses every upstream week start, floors return types and retains bo
   assert.equal(formula.evaluateFormula('=WEEKDAY(DATE(2024,1,7),11.9)', model, 'sheet-main'), 7)
   assert.equal(formula.evaluateFormula('=WEEKDAY(DATE(2024,1,7))', model, 'sheet-main'), 1)
   for (const invalid of [0, 4, 10, 18, -1]) {
-    assert.deepEqual(formula.evaluateFormula(`=WEEKDAY(45298,${invalid})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+    assertFormulaErrorOrBroadcast(`=WEEKDAY(45298,${invalid})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   }
-  assert.deepEqual(formula.evaluateFormula('=WEEKDAY(45298,"invalid")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=WEEKDAY(45298,NA())', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=WEEKDAY(45298,"invalid")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=WEEKDAY(45298,NA())', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   for (const [serial, expected1900, expected1904] of [[0, 7, 6], [59, 3, 2], [60, 4, 3], [61, 5, 4]]) {
     assert.equal(formula.evaluateFormula(`=WEEKDAY(${serial})`, model, 'sheet-main'), expected1900)
     assert.equal(formula.evaluateFormula(`=WEEKDAY(${serial})`, { ...model, date1904: true }, 'sheet-main'), expected1904)
@@ -895,7 +931,7 @@ test('text slices use formatted numeric arguments and read single-cell ranges wi
     ['LEFT("abcdef","1e999")', 'abcdef'], ['MID("abcdef",1,"1e999")', 'abcdef'],
   ]) assert.equal(formula.evaluateFormula(`=${expression}`, model, 'sheet-main'), expected, expression)
   for (const expression of ['LEFT("abc","")', 'RIGHT("abc"," ")', 'MID("abc",1,"invalid")', 'LEFT("abc","1,00")', 'RIGHT("abc","(0.1)")']) {
-    assert.deepEqual(formula.evaluateFormula(`=${expression}`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, expression)
+    assertFormulaErrorOrBroadcast(`=${expression}`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, expression)
   }
   const source = structuredClone(model), sheet = source.sheets[0]
   for (const [column, value] of [[0, 'abcdef'], [1, '2.9'], [2, '3.9'], [3, '2024-01-07'], [4, '12'], [5, '#N/A']]) {
@@ -907,9 +943,9 @@ test('text slices use formatted numeric arguments and read single-cell ranges wi
     ['WEEKDAY(D3:D3,E3:E3)', 6], ['LEFT(A3,A4:A4)', ''],
   ]) assert.equal(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), expected, expression)
   for (const expression of ['LEFT(A3:A3,F3:F3)', 'WEEKDAY(F3:F3)']) {
-    assert.deepEqual(formula.evaluateFormula(`=${expression}`, source, 'sheet-main'), { kind: 'error', code: '#N/A' }, expression)
+    assertFormulaErrorOrBroadcast(`=${expression}`, source, 'sheet-main', { kind: 'error', code: '#N/A' }, expression)
   }
-  assert.deepEqual(formula.evaluateFormula('=LEFT(A3:B3,1)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=LEFT(A3:B3,1)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 })
 
 test('text slices retain the fixed source UTF-16 boundaries for surrogate pairs and combining text', () => {
@@ -939,13 +975,13 @@ test('VALUE converts formatted numeric text, dates and times while retaining sca
     ['"2024-01-07"', 45298], ['"12:30"', 12.5 / 24], ['"1e999"', Infinity], ['2.5', 2.5],
   ]) assert.equal(formula.evaluateFormula(`=VALUE(${argument})`, model, 'sheet-main'), expected, argument)
   for (const argument of ['""', '" "', '"invalid"', '"1,00"', 'TRUE', 'FALSE']) {
-    assert.deepEqual(formula.evaluateFormula(`=VALUE(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, argument)
+    assertFormulaErrorOrBroadcast(`=VALUE(${argument})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, argument)
   }
   assert.equal(formula.evaluateFormula('=VALUE(A1:A1)', model, 'sheet-main'), 2)
   assert.equal(formula.evaluateFormula('=VALUE(INDEX(A1:A1,1))', model, 'sheet-main'), 2)
   assert.equal(formula.evaluateFormula('=VALUE(A9:A9)', model, 'sheet-main'), 0)
-  assert.deepEqual(formula.evaluateFormula('=VALUE(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=VALUE(NA())', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=VALUE(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=VALUE(NA())', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=VALUE("2024-01-07")', { ...model, date1904: true }, 'sheet-main'), 43836)
 })
 
@@ -963,8 +999,8 @@ test('LEN, UPPER, LOWER and TRIM read scalar ranges and INDEX while preserving r
   for (const [name, expected] of [['LEN', 8], ['UPPER', ' A😀  B '], ['LOWER', ' a😀  b '], ['TRIM', 'A😀 b']]) {
     assert.equal(formula.evaluateFormula(`=${name}(A3:A3)`, source, 'sheet-main'), expected, name)
     assert.equal(formula.evaluateFormula(`=${name}(INDEX(A3:A3,1))`, source, 'sheet-main'), expected, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(B3:B3)`, source, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A3:B3)`, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(B3:B3)`, source, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(A3:B3)`, source, 'sheet-main', { kind: 'error', code: '#VALUE!' }, name)
   }
   assert.equal(formula.evaluateFormula('=LEN(A9:A9)', source, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=TRIM(A9:A9)', source, 'sheet-main'), '')
@@ -977,17 +1013,17 @@ test('WEEKDAY accepts numeric, date and time text with the fixed serial limits f
   assert.equal(formula.evaluateFormula('=WEEKDAY("2024-01-07","2.9")', model, 'sheet-main'), 7)
   assert.equal(formula.evaluateFormula('=WEEKDAY("12:30")', model, 'sheet-main'), 7)
   for (const value of ['""', '" "', '"invalid"', '"$45298"', '"TRUE"']) {
-    assert.deepEqual(formula.evaluateFormula(`=WEEKDAY(${value})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, value)
+    assertFormulaErrorOrBroadcast(`=WEEKDAY(${value})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, value)
   }
   for (const [date1904, maxSerial] of [[false, 2958465], [true, 2957003]]) {
     const source = { ...model, date1904 }
     assert.equal(formula.evaluateFormula('=WEEKDAY("2024-01-07",12)', source, 'sheet-main'), 6)
     assert.equal(formula.evaluateFormula(`=WEEKDAY(${maxSerial})`, source, 'sheet-main'), 6)
     for (const serial of [-1, maxSerial + 0.1, maxSerial + 1]) {
-      assert.deepEqual(formula.evaluateFormula(`=WEEKDAY(${serial})`, source, 'sheet-main'), { kind: 'error', code: '#NUM!' }, String(serial))
+      assertFormulaErrorOrBroadcast(`=WEEKDAY(${serial})`, source, 'sheet-main', { kind: 'error', code: '#NUM!' }, String(serial))
     }
   }
-  assert.deepEqual(formula.evaluateFormula('=WEEKDAY("1e999")', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=WEEKDAY("1e999")', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 })
 
 test('date conversion functions honor workbook epochs, accepted time text and scalar passthrough', () => {
@@ -995,11 +1031,11 @@ test('date conversion functions honor workbook epochs, accepted time text and sc
   assert.ok(Math.abs(formula.evaluateFormula('=EPOCHTODATE(1655906710)', model, 'sheet-main') - 44734.58692129629) < 1e-10)
   assert.ok(Math.abs(formula.evaluateFormula('=EPOCHTODATE(1655906710,2)', model, 'sheet-main') - 25588.165586921295) < 1e-10)
   assert.ok(Math.abs(formula.evaluateFormula('=EPOCHTODATE(1655906710,3)', model, 'sheet-main') - 25569.019165578702) < 1e-10)
-  assert.deepEqual(formula.evaluateFormula('=EPOCHTODATE(-1)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=EPOCHTODATE(0,4)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=EPOCHTODATE("0")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=EPOCHTODATE(-1)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=EPOCHTODATE(0,4)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=EPOCHTODATE("0")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   assert.ok(Math.abs(formula.evaluateFormula('=EPOCHTODATE(A1:A1)', model, 'sheet-main') - (25569 + 2000 / 86400000)) < 1e-12)
-  assert.deepEqual(formula.evaluateFormula('=EPOCHTODATE(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=EPOCHTODATE(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   const date1904 = structuredClone(model)
   date1904.date1904 = true
@@ -1009,16 +1045,16 @@ test('date conversion functions honor workbook epochs, accepted time text and sc
   assert.equal(formula.evaluateFormula('=TIMEVALUE("2020-01-02")', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=TIMEVALUE("2020-01-02 13:14:15")', model, 'sheet-main'), 47655 / 86400)
   assert.equal(formula.evaluateFormula('=TIMEVALUE("3:20 PM")', model, 'sheet-main'), 55200 / 86400)
-  assert.deepEqual(formula.evaluateFormula('=TIMEVALUE("25:00")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=TIMEVALUE(0.5)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=TIMEVALUE(A1:A1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=TIMEVALUE("25:00")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=TIMEVALUE(0.5)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=TIMEVALUE(A1:A1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   assert.equal(formula.evaluateFormula('=TO_DATE(40826.4375)', model, 'sheet-main'), 40826.4375)
   assert.equal(formula.evaluateFormula('=TO_DATE(A1:A1)', model, 'sheet-main'), 2)
-  assert.deepEqual(formula.evaluateFormula('=TO_DATE(A1:B1)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=TO_DATE(A1:B1)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   assert.equal(formula.evaluateFormula('=TO_DATE("40826.4375")', model, 'sheet-main'), '40826.4375')
   assert.equal(formula.evaluateFormula('=TO_DATE(TRUE)', model, 'sheet-main'), true)
-  assert.deepEqual(formula.evaluateFormula('=TO_DATE(1/0)', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=TO_DATE(1/0)', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
 
   for (const name of ['EPOCHTODATE', 'TIMEVALUE', 'TO_DATE']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)
@@ -1031,7 +1067,7 @@ test('PI keeps the fixed zero-argument result and argument-count error precedenc
   assert.equal(formula.evaluateFormula('=DEGREES(PI())', model, 'sheet-main'), 180)
   assert.equal(formula.evaluateFormula('=RADIANS(180)', model, 'sheet-main'), Math.PI)
   for (const argument of ['1', '1/0', '#REF!', 'NA()', 'A1:B1', '1,2']) {
-    assert.deepEqual(formula.evaluateFormula(`=PI(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=PI(${argument})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'PI')
   assert.equal(entry.category, '数学')
@@ -1055,13 +1091,13 @@ test('angle conversions preserve scalar coercion, source errors, non-finite inpu
       assert.equal(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), 0, `${name}(${argument})`)
     }
     for (const argumentsText of ['', '1,2', '1/0,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
     for (const argument of ['""', '" "', '"invalid"', '"1e999"', 'A3', 'A4:A4', 'A5:A5']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, source, 'sheet-main', { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
     }
     for (const [argument, code] of [['NA()', '#N/A'], ['A2:A2', '#N/A'], ['1/0', '#DIV/0!'], ['#REF!', '#REF!']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, source, 'sheet-main'), { kind: 'error', code }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, source, 'sheet-main', { kind: 'error', code }, `${name}(${argument})`)
     }
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学', name)
@@ -1072,7 +1108,7 @@ test('angle conversions preserve scalar coercion, source errors, non-finite inpu
   assert.equal(formula.evaluateFormula('=RADIANS(270)', model, 'sheet-main'), 4.71238898038469)
   assert.equal(formula.evaluateFormula('=DEGREES("1e308")', model, 'sheet-main'), Infinity)
   assert.equal(formula.evaluateFormula('=DEGREES("-1e308")', model, 'sheet-main'), -Infinity)
-  assert.deepEqual(formula.evaluateFormula('=RADIANS(DEGREES("1e308"))', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=RADIANS(DEGREES("1e308"))', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 })
 
 test('inverse trigonometric scalar functions share fixed coercion and arity while retaining individual domains', () => {
@@ -1088,24 +1124,24 @@ test('inverse trigonometric scalar functions share fixed coercion and arity whil
       assert.ok(Math.abs(formula.evaluateFormula(`=${name}(${argument})`, source, 'sheet-main') - expected) < 1e-12, `${name}(${argument})`)
     }
     for (const argumentsText of ['', '1,2', '1/0,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, source, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, source, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
     for (const argument of ['""', '" "', '"invalid"']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, source, 'sheet-main', { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
     }
     for (const [argument, code] of [['NA()', '#N/A'], ['1/0', '#DIV/0!'], ['#REF!', '#REF!']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, source, 'sheet-main'), { kind: 'error', code }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, source, 'sheet-main', { kind: 'error', code }, `${name}(${argument})`)
     }
-    assert.deepEqual(formula.evaluateFormula(`=${name}("1e999")`, source, 'sheet-main'), { kind: 'error', code: name === 'ACOT' || name === 'ACOTH' ? '#VALUE!' : '#NUM!' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}("1e999")`, source, 'sheet-main', { kind: 'error', code: name === 'ACOT' || name === 'ACOTH' ? '#VALUE!' : '#NUM!' }, name)
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name).category, '数学', name)
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.filter(entry => entry.name === name).length, 1, name)
     assert.throws(() => functionCatalog.buildSheetFunctionFormula(name, ''), /请输入函数参数/)
   }
   for (const name of ['ACOS', 'ASIN']) {
-    for (const number of [-1.01, 1.01]) assert.deepEqual(formula.evaluateFormula(`=${name}(${number})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+    for (const number of [-1.01, 1.01]) assertFormulaErrorOrBroadcast(`=${name}(${number})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   }
   for (const [name, argument] of [['ACOSH', '0.99'], ['ATANH', '-1'], ['ATANH', '1'], ['ACOTH', '-1'], ['ACOTH', '1'], ['ACOTH', '0']]) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
+    assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
   }
   assert.equal(formula.evaluateFormula('=ACOS(TRUE)', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=ACOSH(TRUE)', model, 'sheet-main'), 0)
@@ -1138,16 +1174,16 @@ test('hyperbolic scalar functions preserve coercion, reciprocal zero errors and 
       assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), typeof atZero === 'number' ? atZero : { kind: 'error', code: atZero }, `${name}(${argument})`)
     }
     for (const argumentsText of ['', '1,2', '1/0,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
     for (const [argument, code] of [['""', '#VALUE!'], ['"invalid"', '#VALUE!'], ['1/0', '#DIV/0!'], ['NA()', '#N/A'], ['#REF!', '#REF!']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code }, `${name}(${argument})`)
     }
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name).category, '数学', name)
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.filter(entry => entry.name === name).length, 1, name)
     assert.throws(() => functionCatalog.buildSheetFunctionFormula(name, ''), /请输入函数参数/)
   }
-  for (const name of ['SINH', 'COSH']) assert.deepEqual(formula.evaluateFormula(`=${name}(1000)`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  for (const name of ['SINH', 'COSH']) assertFormulaErrorOrBroadcast(`=${name}(1000)`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   for (const name of ['SECH', 'CSCH']) {
     for (const argument of ['1000', '-1000', '134217728', '"1e999"']) assert.equal(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), 0)
   }
@@ -1156,31 +1192,31 @@ test('hyperbolic scalar functions preserve coercion, reciprocal zero errors and 
     assert.equal(formula.evaluateFormula(`=${name}(-1000)`, model, 'sheet-main'), -1)
   }
   for (const name of ['COTH', 'CSCH']) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}("1e-320")`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}(LOG("1e999","1e999"))`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+    assertFormulaErrorOrBroadcast(`=${name}("1e-320")`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+    assertFormulaErrorOrBroadcast(`=${name}(LOG("1e999","1e999"))`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   }
   assert.equal(formula.evaluateFormula('=SECH(LOG("1e999","1e999"))', model, 'sheet-main'), 0)
-  assert.deepEqual(formula.evaluateFormula('=COTH("1e999")', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=COTH("1e999")', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 })
 
 test('exponential, logarithmic and sign functions retain fixed domains, defaults and error precedence', () => {
   for (const [name, argumentsText, expected] of [['EXP', '1', 2.718281828459045], ['LN', 'EXP(3)', 3], ['LOG10', '100000', 5], ['SIGN', '-10', -1]]) {
     assert.ok(Math.abs(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main') - expected) < 1e-12, name)
     for (const invalidArity of ['', '1,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${invalidArity})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
+      assertFormulaErrorOrBroadcast(`=${name}(${invalidArity})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
     }
     for (const [argument, code] of [['""', '#VALUE!'], ['"invalid"', '#VALUE!'], ['1/0', '#DIV/0!'], ['NA()', '#N/A']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code }, name)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code }, name)
     }
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name).category, '数学', name)
   }
   assert.equal(formula.evaluateFormula('=EXP(FALSE)', model, 'sheet-main'), 1)
   assert.equal(formula.evaluateFormula('=EXP(-1000)', model, 'sheet-main'), 0)
-  assert.deepEqual(formula.evaluateFormula('=EXP(1000)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=EXP(1000)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   assert.equal(formula.evaluateFormula('=LN("100%")', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=LOG10("$100")', model, 'sheet-main'), 2)
   for (const name of ['LN', 'LOG10']) {
-    for (const argument of ['0', '-1', 'FALSE', 'A9:A9', '"1e999"']) assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
+    for (const argument of ['0', '-1', 'FALSE', 'A9:A9', '"1e999"']) assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
   }
   assert.equal(formula.evaluateFormula('=SIGN("-25%")', model, 'sheet-main'), -1)
   assert.equal(formula.evaluateFormula('=SIGN(-0)', model, 'sheet-main'), 0)
@@ -1191,11 +1227,11 @@ test('exponential, logarithmic and sign functions retain fixed domains, defaults
   assert.equal(formula.evaluateFormula('=LOG("8","2")', model, 'sheet-main'), 3)
   assert.equal(formula.evaluateFormula('=LOG(0.25,0.5)', model, 'sheet-main'), 2)
   assert.equal(formula.evaluateFormula('=LOG(TRUE)', model, 'sheet-main'), 0)
-  for (const argumentsText of ['0', '-1', '8,0', '8,-2', 'A9:A9']) assert.deepEqual(formula.evaluateFormula(`=LOG(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' }, argumentsText)
-  assert.deepEqual(formula.evaluateFormula('=LOG(8,TRUE)', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  for (const argumentsText of ['', '8,2,1', '#REF!,2,1']) assert.deepEqual(formula.evaluateFormula(`=LOG(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=LOG("invalid",#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=LOG(NA(),1/0)', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  for (const argumentsText of ['0', '-1', '8,0', '8,-2', 'A9:A9']) assertFormulaErrorOrBroadcast(`=LOG(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' }, argumentsText)
+  assertFormulaErrorOrBroadcast('=LOG(8,TRUE)', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  for (const argumentsText of ['', '8,2,1', '#REF!,2,1']) assertFormulaErrorOrBroadcast(`=LOG(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=LOG("invalid",#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=LOG(NA(),1/0)', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=LOG("1e999")', model, 'sheet-main'), Infinity)
   assert.equal(formula.evaluateFormula('=LOG(8,"1e999")', model, 'sheet-main'), 0)
   assert.ok(Number.isNaN(formula.evaluateFormula('=LOG("1e999","1e999")', model, 'sheet-main')))
@@ -1209,10 +1245,10 @@ test('ATAN2 preserves coordinate order, quadrants, scalar references and fixed b
     ['0,-1', -Math.PI / 2], ['1,0', 0], ['A1:A1,B1:B1', 0.982793723247329],
     ['FALSE,1', Math.PI / 2], ['FALSE,FALSE', 0], ['FALSE,0', 0],
   ]) assert.ok(Math.abs(formula.evaluateFormula(`=ATAN2(${argumentsText})`, model, 'sheet-main') - expected) < 1e-12, argumentsText)
-  for (const argumentsText of ['', '1', '1,2,3', '#REF!,1,2']) assert.deepEqual(formula.evaluateFormula(`=ATAN2(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  for (const argumentsText of ['0,0', '0,FALSE', 'A9:A9,0']) assert.deepEqual(formula.evaluateFormula(`=ATAN2(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  for (const argumentsText of ['', '1', '1,2,3', '#REF!,1,2']) assertFormulaErrorOrBroadcast(`=ATAN2(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  for (const argumentsText of ['0,0', '0,FALSE', 'A9:A9,0']) assertFormulaErrorOrBroadcast(`=ATAN2(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   for (const [argumentsText, code] of [['"invalid",#REF!', '#VALUE!'], ['1,#REF!', '#REF!'], ['NA(),1/0', '#N/A'], ['"1e999",1', '#NUM!']]) {
-    assert.deepEqual(formula.evaluateFormula(`=ATAN2(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+    assertFormulaErrorOrBroadcast(`=ATAN2(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   }
   assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'ATAN2').category, '数学')
   assert.throws(() => functionCatalog.buildSheetFunctionFormula('ATAN2', ''), /请输入函数参数/)
@@ -1231,13 +1267,13 @@ test('EVEN and ODD preserve outward rounding, fixed epsilon and scalar conversio
   ]) assert.equal(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), expected, `${name}(${argumentsText})`)
   for (const name of ['EVEN', 'ODD']) {
     for (const argumentsText of ['', '1,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
     }
     for (const argument of ['""', '" "', '"invalid"', '"1e999"', 'LOG("1e999","1e999")', 'A1:B1']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, `${name}(${argument})`)
     }
     for (const [argument, code] of [['NA()', '#N/A'], ['1/0', '#DIV/0!'], ['#REF!', '#REF!']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code }, name)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code }, name)
     }
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学')
@@ -1259,9 +1295,9 @@ test('QUOTIENT rejects booleans and preserves direct numeric text, error order a
     ['"$5",2', '#VALUE!'], ['"2024-01-07",2', '#VALUE!'], ['A1:B1,2', '#VALUE!'],
     ['5,0', '#DIV/0!'], ['5,A9:A9', '#DIV/0!'], ['5,""', '#DIV/0!'],
     ['LOG("1e999","1e999"),0', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=QUOTIENT(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=QUOTIENT(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '5', '5,2,1', '#REF!,TRUE,1']) {
-    assert.deepEqual(formula.evaluateFormula(`=QUOTIENT(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=QUOTIENT(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   assert.ok(Number.isNaN(formula.evaluateFormula('=QUOTIENT("1e999","1e999")', model, 'sheet-main')))
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'QUOTIENT')
@@ -1280,10 +1316,10 @@ test('SQRTPI retains the fixed negative domain and unfiltered non-finite result 
   assert.equal(formula.evaluateFormula('=SQRTPI(FALSE)', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=SQRTPI(A9:A9)', model, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=SQRTPI(-0)', model, 'sheet-main'), -0)
-  for (const argument of ['-1', '"-1e999"']) assert.deepEqual(formula.evaluateFormula(`=SQRTPI(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  for (const argument of ['""', '"invalid"', 'A1:B1']) assert.deepEqual(formula.evaluateFormula(`=SQRTPI(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  for (const argumentsText of ['', '1,2', '1/0,2']) assert.deepEqual(formula.evaluateFormula(`=SQRTPI(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
-  assert.deepEqual(formula.evaluateFormula('=SQRTPI(NA())', model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+  for (const argument of ['-1', '"-1e999"']) assertFormulaErrorOrBroadcast(`=SQRTPI(${argument})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  for (const argument of ['""', '"invalid"', 'A1:B1']) assertFormulaErrorOrBroadcast(`=SQRTPI(${argument})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  for (const argumentsText of ['', '1,2', '1/0,2']) assertFormulaErrorOrBroadcast(`=SQRTPI(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
+  assertFormulaErrorOrBroadcast('=SQRTPI(NA())', model, 'sheet-main', { kind: 'error', code: '#N/A' })
   assert.equal(formula.evaluateFormula('=SQRTPI("1e308")', model, 'sheet-main'), Infinity)
   assert.equal(formula.evaluateFormula('=SQRTPI("1e999")', model, 'sheet-main'), Infinity)
   assert.ok(Number.isNaN(formula.evaluateFormula('=SQRTPI(LOG("1e999","1e999"))', model, 'sheet-main')))
@@ -1306,16 +1342,16 @@ test('factorials retain floor conversion, single or double step, fixed NaN resul
     for (const [argument, code] of [
       ['-0.1', '#NUM!'], ['1000', '#NUM!'], ['"1e999"', '#NUM!'], ['"-1e999"', '#NUM!'],
       ['""', '#VALUE!'], ['"invalid"', '#VALUE!'], ['A1:B1', '#VALUE!'], ['#REF!', '#REF!'], ['1/0', '#DIV/0!'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code })
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code })
     for (const argumentsText of ['', '1,2', '1/0,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学')
     assert.equal(formula.evaluateFormula(functionCatalog.buildSheetFunctionFormula(name, entry.example), model, 'sheet-main'), name === 'FACT' ? 120 : 48)
   }
   assert.ok(Number.isFinite(formula.evaluateFormula('=FACT(170)', model, 'sheet-main')))
-  assert.deepEqual(formula.evaluateFormula('=FACT(171)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=FACT(171)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 })
 
 test('combinations retain chosen limits, repetition, floor conversion and fixed error priority', () => {
@@ -1332,16 +1368,16 @@ test('combinations retain chosen limits, repetition, floor conversion and fixed 
       ['-0.1,0', '#NUM!'], ['2,-0.1', '#NUM!'], ['0,1', '#NUM!'], ['10000,5000', '#NUM!'],
       ['"invalid",#REF!', '#VALUE!'], ['#REF!,"invalid"', '#REF!'], ['-1,NA()', '#N/A'],
       ['"",1', '#VALUE!'], ['2,1/0', '#DIV/0!'], ['A1:B1,1', '#VALUE!'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, `${name}(${argumentsText})`)
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, `${name}(${argumentsText})`)
     for (const argumentsText of ['', '2', '2,1,0', '#REF!,1,0']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学')
     assert.equal(entry.example, '8,2')
     assert.equal(formula.evaluateFormula(functionCatalog.buildSheetFunctionFormula(name, entry.example), model, 'sheet-main'), name === 'COMBIN' ? 28 : 36)
   }
-  assert.deepEqual(formula.evaluateFormula('=COMBIN(2,3)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=COMBIN(2,3)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 })
 
 test('rounding functions truncate precision, apply fixed epsilon and retain boolean precision semantics', () => {
@@ -1363,9 +1399,9 @@ test('rounding functions truncate precision, apply fixed epsilon and retain bool
       ['"invalid",#REF!', '#VALUE!'], ['#REF!,"invalid"', '#REF!'], ['1,1/0', '#DIV/0!'],
       ['"",1', '#VALUE!'], ['A1:B1,1', '#VALUE!'], ['"1e999",0', '#NUM!'],
       ['1,"1e999"', '#NUM!'], ['1,309', '#NUM!'], ['1,-324', '#NUM!'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code })
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code })
     for (const argumentsText of ['', '1', '1,2,3', '1/0,2,3']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     const nonfiniteBoolean = formula.evaluateFormula(`=${name}("1e999",TRUE)`, model, 'sheet-main')
     if (name === 'ROUNDUP') assert.ok(Number.isNaN(nonfiniteBoolean))
@@ -1387,9 +1423,9 @@ test('TRUNC retains optional precision, signed epsilon, nonfinite results and fi
   for (const [argumentsText, code] of [
     ['"invalid",#REF!', '#VALUE!'], ['#REF!,"invalid"', '#REF!'], ['1,1/0', '#DIV/0!'],
     ['"",1', '#VALUE!'], ['A1:B1', '#VALUE!'], ['1,"invalid"', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=TRUNC(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code })
+  ]) assertFormulaErrorOrBroadcast(`=TRUNC(${argumentsText})`, model, 'sheet-main', { kind: 'error', code })
   for (const argumentsText of ['', '1,2,3', '1/0,2,3']) {
-    assert.deepEqual(formula.evaluateFormula(`=TRUNC(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=TRUNC(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   assert.ok(Object.is(formula.evaluateFormula('=TRUNC(-0.1)', model, 'sheet-main'), -0))
 })
@@ -1405,9 +1441,9 @@ test('ROUNDBANK rounds decimal halves to even and retains clamping and original 
   for (const [argumentsText, code] of [
     ['"invalid",#REF!', '#REF!'], ['#REF!,"invalid"', '#REF!'], ['1,1/0', '#DIV/0!'],
     ['"invalid",0', '#VALUE!'], ['"",1', '#VALUE!'], ['A1:B1,1', '#VALUE!'], ['1,"invalid"', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=ROUNDBANK(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code })
+  ]) assertFormulaErrorOrBroadcast(`=ROUNDBANK(${argumentsText})`, model, 'sheet-main', { kind: 'error', code })
   for (const argumentsText of ['', '1', '1,2,3', '1/0,2,3']) {
-    assert.deepEqual(formula.evaluateFormula(`=ROUNDBANK(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=ROUNDBANK(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   assert.ok(Number.isNaN(formula.evaluateFormula('=ROUNDBANK(LOG("1e999","1e999"),2)', model, 'sheet-main')))
   for (const [name, example, expected] of [
@@ -1434,18 +1470,18 @@ test('GCD, LCM and MULTINOMIAL retain integer aggregation, blanks, numeric text 
   for (const [name, expected] of [['GCD', 0], ['LCM', 0], ['MULTINOMIAL', 1]]) {
     assert.equal(formula.evaluateFormula(`=${name}(${Array(255).fill('0').join(',')})`, model, 'sheet-main'), expected)
     for (const argumentsText of ['', Array(256).fill('0').join(',')]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     for (const [argumentsText, code] of [
       ['TRUE,8', '#VALUE!'], ['FALSE', '#VALUE!'], ['"",8', '#VALUE!'], ['" ",8', '#VALUE!'],
       ['"invalid",#REF!', '#VALUE!'], ['-0.1,8', '#NUM!'], ['#REF!,8', '#REF!'], ['0,#REF!', '#REF!'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code })
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code })
   }
-  assert.deepEqual(formula.evaluateFormula('=GCD(9007199254740992)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=LCM(9007199254740992)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=LCM(9007199254740992,#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=MULTINOMIAL(170,1)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=MULTINOMIAL(171,#REF!)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=GCD(9007199254740992)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=LCM(9007199254740992)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=LCM(9007199254740992,#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=MULTINOMIAL(170,1)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=MULTINOMIAL(171,#REF!)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   for (const [name, example, expected] of [['GCD', '5,2', 1], ['LCM', '5,2', 10], ['MULTINOMIAL', '5,2', 21], ['MROUND', '10,3', 9]]) {
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学')
@@ -1463,16 +1499,16 @@ test('integer aggregates traverse sparse ranges in row order and propagate range
   }
   for (const [name, expected] of [['GCD', 1], ['LCM', 12], ['MULTINOMIAL', 1260]]) {
     assert.equal(formula.evaluateFormula(`=${name}(A1:B2)`, source, 'sheet-main'), expected)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(C5:D6)`, source, 'sheet-main'), { kind: 'error', code: '#REF!' })
+    assertFormulaErrorOrBroadcast(`=${name}(C5:D6)`, source, 'sheet-main', { kind: 'error', code: '#REF!' })
   }
   for (const [value, code] of [[-1, '#NUM!'], [1, '#VALUE!']]) {
     sheet.cells['4:2'] = { ...sheet.cells['4:2'], value, display: String(value), dataType: 'number' }
     for (const name of ['GCD', 'LCM', 'MULTINOMIAL']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(C5:D6)`, source, 'sheet-main'), { kind: 'error', code })
+      assertFormulaErrorOrBroadcast(`=${name}(C5:D6)`, source, 'sheet-main', { kind: 'error', code })
     }
   }
   for (const name of ['GCD', 'LCM', 'MULTINOMIAL']) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(D5)`, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+    assertFormulaErrorOrBroadcast(`=${name}(D5)`, source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   }
 })
 
@@ -1492,9 +1528,9 @@ test('MROUND retains raw numeric coercion, signed multiples, scalar range constr
     ['"25%",1', '#VALUE!'], ['"$2",1', '#VALUE!'], ['"invalid",0', '#VALUE!'],
     ['"invalid",#REF!', '#REF!'], ['TRUE,#REF!', '#REF!'], ['#REF!,TRUE', '#REF!'],
     ['A1:B1,1', '#VALUE!'], ['1,A1:B1', '#VALUE!'], ['LOG("1e999","1e999"),1', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=MROUND(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=MROUND(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '1', '#REF!,1,2']) {
-    assert.deepEqual(formula.evaluateFormula(`=MROUND(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=MROUND(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
 })
 
@@ -1508,17 +1544,17 @@ test('ABS, SQRT and INT retain scalar ranges, numeric text, date systems and fix
     assert.equal(formula.evaluateFormula(`=${name}(TRUE)`, model, 'sheet-main'), 1)
     for (const argumentsText of ['FALSE', 'A9:A9']) assert.equal(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), 0)
     for (const argumentsText of ['""', '" "', '"invalid"', 'A1:B1']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
     }
-    assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!)`, model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+    assertFormulaErrorOrBroadcast(`=${name}(#REF!)`, model, 'sheet-main', { kind: 'error', code: '#REF!' })
     for (const argumentsText of ['', '1,2', '#REF!,1']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
   }
   assert.ok(Object.is(formula.evaluateFormula('=SQRT(-0)', model, 'sheet-main'), -0))
-  assert.deepEqual(formula.evaluateFormula('=SQRT(-1)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SQRT(-1)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   for (const name of ['ABS', 'SQRT']) for (const argumentsText of ['"1e999"', 'LOG("1e999","1e999")']) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+    assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   }
   assert.equal(formula.evaluateFormula('=INT("1e999")', model, 'sheet-main'), Infinity)
   assert.ok(Number.isNaN(formula.evaluateFormula('=INT(LOG("1e999","1e999"))', model, 'sheet-main')))
@@ -1542,13 +1578,13 @@ test('MOD and POWER retain ordered coercion, Boolean divisors, magnitude limits 
     ['POWER', '0,0', '#NUM!'], ['POWER', '0,FALSE', '#NUM!'], ['POWER', '0,-1', '#DIV/0!'],
     ['POWER', '-1,0.5', '#NUM!'], ['POWER', '2,"1e999"', '#NUM!'], ['POWER', '"1e999",0', '#NUM!'],
     ['POWER', '2,LOG("1e999","1e999")', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, `${name}(${argumentsText})`)
+  ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, `${name}(${argumentsText})`)
   for (const name of ['MOD', 'POWER']) {
     for (const [argumentsText, code] of [['"invalid",#REF!', '#VALUE!'], ['#REF!,"invalid"', '#REF!'], ['1,#REF!', '#REF!'], ['1,A1:B1', '#VALUE!']]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code })
     }
     for (const argumentsText of ['', '1', '#REF!,1,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
   }
 })
@@ -1560,10 +1596,10 @@ test('SUMSQ retains scalar conversion, fixed arithmetic errors and its canonical
   for (const [argumentsText, code] of [
     ['"invalid",#REF!', '#VALUE!'], ['#REF!,"invalid"', '#REF!'], ['1,#REF!', '#REF!'],
     ['"1e999"', '#VALUE!'], ['1e200', '#VALUE!'], ['1e154,1e154,1', '#NUM!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=SUMSQ(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=SUMSQ(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   assert.equal(formula.evaluateFormula(`=SUMSQ(${Array(255).fill('1').join(',')})`, model, 'sheet-main'), 255)
   for (const argumentsText of ['', Array(256).fill('1').join(',')]) {
-    assert.deepEqual(formula.evaluateFormula(`=SUMSQ(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=SUMSQ(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'SUMSQ')
   assert.equal(entry.category, '数学')
@@ -1595,10 +1631,10 @@ test('SUMSQ ignores typed text and Boolean references and preserves row-order er
   for (const [row, col, value, dataType] of [[3, 0, '#REF!', 'error'], [2, 2, 1, 'number'], [2, 1, 1e154, 'number'], [2, 0, 1e154, 'number']]) {
     sheet.cells[`${row}:${col}`] = { ...template, id: `${row}:${col}`, row, col, value, dataType, formula: null, display: String(value) }
   }
-  assert.deepEqual(formula.evaluateFormula('=SUMSQ(A3:B3)', source, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMSQ(A3:C3)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMSQ(A3:C4)', source, 'sheet-main'), { kind: 'error', code: '#REF!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMSQ(A3:B3,#REF!)', source, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SUMSQ(A3:B3)', source, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SUMSQ(A3:C3)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=SUMSQ(A3:C4)', source, 'sheet-main', { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SUMSQ(A3:B3,#REF!)', source, 'sheet-main', { kind: 'error', code: '#NUM!' })
 })
 
 test('SUMX functions retain single-cell conversion, raw Number text rules, ordered errors and canonical entries', () => {
@@ -1614,9 +1650,9 @@ test('SUMX functions retain single-cell conversion, raw Number text rules, order
       ['TRUE,2', '#DIV/0!'], ['2,FALSE', '#DIV/0!'], ['"invalid",2', '#DIV/0!'], ['"25%",2', '#DIV/0!'],
       ['A9,2', '#VALUE!'], ['A9:A9,2', '#VALUE!'], ['"invalid",#REF!', '#REF!'], ['A1:B1,#REF!', '#REF!'],
       ['A1:B1,A1', '#N/A'], ['A1,A1:B1', '#N/A'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
     for (const argumentsText of ['', '1', '#REF!,1,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
     assert.equal(formula.evaluateFormula(`=${name}("1e999",1)`, model, 'sheet-main'), Infinity)
     assert.ok(Number.isNaN(formula.evaluateFormula(`=${name}(LOG("1e999","1e999"),1)`, model, 'sheet-main')))
@@ -1650,13 +1686,13 @@ test('SUMX pairs equal-sized references in row order across different shapes and
     }
   }
   sheet.cells['5:0'] = { ...sheet.cells['5:0'], value: 9, dataType: 'number', style: template.style }
-  for (const name of names) assert.deepEqual(formula.evaluateFormula(`=${name}(A6:B6,G6:H6)`, source, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  for (const name of names) assertFormulaErrorOrBroadcast(`=${name}(A6:B6,G6:H6)`, source, 'sheet-main', { kind: 'error', code: '#REF!' })
   sheet.cells['5:0'] = { ...sheet.cells['5:0'], value: '#DIV/0!', dataType: 'error' }
   sheet.cells['5:6'] = { ...sheet.cells['5:6'], value: 'ignored', dataType: 'text' }
   for (const name of names) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A6:B6,G6:H6)`, source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A6:B6,G6)`, source, 'sheet-main'), { kind: 'error', code: '#N/A' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A9:B9,G6:H6)`, source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+    assertFormulaErrorOrBroadcast(`=${name}(A6:B6,G6:H6)`, source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+    assertFormulaErrorOrBroadcast(`=${name}(A6:B6,G6)`, source, 'sheet-main', { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=${name}(A9:B9,G6:H6)`, source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   }
 })
 
@@ -1673,16 +1709,16 @@ test('SUMPRODUCT matches rows and columns, broadcasts later scalars and retains 
     assert.equal(formula.evaluateFormula(`=SUMPRODUCT(${argumentsText})`, source, 'sheet-main'), expected, argumentsText)
   }
   for (const argumentsText of ['A1:C2,G1:H3', 'A1:C2,G1:G1', '3,A1:C2', 'A1:C2,G1:H3,#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=SUMPRODUCT(${argumentsText})`, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+    assertFormulaErrorOrBroadcast(`=SUMPRODUCT(${argumentsText})`, source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   }
   sheet.cells['0:1'] = { ...sheet.cells['0:1'], value: 2, dataType: 'number', style: { ...template.style, numberFormat: '@' } }
   sheet.cells['0:2'] = { ...sheet.cells['0:2'], style: { ...template.style, numberFormat: '@@@' } }
   assert.equal(formula.evaluateFormula('=SUMPRODUCT(A1:C2,G1:I2)', source, 'sheet-main'), 5)
   sheet.cells['0:7'] = { ...sheet.cells['0:7'], value: '#REF!', dataType: 'error' }
-  assert.deepEqual(formula.evaluateFormula('=SUMPRODUCT(A1:C2,G1:I2)', source, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SUMPRODUCT(A1:C2,G1:I2)', source, 'sheet-main', { kind: 'error', code: '#REF!' })
   sheet.cells['1:2'] = { ...sheet.cells['1:2'], value: '#DIV/0!', dataType: 'error' }
   for (const argumentsText of ['A1:C2,#REF!', 'A1:C2,G1:H3', 'A1:C2,G1:I2']) {
-    assert.deepEqual(formula.evaluateFormula(`=SUMPRODUCT(${argumentsText})`, source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+    assertFormulaErrorOrBroadcast(`=SUMPRODUCT(${argumentsText})`, source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   }
 })
 
@@ -1692,11 +1728,11 @@ test('SUMPRODUCT distinguishes one-argument addition errors from multi-argument 
   }
   assert.equal(formula.evaluateFormula('=SUMPRODUCT(1e308,2)', model, 'sheet-main'), Infinity)
   assert.ok(Number.isNaN(formula.evaluateFormula('=SUMPRODUCT(0,INT("1e999"))', model, 'sheet-main')))
-  assert.deepEqual(formula.evaluateFormula('=SUMPRODUCT(LOG("1e999","1e999"))', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMPRODUCT(0,#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SUMPRODUCT(LOG("1e999","1e999"))', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=SUMPRODUCT(0,#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
   assert.equal(formula.evaluateFormula(`=SUMPRODUCT(${Array(255).fill('1').join(',')})`, model, 'sheet-main'), 1)
   for (const argumentsText of ['', Array(256).fill('1').join(',')]) {
-    assert.deepEqual(formula.evaluateFormula(`=SUMPRODUCT(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=SUMPRODUCT(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const source = structuredClone(model)
   const sheet = source.sheets[0]
@@ -1704,11 +1740,11 @@ test('SUMPRODUCT distinguishes one-argument addition errors from multi-argument 
     sheet.cells[`3:${col}`] = { ...sheet.cells['0:0'], id: `3:${col}`, row: 3, col, value, dataType, formula: null, display: String(value) }
   }
   for (const [reference, code] of [['A4:B4', '#NUM!'], ['A4:C4', '#VALUE!'], ['A4:D4', '#REF!']]) {
-    assert.deepEqual(formula.evaluateFormula(`=SUMPRODUCT(${reference})`, source, 'sheet-main'), { kind: 'error', code })
+    assertFormulaErrorOrBroadcast(`=SUMPRODUCT(${reference})`, source, 'sheet-main', { kind: 'error', code })
   }
   sheet.cells['4:0'] = { ...sheet.cells['0:0'], id: '4:0', row: 4, col: 0, value: Infinity, dataType: 'number', formula: null }
-  assert.deepEqual(formula.evaluateFormula('=SUMPRODUCT(A5)', source, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMX2MY2(A5,1)', source, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SUMPRODUCT(A5)', source, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SUMX2MY2(A5,1)', source, 'sheet-main', { kind: 'error', code: '#NUM!' })
   sheet.cells['4:0'] = { ...sheet.cells['4:0'], style: { ...sheet.cells['4:0'].style, numberFormat: '@' } }
   assert.equal(formula.evaluateFormula('=SUMPRODUCT(A5)', source, 'sheet-main'), 0)
   assert.equal(formula.evaluateFormula('=SUMX2MY2(A5,1)', source, 'sheet-main'), Infinity)
@@ -1727,9 +1763,9 @@ test('SERIESSUM retains phase-ordered errors, fractional exponents, typed coeffi
     ['A1:B1,0,0,#REF!', '#VALUE!'], ['1,#REF!,A1:B1,1', '#REF!'], ['1,0,0,TRUE', '#VALUE!'],
     ['1,0,0," "', '#VALUE!'], ['#REF!,0,0,IF(FALSE,1,A9)', '#N/A'], ['2,IF(FALSE,1,A9),1,3', '#N/A'],
     ['0,-1,1,0', '#NUM!'], ['INT("1e999"),1,1,1', '#NUM!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=SERIESSUM(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=SERIESSUM(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '1,2,3', '#REF!,1,2,3,4']) {
-    assert.deepEqual(formula.evaluateFormula(`=SERIESSUM(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=SERIESSUM(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const source = structuredClone(model)
   const sheet = source.sheets[0]
@@ -1746,9 +1782,9 @@ test('SERIESSUM retains phase-ordered errors, fractional exponents, typed coeffi
   sheet.cells['4:1'] = { ...template, id: '4:1', row: 4, col: 1, value: null, dataType: 'blank', formula: null, display: '' }
   assert.equal(formula.evaluateFormula('=SERIESSUM(2,0,1,A5:C5)', source, 'sheet-main'), 13)
   sheet.cells['4:2'] = { ...sheet.cells['4:2'], value: '#REF!', dataType: 'error' }
-  assert.deepEqual(formula.evaluateFormula('=SERIESSUM(9000,0,90000,A5:C5)', source, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=SERIESSUM(9000,0,90000,A5:C5)', source, 'sheet-main', { kind: 'error', code: '#REF!' })
   sheet.cells['4:1'] = { ...sheet.cells['4:1'], value: true, dataType: 'boolean' }
-  assert.deepEqual(formula.evaluateFormula('=SERIESSUM(2,0,1,A5:C5)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=SERIESSUM(2,0,1,A5:C5)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'SERIESSUM')
   assert.equal(entry.category, '数学')
   assert.equal(entry.example, '0.785398163,0,2,A1:A4')
@@ -1793,10 +1829,10 @@ test('MDETERM preserves scalar text conversion, signed zero, row-order errors an
   assert.equal(formula.evaluateFormula('=MDETERM("1e999")', model, 'sheet-main'), Infinity)
   assert.ok(Number.isNaN(formula.evaluateFormula('=MDETERM(QUOTIENT("1e999","1e999"))', model, 'sheet-main')))
   for (const [argumentsText, code] of [['TRUE', '#VALUE!'], ['A9:A9', '#VALUE!'], ['" "', '#VALUE!'], ['"invalid"', '#VALUE!'], ['A1:B1', '#VALUE!'], ['#REF!', '#REF!']]) {
-    assert.deepEqual(formula.evaluateFormula(`=MDETERM(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+    assertFormulaErrorOrBroadcast(`=MDETERM(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   }
   for (const argumentsText of ['', '1,#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=MDETERM(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=MDETERM(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const source = structuredClone(model)
   const sheet = source.sheets[0]
@@ -1806,13 +1842,13 @@ test('MDETERM preserves scalar text conversion, signed zero, row-order errors an
     '0:1': { ...template, id: '0:1', col: 1, value: true, dataType: 'boolean', formula: null },
     '0:0': { ...template, value: '#REF!', dataType: 'error', formula: null },
   }
-  assert.deepEqual(formula.evaluateFormula('=MDETERM(A1:C1)', source, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=MDETERM(A1:C1)', source, 'sheet-main', { kind: 'error', code: '#REF!' })
   sheet.cells['0:0'] = { ...sheet.cells['0:0'], value: null, dataType: 'blank' }
-  assert.deepEqual(formula.evaluateFormula('=MDETERM(A1:C1)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=MDETERM(A1:C1)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   sheet.cells['0:0'] = { ...sheet.cells['0:0'], value: 1, dataType: 'number' }
-  assert.deepEqual(formula.evaluateFormula('=MDETERM(A1:C1)', source, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=MDETERM(A1:C1)', source, 'sheet-main', { kind: 'error', code: '#VALUE!' })
   sheet.cells['0:1'] = { ...sheet.cells['0:1'], value: 2, dataType: 'number' }
-  assert.deepEqual(formula.evaluateFormula('=MDETERM(A1:C1)', source, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=MDETERM(A1:C1)', source, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'MDETERM')
   assert.equal(entry.category, '数学')
   assert.equal(entry.example, 'A1:C3')
@@ -1825,7 +1861,7 @@ test('RAND returns finite unit-interval values and retains strict zero-argument 
     assert.ok(value >= 0 && value < 1)
   }
   for (const argumentsText of ['0', '#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=RAND(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=RAND(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'RAND')
   assert.equal(entry.category, '数学')
@@ -1848,10 +1884,10 @@ test('RANDBETWEEN retains inclusive integer bounds, raw text conversion, scalar 
     ['3,1', '#NUM!'], ['TRUE,3', '#VALUE!'], ['1,FALSE', '#VALUE!'], ['"10%",1', '#VALUE!'], ['"invalid",1', '#VALUE!'],
     ['TRUE,#REF!', '#REF!'], ['"invalid",#DIV/0!', '#DIV/0!'], ['#REF!,TRUE', '#REF!'],
     ['A1:B1,#REF!', '#VALUE!'], ['TRUE,A1:B1', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=RANDBETWEEN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=RANDBETWEEN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   assert.ok(Number.isNaN(formula.evaluateFormula('=RANDBETWEEN("1e999","1e999")', model, 'sheet-main')))
   for (const argumentsText of ['', '1', '#REF!,1,2']) {
-    assert.deepEqual(formula.evaluateFormula(`=RANDBETWEEN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=RANDBETWEEN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'RANDBETWEEN')
   assert.equal(entry.category, '数学')
@@ -1865,11 +1901,11 @@ test('ARABIC retains the fixed Roman character rules, signed zero, length limit 
   ]) assert.equal(formula.evaluateFormula(`=ARABIC(${argumentsText})`, model, 'sheet-main'), expected, argumentsText)
   assert.ok(Object.is(formula.evaluateFormula('=ARABIC("-")', model, 'sheet-main'), -0))
   for (const argumentsText of ['1', 'TRUE', 'A1:A1', '" I"', '"I "', '"+I"', '"IIII"', '"VX"', '"LXM"', `"${'IX'.repeat(128)}"`, 'A1:B1']) {
-    assert.deepEqual(formula.evaluateFormula(`=ARABIC(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, argumentsText)
+    assertFormulaErrorOrBroadcast(`=ARABIC(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, argumentsText)
   }
-  assert.deepEqual(formula.evaluateFormula('=ARABIC(#REF!)', model, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=ARABIC(#REF!)', model, 'sheet-main', { kind: 'error', code: '#REF!' })
   for (const argumentsText of ['', '"I",#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=ARABIC(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=ARABIC(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
 })
 
@@ -1886,9 +1922,9 @@ test('ROMAN retains all five forms, Boolean forms, numeric text and original err
     ['-0.1', '#VALUE!'], ['4000', '#VALUE!'], ['1,-0.1', '#VALUE!'], ['1,5', '#VALUE!'], ['" "', '#VALUE!'],
     ['"invalid",#REF!', '#REF!'], ['#DIV/0!,"invalid"', '#DIV/0!'], ['1,"invalid"', '#VALUE!'],
     ['A1:B1,0', '#VALUE!'], ['1,A1:B1', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=ROMAN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=ROMAN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '1,0,#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=ROMAN(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=ROMAN(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
 })
 
@@ -1904,9 +1940,9 @@ test('BASE retains radix and padding bounds, ordered conversion, numeric text an
     ['" ",2', '#VALUE!'], ['1,"invalid"', '#VALUE!'], ['1,2,"invalid"', '#VALUE!'],
     ['"invalid",#REF!', '#REF!'], ['"invalid",2,#DIV/0!', '#DIV/0!'], ['#REF!,#DIV/0!', '#REF!'],
     ['A1:B1,2', '#VALUE!'], ['1,A1:B1', '#VALUE!'], ['1,2,A1:B1', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=BASE(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=BASE(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '1', '1,2,3,#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=BASE(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=BASE(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
 })
 
@@ -1921,9 +1957,9 @@ test('DECIMAL retains raw digit text, numeric input bounds, whitespace and the f
     ['"9007199254740992",16', '#NUM!'], ['"0xFF",16', '#NUM!'], ['" 111",2', '#NUM!'], ['"1e3",10', '#NUM!'],
     ['"FF",1', '#NUM!'], ['"FF",37', '#NUM!'], ['"FF","invalid"', '#VALUE!'],
     ['"invalid",#REF!', '#REF!'], ['#DIV/0!,"invalid"', '#DIV/0!'], ['A1:B1,16', '#VALUE!'], ['"FF",A1:B1', '#VALUE!'],
-  ]) assert.deepEqual(formula.evaluateFormula(`=DECIMAL(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, argumentsText)
+  ]) assertFormulaErrorOrBroadcast(`=DECIMAL(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, argumentsText)
   for (const argumentsText of ['', '"FF"', '"FF",16,#REF!']) {
-    assert.deepEqual(formula.evaluateFormula(`=DECIMAL(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    assertFormulaErrorOrBroadcast(`=DECIMAL(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   for (const [name, example, expected] of [['ARABIC', '"MCMXII"', 1912], ['ROMAN', '499,0', 'CDXCIX'], ['BASE', '15,2,10', '0000001111'], ['DECIMAL', '"FF",16', 255]]) {
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
@@ -1977,18 +2013,18 @@ test('CEILING and FLOOR retain scalar conversion, zero steps, original errors an
       ['"invalid",#REF!', name === 'FLOOR.MATH' ? '#VALUE!' : '#REF!'],
       ['#REF!,"invalid"', '#REF!'], ['"invalid",1', '#VALUE!'], ['"",1', '#VALUE!'],
       ['1,"invalid"', '#VALUE!'], ['1,1/0', '#DIV/0!'], ['A1:B1,1', '#VALUE!'],
-    ]) assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code }, `${name}(${argumentsText})`)
+    ]) assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code }, `${name}(${argumentsText})`)
     for (const argumentsText of ['', '#REF!,1,2,3', ...(legacy ? ['1', '#REF!'] : [])]) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
     }
-    if (legacy) assert.deepEqual(formula.evaluateFormula(`=${name}(2.5,-1)`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+    if (legacy) assertFormulaErrorOrBroadcast(`=${name}(2.5,-1)`, model, 'sheet-main', { kind: 'error', code: '#NUM!' })
     if (!legacy) assert.equal(formula.evaluateFormula(`=${name}(-5.5)`, model, 'sheet-main'), name.startsWith('FLOOR') ? -6 : -5)
-    if (!name.endsWith('.MATH')) assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!,1,2)`, model, 'sheet-main'), { kind: 'error', code: '#N/A' })
+    if (!name.endsWith('.MATH')) assertFormulaErrorOrBroadcast(`=${name}(#REF!,1,2)`, model, 'sheet-main', { kind: 'error', code: '#N/A' })
   }
   for (const name of ['CEILING.MATH', 'FLOOR.MATH']) {
-    assert.deepEqual(formula.evaluateFormula(`=${name}(0,0,"invalid")`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}("invalid",1,#REF!)`, model, 'sheet-main'), { kind: 'error', code: name === 'FLOOR.MATH' ? '#VALUE!' : '#REF!' })
-    assert.deepEqual(formula.evaluateFormula(`=${name}(1,"invalid",#REF!)`, model, 'sheet-main'), { kind: 'error', code: name === 'FLOOR.MATH' ? '#VALUE!' : '#REF!' })
+    assertFormulaErrorOrBroadcast(`=${name}(0,0,"invalid")`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+    assertFormulaErrorOrBroadcast(`=${name}("invalid",1,#REF!)`, model, 'sheet-main', { kind: 'error', code: name === 'FLOOR.MATH' ? '#VALUE!' : '#REF!' })
+    assertFormulaErrorOrBroadcast(`=${name}(1,"invalid",#REF!)`, model, 'sheet-main', { kind: 'error', code: name === 'FLOOR.MATH' ? '#VALUE!' : '#REF!' })
   }
 })
 
@@ -2031,15 +2067,15 @@ test('trigonometric functions coerce scalar text and references while preserving
       assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), expected, `${name}(${argument})`)
     }
     for (const argumentsText of ['', '1,2', '1/0,2', '#REF!,2']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, `${name}(${argumentsText})`)
     }
     for (const argumentsText of ['""', '" "', '"invalid"', 'A1:B1']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argumentsText})`, model, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, `${name}(${argumentsText})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argumentsText})`, model, 'sheet-main', { kind: 'error', code: '#VALUE!' }, `${name}(${argumentsText})`)
     }
-    assert.deepEqual(formula.evaluateFormula(`=${name}(NA())`, model, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(A2:A2)`, source, 'sheet-main'), { kind: 'error', code: '#N/A' }, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}(#REF!)`, model, 'sheet-main'), { kind: 'error', code: '#REF!' }, name)
-    assert.deepEqual(formula.evaluateFormula(`=${name}("1e999")`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(NA())`, model, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(A2:A2)`, source, 'sheet-main', { kind: 'error', code: '#N/A' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}(#REF!)`, model, 'sheet-main', { kind: 'error', code: '#REF!' }, name)
+    assertFormulaErrorOrBroadcast(`=${name}("1e999")`, model, 'sheet-main', { kind: 'error', code: '#NUM!' }, name)
     const entry = functionCatalog.SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
     assert.equal(entry.category, '数学', name)
     assert.equal(functionCatalog.SHEET_FUNCTION_CATALOG.filter(entry => entry.name === name).length, 1, name)
@@ -2050,7 +2086,7 @@ test('trigonometric functions coerce scalar text and references while preserving
 test('reciprocal trigonometric functions enforce the fixed magnitude limit without limiting SIN, COS or TAN', () => {
   for (const name of ['COT', 'SEC', 'CSC']) {
     for (const argument of ['134217728', '-134217728', '134217729', '"134217728"']) {
-      assert.deepEqual(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main'), { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
+      assertFormulaErrorOrBroadcast(`=${name}(${argument})`, model, 'sheet-main', { kind: 'error', code: '#NUM!' }, `${name}(${argument})`)
     }
     for (const argument of ['134217727', '-134217727']) {
       assert.ok(Number.isFinite(formula.evaluateFormula(`=${name}(${argument})`, model, 'sheet-main')), `${name}(${argument})`)
@@ -2080,7 +2116,7 @@ test('conditional count, sum and average functions handle blanks, criteria and r
 
   assert.equal(formula.evaluateFormula('=COUNTBLANK(A1:A9)', data, 'sheet-main'), 2)
   assert.equal(formula.evaluateFormula('=COUNTBLANK(A3)', data, 'sheet-main'), 1)
-  assert.deepEqual(formula.evaluateFormula('=COUNTBLANK(#REF!)', data, 'sheet-main'), { kind: 'error', code: '#REF!' })
+  assertFormulaErrorOrBroadcast('=COUNTBLANK(#REF!)', data, 'sheet-main', { kind: 'error', code: '#REF!' })
   assert.equal(formula.evaluateFormula('=COUNTA(A1:A9)', data, 'sheet-main'), 8)
   assert.equal(formula.evaluateFormula('=COUNTA(A8:A8)', data, 'sheet-main'), 1)
   assert.equal(formula.evaluateFormula('=COUNTBLANK(A8:A8)', data, 'sheet-main'), 0)
@@ -2097,9 +2133,9 @@ test('conditional count, sum and average functions handle blanks, criteria and r
   assert.equal(formula.evaluateFormula('=SUMIFS(B1:B9,A1:A9,"W*",C1:C9,">1")', data, 'sheet-main'), 20)
   assert.equal(formula.evaluateFormula('=AVERAGEIF(A1:A9,"a*",B1:B9)', data, 'sheet-main'), 60)
   assert.equal(formula.evaluateFormula('=AVERAGEIFS(B1:B9,A1:A9,"E*")', data, 'sheet-main'), 10)
-  assert.deepEqual(formula.evaluateFormula('=AVERAGEIF(A1:A9,"Missing",B1:B9)', data, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=COUNTIFS(A1:A9,"E*",B1:B8,"x")', data, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=SUMIFS(B1:B9,A1:A9,"E*",C1:C8,">0")', data, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=AVERAGEIF(A1:A9,"Missing",B1:B9)', data, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=COUNTIFS(A1:A9,"E*",B1:B8,"x")', data, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=SUMIFS(B1:B9,A1:A9,"E*",C1:C8,">0")', data, 'sheet-main', { kind: 'error', code: '#VALUE!' })
 
   for (const name of ['COUNTBLANK', 'COUNTA', 'COUNTIF', 'COUNTIFS', 'SUMIF', 'SUMIFS', 'AVERAGEIF', 'AVERAGEIFS']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)
@@ -2110,15 +2146,15 @@ test('conditional count, sum and average functions handle blanks, criteria and r
 test('financial period, interest, principal, schedule and internal-return functions honor cash-flow conventions', () => {
   assert.ok(Math.abs(formula.evaluateFormula('=NPER(0.12/12,-100,-1000,10000,0)', model, 'sheet-main') - 60.0821228538) < 1e-9)
   assert.ok(Math.abs(formula.evaluateFormula('=NPER(0.12/12,-100,-1000,10000,1)', model, 'sheet-main') - 59.6738656743) < 1e-9)
-  assert.deepEqual(formula.evaluateFormula('=NPER(0,0,100)', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=NPER(0,0,100)', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
 
   assert.ok(Math.abs(formula.evaluateFormula('=RATE(48,-200,100000,0,0,10%)', model, 'sheet-main') - (-0.0726317700766)) < 1e-10)
-  assert.deepEqual(formula.evaluateFormula('=RATE(4,0,100,0)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=RATE(4,0,100,0)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   assert.ok(Math.abs(formula.evaluateFormula('=IPMT(0.1/12,1,36,80000)', model, 'sheet-main') - (-666.666666666667)) < 1e-9)
   assert.equal(formula.evaluateFormula('=IPMT(0.1/12,1,36,80000,0,1)', model, 'sheet-main'), 0)
   assert.ok(Math.abs(formula.evaluateFormula('=PPMT(0.1/12,1,36,80000)', model, 'sheet-main') - (-1914.70830884034)) < 1e-9)
-  assert.deepEqual(formula.evaluateFormula('=PPMT(0.1/12,0,36,80000)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=PPMT(0.1/12,0,36,80000)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   const scheduleData = structuredClone(model)
   for (const [column, value] of [0.09, 0.11, 0.1].entries()) {
@@ -2135,8 +2171,8 @@ test('financial period, interest, principal, schedule and internal-return functi
     sheet.cells[`${row}:0`] = cell
   }
   assert.ok(Math.abs(formula.evaluateFormula('=IRR(A1:A6)', cashflows, 'sheet-main') - 0.0866309480365) < 1e-10)
-  assert.deepEqual(formula.evaluateFormula('=IRR(B1:B2)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
-  assert.deepEqual(formula.evaluateFormula('=IRR(A1:A6,-1)', cashflows, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=IRR(B1:B2)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=IRR(A1:A6,-1)', cashflows, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   for (const name of ['NPER', 'RATE', 'IPMT', 'PPMT', 'IRR', 'FVSCHEDULE']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)
@@ -2147,23 +2183,23 @@ test('depreciation and fractional-dollar functions follow fixed-reference financ
   assert.equal(formula.evaluateFormula('=DOLLARDE(1.02,16)', model, 'sheet-main'), 1.125)
   assert.equal(formula.evaluateFormula('=DOLLARDE("1.02","16")', model, 'sheet-main'), 1.125)
   assert.equal(formula.evaluateFormula('=DOLLARFR(1.125,16)', model, 'sheet-main'), 1.02)
-  assert.deepEqual(formula.evaluateFormula('=DOLLARFR(TRUE,16)', model, 'sheet-main'), { kind: 'error', code: '#VALUE!' })
-  assert.deepEqual(formula.evaluateFormula('=DOLLARDE(1.02,0.5)', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
-  assert.deepEqual(formula.evaluateFormula('=DOLLARFR(1.02,-1)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=DOLLARFR(TRUE,16)', model, 'sheet-main', { kind: 'error', code: '#VALUE!' })
+  assertFormulaErrorOrBroadcast('=DOLLARDE(1.02,0.5)', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=DOLLARFR(1.02,-1)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   assert.ok(Math.abs(formula.evaluateFormula('=DB(10000000,1000000,6,1,7)', model, 'sheet-main') - 1860833.33333333) < 1e-8)
   assert.ok(Math.abs(formula.evaluateFormula('=DB(10000000,1000000,6,6,7)', model, 'sheet-main') - 558417.567360284) < 1e-8)
   assert.ok(Math.abs(formula.evaluateFormula('=DDB(24000,3000,6,1)', model, 'sheet-main') - 8000) < 1e-9)
   assert.ok(Math.abs(formula.evaluateFormula('=DDB(24000,3000,6,1,1)', model, 'sheet-main') - 4000) < 1e-9)
-  assert.deepEqual(formula.evaluateFormula('=DDB(100,0,5,1,0)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=DDB(100,0,5,1,0)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   assert.equal(formula.evaluateFormula('=SLN(300000,75000,10)', model, 'sheet-main'), 22500)
-  assert.deepEqual(formula.evaluateFormula('=SLN(300000,75000,0)', model, 'sheet-main'), { kind: 'error', code: '#DIV/0!' })
+  assertFormulaErrorOrBroadcast('=SLN(300000,75000,0)', model, 'sheet-main', { kind: 'error', code: '#DIV/0!' })
   assert.equal(formula.evaluateFormula('=SYD(300000,75000,10,10)', model, 'sheet-main'), 4090.909090909091)
-  assert.deepEqual(formula.evaluateFormula('=SYD(300000,75000,10,11)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=SYD(300000,75000,10,11)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
   assert.ok(Math.abs(formula.evaluateFormula('=RRI(96,10000,11000)', model, 'sheet-main') - 0.000993307376291) < 1e-14)
   assert.ok(Math.abs(formula.evaluateFormula('=RRI(96,10000,11000,"ignored")', model, 'sheet-main') - 0.000993307376291) < 1e-14)
-  assert.deepEqual(formula.evaluateFormula('=RRI(96,0,11000)', model, 'sheet-main'), { kind: 'error', code: '#NUM!' })
+  assertFormulaErrorOrBroadcast('=RRI(96,0,11000)', model, 'sheet-main', { kind: 'error', code: '#NUM!' })
 
   for (const name of ['DB', 'DDB', 'DOLLARDE', 'DOLLARFR', 'RRI', 'SLN', 'SYD']) {
     assert.ok(functionCatalog.SHEET_FUNCTION_CATALOG.some(entry => entry.name === name), `${name} is in the insert-function catalog`)

@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 
 // Deferred public-command/history/save drafts, 2026-11-22. Not executed.
 let server, OfficeStudio, FDocument, domain, docModel, stories, sections, editor, layoutEngine, fieldService
-const studios = new Set(), copy = value => JSON.parse(JSON.stringify(value))
+const studios = new Set(), copy = value => structuredClone(value)
 beforeAll(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
@@ -23,6 +23,7 @@ const history = (studio, id) => ({ undo: studio.editor.history.units[id]?.undo.l
 function sourceModel(id = 'story-links-api') {
   const model = domain.createBlankDocument(), defaults = stories.documentStoryDefaultStyle(model)
   model.id = id
+  model.metadata = { documentFlavor: 1, documentFlavorContract: 'univer' }
   const first = docModel.createParagraph('Body one'), last = docModel.createParagraph('Body two')
   const boundary = { ...docModel.createParagraph(), id: id + '-section', type: 'sectionBreak', runs: [], sectionBreak: { type: 'nextPage' } }
   model.blocks = [first, boundary, last]
@@ -61,7 +62,7 @@ for (const story of ['header', 'footer', 'firstPageHeader', 'firstPageFooter', '
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), unlinked)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), original)
   assert.equal(document.redo(), true); assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), edited)
-  const saved = copy(document.save()), reopened = open(saved)
+  const saved = copy(document.saveModel()), reopened = open(saved)
   assert.deepEqual(storySnapshot(resolved(reopened.document, sectionId), story), own)
   for (const key of stories.DOCUMENT_STORY_KEYS) assert.equal(sections.sectionStoryLinkedToPrevious(resolved(reopened.document, sectionId), key), key !== story)
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: false })
@@ -71,6 +72,7 @@ for (const story of ['header', 'footer', 'firstPageHeader', 'firstPageFooter', '
 test('custom DATE/TIME pictures refresh one story through public content history and internal save/reopen', () => {
   const source = sourceModel('custom-date-history'), defaults = stories.documentStoryDefaultStyle(source)
   const originalSection = source.sectionHeaderFooters.first
+  originalSection.differentFirstPage = false; originalSection.differentOddEven = false
   originalSection.header = ' / '
   originalSection.storyContent.header = { runs: [docModel.createRun(' / ', defaults.text)], paragraphs: stories.documentStoryParagraphs(' / ', defaults.paragraph) }
   const dateField = { story: 'header', field: 'DATE', offset: 0, instruction: 'DATE \\@ "yyyy/MM/dd" \\*MERGEFORMAT', cachedResult: '2026/11/21', metadata: {
@@ -109,12 +111,12 @@ test('custom DATE/TIME pictures refresh one story through public content history
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: true })
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), after)
-  const reopened = open(copy(document.save())), reopenedSection = resolved(reopened.document, sectionId)
+  const reopened = open(copy(document.saveModel())), reopenedSection = resolved(reopened.document, sectionId)
   assert.deepEqual(storySnapshot(reopenedSection, 'header'), storySnapshot(section, 'header'))
   const render = layoutEngine.layoutDocument(reopened.document.getModel(), { measure: text => Array.from(text).length * 8 })
-  const currentPage = render.pageHeaderFooters.find(entry => entry.sectionId === sectionId && entry.headerStory === 'header')
-  assert.ok(currentPage.header.includes('2026/11/22 / 01:04:05 pm'))
-  assert.equal(currentPage.headerLayoutLines.flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), currentPage.header)
+  const activePage = render.pageHeaderFooters.find(entry => entry.sectionId === sectionId && entry.headerStory === 'header')
+  assert.ok(activePage.header.includes('2026/11/22 / 01:04:05 pm'))
+  assert.equal(activePage.headerLayoutLines.flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), activePage.header)
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: false })
   assert.deepEqual(history(reopened.studio, reopened.document.id), { undo: 0, redo: 0, dirty: false })
 })
@@ -126,6 +128,7 @@ test('date language provenance and clear fallback survive public history and two
   const run = (text, language, patch) => docModel.createRun(text, { ...defaults.text, ...patch,
     metadata: { source: { text, style: { language }, sourceFormat: sourceFormat(language) } } })
   const first = source.sectionHeaderFooters.first
+  first.differentFirstPage = false; first.differentOddEven = false
   first.header = ''; first.storyContent.header = { runs: [docModel.createRun('', defaults.text)], paragraphs: stories.documentStoryParagraphs('', defaults.paragraph) }
   first.pageFields = [...first.pageFields.filter(field => field.story !== 'header'), {
     story: 'header', field: 'DATE', offset: 0, instruction: 'DATE \\@ "dddd d MMMM yyyy"', cachedResult: 'old cache',
@@ -144,7 +147,7 @@ test('date language provenance and clear fallback survive public history and two
   assert.equal(update(opened, new Date(2026, 10, 22, 13, 4, 5)).changed, true)
   assert.equal(headerField(opened).cachedResult, 'dimanche 22 novembre 2026')
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: true })
-  const reopened = open(copy(document.save())), { studio: nextStudio, document: nextDocument } = reopened
+  const reopened = open(copy(document.saveModel())), { studio: nextStudio, document: nextDocument } = reopened
   assert.deepEqual(storySnapshot(resolved(nextDocument, sectionId), 'header'), storySnapshot(resolved(document, sectionId), 'header'))
   assert.equal(headerField(reopened).metadata.source.textStyle.language, 'de-DE')
   assert.equal(stories.documentStoryFieldCache(headerField(reopened)).runs[0].metadata.source.style.language, 'fr-FR')
@@ -169,7 +172,7 @@ test('date language provenance and clear fallback survive public history and two
   assert.equal(nextDocument.undo(), true); assert.deepEqual(nextDocument.getModel(), afterClear)
   assert.equal(nextDocument.undo(), true); assert.deepEqual(nextDocument.getModel(), beforeClear)
   assert.equal(nextDocument.redo(), true); assert.equal(nextDocument.redo(), true); assert.deepEqual(nextDocument.getModel(), afterRefresh)
-  const second = open(copy(nextDocument.save())), field = headerField(second)
+  const second = open(copy(nextDocument.saveModel())), field = headerField(second)
   assert.equal(field.cachedResult, 'Monday 23 November 2026')
   assert.equal(field.metadata.officeStoryTextFormatCleared, true)
   assert.equal(stories.documentStoryFieldCache(field).runs.at(-1).href, 'https://example.org/language')
@@ -212,7 +215,7 @@ test('invalid association and canceled commands publish neither content nor a hi
   }
   assert.throws(() => document.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'first', patch: { storyLinkToPrevious: { header: true } } }, opened.body))
   const canceled = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.set-section-header-footer') event.cancel = true })
-  assert.throws(() => set(opened, { storyLinkToPrevious: { header: false } })); canceled.dispose()
+  assert.equal(set(opened, { storyLinkToPrevious: { header: false } }).changed, false); canceled.dispose()
   assert.deepEqual(document.getModel(), original); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
 })
 
@@ -259,7 +262,7 @@ test('public field formatting preserves mixed live numeric results through conte
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), original)
   assert.deepEqual(glyphs(render(document)), glyphs(initial))
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel(), formatted)
-  const saved = copy(document.save()), reopened = open(saved)
+  const saved = copy(document.saveModel()), reopened = open(saved)
   assert.equal(resolved(reopened.document, 'first').pageFields[0].cachedResult, '19')
   assert.deepEqual(glyphs(render(reopened.document)), glyphs(rendered))
   assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: false })

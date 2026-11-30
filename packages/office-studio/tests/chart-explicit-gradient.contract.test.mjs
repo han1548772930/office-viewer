@@ -207,7 +207,7 @@ test('native positive/negative/reversed bars use the same authored vector and na
 })
 
 test('native pie gradients resolve actual sector circles with automatic fill off and preserve holes and exploded offsets', () => {
-  const color = linear(), { workbook, chart } = fixture('doughnut', { autoGradientFill: false, allSeriesStyle: { color }, pie: { explosion: 10, doughnutHole: 0.6, rosePie: true } })
+  const color = linear(), { workbook, chart } = fixture('doughnut', { autoGradientFill: false, allSeriesStyle: { color }, pie: { explosion: 0, doughnutHole: 0.6, rosePie: true } })
   const option = chartEChartsOption(workbook, chart), data = readChartData(workbook, chart), { plot } = chartPlotFrame(chart), sectors = chartPieLayout(data, chart, plot).sectors
   for (const sector of sectors) {
     const paint = option.series[0].data[sector.part.index].itemStyle.color

@@ -73,8 +73,13 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   const documentSetup: DocumentSectionSetup = { ...candidate.page, ...documentSectionSetupFromBody(style) }
   // Later sections inherit document defaults, rather than explicit overrides
   // belonging only to the first outgoing public section.
-  for (const block of candidate.blocks) if (block.type === 'sectionBreak') block.sectionBreak = {
-    ...block.sectionBreak!, setup: { ...documentSetup, ...block.sectionBreak?.setup },
+  for (const block of candidate.blocks) if (block.type === 'sectionBreak') {
+    const local = block.sectionBreak?.setup, setup = { ...documentSetup, ...local }
+    if (local?.columnCount !== undefined && local.columnProperties === undefined) {
+      delete setup.columnProperties
+      if (local.columnSource === undefined) delete setup.columnSource
+    }
+    block.sectionBreak = { ...block.sectionBreak!, setup }
   }
   const firstSetup = documentSectionSetupFromBody(candidate.metadata.univerBodyFirstSectionSource)
   if (flavor === 2) {

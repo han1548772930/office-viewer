@@ -14,7 +14,9 @@ import { DOCUMENT_BODY_SECTION_TYPES, documentSectionSetupToBody } from './docum
 import { bodyRecord, documentRunStyleToBody, type UniverBodyRecord } from './document-body-style'
 import { documentTableCellToBody, documentTableRowToBody, documentTableToBody } from './document-body-table'
 import { documentBodyBlockSource, documentBodyRunSource, documentBodySourceMetadata } from './document-body-source'
+import { encodeDocumentBodyLiteralText } from './document-body-literal-text'
 import { documentBodyControlSource, documentBodyPublicControlPlacement, documentBodyStructuralControlBounds } from './document-body-control-ranges'
+import { documentContentControlSourceOrders } from '../features/document/model/content-control-source-order'
 import { documentBodyPictureInputSource, documentBodyProjectedPictureInput } from './document-body-structural-input'
 import { documentCalloutToBody, documentColumnGroupToBody } from './document-body-structures'
 import { getLatexFormula, latexFormulaRangeId, DOCUMENT_LATEX_RANGE_KIND } from '../features/document/latex/latex-formula'
@@ -31,7 +33,7 @@ import { DOCUMENT_BODY_TOKENS as T, documentBodyLocalOffset, type DocumentBodyEn
 
 interface ParagraphMap { block: DocumentBlock; start: number; end: number; spans: DocumentBodyTextSpan[] }
 interface PendingRange { id: string; type: number; startBlockId: string; endBlockId: string; start: number; end: number; startNoteReferenceCount?: number; endNoteReferenceCount?: number; properties: UniverBodyRecord; source?: UniverBodyRecord; atomic?: boolean; absolute?: { start: number; end: number } }
-interface RangeMarker { offset: number; end: number; text: string; order: number; sourceIndex?: number; sourceOwner?: string }
+interface RangeMarker { offset: number; end: number; text: string; order: number; nestingOrder?: number; sourceIndex?: number; sourceOwner?: string }
 interface SourceTokenAddress { index: number; owner?: string }
 
 /** Rebase an imported, unmodeled annotation through the changed paragraph text. */
@@ -94,6 +96,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   const sourceCustomTokens = new Map<UniverDocumentCustomBlock, SourceTokenAddress>()
   const sourceRangeTokens = new Map<UniverDocumentCustomRange, SourceTokenAddress>()
   const renderedPageBreaks: number[] = []
+  const flowBreaks: Array<{ startIndex: number; blockId: string; blockType: 'pageBreak' | 'columnBreak'; officeStudio: UniverBodyRecord }> = []
   let offset = 0
   let currentSection = documentSectionSetupToBody(options.initialSection?.setup, content.metadata?.univerBodyFirstSectionSource)
   if (options.initialSection) currentSection.sectionId = options.initialSection.id
@@ -180,12 +183,14 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         if (depth > 0) throw new RangeError('单元格中不能导出独立分节。')
         const start = offset; appendSection(true); structures.blocks.push({ block, container: blocks, start, end: offset })
         currentSection = documentSectionSetupToBody(block.sectionBreak?.setup, block.metadata.univerBodySectionSource)
+        currentSection.officeStudio = { ...bodyRecord(currentSection.officeStudio), ...documentBodyBlockSource(block) }
         currentSection.sectionId = block.id
         currentSection.sectionType = DOCUMENT_BODY_SECTION_TYPES.indexOf(block.sectionBreak?.type ?? 'unspecified')
         continue
       }
       if (block.type === 'pageBreak' || block.type === 'columnBreak') {
         const start = offset
+        flowBreaks.push({ startIndex: start, blockId: block.id, blockType: block.type, officeStudio: documentBodyBlockSource(block) })
         if (block.type === 'pageBreak' && bodyRecord(block.metadata.univerBodyBreakSource).soft === true) renderedPageBreaks.push(offset)
         append(block.type === 'pageBreak' ? T.pageBreak : T.columnBreak); structures.blocks.push({ block, container: blocks, start, end: offset }); continue
       }
@@ -194,6 +199,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
       const start = offset, spans: DocumentBodyTextSpan[] = [], source = bodyRecord(block.metadata.univerBodyParagraphSource)
       let local = 0
       for (const run of block.runs) {
+        let literalText: ReturnType<typeof encodeDocumentBodyLiteralText> | undefined
         const from = offset, note = noteIdentity(run), sourceCustom = bodyRecord(run.metadata?.univerBodyCustomBlock), runSource = bodyRecord(run.metadata?.univerBodyRunSource), publicRun = bodyRecord(runSource.textRun)
         const formula = getLatexFormula(run), imageAtom = documentImageAtom(run)
         if (formula) {
@@ -226,9 +232,14 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
           append(T.customBlock); (run.metadata?.univerBodyRawCustomBlock === true ? rawCustomBlocks : customBlocks).push({ ...sourceCustom, startIndex: from, blockId })
           const drawing = run.metadata?.univerBodyDrawingSource ?? (typeof sourceCustom.blockId === 'string' ? drawings[sourceCustom.blockId] : undefined)
           if (drawing) registerDrawing(blockId, cloneModel(bodyRecord(drawing)), sourceCustom.blockId)
-        } else append(run.text)
+        } else {
+          literalText = encodeDocumentBodyLiteralText(run.text)
+          append(literalText.text)
+        }
         spans.push({ sourceStart: local, sourceEnd: local + run.text.length, targetStart: from, targetEnd: offset, ...(note ? { noteReference: true } : {}) })
-        if (offset > from) textRuns.push({ ...publicRun, st: from, ed: offset, ts: documentRunStyleToBody(run), officeStudio: documentBodyRunSource(run) })
+        if (offset > from) textRuns.push({ ...publicRun, st: from, ed: offset, ts: documentRunStyleToBody(run), officeStudio: {
+          ...documentBodyRunSource(run), ...(literalText?.source ? { literalLineBreaks: literalText.source } : {}),
+        } })
         const href = Reflect.get(run, 'href') ?? bodyRecord(run.metadata?.link).target
         if (run.text.length && typeof href === 'string' && href) {
           const raw = bodyRecord(run.metadata?.univerBodyHyperlinkSource), sourceId = typeof raw.rangeId === 'string' ? raw.rangeId : undefined
@@ -403,19 +414,33 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
     if (sourceStream[range.startIndex] === T.rangeStart) markers.push({ offset: start, end, text: T.rangeStart, order: index })
     if (sourceStream[range.endIndex] === T.rangeEnd) markers.push({ offset: end, end: start, text: T.rangeEnd, order: index })
   }
+  const sourceControlOrders = documentContentControlSourceOrders(contentControls), byControlId = new Map(contentControls.map(control => [control.id, control]))
+  const ancestor = (child: DocumentContentControl, id: string) => {
+    const visited = new Set<string>(); let parent = child.parentId
+    while (parent && !visited.has(parent)) { if (parent === id) return true; visited.add(parent); parent = byControlId.get(parent)?.parentId }
+    return false
+  }
+  const controlOrderBase = customRanges.length + Math.max(0, ranges.findIndex(range => range.type === 2))
+  const controlMarkerOrders = new Map([...contentControls].sort((left, right) => ancestor(left, right.id) ? 1 : ancestor(right, left.id) ? -1
+    : sourceControlOrders.has(left.id) && sourceControlOrders.has(right.id) ? sourceControlOrders.get(right.id)! - sourceControlOrders.get(left.id)! : 0)
+    .map((control, index) => [control.id, controlOrderBase + index]))
   for (const range of ranges) {
     const start = range.absolute?.start ?? atLocal(range.startBlockId, range.start, 'start', range.startNoteReferenceCount), end = range.absolute?.end ?? atLocal(range.endBlockId, range.end, 'end', range.endNoteReferenceCount)
     if (end < start) throw new RangeError('文档导出自定义范围方向无效。')
     const index = customRanges.length
     customRanges.push({ ...range.source, startIndex: start, endIndex: range.atomic ? Math.max(start, end - 1) : end,
       rangeId: range.id, rangeType: range.type, properties: range.properties, ...(range.atomic ? { wholeEntity: true } : {}) })
-    if (!range.atomic) markers.push({ offset: start, end, text: T.rangeStart, order: index }, { offset: end, end: start, text: T.rangeEnd, order: index })
+    if (!range.atomic) {
+      const nestingOrder = range.type === 2 ? controlMarkerOrders.get(range.id) : undefined
+      markers.push({ offset: start, end, text: T.rangeStart, order: index, nestingOrder }, { offset: end, end: start, text: T.rangeEnd, order: index, nestingOrder })
+    }
   }
   const markerPriority = (marker: RangeMarker) => marker.sourceIndex !== undefined ? 1 : marker.offset === marker.end ? 2 : marker.text === T.rangeEnd ? 0 : 3
   markers.sort((a, b) => a.offset - b.offset || markerPriority(a) - markerPriority(b)
     || (a.sourceIndex !== undefined && b.sourceIndex !== undefined ? a.sourceIndex - b.sourceIndex
       : a.offset === a.end && b.offset === b.end ? a.order - b.order || (a.text === b.text ? 0 : a.text === T.rangeStart ? -1 : 1)
-        : a.text === T.rangeStart ? b.end - a.end || a.order - b.order : b.end - a.end || b.order - a.order))
+        : a.text === T.rangeStart ? b.end - a.end || (a.nestingOrder ?? a.order) - (b.nestingOrder ?? b.order)
+          : b.end - a.end || (b.nestingOrder ?? b.order) - (a.nestingOrder ?? a.order)))
   const markerCount = (position: number, inclusive: boolean) => {
     let low = 0, high = markers.length
     while (low < high) {
@@ -444,6 +469,7 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   for (const item of [...blockRanges, ...columnGroups]) { item.startIndex = afterMarker(item.startIndex); item.endIndex = beforeMarker(item.endIndex + 1) - 1 }
   for (const section of sections) section.startIndex = afterMarker(Number(section.startIndex))
   for (const [index, position] of renderedPageBreaks.entries()) renderedPageBreaks[index] = afterMarker(position)
+  for (const item of flowBreaks) item.startIndex = afterMarker(item.startIndex)
   for (const [index, range] of customRanges.entries()) {
     const token = sourceRangeTokens.get(range)
     if (token !== undefined) { range.startIndex = sourceTokenPosition(token.index, token.owner)!; range.endIndex = range.startIndex; continue }
@@ -485,7 +511,8 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
   body.columnGroups = columnGroups.length ? columnGroups : undefined
   const metadata = options.includeMetadata === false ? {} : documentBodySourceMetadata(content.metadata, '正文',
     ['univerBodySource', 'univerBodyFirstSectionSource', 'univerDocumentSource', 'documentEditingBlockHost', 'documentEditingBlockSourceId', 'documentEditingSectionId', 'documentEditingSectionIds'])
-  body.officeStudio = Object.keys(metadata).length ? { version: 1, metadata } : undefined
+  body.officeStudio = Object.keys(metadata).length || flowBreaks.length ? { version: 1,
+    ...(Object.keys(metadata).length ? { metadata } : {}), ...(flowBreaks.length ? { flowBreaks } : {}) } : undefined
   for (const key of ['customDecorations', 'docxRawBlocks'] as const) if (Array.isArray(sourceBody[key])) body[key] = sourceBody[key].map(value => {
     const raw = cloneModel(bodyRecord(value))
     if (typeof raw.startIndex === 'number') raw.startIndex = sourceTokenPosition(raw.startIndex) ?? afterMarker(atSource(raw.startIndex, 'start'))

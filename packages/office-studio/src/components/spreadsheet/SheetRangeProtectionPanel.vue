@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
-import { Button, Form, FormItem, Input, Modal, Select } from 'antdv-next'
+import { computed, inject, ref, useId, watch } from 'vue'
+import { Button, Form, FormItem, Input, Modal, Select, theme } from 'antdv-next'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { SheetProtectionEditState, SheetProtectionViewState, SheetRangeProtectionRule } from '../../domain/model'
@@ -10,6 +10,8 @@ import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; sourceRange: string; startNew?: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
+const controlId = useId()
+const { token } = theme.useToken()
 
 const editStates = computed<Array<{ label: string; value: SheetProtectionEditState }>>(() => [
   { label: t('sheet.protection.edit.onlyMe', '仅我可以编辑'), value: 'onlyMe' },
@@ -144,14 +146,14 @@ function removeRule() {
         <FormItem name="description" :label="t('sheet.protection.description', '说明')">
           <Input v-model:value="description" :aria-label="t('sheet.protection.description', '保护说明')" :maxlength="255" :disabled="busy || !isOwner" />
         </FormItem>
-        <FormItem name="editState" :label="t('sheet.protection.edit-permission', '允许编辑')">
-          <Select v-model:value="editState" :options="editStates" :aria-label="t('sheet.protection.edit-permission', '保护编辑权限')" :disabled="busy || !isOwner" />
+        <FormItem name="editState" :label="t('sheet.protection.edit-permission', '允许编辑')" :html-for="controlId + '-edit'">
+          <Select :id="controlId + '-edit'" v-model:value="editState" :options="editStates" :aria-label="t('sheet.protection.edit-permission', '保护编辑权限')" :disabled="busy || !isOwner" />
         </FormItem>
         <FormItem v-if="editState === 'designedUserCanEdit'" name="allowedUsers" :label="t('sheet.protection.allowed-users', '允许编辑的用户 ID')">
           <Input v-model:value="allowedUsers" :aria-label="t('sheet.protection.allowed-users', '允许编辑的用户 ID')" :placeholder="t('sheet.protection.users-placeholder', '以逗号或空格分隔')" :disabled="busy || !isOwner" />
         </FormItem>
-        <FormItem name="viewState" :label="t('sheet.protection.view-permission', '查看权限')">
-          <Select v-model:value="viewState" :options="viewStates" :aria-label="t('sheet.protection.view-permission', '保护查看权限')" :disabled="busy || !isOwner" />
+        <FormItem name="viewState" :label="t('sheet.protection.view-permission', '查看权限')" :html-for="controlId + '-view'">
+          <Select :id="controlId + '-view'" v-model:value="viewState" :options="viewStates" :aria-label="t('sheet.protection.view-permission', '保护查看权限')" :disabled="busy || !isOwner" />
         </FormItem>
         <p v-if="selectedRule && !isOwner" class="protection-readonly">{{ t('sheet.protection.created-by', `此规则由 ${selectedRule.ownerUserId} 创建，你只能查看。`).replace('{id}', selectedRule.ownerUserId) }}</p>
         <p v-if="message" class="protection-error" role="alert">{{ message }}</p>
@@ -163,14 +165,14 @@ function removeRule() {
 
 <style scoped>
 .protection-panel { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.2fr); gap: 16px; min-height: 310px; }
-.protection-list { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; padding-inline-end: 10px; border-inline-end: 1px solid #e5e8ed; }
+.protection-list { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; padding-inline-end: 10px; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); }
 .protection-list :deep(.ant-btn) { justify-content: flex-start; min-height: 32px; height: auto; padding: 5px 8px; text-align: start; white-space: normal; }
-.protection-list :deep(.ant-btn.is-selected) { background: #edf3ff; color: #2459c4; }
+.protection-list :deep(.ant-btn.is-selected) { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimary'); }
 .protection-list :deep(.ant-btn span) { overflow-wrap: anywhere; }
-.protection-empty { margin: 8px 4px; color: #687586; font-size: 12px; }
+.protection-empty { margin: 8px 4px; color: v-bind('token.colorTextSecondary'); font-size: 12px; }
 .protection-form { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
 .protection-form :deep(.ant-form-item) { margin-bottom: 0; }
-.protection-readonly { margin: 0; color: #687586; font-size: 12px; }
-.protection-error { margin: 0; color: #b42318; font-size: 12px; }
+.protection-readonly { margin: 0; color: v-bind('token.colorTextSecondary'); font-size: 12px; }
+.protection-error { margin: 0; color: v-bind('token.colorError'); font-size: 12px; }
 @media (max-width: 560px) { .protection-panel { grid-template-columns: minmax(0, 1fr); } .protection-list { max-height: 130px; overflow: auto; padding: 0 0 10px; border-inline-end: 0; border-bottom: 1px solid #e5e8ed; } }
 </style>

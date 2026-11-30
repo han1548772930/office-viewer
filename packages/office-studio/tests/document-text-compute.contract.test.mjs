@@ -105,3 +105,24 @@ test('main-thread result contract rejects forged boundary metrics and cross-requ
   assert.equal(readResult({ ...message, context: { ...context, requestId: 'other' } }, application, context, task, memory, task.params.textUnits), null)
   assert.equal(readResult({ ...message, metrics: { ...message.metrics, boundary: { ...result.boundary, outputBytes: 1 } } }, application, context, task, memory, task.params.textUnits), null)
 })
+
+test('main-thread accepts bidi and shaping results after transferring input ownership', async () => {
+  for (const [task, output] of [[bidi(), bidiOutput()], [shaping(), shapingOutput()]]) {
+    const context = createWasmTaskControl(task.kind, 'transferred-text', 'doc', 4)
+    const memory = estimateTaskMemory(task)
+    const workerTask = structuredClone(task, { transfer: transferTaskBuffers(task) })
+    assert.ok(taskViews(task).every(view => view.byteLength === 0))
+    const { loaded } = fixture(workerTask, output, context)
+    const result = await calculateDocumentText(loaded, workerTask, context, () => {})
+    const message = { type: 'result', context, engineVersion: 'fixture', output: result.output,
+      metrics: { elapsedMs: 1, ...memory, boundary: result.boundary,
+        transport: { inputTransfers: 3, inputBytes: memory.inputBytes,
+          outputTransfers: result.buffers.length, outputBytes: documentTextOutputBytes(output), structuredResultMessages: 1 } } }
+    const application = { requestId: context.requestId, documentId: context.unitId, modelRevision: context.baseRevision }
+    assert.ok(readResult(message, application, context, task, memory, task.params.textUnits))
+    for (const inputCopies of [0, 2, 4]) {
+      const forged = { ...message, metrics: { ...message.metrics, boundary: { ...result.boundary, inputCopies } } }
+      assert.equal(readResult(forged, application, context, task, memory, task.params.textUnits), null)
+    }
+  }
+})

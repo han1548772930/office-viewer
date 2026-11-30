@@ -57,8 +57,14 @@ export interface OfficeServerJob {
   createdAt: number; updatedAt: number; resultMediaId: string | null; error: OfficeServerFailure | null
 }
 export class OfficeServerError extends Error {
-  constructor(readonly code: string, message: string, readonly status = 0, readonly retryable = false, readonly details?: SyncValue) {
-    super(message); this.name = 'OfficeServerError'
+  readonly code: string;
+  readonly status: number;
+  readonly retryable: boolean;
+  readonly details?: SyncValue;
+  constructor(code: string, message: string, status = 0, retryable = false, details?: SyncValue) {
+    super(message);
+    this.code = code; this.status = status; this.retryable = retryable; this.details = details;
+     this.name = 'OfficeServerError'
   }
 }
 export function syncRecord(value: unknown, name = '服务器响应'): asserts value is SyncRecord {

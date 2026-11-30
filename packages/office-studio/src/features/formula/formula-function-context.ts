@@ -6,7 +6,10 @@ import type { FormulaRegexExecutor } from './formula-regex-runtime.ts'
 
 export type FormulaFunctionResult = FormulaValue | FormulaArrayResult | undefined
 export class FormulaFunctionFailure extends Error {
-  constructor(readonly code: string) { super(code); this.name = 'FormulaFunctionFailure' }
+  readonly code: string;
+  constructor(code: string) { super(code);
+    this.code = code;
+     this.name = 'FormulaFunctionFailure' }
 }
 export function failFormula(code: string): never { throw new FormulaFunctionFailure(code) }
 export interface FormulaFunctionContext {
@@ -20,7 +23,7 @@ export interface FormulaFunctionContext {
   has(index: number): boolean
   matrix(index: number): FormulaMatrix
   scalar(index: number, fallback?: FormulaValue): FormulaValue
-  number(value: FormulaValue): number
+  number(value: FormulaValue, formatted?: boolean): number
   text(value: FormulaValue): string
   truth(value: FormulaValue): boolean
   entries(index: number, skipHidden?: boolean, skipSubtotals?: boolean, skipFiltered?: boolean): Iterable<FormulaValue>

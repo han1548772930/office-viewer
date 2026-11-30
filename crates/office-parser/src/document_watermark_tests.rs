@@ -28,9 +28,9 @@ fn reopen(bytes: &[u8]) -> Value { serde_json::to_value(crate::parser::parse_off
 fn rewrite(bytes: &[u8], changes: BTreeMap<String, Vec<u8>>, rename: Option<(&str, &str)>) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap(); let mut output = ZipWriter::new(Cursor::new(Vec::new())); let mut changes = changes;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).unwrap(); let name = entry.name().unwrap().to_owned();
+        let mut entry = archive.by_index(index).unwrap(); let name = entry.name().unwrap().into_owned();
         if entry.is_dir() { continue; }
-        let mut data = changes.remove(&name).unwrap_or_default();
+        let mut data = changes.remove(name.as_str()).unwrap_or_default();
         if data.is_empty() { entry.read_to_end(&mut data).unwrap(); }
         let target = rename.filter(|(source, _)| *source == name).map(|(_, target)| target).unwrap_or(&name);
         output.start_file(target, SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap(); output.write_all(&data).unwrap();
@@ -47,7 +47,8 @@ fn native_doc_headers_have_real_anchored_tiles_and_restore_author_without_duplic
     assert_eq!(restored.watermark.unwrap()["author"]["rules"][0]["id"], "author");
     assert!(!part(&sanitized, "word/header1.xml").contains("<w:drawing"));
     assert!(!part(&sanitized, "word/_rels/header1.xml.rels").contains("rIdOfficeWatermark"));
-    assert_eq!(part(&sanitized, "word/document.xml").matches("headerReference").count(), 3);
+    let document = chart_xml::parse(&part(&sanitized, "word/document.xml")).unwrap();
+    assert_eq!(document.descendants("headerReference").into_iter().filter(|node| node.namespace.as_deref() == Some(contract::WORD_NS)).count(), 6);
     let reopened = reopen(&bytes); assert_eq!(reopened["documentWatermark"]["author"]["rules"][0]["id"], "author");
     assert!(reopened["customXmlParts"].as_array().is_none_or(|parts| !parts.iter().any(|part| part["partName"] == contract::PART_NAME)));
     assert!(!reopened["blocks"].to_string().contains("Office Studio Author Watermark"));
@@ -129,7 +130,13 @@ fn inherited_rich_headers_copy_complete_native_field_events_before_adding_distin
     input["sectionHeaderFooters"]["first"]["storyContent"] = json!({ "header": { "blocks": [header] } });
     let bytes = export(&input);
     let first = part(&bytes, "word/header1.xml"); let inherited = part(&bytes, "word/header7.xml");
-    for native in [&first, &inherited] { assert!(native.contains("DATE") && native.contains("fldLock=\"true\"")); assert!(native.contains("2026")); assert_eq!(native.matches("<w:drawing").count(), 1); }
+    for native in [&first, &inherited] {
+        let root = chart_xml::parse(native).unwrap();
+        assert!(native.contains("DATE"));
+        assert!(root.descendants("fldChar").into_iter().any(|node| matches!(node.attribute_ns(contract::WORD_NS, "fldLock"), Some("true" | "1"))));
+        assert!(native.contains("2026"));
+        assert_eq!(root.descendants("drawing").into_iter().filter(|node| node.namespace.as_deref() == Some(contract::WORD_NS)).count(), 1);
+    }
     assert_ne!(first, inherited); // The author drawing/relationship identities belong to each part.
     let restored = restore(&bytes); assert_eq!(restored.watermark.unwrap()["author"]["rules"].as_array().unwrap().len(), 1);
 }

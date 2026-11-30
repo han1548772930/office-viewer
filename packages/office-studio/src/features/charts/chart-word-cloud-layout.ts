@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartStatisticsParams, ChartStatisticsTask, ChartWordCloudGlyph } from '../../compute/chart-protocol'
 import { COMPUTE_LIMITS } from '../../compute/protocol'

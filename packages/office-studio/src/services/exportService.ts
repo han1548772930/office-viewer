@@ -132,7 +132,7 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
   if (model.kind === 'workbook') assertWorkbookConditionalFormatBudget(model.sheets)
   const requestId = crypto.randomUUID()
   let context: WasmTaskControl
-  try { context = createWasmTaskControl('export', requestId, model.id, options.modelRevision ?? 0, options.budget) }
+  try { context = createWasmTaskControl('export', requestId, model.id ?? requestId, options.modelRevision ?? 0, options.budget) }
   catch (error) { throw exportFailure(error) }
   if (options.isCurrent && !options.isCurrent(context)) throw new OfficeExportError('EXPORT_STALE_RESULT', '文档版本已失效')
   const startedAt = performance.now()

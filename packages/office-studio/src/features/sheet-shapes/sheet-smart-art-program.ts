@@ -20,7 +20,7 @@ export interface SmartArtProgramBox {
 }
 export interface SmartArtProgramTrace { branches: Array<{ name: string; selected: boolean; value: string | number }>; visited: number; algorithms: string[]; operations: string[]; directionHandled: boolean }
 export interface SmartArtProgramGraph { root: SmartArtProgramBox; points: ReadonlyMap<string, SmartArtProgramPoint>; trace: SmartArtProgramTrace }
-const fail = (message: string): never => { throw new SheetShapeError('SHEET_SHAPE_SMARTART_PROGRAM', message) }
+function fail(message: string): never { throw new SheetShapeError('SHEET_SHAPE_SMARTART_PROGRAM', message) }
 const words = (value?: string): string[] => value?.trim().split(/\s+/).filter(Boolean) ?? []
 export function sheetSmartArtProgramPoints(data: SheetSmartArtData): Map<string, SmartArtProgramPoint> {
   const points = new Map<string, SmartArtProgramPoint>(), rootId = data.topology?.pointOrder.find(id => ['doc', 'document'].includes(data.topology!.points[id]!.kind)) ?? '__smart_art_document__'

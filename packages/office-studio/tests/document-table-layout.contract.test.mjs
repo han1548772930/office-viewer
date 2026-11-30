@@ -8,7 +8,7 @@ import { hitTestDocumentTable, documentTableSelectionAtHit, documentTableFragmen
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
 const measurer = { measure: text => Array.from(text).length * 8 }
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const paragraph = (id, text) => {
   const block = { ...createParagraph(text, { fontSize: 12 }), id }
   Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, lineHeight: 20, spacingRule: 'exact', wordWrap: true })
@@ -140,6 +140,6 @@ test('pagination gaps change derived row geometry while resize retains the measu
   insertDocumentTablePageGap(measured, cut, 12)
   assert.equal(measured.height, oldHeight + 12)
   assert.equal(row.contentHeight, height)
-  assert.equal(row.height, height + 12)
+  assert.equal(measured.tables[0].rows[0].height, height + 12)
   assert.deepEqual(block, original)
 })

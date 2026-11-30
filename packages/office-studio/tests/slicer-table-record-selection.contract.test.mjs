@@ -102,7 +102,8 @@ test('a native condition partial item survives another Canvas toggle before the 
   assert.throws(() => readSlicerRecordSelection(workbook, control), /原生条件筛选/)
   assert.deepEqual(workbook, before)
   setSlicerItemStates(workbook, control, ['beta'], ['1'])
-  assert.deepEqual(getSlicerTableNativeFilter(workbook, control), { kind: 'values', selectedItems: [1, 'beta'] })
+  assert.deepEqual(getSlicerTableNativeFilter(workbook, control), { kind: 'values', selectedItems: [1, 'beta'], recordDate1904: false,
+    recordSelection: { mode: 'include', values: [{ type: 'number', value: 1 }, { type: 'string', value: 'beta' }] } })
   assert.deepEqual(visible(workbook), [3, 9])
 })
 

@@ -11,7 +11,7 @@ export function isDocumentFontCommand(command: { id: string }): command is Docum
 }
 export function executeDocumentFontCommand(model: DocumentModel, selection: DocumentSelection, command: DocumentFontCommand,
   permission: DocumentPermissionContext): DocumentSelection {
-  assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', [{ scope: 'document', id: permission.documentId }])
+  assertDocumentPermission(model.permissionRules ?? [], permission, 'edit')
   if (command.id === 'doc.command.set-font-asset') setDocumentFontAsset(model, command.asset)
   else {
     if (typeof command.fontId !== 'string' || !command.fontId || command.fontId.length > 256) throw new TypeError('字体资源身份无效。')

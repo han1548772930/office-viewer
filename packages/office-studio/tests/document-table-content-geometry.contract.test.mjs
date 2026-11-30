@@ -1,7 +1,7 @@
 // Deferred batch 14; do not execute before the unified verification phase.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'vitest'
+import { onTestFinished, test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, createRun, createTable, tableForBlock, textTargets } from '../src/features/document/model/document-model.ts'
@@ -76,7 +76,7 @@ function source(caseData) {
   return { model, host: { kind: 'note', noteKind, noteId: 'note' } }
 }
 function open(t, model) {
-  const studio = new OfficeStudio({ document: cloneModel(model), currentUserId: 'editor' }); studio.activateDocument(model.id); t.onTestFinished(() => studio.dispose())
+  const studio = new OfficeStudio({ document: cloneModel(model), currentUserId: 'editor' }); studio.activateDocument(model.id); onTestFinished(() => studio.dispose())
   return { studio, document: new FDocument(studio, model.id) }
 }
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`)

@@ -32,7 +32,7 @@ export function chartEChartsLineStyle(style: ChartSeriesOptions, gradient?: Char
 }
 
 export function chartEChartsLabel(label: ChartLabelOptions | undefined, color: string) {
-  const position = label?.position === 'auto' ? 'top' : label?.position === 'insideBase' || label?.position === 'insideEnd' || label?.position === 'center' ? 'inside' : label?.position ?? 'top'
+  const position = label?.position === 'auto' || label?.position === 'outside' ? 'top' : label?.position === 'insideBase' || label?.position === 'insideEnd' || label?.position === 'center' ? 'inside' : label?.position ?? 'top'
   return { show: label?.visible ?? false, position, ...chartEChartsFont(label, color, 10) }
 }
 

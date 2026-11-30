@@ -9,6 +9,7 @@ import { planSheetDataValidationCommand, SHEET_DATA_VALIDATION_COMMANDS, SHEET_D
   type SheetDataValidationCommandInput, type SheetDataValidationSubmitResult } from '../../features/sheet-validation/validation-rule-command.ts'
 import { sheetValidationListOptions, type SheetValidationListOption } from '../../features/sheet-validation/validation-list-input.ts'
 import type { SheetCheckboxRuleCellProgress } from '../../features/sheet-validation/validation-checkbox-rule-cells-async.ts'
+import { executeSheetWorkbenchCommand, executeSheetWorkbenchCommandAsync } from '../../features/sheet-workbench/sheet-workbench-command.ts'
 
 export type SheetDataValidationPanelAction = { action: 'set' | 'replace'; rule: SheetDataValidationRule }
   | { action: 'remove'; ruleId: string } | { action: 'clear'; ranges: CellRange[] }
@@ -91,7 +92,7 @@ export function useSheetDataValidationWorkbench(options: ValidationWorkbenchOpti
       const input = sheetDataValidationCommandInput(kind, { ...payload, unitId: owner.unitId, sheetId: owner.sheetId,
         host: 'workbench', expectedRevision: owner.revision, expectedHistoryGeneration: owner.historyGeneration,
         expectedUserId: owner.userId, expectedRulesSignature: owner.rulesSignature })
-      const changed = owner.studio.executeCommandSync<SheetDataValidationCommandInput, boolean>(SHEET_DATA_VALIDATION_COMMANDS[kind], input)
+      const changed = executeSheetWorkbenchCommand<SheetDataValidationCommandInput, boolean>(owner.studio, SHEET_DATA_VALIDATION_COMMANDS[kind], input)
       const source = owner.studio.getWorkbookModel(owner.unitId), revision = owner.revision + (changed ? 1 : 0)
       if (!source || context.value !== owner || !hostCurrent(owner) || owner.studio.getWorkbookRevision(owner.unitId) !== revision
         || owner.studio.editor.history.captureSavepoint(owner.unitId).generation !== owner.historyGeneration) {
@@ -119,7 +120,7 @@ export function useSheetDataValidationWorkbench(options: ValidationWorkbenchOpti
       const input = sheetDataValidationCommandInput(kind, { ...payload, unitId: owner.unitId, sheetId: owner.sheetId,
         host: 'workbench', expectedRevision: owner.revision, expectedHistoryGeneration: owner.historyGeneration,
         expectedUserId: owner.userId, expectedRulesSignature: owner.rulesSignature })
-      const changed = await owner.studio.executeCommand(SHEET_DATA_VALIDATION_ASYNC_COMMANDS[kind], { ...input, signal: controller.signal,
+      const changed = await executeSheetWorkbenchCommandAsync<unknown, boolean>(owner.studio, SHEET_DATA_VALIDATION_ASYNC_COMMANDS[kind], { ...input, signal: controller.signal,
         onProgress: (progress: SheetCheckboxRuleCellProgress) => {
           if (asyncController === controller && !controller.signal.aborted && context.value === owner && current(owner)) owner.progress = progress
         } })
@@ -190,8 +191,8 @@ export function useSheetDataValidationWorkbench(options: ValidationWorkbenchOpti
   watch(() => {
     const state = options.state(), studio = state.studio, unitId = state.model.id
     const workbook = studio && unitId ? studio.getWorkbookModel(unitId) : undefined
-    return [workbook, studio && unitId ? studio.getWorkbookRevision(unitId) : undefined,
-      studio && unitId ? studio.editor.history.captureSavepoint(unitId).generation : undefined,
+    return [workbook, studio && unitId && workbook ? studio.getWorkbookRevision(unitId) : undefined,
+      studio && unitId && workbook ? studio.editor.history.captureSavepoint(unitId).generation : undefined,
       JSON.stringify(workbook?.sheets.find(sheet => sheet.id === state.sheetId)?.dataValidations ?? [])] as const
   }, inspect, { flush: 'sync' })
   onScopeDispose(() => { stopped = true; invalidate() })

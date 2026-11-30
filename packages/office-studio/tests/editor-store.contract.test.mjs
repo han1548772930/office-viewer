@@ -219,6 +219,7 @@ test('regional view edits retain one history source through callbacks, undo and 
   const model = snapshot(editor.state.workbook)
   const cell = createCell(0, 0, 1234.5)
   cell.style.numberFormat = '#,##0.00'; cell.display = '1.234,50'
+  cell.authoredStyle = { ...cell.authoredStyle, numberFormat: '#,##0.00' }
   model.sheets[0].cells['0:0'] = cell
   editor.workbook.replace(model)
   const view = toExcelWorkbookView(model)

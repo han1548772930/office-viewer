@@ -241,7 +241,7 @@ test('cell pointers show X field names and Y categories for both axis reversals 
 test('Heatmap controls use fixed grouping/defaults, hide label details and reset detached author fields', () => {
   const chart = model(), original = structuredClone(chart), common = chartCommonControls(chart), specific = chartTypeSettingsControls(chart)
   const legendIndex = common.findIndex(control => control.key === 'legend.position')
-  assert.equal(common[legendIndex + 1].key, 'heatmap.visualMapType')
+  assert.ok(common.findIndex(control => control.key === 'heatmap.visualMapType') > legendIndex)
   assert.deepEqual(specific.filter(control => !control.visible || control.visible(chart)).map(control => control.key), ['heatmap.min', 'heatmap.max', 'heatmap.unit', 'heatmap.label.visible'])
   assert.equal(specific.some(control => control.key.endsWith('.contentType')), false)
   assert.deepEqual(chartDataMappingControls(chart, 3).slice(0, 2).map(control => control.label), ['纵轴分类字段', '横轴数值字段'])

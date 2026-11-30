@@ -188,7 +188,8 @@ fn marker_xml(source: &BookmarkSourceEntry, id: u32, start: bool) -> Result<Stri
     let provenance = if current.is_null() { get(metadata, "nativeBookmarkSource") } else { current };
     let tag = if start { "bookmarkStart" } else { "bookmarkEnd" };
     let mut marker = if let Some(xml) = get(provenance, if start { "startXml" } else { "endXml" }).as_str() {
-        let marker = source_xml::parse_xml(xml, true).map_err(error)?;
+        let mut marker = source_xml::parse_xml(xml, true).map_err(error)?;
+        source_xml::canonicalize_office_namespaces(&mut marker).map_err(error)?;
         if !marker.is_word(tag) || marker.content.iter().any(|content| match content {
             source_xml::Content::Element(_) => true,
             source_xml::Content::Text(text) => !text.trim().is_empty(),

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Button, Checkbox, FormItem, Input, Select, theme } from 'antdv-next'
 import { ArrowDown, ArrowUp, Filter, Trash2 } from 'lucide-vue-next'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, useId } from 'vue'
 import type { PivotFieldArea, PivotFieldModel, PivotTableModel, PivotTableOptions, PivotValuePosition } from '../../../domain/model.ts'
 import type { PivotChartFieldsConfig } from '../services/pivot-chart-engine.ts'
 import type { PivotSourceFieldInfo } from '../services/pivot-engine.ts'
@@ -24,6 +24,7 @@ const emit = defineEmits<{
   options: [options: Partial<PivotTableOptions>]
 }>()
 const { token } = theme.useToken()
+const fieldId = `pivot-chart-fields-${useId()}`
 const areas = PIVOT_CHART_FIELD_AREAS.map(item => ({ ...item }))
 const aggregations = PIVOT_CHART_AGGREGATION_OPTIONS.map(item => ({ ...item }))
 const valuesState = computed(() => readPivotValuesUiState(pivotChartValuesUiOptions(props.config), props.config.fields))
@@ -70,7 +71,7 @@ function dropValues(area: PivotFieldArea, event: DragEvent, index: number): void
     <div class="field-areas">
       <section v-for="area in sections" :key="area.value" class="field-area" :data-pivot-area="area.value" @dragover.prevent @drop="dropValues(area.value, $event, area.fields.length)">
         <h3>{{ area.label }}</h3>
-        <FormItem :label="`添加${area.label}字段`"><Select :value="undefined" :options="sourceOptions" show-search option-filter-prop="label" :aria-label="`添加${area.label}字段`" placeholder="选择来源字段" :disabled="navigationDisabled" @change="add($event, area.value)" /></FormItem>
+        <FormItem :label="`添加${area.label}字段`" :html-for="`${fieldId}-${area.value}-add`"><Select :id="`${fieldId}-${area.value}-add`" :value="undefined" :options="sourceOptions" show-search option-filter-prop="label" :aria-label="`添加${area.label}字段`" placeholder="选择来源字段" :disabled="navigationDisabled" @change="add($event, area.value)" /></FormItem>
         <p v-if="!area.entries.length" class="field-empty">此区域尚无字段</p>
         <template v-for="item in area.entries" :key="item.kind === 'field' ? item.field.id : 'synthetic-values'">
         <PivotValuesFieldCard v-if="item.kind === 'values'" :state="item.values" subject-label="透视图" :disabled="navigationDisabled"
@@ -79,8 +80,8 @@ function dropValues(area: PivotFieldArea, event: DragEvent, index: number): void
         <div v-else class="field-card" :data-pivot-field="item.field.id" @dragover.prevent @drop="dropValues(area.value, $event, item.field.position)">
           <template v-for="field in [item.field]" :key="field.id">
           <FormItem :label="`${field.name}的显示名称`"><Input :value="field.displayName ?? field.name" :aria-label="`${field.name}的显示名称`" :disabled="disabled" @update:value="emit('setting', field.id, { displayName: $event })" /></FormItem>
-          <FormItem :label="`${field.name}的字段区域`"><Select :value="field.area" :options="areas" :aria-label="`${field.name}的字段区域`" :disabled="navigationDisabled" @change="move($event, field)" /></FormItem>
-          <FormItem v-if="field.area === 'value'" :label="`${field.name}的汇总方式`"><Select :value="field.aggregation ?? 'sum'" :options="aggregations" :aria-label="`${field.name}的汇总方式`" :disabled="navigationDisabled" @change="aggregate($event, field.id)" /></FormItem>
+          <FormItem :label="`${field.name}的字段区域`" :html-for="`${fieldId}-${field.id}-area`"><Select :id="`${fieldId}-${field.id}-area`" :value="field.area" :options="areas" :aria-label="`${field.name}的字段区域`" :disabled="navigationDisabled" @change="move($event, field)" /></FormItem>
+          <FormItem v-if="field.area === 'value'" :label="`${field.name}的汇总方式`" :html-for="`${fieldId}-${field.id}-aggregation`"><Select :id="`${fieldId}-${field.id}-aggregation`" :value="field.aggregation ?? 'sum'" :options="aggregations" :aria-label="`${field.name}的汇总方式`" :disabled="navigationDisabled" @change="aggregate($event, field.id)" /></FormItem>
           <PivotShowDataAsFields v-if="field.area === 'value'" :value="field.showDataAs" :report="showDataAsReport" :label-prefix="field.name"
             :load-base-items="loadShowDataAsBaseItems" :context-key="showDataAsContextKey" :readable="showDataAsReadable" :disabled="navigationDisabled"
             @update:value="emit('setting', field.id, { showDataAs: $event })" @validity-change="emit('show-as-validity', field.id, $event)" />

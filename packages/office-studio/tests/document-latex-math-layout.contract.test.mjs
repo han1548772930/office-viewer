@@ -29,7 +29,7 @@ test('matrix cells retain rows, columns and distinct vector origins', () => {
 test('ragged matrices and nested fractions keep every operand and delimiters', () => {
   const rendered = layout('\\begin{bmatrix}\\frac{a}{b}&c\\\\d\\end{bmatrix}')
   for (const operand of ['a', 'b', 'c', 'd']) assert.ok(rendered.math.vector.mathml.includes(`>${operand}<`))
-  assert.ok(rendered.math.vector.mathml.includes('<mfrac>')); assertGeometry(rendered)
+  assert.ok(rendered.math.vector.mathml.match(/<mfrac(?:\s|>)/)); assertGeometry(rendered)
 })
 
 test('stretchy delimiters and invisible sides use real formula height', () => {
@@ -41,8 +41,8 @@ test('stretchy delimiters and invisible sides use real formula height', () => {
 
 test('indexed radicals retain a root index independently from the fraction', () => {
   const rendered = layout('\\sqrt[n]{\\frac{a}{b}}')
-  assert.ok(rendered.math.vector.mathml.includes('<mroot>'))
-  assert.ok(rendered.math.vector.mathml.includes('<mfrac>')); assertGeometry(rendered)
+  assert.ok(rendered.math.vector.mathml.match(/<mroot(?:\s|>)/))
+  assert.ok(rendered.math.vector.mathml.match(/<mfrac(?:\s|>)/)); assertGeometry(rendered)
 })
 
 test('large operator display limits occupy more vertical space than inline scripts', () => {
@@ -52,21 +52,21 @@ test('large operator display limits occupy more vertical space than inline scrip
 
 test('integral bounds, roman differentials and explicit spaces retain semantic nodes', () => {
   const rendered = layout('\\int_{a}^{b}f(x)\\,\\mathrm{d}x')
-  assert.ok(rendered.math.vector.mathml.includes('?'))
+  assert.match(rendered.math.vector.mathml, /(?:∫|&#x222b;|&#8747;)/i)
   assert.ok(rendered.math.vector.mathml.includes('<mspace')); assertGeometry(rendered)
 })
 
 test('limit and conditioned min/max keep complete lower ranges', () => {
   for (const operator of ['lim', 'min', 'max']) {
     const rendered = layout('\\' + operator + '_{x \\in S}f(x)')
-    assert.ok(rendered.math.vector.mathml.includes('<munder>'))
+    assert.ok(rendered.math.vector.mathml.match(/<munder(?:\s|>)/))
     assert.ok(rendered.math.vector.mathml.includes('>S<')); assertGeometry(rendered)
   }
 })
 
 test('overbrace annotations keep operands and mathematical overscript nesting', () => {
   const rendered = layout('\\overbrace{a+b+\\cdots+z}^{n}')
-  assert.ok(rendered.math.vector.mathml.includes('<mover>'))
+  assert.ok(rendered.math.vector.mathml.match(/<mover(?:\s|>)/))
   for (const operand of ['a', 'b', 'z', 'n']) assert.ok(rendered.math.vector.mathml.includes(`>${operand}<`))
   assertGeometry(rendered)
 })
@@ -93,9 +93,9 @@ test('legacy AST parser still reports source positions for its supported node re
 })
 
 test('source and legacy AST budgets reject oversized input with explicit errors', () => {
-  assert.throws(() => layout('a'.repeat(65_537)), /??/)
+  assert.throws(() => layout('a'.repeat(65_537)), /预算/)
   assert.throws(() => parseLatexFormula('a'.repeat(16_385)), error => error instanceof LatexFormulaError && error.offset === 16_384)
-  assert.throws(() => parseLatexFormula('{'.repeat(65) + 'a' + '}'.repeat(65)), /??.*??/)
+  assert.throws(() => parseLatexFormula('{'.repeat(65) + 'a' + '}'.repeat(65)), /嵌套|层|深度|预算/)
 })
 
 test('invalid sizes reject and ordinary editor measures cannot override mathematical font metrics', () => {

@@ -18,10 +18,10 @@ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9,
 const target = () => createChartPlotAreaTarget('column', frame, plot, automatic, false)
 function fixture(type = 'line', options = {}) {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
-  const rows = [['Region', 'Main'], ['North', 7], ['South', 4]]
+  const rows = [['Region', 'Main'], ['North', 7], ['South', 4], ['East', 6]]
   sheet.cells = Object.fromEntries(rows.flatMap((row, r) => row.map((value, c) => [`${r}:${c}`, createCell(r, c, value)])))
   const chart = createChart(workbook, sheet.id, { type,
-    source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 2, endCol: 1 } }, categoryField: 0, valueFields: [1],
+    source: { orientation: 'columns', range: { startRow: 0, startCol: 0, endRow: 3, endCol: 1 } }, categoryField: 0, valueFields: [1],
     position: { x: 100, y: 40 }, size: { width: 500, height: 300 }, title: 'Main', subtitle: 'Sub',
     legend: { visible: true, position: 'bottom' }, options })
   workbook.charts = [chart]

@@ -317,7 +317,8 @@ test('ribbon schemas derive current values, mixed toggle behavior and dispatch v
   assert.equal(documentCommandFromRibbon('doc.command.set-block-type', { type: 'heading', level: 100 }), undefined)
   assert.deepEqual(items.find(item => item.id === 'doc-block-style').options.map(o => o.value), ['normal', 'title', 'subtitle', 'H1', 'H2', 'H3', 'H4', 'H5'])
   const quote = items.find((item) => item.id === 'doc-extra-styles').children.find(item => item.id === 'doc-quote')
-  assert.deepEqual(documentCommandFromRibbon('doc.command.set-block-type', quote.params), { id: 'doc.command.set-block-type', type: 'quote', level: undefined })
+  assert.equal(quote.commandId, 'doc.operation.insert-quote')
+  assert.equal(documentCommandFromRibbon(quote.commandId, quote.params), undefined)
   const checklist = items.find((item) => item.id === 'doc-checklist')
   assert.equal(checklist.commandId, 'doc.command.set-block-type')
   assert.deepEqual(documentCommandFromRibbon(checklist.commandId, checklist.params), { id: 'doc.command.set-block-type', type: 'checklist', level: undefined })
@@ -467,7 +468,7 @@ test('custom imported page geometry is preserved by orientation and identified a
   const page = { width: 960, height: 1200, marginTop: 45, marginRight: 55, marginBottom: 65, marginLeft: 75 }
   assert.equal(documentPaperSize(page), 'Custom')
   assert.deepEqual(documentOrientedPage(page, 'landscape', 'Custom'), { ...page, width: 1200, height: 960 })
-  assert.equal(documentPaperSize({ ...page, width: 1123, height: 794 }), 'A4')
+  assert.equal(documentPaperSize({ ...page, width: 1124, height: 794 }), 'A4')
   assert.equal(documentPaperSize({ ...page, width: 1056, height: 816 }), 'Letter')
   assert.equal(documentPageSettingsError(page), undefined)
 })

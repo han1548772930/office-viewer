@@ -47,7 +47,6 @@ const draft = reactive({ value: '' })
 const validationError = ref('')
 const saving = ref(false)
 const editorComposing = ref(false)
-let interactionGeneration = 0
 function isValueForm(value: unknown): value is Pick<FormInstance, 'validateFields'> {
   return value !== null && typeof value === 'object' && 'validateFields' in value && typeof value.validateFields === 'function'
 }
@@ -123,10 +122,9 @@ async function checkboxChanged(geometry: DocumentContentControlGeometry, fragmen
   const checked = typeof event === 'boolean' ? event : Boolean(event.target?.checked)
   const source = props.source, host = props.host ? { ...props.host } : undefined
   cancelInteraction()
-  const generation = interactionGeneration
   selectControl(geometry, fragment)
   await nextTick()
-  if (generation !== interactionGeneration || source !== props.source || !sameDocumentBlockHost(host, props.host) || !state(geometry.control).available) return
+  if (source !== props.source || !sameDocumentBlockHost(host, props.host) || !state(geometry.control).available) return
   const request = requestFor(geometry, fragment)
   if (!requestCurrent(request)) return
   emit('command', { ...request, command: commandFor(geometry.control, checked) })
@@ -136,10 +134,9 @@ async function openEditor(geometry: DocumentContentControlGeometry, fragment: La
   if (!state(geometry.control).available) return
   const source = props.source, host = props.host ? { ...props.host } : undefined
   cancelInteraction()
-  const generation = interactionGeneration
   selectControl(geometry, fragment)
   await nextTick()
-  if (generation !== interactionGeneration || source !== props.source || !sameDocumentBlockHost(host, props.host) || !state(geometry.control).available) return
+  if (source !== props.source || !sameDocumentBlockHost(host, props.host) || !state(geometry.control).available) return
   const request = requestFor(geometry, fragment)
   if (!requestCurrent(request)) return
   editor.value = { request, control: geometry.control, anchorKey }
@@ -149,7 +146,7 @@ async function openEditor(geometry: DocumentContentControlGeometry, fragment: La
   await nextTick()
   if (editor.value?.request === request && requestCurrent(request)) editorInput.value?.focus()
 }
-function cancelInteraction() { interactionGeneration++; editor.value = undefined; validationError.value = ''; editorComposing.value = false; saving.value = false }
+function cancelInteraction() { editor.value = undefined; validationError.value = ''; editorComposing.value = false; saving.value = false }
 function closeEditor(refocus = true) {
   const request = editor.value?.request
   cancelInteraction()
@@ -160,6 +157,10 @@ const pickerDate = computed(() => validContentControlIsoDate(draft.value)
   ? dayjs(draft.value).year(Number(draft.value.slice(0, 4))) : null)
 function updateDate(_value: unknown, dateString: string | string[]) { draft.value = typeof dateString === 'string' ? dateString : '' }
 const options = computed(() => (editor.value?.control.items ?? []).map(item => ({ value: item.value, label: item.displayText ?? item.value })))
+const comboOptions = computed(() => {
+  const query = draft.value.trim().toLocaleLowerCase()
+  return query ? options.value.filter(option => option.label.toLocaleLowerCase().includes(query) || option.value.toLocaleLowerCase().includes(query)) : options.value
+})
 const datePreview = computed(() => {
   const control = editor.value?.control
   if (control?.type !== 'date' || !draft.value) return ''
@@ -196,7 +197,7 @@ function editorKeys(event: KeyboardEvent) {
 watch(() => props.source, cancelInteraction)
 watch(() => props.popupMode, mode => { if (mode === 'properties') cancelInteraction() }, { flush: 'sync' })
 watch(() => props.activeControlId, id => { if (editor.value && editor.value.request.controlId !== id) cancelInteraction() }, { flush: 'sync' })
-watch(() => props.host, cancelInteraction, { deep: true })
+watch(() => props.host, (host, previous) => { if (!sameDocumentBlockHost(host, previous)) cancelInteraction() }, { deep: true })
 watch(() => props.permission, () => { if (editor.value && !state(editor.value.control).available) cancelInteraction() }, { deep: true })
 watch(() => [props.disabled, props.inactive], ([disabled, inactive]) => { if (disabled || inactive) cancelInteraction() })
 watch(() => props.selection, () => {
@@ -222,13 +223,13 @@ defineExpose({ cancelInteraction })
         @open-change="open => { if (!open && editor?.anchorKey === item.key) closeEditor(false) }">
         <template #content>
           <Form v-if="editor?.anchorKey === item.key" :ref="setForm" :model="draft" class="content-control-editor" :style="themeStyle" layout="vertical"
-            @submit.prevent="submitValue" @keydown.capture="editorKeys" @keydown.stop @pointerdown.stop @compositionstart="editorComposing = true" @compositionend="editorComposing = false">
+            @finish="submitValue" @keydown.capture="editorKeys" @keydown.stop @pointerdown.stop @compositionstart="editorComposing = true" @compositionend="editorComposing = false">
             <FormItem name="value" :label="item.geometry.control.type === 'date' ? '选择日期' : item.geometry.control.type === 'comboBox' ? '选择或输入内容' : '选择选项'" :rules="valueRules">
               <DatePicker v-if="item.geometry.control.type === 'date'" :ref="setEditorInput" :value="pickerDate" format="YYYY-MM-DD"
                 class="content-control-value-input" :aria-label="label(item.geometry.control)" @change="updateDate" />
               <Select v-else-if="item.geometry.control.type === 'dropDownList'" :ref="setEditorInput" :value="draft.value || undefined" :options="options" :show-search="true"
                 option-filter-prop="label" class="content-control-value-input" :aria-label="label(item.geometry.control)" @update:value="updateDraft" />
-              <AutoComplete v-else :ref="setEditorInput" :value="draft.value" :options="options" class="content-control-value-input" :aria-label="label(item.geometry.control)"
+              <AutoComplete v-else :ref="setEditorInput" :value="draft.value" :options="comboOptions" class="content-control-value-input" :aria-label="label(item.geometry.control)"
                 @update:value="updateDraft" @select="updateDraft" />
             </FormItem>
             <p v-if="datePreview" class="content-control-preview">显示：{{ datePreview }}</p>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, useId } from 'vue'
 import { Alert, Button, DatePicker, Form, FormItem, Input, InputNumber, TimePicker, theme } from 'antdv-next'
 import dayjs, { type Dayjs } from 'dayjs'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
@@ -10,6 +10,7 @@ import type { SheetDateInputChange, SheetDateInputState } from '../../features/s
 const props = defineProps<{ state: SheetDateInputState; disabled?: boolean; message?: string; region: string; currentYear: number;
   submit: (change: SheetDateInputChange) => SheetCellInputCommandResult | Promise<SheetCellInputCommandResult> }>()
 const emit = defineEmits<{ cancel: []; composition: [value: boolean] }>()
+const fieldId = `sheet-date-picker-${useId()}`
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback), { token } = theme.useToken()
 const composing = ref(false), busy = ref(false), error = ref(''), dateDirty = ref(false), timeDirty = ref(false), serialDirty = ref(false)
 const parts = props.state.parts, today = dayjs(), original = props.state.originalSerial
@@ -31,8 +32,8 @@ const blocked = computed(() => props.disabled || busy.value || composing.value)
 const message = computed(() => props.message || error.value)
 const getPopupContainer = (trigger: HTMLElement) => trigger.closest<HTMLElement>('.sheet-date-picker-form') ?? trigger.parentElement ?? trigger
 
-function changeDate(value: Dayjs | null): void { if (!props.disabled && !composing.value && value?.isValid()) { dateValue.value = value; dateDirty.value = true; error.value = '' } }
-function changeTime(value: Dayjs | null): void { if (!props.disabled && !composing.value && value?.isValid()) { timeValue.value = value; timeDirty.value = true; error.value = '' } }
+function changeDate(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !composing.value && value && !Array.isArray(value) && value.isValid()) { dateValue.value = value; dateDirty.value = true; error.value = '' } }
+function changeTime(value: Dayjs | Dayjs[] | null): void { if (!props.disabled && !composing.value && value && !Array.isArray(value) && value.isValid()) { timeValue.value = value; timeDirty.value = true; error.value = '' } }
 function changeFraction(value: number | string | null): void {
   if (!props.disabled && !composing.value && typeof value === 'number' && Number.isFinite(value)) { fraction.value = value; timeDirty.value = true; error.value = '' }
 }
@@ -86,12 +87,12 @@ function keydown(event: KeyboardEvent): void {
       <Input v-model:value="durationText" :aria-label="t('sheet.validation.date.duration', '持续时间')" @update:value="serialDirty = true; error = ''" />
     </FormItem>
     <template v-else>
-      <FormItem v-if="state.mode !== 'time'" :label="t('sheet.validation.date.calendar', '日期')">
-        <DatePicker :value="dateValue" :default-picker-value="dateAnchor" :min-date="minDate" :max-date="maxDate" :allow-clear="false" format="YYYY-MM-DD" :get-popup-container="getPopupContainer"
+      <FormItem v-if="state.mode !== 'time'" :label="t('sheet.validation.date.calendar', '日期')" :html-for="`${fieldId}-date`">
+        <DatePicker :id="`${fieldId}-date`" :value="dateValue" :default-picker-value="dateAnchor" :min-date="minDate" :max-date="maxDate" :allow-clear="false" format="YYYY-MM-DD" :get-popup-container="getPopupContainer"
           :aria-label="t('sheet.validation.date.calendar', '日期')" @change="changeDate" />
       </FormItem>
-      <FormItem v-if="clockVisible" :label="t('sheet.validation.date.clock', '时间')">
-        <TimePicker :value="timeValue" :allow-clear="false" :need-confirm="false" format="HH:mm:ss" :get-popup-container="getPopupContainer"
+      <FormItem v-if="clockVisible" :label="t('sheet.validation.date.clock', '时间')" :html-for="`${fieldId}-time`">
+        <TimePicker :id="`${fieldId}-time`" :value="timeValue" :allow-clear="false" :need-confirm="false" format="HH:mm:ss" :get-popup-container="getPopupContainer"
           :aria-label="t('sheet.validation.date.clock', '时间')" @change="changeTime" />
       </FormItem>
       <FormItem v-if="clockVisible" :label="t('sheet.validation.date.fraction', '小数秒')">

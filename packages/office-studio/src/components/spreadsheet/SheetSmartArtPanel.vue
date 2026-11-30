@@ -42,6 +42,10 @@ function geometry(field: 'left' | 'top' | 'width' | 'height' | 'rotation', value
   operation({ kind: 'presentation', id: shape.id, update: { geometry: { ...frame, width: projected.width, height: projected.height, matrix: projected.matrix, rotation: Math.atan2(projected.matrix.b, projected.matrix.a) * 180 / Math.PI } } })
 }
 function presentText(value: unknown) { const shape = presentation.value; if (shape && !composing.value && typeof value === 'string') operation({ kind: 'presentationText', id: shape.id, text: editSheetShapeText(shape.data.text ?? { text: '' }, value,props.userId) }) }
+function finishPresentationComposition(event: CompositionEvent) {
+  composing.value = false
+  if (event.target instanceof HTMLTextAreaElement) presentText(event.target.value)
+}
 function presentColor(color: string | number) { const shape = presentation.value; if (shape) operation({ kind: 'presentation', id: shape.id, update: { data: { ...shape.data, fill: { kind: 'solid', color: String(color) } } } }) }
 function crop(field: 'left' | 'right' | 'top' | 'bottom', value: number | string | null) { const shape = presentation.value, picture = shape?.data.fill?.picture; if (shape && picture && typeof value === 'number') operation({ kind: 'presentation', id: shape.id, update: { data: { ...shape.data, fill: { ...shape.data.fill!, picture: { ...picture, crop: { left:0,top:0,right:0,bottom:0,...picture.crop,[field]:value / 100 } } } } } }) }
 function picture(file: File) {
@@ -78,7 +82,7 @@ onScopeDispose(() => imageTask?.abort())
           <template v-else>
             <FormItem label="呈现对象"><Select v-model:value="presentationId" :options="(data?.presentationOrder??[]).map(id=>({value:id,label:`${data?.presentationShapes[id]?.name??id} · ${data?.presentationShapes[id]?.role}`}))" /></FormItem>
             <FormItem v-for="field in ['left','top','width','height','rotation'] as const" :key="field" :label="({left:'水平位置',top:'垂直位置',width:'宽度',height:'高度',rotation:'旋转'})[field]"><InputNumber :value="field==='rotation'?presentationRotation:(presentationFrame?.[field]??0)" :min="field==='width'||field==='height' ? .001 : -100000" :max="100000" @change="value=>geometry(field,value)" /></FormItem>
-            <FormItem v-if="presentation?.data.text" label="呈现文字"><Input.TextArea :value="presentation.data.text.text" :rows="3" @compositionstart="composing=true" @compositionend="event=>{composing=false;presentText(event.target.value)}" @change="event=>presentText(event.target.value)" /></FormItem>
+            <FormItem v-if="presentation?.data.text" label="呈现文字"><Input.TextArea :value="presentation.data.text.text" :rows="3" @compositionstart="composing=true" @compositionend="finishPresentationComposition" @update:value="presentText" /></FormItem>
             <FormItem v-if="presentation&&presentation.role!=='image'" label="填充"><SheetShapeColor :color="presentation.data.fill?.color" @select="presentColor" /></FormItem>
             <template v-if="presentation?.role==='image'"><FormItem label="图片"><Upload accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" :show-upload-list="false" :before-upload="picture"><Button :loading="imageBusy">选择或替换图片</Button></Upload></FormItem><FormItem v-for="field in ['left','top','right','bottom'] as const" :key="field" :label="`裁剪 ${field}`"><InputNumber :value="(presentation.data.fill?.picture?.crop?.[field]??0)*100" :min="-100" :max="99" :disabled="!presentation.data.fill?.picture" @change="value=>crop(field,value)" /></FormItem></template>
           </template>

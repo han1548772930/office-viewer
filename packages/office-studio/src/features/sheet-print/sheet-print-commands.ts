@@ -15,9 +15,9 @@ export function sheetPrintCommandInput(value: unknown): SheetPrintCommandInput {
   const plain = (raw: unknown): raw is Record<string, unknown> => raw !== null && typeof raw === 'object' && !Array.isArray(raw)
     && [Object.prototype, null].includes(Object.getPrototypeOf(raw)) && !Object.getOwnPropertySymbols(raw).length
     && Object.values(Object.getOwnPropertyDescriptors(raw)).every(field => field.enumerable && 'value' in field)
-  if (!plain(value)) invalid()
+  if (!plain(value)) return invalid()
   if (Object.keys(value).some(key => !['unitId', 'sheetId', 'settings', 'layoutConfig', 'renderConfig', 'expectedRevision', 'expectedHistoryGeneration', 'expectedUserId', 'host'].includes(key))) invalid()
-  if (typeof value.unitId !== 'string' || !value.unitId.trim() || value.unitId.length > 1024) invalid()
+  if (typeof value.unitId !== 'string' || !value.unitId.trim() || value.unitId.length > 1024) return invalid()
   for (const key of ['sheetId', 'expectedUserId'] as const) if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim())) invalid()
   for (const key of ['expectedRevision', 'expectedHistoryGeneration'] as const) if (value[key] !== undefined
     && (typeof value[key] !== 'number' || !Number.isSafeInteger(value[key]) || value[key] < (key === 'expectedRevision' ? 0 : 1))) invalid()

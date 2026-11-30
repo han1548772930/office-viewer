@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
@@ -13,7 +14,7 @@ function setup() {
   for (const [row, value] of [[0, 'Date'], [1, 45292], [2, 45292.5], [3, 45293], [4, 45323], [5, '2024'], [6, null]]) {
     sheet.cells[`${row}:0`] = createCell(row, 0, value)
     sheet.cells[`${row}:1`] = createCell(row, 1, row === 0 ? 'Region' : row % 2 ? 'keep' : 'drop')
-    if (row > 0 && row < 5) sheet.cells[`${row}:0`].style.numberFormat = 'yyyy-mm-dd hh:mm'
+    if (row > 0 && row < 5) setSheetCellStyleProperties(sheet.cells[`${row}:0`], { numberFormat: 'yyyy-mm-dd hh:mm' })
   }
   const workbook = { kind: 'workbook', id: 'date-tree', name: 'Dates', sheets: [sheet], activeSheetId: sheet.id, date1904: false, modified: false }
   return { sheet, workbook }
@@ -61,8 +62,8 @@ test('search uses OR across keywords, retains a matched year subtree and prunes 
 test('date-only and datetime grouping uses inherited effective formats while time, duration, text and rich content stay scalar', () => {
   const { sheet, workbook } = setup()
   sheet.cells['1:0'].authoredStyle = {}; workbook.defaultStyle = { numberFormat: 'yyyy-mm-dd' }
-  sheet.cells['2:0'].style.numberFormat = 'h:mm:ss'
-  sheet.cells['3:0'].style.numberFormat = '[h]:mm:ss'
+  setSheetCellStyleProperties(sheet.cells['2:0'], { numberFormat: 'h:mm:ss' })
+  setSheetCellStyleProperties(sheet.cells['3:0'], { numberFormat: '[h]:mm:ss' })
   sheet.cells['4:0'].richText = [{ text: '2024-02-01' }]
   const values = readDataPanelValues(sheet, range, 0, workbook)
   assert.deepEqual(values.find(item => item.value === 45292).calendar, { year: 2024, month: 1, day: 1 })

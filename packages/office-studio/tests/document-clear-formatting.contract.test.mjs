@@ -75,7 +75,7 @@ test('old snapshots use stable defaults and repeated clear does not split runs o
   const before = structuredClone(model), run = block.runs[0], selection = range(point(block, 2), point(block, 7))
   clear(model, selection); clear(model, selection)
   assert.deepEqual(model, before); assert.equal(block.runs[0], run)
-  assert.equal(block.runs.length, 1); assert.equal(block.runs[0].eastAsiaFontFamily, undefined)
+  assert.equal(block.runs.length, 1); assert.equal(block.runs[0].eastAsiaFontFamily, 'Aptos')
   const blank = createParagraph('  '); model.blocks = [blank]
   const caret = collapsedSelection(point(blank, 1)), emptyBefore = structuredClone(model)
   assert.equal(documentClearFormattingState(model, caret, context(model)).available, false)
@@ -154,7 +154,7 @@ test('a missing legacy default style uses compatibility defaults while malformed
 })
 
 test('a locked cached-label wrapper rejects clear before deleting the label, its comment or its control', () => {
-  const model = createBlankDocument(), block = createParagraph('[0] Body', { bold: true })
+  const model = createBlankDocument(); let block = createParagraph('[0] Body', { bold: true })
   block.metadata.officeNumberingMarker = { version: 1, bookmark: 'office_list_v1_locked', bookmarkId: 99, text: '[0] ', sourceNumbering: null,
     xml: '<w:bookmarkStart w:id="99" w:name="office_list_v1_locked"/><w:r><w:t>[0] </w:t></w:r><w:bookmarkEnd w:id="99"/>', baseline: officeNumberingMarkerBaseline(block, '[0] ') }
   model.blocks = [block]
@@ -187,8 +187,8 @@ test('a rejected paragraph inside a cross-body/table clear leaves every earlier 
 })
 
 test('clearing a cached numbering label remaps comments and controls and keeps zero-length note ids', () => {
-  const model = createBlankDocument(), block = createParagraph('[0] Body', { bold: true })
-  block.runs = [createRun('', { metadata: { footnoteId: 'before-label' } }), createRun('[0] ', { bold: true }), createRun('', { metadata: { field: { id: 'after-label' } } }), createRun('Body', { bold: true })]
+  const model = createBlankDocument(); let block = createParagraph('[0] Body', { bold: true })
+  block.runs = [createRun('[0] ', { bold: true }), createRun('', { metadata: { footnoteId: 'after-label-note' } }), createRun('', { metadata: { field: { id: 'after-label' } } }), createRun('Body', { bold: true })]
   block.metadata.officeNumberingMarker = { version: 1, bookmark: 'office_list_v1_test', bookmarkId: 99, text: '[0] ', sourceNumbering: null,
     xml: '<w:bookmarkStart w:id="99" w:name="office_list_v1_test"/><w:r><w:t>[0] </w:t></w:r><w:bookmarkEnd w:id="99"/>', baseline: officeNumberingMarkerBaseline(block, '[0] ') }
   model.blocks = [block]
@@ -197,6 +197,7 @@ test('clearing a cached numbering label remaps comments and controls and keeps z
     messages: [{ id: 'message', text: 'Review', authorId: 'local-user', authorName: 'Author', createdAt: '2026-11-22T00:00:00Z' }],
     createdAt: '2026-11-22T00:00:00Z', updatedAt: '2026-11-22T00:00:00Z' } }
   createDocumentContentControl(model, { id: 'body-control', type: 'richText', blockId: block.id, startOffset: 4, endOffset: 8 })
+  block = model.blocks[0]
   const noteIds = block.runs.filter(run => !run.text.length).map(run => run.id)
   const output = clear(model, range(point(block, 4), point(block, 8)))
   assert.deepEqual(output, range(point(block, 0), point(block, 4)))
@@ -204,6 +205,21 @@ test('clearing a cached numbering label remaps comments and controls and keeps z
   assert.deepEqual(block.runs.filter(run => !run.text.length).map(run => run.id), noteIds)
   assert.deepEqual(model.comments.review.anchor.map(anchor => [anchor.startOffset, anchor.endOffset, anchor.text]), [[0, 4, 'Body']])
   assert.deepEqual(model.contentControls.map(control => [control.startOffset, control.endOffset]), [[0, 4]])
+})
+
+test('a cached label containing a zero-length note keeps the authored prefix and entity when clearing its text format', () => {
+  const model = createBlankDocument(), block = createParagraph('[0] Body', { bold: true })
+  const note = createRun('', { metadata: { footnoteId: 'inside-label' } })
+  block.runs = [note, createRun('[0] ', { bold: true }), createRun('Body', { bold: true })]
+  const baseline = officeNumberingMarkerBaseline(block, '[0] ')
+  assert.equal(baseline, undefined)
+  block.metadata.officeNumberingMarker = { version: 1, bookmark: 'office_list_v1_entity', bookmarkId: 99, text: '[0] ', sourceNumbering: null, baseline }
+  model.blocks = [block]
+  const selection = range(point(block, 4), point(block, 8))
+  assert.deepEqual(clear(model, selection), selection)
+  assert.equal(runText(block.runs), '[0] Body')
+  assert.equal(block.runs.find(run => run.id === note.id)?.metadata.footnoteId, 'inside-label')
+  assert.equal(block.runs.find(run => run.text === 'Body')?.bold, false)
 })
 
 test('imported defaults normalize resolved font slots, Office highlights, exact spacing and retained provenance', () => {

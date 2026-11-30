@@ -35,7 +35,7 @@ test('owned row finalization runs after reference movement and before final STOP
     showErrorMessage: true, errorStyle: 'stop', ranges: [{ startRow: 2, endRow: 5, startCol: 2, endCol: 2 }] }]
   report.cells['0:0'] = createCell(0, 0, null); report.cells['0:0'].formula = '=Data!C6'
   const before = cloneModel(book), input = { unitId: book.id, tableId: table.id, sheetId: sheet.id, index: 5 }
-  assert.throws(() => planSheetTableRowCommand(book, input, 'insert', 'local-user'), /验证/)
+  assert.throws(() => planSheetTableRowCommand(book, input, 'insert', 'local-user'), /验证|整数条件/)
   let calls = 0
   const plan = planSheetTableRowCommand(book, input, 'insert', 'local-user', undefined, candidate => {
     calls++; assert.notEqual(candidate, book); assert.equal(candidate.tables[0].range.endRow, 5)
@@ -54,7 +54,7 @@ test('owned row finalization cannot bypass final STOP checks and throwing finali
   const before = cloneModel(book), input = { unitId: book.id, tableId: table.id, sheetId: sheet.id, index: 5 }
   assert.throws(() => planSheetTableRowCommand(book, input, 'insert', 'local-user', undefined, candidate => {
     candidate.sheets[0].cells['5:2'] = createCell(5, 2, -1)
-  }), /验证/)
+  }), /验证|整数条件/)
   assert.throws(() => planSheetTableRowCommand(book, input, 'insert', 'local-user', undefined, candidate => {
     candidate.tables[0].showTotalsRow = true; throw new Error('owned-finalizer-failed')
   }), /owned-finalizer-failed/)

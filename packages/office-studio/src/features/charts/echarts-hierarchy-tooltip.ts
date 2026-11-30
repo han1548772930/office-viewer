@@ -28,7 +28,10 @@ export class ChartNativeHierarchyTooltipBinding {
     ['mouseover', this.move], ['mousemove', this.move], ['mouseout', this.leave], ['globalout', this.leave],
   ]
 
-  constructor(private readonly events: ChartHierarchyMouseEvents) {
+  private readonly events: ChartHierarchyMouseEvents;
+  constructor(events: ChartHierarchyMouseEvents) {
+    this.events = events;
+    
     const bound: Array<readonly [string, MouseHandler]> = []
     try {
       for (const [name, handler] of this.handlers) { bound.push([name, handler]); events.on(name, handler) }

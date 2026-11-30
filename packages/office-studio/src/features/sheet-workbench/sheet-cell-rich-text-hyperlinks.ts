@@ -45,7 +45,9 @@ export function editSheetRichTextHyperlink(text: string, runs: ReadonlyArray<Rec
   if (span.linkId !== undefined && matching?.id !== span.linkId) throw new Error('选中的超链接已更改。')
   const label = display || text.slice(start, end), stop = start + label.length
   const value = text.slice(0, start) + label + text.slice(end)
-  const sourceRuns = label === text.slice(start, end) ? source : spliceSheetCellRichText(source, text, { start, end, text: label })!
+  const sourceRuns = label === text.slice(start, end) ? source : spliceSheetCellRichText(source, text,
+    { start, end, text: label, deletedText: text.slice(start, end), origin: 'programmatic' })
+  if (!sourceRuns) throw new Error('超链接显示文字无法应用到当前单元格。')
   const id = details ? details.id ?? matching?.id ?? crypto.randomUUID() : undefined
   const tooltip = details?.tooltip ?? matching?.tooltip
   const result: Record<string, unknown>[] = []

@@ -20,7 +20,7 @@ afterAll(async () => { await server?.close() })
 const clone = value => structuredClone(value)
 const view = (workbook, key = 'slicer') => workbook.slicers.find(control => control.id === fixture.connectionFixtureIds[key])
 const refs = (...keys) => ({ pivotTables: keys.filter(key => key !== 'owned' && key !== 'linked').map(key => ({
-  subUnitId: fixture.connectionFixtureIds.host, pivotTableId: fixture.connectionFixtureIds[key] })),
+  subUnitId: key === 'secondary' ? fixture.connectionFixtureIds.other : fixture.connectionFixtureIds.host, pivotTableId: fixture.connectionFixtureIds[key] })),
   ownedPivotCharts: keys.filter(key => key === 'owned' || key === 'linked').map(key => ({
     subUnitId: fixture.connectionFixtureIds.host, pivotChartId: fixture.connectionFixtureIds[key] })) })
 const selection = (workbook, key, fieldId = '0') => fixture.connectionReportSelection(workbook, fixture.connectionFixtureIds[key], fieldId)
@@ -58,7 +58,7 @@ for (const invalid of ['other-cache', 'wrong-sheet', 'ordinary-chart', 'unknown-
     const input = refs('primary')
     if (invalid === 'other-cache') input.pivotTables.push(...refs('incompatible').pivotTables)
     if (invalid === 'wrong-sheet') input.pivotTables.push({ subUnitId: fixture.connectionFixtureIds.source, pivotTableId: fixture.connectionFixtureIds.secondary })
-    if (invalid === 'ordinary-chart') { const chart = clone(workbook.charts[0]); chart.id = 'ordinary'; delete chart.pivotTableId; workbook.charts.push(chart); input.ownedPivotCharts.push({ subUnitId: chart.sheetId, pivotChartId: chart.id }) }
+    if (invalid === 'ordinary-chart') { const chart = clone(workbook.charts[0]); chart.id = 'ordinary'; delete chart.pivotTableId; delete chart.ownedPivot; workbook.charts.push(chart); input.ownedPivotCharts.push({ subUnitId: chart.sheetId, pivotChartId: chart.id }) }
     if (invalid === 'unknown-report') input.pivotTables.push({ subUnitId: fixture.connectionFixtureIds.host, pivotTableId: 'missing' })
     if (invalid === 'foreign-unit') input.pivotTables[0].unitId = 'foreign-workbook'
     if (invalid === 'invalid-list') input.pivotTables = 'primary'
@@ -89,7 +89,17 @@ test('timeline ranges fan out independently of a different source field and clea
   const workbook = fixture.slicerConnectionsWorkbook(), control = view(workbook, 'timeline')
   engine.setSlicerConnections(workbook, control, refs('primary', 'secondary', 'owned'))
   engine.setSlicerTimelineRange(workbook, control, { start: '2026-02-01', end: '2026-02-28', level: 'month' })
-  for (const key of ['primary', 'secondary', 'owned']) assert.deepEqual(selection(workbook, key, '1'), ['2026-02-02', '2026-02-20'])
+  for (const key of ['primary', 'secondary', 'owned']) {
+    const id = fixture.connectionFixtureIds[key]
+    const report = workbook.pivotTables.find(report => report.id === id) ?? workbook.charts.find(chart => chart.id === id).ownedPivot
+    const field = report.fields.find(field => field.sourceFieldId === '1')
+    assert.deepEqual(field.timelineDateRange, control.timelineDateRange)
+    assert.equal(field.selectedItems, undefined)
+  }
+  const owned = workbook.charts.find(chart => chart.id === fixture.connectionFixtureIds.owned)
+  const records = charts.readChartRecords(workbook, owned).records
+  assert.ok(records.some(record => record[0] === 'North' && record[1] === 30))
+  assert.ok(records.some(record => record[0] === 'South' && record[1] === 20))
   assert.equal(selection(workbook, 'secondary', '0'), undefined)
   engine.clearSlicerFilter(workbook, control)
   for (const key of ['primary', 'secondary', 'owned']) assert.equal(selection(workbook, key, '1'), undefined)
@@ -120,7 +130,9 @@ test('replacement removes old influence and retains the detached report last fil
 test('an output conflict on the second report publishes no partial source selection or cell output', () => {
   const workbook = fixture.slicerConnectionsWorkbook(), control = view(workbook)
   engine.setSlicerConnections(workbook, control, refs('primary', 'secondary')); engine.setSlicerItems(workbook, control, ['North'])
-  workbook.sheets.find(sheet => sheet.id === fixture.connectionFixtureIds.host).cells['19:8'] = api.createCell(19, 8, 'occupied')
+  const secondary = workbook.pivotTables.find(report => report.id === fixture.connectionFixtureIds.secondary)
+  const conflictRow = secondary.outputRange.endRow + 1, conflictColumn = secondary.outputRange.startCol
+  workbook.sheets.find(sheet => sheet.id === secondary.anchor.subUnitId).cells[`${conflictRow}:${conflictColumn}`] = api.createCell(conflictRow, conflictColumn, 'occupied')
   const before = clone(workbook)
   assert.throws(() => engine.clearSlicerFilter(workbook, control), /overlap|overwrite|conflict|occupied/i)
   assert.deepEqual(workbook, before)
@@ -134,7 +146,7 @@ test('owned filtering uses the Pivot calculation without creating worksheet repo
   assert.deepEqual(workbook.sheets.map(sheet => sheet.cells), beforeCells)
   const chart = workbook.charts.find(chart => chart.id === fixture.connectionFixtureIds.owned), records = charts.readChartRecords(workbook, chart)
   assert.ok(records.records.some(record => record[0] === 'North' && record[1] === 40))
-  assert.deepEqual(chart.ownedPivot.generatedCellKeys, [])
+  assert.equal(chart.ownedPivot.generatedCellKeys?.length ?? 0, 0)
 })
 
 test('filtering every owned report member out produces an empty chart source rather than stale categories', () => {

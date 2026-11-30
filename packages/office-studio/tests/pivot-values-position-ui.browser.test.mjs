@@ -3,21 +3,22 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-buttons-fixture.mjs'
 
 // Deferred real Ribbon/ChartOverlay/Ant/Canvas contracts. No browser or checks have run.
 // Planned backend is Canvas2D. Synthetic composition does not prove native Windows IME behavior.
-let server, browser, context, page, base, kind
+let server, browser, context, page, base, kind, activeChartId = ids.owned
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-values-position', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No Values fixture port allocated')
   base = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
 })
@@ -27,6 +28,7 @@ afterEach(async () => {
 })
 afterAll(async () => { await browser?.close(); await server?.close() })
 async function mount(workbench = 'chart', options = {}) {
+  activeChartId = options.chartId ?? ids.owned
   kind = workbench; const name = workbench === 'table' ? 'pivot-table-field-filter-workbench.html' : 'pivot-chart-field-buttons-workbench.html'
   await page.goto(base + name); await page.waitForFunction(kind => Boolean(kind === 'table' ? window.pivotTableFieldFilterFixture : window.pivotChartFieldButtonsFixture), kind)
   await page.evaluate(({ kind, options }) => (kind === 'table' ? window.pivotTableFieldFilterFixture : window.pivotChartFieldButtonsFixture).mount({ valuesUi: true, ...options }), { kind, options })
@@ -35,7 +37,7 @@ const state = () => page.evaluate(kind => (kind === 'table' ? window.pivotTableF
 const tablePanel = () => page.getByTestId('pivot-table-panel')
 const chartPanel = () => page.getByTestId('pivot-chart-panel')
 const root = (chartId = ids.owned) => page.locator(`[data-testid="pivot-chart-field-buttons"][data-pivot-chart="${chartId}"]`)
-const valuesCard = () => page.getByTestId('pivot-chart-values-field-button')
+const valuesCard = () => page.locator(`[data-pivot-chart="${activeChartId}"] [data-testid="pivot-chart-values-field-button"]`)
 const report = value => kind === 'table' ? value.model.pivotTables.find(report => report.id === ids.primary)
   : value.model.charts.find(chart => chart.id === value.chartId)?.ownedPivot ?? value.model.pivotTables.find(report => report.id === ids.primary)
 const source = value => value.model.sheets.find(sheet => sheet.id === ids.source).cells
@@ -45,7 +47,7 @@ function assertRendered(value, position, index) {
   else assert.deepEqual([...new Set(matrix[effective].slice(2))].sort(), ['Amount average', 'Amount sum'])
 }
 async function choose(target, name, label) {
-  await target.getByRole('combobox', { name, exact: true }).click(); await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: typeof label === 'string' }).click()
+  await chooseAntSelect(page, target.getByRole('combobox', { name, exact: true }), label)
 }
 const indexLabel = index => index === -1 ? '自动末尾' : index === 0 ? '第 1 个位置（首位）' : index === 2 ? '第 3 个位置（末位）' : '第 2 个位置'
 async function openTable() {
@@ -73,7 +75,7 @@ async function openValuesMenu(chartId = ids.owned) {
   await expect(page.getByRole('menuitem', { name: '放到行区域', exact: true })).toBeVisible()
 }
 async function menuIndex(index) {
-  await page.getByRole('menuitem', { name: 'ΣValues 插入位置', exact: true }).hover()
+  await page.getByRole('menuitem').filter({ hasText: 'ΣValues 插入位置' }).hover()
   await page.getByRole('menuitem', { name: indexLabel(index), exact: true }).click()
 }
 async function waitHistory(count) { await page.waitForFunction(({ kind, count }) => (kind === 'table' ? window.pivotTableFieldFilterFixture : window.pivotChartFieldButtonsFixture).state().history.undo === count, { kind, count }) }
@@ -95,7 +97,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['row', 'column'].flatMap(posit
     const saved = await state(); assertRendered(saved, position, index); assert.deepEqual(source(saved), source(before)); assert.equal(report(saved).anchor.col, 10)
     assert.equal(saved.commands.filter(command => command.id === 'sheet.command.configure-pivot-table').length, 1)
     await fixtureAction('undo'); assert.deepEqual((await state()).model, before.model); await fixtureAction('redo'); assert.deepEqual((await state()).model, saved.model)
-    await tablePanel().getByRole('button', { name: '关闭', exact: true }).click(); await fixtureAction('reopen'); await openTable()
+    await tablePanel().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await fixtureAction('reopen'); await openTable()
     await expect(tablePanel().getByTestId('pivot-table-values-field')).toHaveAttribute('data-values-index', String(index))
   })
 
@@ -160,7 +162,7 @@ test.each(['owned', 'linked'])('%s chart panel None preserves all measures and s
   const before = await state(); await direction(chartPanel(), '透视图', 'none'); await chartPanel().getByRole('button', { name: '应用透视图', exact: true }).click(); await waitHistory(1)
   const saved = await state(); assert.deepEqual(saved.valuesPosition, { position: 'none', index: 1 }); assert.deepEqual(saved.reportMatrix, before.reportMatrix)
   assert.equal(report(saved).fields.filter(field => field.area === 'value').length, 2); await expect(chartPanel().getByTestId('pivot-chart-values-field')).toHaveCount(0)
-  await chartPanel().getByRole('button', { name: '关闭', exact: true }).click(); await fixtureAction('reopen'); await openChart(chartId)
+  await chartPanel().getByRole('button', { name: /^关\s*闭$/ }).last().click(); await fixtureAction('reopen'); await openChart(chartId)
   await expect(chartPanel().getByRole('combobox', { name: '透视图 ΣValues 插入位置', exact: true })).toBeDisabled(); assert.equal(report(await state()).options.valuePosition, 'none')
 })
 
@@ -225,7 +227,7 @@ test('old overlay Values finally cannot clear a newer busy edit after a history 
 test.each(['classic', 'grid'])('%s Values marker and Ant menu inherit theme tokens without changing content', async variant => {
   await mount('chart', { variant, valueIndex: 0 }); const before = await state(), light = await valuesCard().evaluate(node => getComputedStyle(node).color)
   await fixtureAction('appearance', true, variant); assert.notEqual(await valuesCard().evaluate(node => getComputedStyle(node).color), light)
-  await openValuesMenu(); await expect(page.getByRole('menuitem', { name: 'ΣValues 插入位置', exact: true })).toBeVisible(); assert.deepEqual((await state()).model, before.model)
+  await openValuesMenu(); await expect(page.getByRole('menuitem').filter({ hasText: 'ΣValues 插入位置' })).toBeVisible(); assert.deepEqual((await state()).model, before.model)
 })
 
 test.each(['table', 'chart'])('%s Ant composition blocks Values edits and preserves the stale input until composition ends', async workbench => {
@@ -243,7 +245,7 @@ test.each(['table', 'chart'])('%s Ant composition blocks Values edits and preser
 test('overlay Values Escape closes its menu and restores current Canvas focus', async () => {
   await mount('chart', { valueIndex: 0 }); await openValuesMenu()
   await page.getByRole('menuitem', { name: '放到行区域', exact: true }).press('Escape'); await expect(page.locator('.ant-dropdown:visible')).toHaveCount(0)
-  await expect(page.locator('canvas:focus')).toHaveCount(1); assert.equal((await state()).history.undo, 0)
+  await expect(page.locator(`.chart-hitbox[data-chart-id="${activeChartId}"]`)).toBeFocused(); assert.equal((await state()).history.undo, 0)
 })
 
 test('disposing the real workbench removes a pending Values menu and rejects the late command owner', async () => {

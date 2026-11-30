@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartData, ChartLayout } from './chart-engine'
 import { chartCandlestickOverlayOptions, chartCandlestickState, chartCandlestickStyle, chartCandlestickWick, chartCandlestickWidth } from './chart-candlestick'

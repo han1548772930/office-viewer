@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Alert, Form, FormItem, Input, Modal, Select, theme, type TextAreaRef } from 'antdv-next'
+import { Alert, Form, FormItem, Modal, Select, theme, type TextAreaRef , TextArea } from 'antdv-next'
 import { LatexFormulaError, layoutLatexFormula, type LatexFormula, type LatexFormulaMode } from '../../features/document/latex/latex-formula.ts'
 import { getDocumentLatexTemplate, insertDocumentLatexTemplate } from '../../features/document/latex/latex-templates'
 import DocumentLatexTemplateGallery from './DocumentLatexTemplateGallery.vue'
 import DocumentLatexPreview from './DocumentLatexPreview.vue'
 
-const props = defineProps<{ open: boolean; initial?: LatexFormula; initialSource?: string; editorKey?: number; compact?: boolean; readonly?: boolean; error?: string }>()
+const props = defineProps<{ open: boolean; initial?: LatexFormula; initialSource?: string; editorKey?: number; compact?: boolean; readonly?: boolean; error?: string; host?: HTMLElement | null }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; apply: [value: { latex: string; mode: LatexFormulaMode }]; 'template-request': [templateId: string]; 'draft-change': []; 'composition-change': [value: boolean]; closed: [] }>()
 const { t } = useI18n({ useScope: 'global' })
 const { token } = theme.useToken()
@@ -16,6 +16,12 @@ const mode = ref<LatexFormulaMode>('inline')
 const composing = ref(false)
 const sourceInput = ref<TextAreaRef>()
 const sourceSelection = ref({ start: 0, end: 0 })
+const panelTop = computed(() => {
+  if (!props.open) return 12
+  // The modeless editor leaves the actual Ribbon reachable in both layouts.
+  const ribbon = props.host?.querySelector<HTMLElement>('.document-ribbon')
+  return Math.max(12, Math.ceil(ribbon?.getBoundingClientRect().bottom ?? 128) + 12)
+})
 let draftGeneration = 0
 let compositionGeneration = 0
 const modeOptions = computed(() => [
@@ -96,9 +102,9 @@ function afterOpenChange(open: boolean) {
   <Modal :open="open" :title="t(initial ? 'document.latex.editTitle' : 'document.latex.title')" :ok-text="t('common.apply')" :cancel-text="t('common.cancel')" :width="compact ? 'calc(100vw - 24px)' : 600"
     :ok-button-props="{ disabled: !canApply, size: compact ? 'large' : 'middle' }" :cancel-button-props="{ size: compact ? 'large' : 'middle' }"
     :keyboard="!composing" :mask-closable="false" :focus-trigger-after-close="false" :mask="false" :scroll-lock="false"
-    :focusable="{ trap: false, focusTriggerAfterClose: false }" :wrap-props="{ style: { pointerEvents: 'none' } }" :style="{ pointerEvents: 'auto', top: compact ? '12px' : '24px', maxWidth: 'calc(100vw - 24px)' }" destroy-on-hidden
-    @ok="apply" @cancel="emit('update:open', false)" @after-close="emit('closed')" @after-open-change="afterOpenChange">
-    <div class="latex-panel-body" :class="{ 'latex-panel-body--compact': compact }" :data-document-latex-mobile-popup="compact || undefined">
+    :focusable="{ trap: false, focusTriggerAfterClose: false }" :wrap-props="{ style: { pointerEvents: 'none' } }" :style="{ pointerEvents: 'auto', top: `${panelTop}px`, maxWidth: 'calc(100vw - 24px)' }" destroy-on-hidden
+    @ok="apply" @cancel="emit('update:open', false)" :after-close="() => emit('closed')" :after-open-change="afterOpenChange">
+    <div class="latex-panel-body" :class="{ 'latex-panel-body--compact': compact }" :style="{ maxHeight: `max(64px, calc(100dvh - ${panelTop + 144}px))` }" :data-document-latex-mobile-popup="compact || undefined">
     <Form layout="vertical" class="latex-panel" :style="{ '--latex-panel-color': token.colorTextSecondary, '--latex-panel-border': token.colorBorder, '--latex-panel-background': token.colorBgContainer }" @keydown.capture="guardKey">
       <Alert v-if="error" :title="error" type="error" role="alert" show-icon />
       <Alert v-else-if="readonly" :title="t('document.latex.read-only')" type="info" show-icon />
@@ -106,7 +112,7 @@ function afterOpenChange(open: boolean) {
         <Select v-model:value="mode" :options="modeOptions" :disabled="!!initial || readonly" :aria-label="t('document.latex.mode')" />
       </FormItem>
       <FormItem class="latex-panel__source" :label="t('document.latex.source')" :validate-status="validationError && !composing ? 'error' : undefined" :help="!composing ? validationError || undefined : undefined">
-        <Input.TextArea ref="sourceInput" v-model:value="source" :readonly="readonly" :aria-label="t('document.latex.source')" :auto-size="{ minRows: 3, maxRows: 8 }" spellcheck="false"
+        <TextArea ref="sourceInput" v-model:value="source" :readonly="readonly" :aria-label="t('document.latex.source')" :auto-size="{ minRows: 3, maxRows: 8 }" spellcheck="false"
           @select="rememberSourceRange" @mouseup="rememberSourceRange" @keyup="rememberSourceRange" @change="rememberSourceRange"
           @compositionstart="compositionStart" @compositionend="compositionEnd" />
       </FormItem>

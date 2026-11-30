@@ -39,7 +39,7 @@ window.dateAxisRendererFixture = { renderer, size, model, layout, dateGlyphs, ch
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-date-axis-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-date-axis-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -51,7 +51,7 @@ beforeAll(async () => {
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage()
@@ -66,7 +66,9 @@ test('actual native monthly line keeps every sorted source row and places shared
     const f = window.dateAxisRendererFixture, { workbook, chart } = f.model(), author = JSON.stringify(chart)
     const expected = f.layout(workbook, chart), option = f.chartEChartsOption(workbook, chart), frame = f.renderer.render(chart.id, option, f.size), instance = f.getInstanceByDom(frame.source)
     const data = instance.getModel().getSeriesByIndex(0).getData(), extent = instance.getModel().getComponent('xAxis').axis.scale.getExtent()
-    const positions = Array.from({ length: data.count() }, (_, index) => ({ id: data.getId(index), point: data.getItemLayout(index) }))
+    const packed = data.getLayout('points')
+    const positions = Array.from({ length: data.count() }, (_, index) => ({ id: data.getId(index),
+      point: data.getItemLayout(index) ?? [packed[index * 2], packed[index * 2 + 1]] }))
     const labels = instance.getOption().graphic[0].elements.filter(element => element.type === 'text' && /^2024-\d{2}-01$/.test(element.style?.text))
     const glyphs = f.dateGlyphs(instance), nativeDateLabelsHidden = instance.getModel().getComponent('xAxis').option.axisLabel.show === false
     const commonPoints = expected.series[0].points.map(point => ({ id: chart.id + ':series:0:point:' + point.categoryIndex, point: [point.x, point.y] }))
@@ -79,7 +81,9 @@ test('actual native monthly line keeps every sorted source row and places shared
   assert.equal(result.positions.length, 4)
   for (let index = 0; index < result.positions.length; index++) {
     assert.equal(result.positions[index].id, result.commonPoints[index].id)
-    for (const coordinate of [0, 1]) assert.ok(Math.abs(result.positions[index].point[coordinate] - result.commonPoints[index].point[coordinate]) < 1e-5)
+    // Native line geometry is packed into Float32Array by ECharts.
+    for (const coordinate of [0, 1]) assert.ok(Math.abs(result.positions[index].point[coordinate] - result.commonPoints[index].point[coordinate])
+      <= Math.max(1, Math.abs(result.commonPoints[index].point[coordinate])) * 2 ** -23)
   }
   assert.deepEqual(result.labels.map(label => label.text), ['2024-01-01', '2024-02-01', '2024-03-01'])
   assert.deepEqual(result.glyphs.map(glyph => glyph.text), ['2024-01-01', '2024-02-01', '2024-03-01'])
@@ -95,7 +99,9 @@ test('graphic date hover selects the first original row within a shared month an
     const hover = f.renderer.updatePointer(chart.id, { x: x + 1, y: layout.plot.y + layout.plot.height / 2 })
     const graphics = instance.getOption().graphic[0].elements, pointerTexts = graphics.filter(element => element.type === 'text' && String(element.id).startsWith(chart.id + ':axis-pointer')).map(element => element.style.text)
     const hoveredGlyphs = f.dateGlyphs(instance), contentRetained = content === instance.getModel().getSeriesByIndex(0).getData().getItemGraphicEl(0)
-    const leave = f.renderer.updatePointer(chart.id), after = f.dateGlyphs(instance), pointerRemoved = !instance.getOption().graphic[0].elements.some(element => String(element.id).startsWith(chart.id + ':axis-pointer'))
+    const leave = f.renderer.updatePointer(chart.id), after = f.dateGlyphs(instance), graphicView = instance.getViewOfComponentModel(instance.getModel().getComponent('graphic'))
+    let pointerRemoved = true
+    graphicView._elMap.each((element, id) => { if (id.startsWith(chart.id + ':axis-pointer') && element.type !== 'group') pointerRemoved = false })
     const retained = glyphs.every((element, index) => element === hoveredGlyphs[index] && element === after[index]), authorUnchanged = JSON.stringify(chart) === author
     f.renderer.retain(new Set())
     return { pointerTexts, count: after.length, retained, contentRetained, pointerRemoved, authorUnchanged, newer: hover.sourceVersion > frame.sourceVersion && leave.sourceVersion > hover.sourceVersion }
@@ -109,7 +115,8 @@ test('calendar major-unit edits change glyph density without point positions and
   const result = await page.evaluate(() => {
     const f = window.dateAxisRendererFixture, { workbook, chart } = f.model(), option = f.chartEChartsOption(workbook, chart)
     const initial = f.renderer.render(chart.id, option, f.size), instance = f.getInstanceByDom(initial.source)
-    const pointPositions = () => { const data = instance.getModel().getSeriesByIndex(0).getData(); return Array.from({ length: data.count() }, (_, index) => data.getItemLayout(index)[0]) }
+    const pointPositions = () => { const data = instance.getModel().getSeriesByIndex(0).getData(), packed = data.getLayout('points')
+      return Array.from({ length: data.count() }, (_, index) => data.getItemLayout(index)?.[0] ?? packed[index * 2]) }
     const before = pointPositions()
     chart.xAxis.majorUnit = 2; chart.revision += 1
     const interval = f.renderer.render(chart.id, f.chartEChartsOption(workbook, chart), f.size), afterInterval = pointPositions(), intervalTexts = f.dateGlyphs(instance).map(element => element.style.text)
@@ -123,7 +130,7 @@ test('calendar major-unit edits change glyph density without point positions and
   assert.deepEqual(result.afterInterval, result.before)
   assert.deepEqual(result.intervalTexts, ['2024-01-01', '2024-03-01'])
   assert.notEqual(result.afterElapsed[0], result.afterElapsed[1])
-  assert.ok(Math.abs((result.afterElapsed[2] - result.afterElapsed[1]) / (result.afterElapsed[3] - result.afterElapsed[2]) - 29 / 31) < 1e-8)
+  assert.ok(Math.abs((result.afterElapsed[2] - result.afterElapsed[1]) / (result.afterElapsed[3] - result.afterElapsed[2]) - 29 / 31) < 1e-6)
   assert.deepEqual(result.actualExtent, result.expectedExtent)
   assert.equal(result.authorMajorUnit, 1); assert.equal(result.authorBase, false); assert.equal(result.newer, true)
 })

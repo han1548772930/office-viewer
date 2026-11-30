@@ -180,7 +180,7 @@ function addOption() { form.options.push({ id: documentId('table-option'), label
 
 <template>
   <Modal :open="open" :title="titles[kind]" :width="kind === 'table' || kind === 'type' ? 560 : 440" :destroy-on-hidden="true"
-    ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: !state.available }" @ok="submit" @cancel="emit('update:open', false)" @after-close="emit('closed')">
+    ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: !state.available }" @ok="submit" @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
     <Form :model="form" layout="vertical" :disabled="composing" @finish="submit">
       <template v-if="kind === 'table'">
         <div class="table-property-grid">

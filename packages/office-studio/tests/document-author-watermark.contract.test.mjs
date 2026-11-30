@@ -14,7 +14,7 @@ import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FDocument } from '../src/api/facade.ts'
 import { applyImportedDocumentWatermark } from '../src/parser/documentWatermarks.ts'
 
-const copy = value => JSON.parse(JSON.stringify(value)), measurer = { measure: text => [...text].length * 8 }
+const copy = value => structuredClone(value), measurer = { measure: text => [...text].length * 8 }
 const context = { documentId: 'author-watermark', userId: 'editor' }
 function fixture() {
   const model = createBlankDocument(); model.id = context.documentId
@@ -165,7 +165,7 @@ test('command cancellation and a Before hook input change cannot publish a stale
   studio.activateDocument(doc.id); doc.setInputSelection(selection)
   try {
     const original = copy(doc.getModel()), initial = history(studio, doc), cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === DOCUMENT_WATERMARK_COMMAND) event.cancel = true })
-    assert.throws(() => doc.setWatermark(author(rule()))); cancel.dispose(); assert.deepEqual(doc.getModel(), original); assert.deepEqual(history(studio, doc), initial)
+    assert.equal(doc.setWatermark(author(rule())), doc); cancel.dispose(); assert.deepEqual(doc.getModel(), original); assert.deepEqual(history(studio, doc), initial)
     const change = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === DOCUMENT_WATERMARK_COMMAND) doc.setInputSelection({ anchor: { blockId: 'body', offset: 2 }, focus: { blockId: 'body', offset: 2 } }) })
     assert.throws(() => doc.setWatermark(author(rule()))); change.dispose(); assert.deepEqual(doc.getModel(), original); assert.deepEqual(history(studio, doc), initial)
   } finally { studio.dispose() }

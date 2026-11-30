@@ -50,6 +50,10 @@ export function normalizeDocumentCharts(value:unknown,model?:DocumentModel):Docu
 }
 export function documentChartPermissionTargets(model:DocumentModel,id:string):DocumentPermissionTarget[]{const chart=model.charts?.find(chart=>chart.id===id);return [{scope:'entity',id},...(chart?permissionTargetsForBlock(model,chart.placement.anchor.paragraphId):[])]}
 export function reconcileDocumentChartsAfterTextEdit(before:DocumentModel,after:DocumentModel):void{
+  if (!before.charts?.length && after.charts === undefined) {
+    normalizeDocumentCharts([], after)
+    return
+  }
   const old=documentChartPlaceholderIndex(before),points=documentChartPlaceholderIndex(after),removed=new Set((before.charts??[]).filter(chart=>old.has(chart.id)&&!points.has(chart.id)).map(chart=>chart.id))
   after.charts=(after.charts??[]).filter(chart=>!removed.has(chart.id)).map(chart=>{const point=points.get(chart.id);if(!point)throw new RangeError('新增文档图表必须同时创建真实占位字符。');const {host:_host,...placement}=chart.placement;return {...chart,placement:{...placement,anchor:{paragraphId:point.paragraph.id,runId:point.run.id},...(point.host?{host:point.host}:{})}}})
   normalizeDocumentCharts(after.charts,after)

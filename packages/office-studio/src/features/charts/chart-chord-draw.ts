@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartSeriesFillPattern, ChartSeriesOptions } from '../../domain/model'
+import type { ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartSeriesFillPattern, ChartSeriesOptions } from '../../domain/model';
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import { ComputeError } from '../../compute/errors'
 import type { ChartData } from './chart-engine'

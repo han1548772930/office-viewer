@@ -8,6 +8,7 @@ import { documentSectionSetupFromBody, documentSectionTypeFromBody } from './doc
 import { documentTableFromBody } from './document-body-table'
 import { documentCalloutFromBody, documentCodeFromBody, documentColumnGroupFromBody } from './document-body-structures'
 import { applyDocumentBodyBlockSource, documentBodyOfficeSource, documentBodyRunMetadata } from './document-body-source'
+import { decodeDocumentBodyLiteralText } from './document-body-literal-text'
 import { readDocumentBodyLatexRanges } from './document-body-latex'
 import { DOCUMENT_LATEX_ATOM } from '../features/document/latex/latex-formula'
 import { documentImageFromDrawing } from './document-image-body'
@@ -38,6 +39,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
   const paragraphs = new Map<number, UniverBodyRecord>(), tables = new Map<number, UniverBodyRecord>(), customBlocks = new Map<number, UniverBodyRecord>()
   const blockRanges = new Map<number, UniverBodyRecord>(), columnGroups = new Map<number, UniverBodyRecord>()
   const rawCustomOffsets = new Set<number>(), sections = new Map<number, UniverBodyRecord>(), softBreaks = new Set<number>()
+  const flowBreaks = new Map<number, UniverBodyRecord>()
   const generatedRanges = new Map<number, { rangeId: string; separator?: 'separator' | 'continuationSeparator' }>()
   const noteRanges = new Map<number, { kind: 'footnote' | 'endnote'; id: string; source: UniverBodyRecord }>()
   const checkPosition = (value: unknown, label: string) => {
@@ -61,6 +63,13 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
   mapEntries(body.sectionBreaks, sections, T.section, 'sectionBreaks')
   mapEntries(body.blockRanges, blockRanges, T.blockStart, 'blockRanges')
   mapEntries(body.columnGroups, columnGroups, T.groupStart, 'columnGroups')
+  for (const raw of documentBodyArray(documentBodyOfficeSource(body, '正文').flowBreaks, 'flowBreaks')) {
+    const offset = checkPosition(raw.startIndex, 'flowBreaks')
+    const token = raw.blockType === 'pageBreak' ? T.pageBreak : raw.blockType === 'columnBreak' ? T.columnBreak : undefined
+    if (!token || stream[offset] !== token || flowBreaks.has(offset) || latexAt(offset)) throw new RangeError('分页或分栏来源与内容流标记不匹配。')
+    documentBodyIdentity(raw.blockId, '分页或分栏')
+    flowBreaks.set(offset, raw)
+  }
   for (const [start, raw] of [...blockRanges, ...columnGroups]) {
     const end = checkPosition(raw.endIndex, '高级块结束边界'), closing = blockRanges.get(start) === raw ? T.blockEnd : T.groupEnd
     if (end <= start || stream[end] !== closing) throw new RangeError('高级块的 inclusive 结束位置与内容流标记不一致。')
@@ -109,7 +118,9 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
   const textRuns = documentBodyArray(body.textRuns, 'textRuns').map(raw => {
     const start = checkPosition(raw.st, 'textRuns.st'), end = checkPosition(raw.ed, 'textRuns.ed')
     if (end < start) throw new RangeError('文字运行结束位置早于开始位置。')
-    return { raw, start, end }
+    const source = documentBodyOfficeSource(raw, '运行').literalLineBreaks
+    const literalText = source === undefined ? undefined : decodeDocumentBodyLiteralText(stream.slice(start, end), source)
+    return { raw, start, end, literalText }
   })
   const boundaries = [...new Set(textRuns.flatMap(run => [run.start, run.end]))].sort((a, b) => a - b)
   const positions: DocumentBodyParagraphPosition[] = [], diagnostics: string[] = [], identities = new Set<string>()
@@ -187,7 +198,8 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
       for (let index = 0; index < cuts.length - 1; index++) {
         const a = cuts[index]!, b = cuts[index + 1]!, active = textRuns.filter(run => run.start <= a && run.end >= b)
         const source = active.length ? { ...active.at(-1)!.raw, ts: Object.assign({}, ...active.map(run => bodyRecord(run.raw.ts))) } : undefined
-        const slice = text.slice(a - from, b - from)
+        const owner = active.at(-1)
+        const slice = owner?.literalText === undefined ? text.slice(a - from, b - from) : owner.literalText.slice(a - owner.start, b - owner.start)
         parts.push({ text: slice, start: a, end: b, source }); spans.push({ sourceStart: a, sourceEnd: b, targetStart: length, targetEnd: length + slice.length }); length += slice.length
       }
     }
@@ -231,7 +243,9 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const block = createParagraph(); block.runs = []; block.type = 'sectionBreak'
           block.sectionBreak = { type: documentSectionTypeFromBody(section.sectionType), setup: documentSectionSetupFromBody(section) }
           block.id = documentBodyIdentity(section.sectionId, '分节')
-          block.metadata.univerBodySectionSource = cloneModel(section); blocks.push(reserve(block))
+          block.metadata.univerBodySectionSource = cloneModel(section)
+          if (bodyRecord(section.officeStudio).blockType !== undefined) applyDocumentBodyBlockSource(block, section, options.defaults)
+          blocks.push(reserve(block))
           structures.blocks.push({ block, container: blocks, start: offset, end: cursor })
         }
         start = cursor; continue
@@ -258,7 +272,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         if (stream[cursor++] !== T.tableEnd || descriptor.endIndex !== cursor) throw new RangeError('表格结束边界与 tables 描述不匹配。')
         const block = createParagraph(); block.id = id; block.type = 'table'; block.runs = []
         block.metadata = { table: documentTableFromBody(source, rows, options.defaults), univerBodyTableSource: cloneModel(descriptor) }
-        applyDocumentBodyBlockSource(block, descriptor)
+        applyDocumentBodyBlockSource(block, descriptor, options.defaults)
         blocks.push(reserve(block)); structures.blocks.push({ block, container: blocks, start: offset, end: cursor })
         const table = tableForBlock(block)!
         for (const [rowIndex, bound] of bounds.entries()) {
@@ -283,7 +297,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         } else if (block.type === 'code') {
           block.code = documentCodeFromBody(resources.codes?.[id]); block.metadata.univerBodyCodeSource = cloneModel(resources.codes?.[id] ?? {})
         }
-        applyDocumentBodyBlockSource(block, descriptor)
+        applyDocumentBodyBlockSource(block, descriptor, options.defaults)
         blocks.push(reserve(block)); structures.blocks.push({ block, container: blocks, start: from, end: cursor }); start = cursor; continue
       }
       if (token === T.groupStart) {
@@ -300,7 +314,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         block.columns = documentColumnGroupFromBody(descriptor, children, options)
         block.metadata = { univerBodyColumnGroupSource: cloneModel(descriptor), univerBodyColumnGroupBaseline: { gap: block.columns.gap,
           horizontalPadding: block.columns.horizontalPadding, minHeight: block.columns.minHeight, fontSize: options.defaults.text.fontSize } }
-        applyDocumentBodyBlockSource(block, descriptor)
+        applyDocumentBodyBlockSource(block, descriptor, options.defaults)
         blocks.push(reserve(block)); structures.blocks.push({ block, container: blocks, start: from, end: cursor }); start = cursor; continue
       }
       if (token === T.columnStart) throw new RangeError('栏开始标记必须属于一个多栏组。')
@@ -308,6 +322,8 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         if (!options.allowSections) throw new RangeError('注释内容不能包含独立分页或分栏符。')
         flush(cursor, false); const offset = cursor++, block = createParagraph(); block.runs = []; block.type = token === T.pageBreak ? 'pageBreak' : 'columnBreak'
         block.metadata.univerBodyBreakSource = { startIndex: offset, soft: softBreaks.has(offset) }
+        const descriptor = flowBreaks.get(offset)
+        if (descriptor) { block.id = documentBodyIdentity(descriptor.blockId, '分页或分栏'); applyDocumentBodyBlockSource(block, descriptor, options.defaults) }
         blocks.push(reserve(block)); structures.blocks.push({ block, container: blocks, start: offset, end: cursor }); start = cursor; continue
       }
       if (token === T.customBlock) {
@@ -343,7 +359,8 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const width = bodyNumber(dimensions.width ?? bodyRecord(drawing.transform).width) ?? 160, height = bodyNumber(dimensions.height ?? bodyRecord(drawing.transform).height) ?? 120
           if (width <= 0 || height <= 0) throw new RangeError('文档图片尺寸必须为正。')
           const image = documentImageFromDrawing(drawing, source, width, height, resources.drawingsOrder?.indexOf(id) ?? 0)
-          if (bodyRecord(raw.officeStudio).type !== 'image' || bodyRecord(raw.officeStudio).imageAtom === true) {
+          const extension = bodyRecord(raw.officeStudio)
+          if ((extension.blockType ?? extension.type) !== 'image' || extension.imageAtom === true) {
             append(DOCUMENT_IMAGE_ATOM, from, cursor, { imageAtom: { version: 1, imageId: id, image },
               univerBodyCustomBlock: cloneModel(raw), univerBodyDrawingSource: cloneModel(drawing) })
             continue
@@ -352,7 +369,7 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
           const block = createParagraph(); block.id = id; block.type = 'image'; block.runs = []
           block.metadata = { image,
             univerBodyCustomBlock: cloneModel(raw), univerBodyDrawingSource: cloneModel(drawing) }
-          applyDocumentBodyBlockSource(block, raw)
+          applyDocumentBodyBlockSource(block, raw, options.defaults)
           blocks.push(reserve(block)); structures.blocks.push({ block, container: blocks, start: from, end: cursor }); start = cursor
           continue
         }

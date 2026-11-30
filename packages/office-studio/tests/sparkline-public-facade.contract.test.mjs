@@ -109,7 +109,7 @@ test('cancelled changes leave the old handle at its original member', () => {
   try {
     const handle = f.sheet.getSparklineByCell(0, 6), before = JSON.stringify(f.book.save())
     const cancel = f.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === api.SET_SPARKLINES_COMMAND) event.cancel = true })
-    assert.throws(() => handle.changeDataSource(source(1), target()), /canceled/); cancel.dispose()
+    assert.doesNotThrow(() => handle.changeDataSource(source(1), target())); cancel.dispose()
     assert.equal(JSON.stringify(f.book.save()), before); handle.removeSparkline(); assert.equal(f.sheet.getSparkline('G1'), null)
   } finally { f.dispose() }
 })

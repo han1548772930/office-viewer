@@ -84,8 +84,8 @@ export function applySparklinePatches(sheet: SpreadsheetSheet, patches: Readonly
     if (!cell) continue
     if (spec) {
       cell.sparkline = cloneModel(spec); sheet.cells[key] = cell
-      sheet.rowCount = Math.max(sheet.rowCount, range.startRow + 1)
-      sheet.columnCount = Math.max(sheet.columnCount, range.startCol + 1)
+      sheet.rowCount = Math.max(sheet.rowCount ?? 1_048_576, range.startRow + 1)
+      sheet.columnCount = Math.max(sheet.columnCount ?? 16_384, range.startCol + 1)
     } else delete cell.sparkline
   }
 }

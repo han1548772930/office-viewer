@@ -30,7 +30,7 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const paragraph = (id, text, marks = {}) => ({ ...model.createParagraph(text, marks), id })
 const rect = (startRow, startColumn, endRow = startRow, endColumn = startColumn) => ({ startRow, endRow, startColumn, endColumn })
 const sourceOf = (document, id = 'table') => model.tableForBlock(model.findDocumentBlock(document, id))
@@ -390,7 +390,7 @@ test('Facade handles follow current snapshots through one content transaction, u
   assert.deepEqual(document.getModel(), original); assert.equal(cell.getRowIndex(), 0)
   document.redo()
   assert.equal(cell.getRowIndex(), 1)
-  const saved = document.save(), reopened = open(saved)
+  const saved = document.saveModel(), reopened = open(saved)
   assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
   assert.equal(reopened.table.getCell(1, 0).getText().includes('Continuation'), true)
   const detached = table.getSource(); detached.rows[1].cells[0].blocks[0].runs[0].text = 'Outside'

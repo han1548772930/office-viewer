@@ -23,7 +23,10 @@ export class DocumentPrintPageRasterOwner {
   private prepared?: PreparedDocumentPrint
   private page?: number
   private disposed = false
-  constructor(private readonly host: Document = document) {
+  private readonly host: Document;
+  constructor(host: Document = document) {
+    this.host = host;
+
     this.behind = host.createElement('canvas'); this.front = host.createElement('canvas'); this.scratch = host.createElement('canvas')
   }
   /** Resources are prepared and released for one physical page at a time. */
@@ -55,7 +58,7 @@ export class DocumentPrintPageRasterOwner {
         if ([...ids].some(id => !charts.sources().has(id))) throw new DocumentPrintError('DOC_PRINT_CHART_MISSING', '打印页面缺少完整图表场景。')
         const commands = charts.sources(), textSamples = function* () { for (const values of commands.values()) for (const command of values) if (command.kind === 'text') yield command }
         await prepareDocumentOutputFontSamples(textSamples(), {
-          ...options, deadline: options.deadline ?? performance.now() + 60_000, maxWorkingBytes: remainingBytes, hostDocument: this.host,
+          ...options, onProgress: undefined, deadline: options.deadline ?? performance.now() + 60_000, maxWorkingBytes: remainingBytes, hostDocument: this.host,
         })
       }
       assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission); assertDocumentPrintTask(options)

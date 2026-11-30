@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Alert, Button, Checkbox, Dropdown, Form, FormItem, Input, Modal, RadioGroup, Select, Switch, theme } from 'antdv-next'
-import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { ChevronDown, Ellipsis, GripVertical } from 'lucide-vue-next'
 import { FOffice } from '../../api/facade'
 import type { OfficeStudio } from '../../api/office-studio'
@@ -49,8 +49,10 @@ const fieldDialogBusy = ref(false)
 const settingsBusy = ref(false), settingsMode = ref<'all' | 'showDataAs'>('all'), fieldShowDataAs = ref<PivotShowDataAsInfo | null>(null), fieldShowAsValid = ref(true)
 interface FieldSettingsSession { draft: PivotPanelDraft; owner: PivotChartPanelOwner; pivotId: string; fieldId: string; signature: string; generation: number }
 const settingsSession = shallowRef<FieldSettingsSession>()
+const settingsFocus = shallowRef<{ fieldId: string; owner: PivotChartPanelOwner; draft: PivotPanelDraft }>()
 let disposed = false, panelGeneration = 0, settingsGeneration = 0, settingsRequest = 0, fieldActionRequest = 0, compositionGeneration = 0, pendingLoad: string | undefined
 const { token } = theme.useToken()
+const fieldId = `pivot-table-panel-${useId()}`
 const panelStyle = computed(() => ({ color: token.value.colorText, backgroundColor: token.value.colorBgElevated,
   '--pivot-border': token.value.colorBorder, '--pivot-surface': token.value.colorFillAlter, '--pivot-text': token.value.colorText,
   '--pivot-secondary': token.value.colorTextSecondary, '--pivot-muted': token.value.colorTextTertiary, '--pivot-hover': token.value.colorFillSecondary,
@@ -175,7 +177,15 @@ function settingsCurrent(captured: FieldSettingsSession, published = false): boo
 }
 function closeSettings(): void {
   if (settingsBusy.value || composing.value) return
+  if (settingsFieldId.value && owner.value && draft.value && !panelStale.value) {
+    settingsFocus.value = { fieldId: settingsFieldId.value, owner: owner.value, draft: draft.value }
+  }
   settingsGeneration++; settingsRequest++; settingsSession.value = undefined; settingsFieldId.value = ''; numberFormatOpen.value = false
+}
+function settingsOpened(opened: boolean): void {
+  if (opened) return
+  const captured = settingsFocus.value; settingsFocus.value = undefined
+  if (captured && !disposed && !settingsFieldId.value && owner.value === captured.owner && draft.value === captured.draft) focusFilterField(captured.fieldId)
 }
 
 function loadDraft(pivotId = '') {
@@ -551,12 +561,12 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
       </Alert>
       <Form layout="vertical" class="pivot-form" :disabled="busy || settingsDialogBusy || !!settingsFieldId || !!toolsFieldId || filterOpen || panelStale && !composing" @submit.prevent
         @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
-      <div class="pivot-panel-selector"><FormItem label="选择数据透视表"><Select :value="selectedId" :options="pivotOptions" aria-label="选择数据透视表" @change="onPivotSelect" /></FormItem></div>
+      <div class="pivot-panel-selector"><FormItem label="选择数据透视表" :html-for="`${fieldId}-report`"><Select :id="`${fieldId}-report`" :value="selectedId" :options="pivotOptions" aria-label="选择数据透视表" @change="onPivotSelect" /></FormItem></div>
       <template v-if="draft">
         <section class="pivot-locations" aria-label="数据透视表数据源和位置">
-          <FormItem label="数据源工作表"><Select v-model:value="draft.sourceSheetId" :options="sheetOptions" aria-label="透视表数据源工作表" :disabled="panelNavigationDisabled || !!settingsFieldId || panelStale" /></FormItem>
+          <FormItem label="透视表数据源工作表" :html-for="`${fieldId}-source-sheet`"><Select :id="`${fieldId}-source-sheet`" v-model:value="draft.sourceSheetId" :options="sheetOptions" aria-label="透视表数据源工作表" :disabled="panelNavigationDisabled || !!settingsFieldId || panelStale" /></FormItem>
           <FormItem label="数据区域"><Input v-model:value="draft.sourceRange" aria-label="透视表数据区域" placeholder="例如 A1:C20" /></FormItem>
-          <FormItem label="放置工作表"><Select v-model:value="draft.targetSheetId" :options="sheetOptions" aria-label="透视表放置工作表" :disabled="panelNavigationDisabled || !!settingsFieldId || panelStale" /></FormItem>
+          <FormItem label="透视表放置工作表" :html-for="`${fieldId}-target-sheet`"><Select :id="`${fieldId}-target-sheet`" v-model:value="draft.targetSheetId" :options="sheetOptions" aria-label="透视表放置工作表" :disabled="panelNavigationDisabled || !!settingsFieldId || panelStale" /></FormItem>
           <FormItem label="起始单元格"><Input v-model:value="draft.targetAddress" aria-label="透视表起始单元格" placeholder="例如 E1" /></FormItem>
         </section>
         <div class="pivot-fields-header"><span>字段</span><Button size="small" @click="loadFields">读取字段</Button></div>
@@ -595,7 +605,7 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
           </div>
         </section>
         <section class="pivot-options" aria-label="透视表汇总选项">
-          <FormItem label="报表布局"><Select :value="draft.options.layout ?? 'tabular'" :options="[{ label: '紧凑形式', value: 'compact' }, { label: '大纲形式', value: 'outline' }, { label: '表格形式', value: 'tabular' }]"
+          <FormItem label="透视表报表布局" :html-for="`${fieldId}-layout`"><Select :id="`${fieldId}-layout`" :value="draft.options.layout ?? 'tabular'" :options="[{ label: '紧凑形式', value: 'compact' }, { label: '大纲形式', value: 'outline' }, { label: '表格形式', value: 'tabular' }]"
             aria-label="透视表报表布局" :disabled="panelNavigationDisabled || panelStale || !settingsEditable"
             @change="value => { if (draft && (value === 'compact' || value === 'outline' || value === 'tabular')) draft.options.layout = value }" /></FormItem>
           <FormItem class="pivot-option-item"><Switch v-model:checked="draft.options.showRowGrandTotal" size="small" aria-label="显示行总计" />行总计</FormItem>
@@ -618,14 +628,14 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
         <Button v-if="selectedId && selectedPivot?.outputRange" size="small" :disabled="busy" @click="insertPivotChart">插入关联透视图</Button>
         <Button v-if="selectedId" size="small" danger :disabled="busy" @click="removePivot">删除数据透视表</Button>
         <span class="pivot-actions-spacer" />
-        <Button @click="close">关闭</Button>
-        <Button v-if="draft" type="primary" :loading="busy" @click="applyConfiguration">{{ draft.pivotId ? '应用字段配置' : '创建数据透视表' }}</Button>
+        <Button :disabled="panelNavigationDisabled" @click="close">关闭</Button>
+        <Button v-if="draft" type="primary" :loading="busy" :aria-label="draft.pivotId ? '应用字段配置' : '创建数据透视表'" @click="applyConfiguration">{{ draft.pivotId ? '应用字段配置' : '创建数据透视表' }}</Button>
       </div>
       </Form>
     </div>
   </Modal>
   <Modal :open="filterOpen" :title="null" :width="360" :footer="null" :root-style="panelStyle" :closable="false" :mask="false"
-    :keyboard="false" :focus-trigger-after-close="false" destroy-on-hidden @cancel="filters.close()">
+    :keyboard="false" :focusable="{ trap: true, focusTriggerAfterClose: false }" destroy-on-hidden @cancel="filters.close()">
     <PivotChartFieldFilterPopup v-if="filterButton" :key="filterFieldId" :field="filterButton" :draft="filterDraft" :conditions="filterConditions"
       subject-label="透视表" test-id="pivot-table-field-filter-popup" :show-sort="filterButton.area === 'row' || filterButton.area === 'column'"
       :show-management="false" :readable="filterReadable" :loading="filterLoading" :busy="filterBusy" :composing="filterComposing"
@@ -636,7 +646,7 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
   </Modal>
   <Modal :open="open && Boolean(settingsFieldId)" :title="settingsMode === 'showDataAs' ? '值显示方式' : '字段设置'" :width="460" :footer="null" :root-style="panelStyle"
     :mask="{ closable: false }" :keyboard="!settingsDialogBusy && !composing && !numberFormatOpen" :closable="!settingsDialogBusy && !composing"
-    :focus-trigger-after-close="true" destroy-on-hidden @cancel="closeSettings">
+    :focus-trigger-after-close="false" :after-open-change="settingsOpened" destroy-on-hidden @cancel="closeSettings">
     <Form v-if="settingsField" layout="vertical" class="pivot-settings-dialog" :style="panelStyle" data-testid="pivot-field-settings" @submit.prevent="applyFieldSettings"
       @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
       <template v-if="settingsMode === 'all'">
@@ -650,12 +660,12 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
       <Alert v-if="settingsHostError || !settingsEditable" type="info" :title="settingsHostError || '当前用户没有修改透视表来源或输出范围的权限。'" show-icon />
       <Alert v-if="panelStale" type="warning" title="此设置草稿已过期。请取消并在主面板重新读取。" show-icon />
       <Alert v-if="error" type="error" :title="error" show-icon />
-      <div class="pivot-settings-footer"><Button :disabled="settingsDialogBusy || composing" @click="closeSettings">取消</Button><Button type="primary" :loading="settingsBusy" :disabled="settingsDisabled || !fieldShowAsValid || settingsMode === 'all' && !fieldDisplayName.trim()" @click="applyFieldSettings">确定</Button></div>
+      <div class="pivot-settings-footer"><Button :disabled="settingsDialogBusy || composing" @click="closeSettings">取消</Button><Button type="primary" aria-label="确定" :loading="settingsBusy" :disabled="settingsDisabled || !fieldShowAsValid || settingsMode === 'all' && !fieldDisplayName.trim()" @click="applyFieldSettings">确定</Button></div>
     </Form>
   </Modal>
   <Modal :open="open && numberFormatOpen" title="数字格式" :width="400" :footer="null" :root-style="panelStyle" :mask="{ closable: false }" :keyboard="!composing && !settingsDialogBusy" :closable="!composing && !settingsDialogBusy" destroy-on-hidden @cancel="numberFormatOpen = false">
     <Form layout="vertical" class="pivot-settings-dialog" :style="panelStyle" @submit.prevent @compositionstart.capture="startComposition" @compositionend.capture="endComposition">
-      <FormItem label="格式类型"><Select v-model:value="numberFormatDraft" :options="numberFormatOptions" aria-label="数字格式类型" :disabled="settingsDisabled" /></FormItem>
+      <FormItem label="数字格式类型" :html-for="`${fieldId}-number-format`"><Select :id="`${fieldId}-number-format`" v-model:value="numberFormatDraft" :options="numberFormatOptions" aria-label="数字格式类型" :disabled="settingsDisabled" /></FormItem>
       <FormItem label="格式代码"><Input v-model:value="numberFormatDraft" aria-label="数字格式代码" :disabled="settingsDialogBusy || !composing && (panelStale || !settingsEditable)" /></FormItem>
       <output class="pivot-format-preview" aria-label="数字格式预览">{{ numberFormatPreview }}</output>
       <div class="pivot-settings-footer"><Button :disabled="composing || settingsDialogBusy" @click="numberFormatOpen = false">取消</Button><Button type="primary" :disabled="settingsDisabled" @click="fieldFormat = numberFormatDraft; numberFormatOpen = false">确定</Button></div>

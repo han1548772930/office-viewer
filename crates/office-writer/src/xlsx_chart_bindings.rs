@@ -531,7 +531,9 @@ mod tests {
             }
             // The zero strategy really creates a Y value, so this requires a
             // source date even though the unconverted Y cell is empty.
-            book.charts.as_mut().unwrap()[0].options.invalid_value_strategy = Some("zero".into());
+            let mut authored = book.charts.as_ref().unwrap()[0].options.source.clone();
+            authored["invalidValueStrategy"] = json!("zero");
+            book.charts.as_mut().unwrap()[0].options = serde_json::from_value(authored).unwrap();
             assert!(prepare(&mut book, &mut Vec::new()).unwrap_err().to_string().contains("CHART_DATE_AXIS_EMPTY"));
         }
     }

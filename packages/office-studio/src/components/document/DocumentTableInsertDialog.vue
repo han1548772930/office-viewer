@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Form, FormItem, Input, InputNumber, Modal, Switch } from 'antdv-next'
+import { Form, FormItem, InputNumber, Modal, Switch , TextArea } from 'antdv-next'
 import { computed, inject, reactive, watch } from 'vue'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import type { DocumentTableInsertOptions } from '../../features/document/commands/table-command-types'
@@ -59,7 +59,7 @@ function insert() {
       <FormItem name="rowHeight" label="最小行高（px）"><InputNumber v-model:value="form.rowHeight" :min="1" /></FormItem>
       <FormItem name="headerRowCount" label="重复表头行数"><InputNumber v-model:value="form.headerRowCount" :min="0" :max="form.rows" :precision="0" /></FormItem>
       <FormItem name="titleRow" label="合并首行为标题"><Switch v-model:checked="form.titleRow" /></FormItem>
-      <FormItem name="data" label="初始数据（制表符分列，换行分行）" class="table-insert-data"><Input.TextArea v-model:value="form.data" :rows="4" /></FormItem>
+      <FormItem name="data" label="初始数据（制表符分列，换行分行）" class="table-insert-data"><TextArea v-model:value="form.data" :rows="4" /></FormItem>
     </Form>
     <p v-if="!canInsert" role="status">请检查尺寸、初始数据和表头行数；单次最多插入 250000 个单元格。</p>
   </Modal>

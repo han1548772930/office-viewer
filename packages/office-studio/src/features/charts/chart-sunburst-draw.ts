@@ -1,6 +1,6 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { DrawCommand } from '../../rendering/contracts'
-import type { ChartModel } from '../../domain/model'
+
 import { measureSpreadsheetText as measureCanvasText } from '../../rendering/spreadsheet/text-metrics'
 import type { ChartData, ChartLayout } from './chart-engine'
 import { chartHierarchyPointStyle } from './chart-derived'

@@ -170,7 +170,7 @@ export function setDocumentHeadingCollapsed(model: DocumentModel, selection: Doc
 /** Enter opens the edited heading before splitting. Boundary Backspace/Delete
  * opens hidden content instead of deleting an invisible neighboring paragraph. */
 export function documentHeadingExpansionForEdit(model: DocumentModel, selection: DocumentSelection,
-  command: { id: string; text?: string; direction?: number; host?: unknown }): string | undefined {
+  command: { id: string; text?: string; direction?: unknown; host?: unknown }): string | undefined {
   if (command.id !== 'doc.command.delete' && (command.id !== 'doc.command.insert-text' || !/[\r\n]/.test(command.text ?? ''))) return undefined
   if (command.host || !selectionCollapsed(selection) || !supportsDocumentHeadingCollapse(model)) return undefined
   const visibility = documentHeadingVisibility(model), block = blockAtPoint(model, selection.focus)

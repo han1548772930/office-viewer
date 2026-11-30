@@ -92,7 +92,7 @@ function validateNoteContentControls(model: DocumentModel, blocks: NonNullable<D
     ids.add(control.id)
     if (control.metadata?.officeStoryLockSource !== undefined) throw new TypeError('临时内容锁不能作为原生内容控件复制，请保留故事的 locks 数据。')
     const properties: ContentControlPatch = { ...control }
-    for (const key of ['id', 'blockId', 'startOffset', 'endOffset', 'value', 'checked', 'dateValue']) Reflect.deleteProperty(properties, key)
+    for (const key of ['id', 'blockId', 'startOffset', 'endOffset', 'startNoteReferenceCount', 'endNoteReferenceCount', 'value', 'checked', 'dateValue']) Reflect.deleteProperty(properties, key)
     validateContentControlPropertyPatch(properties, control)
     if (control.value !== undefined && typeof control.value !== 'string' || control.dateValue !== undefined && typeof control.dateValue !== 'string'
       || control.checked !== undefined && typeof control.checked !== 'boolean') throw new TypeError('注释内容控件的值类型无效。')
@@ -143,7 +143,9 @@ export function prepareDocumentNoteContentWithControls(model: DocumentModel, kin
     if (control.blockRange) owned.blockRange = { blockIds: control.blockRange.blockIds.map(id => mappedNoteIdentity(ids.block, id, '块范围')) }
     if (control.tableRowRange) owned.tableRowRange = { tableId: mappedNoteIdentity(ids.block, control.tableRowRange.tableId, '表格'),
       rowIds: control.tableRowRange.rowIds.map(id => mappedNoteIdentity(ids.row, id, '表格行')) }
-    owned.metadata = remapDocumentRepeatingContentControlMetadata(control.metadata, ids)
+    const metadata = remapDocumentRepeatingContentControlMetadata(control.metadata, ids)
+    if (metadata === undefined) delete owned.metadata
+    else owned.metadata = metadata
     return owned
   })
   visitDocumentRepeatingContentControlBlocks(blocks, block => {

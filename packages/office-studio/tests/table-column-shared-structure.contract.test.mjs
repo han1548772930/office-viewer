@@ -16,7 +16,7 @@ function fixture() {
   const columns = ['A', 'B', 'C'].map((name, index) => ({ id: `stable-${name}`, name, officeColumnId: [2, 5, 7][index] }))
   const table = { id: 'orders', name: 'Orders', sheetId: sheet.id, range, columns, showHeaderRow: true, showTotalsRow: false,
     styleName: 'TableStyleMedium2', officeTableId: 99,
-    officeSource: { partName: 'xl/tables/table1.xml', xml: '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="99"><tableColumns count="4"><tableColumn id="2" name="A"/><tableColumn id="5" name="B"/><tableColumn id="7" name="C"/><tableColumn id="&#x17;" name="Deleted"/></tableColumns></table>' } }
+    officeSource: { partName: 'xl/tables/table1.xml', xml: '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="99"><tableColumns count="4"><tableColumn id="2" name="A"/><tableColumn id="5" name="B"/><tableColumn id="7" name="C"/><tableColumn id="&#x32;&#x33;" name="Deleted"/></tableColumns></table>' } }
   book.tables = [table]
   for (const [index, column] of columns.entries()) {
     const col = index + 1

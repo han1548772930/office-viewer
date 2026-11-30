@@ -4,7 +4,7 @@ import { Button, Popover, Progress, Select, Slider, Spin, Tooltip, theme } from 
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DocumentPhysicalStatistics, DocumentTextStatistics } from '../../features/document/services/document-statistics'
 import type { DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
-import { DOCUMENT_ZOOM_SHORTCUTS } from '../../features/document/services/document-zoom'
+import { documentZoomOptions } from '../../features/document/services/document-zoom'
 
 const props = defineProps<{
   activePage: number
@@ -24,7 +24,7 @@ const props = defineProps<{
   focusMode: boolean
 }>()
 const emit = defineEmits<{ navigate: [direction: -1 | 1]; zoom: [value: number]; 'exit-focus': []; 'statistics-open': [open: boolean] }>()
-const zoomOptions = DOCUMENT_ZOOM_SHORTCUTS.map(value => ({ label: `${value}%`, value }))
+const zoomOptions = computed(() => documentZoomOptions(props.zoom))
 const { token } = theme.useToken()
 const footerStyle = computed(() => ({ '--document-footer-border': token.value.colorBorderSecondary,
   '--document-footer-text': token.value.colorTextSecondary, '--document-footer-background': token.value.colorBgContainer,

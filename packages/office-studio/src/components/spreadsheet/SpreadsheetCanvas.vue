@@ -13,7 +13,7 @@ import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, Sprea
 import { createSpreadsheetScene, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
 import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
-import { readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
+import { canSetSheetHyperlink, readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
 import SheetHyperlinkPopup from './SheetHyperlinkPopup.vue'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
 import { useSheetWatermarkCanvas } from './use-sheet-watermark-canvas.ts'
@@ -279,8 +279,14 @@ const scene = computed(() => {
 })
 const selectedCellText = computed(() => {
   const position = parseAddress(props.selectedKey)
-  const preview = position ? sheetNumberFormatPreviewPatternAt(props.numberFormatPreview, position.row, position.column) : undefined
-  return displayCell(position ? sheetViewCellAt(props.sheet, position.row, position.column) : undefined, props.sheet.date1904, region.value, preview)
+  if (!position) return ''
+  const merge = geometry.value.mergeAt(position.row, position.column)
+  const range = merge ? { startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn }
+    : { startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }
+  const userId = props.currentUserId ?? 'local-user'
+  if (!canViewWorksheetProtection(props.sheet, userId) || !canViewProtectedRanges(props.sheet, [range], userId)) return ''
+  const preview = sheetNumberFormatPreviewPatternAt(props.numberFormatPreview, position.row, position.column)
+  return displayCell(sheetViewCellAt(props.sheet, position.row, position.column), props.sheet.date1904, region.value, preview)
 })
 function outlineOwner(): SheetOutlineCommandInput {
   return { unitId: props.workbookId ?? 'standalone-workbook', subUnitId: props.sheet.id, host: 'workbench',
@@ -355,7 +361,7 @@ const checkboxControls = computed(() => {
   const positions = sheetCheckboxCellPositions(geometry.value, viewport.value, (row, column) => {
     const source = props.validationCheckboxAt?.(row, column)
     const entry: SheetCheckboxCellEntry | undefined = source && props.readOnly ? { ...source, disabled: true,
-      activate: () => ({ accepted: false, changed: false, issues: [], message: '历史预览为只读。' }) } : source
+      activate: async () => ({ accepted: false, changed: false, issues: [], message: '历史预览为只读。' }) } : source
     if (entry) entries.set(entry.key, entry)
     return !!entry
   })
@@ -404,7 +410,7 @@ function scheduleValidationHover(key?: string): void {
     if (active && !disposed && validationHoverCandidate === key) hoveredValidationKey.value = key
   }, 100)
 }
-watch(() => [props.workbookId, props.sheet.id, props.currentUserId, props.selectedKey], () => {
+watch([() => props.workbookId, () => props.sheet.id, () => props.currentUserId, () => props.selectedKey], () => {
   dismissedValidationPrompt.value = undefined; clearValidationHover()
 })
 watch(() => [viewport.value.scrollLeft, viewport.value.scrollTop, viewport.value.zoom], clearValidationHover)
@@ -576,8 +582,8 @@ const drawingCanvas = useSheetDrawingCanvas({
     const content = drawingContentPoint(position, undefined, pane), hit = hitTestSlicerObjects([layout], content.x, content.y)
     return !!hit && !['move', 'resize', 'body', 'timelineMenu'].includes(hit.type)
   },
-  keepRatio: () => props.selectedDrawingRefs?.length === 1 && !!props.slicers?.find(control => control.model.id === props.selectedDrawingRefs[0]?.id
-    && control.model.type === props.selectedDrawingRefs[0]?.kind)?.model.drawing?.keepRatio,
+  keepRatio: () => props.selectedDrawingRefs?.length === 1 && !!props.slicers?.find(control => control.model.id === props.selectedDrawingRefs?.[0]?.id
+    && control.model.type === props.selectedDrawingRefs?.[0]?.kind)?.model.drawing?.keepRatio,
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer, visible: drawingVisible,
   hit: (ref, point) => shapeCanvas.hit(ref, point),
   select: (ref, additive, preserve) => emit('select-drawing', ref, additive, preserve), command: (id, input) => emit('drawing-command', id, input),
@@ -823,7 +829,9 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
       startCol: imagePosition.column, endCol: imagePosition.column }], userId) ? { id: image.id, ...imagePosition } : undefined,
     canShiftHorizontally: Boolean(selection && canEditProtectedRanges(props.sheet, [{ startRow: selection.startRow, endRow: selection.endRow,
       startCol: selection.startColumn, endCol: MAX_SHEET_COLUMNS - 1 }], userId)),
-    canShiftVertically: Boolean(selection && canEditProtectedRanges(props.sheet, [{ startRow: selection.startRow, endRow: MAX_SHEET_ROWS - 1,
+    canShiftVertically: Boolean(selection && ![...(props.sheet.autoFilter?.filteredRows ?? []), ...(props.filterTables ?? [])
+      .flatMap(table => table.autoFilter?.filteredRows ?? [])].some(row => row >= selection.startRow && row < (props.sheet.rowCount ?? MAX_SHEET_ROWS))
+      && canEditProtectedRanges(props.sheet, [{ startRow: selection.startRow, endRow: MAX_SHEET_ROWS - 1,
       startCol: selection.startColumn, endCol: selection.endColumn }], userId)),
     canStructureRows: canStructureAxis('row'), canStructureColumns: canStructureAxis('column'),
     canVisibilityRows: rowRanges.length > 0 && canEditSheet && canEditProtectedRanges(props.sheet, rowRanges, userId),
@@ -934,7 +942,7 @@ function hideHyperlinkPopupSoon(): void {
 const hyperlinkHoverEditable = computed(() => {
   const link = hyperlinkHover.value, position = link && parseAddress(link.key), userId = props.currentUserId ?? 'local-user'
   return Boolean(position && !props.readOnly && canEditWorksheetProtection(props.sheet, userId)
-    && !props.sheet.cells[link!.key]?.formula
+    && canSetSheetHyperlink(props.sheet, position.row, position.column, props.sheet.cells[link!.key]?.formula)
     && canEditProtectedRanges(props.sheet, [{ startRow: position.row, endRow: position.row, startCol: position.column, endCol: position.column }], userId))
 })
 watch(() => [props.sheet, props.workbookRevision, props.currentUserId, props.editingKey, viewport.value], () => { hyperlinkHover.value = undefined })
@@ -953,7 +961,11 @@ function cellHasUnambiguousLink(key: string): boolean {
 
 function cellLinkAt(position: { x: number; y: number }, hit: GridHit): CellLinkHit | undefined {
   if (hit.kind !== 'cell' || props.editingKey || props.formatPainter) return undefined
-  const fragment = scene.value.hyperlinkHits.findLast(item => hitsSheetCellTextHyperlink(item, position.x, position.y))
+  let fragment: typeof scene.value.hyperlinkHits[number] | undefined
+  for (let index = scene.value.hyperlinkHits.length - 1; index >= 0; index--) {
+    const item = scene.value.hyperlinkHits[index]!
+    if (hitsSheetCellTextHyperlink(item, position.x, position.y)) { fragment = item; break }
+  }
   const fragmentPosition = fragment && parseAddress(fragment.key)
   if (fragment && fragmentPosition && canReadCellLink(fragmentPosition)) {
     const cell = props.sheet.cells[fragment.key], text = String(cell?.rawValue ?? cell?.value ?? '')
@@ -993,6 +1005,30 @@ let slicerLevelPress: SlicerCanvasGesture | undefined
 let slicerLevelPaneKey = ''
 let slicerMenuGesture: SlicerCanvasGesture | undefined
 let slicerAntScrollPress: { gesture: SlicerCanvasGesture; pane?: SlicerControlPaneLayout; pointerId?: number; part: 'track' | 'thumb' } | undefined
+let pendingSlicerSliderFocus: { gesture: SlicerCanvasGesture; element: HTMLElement; paneKey?: string } | undefined
+function restorePendingSlicerSliderFocus(): void {
+  const pending = pendingSlicerSliderFocus
+  if (!pending) return
+  const gesture = pending.gesture, current = slicerGestureContext(gesture.layout.id)
+  if (!active || disposed || props.readOnly || props.editingKey || props.imageInteractionBlocked || props.formatPainter
+    || current.unitId !== gesture.unitId || current.sheetId !== gesture.sheetId || current.userId !== gesture.userId
+    || props.selectedSlicerId !== gesture.layout.id || current.revision !== gesture.revision
+      && (gesture.revision === undefined || current.revision !== gesture.revision + 1)) {
+    pendingSlicerSliderFocus = undefined; return
+  }
+  const focused = document.activeElement
+  if (focused !== document.body && focused !== pending.element && focused !== null) { pendingSlicerSliderFocus = undefined; return }
+  if (focused === pending.element) return
+  const target = [...(root.value?.querySelectorAll<HTMLElement>('[data-slicer-id] [role="slider"]') ?? [])].find(element => {
+    const pane = element.closest<HTMLElement>('[data-slicer-id]')
+    return pane?.dataset.slicerId === gesture.layout.id && (!pending.paneKey || pane.dataset.slicerPane === pending.paneKey)
+      && element.getAttribute('tabindex') !== '-1' && element.getClientRects().length > 0
+  })
+  if (target) { pendingSlicerSliderFocus = undefined; target.focus({ preventScroll: true }) }
+}
+function onSlicerSliderFocusIn(event: FocusEvent): void {
+  if (pendingSlicerSliderFocus && event.target !== pendingSlicerSliderFocus.element && event.target !== document.body) pendingSlicerSliderFocus = undefined
+}
 function slicerControlEditable(layout: SlicerObjectLayout): boolean {
   const userId = props.currentUserId ?? 'local-user'
   return !props.readOnly && active && !disposed && !props.editingKey && !composing.value && !props.imageInteractionBlocked && !props.formatPainter
@@ -1058,6 +1094,7 @@ function closeSlicerLevel(restoreFocus = false): void {
   if (restoreFocus && gesture) restoreSlicerControlFocus(gesture)
 }
 function onSlicerMenuOutsidePointer(event: PointerEvent): void {
+  pendingSlicerSliderFocus = undefined
   if (!active || disposed || !timelineMenuId.value) return
   const target = event.composedPath().find(node => node instanceof Element)
   const trigger = target instanceof Element ? target.closest('[data-slicer-control="level"]') : null
@@ -1066,6 +1103,14 @@ function onSlicerMenuOutsidePointer(event: PointerEvent): void {
     || !!trigger && node.getAttribute('data-slicer-id') === timelineMenuId.value
       && node.getAttribute('data-slicer-pane') === slicerMenuPaneKey.value))
   if (!owned) closeSlicerLevel()
+}
+function onSlicerMenuEscape(event: KeyboardEvent): void {
+  // The portaled Ant menu acquires focus after its opening transition. Escape
+  // must also close the current menu while focus is still on the old input.
+  if (!active || disposed || !timelineMenuId.value || !slicerMenuGesture
+    || event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || composing.value) return
+  event.preventDefault(); event.stopPropagation()
+  closeSlicerLevel(true)
 }
 function chooseSlicerLevel(payload: { id: string; level: TimelineLevel }): void {
   const gesture = slicerMenuGesture, current = gesture?.layout.id === payload.id && currentSlicerControl(gesture)
@@ -1114,6 +1159,11 @@ function finishSlicerAntScroll(payload: { id: string; value: number }): void {
   const current = currentSlicerControl(press.gesture), layout = press.gesture.layout,
     step = layout.model.type === 'timeline' ? 1 : Math.max(1, layout.model.columnCount ?? 1),
     offset = Math.min(layout.maxScrollOffset, Math.max(0, Math.round(payload.value / step) * step))
+  const focused = document.activeElement
+  const slider = !press.pane && focused instanceof HTMLElement && focused.getAttribute('role') === 'slider'
+    && focused.closest<HTMLElement>('[data-slicer-id]')?.dataset.slicerId === layout.id ? focused : undefined
+  pendingSlicerSliderFocus = slider ? { gesture: press.gesture, element: slider,
+    paneKey: slider.closest<HTMLElement>('[data-slicer-pane]')?.dataset.slicerPane } : undefined
   cancelSlicerAntScroll()
   if (!current || !Number.isFinite(offset)) return
   const items = props.slicers?.find(control => control.model.id === layout.id)?.items ?? [], position = layout.model.type === 'timeline'
@@ -1169,6 +1219,7 @@ function cancelSlicerControl(id: string): void {
   else root.value?.focus({ preventScroll: true })
 }
 function resetSlicerInteraction() {
+  pendingSlicerSliderFocus = undefined
   slicerLevelPress = undefined; slicerLevelPaneKey = ''; slicerMenuGesture = undefined; slicerMenuPaneKey.value = ''; cancelSlicerAntScroll()
   slicerContentId.value = ''; timelineMenuId.value = ''
   focusedSlicerItems.value = new Map(); focusedTimelinePeriods.value = new Map()
@@ -1792,7 +1843,10 @@ function onEditorKeydownCapture(event: KeyboardEvent): void {
   if (!(event.target as HTMLElement).closest('.canvas-cell-input')) return
   nativeInput.capture(event, 'selection')
   // Capture before AutoComplete's option list can interpret an IME Enter or Alt+Enter as a choice.
-  if (composing.value || event.isComposing || event.keyCode === 229) { event.stopPropagation(); return }
+  if (composing.value || event.isComposing || event.keyCode === 229) {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) event.preventDefault()
+    event.stopPropagation(); return
+  }
   if (openValidationFromKey(event)) return
   const scene = richTextEditorScene.value, element = editorElement()
   if (scene && element && !event.ctrlKey && !event.metaKey && !event.altKey
@@ -1837,7 +1891,10 @@ function onCompositionCapture(event: CompositionEvent, value: boolean): void {
   if (value && richTextPress) clearPointerGesture()
   changeInputComposition(value)
   if (value) editorScroll.value = { left: target.scrollLeft, top: target.scrollTop }
-  else void nextTick(ensureRichEditorCaretVisible)
+  else {
+    const sessionId = inputSessionId(), selection = { start: target.selectionStart ?? 0, end: target.selectionEnd ?? 0 }
+    void nextTick(() => { nativeInput.reconcile(target, sessionId, selection); ensureRichEditorCaretVisible() })
+  }
 }
 function onAutoCompleteSelect(value: unknown): void {
   if (!inputSessionId()) { onEditValueChange(value); return }
@@ -2179,7 +2236,9 @@ watch([() => props.selectedSlicerId, () => props.selectedDrawingRefs?.map(ref =>
   if (slicerPress && !currentSlicerGesture(slicerPress)) clearPointerGesture()
   if (slicerAntScrollPress && !currentSlicerControl(slicerAntScrollPress.gesture)) clearPointerGesture()
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
-}, { flush: 'sync' })
+  // The selected owner and its drawing refs are separate props from the same
+  // parent render. Validate them together after Vue has published both.
+}, { flush: 'post' })
 watch(viewport, () => {
   if (slicerPress && !currentSlicerGesture(slicerPress) || slicerAntScrollPress && !currentSlicerControl(slicerAntScrollPress.gesture)) clearPointerGesture()
   if (slicerMenuGesture && !currentSlicerControl(slicerMenuGesture)) closeSlicerLevel()
@@ -2196,6 +2255,8 @@ watch([() => props.selectedKey, () => props.selectedRanges], () => {
   if (pendingFillPress && !sheetFillGestureSelectionMatches(pendingFillPress.origin, current)
     || fillDrag && !sheetFillGestureStillCurrent(fillDrag.context, current)) clearPointerGesture()
 }, { flush: 'sync' })
+watch([slicerControlPanes, () => props.workbookRevision, () => props.selectedSlicerId,
+  () => props.sheet.id, () => props.currentUserId], restorePendingSlicerSliderFocus, { flush: 'post' })
 watch([() => props.zoom, () => props.formatPainter], () => {
   if (fillDrag || pendingFillPress || richTextPress) clearPointerGesture()
 }, { flush: 'sync' })
@@ -2204,6 +2265,8 @@ onMounted(async () => {
   if (!canvasHost.value) return
   document.addEventListener('focusin', onPasteOptionsFocusIn, true)
   document.addEventListener('pointerdown', onSlicerMenuOutsidePointer, true)
+  document.addEventListener('keydown', onSlicerMenuEscape, true)
+  document.addEventListener('focusin', onSlicerSliderFocusIn, true)
   // Layout and navigation must be ready while the GPU adapter/pipeline is
   // still loading. Otherwise early name-box/keyboard navigation uses a 1px
   // viewport and silently fails to scroll to the selected cell.
@@ -2232,7 +2295,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', queueRender); surface?.dispose() })
+onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', queueRender); surface?.dispose() })
 </script>
 
 <template>

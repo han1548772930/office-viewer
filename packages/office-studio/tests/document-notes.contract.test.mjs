@@ -179,6 +179,7 @@ test('reference navigation returns a point that resolves to its direct table-cel
   const tableBlock = { ...createParagraph(''), type: 'table', metadata: { table } }
   model.blocks = [tableBlock]
   const note = { id: 'cell-note', text: 'Cell note', referenceBlockId: reference.id, referenceRunId: referenceRun.id }
+  model.endnotes = { 'cell-note': note }
 
   const point = noteReferencePoint(model, note)
 
@@ -242,9 +243,9 @@ test('deleting a note removes its reference from a nested table paragraph', () =
     later: { id: 'later', text: 'Later note', referenceBlockId: laterReference.id, referenceRunId: laterReference.runs[0].id },
   }
 
-  // The nested reference exists, but DocumentPoint has no nested cell path.
-  assert.equal(noteReferencePoint(model, model.footnotes.nested), undefined)
-  assert.equal(noteReferencePoint(model, model.footnotes.later), undefined)
+  const nestedPoint = noteReferencePoint(model, model.footnotes.nested), laterPoint = noteReferencePoint(model, model.footnotes.later)
+  assert.equal(runsForTarget(model, nestedPoint)[0].id, nestedReference.runs[0].id)
+  assert.equal(runsForTarget(model, laterPoint)[0].id, laterReference.runs[0].id)
   assert.equal(deleteDocumentNote(model, 'footnote', 'nested'), true)
   const liveNested = tableForBlock(tableForBlock(model.blocks[0]).rows[0].cells[0].blocks[0]).rows[0].cells[0].blocks
   assert.equal(liveNested[0].runs.some(run => run.metadata?.note?.noteId === 'nested'), false)

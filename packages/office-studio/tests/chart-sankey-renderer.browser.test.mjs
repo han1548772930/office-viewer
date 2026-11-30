@@ -31,7 +31,7 @@ window.sankeyRendererFixture = { renderer, size, model, center, chartEChartsOpti
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-sankey-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-sankey-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -62,7 +62,10 @@ test('trajectory hover replaces only the Sankey content group, caches repeated h
     const f = window.sankeyRendererFixture, { workbook, chart } = f.model(), option = f.chartEChartsOption(workbook, chart)
     const runtime = option.officeChartPointer, first = f.renderer.render(chart.id, option, f.size), instance = f.getInstanceByDom(first.source)
     const before = JSON.stringify(chart), original = instance.setOption.bind(instance), patches = []
-    const chrome = instance.getOption().graphic[0].elements.filter(element => element.id !== runtime.groupId).map(element => element.id)
+    // ECharts exposes a flattened graphic list, including all group children.
+    const chrome = () => instance.getOption().graphic[0].elements.filter(element => !String(element.id).startsWith(runtime.groupId))
+      .map(({ id, type, x, y, shape, style }) => ({ id, type, x, y, shape, style }))
+    const originalChrome = JSON.stringify(chrome())
     instance.setOption = (value, ...args) => { patches.push(value); return original(value, ...args) }
     const link = runtime.scene.layout.links.find(link => link.source === 'A' && link.target === 'B'), point = link.points[8]
     const hit = f.renderer.getContentHit(chart.id, point), shown = f.renderer.updatePointer(chart.id, point)
@@ -71,8 +74,8 @@ test('trajectory hover replaces only the Sankey content group, caches repeated h
     return { hit, expected: link.index, shown: shown.sourceVersion, cached: cached.sourceVersion, hidden: hidden.sourceVersion,
       repeated: repeated === undefined, sameSource: cached.source === first.source, sameChart: before === JSON.stringify(chart),
       onlyContent: patches.length === 2 && patches.every(patch => Object.keys(patch).join() === 'graphic'
-        && patch.graphic.elements.length === 1 && patch.graphic.elements[0].id === runtime.groupId && patch.graphic.elements[0].$action === 'replace'),
-      chrome: JSON.stringify(chrome) === JSON.stringify(instance.getOption().graphic[0].elements.filter(element => element.id !== runtime.groupId).map(element => element.id)),
+        && patch.graphic.elements.length === 1 && patch.graphic.elements[0].id === runtime.groupId && patch.graphic.elements[0].$action === 'merge'),
+      chrome: originalChrome === JSON.stringify(chrome()),
       stripped: !Object.hasOwn(instance.getOption(), 'officeChartPointer') }
   })
   assert.deepEqual(result.hit, { kind: 'link', index: result.expected })
@@ -93,15 +96,17 @@ test('node drags retain view positions across identical authored renders, cancel
     f.renderer.beginContentDrag(chart.id, target)
     f.renderer.updateContentDrag(chart.id, { x: origin.x - 35, y: origin.y + 25 })
     const cancelled = f.renderer.endContentDrag(chart.id, true), restored = JSON.stringify(runtime.scene.layout) === moved
+    const elements = f.getInstanceByDom(first.source).getOption().graphic[0].elements, ids = new Set(elements.map(element => element.id))
     return { start: started.kind, nodeIndex: started.nodeIndex, expected: node.index, changed: initial !== moved,
       versionIncreases: updated.sourceVersion > first.sourceVersion && committed.sourceVersion > updated.sourceVersion
         && cancelled.sourceVersion > cached.sourceVersion, cachedVersion: cached.sourceVersion === committed.sourceVersion,
       invalidMove: invalidMove === undefined, retained, restored, hitAfterRender, sameChart: authored === JSON.stringify(chart),
-      secondEnd: f.renderer.endContentDrag(chart.id) === undefined }
+      secondEnd: f.renderer.endContentDrag(chart.id) === undefined,
+      noOrphan: elements.every(element => element.parentId === undefined || ids.has(element.parentId)) }
   })
   assert.equal(result.start, 'sankey-node'); assert.equal(result.nodeIndex, result.expected)
   assert.deepEqual(result.hitAfterRender, { kind: 'node', index: result.expected })
-  for (const flag of ['changed', 'versionIncreases', 'cachedVersion', 'invalidMove', 'retained', 'restored', 'sameChart', 'secondEnd']) assert.equal(result[flag], true, flag)
+  for (const flag of ['changed', 'versionIncreases', 'cachedVersion', 'invalidMove', 'retained', 'restored', 'sameChart', 'secondEnd', 'noOrphan']) assert.equal(result[flag], true, flag)
 })
 
 test('source, size, theme and DPR changes reset view-only positions and end stale content drags', async () => {

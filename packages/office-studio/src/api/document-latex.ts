@@ -52,7 +52,12 @@ export function assertDocumentLatexAtomicRange(index: DocumentPublicBodyIndex, s
 
 /** Wrappers retain IDs, then resolve the current model for every query/command. */
 export class FDocumentLatex {
-  constructor(private readonly document: FDocument, private readonly rangeId: string, private readonly segmentId = '') {}
+  private readonly document: FDocument;
+  private readonly rangeId: string;
+  private readonly segmentId: string;
+  constructor(document: FDocument, rangeId: string, segmentId = '') {
+    this.document = document; this.rangeId = rangeId; this.segmentId = segmentId;
+    }
   getId(): string { return this.rangeId }
   getSegmentId(): string { return this.segmentId }
   private source(): DocumentLatexFormulaTarget | undefined { return documentLatexFormulaTargets(this.document, this.segmentId).find(item => item.rangeId === this.rangeId) }

@@ -1,7 +1,7 @@
 import type { DocumentModel } from '../../../domain/model'
-import type { DocumentDrawingRef,DocumentDrawingShapeDTO,DocumentShapePlacement } from '../../../domain/document-shapes'
+import type { DocumentDrawingRef,DocumentShapePlacement } from '../../../domain/document-shapes'
 import type { DocumentImage } from '../model/document-model'
-import { documentStoredBlockHosts,documentEditingBlockHost } from '../model/document-block-host'
+import { documentStoredBlockHosts } from '../model/document-block-host'
 import { documentImageEntries,documentImageEntryMetadata } from '../images/document-image-model'
 import { documentImageAuthorGeometry,documentImageRelativeGeometry } from '../images/document-image-geometry'
 import { documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
@@ -37,7 +37,7 @@ export function documentLayoutGroupInstances(layout:DocumentLayout):DocumentGrou
   const seen=new Set<LayoutLine>(),result:DocumentGroupLayoutInstance[]=[]
   for(const line of [...layout.lines,...(layout.auxiliaryContent??[]).flatMap(content=>content.lines),...(layout.noteDecorations??[]).flatMap(content=>content.lines)]){
     if(seen.has(line))continue;seen.add(line)
-    for(const glyph of line.glyphs){const atom=glyph.shapeAtom,group=atom?.group??glyph.imageAtom?.group??glyph.chartAtom?.group,ref=atom?{kind:'shape',id:atom.shapeId}:glyph.imageAtom?{kind:'image',id:glyph.imageAtom.imageId}:glyph.chartAtom?{kind:'chart',id:glyph.chartAtom.chartId}:undefined
+    for(const glyph of line.glyphs){const atom=glyph.shapeAtom,group=atom?.group??glyph.imageAtom?.group??glyph.chartAtom?.group,ref=atom?{kind:'shape' as const,id:atom.shapeId}:glyph.imageAtom?{kind:'image' as const,id:glyph.imageAtom.imageId}:glyph.chartAtom?{kind:'chart' as const,id:glyph.chartAtom.chartId}:undefined
       if(!group||!ref||drawingRefKey(ref)!==drawingRefKey(group.primaryRef))continue
       const box=atom?.box??glyph.imageAtom?.box??glyph.chartAtom!.box,delta=atom?.origin??glyph.imageAtom?.origin??glyph.chartAtom?.origin,origin=delta?{x:glyph.x+delta.dx,y:glyph.y+delta.dy}:{x:glyph.x,y:glyph.y},bounds=drawingAffineBounds(group.frame)
       result.push({group,line,glyph,origin,scale:box.width/Math.max(1e-7,bounds.width)})

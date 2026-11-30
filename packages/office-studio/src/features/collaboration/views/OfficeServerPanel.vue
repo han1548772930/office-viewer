@@ -40,6 +40,7 @@ const presenceKey = (member: OfficePresenceMember) => JSON.stringify([member.use
 const statusLabel = computed(() => ({ connecting: '正在连接', ready: '已同步', syncing: '正在同步', offline: '离线，编辑已保留', conflict: '存在冲突', error: '同步失败', closed: '已断开' })[state.value?.status ?? 'closed'])
 const canWriteComment = computed(() => policy.value?.capabilities.comment === true)
 const jobLabels = { queued: '排队中', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消' }
+function jobStatusLabel(status: unknown): string { return typeof status === 'string' && Object.hasOwn(jobLabels, status) ? jobLabels[status as keyof typeof jobLabels] : '' }
 let disposed = false, refreshTimer: ReturnType<typeof setTimeout> | undefined
 function message(reason: unknown): string { return reason instanceof Error ? reason.message : '服务请求失败。' }
 async function run(action: () => Promise<void>): Promise<void> {
@@ -255,7 +256,7 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <template #itemRender="item">
           <Flex align="center" justify="space-between" :gap="8" wrap>
             <div :style="{ minWidth: 0, flex: '1 1 160px' }">
-              <span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobLabels[item.status] }}</span>
+              <span>{{ item.kind.kind === 'snapshot' ? '版本快照' : item.kind.kind === 'revisionDiff' ? '版本差异' : '媒体清单' }} · {{ jobStatusLabel(item.status) }}</span>
               <Progress v-if="item.total" :percent="Math.min(100, Math.round(item.completed / item.total * 100))" size="small" />
               <p v-if="item.error">{{ item.error.message }}</p>
             </div>

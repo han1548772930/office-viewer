@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 import { createServer } from 'vite'
+import { Window } from 'happy-dom'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { planSheetCellInputTransaction } from '../src/features/sheet-workbench/sheet-cell-input-transaction.ts'
@@ -98,21 +100,25 @@ test('the runtime input boundary admits only actual Tab navigation and explicit 
   }
 })
 
-let server, module
+let server, module, clipboardWindow, formulaRecalculationOptions
 beforeAll(async () => {
+  clipboardWindow = new Window()
+  vi.stubGlobal('DOMParser', clipboardWindow.DOMParser); vi.stubGlobal('Node', clipboardWindow.Node)
+  formulaRecalculationOptions = await nodeComputeWorkerOptions()
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
-afterAll(async () => { await server?.close() })
+afterAll(async () => { await server?.close(); vi.unstubAllGlobals(); await clipboardWindow?.happyDOM.close() })
 function host(t) {
-  const studio = new module.OfficeStudio({ workbook: fixture() }); t.onTestFinished(() => studio.dispose())
+  const studio = new module.OfficeStudio({ workbook: fixture(), formulaRecalculationOptions }); t.onTestFinished(() => studio.dispose())
   const facade = module.FOffice.newAPI(studio), book = facade.getActiveWorkbook(), sheet = book.getActiveSheet()
   return { studio, facade, book, sheet, model: () => studio.getWorkbookModel(book.getId()), history: () => studio.editor.history.units[book.getId()].undo.length }
 }
 
-test('Facade input growth is one undoable history entry and internal save reopens its real table and formulas', t => {
+test('Facade input growth is one undoable history entry and internal save reopens its real table and formulas', async t => {
   const state = host(t); state.sheet.getRange('A4').activate(); const before = state.history()
   const result = state.sheet.getRange('A4').setInputText('7')
+  await state.book.waitForCalculation()
   assert.equal(result.accepted, true); assert.equal(state.history(), before + 1); assert.equal(state.sheet.getRange('B4').getValue(), 14)
   state.book.undo(); assert.equal(state.model().tables[0].range.endRow, 2); assert.equal(state.sheet.getRange('A4').getValue(), null)
   state.book.redo(); assert.equal(state.model().tables[0].range.endRow, 3)

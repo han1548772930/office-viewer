@@ -308,19 +308,20 @@ impl TableThemes {
     pub(super) fn cell_fingerprint(&self, index: usize) -> Result<String, String> {
         office_io_common::table_theme::cell_style_fingerprint(&self.stylesheet, index)
     }
-    pub(super) fn sheet_properties(
+    pub(super) fn sheet_properties<R: std::io::BufRead>(
         &self,
-        sheet: &str,
+        input: R,
         ranges: &[[u32; 4]],
     ) -> Result<BTreeMap<(u32, u16), Vec<String>>, String> {
         if self.cell_xfs.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let mut reader = NsReader::from_str(sheet);
+        let mut reader = NsReader::from_reader(input);
         let mut path = Vec::new();
         let mut result = BTreeMap::new();
+        let mut buffer = Vec::new();
         loop {
-            let event = reader.read_event().map_err(|error| error.to_string())?;
+            let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
             let empty = matches!(&event, Event::Empty(_));
             match event {
                 Event::Start(node) | Event::Empty(node) => {
@@ -412,6 +413,7 @@ impl TableThemes {
                 Event::Eof => break,
                 _ => {}
             }
+            buffer.clear();
         }
         Ok(result)
     }
@@ -533,12 +535,13 @@ fn indexed_palette(root: &Element) -> Result<Option<Vec<String>>, String> {
         .transpose()
 }
 
-pub(super) fn cell_style_indices(sheet: &str) -> Result<BTreeMap<(u32, u16), usize>, String> {
-    let mut reader = NsReader::from_str(sheet);
+pub(super) fn cell_style_indices<R: std::io::BufRead>(input: R) -> Result<BTreeMap<(u32, u16), usize>, String> {
+    let mut reader = NsReader::from_reader(input);
     let mut path = Vec::new();
     let mut result = BTreeMap::new();
+    let mut buffer = Vec::new();
     loop {
-        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let event = reader.read_event_into(&mut buffer).map_err(|error| error.to_string())?;
         let empty = matches!(&event, Event::Empty(_));
         match event {
             Event::Start(node) | Event::Empty(node) => {
@@ -585,6 +588,7 @@ pub(super) fn cell_style_indices(sheet: &str) -> Result<BTreeMap<(u32, u16), usi
             Event::Eof => break,
             _ => {}
         }
+        buffer.clear();
     }
     Ok(result)
 }

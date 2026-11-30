@@ -28,7 +28,10 @@ export class OfficeServerClient {
   private readonly active = new Set<AbortController>()
   private disposed = false
   private loginToken?: string
-  constructor(private readonly options: OfficeServerClientOptions) {
+  private readonly options: OfficeServerClientOptions;
+  constructor(options: OfficeServerClientOptions) {
+    this.options = options;
+    
     const url = new URL(options.baseUrl)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new TypeError('后端地址必须是无凭据的 HTTP(S) URL。')
     url.pathname = url.pathname.replace(/\/$/, '').replace(/\/api\/v1$/, '') + '/api/v1/'

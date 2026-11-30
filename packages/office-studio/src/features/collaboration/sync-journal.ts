@@ -46,11 +46,15 @@ export class IndexedDbSyncJournal implements SyncJournal {
   private connection?: Promise<IDBDatabase>
   private disposed = false
   private readonly releases = new Set<() => void>()
-  constructor(private readonly databaseName = 'office-studio-sync-v1', private readonly factory: IDBFactory | undefined = globalThis.indexedDB) {}
+  private readonly databaseName: string;
+  private readonly factory: IDBFactory | undefined;
+  constructor(databaseName = 'office-studio-sync-v1', factory: IDBFactory | undefined = globalThis.indexedDB) {
+    this.databaseName = databaseName; this.factory = factory;
+    }
   private open(): Promise<IDBDatabase> {
     if (this.disposed) return Promise.reject(new OfficeServerError('DISPOSED', '离线日志已释放。'))
     if (!this.factory) return Promise.reject(new OfficeServerError('OFFLINE_UNAVAILABLE', '当前环境没有持久离线日志，请提供 SyncJournal。'))
-    return this.connection ??= new Promise((resolve, reject) => {
+    return this.connection ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = this.factory!.open(this.databaseName, 1); let settled = false
       request.onupgradeneeded = () => { if (!request.result.objectStoreNames.contains('units')) request.result.createObjectStore('units') }
       request.onblocked = () => { settled = true; reject(new OfficeServerError('OFFLINE_BLOCKED', '其他工作台阻塞了离线日志升级。')) }

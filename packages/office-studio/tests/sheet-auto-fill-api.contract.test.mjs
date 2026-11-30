@@ -48,7 +48,7 @@ test('Facade fill and all four modes amend one history entry, keeping its origin
 })
 
 test('saved snapshots reopen with authored values, styles and formulas but without an old transient refill receipt', async t => {
-  const h = runtime(t); h.data.getRange('B1').setValue({ ...sdk.createCell(0, 1), formula: '=A1+$C$1', dataType: 'formula' })
+  const h = runtime(t); h.data.getRange('B1').setValue({ f: '=A1+$C$1' })
   assert.equal(await h.data.getRange('B1').autoFill(h.data.getRange('B1:B4'), 'COPY'), true)
   assert.deepEqual(h.data.getRange('B1:B4').getFormulas(), [['=A1+$C$1'], ['=A2+$C$1'], ['=A3+$C$1'], ['=A4+$C$1']])
   const saved = h.book.save(), reopened = h.api.createWorkbook({ ...saved, id: 'fill-api-reopened' })
@@ -100,7 +100,7 @@ test('obsolete UI revision, wrong session, later editing and reopened history ca
 test('command cancellation and a reentrant post-fill edit preserve model/history and reject later refill', async t => {
   const h = runtime(t), before = h.cells()
   const cancel = h.api.addEvent(h.api.Event.BeforeCommandExecute, event => { if (event.id === 'sheet.command.auto-fill') event.cancel = true })
-  await assert.rejects(() => h.data.getRange('A1:A2').autoFill(h.data.getRange('A1:A6')), /canceled/)
+  await assert.equal(await h.data.getRange('A1:A2').autoFill(h.data.getRange('A1:A6')), false)
   cancel.dispose(); assert.deepEqual(h.cells(), before); assert.equal(h.history().undo.length, 0)
   let reacted = false
   const edit = h.api.addEvent(h.api.Event.SheetValueChanged, () => {

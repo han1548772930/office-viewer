@@ -12,8 +12,13 @@ export class DocumentGlyphRasterOwner {
   private residentBytes = 0
   private generation = 0
   private disposed = false
-  constructor(private readonly host: Document = document, private readonly maximumBytes = 64 * 1024 * 1024,
-    private readonly pixelRatio?: number) {}
+  private readonly host: Document;
+  private readonly maximumBytes: number;
+  private readonly pixelRatio?: number;
+  constructor(host: Document = document, maximumBytes = 64 * 1024 * 1024,
+    pixelRatio?: number) {
+    this.host = host; this.maximumBytes = maximumBytes; this.pixelRatio = pixelRatio;
+    }
   beginFrame(): void { this.generation++ }
   get(outline: DocumentGlyphOutline, color: string, scale: number): GlyphTile | undefined {
     if (this.disposed) throw new Error('DOC_GLYPH_RASTER_DISPOSED: 字形栅格宿主已释放。')

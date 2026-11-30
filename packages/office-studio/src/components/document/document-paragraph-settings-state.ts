@@ -10,7 +10,7 @@ export interface DocumentParagraphLineMetrics { glyphLineHeight: number; rendere
 
 export function documentParagraphSettingsStyle(style: Partial<DocumentParagraphStyle>): Required<DocumentParagraphStyle> {
   return {
-    align: style.align ?? 'left', indent: style.indent ?? 0,
+    direction: style.direction ?? 'auto', align: style.align ?? 'left', indent: style.indent ?? 0,
     lineHeight: style.lineHeight ?? 1.5, spaceBefore: style.spaceBefore ?? 0, spaceAfter: style.spaceAfter ?? 8,
     indentStart: style.indentStart ?? (style.indent ?? 0) * 24, indentEnd: style.indentEnd ?? 0,
     indentFirstLine: style.indentFirstLine ?? 0, hanging: style.hanging ?? 0,

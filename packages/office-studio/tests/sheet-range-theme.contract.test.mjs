@@ -217,13 +217,16 @@ test('fixed snapshot resources import short styles and column coordinates while 
   assert.equal(resolveSheetCellStyle(model.sheets[0], 0, 1, undefined, model).fill, '#abcdef')
 })
 
-test('malformed imported catalogs, sheet targets and duplicate rule IDs reject atomically', () => {
+test('malformed catalogs and targets reject atomically, canonical duplicate IDs reject, and live rules override resource copies', () => {
   const model = sample(), before = cloneModel(model)
   const resource = (styles, rules) => [{ name: 'SHEET_RANGE_THEME_MODEL_PLUGIN', data: { rangeThemeStyleMapJson: styles, rangeThemeStyleRuleMap: rules } }]
   assert.throws(() => importSheetRangeThemeResources(model, resource({ mismatch: { name: 'other' } }, {})))
   const rule = sheetId => ({ themeName: 'custom', rangeInfo: { subUnitId: sheetId, range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 } } })
   assert.throws(() => importSheetRangeThemeResources(model, resource({}, { missing: rule('absent') })))
-  assert.throws(() => importSheetRangeThemeResources(model, resource({}, { 'custom-rule': rule('data') })))
+  assert.deepEqual(model, before)
+  const duplicate = cloneModel(model); duplicate.sheets[0].rangeThemeRules.push(cloneModel(duplicate.sheets[0].rangeThemeRules[0]))
+  assert.throws(() => workbookFromInput(duplicate), /重复/)
+  importSheetRangeThemeResources(model, resource({}, { 'custom-rule': rule('data') }))
   assert.deepEqual(model, before)
 })
 
@@ -251,7 +254,7 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const withStudio = run => {
   const studio = new OfficeStudio({ workbook: sample() }), api = FOffice.newAPI(studio), book = api.getActiveWorkbook()

@@ -20,7 +20,7 @@ function assertMapping(hierarchyIndexes: readonly number[], valueIndex: number, 
 /** Validate both roles before changing a draft; never publish a half-updated
  * hierarchy or let field order depend on the Select's option ordering. */
 export function setChartHierarchySettingsMapping(config: ChartConfig, hierarchyIndexes: readonly number[], valueIndex: number, fieldCount: number): void {
-  const next = assertMapping(hierarchyIndexes, valueIndex, fieldCount)
+  const next = assertMapping(hierarchyIndexes, valueIndex, fieldCount);
   ((config.options ??= {}).mapping ??= {}).hierarchyIndexes = next.hierarchyIndexes
   config.valueFields = [next.valueIndex]
 }

@@ -279,8 +279,9 @@ fn partial_failure_and_budget_exhaustion_never_publish_a_prefix() {
     let memory = params.memory_estimate().unwrap();
     assert_eq!(ChartStatistics::new(vec![1.0], vec![1], vec![0], params.clone(),
         memory.estimated_peak_bytes - 1).err().unwrap().code, "COMPUTE_MEMORY_LIMIT");
-    let mut task = ChartStatistics::new(vec![-1.0], vec![1], vec![0], params, usize::MAX).unwrap();
-    assert_eq!(task.step(1).unwrap_err().code, "COMPUTE_INVALID_INPUT");
+    let overflow_params = ChartStatisticsParams { row_count: 2, ..params };
+    let mut task = ChartStatistics::new(vec![f64::MAX, f64::MAX], vec![1, 1], vec![0, 0], overflow_params, usize::MAX).unwrap();
+    assert_eq!(task.step(1).unwrap_err().code, "COMPUTE_NUMERIC_RANGE");
     assert_eq!(task.take_result().err().unwrap().code, "COMPUTE_RESULT_CONSUMED");
 }
 

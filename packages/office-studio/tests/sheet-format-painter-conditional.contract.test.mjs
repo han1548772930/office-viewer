@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { reactive } from 'vue'
@@ -40,7 +41,7 @@ test('conditional capture preserves full rule anchors and clones only intersecti
   })]
   const source = capture(reactive(original), range(2, 2))
   assert.deepEqual(source.rules.map(entry => entry.id), ['source-cf']); assert.deepEqual(source.rules[0].ranges, [range(0, 0, 4, 4)])
-  original[1].config.min.value = '=Z99'; original[1].metadata.vendor.keep = 'later edit'; original[1].style.fill = '#ffffff'
+  original[1].config.min.value = '=Z99'; original[1].metadata.vendor.keep = 'later edit'; setSheetCellStyleProperties(original[1], { fill: '#ffffff' })
   assert.equal(source.rules[0].config.min.value, '=A1'); assert.equal(source.rules[0].metadata.vendor.keep, 'original'); assert.equal(source.rules[0].style.fill, '#fa6473')
 })
 
@@ -51,7 +52,7 @@ test('the complete painter source deeply freezes conditional rules without sampl
   const source = captureSheetFormatPainterSource(reactive(sheet), range(0, 0))
   assert.equal(Object.isFrozen(source.conditional.rules[0].metadata.vendor), true)
   assert.equal(JSON.stringify(source).includes('source content excluded'), false)
-  assert.throws(() => { source.conditional.rules[0].style.fill = '#000000' }, TypeError)
+  assert.throws(() => { setSheetCellStyleProperties(source.conditional.rules[0], { fill: '#000000' }) }, TypeError)
 })
 
 test('an empty sampled rule stack clears destination rule coverage while retaining every outside cell', () => {
@@ -166,7 +167,7 @@ test('repainting an independent destination retains its ID, original list slot a
 
 test('later source edits keep the current source rule and apply the immutable sampled definition to targets', () => {
   const original = [rule()], source = capture(original)
-  const current = cloneModel(original); current[0].style.fill = '#ffffff'
+  const current = cloneModel(original); setSheetCellStyleProperties(current[0], { fill: '#ffffff' })
   const result = plan(source, current, range(0, 0), [range(3, 3)], 'source-sheet')
   assert.equal(result.rules[0].style.fill, '#ffffff'); assert.deepEqual(result.rules[0].ranges, [range(0, 0)])
   assert.equal(result.rules[1].style.fill, '#fa6473'); assert.deepEqual(result.rules[1].ranges, [range(3, 3)])
@@ -174,7 +175,7 @@ test('later source edits keep the current source rule and apply the immutable sa
 
 test('a changed source stack is copied together so mixed live reuse cannot reverse its target precedence', () => {
   const original = [rule('first', [range(0, 0)], { priority: 1, style: { fill: '#ff0000' }, stopIfTrue: true }), rule('second', [range(0, 0)], { priority: 2, style: { fill: '#00ff00' } })]
-  const source = capture(original), current = cloneModel(original); current[0].style.fill = '#0000ff'
+  const source = capture(original), current = cloneModel(original); setSheetCellStyleProperties(current[0], { fill: '#0000ff' })
   const result = plan(source, current, range(0, 0), [range(3, 3)], 'source-sheet')
   assert.deepEqual(conditionalFormatStyleAt(result.rules, 3, 3, 10), { fill: '#ff0000' })
   assert.deepEqual(conditionalFormatStyleAt(result.rules, 0, 0, 10), { fill: '#0000ff' })
@@ -266,6 +267,13 @@ test('text, date, rank and duplicate rule literals that resemble addresses remai
   const result = plan(source)
   assert.ok(result.rules.every(entry => entry.formula1 === 'A1'))
   assert.equal(result.rules[0].value, 'A1'); assert.equal(result.rules[2].value, 10)
+})
+
+test('native duplicate predicates still move their real references', () => {
+  const result = plan(capture([rule('duplicate', [range(0, 0)], {
+    type: 'duplicateValues', formula1: 'COUNTIF($A$1:$A$2,A1)>1',
+  })]))
+  assert.equal(result.rules[0].formula1, 'COUNTIF($A$1:$A$2,D4)>1')
 })
 
 test('copied source priorities and stop-if-true preserve distinct-property style composition', () => {

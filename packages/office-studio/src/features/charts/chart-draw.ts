@@ -1,12 +1,12 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartAxisOptions, ChartFontOptions, ChartLabelOptions, ChartLineOptions, ChartModel, ChartSeriesOptions } from '../../domain/model'
+import type { ChartFontOptions, ChartLineOptions } from '../../domain/model';
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
 import { ComputeError } from '../../compute/errors'
 import type { ChartData, ChartLayout, ChartPoint } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
 import { deriveChartData, chartBubblePointSize, chartPointStyle, type ChartComputedStatistics, type ChartDerivedData } from './chart-derived'
 import { isChartLinearGradient, normalizeChartColor } from './chart-color'
-import { chartInterpolate, chartLinearRatio } from './chart-math'
+import { chartInterpolate } from './chart-math';
 import { layoutDerivedChartData } from './chart-layout'
 import {
   chartArc, chartAxisRatio, chartAxisTicks, chartCircle, chartColorOpacity, chartFilledMarkBorder, chartFont, chartLabelText, chartLine,

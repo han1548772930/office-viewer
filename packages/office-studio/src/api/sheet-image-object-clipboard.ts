@@ -22,7 +22,7 @@ export function copySheetImageObjects(api: OfficeStudio, input: SheetClipboardCo
   if (cut) for (const range of ranges) api.assertCanEditRange(target.unitId, target.sheetId, range)
   const content = sheetImageObjectClipboardContent(snapshot), generation = api.sheetClipboard.clipboardGeneration
   if (!current()) return { accepted: false, plain: '', html: '' }
-  const changed = cut && api.executeCommandSync(SHEET_IMAGE_COMMANDS.remove, { ...input, unitId: target.unitId, sheetId: target.sheetId,
+  const changed = cut && api.executeCommandSync<unknown, boolean>(SHEET_IMAGE_COMMANDS.remove, { ...input, unitId: target.unitId, sheetId: target.sheetId,
     imageIds: snapshot.entries.map(entry => entry.image.id), expectedRevision: revision, expectedHistoryGeneration: historyGeneration })
   if (cut && !changed) return { accepted: false, plain: '', html: '' }
   const published = api.getWorkbookModel(target.unitId)
@@ -52,7 +52,7 @@ export function pasteSheetImageObjects(api: OfficeStudio, input: SheetClipboardC
   }
   const plan = planPasteSheetImageObjects(workbook, sheet, target.range, clipboard)
   if (!current()) return { accepted: false, changed: false, ranges: [], issues: [], reason: 'stale-target' }
-  const changed = api.executeCommandSync(SHEET_IMAGE_COMMANDS.insertPrepared, { ...input, unitId: target.unitId, sheetId: target.sheetId,
+  const changed = api.executeCommandSync<unknown, boolean>(SHEET_IMAGE_COMMANDS.insertPrepared, { ...input, unitId: target.unitId, sheetId: target.sheetId,
     expectedRevision: revision, expectedHistoryGeneration: historyGeneration, images: plan.images })
   return { accepted: true, changed, ranges: plan.ranges, issues: [], imageIds: changed ? plan.images.map(image => image.id) : [] }
 }

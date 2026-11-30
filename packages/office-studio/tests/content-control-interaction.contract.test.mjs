@@ -16,7 +16,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const selection = (start, end = start, target = { blockId: 'p' }) => ({ anchor: { ...target, offset: start }, focus: { ...target, offset: end } })
 const session = (value, patch = {}) => ({ valid: true, modelRevision: 4, generation: 7, marks: { bold: true },
   location: { kind: 'body', selection: copy(value) }, ...patch })
@@ -333,7 +333,7 @@ test('reset capability honors content and ancestor locks, permission and host wh
   source.contentControls[0].lock = 'sdtLocked'
   assert.equal(commandState.contentControlValueCommandState(source, command).available, true)
   source.contentControls[0].lock = 'unlocked'
-  source.contentControls.push({ id: 'parent', type: 'group', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
+  source.contentControls.push({ id: 'parent', type: 'richText', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
   source.contentControls[0].parentId = 'parent'
   assert.equal(commandState.contentControlValueCommandState(source, command).available, false)
   source.contentControls = source.contentControls.filter(control => control.id !== 'parent'); delete source.contentControls[0].parentId
@@ -357,7 +357,7 @@ test('picture replacement capability shares host, permission and content-lock ch
     assert.equal(commandState.contentControlPictureCommandState(source, 'control').available, false, lock)
   }
   source.contentControls[0].lock = 'unlocked'
-  source.contentControls.push({ id: 'parent', type: 'group', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
+  source.contentControls.push({ id: 'parent', type: 'richText', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
   source.contentControls[0].parentId = 'parent'
   assert.equal(commandState.contentControlPictureCommandState(source, 'control').available, false)
   source.contentControls.pop(); delete source.contentControls[0].parentId

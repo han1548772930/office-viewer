@@ -3,7 +3,8 @@ import { BarChart, BoxplotChart, CandlestickChart, FunnelChart, GaugeChart, Grap
 import { AxisPointerComponent, GraphicComponent, GridComponent, LegendComponent, LegendScrollComponent, RadarComponent, TitleComponent, TooltipComponent, VisualMapComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import type { ECharts, EChartsOption } from 'echarts'
-import type { GraphicComponentOption } from 'echarts/components'
+import type { ChartGraphicElementOption } from './echarts-graphic-elements'
+import { chartGraphicElements } from './echarts-graphic-elements'
 import { chartGraphics, type ChartEChartsTheme } from './echarts-option'
 import { chartAxisPointerCommands, type ChartAxisPointerRuntime } from './chart-axis-pointer'
 import type { ChartVector } from './chart-geometry'
@@ -32,6 +33,7 @@ import { hitChartPlotArea, type ChartCanvasPlotAreaTarget } from './chart-plot-a
 import { ChartNativeElementIndex } from './echarts-element-interaction'
 import type { ChartCanvasElement, ChartCanvasElementRuntime, ChartCanvasElementTarget } from './chart-element-interaction'
 import { ChartNativePivotAxisIndex, pivotChartAxisGraphicLabels, type PivotChartCanvasAxisTarget } from './echarts-pivot-axis-interaction.ts'
+import { registerChartPolygonBatch } from './echarts-polygon-batch'
 
 echarts.use([
   BarChart, BoxplotChart, CandlestickChart, FunnelChart, GaugeChart, GraphChart, HeatmapChart, LineChart, PieChart, RadarChart, SankeyChart, ScatterChart, SunburstChart, TreemapChart,
@@ -39,6 +41,7 @@ echarts.use([
 ])
 registerChartTreemapLayout()
 registerChartSunburstLayout()
+registerChartPolygonBatch()
 
 export interface EChartsCanvasSize {
   width: number
@@ -79,6 +82,7 @@ interface ChartEntry {
   legendScrollDataIndex: number
   legendRecoverySignature?: string
   contentDrag?: SankeyContentDrag
+  graphicGroups: Map<string, string[]>
   hierarchyTooltip?: ChartNativeHierarchyTooltipBinding
   titles: ChartCanvasTitleTarget[]
   plotArea?: ChartCanvasPlotAreaTarget
@@ -153,6 +157,7 @@ export class EChartsCanvasRenderer {
         legendSelection: {},
         legendScrollDataIndex: 0,
         titles: [],
+        graphicGroups: new Map(),
       }
       this.charts.set(chartId, entry)
     }
@@ -162,6 +167,7 @@ export class EChartsCanvasRenderer {
       }
       const paintedOption = officeChartLegend ? chartNativeLegendSelection(view?.option ?? renderOption, legendSelection, legendScrollDataIndex) : renderOption
       entry.instance.setOption({ ...paintedOption, animation: false }, { notMerge: true, lazyUpdate: false, silent: true })
+      this.indexGraphicGroups(entry, paintedOption)
       entry.instance.getZr().refreshImmediately()
       this.measureTitleTexts(entry, paintedOption)
       entry.signature = signature
@@ -233,7 +239,10 @@ export class EChartsCanvasRenderer {
   getLegendHit(chartId: string, point: ChartVector): ChartCanvasLegendHit | undefined {
     const entry = this.charts.get(chartId)
     if (!entry?.legend || ![point.x, point.y].every(Number.isFinite) || point.x < 0 || point.y < 0 || point.x >= entry.width || point.y >= entry.height) return undefined
-    return chartNativeLegendHit(entry.instance.getZr().findHover(point.x, point.y).topTarget, entry.legend.names)
+    const hover = entry.instance.getZr().findHover(point.x, point.y)
+    // Hidden/silent pager text can be topTarget while the actual event target
+    // is a visible legend item underneath it.
+    return chartNativeLegendHit(hover?.target, entry.legend.names) ?? chartNativeLegendHit(hover?.topTarget, entry.legend.names)
   }
 
   /** Toggle/paginate the retained view. No author model, Worker request,
@@ -248,6 +257,10 @@ export class EChartsCanvasRenderer {
       if (hit.kind === 'page') {
         const previous = chartNativeLegendScrollIndex(entry.instance.getOption())
         const zr = entry.instance.getZr()
+        // ZRender's click handler requires the matching down/up targets.
+        // The offscreen surface receives forwarded events from our Canvas host.
+        zr.handler.dispatch('mousedown', { type: 'mousedown', zrX: point.x, zrY: point.y })
+        zr.handler.dispatch('mouseup', { type: 'mouseup', zrX: point.x, zrY: point.y })
         zr.handler.dispatch('click', { type: 'click', zrX: point.x, zrY: point.y })
         scrollDataIndex = chartNativeLegendScrollIndex(entry.instance.getOption())
         if (previous === scrollDataIndex) return cleared
@@ -261,14 +274,14 @@ export class EChartsCanvasRenderer {
         if (view) {
           const previous = entry.pointer
           entry.instance.setOption(chartNativeLegendSelection(view.option, selected, previousScroll), { notMerge: true, lazyUpdate: false, silent: true })
+          this.indexGraphicGroups(entry, view.option)
           entry.pointer = view.pointer
           if (previous?.mode === 'relation' && entry.pointer?.mode === 'relation') {
             const pointer = entry.pointer
             pointer.viewport = previous.viewport
             pointer.scene = transformChartRelationScene(pointer.baseScene, pointer.viewport)
             pointer.hitIndex = createChartRelationHitIndex(pointer.scene)
-            entry.instance.setOption({ graphic: { elements: [{ type: 'group', id: pointer.groupId, $action: 'replace', silent: true,
-              children: chartGraphics(pointer.scene.commands, pointer.groupId, pointer.zOffset) }] } }, { notMerge: false, lazyUpdate: false, silent: true })
+            this.updateGraphicGroup(entry, pointer.groupId, chartGraphics(pointer.scene.commands, pointer.groupId, pointer.zOffset))
           }
           this.measureTitleTexts(entry, view.option)
           entry.elementOption = view.option
@@ -324,10 +337,8 @@ export class EChartsCanvasRenderer {
     if (pointer.mode === 'native') entry.instance.dispatchAction({ type: 'updateAxisPointer', currTrigger: visible ? 'mousemove' : 'leave',
       ...(visible ? { x: finitePoint!.x, y: finitePoint!.y } : {}) })
     else {
-      const id = `${chartId}:axis-pointer`, element: NonNullable<GraphicComponentOption['elements']>[number] = visible
-        ? { type: 'group', id, $action: 'replace', silent: true, z: 100_000, children: chartGraphics(commands, id) }
-        : { id, $action: 'remove' }
-      entry.instance.setOption({ graphic: { elements: [element] } }, { notMerge: false, lazyUpdate: false, silent: true })
+      const id = `${chartId}:axis-pointer`
+      this.updateGraphicGroup(entry, id, visible ? chartGraphics(commands, id) : [], 100_000)
     }
     entry.instance.getZr().refreshImmediately()
     entry.pointerSignature = signature
@@ -409,7 +420,7 @@ export class EChartsCanvasRenderer {
 
   private measureTitleTexts(entry: ChartEntry, option: EChartsOption): void {
     const graphic = option.graphic
-    const elements = Array.isArray(graphic) ? graphic.flatMap(item => item.elements ?? []) : graphic?.elements
+    const elements = chartGraphicElements({ graphic })
     const layouts = chartTitleGraphicLayouts(elements), texts: ChartMeasuredTitleText[] = []
     for (const root of entry.instance.getZr().storage.getRoots()) root.traverse(element => {
       const layout = layouts.get(String(element.id))
@@ -461,9 +472,7 @@ export class EChartsCanvasRenderer {
     const signature = selection && hit ? `${hit.kind}:${hit.index}` : ''
     if (signature === entry.pointerSignature) return undefined
     const commands = chartChordFocusedCommands(pointer.scene, selection)
-    const element: NonNullable<GraphicComponentOption['elements']>[number] = { type: 'group', id: pointer.groupId,
-      $action: 'replace', silent: true, children: chartGraphics(commands, pointer.groupId, pointer.zOffset) }
-    entry.instance.setOption({ graphic: { elements: [element] } }, { notMerge: false, lazyUpdate: false, silent: true })
+    this.updateGraphicGroup(entry, pointer.groupId, chartGraphics(commands, pointer.groupId, pointer.zOffset))
     entry.instance.getZr().refreshImmediately()
     entry.pointerSignature = signature; entry.sourceVersion++
     return { source: entry.canvas, sourceVersion: entry.sourceVersion }
@@ -474,9 +483,7 @@ export class EChartsCanvasRenderer {
     const signature = selection && hit ? `${hit.kind}:${hit.index}` : ''
     if (!force && signature === entry.pointerSignature) return undefined
     const commands = chartRelationFocusedCommands(pointer.scene, selection)
-    const element: NonNullable<GraphicComponentOption['elements']>[number] = { type: 'group', id: pointer.groupId,
-      $action: 'replace', silent: true, children: chartGraphics(commands, pointer.groupId, pointer.zOffset) }
-    entry.instance.setOption({ graphic: { elements: [element] } }, { notMerge: false, lazyUpdate: false, silent: true })
+    this.updateGraphicGroup(entry, pointer.groupId, chartGraphics(commands, pointer.groupId, pointer.zOffset))
     entry.instance.getZr().refreshImmediately()
     entry.pointerSignature = signature; entry.sourceVersion++
     return { source: entry.canvas, sourceVersion: entry.sourceVersion }
@@ -534,13 +541,48 @@ export class EChartsCanvasRenderer {
     const signature = hit ? `${hit.kind}:${hit.index}` : ''
     if (!force && signature === entry.pointerSignature) return undefined
     const commands = chartSankeyFocusedCommands(pointer.scene, chartSankeyTrajectory(pointer.topology, hit), hit)
-    const element: NonNullable<GraphicComponentOption['elements']>[number] = { type: 'group', id: pointer.groupId,
-      $action: 'replace', silent: true, children: chartGraphics(commands, pointer.groupId, pointer.zOffset) }
-    entry.instance.setOption({ graphic: { elements: [element] } }, { notMerge: false, lazyUpdate: false, silent: true })
+    this.updateGraphicGroup(entry, pointer.groupId, chartGraphics(commands, pointer.groupId, pointer.zOffset))
     entry.instance.getZr().refreshImmediately()
     entry.pointerSignature = signature
     entry.sourceVersion += 1
     return { source: entry.canvas, sourceVersion: entry.sourceVersion }
+  }
+
+  private indexGraphicGroups(entry: ChartEntry, option: EChartsOption): void {
+    entry.graphicGroups.clear()
+    const visit = (element: ChartGraphicElementOption): void => {
+      if (element.type !== 'group' || !element.children || element.id === undefined) return
+      entry.graphicGroups.set(String(element.id), element.children.flatMap(child => child.id === undefined ? [] : [String(child.id)]))
+      for (const child of element.children) visit(child)
+    }
+    for (const element of chartGraphicElements(option)) visit(element)
+  }
+
+  private updateGraphicGroup(entry: ChartEntry, id: string, children: ChartGraphicElementOption[], z?: number): void {
+    const nextGroups = new Map(entry.graphicGroups)
+    const remove = (id: string): ChartGraphicElementOption => {
+      const children = nextGroups.get(id)
+      if (!children) return { id, $action: 'remove' }
+      // Pool empty groups until the next author frame or surface disposal.
+      // Removing a group leaves stale descendants in ECharts' flattened model;
+      // removing both in one patch makes its view delete the same child twice.
+      // Retaining the empty parent lets leaves retire once and reappear safely.
+      nextGroups.set(id, [])
+      return { id, type: 'group', $action: 'merge', children: children.map(remove) }
+    }
+    const patch = (element: ChartGraphicElementOption): ChartGraphicElementOption => {
+      if (element.type !== 'group' || element.id === undefined) return { ...element, $action: 'replace' }
+      const groupId = String(element.id), nextChildren = element.children ?? []
+      const ids = nextChildren.flatMap(child => child.id === undefined ? [] : [String(child.id)])
+      const keep = new Set(ids), removed = (nextGroups.get(groupId) ?? []).filter(child => !keep.has(child))
+      nextGroups.set(groupId, ids)
+      return { ...element, $action: 'merge', children: [...nextChildren.map(patch), ...removed.map(remove)] }
+    }
+    // Retain parent groups. Replacing an ECharts group can leave old child IDs
+    // bound to the disposed parent, so a later hover fails its parent invariant.
+    const element = patch({ type: 'group', id, silent: true, ...(z === undefined ? {} : { z }), children })
+    entry.instance.setOption({ graphic: { elements: [element] } }, { notMerge: false, lazyUpdate: false, silent: true })
+    entry.graphicGroups = nextGroups
   }
 
   invalidate(): void {

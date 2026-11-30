@@ -213,8 +213,9 @@ export function compileSheetTableCondition(source: unknown, context: SheetTableC
         return cell => { const value = sheetTableConditionNumber(cell); return value !== null && Number.isFinite(value) && threshold !== undefined
           && (node.compareType === 'above' ? value > threshold : node.compareType === 'below' ? value < threshold : value >= threshold) }
       }
-      const expected = Array.isArray(node.expectedValue) ? node.expectedValue[0] : node.expectedValue ?? 0
-      const upper = Array.isArray(node.expectedValue) ? node.expectedValue[1] : expected
+      const operand = 'expectedValue' in node ? node.expectedValue : 0
+      const expected = Array.isArray(operand) ? operand[0] : operand
+      const upper = Array.isArray(operand) ? operand[1] : expected
       return cell => ordinaryNumber(node.compareType, sheetTableConditionNumber(cell), expected, upper)
     }
     const operator = node.compareType

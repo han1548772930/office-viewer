@@ -1,0 +1,1461 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-30T17:36:39.825Z",
+  "environment": {
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "browserBrands": [
+      {
+        "brand": "Chromium",
+        "version": "158"
+      },
+      {
+        "brand": "Not.A/Brand",
+        "version": "24"
+      },
+      {
+        "brand": "Microsoft Edge",
+        "version": "158"
+      }
+    ],
+    "hardwareConcurrency": 16,
+    "deviceMemoryGiB": 32,
+    "viewport": {
+      "width": 1440,
+      "height": 900,
+      "devicePixelRatio": 1
+    },
+    "usedJSHeapSizeBeforeBytes": 2992152,
+    "usedJSHeapSizeAfterBytes": 8001198,
+    "longTaskObserverAvailable": true
+  },
+  "routing": {
+    "configuredMinRows": 4096,
+    "benchmarkMinRowsOverride": 0,
+    "thresholdStatus": "4096 is a provisional routing threshold; benchmark results must be reviewed across supported devices before calibration."
+  },
+  "methodology": {
+    "inputGenerator": "Deterministic two-column values: column 0=((row*17)%8191)-4096 except row%127=0 is null; column 1=((row*7919)%12289)-6144 except row%199=0 is null.",
+    "keyCount": 2,
+    "sortDirections": [
+      "ascending",
+      "descending"
+    ],
+    "nullsLast": true,
+    "filterPredicates": [
+      "column 0 between -1000 and 1000",
+      "column 1 greater than or equal to 0",
+      "match=all"
+    ],
+    "iterations": 3,
+    "coldDefinition": "A newly constructed OfficeComputeClient and Worker for each single task. Browser/network/module caches may already be warm; this measures fresh Worker initialization, not a guaranteed disk-cold load.",
+    "warmDefinition": "A single client/Worker is initialized and both task types are run once as discarded warmup; subsequent samples reuse that Worker and WASM module.",
+    "memoryLimitations": [
+      "Worker metrics estimatedPeakBytes is a schema-based estimate including JS input, a WASM input copy, index allocation, and fixed runtime allowance; it is not measured resident WASM memory.",
+      "Chrome usedJSHeapSize is sampled before and after each operation when available; the delta includes garbage-collection and browser scheduling noise.",
+      "Typed input and result bytes are exact payload byte counts; JS Array baseline storage is implementation-dependent and is not equated to this byte count."
+    ]
+  },
+  "workloads": [
+    {
+      "rowCount": 4096,
+      "keyCount": 2,
+      "defaultMinRows": 4096,
+      "defaultRoute": {
+        "sortUsesWorker": true,
+        "filterUsesWorker": true
+      },
+      "cold": [
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 73.20000000298023,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 2.7000000029802322,
+          "workerQueueAndStartupMs": 70,
+          "clientTotalMs": 73,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3638994,
+          "browserHeapAfterBytes": 3693058,
+          "browserHeapDeltaBytes": 54064,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 73.09999999403954,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 2.6000000089406967,
+          "workerQueueAndStartupMs": 69.80000001192093,
+          "clientTotalMs": 72.90000000596046,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3693058,
+          "browserHeapAfterBytes": 3730162,
+          "browserHeapDeltaBytes": 37104,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 73.5,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 2.9000000059604645,
+          "workerQueueAndStartupMs": 70.09999999403954,
+          "clientTotalMs": 73.29999999701977,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3730162,
+          "browserHeapAfterBytes": 3781002,
+          "browserHeapDeltaBytes": 50840,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 72.80000001192093,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 2.5999999940395355,
+          "workerQueueAndStartupMs": 69.70000000298023,
+          "clientTotalMs": 72.59999999403954,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3781002,
+          "browserHeapAfterBytes": 3818054,
+          "browserHeapDeltaBytes": 37052,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 73.3999999910593,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 2.7000000029802322,
+          "workerQueueAndStartupMs": 70.40000000596046,
+          "clientTotalMs": 73.29999999701977,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3818054,
+          "browserHeapAfterBytes": 3869314,
+          "browserHeapDeltaBytes": 51260,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 72,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 2.5,
+          "workerQueueAndStartupMs": 69.20000000298023,
+          "clientTotalMs": 71.90000000596046,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3869314,
+          "browserHeapAfterBytes": 3897626,
+          "browserHeapDeltaBytes": 28312,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "warm": [
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 0.5999999940395355,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 0.4000000059604645,
+          "workerQueueAndStartupMs": 0.09999999403953552,
+          "clientTotalMs": 0.5,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 0.4000000059604645,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 0.20000000298023224,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.4000000059604645,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 0.5,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 0.20000000298023224,
+          "workerQueueAndStartupMs": 0.09999999403953552,
+          "clientTotalMs": 0.5,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 0.29999999701976776,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 0.10000000894069672,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.20000000298023224,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 0.5999999940395355,
+          "inputBytes": 73730,
+          "responseBytes": 16384,
+          "boundaryBytes": 90114,
+          "workerComputeMs": 0.3999999910593033,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.3999999910593033,
+          "estimatedPeakBytes": 8585220,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 0.29999999701976776,
+          "inputBytes": 73762,
+          "responseBytes": 1944,
+          "boundaryBytes": 75706,
+          "workerComputeMs": 0.19999998807907104,
+          "workerQueueAndStartupMs": 0.10000000894069672,
+          "clientTotalMs": 0.29999999701976776,
+          "estimatedPeakBytes": 8568900,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "typescript": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 0.29999999701976776,
+          "inputBytes": 65536,
+          "responseBytes": 16384,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 0.20000000298023224,
+          "inputBytes": 65536,
+          "responseBytes": 16384,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 0.20000000298023224,
+          "inputBytes": 65536,
+          "responseBytes": 16384,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 0,
+          "wallMs": 0,
+          "inputBytes": 65536,
+          "responseBytes": 1944,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 1,
+          "wallMs": 0,
+          "inputBytes": 65536,
+          "responseBytes": 1944,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 4096,
+          "sample": 2,
+          "wallMs": 0,
+          "inputBytes": 65536,
+          "responseBytes": 1944,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 2992152,
+          "browserHeapAfterBytes": 2992152,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "summary": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "p50WallMs": 0.20000000298023224,
+          "p95WallMs": 0.29999999701976776
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "p50WallMs": 0,
+          "p95WallMs": 0
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "p50WallMs": 73.20000000298023,
+          "p95WallMs": 73.5
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "p50WallMs": 72.80000001192093,
+          "p95WallMs": 73.3999999910593
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "p50WallMs": 0.5999999940395355,
+          "p95WallMs": 0.5999999940395355
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "p50WallMs": 0.29999999701976776,
+          "p95WallMs": 0.4000000059604645
+        }
+      ]
+    },
+    {
+      "rowCount": 16384,
+      "keyCount": 2,
+      "defaultMinRows": 4096,
+      "defaultRoute": {
+        "sortUsesWorker": true,
+        "filterUsesWorker": true
+      },
+      "cold": [
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 83.5,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 12.700000002980232,
+          "workerQueueAndStartupMs": 69.90000000596046,
+          "clientTotalMs": 83,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 3853506,
+          "browserHeapAfterBytes": 3932874,
+          "browserHeapDeltaBytes": 79368,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 83,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 13,
+          "workerQueueAndStartupMs": 69.20000000298023,
+          "clientTotalMs": 82.5,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 3932874,
+          "browserHeapAfterBytes": 4015590,
+          "browserHeapDeltaBytes": 82716,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 83.5,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 13.799999997019768,
+          "workerQueueAndStartupMs": 69,
+          "clientTotalMs": 83,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 4015590,
+          "browserHeapAfterBytes": 4098066,
+          "browserHeapDeltaBytes": 82476,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 73.5,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 2.7999999970197678,
+          "workerQueueAndStartupMs": 70.20000000298023,
+          "clientTotalMs": 73.29999999701977,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4098066,
+          "browserHeapAfterBytes": 4123914,
+          "browserHeapDeltaBytes": 25848,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 73.5,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 2.7999999970197678,
+          "workerQueueAndStartupMs": 70,
+          "clientTotalMs": 73.19999998807907,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4123914,
+          "browserHeapAfterBytes": 4149746,
+          "browserHeapDeltaBytes": 25832,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 72.59999999403954,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 2.7999999970197678,
+          "workerQueueAndStartupMs": 69.40000000596046,
+          "clientTotalMs": 72.5,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4149746,
+          "browserHeapAfterBytes": 4176370,
+          "browserHeapDeltaBytes": 26624,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "warm": [
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 10.800000011920929,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 10.400000005960464,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 10.400000005960464,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 0.5999999940395355,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 0.29999999701976776,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.4000000059604645,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 10.5,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 10.099999994039536,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 10.199999988079071,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 0.5,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 0.19999998807907104,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.3999999910593033,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 10.900000005960464,
+          "inputBytes": 294914,
+          "responseBytes": 65536,
+          "boundaryBytes": 360450,
+          "workerComputeMs": 10.599999994039536,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 10.599999994039536,
+          "estimatedPeakBytes": 9175044,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 0.5,
+          "inputBytes": 294946,
+          "responseBytes": 7832,
+          "boundaryBytes": 302778,
+          "workerComputeMs": 0.20000000298023224,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.29999999701976776,
+          "estimatedPeakBytes": 9109572,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 4279646,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "typescript": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 1.2999999970197678,
+          "inputBytes": 262144,
+          "responseBytes": 65536,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 1.2000000029802322,
+          "inputBytes": 262144,
+          "responseBytes": 65536,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 1.0999999940395355,
+          "inputBytes": 262144,
+          "responseBytes": 65536,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 0,
+          "wallMs": 0,
+          "inputBytes": 262144,
+          "responseBytes": 7832,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 1,
+          "wallMs": 0,
+          "inputBytes": 262144,
+          "responseBytes": 7832,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 16384,
+          "sample": 2,
+          "wallMs": 0,
+          "inputBytes": 262144,
+          "responseBytes": 7832,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 3392870,
+          "browserHeapAfterBytes": 3392870,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "summary": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "p50WallMs": 1.2000000029802322,
+          "p95WallMs": 1.2999999970197678
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "p50WallMs": 0,
+          "p95WallMs": 0
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "p50WallMs": 83.5,
+          "p95WallMs": 83.5
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "p50WallMs": 73.5,
+          "p95WallMs": 73.5
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "p50WallMs": 10.800000011920929,
+          "p95WallMs": 10.900000005960464
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "p50WallMs": 0.5,
+          "p95WallMs": 0.5999999940395355
+        }
+      ]
+    },
+    {
+      "rowCount": 65536,
+      "keyCount": 2,
+      "defaultMinRows": 4096,
+      "defaultRoute": {
+        "sortUsesWorker": true,
+        "filterUsesWorker": true
+      },
+      "cold": [
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 240,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 131.09999999403954,
+          "workerQueueAndStartupMs": 69.80000001192093,
+          "clientTotalMs": 201.20000000298023,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 9885790,
+          "browserHeapAfterBytes": 10168598,
+          "browserHeapDeltaBytes": 282808,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 243.20000000298023,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 128.40000000596046,
+          "workerQueueAndStartupMs": 70.70000000298023,
+          "clientTotalMs": 199.5,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 10168598,
+          "browserHeapAfterBytes": 10453850,
+          "browserHeapDeltaBytes": 285252,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 247.8999999910593,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 133.5,
+          "workerQueueAndStartupMs": 70.5,
+          "clientTotalMs": 204.29999999701977,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 10453850,
+          "browserHeapAfterBytes": 10739026,
+          "browserHeapDeltaBytes": 285176,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 115.20000000298023,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 3.4000000059604645,
+          "workerQueueAndStartupMs": 69.90000000596046,
+          "clientTotalMs": 73.6000000089407,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 10739026,
+          "browserHeapAfterBytes": 10790398,
+          "browserHeapDeltaBytes": 51372,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 115,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 3.4000000059604645,
+          "workerQueueAndStartupMs": 69.20000000298023,
+          "clientTotalMs": 73,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 10790398,
+          "browserHeapAfterBytes": 10842514,
+          "browserHeapDeltaBytes": 52116,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 117.80000001192093,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 3.2999999970197678,
+          "workerQueueAndStartupMs": 70.70000000298023,
+          "clientTotalMs": 74.40000000596046,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 10842514,
+          "browserHeapAfterBytes": 6728346,
+          "browserHeapDeltaBytes": -4114168,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "warm": [
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 161.90000000596046,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 127,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 127,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 7059870,
+          "browserHeapAfterBytes": 7341114,
+          "browserHeapDeltaBytes": 281244,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 42.80000001192093,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 0.800000011920929,
+          "workerQueueAndStartupMs": 0.19999998807907104,
+          "clientTotalMs": 1,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 7341114,
+          "browserHeapAfterBytes": 7341114,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 166.59999999403954,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 123.79999999701977,
+          "workerQueueAndStartupMs": 0.09999999403953552,
+          "clientTotalMs": 124,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 7341114,
+          "browserHeapAfterBytes": 7671206,
+          "browserHeapDeltaBytes": 330092,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 39.900000005960464,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 0.6000000089406967,
+          "workerQueueAndStartupMs": 0.10000000894069672,
+          "clientTotalMs": 0.9000000059604645,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 7671206,
+          "browserHeapAfterBytes": 7671206,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 169.70000000298023,
+          "inputBytes": 1179650,
+          "responseBytes": 262144,
+          "boundaryBytes": 1441794,
+          "workerComputeMs": 125.90000000596046,
+          "workerQueueAndStartupMs": 0.09999999403953552,
+          "clientTotalMs": 126.09999999403954,
+          "estimatedPeakBytes": 11534340,
+          "browserHeapBeforeBytes": 7671206,
+          "browserHeapAfterBytes": 8001198,
+          "browserHeapDeltaBytes": 329992,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 42.29999999701977,
+          "inputBytes": 1179682,
+          "responseBytes": 31560,
+          "boundaryBytes": 1211242,
+          "workerComputeMs": 0.5999999940395355,
+          "workerQueueAndStartupMs": 0,
+          "clientTotalMs": 0.5999999940395355,
+          "estimatedPeakBytes": 11272260,
+          "browserHeapBeforeBytes": 8001198,
+          "browserHeapAfterBytes": 8001198,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "typescript": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 5.600000008940697,
+          "inputBytes": 1048576,
+          "responseBytes": 262144,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 4279646,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 2100768,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 5.299999997019768,
+          "inputBytes": 1048576,
+          "responseBytes": 262144,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 6380414,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 5.300000011920929,
+          "inputBytes": 1048576,
+          "responseBytes": 262144,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 6380414,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 0,
+          "wallMs": 0.20000000298023224,
+          "inputBytes": 1048576,
+          "responseBytes": 31560,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 6380414,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 1,
+          "wallMs": 0.10000000894069672,
+          "inputBytes": 1048576,
+          "responseBytes": 31560,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 6380414,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "rowCount": 65536,
+          "sample": 2,
+          "wallMs": 0.19999998807907104,
+          "inputBytes": 1048576,
+          "responseBytes": 31560,
+          "boundaryBytes": 0,
+          "workerComputeMs": null,
+          "workerQueueAndStartupMs": null,
+          "clientTotalMs": null,
+          "estimatedPeakBytes": null,
+          "browserHeapBeforeBytes": 6380414,
+          "browserHeapAfterBytes": 6380414,
+          "browserHeapDeltaBytes": 0,
+          "longTasks": {
+            "count": 0,
+            "totalMs": 0,
+            "maxMs": 0
+          },
+          "parity": true
+        }
+      ],
+      "summary": [
+        {
+          "operation": "sort",
+          "regime": "typescript",
+          "p50WallMs": 5.300000011920929,
+          "p95WallMs": 5.600000008940697
+        },
+        {
+          "operation": "filter",
+          "regime": "typescript",
+          "p50WallMs": 0.19999998807907104,
+          "p95WallMs": 0.20000000298023224
+        },
+        {
+          "operation": "sort",
+          "regime": "new-worker",
+          "p50WallMs": 243.20000000298023,
+          "p95WallMs": 247.8999999910593
+        },
+        {
+          "operation": "filter",
+          "regime": "new-worker",
+          "p50WallMs": 115.20000000298023,
+          "p95WallMs": 117.80000001192093
+        },
+        {
+          "operation": "sort",
+          "regime": "reused-worker",
+          "p50WallMs": 166.59999999403954,
+          "p95WallMs": 169.70000000298023
+        },
+        {
+          "operation": "filter",
+          "regime": "reused-worker",
+          "p50WallMs": 42.29999999701977,
+          "p95WallMs": 42.80000001192093
+        }
+      ]
+    }
+  ]
+}

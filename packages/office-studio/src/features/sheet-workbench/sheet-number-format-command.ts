@@ -1,6 +1,6 @@
 import type { CellRange, CellScalar, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
-import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
+import type { ExcelSheetView } from '../../services/excelViewAdapter.ts';
 import { setSheetViewCellStyleProperties, sheetViewCellAt } from '../../services/excelViewAdapter.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties, type SheetStyleContext } from './sheet-style-inheritance.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'

@@ -61,6 +61,7 @@ test('actual Cartesian axis displayables and authored axis titles supply measure
 
 test('native filtered points and attached labels map raw indices to semantic points and source selectors after a display rename', () => {
   const value = render(authored('scatter', [['X', 'Original'], [1, 5], [2, null], [4, 8]], {
+    yAxis: { scaleType: 'linear', min: 0, max: 10 },
     options: { series: { 1: { name: 'Renamed display', point: { shape: 'circle', size: 16 }, label: { visible: true, position: 'top' } } } },
   }))
   try {

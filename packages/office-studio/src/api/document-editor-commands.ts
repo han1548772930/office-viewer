@@ -32,6 +32,8 @@ export interface DocumentEditorCommandRequest {
   inputGeneration?: number
 }
 export interface DocumentEditorCommandResult {
+  /** Explicit false distinguishes a cancelled command from an accepted no-op. */
+  accepted?: boolean
   changed: boolean
   selection: DocumentSelection
   inputChanged?: boolean
@@ -88,6 +90,8 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.reset-image-size': '重置图片尺寸',
   'doc.command.arrange-image': '调整图片层级',
   'doc.command.arrange-images': '调整多张图片层级',
+  'doc.command.align-images': '????',
+  'doc.command.transform-images': '????',
   'doc.command.batch-images': '批量编辑图片',
   'doc.command.insert-divider': '插入分隔线',
   'doc.command.horizontal-line': '插入分隔线',

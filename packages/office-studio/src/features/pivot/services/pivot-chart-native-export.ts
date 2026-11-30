@@ -81,8 +81,8 @@ export function workbookWithNativePivotCharts(workbook: WorkbookModel): Workbook
       }
     }
     const range = { startRow, endRow: startRow + recordCount, startCol, endCol: startCol + fieldCount - 1 }
-    helper.rowCount = Math.max(helper.rowCount, range.endRow + 1, owned ? report.outputRange!.endRow + 1 : 0)
-    helper.columnCount = Math.max(helper.columnCount, range.endCol + 1, owned ? report.outputRange!.endCol + 1 : 0)
+    helper.rowCount = Math.max(helper.rowCount ?? 1_048_576, range.endRow + 1, owned ? report.outputRange!.endRow + 1 : 0)
+    helper.columnCount = Math.max(helper.columnCount ?? 16_384, range.endCol + 1, owned ? report.outputRange!.endCol + 1 : 0)
     const owner = { helperSheetName: helperName, key, authorValueFields: chart.valueFields }
     return { ...chart, pivotTableId: reportId, valueFields: values, source: { sheetId: helperId, range, orientation: 'columns' },
       ...(owned ? { officeOwnedPivot: owner } : { officePivotProjection: owner }) }

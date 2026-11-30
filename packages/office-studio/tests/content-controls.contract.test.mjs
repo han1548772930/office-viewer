@@ -38,14 +38,14 @@ function createDocument(text = 'Hello World') {
 test('text content controls preserve their range and values through the public facade, undo, and redo', () => {
   const { studio, document } = createDocument()
   const control = document.addContentControl({ id: 'name', type: 'text', blockId: 'paragraph-1', startOffset: 6, endOffset: 11, title: 'Name', placeholder: 'Enter name' })
-  assert.deepEqual(control.getRange(), { blockId: 'paragraph-1', startOffset: 6, endOffset: 11 })
+  assertScalarRange(control.getRange(), { blockId: 'paragraph-1', startOffset: 6, endOffset: 11 })
   assert.equal(control.getText(), 'World')
   assert.equal(document.getContentControls().length, 1)
 
   control.setValue('Mira')
   assert.equal(document.getText(), 'Hello Mira')
   assert.equal(control.getText(), 'Mira')
-  assert.deepEqual(control.getRange(), { blockId: 'paragraph-1', startOffset: 6, endOffset: 10 })
+  assertScalarRange(control.getRange(), { blockId: 'paragraph-1', startOffset: 6, endOffset: 10 })
   assert.equal(document.undo(), true)
   assert.equal(document.getText(), 'Hello World')
   assert.equal(control.getText(), 'World')
@@ -80,7 +80,7 @@ test('a newly inserted empty text control materializes its placeholder in docume
   })
   assert.equal(document.getText(), 'Enter name')
   assert.equal(control.getText(), 'Enter name')
-  assert.deepEqual(control.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 10 })
+  assertScalarRange(control.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 10 })
   assert.equal(control.getInfo().value, 'Enter name')
   assert.equal(document.undo(), true)
   assert.equal(document.getText(), '')
@@ -110,11 +110,11 @@ test('repeating-section item duplication copies nested controls and deletion shi
   assert.ok(duplicatedItem)
   assert.equal(duplicatedItem.getInfo().parentId, section.id)
   assert.equal(document.getContentControls().some(control => control.getInfo().parentId === duplicatedItem.id), true)
-  assert.deepEqual(after.getRange(), { blockId: 'paragraph-1', startOffset: 3, endOffset: 4 })
+  assertScalarRange(after.getRange(), { blockId: 'paragraph-1', startOffset: 3, endOffset: 4 })
   assert.equal(duplicatedItem.deleteRepeatingItem(), true)
   assert.equal(document.getText(), 'ABC')
-  assert.deepEqual(section.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 1 })
-  assert.deepEqual(after.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 3 })
+  assertScalarRange(section.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 1 })
+  assertScalarRange(after.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 3 })
   studio.dispose()
 })
 
@@ -155,17 +155,32 @@ test('picture content control replacement inserts a persistent image block and u
   studio.dispose()
 })
 
+test('reuploading identical picture bytes retains the resource identity and creates no history', () => {
+  const { studio, document } = createDocument('Picture')
+  try {
+    const control = document.addContentControl({ id: 'same-picture', type: 'picture', blockId: 'paragraph-1', startOffset: 0, endOffset: 7 })
+    const image = { src: 'data:image/png;base64,AA==', mimeType: 'image/png', alt: 'Same', width: 40, height: 20, resourceId: 'first-upload' }
+    assert.equal(control.replacePicture(image), true)
+    const before = api.cloneModel(document.getModel()), history = studio.editor.history.units[document.id].undo.length
+    assert.equal(control.replacePicture({ ...image, resourceId: 'second-upload' }), false)
+    assert.deepEqual(document.getModel(), before); assert.equal(studio.editor.history.units[document.id].undo.length, history)
+    assert.equal(control.replacePicture({ ...image, resourceId: 'third-upload', width: 80 }), true)
+    assert.equal(control.getInfo().metadata.pictureImage.resourceId, 'first-upload')
+    assert.equal(control.getInfo().metadata.pictureImage.width, 80)
+  } finally { studio.dispose() }
+})
+
 test('ordinary text insertion moves content-control anchors and content locks reject edits atomically', () => {
   const { studio, document } = createDocument('ABCD')
   const control = document.addContentControl({ id: 'locked', type: 'text', blockId: 'paragraph-1', startOffset: 1, endOffset: 3, lock: 'contentLocked' })
-  assert.throws(() => document.insertText(2, 'x'), /content is locked/)
+  assert.throws(() => document.insertText(document.getSnapshot().body.dataStream.indexOf('C'), 'x'), /content is locked/)
   assert.equal(document.getText(), 'ABCD')
   assert.equal(control.getText(), 'BC')
 
   control.update({ lock: 'unlocked' })
   document.insertText(0, '!')
   assert.equal(document.getText(), '!ABCD')
-  assert.deepEqual(control.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 4 })
+  assertScalarRange(control.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 4 })
   assert.equal(control.getText(), 'BC')
   studio.dispose()
 })
@@ -174,7 +189,7 @@ test('checkboxes and date/list controls enforce type-specific values', () => {
   const { studio, document } = createDocument('___ 2026-01-01 A')
   const checkbox = document.addContentControl({ id: 'check', type: 'checkbox', blockId: 'paragraph-1', startOffset: 0, endOffset: 3 })
   assert.equal(document.getText(), '☐ 2026-01-01 A')
-  assert.deepEqual(checkbox.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 1 })
+  assertScalarRange(checkbox.getRange(), { blockId: 'paragraph-1', startOffset: 0, endOffset: 1 })
   checkbox.setChecked(true)
   assert.equal(checkbox.getInfo().checked, true)
   assert.equal(checkbox.getInfo().value, 'true')
@@ -254,3 +269,9 @@ test('adding a repeating section creates its initial item in the same undoable m
   assert.equal(document.getContentControls().filter(control => control.getType() === 'repeatingSectionItem').length, 1)
   studio.dispose()
 })
+
+function assertScalarRange(actual, expected) {
+  const { startNoteReferenceCount = 0, endNoteReferenceCount = 0, ...range } = actual
+  assert.equal(startNoteReferenceCount, 0); assert.equal(endNoteReferenceCount, 0)
+  assert.deepEqual(range, expected)
+}

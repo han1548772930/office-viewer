@@ -8,15 +8,13 @@ import { documentTableCellBorders, documentTableCellFill, documentTableCellMargi
 import { documentTableValuesFromTsv, documentTableTextMatrix, documentTableValuesToTsv } from '../model/document-table-text'
 import { documentTableCellContentContainers } from '../model/document-table-continuations'
 import { documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
-import { documentImageEntries } from '../images/document-image-model'
-import { documentShapePlaceholderIndex } from '../shapes/document-shape-anchors'
-import { documentShapePermissionTargets } from '../shapes/document-shape-permissions'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { permissionTargetsForImage, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { projectDocumentClipboardTextRanges, type DocumentClipboardTextSlice } from './document-clipboard-ranges'
 import { documentRichClipboardHtml } from './document-clipboard-payload'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { projectDocumentClipboardTokenSources } from './document-clipboard-source'
+import { documentDrawingClipboardData, documentDrawingClipboardPermissions } from './document-drawing-clipboard'
 
 export interface DocumentClipboardData { text: string; html?: string; files?: File[]; imageBlocks?: DocumentBlock[] }
 
@@ -24,14 +22,10 @@ export function isDocumentClipboardImageType(type: string): boolean {
   return /^image\/(?:png|jpeg|webp|bmp|x-ms-bmp)$/i.test(type)
 }
 export function documentShapeClipboardPermissions(model:DocumentModel,shapeId:string,context:DocumentPermissionContext):{copy:boolean;cut:boolean}{
-  const targets=documentShapePermissionTargets(model,shapeId),rules=model.permissionRules??[],copy=resolveDocumentPermission(rules,context,'view',targets).allowed&&resolveDocumentPermission(rules,context,'copy',targets).allowed
-  return {copy,cut:copy&&resolveDocumentPermission(rules,context,'edit',targets).allowed}
+  return documentDrawingClipboardPermissions(model, [{ kind: 'shape', id: shapeId }], context)
 }
 export function documentShapeClipboardData(model:DocumentModel,shapeId:string):DocumentClipboardData{
-  const shape=model.shapes?.find(shape=>shape.id===shapeId),point=documentShapePlaceholderIndex(model).get(shapeId)
-  if(!shape||!point)throw new RangeError('复制形状已删除。')
-  const paragraph=createParagraph();paragraph.runs=[cloneModel(point.run)];paragraph.style=cloneModel(point.paragraph.style)
-  return {text:shape.shapeData?.text?.text??shape.name??'',html:documentHtml({...model,blocks:[paragraph]})}
+  return documentDrawingClipboardData(model, [{ kind: 'shape', id: shapeId }])
 }
 export const DOCUMENT_PASTE_OPTIONS = [
   { value: 'source', label: '保留源格式' }, { value: 'destination', label: '匹配目标格式' }, { value: 'text', label: '仅保留文本' },
@@ -97,17 +91,7 @@ export function documentImageClipboardData(model: DocumentModel, imageId: string
 }
 export function documentImagesClipboardData(model: DocumentModel, imageIds: readonly string[]): DocumentClipboardData {
   if (!Array.isArray(imageIds) || !imageIds.length || imageIds.length > 1000 || new Set(imageIds).size !== imageIds.length) throw new TypeError('复制的图片选择无效。')
-  const entries = documentImageEntries(model), blocks: DocumentBlock[] = [], labels: string[] = []
-  for (const imageId of imageIds) {
-    const entry = entries.find(entry => entry.imageId === imageId)
-    if (!entry) throw new RangeError('复制的图片已不存在。')
-    const block = createParagraph()
-    block.style = cloneModel(entry.block.style)
-    const run = entry.inline ? cloneModel(entry.inline.run) : createRun('\uFFFC')
-    setDocumentImageAtom(run, entry.imageId, cloneModel(entry.image)); block.runs = [run]
-    blocks.push(block); labels.push(entry.image.alt)
-  }
-  return { text: labels.join('\n'), html: documentHtml({ ...model, blocks }) }
+  return documentDrawingClipboardData(model, imageIds.map(id => ({ kind: 'image', id })))
 }
 
 /** Crop compact anchors while materializing effective formatting at the new clipboard edges. */

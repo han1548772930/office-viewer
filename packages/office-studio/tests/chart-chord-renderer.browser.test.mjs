@@ -48,7 +48,7 @@ window.chordRendererFixture = { renderer, size, model, nodePoint, texts, chartEC
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-chord-renderer.browser.test'), configFile: false, root: process.cwd(),
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-chord-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -93,8 +93,8 @@ test('Chord hover replaces only content, caches repeated hits and restores the e
       unchanged: authored === JSON.stringify(chart) && scene === JSON.stringify(runtime.scene),
       contentOnly: patches.length === 2 && patches.every(patch => Object.keys(patch).join() === 'graphic'
         && patch.graphic.elements.length === 1 && patch.graphic.elements[0].id === runtime.groupId
-        && patch.graphic.elements[0].$action === 'replace'),
-      restored: JSON.stringify(patches.at(-1).graphic.elements[0].children) === JSON.stringify(baseChildren),
+        && patch.graphic.elements[0].$action === 'merge'),
+      restored: JSON.stringify(patches.at(-1).graphic.elements[0].children, (key, value) => key === '$action' ? undefined : value) === JSON.stringify(baseChildren),
       chrome: JSON.stringify(chrome) === JSON.stringify(instance.getOption().graphic[0].elements.filter(element => element.id !== runtime.groupId).map(element => element.id)),
       stripped: !Object.hasOwn(instance.getOption(), 'officeChartPointer'),
       noLegend: instance.getOption().legend === undefined || instance.getOption().legend.length === 0 }

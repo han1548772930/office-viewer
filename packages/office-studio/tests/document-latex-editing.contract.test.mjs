@@ -48,7 +48,7 @@ test('astral characters remain complete text atoms with UTF-16 error locations',
   const tree = parseLatexFormula('😀^2')
   assert.equal(tree.base.value, '😀')
   assert.throws(() => parseLatexFormula('😀 + \\bad'), error => error instanceof LatexFormulaError && error.offset === 5)
-  assert.ok(layoutLatexFormula('😀^2', { measure }).math.vector.mathml.includes('😀'))
+  assert.match(layoutLatexFormula('😀^2', { measure }).math.vector.mathml, /😀|&#x1F600;/i)
 })
 
 test('inline insertion inherits selected character marks and explicit pending marks without inheriting formula provenance', () => {
@@ -104,9 +104,10 @@ test('content locks, field locks and target permissions reject formula mutations
     const model = withBlocks([mathParagraph('p')]), item = getLatexFormulas(model)[0], selection = select('p', 0, 1)
     if (lock === 'content') createDocumentContentControl(model, { id: 'locked', type: 'richText', blockId: 'p', startOffset: 0, endOffset: 1, lock: 'contentLocked' })
     if (lock === 'field') model.blocks[0].metadata.documentTextFields = { version: 1, fields: [{ id: 'locked', field: 'UNKNOWN', startOffset: 0, endOffset: 1, locked: true }] }
-    if (lock === 'permission') model.permissionRules = [{ id: 'denied', scope: 'entity', targetId: 'p', action: 'edit', userIds: ['editor'], effect: 'deny' }]
+    if (lock === 'permission') model.permissionRules = [{ id: 'denied', scope: 'paragraph', targetId: 'p', action: 'edit', userIds: ['editor'], effect: 'deny' }]
     const before = copy(model)
-    assert.equal(documentLatexSelectionState(model, selection, permission).available, false)
+    assert.equal(documentLatexSelectionState(model, selection, permission).available, false, lock)
+    assert.equal(documentLatexSelectionState(model, select('p', 0), permission).available, false, `caret before ${lock}-locked formula`)
     assert.throws(() => executeDocumentCommand(model, selection, { id: 'doc.command.update-latex-formula', rangeId: item.rangeId, latex: 'y' }, permission))
     assert.deepEqual(model, before)
   }
@@ -116,7 +117,7 @@ test('inline and block insertion remap adjacent control, field and comment ancho
   for (const mode of ['inline', 'block']) {
     const block = paragraph('p', 'abcdef'), model = withBlocks([block])
     createDocumentContentControl(model, { id: 'after', type: 'text', blockId: 'p', startOffset: 4, endOffset: 6 })
-    block.metadata.documentTextFields = { version: 1, fields: [{ id: 'after-field', field: 'UNKNOWN', startOffset: 4, endOffset: 6 }] }
+    model.blocks[0].metadata.documentTextFields = { version: 1, fields: [{ id: 'after-field', field: 'UNKNOWN', startOffset: 4, endOffset: 6 }] }
     model.comments = { c: { id: 'c', unitId: model.id, anchor: [{ blockId: 'p', startOffset: 4, endOffset: 6 }], messages: [] } }
     insertLatexFormula(model, select('p', 1, 3), 'x', mode)
     const target = mode === 'inline' ? model.blocks[0] : model.blocks.at(-1), expected = mode === 'inline' ? 3 : 1

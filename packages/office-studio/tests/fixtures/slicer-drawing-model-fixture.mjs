@@ -30,7 +30,10 @@ export function slicerDrawingWorkbook({ id = 'slicer-drawing-book', affine = tru
     [`${2024 + Math.floor(index / 12)}-${String(index % 12 + 1).padStart(2, '0')}-15`, (index + 1) * 10])]
     : [['Date', 'Amount'], ['2026-01-15', 10], ['2026-02-03', 20], ['2026-03-02', 30]]
   for (const [row, values] of dateRows.entries()) {
-    values.forEach((value, col) => { dates.cells[row + ':' + col] = createCell(row, col, value) })
+    values.forEach((value, col) => {
+      const cell = dates.cells[row + ':' + col] = createCell(row, col, value)
+      if (row > 0 && col === 0) cell.dataType = 'date'
+    })
   }
   workbook.sheets.push(dates)
   const pivot = createPivotTable(workbook, { unitId: id, subUnitId: 'dates', sheetName: 'Dates',
@@ -57,6 +60,6 @@ export function slicerDrawingControls(workbook) {
   return (workbook.slicers ?? []).map(model => ({ model, items: getSlicerItems(workbook, model) }))
 }
 export function slicerDrawingAuthor(model) {
-  const { position, size, layout, drawing, drawingGeometry, revision, ...author } = structuredClone(model)
+  const { position, size, layout, drawing, drawingGeometry, revision, ...author } = JSON.parse(JSON.stringify(model))
   return { ...author, size, anchorType: drawing?.anchorType, keepRatio: drawing?.keepRatio, zIndex: drawing?.zIndex }
 }

@@ -9,7 +9,6 @@ use office_io_common::{
         GLOSSARY_CONTENT_TYPE, GLOSSARY_RELATIONSHIP, WORD_NAMESPACE, validate_glossary_part,
     },
     document_custom_xml as opc, document_drawing_package as native,
-    document_table_source::TABLE_SOURCE_NAMESPACE,
 };
 use serde_json::Value;
 
@@ -279,9 +278,9 @@ fn author_entry(
         .as_array()
         .ok_or_else(|| ExportError::invalid("Word glossary entry has no content"))?;
     let contents = context.blocks(blocks, None)?;
-    let namespaces = CONTENT_NAMESPACES.replace(WORD_NAMESPACE, word_namespace);
+    let namespaces = CONTENT_NAMESPACES.replace(WORD_NAMESPACE, word_namespace).replace("Ignorable=\"ov officeNote\"", "Ignorable=\"ov officeNote w14 w15\"");
     let xml = format!(
-        r#"<w:docPart {namespaces} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:ov="{TABLE_SOURCE_NAMESPACE}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" mc:Ignorable="ov w14 w15"><w:docPartPr><w:name w:val="{name}"/><w:category><w:name w:val="{category}"/><w:gallery w:val="{gallery}"/></w:category></w:docPartPr><w:docPartBody>{contents}</w:docPartBody></w:docPart>"#
+        r#"<w:docPart {namespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:docPartPr><w:name w:val="{name}"/><w:category><w:name w:val="{category}"/><w:gallery w:val="{gallery}"/></w:category></w:docPartPr><w:docPartBody>{contents}</w:docPartBody></w:docPart>"#
     );
     native_xml::parse(&xml).map_err(ExportError::invalid)
 }

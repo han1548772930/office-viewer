@@ -101,7 +101,7 @@ test('deleting a target detaches surviving connectors in the same transaction an
 test('an incoming connector route outside its saved frame cannot bypass a protected range', t => {
   const model = sheetShapeWorkbook(), sheet = model.sheets[0]
   sheet.shapes[2].shapeData.connector.route = [{ x: 1700, y: 700 }]
-  sheet.rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'route-protected', permissionId: 'route-protected', editState: 'onlyMe', viewState: 'othersCanView' }, [{ startRow: 20, endRow: 50, startCol: 18, endCol: 30 }], 'peer')]
+  sheet.rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'route-protected', permissionId: 'route-protected', editState: 'onlyMe', viewState: 'othersCanView' }, [{ startRow: 20, endRow: 50, startCol: 15, endCol: 30 }], 'peer')]
   const f = studioFixture(t, model), before = json(f.model()), count = f.count()
   assert.throws(() => f.shape('first').setAbsolutePosition(90, 90), /权限|保护/)
   assert.deepEqual(json(f.model()), before); assert.equal(f.count(), count)
@@ -110,7 +110,7 @@ test('an incoming connector route outside its saved frame cannot bypass a protec
 test('shared drawing removal also checks the connector route before committing', t => {
   const model = sheetShapeWorkbook(), sheet = model.sheets[0]
   sheet.shapes[2].shapeData.connector.route = [{ x: 1700, y: 700 }]
-  sheet.rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'route-protected', permissionId: 'route-protected', editState: 'onlyMe', viewState: 'othersCanView' }, [{ startRow: 20, endRow: 50, startCol: 18, endCol: 30 }], 'peer')]
+  sheet.rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'route-protected', permissionId: 'route-protected', editState: 'onlyMe', viewState: 'othersCanView' }, [{ startRow: 20, endRow: 50, startCol: 15, endCol: 30 }], 'peer')]
   const f = studioFixture(t, model), before = json(f.model()), count = f.count()
   assert.throws(() => f.studio.executeCommandSync(SHEET_DRAWING_GROUP_COMMAND_IDS.remove, { unitId: model.id, sheetId: 'data', selection: [shapeRef('first')] }), /权限|保护/)
   assert.deepEqual(json(f.model()), before); assert.equal(f.count(), count)

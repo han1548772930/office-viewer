@@ -157,7 +157,10 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
     if (future && future.at <= start + EPSILON) { flow.advanceToPage(future.page); continued = start > EPSILON; continue }
     if (future) room = Math.min(room, future.at - start)
     const header = measurement.headerHeight
-    const fullRoom = flow.column.height
+    // A continuous section may start in a short remainder of the current page.
+    // Row indivisibility is bounded by the full destination page, so a fitting
+    // row can move there instead of being treated as an oversized row.
+    const fullRoom = flow.fullPageContentHeight
     // Oversized headers or large objects keep their full source content. Skip
     // the derived repeat when it would leave no space for the next object.
     const unsplit = measurement.indivisible.filter(interval => interval.kind === 'row' && interval.start <= start + EPSILON
@@ -167,7 +170,7 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
       && header + required <= fullRoom + EPSILON && header < room - EPSILON
     let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0))
     if (end <= start + EPSILON) {
-      const fresh = flow.cursor <= flow.column.y + EPSILON
+      const fresh = flow.atFullColumnStart
       if (!fresh) { flow.nextColumn(); continued = true; continue }
       // A single glyph line larger than the physical page cannot be broken
       // without changing its text/size. Use the same one-time overflow rule

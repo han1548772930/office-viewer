@@ -11,7 +11,7 @@ import { sheetClipboardCapabilities, sheetClipboardCommandCapability, type Sheet
 import { normalizeSheetClipboardContentAliases } from '../../features/sheet-workbench/sheet-clipboard-input.ts'
 import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
 import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditable, cloneSheetClipboardWorkbookResources,
-  createSheetClipboardPastePlan, resolveSheetClipboardCommand, sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
+  createSheetClipboardPastePlan, equivalentSheetClipboardWorkbooks, resolveSheetClipboardCommand, sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
 import type { SheetClipboardCommandInput, SheetClipboardCopyResult, SheetClipboardLocation, SheetClipboardPasteResult,
   SheetClipboardSnapshot, SheetClipboardWorkbookResources } from '../../features/sheet-workbench/sheet-clipboard-types.ts'
 import type { SheetPasteMode } from '../../features/sheet-workbench/sheet-paste.ts'
@@ -384,7 +384,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     applySheetClipboardPastePlan(model, plan)
     if (recent) assertSheetClipboardWorkbookChangesEditable(host.model, model, context.userId())
     // Optional paste can restore the original content even when its new plan changes no original cell.
-    const result = { ...plan.result, changed: JSON.stringify(model) !== JSON.stringify(host.model) }
+    const result = { ...plan.result, changed: !equivalentSheetClipboardWorkbooks(host.model, model) }
     if (!result.changed) {
       if (recent && host.current() && task === requestNumber) standaloneRecent.value = { ...recent, ranges: cloneModel(result.ranges), mode }
       if (host.current() && task === requestNumber) clipboardStore().consumeCut(snapshot.id)
@@ -486,7 +486,12 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     pendingRead = undefined; standaloneRecent.value = undefined
     const studio = context.studio(), view = context.workbook(), unitId = view.id, sheetId = context.sheetId()
     try {
-      if (studio && unitId) return studio.executeCommandSync<SheetClipboardCommandInput, boolean>('sheet.operation.cancel-copy', { unitId, sheetId })
+      if (studio && unitId) {
+        const accepted = studio.executeCommandSync<SheetClipboardCommandInput, boolean>('sheet.operation.cancel-copy', { unitId, sheetId })
+        if (!accepted && task === requestNumber && context.active() && context.studio() === studio
+          && context.workbook() === view && context.sheetId() === sheetId) context.notify({ type: 'error', message: '取消复制未能完成。' })
+        return accepted
+      }
       clipboardStore().cancelCopyMark()
       return true
     } catch (error) {

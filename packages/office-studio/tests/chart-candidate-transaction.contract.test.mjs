@@ -36,7 +36,7 @@ function transport() {
       pending.promise.then(cleanup, cleanup)
       const call = { task, options, complete(negative = false) {
         pending.resolve({ output: { kind: 'chartStatistics',
-          values: new Float64Array(negative ? [0, -1, -1, 0, 0, 1, 1, 0] : [0, 1, 1, 2, 2, 3, 3, 0]),
+          values: new Float64Array(negative ? [0, -1, 0, 0.5, 0.5, 1, 1, 0] : [0, 1, 2, 2.5, 2.5, 3, 3, 0]),
           indices: new Uint32Array([0, 2, 1, 1, 1, 1, 2, 1]),
           segments: [{ kind: 'histogram', jobIndex: 0, field: 1, seriesPosition: 0, slot: 0,
             valueOffset: 0, valueLength: 8, indexOffset: 0, indexLength: 8, validSampleCount: 5, available: true }] } })
@@ -66,7 +66,7 @@ test('date chart update publishes once after final statistics and belongs to ord
     assert.equal(chart.getInfo().title, 'Published')
     assert.equal(studio.getWorkbookRevision(id), before)
     assert.equal(events.length, 0)
-    call.complete(); assert.equal(await update, true)
+    call.complete(); assert.equal(await update, chart)
     assert.equal(chart.getInfo().title, 'Validated')
     assert.equal(studio.getWorkbookRevision(id), before + 1)
     assert.equal(events.length, 1)

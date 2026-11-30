@@ -27,22 +27,20 @@ export function originalSyncPath(path: SyncPath, moves: readonly Extract<SyncMut
 /** Rebase locations in transaction order. A losing first move must also change
  * the locations used by later moves and edits of that same author. */
 export function transformSyncMoveSequence(incoming: readonly SyncMutation[], remote: Extract<SyncMutation, { kind: 'move' }>, localLater: boolean): SyncMutation[] {
-  const originalMoves: Extract<SyncMutation, { kind: 'move' }>[] = []
-  const acceptedMoves: Extract<SyncMutation, { kind: 'move' }>[] = []
-  const result: SyncMutation[] = [], remoteSource = syncMoveSource(remote)
-  const locate = (path: SyncPath): SyncPath => acceptedMoves.reduce((current, move) => relocateSyncPath(current, move),
-    relocateSyncPath(originalSyncPath(path, originalMoves), remote))
-  for (const original of incoming) {
-    let item: SyncMutation = { ...original, path: locate(original.path) }
-    if (original.kind === 'move') item = { ...original, path: item.path, fromPath: locate(original.fromPath ?? original.path) }
-    const sameAuthor = original.kind === 'move' && syncSamePath(originalSyncPath(syncMoveSource(original), originalMoves), remoteSource)
-    const changes = sameAuthor ? localLater ? [item] : [] : transformSyncStructure(item, remote, localLater) ?? [item]
+  let current: Extract<SyncMutation, { kind: 'move' }> | undefined = remote
+  const result: SyncMutation[] = []
+  for (const mutation of incoming) {
+    if (!current) { result.push(mutation); continue }
+    const samePlacement: boolean = mutation.kind === 'move' && syncSamePath(syncMoveSource(mutation), syncMoveSource(current))
+      && syncSamePath(mutation.path, current.path) && (mutation.beforeId ?? null) === (current.beforeId ?? null)
+    const changes = transformSyncStructure(mutation, current, localLater) ?? [mutation]
+    const reverse: SyncMutation[] = samePlacement ? [] : transformSyncStructure(current, mutation, !localLater) ?? [current]
     result.push(...changes)
-    for (const change of changes) if (change.kind === 'move') acceptedMoves.push(change)
-    if (original.kind === 'move') originalMoves.push(original)
+    current = reverse.find((item): item is Extract<SyncMutation, { kind: 'move' }> => item.kind === 'move')
   }
   return result
 }
+
 export function readSyncValue(model: SyncValue, path: SyncPath): SyncValue | undefined {
   let value: SyncValue | undefined = model
   for (const part of path) {
@@ -77,10 +75,10 @@ export function transformSyncStructure(mutation: SyncMutation, remote: SyncMutat
       return [{ kind: 'remove', path: target }, mutation]
     }
     let result: SyncMutation = { ...mutation, path: relocateSyncPath(mutation.path, remote) }
-    if (result.kind === 'move') result = { ...result, fromPath: relocateSyncPath(mutation.fromPath ?? mutation.path, remote) }
+    if (result.kind === 'move') result = { ...result, fromPath: relocateSyncPath(result.fromPath ?? mutation.path, remote) }
     if ((result.kind === 'insert' || result.kind === 'move') && syncSamePath(result.path, origin) && result.beforeId === remote.id) {
       const beforeId = remote.nextId ?? null
-      if (result.kind === 'move' && beforeId === result.id) conflict('并发移动形成相交的顺序约束，请在当前版本中合并。')
+      if (result.kind === 'move' && beforeId === result.id) return []
       result = { ...result, beforeId }
     }
     if ((result.kind === 'insert' || result.kind === 'move') && syncSamePath(result.path, remote.path)

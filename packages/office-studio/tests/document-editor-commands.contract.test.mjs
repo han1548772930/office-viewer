@@ -17,12 +17,12 @@ beforeAll(async () => {
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(async () => { await server?.close() })
 
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const point = (blockId, offset = 0, coordinates = {}) => ({ blockId, offset, ...coordinates })
 const selection = (anchor, focus = anchor) => ({ anchor, focus })
 function paragraph(id, text) { return { ...documentModel.createParagraph(text), id } }
 function openDocument(blocks, extra = {}) {
-  const model = { ...domain.createBlankDocument(), id: 'custom-doc-id', blocks, ...extra, modified: false }
+  const model = extra.body ? extra : { ...domain.createBlankDocument(), id: 'custom-doc-id', blocks, ...extra, modified: false }
   const studio = new OfficeStudio({ document: model, currentUserId: 'editor' })
   studios.add(studio)
   studio.activateDocument(model.id)
@@ -55,11 +55,11 @@ test('editor formatting uses one public command and one document history entry, 
   assert.deepEqual(history(studio, document.id), { undo: 0, redo: 1, dirty: false })
   assert.equal(document.redo(), true)
   const saved = document.save()
-  assert.equal(saved.modified, false)
+  assert.equal(document.getModel().modified, false)
   assert.equal(studio.editor.history.isDirty(document.id), false)
   const reopened = new OfficeStudio({ document: copy(saved) })
   studios.add(reopened)
-  assert.deepEqual(new FDocument(reopened, saved.id).getModel().blocks, saved.blocks)
+  assert.deepEqual(JSON.parse(JSON.stringify(new FDocument(reopened, saved.id).getSnapshot().body)), JSON.parse(JSON.stringify(saved.body)))
 })
 
 test('empty edits, edge deletion and current formatting remain no-ops without generating history or changing run ids', () => {
@@ -74,7 +74,7 @@ test('empty edits, edge deletion and current formatting remain no-ops without ge
     [{ id: 'doc.command.format-text', patch: { bold: false } }, selection(point('first', 0), point('first', 3))],
     [{ id: 'doc.command.format-paragraph', patch: { align: 'left' } }, selection(point('first', 1))],
   ]) {
-    assert.equal(document.executeCommand(command, range).changed, false)
+    assert.equal(document.executeCommand(command, range).changed, false, JSON.stringify({command,before:original,after:document.getModel()}))
     assert.deepEqual(document.getModel(), original)
     assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
   }
@@ -104,7 +104,7 @@ test('the fixed special-character registration keeps its public events while sha
   assert.deepEqual(document.getModel(), original)
   assert.equal(document.redo(), true)
   const saved = document.save(), reopened = openDocument(saved.blocks, saved)
-  assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.document.getSnapshot().body)), JSON.parse(JSON.stringify(saved.body)))
 })
 
 test('flat special-character values replace the active range while empty, canceled, stale and locked requests preserve history', () => {
@@ -116,7 +116,7 @@ test('flat special-character values replace the active range while empty, cancel
   assert.throws(() => studio.executeCommandSync(id, { value: 1 }), TypeError)
   assert.throws(() => studio.executeCommandSync(id, { unitId: document.id, command: { id: 'doc.command.format-text', patch: { bold: true } }, selection: range, value: '©' }), TypeError)
   const canceled = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === id) event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: '©' }, range, id), /canceled/)
+  assert.equal(document.executeCommand({ id: 'doc.command.insert-text', text: '©' }, range, id).changed, false)
   canceled.dispose()
   const moved = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === id) document.setInputSelection(selection(point('first', 4))) })
   assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: '©' }, range, id), /输入选区已更改/)
@@ -166,7 +166,12 @@ test('public clear uses the document defaults, one history transaction, stable r
   const saved = document.save(), reopened = new OfficeStudio({ document: copy(saved) })
   studios.add(reopened)
   const reopenedDocument = new FDocument(reopened, saved.id)
-  assert.deepEqual(reopenedDocument.getModel().defaultStyle, defaults)
+  const reopenedStyle = reopenedDocument.getSnapshot().documentStyle
+  assert.deepEqual(reopenedStyle.textStyle, saved.documentStyle.textStyle)
+  assert.deepEqual(reopenedStyle.defaultParagraphStyle, saved.documentStyle.defaultParagraphStyle)
+  const persistedDefaults = reopenedDocument.getModel().defaultStyle
+  for (const [key, value] of Object.entries(defaults.text)) assert.equal(persistedDefaults.text[key], value)
+  for (const [key, value] of Object.entries(defaults.paragraph)) assert.equal(persistedDefaults.paragraph[key], value)
   assert.equal(reopenedDocument.executeCommand({ id: 'doc.command.clear-formatting' }, result.selection).changed, false)
   assert.deepEqual(history(reopened, saved.id), { undo: 0, redo: 0, dirty: false })
   const insertion = document.executeCommand({ id: 'doc.command.insert-text', text: 'new' }, result.selection)
@@ -180,7 +185,7 @@ test('public clear cancellation, permission rejection and outside-word content l
   const { studio, document } = openDocument([block])
   const range = selection(point('formatted', 0), point('formatted', 4)), original = copy(document.getModel())
   const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.command.clear-formatting') event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.clear-formatting' }, range), /canceled/)
+  assert.equal(document.executeCommand({ id: 'doc.command.clear-formatting' }, range).changed, false)
   cancel.dispose()
   assert.deepEqual(document.getModel(), original); assert.deepEqual(history(studio, document.id), { undo: 0, redo: 0, dirty: false })
   for (const denied of ['paragraph', 'content-control']) {
@@ -216,7 +221,7 @@ test('cancellation and malformed or stale selections do not publish a partial do
   let executed = 0
   studio.events.addEvent('CommandExecuted', () => executed++)
   const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: 'x' }, selection(point('first', 1))), /canceled/)
+  assert.equal(document.executeCommand({ id: 'doc.command.insert-text', text: 'x' }, selection(point('first', 1))).changed, false)
   cancellation.dispose()
   for (const invalid of [point('first', -1), point('first', 0.5), point('missing', 0), point('first', 0, { row: 0 }), point('first', 0, { col: 0 })]) {
     assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: 'x' }, selection(invalid)))
@@ -289,7 +294,7 @@ test('flat special-character insertion uses the active table cell and retains it
   assert.deepEqual(document.getModel(), original)
   assert.equal(document.redo(), true)
   const saved = document.save(), reopened = openDocument(saved.blocks, saved)
-  assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.document.getSnapshot().body)), JSON.parse(JSON.stringify(saved.body)))
 })
 
 test('table navigation returns its new logical caret without a content history entry and rejects stale cell paragraphs', () => {

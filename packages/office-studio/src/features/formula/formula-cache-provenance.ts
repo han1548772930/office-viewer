@@ -10,7 +10,7 @@ export const FORMULA_DERIVED_METADATA_KEYS = ['formulaError', 'formulaSpill', 'f
 export interface FormulaCellCacheSource {
   formula: string | null
   value: CellScalar
-  dataType: string
+  dataType?: string
   cachedDataType?: string | null
   metadata?: Record<string, unknown>
 }

@@ -5,10 +5,11 @@ import { blockAtPoint, createParagraph, createRun, documentId, orderedSelection,
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentRunStyleAt, splitDocumentRunRange } from '../model/document-run-range'
 import { isDocumentTextBoundary, remapDocumentStoryFieldRuns } from '../model/document-story'
-import { documentFieldLocked, documentFieldRetainsNestedFields, documentTextFieldParagraphs, documentTextFieldRangeContainsNested, documentTextFieldRangeIntersects, documentTextFieldRanges, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit, type DocumentTextField, type DocumentTextFieldParagraph, type DocumentTextFieldRange } from '../model/document-text-fields'
+import { documentFieldLocked, documentFieldRetainsNestedFields, documentTextFieldParagraphs, documentTextFieldRangeContainsNested, documentTextFieldRangeIntersects, documentTextFieldRanges, documentTextFieldRangesForMutation, documentTextFields, setDocumentTextFields, transformDocumentTextFieldsForBlockEdit, type DocumentTextField, type DocumentTextFieldParagraph, type DocumentTextFieldRange } from '../model/document-text-fields'
 import { transformContentControlsForBlockEdit, validateDocumentContentControlRanges } from '../services/content-controls'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/document-comment-anchors'
 import { applyDocumentTocMutation, prepareDocumentTocBlockMutation, reconcileDocumentTocFieldParents, type DocumentTocMutationPlan } from './document-toc-edit'
+import { isolateDocumentTocResult } from './document-toc-partial-range'
 export { applyDocumentTocMutation, type DocumentTocMutationPlan } from './document-toc-edit'
 
 export type DocumentTocFormat = 'fromTemplate' | 'classic' | 'modern' | 'simple'
@@ -19,6 +20,10 @@ export interface DocumentTocOptions {
   levels: number
   /** Native TOC \\o ranges can start above outline level one. */
   minimumLevel?: number
+  /** Native TOC \\n can suppress individual outline levels. */
+  hiddenPageNumberLevels?: number[]
+  /** Native TOC \\p literal separator, retained when the result is rebuilt. */
+  pageNumberSeparator?: string
   showPageNumbers: boolean
   rightAlignPageNumbers: boolean
   tabLeader: DocumentTocTabLeader
@@ -49,6 +54,7 @@ export interface DocumentNativeTocMetadata {
   hyperlinks: boolean
   fullUpdateUnavailableReason?: string
   pageUpdateUnavailableReason?: string
+  pageHeadingIds?: Record<string, string>
 }
 
 export interface DocumentTocMetadata {
@@ -72,12 +78,20 @@ function normalizeTocOptions(options: Partial<DocumentTocOptions>): DocumentTocO
   return {
     levels: typeof options.levels === 'number' && Number.isFinite(options.levels) ? Math.min(9, Math.max(minimumLevel, Math.trunc(options.levels))) : Math.max(minimumLevel, 3),
     ...(minimumLevel > 1 ? { minimumLevel } : {}),
+    ...(options.hiddenPageNumberLevels?.length ? { hiddenPageNumberLevels: [...new Set(options.hiddenPageNumberLevels)].filter(level => Number.isInteger(level) && level >= 1 && level <= 9).sort((a, b) => a - b) } : {}),
+    ...(typeof options.pageNumberSeparator === 'string' ? { pageNumberSeparator: options.pageNumberSeparator } : {}),
     showPageNumbers,
     rightAlignPageNumbers: showPageNumbers && (options.rightAlignPageNumbers ?? true),
     tabLeader: options.tabLeader === 'none' || options.tabLeader === 'dashes' || options.tabLeader === 'underline' ? options.tabLeader : 'dots',
     format: options.format === 'classic' || options.format === 'modern' || options.format === 'simple' ? options.format : 'fromTemplate',
   }
 }
+
+export function documentTocShowsPageNumber(options: DocumentTocOptions, level: number): boolean {
+  return options.showPageNumbers && !options.hiddenPageNumberLevels?.includes(level)
+}
+
+const tocSeparator = (options: DocumentTocOptions) => options.rightAlignPageNumbers ? '\t' : options.pageNumberSeparator ?? ' '
 
 function tocMetadata(block: DocumentBlock): DocumentTocMetadata | undefined {
   const value = block.metadata[TOC_METADATA_KEY]
@@ -89,15 +103,18 @@ function tocMetadata(block: DocumentBlock): DocumentTocMetadata | undefined {
 }
 
 function displayText(heading: DocumentTocHeading, options: DocumentTocOptions, pageNumber: number | undefined): string {
-  if (!options.showPageNumbers || pageNumber == null) return heading.text
-  return options.rightAlignPageNumbers ? `${heading.text}\t${pageNumber}` : `${heading.text} ${pageNumber}`
+  if (!documentTocShowsPageNumber(options, heading.level) || pageNumber == null) return heading.text
+  return `${heading.text}${tocSeparator(options)}${pageNumber}`
 }
 
 export function buildDocumentTocInstruction(options: DocumentTocOptions): string {
   const normalized = normalizeTocOptions(options)
   return `TOC ${[`\\o "${normalized.minimumLevel ?? 1}-${normalized.levels}"`, '\\h', '\\z', '\\u',
     ...(!normalized.showPageNumbers ? ['\\n'] : []),
-    ...(normalized.showPageNumbers && !normalized.rightAlignPageNumbers ? ['\\p " "'] : [])].join(' ')}`
+    ...(normalized.showPageNumbers && normalized.hiddenPageNumberLevels?.length
+      ? normalized.hiddenPageNumberLevels.map(level => `\\n "${level}-${level}"`) : []),
+    ...(normalized.showPageNumbers && !normalized.rightAlignPageNumbers
+      ? [`\\p "${(normalized.pageNumberSeparator ?? ' ').replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`] : [])].join(' ')}`
 }
 
 function pageReferenceInstruction(headingId: string): string {
@@ -115,7 +132,7 @@ function pageFieldWithParent(field: DocumentTextField, parentFieldId: string): D
 /** Generated results belong to the final restored TOC, including an outside owner. */
 function assignGeneratedTocPageParents(model: DocumentModel, pageIds: ReadonlySet<string>, outerIds?: ReadonlySet<string>): void {
   if (!pageIds.size) return
-  const ranges = documentTextFieldRanges(model)
+  const ranges = documentTextFieldRangesForMutation(model)
   const outers = ranges.filter(range => range.field.field.toUpperCase() === 'TOC' && (!outerIds || outerIds.has(range.field.id)))
   for (const page of ranges.filter(range => pageIds.has(range.field.id))) {
     const parent = outers.filter(range => range.absoluteStart <= page.absoluteStart && range.absoluteEnd >= page.absoluteEnd)
@@ -230,7 +247,7 @@ export function buildDocumentTocBlocks(
     ? [createTocBlock(tocId, 'title', titleText, options, { titleText }, oldTitleBlock?.id)]
     : []
   const entries = headings.map((heading) => {
-    const pageNumber = pageNumbers[heading.id]
+    const pageNumber = documentTocShowsPageNumber(options, heading.level) ? pageNumbers[heading.id] : undefined
     return createTocBlock(tocId, 'entry', displayText(heading, options, pageNumber), options, {
       headingId: heading.id,
       headingText: heading.text,
@@ -311,8 +328,7 @@ export function documentTocActionUnavailableReason(
   for (const metadata of blocks.map(tocMetadata)) {
     if (!metadata?.native) continue
     const source = outer.find(range => range.field.id === metadata.native!.fieldId)
-    if (!source || source.block.id !== blocks[0]!.id || source.endParagraph.block.id !== blocks.at(-1)!.id
-      || source.field.startOffset !== 0 || source.field.endOffset !== source.endParagraph.text.length) return '原生目录的字段范围已改变，请重新解析目录后再操作。'
+    if (!source || source.block.id !== blocks[0]!.id || source.endParagraph.block.id !== blocks.at(-1)!.id) return '原生目录的字段范围已改变，请重新解析目录后再操作。'
     if (action !== 'delete' && metadata.native.instruction !== undefined && metadata.native.instruction !== (source.field.instruction ?? '')) return '原生目录指令已改变，请重新解析选项和标题目标后再更新。'
   }
   if (action !== 'delete' && outer.some(range => documentFieldRetainsNestedFields(range.field))) return '原生目录的相对嵌套字段范围尚未转换，当前不能安全更新。'
@@ -322,7 +338,6 @@ export function documentTocActionUnavailableReason(
   const last = paragraphs.find(paragraph => paragraph.block.id === blocks.at(-1)!.id)
   if (first && last && documentTextFieldRanges(model).some(range => documentFieldLocked(range.field)
     && (documentTextFieldRangeIntersects(range, first.absoluteStart, last.absoluteEnd) || ids.has(range.block.id)))) return '目录结果中包含锁定字段。'
-  if (tocRetainsPartialNativeResult(blocks, outer)) return '原生目录结果只占部分段落，该范围的结构变更尚未接入。'
   if (blocks.some(block => block.metadata.nativeFieldSource !== undefined)) return '原生目录来源尚未映射为可安全重建的字段范围。'
   if (blocks.some(block => block.runs.some(run => run.metadata?.note || run.metadata?.noteReference))) return '目录中的脚注或尾注引用尚未接入目录结构事务。'
   if (action === 'delete') return undefined
@@ -333,7 +348,7 @@ export function documentTocActionUnavailableReason(
   if (!options) return '目录选项已缺失，请重新定位目录。'
   const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel)
   if (!headings.length) return '没有可加入目录的标题。'
-  if (options.showPageNumbers && headings.some(heading => !Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1)) return '部分标题的布局页码尚未就绪。'
+  if (headings.some(heading => documentTocShowsPageNumber(options, heading.level) && (!Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1))) return '部分标题的布局页码尚未就绪。'
   return undefined
 }
 
@@ -348,6 +363,8 @@ export function prepareDocumentTocFullUpdate(
   const blocks = model.blocks.filter(block => tocMetadata(block)?.id === tocId)
   if (!blocks.length) return undefined
   if (documentTocActionUnavailableReason(model, tocId, 'all', pageNumbers)) return undefined
+  const isolated = isolateDocumentTocResult(model, tocId, selection, timestamp)
+  if (isolated) return prepareDocumentTocFullUpdate(isolated.model, tocId, pageNumbers, isolated.selection, timestamp)
   const outerFields = tocOuterFields(model, blocks)
   if (outerFields.some(range => documentFieldLocked(range.field) || documentFieldRetainsNestedFields(range.field))
     || tocRetainsPartialNativeResult(blocks, outerFields) || blocks.some(block => block.metadata.nativeFieldSource !== undefined
@@ -356,7 +373,7 @@ export function prepareDocumentTocFullUpdate(
   const options = titleMetadata?.options ?? blocks.map(tocMetadata).find(metadata => metadata?.role === 'entry')?.options
   if (!options) return undefined
   const headings = collectDocumentTocHeadings(model, options.levels, options.minimumLevel)
-  if (!headings.length || options.showPageNumbers && headings.some(heading => !Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1)) return undefined
+  if (!headings.length || headings.some(heading => documentTocShowsPageNumber(options, heading.level) && (!Number.isSafeInteger(pageNumbers[heading.id]) || pageNumbers[heading.id]! < 1))) return undefined
   const replacement = buildDocumentTocBlocks(model, options, pageNumbers, tocId, blocks, titleMetadata?.titleText ?? 'Contents', Boolean(title))
   const plan = prepareDocumentTocBlockMutation(model, blocks, replacement, new Set(outerFields.map(range => range.field.id)), selection, timestamp)
   const candidate: DocumentModel = { ...model, blocks: plan.blocks, contentControls: plan.contentControls, comments: plan.comments }
@@ -376,7 +393,7 @@ export function prepareDocumentTocFullUpdate(
       setDocumentTextFields(owner.block, [{ ...cloneModel(field), startOffset: sourceIds.has(outer.block.id) ? 0 : outer.field.startOffset,
         endOffset: sourceIds.has(outer.endParagraph.block.id) ? tail.text.length : outer.field.endOffset,
         containsNestedFields: options.showPageNumbers, ...(ownerId === tailId ? {} : { endBlockId: tailId }) }, ...documentTextFields(owner.block)])
-      const mapped = documentTextFieldRanges(candidate).find(range => range.field.id === outer.field.id)!
+      const mapped = documentTextFieldRangesForMutation(candidate).find(range => range.field.id === outer.field.id)!
       setDocumentTextFields(owner.block, documentTextFields(owner.block).map(current => current.id === mapped.field.id
         ? { ...current, cachedResult: fieldResultText(mapped, paragraphs) } : current))
     }
@@ -399,6 +416,8 @@ export function prepareDocumentTocDeletion(
   const blocks = model.blocks.filter(block => tocMetadata(block)?.id === tocId)
   if (!blocks.length) return undefined
   if (documentTocActionUnavailableReason(model, tocId, 'delete')) return undefined
+  const isolated = isolateDocumentTocResult(model, tocId, selection, timestamp)
+  if (isolated) return prepareDocumentTocDeletion(isolated.model, tocId, isolated.selection, timestamp)
   const outerFields = tocOuterFields(model, blocks)
   if (outerFields.some(range => documentFieldLocked(range.field)) || tocRetainsPartialNativeResult(blocks, outerFields)
     || blocks.some(block => block.metadata.nativeFieldSource !== undefined)) return undefined
@@ -449,15 +468,14 @@ export function prepareDocumentTocPageNumberUpdate(
     if (metadata?.role !== 'entry') continue
     const pageFields = ranges.filter(range => range.block.id === block.id && range.field.field.toUpperCase() === 'PAGEREF')
     if (metadata.native ? !pageFields.length : !metadata.options?.showPageNumbers) continue
-    // Multiple or cross-paragraph references need a target mapping beyond a single local TOC row.
-    if (pageFields.length > 1) continue
-    const pageField = pageFields[0]
+    for (const pageField of pageFields.length ? pageFields : [undefined]) {
     if (pageField && (documentFieldLocked(pageField.field) || documentTextFieldRangeContainsNested(pageField, ranges)
       || pageField.endParagraph.block.id !== block.id)) continue
-    if (!metadata.headingId) { if (metadata.native) return undefined; continue }
-    const text = runText(block.runs), separator = metadata.options?.rightAlignPageNumbers === false ? ' ' : '\t'
+    const headingId = pageField && metadata.native?.pageHeadingIds?.[pageField.field.id] || metadata.headingId
+    if (!headingId) { if (metadata.native) return undefined; continue }
+    const text = runText(block.runs), separator = metadata.options ? tocSeparator(metadata.options) : '\t'
     const separatorIndex = metadata.pageNumber == null ? -1 : text.lastIndexOf(separator)
-    const start = pageField?.field.startOffset ?? (separatorIndex >= 0 ? separatorIndex + 1 : text.length)
+    const start = pageField?.field.startOffset ?? (separatorIndex >= 0 ? separatorIndex + separator.length : text.length)
     const end = pageField?.field.endOffset ?? text.length
     if (tocPageRangeContainsInlineEntity(block, start, end)) continue
     const paragraph = paragraphs.find(paragraph => paragraph.block.id === block.id)
@@ -466,7 +484,7 @@ export function prepareDocumentTocPageNumberUpdate(
     const overlapping = ranges.filter(range => documentTextFieldRangeIntersects(range, absoluteStart, absoluteEnd))
     if (overlapping.some(range => documentFieldLocked(range.field)
       || range.field.field.toUpperCase() !== 'TOC' && range.field.id !== pageField?.field.id)) continue
-    const pageNumber = pageNumbers[metadata.headingId]
+    const pageNumber = pageNumbers[headingId]
     if (pageNumber == null || !Number.isSafeInteger(pageNumber) || pageNumber < 1) return undefined
     updatablePageFields++
     const pageText = String(pageNumber), result = !pageField && separatorIndex < 0 ? `${separator}${pageText}` : pageText
@@ -474,13 +492,14 @@ export function prepareDocumentTocPageNumberUpdate(
       && pageField?.field.cachedResult === pageText) continue
     replacements.push({ blockId: block.id, metadata, pageNumber, start, end, text: result,
       fieldId: pageField?.field.id ?? documentId('field'), createField: !pageField })
+    }
   }
   const repairsOuterCache = outerFields.some(range => range.field.cachedResult !== fieldResultText(range, paragraphs))
   if (!replacements.length && !repairsOuterCache) return { blocks: model.blocks, changed: false, updatablePageFields, ...(selection ? { selection } : {}) }
   const candidate: DocumentModel = { ...model, blocks: cloneModel(model.blocks),
     contentControls: model.contentControls && cloneModel(model.contentControls), comments: model.comments && cloneModel(model.comments) }
   let nextSelection = selection && cloneModel(selection)
-  for (const replacement of replacements) {
+  for (const replacement of replacements.sort((left, right) => left.blockId.localeCompare(right.blockId) || right.start - left.start || right.end - left.end)) {
     const block = candidate.blocks.find(block => block.id === replacement.blockId)!
     const textChanged = runText(block.runs).slice(replacement.start, replacement.end) !== replacement.text
     if (textChanged) {

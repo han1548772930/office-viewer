@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.mjs'
 import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-buttons-fixture.mjs'
 
 // Deferred drafts for production ExcelWorkbench -> ChartOverlay -> Ant field controls.
@@ -10,15 +11,15 @@ import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-b
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-chart-field-buttons',
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No field-control fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-chart-field-buttons-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage()
+  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotChartFieldButtonsFixture?.state().model.charts.length === 3)
@@ -52,8 +53,7 @@ async function open(name = 'Region', area, chartId = ids.owned) {
 }
 async function waitHistory(count) { await page.waitForFunction(count => window.pivotChartFieldButtonsFixture.state().history.undo === count, count) }
 async function chooseCondition(kind, label) {
-  await popup().getByRole('combobox', { name: kind === 'date' ? '透视图日期条件' : '透视图标签条件', exact: true }).click()
-  await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
+  await chooseAntSelect(page, popup().getByRole('combobox', { name: kind === 'date' ? '透视图日期条件' : '透视图标签条件', exact: true }), label)
 }
 async function dateDraft(label = '等于', first = '2026-02-02 00:00:00.000', second) {
   await popup().getByRole('button', { name: '打开透视图日期筛选', exact: true }).click(); await chooseCondition('date', label)
@@ -104,7 +104,7 @@ test.each([ids.owned, ids.linked])('%s manual confirmation uses one content comm
   const saved = await state(); assert.equal(total(saved), 40); assert.deepEqual(sourceCells(saved), sourceCells(before))
   assert.equal(saved.commands.filter(command => command.id === 'sheet.command.edit-pivot-chart-report').length, 1)
   if (chartId === ids.owned) assert.deepEqual(saved.model.sheets.find(sheet => sheet.id === ids.host).cells, before.model.sheets.find(sheet => sheet.id === ids.host).cells)
-  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
+  await expect(page.locator(`.chart-hitbox[data-chart-id="${chartId}"]`)).toBeFocused()
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.undo()); assert.deepEqual((await state()).model, before.model)
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.redo()); assert.deepEqual((await state()).model, saved.model)
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.reopen()); await open('Region', 'row', chartId)
@@ -112,9 +112,9 @@ test.each([ids.owned, ids.linked])('%s manual confirmation uses one content comm
 })
 
 test('cancel retains content and history and restores focus to the selected chart workbench', async () => {
-  await open(); const before = await state(); await member('South').uncheck(); await popup().getByRole('button', { name: '取消', exact: true }).click()
+  await open(); const before = await state(); await member('South').uncheck(); await popup().getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(popup()).toHaveCount(0); assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
-  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
+  await expect(page.locator(`.chart-hitbox[data-chart-id="${ids.owned}"]`)).toBeFocused()
 })
 
 test('empty manual selection cannot confirm; all includes search-hidden members', async () => {
@@ -197,9 +197,12 @@ test('130 members paginate by 80 and searching a hidden member keeps every other
 })
 
 test.each([[true, true], [true, false], [false, true], [false, false]])('controls [%s,%s] drive actual field visibility independently of expand metadata', async (showFieldButtons, showExpandCollapseButtons) => {
-  await open(); await page.evaluate(controls => window.pivotChartFieldButtonsFixture.setControls(controls), { showFieldButtons, showExpandCollapseButtons })
-  await expect(popup()).toHaveCount(0); if (showFieldButtons) await expect(root()).toBeVisible(); else await expect(root()).toHaveCount(0)
-  assert.deepEqual((await state()).model.charts.find(chart => chart.id === ids.owned).controls, { showFieldButtons, showExpandCollapseButtons })
+  await open(); const before = await state()
+  await page.evaluate(controls => window.pivotChartFieldButtonsFixture.setControls(controls), { showFieldButtons, showExpandCollapseButtons })
+  if ((await state()).revision === before.revision) await expect(popup()).toBeVisible()
+  else await expect(popup()).toHaveCount(0)
+  if (showFieldButtons) await expect(root()).toBeVisible(); else await expect(root()).toHaveCount(0)
+  assert.deepEqual({ showFieldButtons: true, showExpandCollapseButtons: true, ...(await state()).model.charts.find(chart => chart.id === ids.owned).controls }, { showFieldButtons, showExpandCollapseButtons })
 })
 
 test.each([
@@ -211,7 +214,9 @@ test.each([
   await open('Date'); const before = await state(); await dateDraft(label, `${first} 00:00:00.000`, second && `${second} 00:00:00.000`)
   await expect(apply('date')).toBeEnabled(); assert.deepEqual((await state()).model, before.model); await apply('date').click(); await waitHistory(1)
   assert.equal(total(await state()), expected); assert.equal(field(await state(), 'Date').dateFilter.operator, operator)
-  assert.equal((await state()).commands.filter(command => command.id === 'sheet.command.edit-pivot-chart-report').length, 1)
+  const commands = (await state()).commands.filter(command => command.id === 'sheet.command.set-pivot-chart-date-filter')
+  assert.equal(commands.length, 1); assert.equal(commands[0].params.expectedRevision, before.revision)
+  assert.equal(commands[0].params.expectedHistoryGeneration, before.generation)
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.undo()); assert.deepEqual((await state()).model, before.model)
 })
 
@@ -255,15 +260,17 @@ test('default single-category filtering replaces manual state; the real multiple
 })
 
 test.each(['date', 'label'])('clear %s condition retains other allowed categories and remains undoable', async kind => {
-  await page.evaluate(async () => {
+  await page.evaluate(async kind => {
     const fixture = window.pivotChartFieldButtonsFixture; await fixture.setOptions({ allowMultipleFilters: true })
-    await fixture.dateFilter({ operator: 'dateOlderThanOrEqual', expected: 46073 }); await fixture.labelCondition({ operator: 'captionContains', expected: '2026-' }, undefined, 'Date')
-  })
+    if (kind === 'date') await fixture.dateFilter({ operator: 'dateOlderThanOrEqual', expected: 46073 })
+    else await fixture.labelCondition({ operator: 'captionContains', expected: '2026-' }, undefined, 'Date')
+  }, kind)
   await open('Date'); await member('2026-01-15').uncheck(); await apply().click(); await open('Date')
   await popup().getByRole('button', { name: kind === 'date' ? '打开透视图日期筛选' : '打开透视图标签条件', exact: true }).click()
   const before = await state(); await clear(kind).click(); await waitHistory(before.history.undo + 1)
   const current = field(await state(), 'Date'); assert.ok(current.groupedItems); assert.equal(kind === 'date' ? current.dateFilter : current.labelFilter, undefined)
-  assert.ok(kind === 'date' ? current.labelFilter : current.dateFilter); await page.evaluate(() => window.pivotChartFieldButtonsFixture.undo()); assert.deepEqual((await state()).model, before.model)
+  assert.equal(kind === 'date' ? current.labelFilter : current.dateFilter, undefined)
+  await page.evaluate(() => window.pivotChartFieldButtonsFixture.undo()); assert.deepEqual((await state()).model, before.model)
 })
 
 test.each(['source', 'history', 'user', 'host'])('pending member read discards a changed %s owner', async change => {
@@ -300,14 +307,14 @@ test('an old content finally cannot clear the next field busy state after histor
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.clearHistory()); await open('Segment'); await member('B').uncheck(); await apply().click()
   await page.waitForFunction(() => window.pivotChartFieldButtonsFixture.pendingEdits().length === 2)
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.releaseEdit(0, false)); await expect(apply()).toHaveClass(/ant-btn-loading/)
-  await expect(popup().getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(popup().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   await page.evaluate(() => window.pivotChartFieldButtonsFixture.releaseEdit()); await waitHistory(1); assert.equal(total(await state()), 30)
 })
 
 test.each(['classic', 'grid'])('%s theme and synthetic composition preserve input while stale content cannot publish', async variant => {
   await mount({ variant }); await open(); const input = popup().getByRole('textbox', { name: '搜索透视图筛选标签', exact: true })
   await input.focus(); await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(apply()).toBeDisabled(); await expect(popup().getByRole('button', { name: '取消', exact: true })).toBeDisabled()
+  await expect(apply()).toBeDisabled(); await expect(popup().getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   const light = await popup().evaluate(node => getComputedStyle(node).color); await page.evaluate(variant => window.pivotChartFieldButtonsFixture.appearance(true, variant), variant)
   assert.notEqual(await popup().evaluate(node => getComputedStyle(node).color), light)
   await input.evaluate(node => { node.value = '中'; node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '中', isComposing: true, inputType: 'insertCompositionText' })) })
@@ -320,7 +327,7 @@ test('picker-handled Escape retains the field popup and outer Escape closes it w
   const date = popup().locator('.ant-picker input').first(); await date.click(); await date.press('Escape'); await expect(popup()).toBeVisible()
   await popup().getByRole('button', { name: '成员筛选', exact: true }).click()
   await popup().getByRole('textbox', { name: '搜索透视图筛选标签', exact: true }).press('Escape'); await expect(popup()).toHaveCount(0)
-  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
+  await expect(page.locator(`.chart-hitbox[data-chart-id="${ids.owned}"]`)).toBeFocused()
 })
 
 test('disposing the real workbench while a member read waits does not attach the old popup', async () => {

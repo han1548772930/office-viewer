@@ -73,7 +73,9 @@ test('an ordinary connected-report output conflict returns false and leaves ever
   try {
     await f.studio.executeCommand('sheet.command.set-pivot-label-filter', { unitId: f.unitId, pivotTableId: fixture.connectionFixtureIds.secondary,
       fieldId: '0', selectedItems: ['North'] })
-    f.book.getSheetBySheetId(fixture.connectionFixtureIds.host).getRange('I20').setValue('occupied')
+    const report = model(f).pivotTables.find(report => report.id === fixture.connectionFixtureIds.secondary)
+    const row = report.outputRange.endRow + 1, col = report.outputRange.startCol
+    f.book.getSheetBySheetId(report.anchor.subUnitId).getRange(row, col).setValue('occupied')
     const snapshot = json(model(f)), baseline = history(f)
     assert.equal(await f.control.setConnections(targets()), false)
     assert.deepEqual(json(model(f)), snapshot); assert.equal(history(f), baseline)
@@ -146,7 +148,7 @@ test('an external connected Pivot field command updates the shared cache and eve
     await f.control.setConnections(targets())
     const before = json(f.book.save()), baseline = history(f)
     await f.studio.executeCommand('sheet.command.set-pivot-label-filter', { unitId: f.unitId, pivotTableId: fixture.connectionFixtureIds.secondary, fieldId: '0', selectedItems: ['South'] })
-    assert.equal(history(f), baseline + 1); assert.deepEqual(f.control.getInfo().selectedItems, ['South']); assert.deepEqual(f.shared.getInfo().selectedItems, ['South'])
+    assert.equal(history(f), baseline + 1); assert.deepEqual(f.control.getModel().selectedItems, ['South']); assert.deepEqual(f.shared.getModel().selectedItems, ['South'])
     for (const key of ['primary', 'secondary', 'owned']) assert.deepEqual(fixture.connectionReportSelection(model(f), fixture.connectionFixtureIds[key]), ['South'])
     f.book.undo(); assert.deepEqual(json(f.book.save()), before)
   } finally { f.dispose() }

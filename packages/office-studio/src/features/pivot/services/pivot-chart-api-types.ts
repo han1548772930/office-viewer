@@ -33,6 +33,7 @@ export interface PivotChartInsertOptions {
 export interface PivotChartCommandContext {
   expectedRevision?: number
   expectedHistoryGeneration?: number
+  expectedNavigationGeneration?: number
   expectedUserId?: string
   host?: 'workbench'
 }

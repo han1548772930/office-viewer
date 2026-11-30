@@ -196,7 +196,8 @@ export function triangulateChartPolygon(input: readonly ChartVector[]): ChartVec
       if (Math.abs(turn) < 1e-8) { indices.splice(index, 1); found = true; break }
       if (turn < 0) continue
       const occupied = indices.some(candidate => candidate !== aIndex && candidate !== bIndex && candidate !== cIndex
-        && cross(a, b, points[candidate]!) * sign > 1e-8 && cross(b, c, points[candidate]!) * sign > 1e-8 && cross(c, a, points[candidate]!) * sign > 1e-8)
+        && ![a, b, c].some(vertex => Math.hypot(vertex.x - points[candidate]!.x, vertex.y - points[candidate]!.y) < 1e-8)
+        && cross(a, b, points[candidate]!) * sign >= -1e-8 && cross(b, c, points[candidate]!) * sign >= -1e-8 && cross(c, a, points[candidate]!) * sign >= -1e-8)
       if (occupied) continue
       triangles.push([a, b, c]); indices.splice(index, 1); found = true; break
     }

@@ -10,8 +10,13 @@ export class FormulaFunctionBroker {
   private readonly pending = new Map<number, Pending>()
   private sequence = 0
   private disposed = false
-  constructor(private readonly context: WasmTaskControl, private readonly check: () => void,
-    private readonly post: (message: ComputeWorkerEvent, transfer: ArrayBuffer[]) => void) {}
+  private readonly context: WasmTaskControl;
+  private readonly check: () => void;
+  private readonly post: (message: ComputeWorkerEvent, transfer: ArrayBuffer[]) => void;
+  constructor(context: WasmTaskControl, check: () => void,
+    post: (message: ComputeWorkerEvent, transfer: ArrayBuffer[]) => void) {
+    this.context = context; this.check = check; this.post = post;
+    }
   readonly invoke = (call: FormulaCustomCallPacket): Promise<FormulaCustomResultPacket> => {
     this.check()
     if (this.disposed) return Promise.reject(new ComputeError('COMPUTE_CANCELLED', '自定义函数任务已释放'))

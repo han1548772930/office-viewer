@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.mjs'
 import { createBlankSheet, createBlankWorkbook, createCell, defaultCellStyle } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetClearCommand, applySheetViewClearCommand, clearModeForCommand, clearSpreadsheetCellContent,
@@ -208,7 +209,7 @@ test('clear format and clear all remove every intersecting merge and reject inac
     sheet.rangeProtectionRules = []
     assert.equal(applySheetClearCommand(sheet, [range(0, 0)], mode), true)
     assert.deepEqual(sheet.mergedRanges, [])
-    if (mode === 'format') { assert.equal(sheet.cells['0:0'].value, 'kept'); assert.deepEqual(sheet.cells['0:0'].style, defaultCellStyle()) }
+    if (mode === 'format') { assert.equal(sheet.cells['0:0'].value, 'kept'); assert.deepEqual(sheet.cells['0:0'].style, { ...defaultCellStyle(), wrapStrategy: 'overflow' }) }
   }
 })
 
@@ -263,15 +264,16 @@ test('clear format removes hyperlinks and stale display formats while retaining 
   assert.deepEqual(result.richText, sheet.cells['0:0'].richText); assert.deepEqual(result.metadata, { source: 'kept' }); assert.equal(result.style.metadata, undefined)
 })
 
-let vite, sdk
+let vite, sdk, formulaRecalculationOptions
 beforeAll(async () => {
+  formulaRecalculationOptions = await nodeComputeWorkerOptions()
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   sdk = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 async function withStudio(workbook, run) {
   workbook.id = 'range-commands'; workbook.calculationMode ??= 'manual'
-  const studio = new sdk.OfficeStudio({ workbook })
+  const studio = new sdk.OfficeStudio({ workbook, formulaRecalculationOptions })
   try { await run(studio, sdk.FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 const undoCount = studio => studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0
@@ -307,7 +309,7 @@ test('merge confirmation is a versioned request with no history until accepted; 
     assert.deepEqual(requests[0].input.ranges, input.ranges); assert.equal(requests[0].discardedContentCount, 1)
     const cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === SHEET_MERGE_COMMANDS.merge) event.cancel = true })
     const before = copy(studio.getWorkbookModel(workbook.id))
-    assert.throws(() => studio.executeCommandSync(SHEET_MERGE_COMMANDS.merge, { ...input, defaultMerge: true }), /canceled/)
+    assert.equal(studio.executeCommandSync(SHEET_MERGE_COMMANDS.merge, { ...input, defaultMerge: true }), false)
     assert.deepEqual(studio.getWorkbookModel(workbook.id), before); assert.equal(undoCount(studio), 0)
     assert.deepEqual(studio.getSelectionState(), initialSelection); cancel.dispose()
     api.getActiveWorkbook().getActiveSheet().getRange('D1').setValue('new revision')
@@ -448,10 +450,10 @@ test('merge, breakApart, undo/redo and internal save/reopen preserve content and
 test('a no-op clear on an automatic workbook does not recalculate unrelated formulas or create a history entry', async () => {
   const workbook = createBlankWorkbook(); workbook.calculationMode = 'automatic'
   workbook.sheets[0].cells['0:0'] = { ...createCell(0, 0, null), formula: '=1+1', display: 'uncomputed', dataType: 'formula', cachedDataType: null }
-  await withStudio(workbook, (studio, api) => {
-    const book = api.getActiveWorkbook(); book.getActiveSheet().getRange('Z99').clearContent()
+  await withStudio(workbook, async (studio, api) => {
+    const book = api.getActiveWorkbook(); book.getActiveSheet().getRange('B2').clearContent()
     assert.equal(undoCount(studio), 0); assert.equal(studio.getWorkbookModel(workbook.id).sheets[0].cells['0:0'].value, null)
-    book.recalculate(); assert.equal(studio.getWorkbookModel(workbook.id).sheets[0].cells['0:0'].value, 2)
-    assert.equal(undoCount(studio), 1)
+    book.recalculate(); await book.waitForCalculation(); assert.equal(studio.getWorkbookModel(workbook.id).sheets[0].cells['0:0'].value, 2)
+    assert.equal(undoCount(studio), 0)
   })
 })

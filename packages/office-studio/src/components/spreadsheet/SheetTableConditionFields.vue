@@ -44,8 +44,8 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
 
 <template>
   <div class="table-condition" :style="{ '--condition-border': token.colorBorderSecondary }">
-    <FormItem :label="`表格条件 ${path} 类型`"><Select :value="draft.type" :aria-label="`表格条件 ${path} 类型`" :options="types" :disabled="unavailable" @change="changeType" /></FormItem>
-    <FormItem :label="`表格条件 ${path} 比较`"><Select :value="draft.compare" :aria-label="`表格条件 ${path} 比较`" :options="comparisons" :disabled="unavailable" @change="value => typeof value === 'string' && patch({ compare: value })" /></FormItem>
+    <FormItem :label="`表格条件 ${path} 类型`" :name="['table-condition', path, 'type']"><Select :value="draft.type" :aria-label="`表格条件 ${path} 类型`" :options="types" :disabled="unavailable" @change="changeType" /></FormItem>
+    <FormItem :label="`表格条件 ${path} 比较`" :name="['table-condition', path, 'compare']"><Select :value="draft.compare" :aria-label="`表格条件 ${path} 比较`" :options="comparisons" :disabled="unavailable" @change="value => typeof value === 'string' && patch({ compare: value })" /></FormItem>
     <template v-if="draft.type === 'logic'">
       <div v-for="(child, index) in draft.children" :key="index" class="table-condition-child">
         <SheetTableConditionFields :draft="child" :depth="depth + 1" :path="`${path}.${index + 1}`" :disabled="disabled" :blocked="blocked" @update:draft="value => updateChild(index, value)" />
@@ -54,7 +54,7 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
       <Button :disabled="unavailable || draft.children.length >= TABLE_CONDITION_LIMITS.children" @click="patch({ children: [...draft.children, sheetTableConditionDraft()] })">添加子条件</Button>
     </template>
     <template v-else-if="!noOperand">
-      <FormItem v-if="draft.type === 'date'" label="日期输入方式"><Select :value="draft.dateInput" :aria-label="`表格条件 ${path} 日期输入方式`" :disabled="unavailable"
+      <FormItem v-if="draft.type === 'date'" :label="`表格条件 ${path} 日期输入方式`" :name="['table-condition', path, 'date-input']"><Select :value="draft.dateInput" :aria-label="`表格条件 ${path} 日期输入方式`" :disabled="unavailable"
         :options="[{ label: '日历选择', value: 'calendar' }, { label: 'ISO日期时间（含1900兼容日）', value: 'iso' }]" @change="value => (value === 'calendar' || value === 'iso') && patch({ dateInput: value })" /></FormItem>
       <FormItem :label="interval ? '起始值' : draft.compare === 'topN' ? '项数 N' : '比较值'">
         <DatePicker v-if="draft.type === 'date' && draft.dateInput === 'calendar'" :value="draft.first || undefined" value-format="YYYY-MM-DD" :aria-label="`表格条件 ${path} 日期`" :disabled="disabled" @change="value => text('first', value)" />
@@ -68,7 +68,7 @@ function removeChild(index: number): void { if (!unavailable.value && props.draf
       </FormItem>
     </template>
     <template v-if="relative">
-      <FormItem label="参考时间"><Select :value="draft.anchor" :aria-label="`表格条件 ${path} 参考时间`" :disabled="unavailable" :options="[{ label: '每次应用时的当前时间', value: 'current' }, { label: '固定参考时间', value: 'fixed' }]"
+      <FormItem :label="`表格条件 ${path} 参考时间`" :name="['table-condition', path, 'anchor']"><Select :value="draft.anchor" :aria-label="`表格条件 ${path} 参考时间`" :disabled="unavailable" :options="[{ label: '每次应用时的当前时间', value: 'current' }, { label: '固定参考时间', value: 'fixed' }]"
         @change="value => (value === 'current' || value === 'fixed') && patch({ anchor: value })" /></FormItem>
       <FormItem v-if="draft.anchor === 'fixed'" label="固定参考时间"><DatePicker show-time :value="draft.anchorInput || undefined" value-format="YYYY-MM-DDTHH:mm:ss.SSS" :aria-label="`表格条件 ${path} 固定参考时间`" :disabled="disabled"
         @change="value => patch({ anchorInput: value == null ? '' : String(value) })" /></FormItem>

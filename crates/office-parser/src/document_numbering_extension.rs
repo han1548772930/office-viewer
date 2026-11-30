@@ -301,27 +301,41 @@ fn trim_marker_children(paragraph: &ParagraphNode, marker: &Marker) -> Option<(V
     Some((children, removed))
 }
 
-fn visible_marker_children(paragraph: &ParagraphNode, marker: &Marker) -> Option<Vec<ParagraphChildNode>> {
+fn visible_marker_children(paragraph: &ParagraphNode, marker: &Marker, xml: &str, root: &Element, namespaces: &HashMap<String, String>, sheet: &duke_pages::parse::ParsedStyleSheet) -> Option<Vec<ParagraphChildNode>> {
+    use duke_pages::parse::{ContentTypeLookup, ParseContext, parse_run_style};
     let mut result = Vec::new();
-    let mut offset = 0;
-    for child in &paragraph.children {
-        if offset >= marker.raw_text.len() { break; }
-        let ParagraphChildNode::Text(run) = child else { return None; };
-        let end = (offset + run.text.len()).min(marker.raw_text.len());
-        for visible in &marker.visible_ranges {
-            let start = offset.max(visible.start);
-            let finish = end.min(visible.end);
-            if start >= finish { continue; }
-            let mut visible_run = run.clone();
-            visible_run.text = run.text.get(start - offset..finish - offset)?.to_owned();
-            visible_run.note_reference = None;
-            visible_run.field_instruction = None;
-            result.push(ParagraphChildNode::Text(visible_run));
+    let template = paragraph.children.iter().find_map(|child| match child { ParagraphChildNode::Text(run) => Some(run), _ => None })?;
+    let parts = HashMap::new();
+    let assets = HashMap::new();
+    let context = ParseContext { relationships: HashMap::new(), content_types: ContentTypeLookup::default(), parts: &parts,
+        binary_assets: &assets, style_sheet: sheet, warnings: std::cell::RefCell::new(Vec::new()) };
+    let paragraph_style = root.child("pPr").and_then(|properties| properties.child("pStyle")).and_then(|style| style.attribute("val"));
+    let mut bindings = namespaces.clone();
+    bindings.extend(root.namespaces.clone());
+    bindings.insert("w".into(), "http://schemas.openxmlformats.org/wordprocessingml/2006/main".into());
+    let bindings = bindings.iter().map(|(prefix, uri)| format!(" xmlns{}=\"{}\"", if prefix.is_empty() { String::new() } else { format!(":{prefix}") }, quick_xml::escape::escape(uri))).collect::<String>();
+    // Duke can evaluate a SEQ cache using its own numbering state and can copy
+    // a label's style over adjacent cached runs. The native visible r/t nodes
+    // remain authoritative for cached results and their individual formatting.
+    for node in root.children.iter().filter(|node| node.name == "r" && node.start > marker.start && node.end < marker.end) {
+        let wrapper = format!("<w:p{bindings}>{}</w:p>", &xml[node.start..node.end]);
+        let canonical = super::canonical_resource(&wrapper, "w:p").ok()?;
+        let canonical = super::default_style::resolve_word_theme_colors(&canonical, &sheet.theme_colors).ok()?;
+        let canonical_tree = parse_xml(&canonical).ok()?;
+        let canonical_run = canonical_tree.child("r")?;
+        let style = parse_run_style(&canonical[canonical_run.start..canonical_run.end], &context, paragraph_style);
+        for child in &node.children {
+            if !marker.visible_nodes.contains(&child.start) { continue; }
+            let text = match child.name.as_str() {
+                "t" => child.text.replace("\r\n", " ").replace(['\r', '\n'], " "),
+                "tab" => "\t".into(), "br" | "cr" => "\n".into(), "noBreakHyphen" => "\u{2011}".into(), "softHyphen" => "\u{ad}".into(), _ => continue,
+            };
+            let mut run = template.clone(); run.text = text; run.style = style.clone().map(Into::into); run.note_reference = None; run.field_instruction = None;
+            result.push(ParagraphChildNode::Text(run));
         }
-        offset = end;
     }
     let text = result.iter().filter_map(|child| match child { ParagraphChildNode::Text(run) => Some(run.text.as_str()), _ => None }).collect::<String>();
-    (offset == marker.raw_text.len() && text == marker.display_text).then_some(result)
+    (text == marker.display_text).then_some(result)
 }
 
 fn opening_tag<'a>(xml: &'a str, node: &Element) -> &'a str {
@@ -433,9 +447,9 @@ fn prepare_definitions(current: &Value, mapping: &Value) -> Result<(Value, HashM
     Ok((definitions, instance_ids))
 }
 
-fn preserve_office_marker(paragraph: &mut ParagraphNode, xml: &str, root: &Element, marker: &Marker, namespaces: &HashMap<String, String>, extras: &mut ParagraphExtras) -> bool {
+fn preserve_office_marker(paragraph: &mut ParagraphNode, xml: &str, root: &Element, marker: &Marker, namespaces: &HashMap<String, String>, extras: &mut ParagraphExtras, sheet: &duke_pages::parse::ParsedStyleSheet) -> bool {
     let Some((mut children, removed)) = trim_marker_children(paragraph, marker) else { return false; };
-    let Some(mut visible) = visible_marker_children(paragraph, marker) else { return false; };
+    let Some(mut visible) = visible_marker_children(paragraph, marker, xml, root, namespaces, sheet) else { return false; };
     let inserted = visible.len();
     visible.append(&mut children);
     let children = visible;
@@ -448,7 +462,7 @@ fn preserve_office_marker(paragraph: &mut ParagraphNode, xml: &str, root: &Eleme
     true
 }
 
-pub(crate) fn restore_numbering_with_extensions(source: &mut DocModel, archive: &mut ZipArchive<Cursor<&[u8]>>) -> NumberingRestoration {
+pub(crate) fn restore_numbering_with_extensions(source: &mut DocModel, archive: &mut ZipArchive<Cursor<&[u8]>>, sheet: &duke_pages::parse::ParsedStyleSheet) -> NumberingRestoration {
     let mut result = NumberingRestoration { warnings: restore_numbering(source, archive), ..Default::default() };
     let mut native = source.metadata.numbering_definitions.as_ref().and_then(|definitions| serde_json::to_value(definitions).ok()).unwrap_or_else(|| json!({ "abstracts": [], "instances": [] }));
     let native_root = part_for_type(archive, ".numbering+xml", "word/numbering.xml").and_then(|part| read_xml(archive, &part)).and_then(|xml| xml.map(|xml| parse_xml(&xml)).transpose()).ok().flatten();
@@ -522,7 +536,7 @@ pub(crate) fn restore_numbering_with_extensions(source: &mut DocModel, archive: 
                 extras.label = Some(match suffix { "nothing" => marker.display_text.clone(), "space" => marker.display_text.strip_suffix(' ').unwrap_or(&marker.display_text).to_owned(), _ => marker.display_text.strip_suffix('\t').unwrap_or(&marker.display_text).to_owned() });
             }
         } else {
-            let preserved = preserve_office_marker(paragraph, &xml, &root, &marker, &namespaces, &mut extras);
+            let preserved = preserve_office_marker(paragraph, &xml, &root, &marker, &namespaces, &mut extras, sheet);
             let reason = if marker.commented && !marker.display_text.is_empty() {
                 "the visible Office label intersects a comment and semantic labels have no editable text anchor"
             } else { "the numbering mapping is missing or differs from the current fields" };

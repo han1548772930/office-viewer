@@ -31,12 +31,13 @@ test('a later real spill detects earlier blank reads on completed dependency pat
     [[0, 3, '=SUM(B1:B2)'], [0, 0, '=IF(D1=0,SEQUENCE(1,2),1)']],
     [[0, 0, '=IF(D1=0,SEQUENCE(1,2),1)'], [0, 3, '=SUM(B1:B2)']],
   ]) {
-    const { workbook, sheet } = sample(entries), result = recalculateWorkbookFormulas(workbook).workbook.sheets[0]
+    const { workbook, sheet } = sample(entries), calculated = recalculateWorkbookFormulas(workbook), result = calculated.workbook.sheets[0]
     assert.equal(result.cells['0:0'].value, 0)
     assert.equal(result.cells['0:3'].value, 0)
     assert.equal(result.cells['0:0'].metadata?.formulaSpill, undefined)
     assert.equal(result.cells['0:1']?.metadata?.formulaSpillOwner, undefined)
-    assert.deepEqual(evaluateFormulaArray(sheet.cells['0:0'].formula, workbook, sheet.id, { formulaCell: { row: 0, column: 0 } }), error('#CIRCULAR!'))
+    assert.equal(evaluateFormulaArray(sheet.cells['0:0'].formula, workbook, sheet.id, { formulaCell: { row: 0, column: 0 } }), 0)
+    assert.ok(calculated.diagnostics.some(item => item.code === 'FORMULA_CIRCULAR_CACHE_PRESERVED'))
   }
 })
 
@@ -49,13 +50,14 @@ test('independent spills supply direct, sparse range and spill-operator reads be
   assert.ok(result.graph.dependents.get('data!0:0').has('data!0:3'))
 })
 
-test('recalculation leaves a disabled IFERROR cycle at its seed and expression evaluation reports the cycle', () => {
+test('recalculation and expression evaluation retain the same seed for a disabled IFERROR cycle', () => {
   const { workbook, sheet } = sample([[0, 0, '=IFERROR(C1,SEQUENCE(1,2))'], [0, 2, '=A1']])
-  const result = recalculateWorkbookFormulas(workbook).workbook.sheets[0]
+  const calculated = recalculateWorkbookFormulas(workbook), result = calculated.workbook.sheets[0]
   assert.equal(result.cells['0:0'].value, 0)
   assert.equal(result.cells['0:2'].value, 0)
   assert.equal(result.cells['0:1']?.metadata?.formulaSpillOwner, undefined)
-  assert.deepEqual(evaluateFormula('=C1', workbook, sheet.id), error('#CIRCULAR!'))
+  assert.equal(evaluateFormula('=C1', workbook, sheet.id), 0)
+  assert.ok(calculated.diagnostics.some(item => item.code === 'FORMULA_CIRCULAR_CACHE_PRESERVED'))
 })
 
 test('cumulative calculated-cell limits fail during evaluation before a second accepted array is retained', () => {

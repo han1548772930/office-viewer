@@ -31,8 +31,8 @@ function imageTarget(api: OfficeStudio, params: unknown, readOnly = false) {
   if (input.drawings?.some(drawing => drawing.unitId !== undefined && drawing.unitId !== target.unitId || drawing.subUnitId !== undefined && drawing.subUnitId !== target.sheetId)) throw new TypeError('图片操作需要同一工作簿及工作表。')
   const revision = api.getWorkbookRevision(target.unitId), historyGeneration = api.editor.history.captureSavepoint(target.unitId).generation, userId = api.currentUserId
   const primary = api.getSelectionState()?.primary, selection = api.getSelection()
-  const anchor = { row: input.row ?? (selection?.unitId === target.unitId && selection.sheetId === target.sheetId ? primary?.startRow ?? selection.startRow : 0),
-    column: input.column ?? (selection?.unitId === target.unitId && selection.sheetId === target.sheetId ? primary?.startColumn ?? selection.startColumn : 0) }
+  const anchor = { row: input.row ?? (selection?.unitId === target.unitId && selection.sheetId === target.sheetId ? primary?.row ?? selection.startRow : 0),
+    column: input.column ?? (selection?.unitId === target.unitId && selection.sheetId === target.sheetId ? primary?.column ?? selection.startColumn : 0) }
   const assertCurrent = () => {
     if (input.signal?.aborted) throw new DOMException('图片操作已取消。', 'AbortError')
     if (api.isDisposed || api.getWorkbookModel(target.unitId) !== target.workbook || api.getWorkbookRevision(target.unitId) !== revision
@@ -115,7 +115,14 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
   for (const id of [SHEET_IMAGE_COMMANDS.insertPrepared, SHEET_IMAGE_COMMANDS.updateBatch, SHEET_IMAGE_COMMANDS.update, SHEET_IMAGE_COMMANDS.remove, SHEET_IMAGE_COMMANDS.setBackground, SHEET_IMAGE_COMMANDS.deleteBackground, SHEET_IMAGE_COMMANDS.arrange,
     ...Object.values(SHEET_IMAGE_ALIGN_OPERATIONS)] as const) {
     registrations.push(api.registerCommand<SheetImageCommandInput, boolean>(id, params => {
-      if (id === SHEET_IMAGE_COMMANDS.arrange) return runSheetDrawingCommand(api, id, params)
+      if (id === SHEET_IMAGE_COMMANDS.arrange) return runSheetDrawingCommand(api, id, {
+        unitId: params.unitId, sheetId: params.sheetId, subUnitId: params.subUnitId,
+        drawingIds: params.drawingIds || params.imageIds ? [...(params.drawingIds ?? params.imageIds ?? [])] : undefined,
+        drawings: params.drawings ? [...params.drawings] : undefined, imageId: params.imageId,
+        selection: params.selection ? [...params.selection] : undefined,
+        arrangeType: params.arrangeType, zOrder: params.zOrder, expectedRevision: params.expectedRevision,
+        expectedHistoryGeneration: params.expectedHistoryGeneration, host: params.host, signal: params.signal,
+      })
       const state = imageTarget(api, params)
       if (sheetImageAlignTypeForOperation(id, state.input.alignType) !== undefined && state.input.imageIds === undefined && state.input.drawingIds === undefined && state.input.drawings === undefined)
         state.input.imageIds = getSheetImageSelection(api, state.target.unitId, state.target.sheetId)

@@ -13,7 +13,7 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
   ;({ useSheetValidationCheckbox } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-validation-checkbox.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 const area = (row, column, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
 function host(standalone = false, configure = () => {}) {
@@ -47,18 +47,18 @@ test('the control reads authoritative values even when the projected Canvas view
     h.state.model.sheets[0].cells.A1.rawValue = 1
     const entry = h.entry(), before = cloneModel(h.current())
     assert.equal(entry.checked, false); assert.equal(entry.inputOwner, 'checkbox-owner')
-    assert.equal(entry.activate().accepted, true); assert.equal(h.current().sheets[0].cells['0:0'].value, 1)
+    assert.equal((await entry.activate()).accepted, true); assert.equal(h.current().sheets[0].cells['0:0'].value, 1)
     assert.deepEqual(h.current().sheets[0].cells['1:0'], before.sheets[0].cells['1:0']); assert.deepEqual(h.refreshed, ['checkbox-host'])
     await nextTick(); assert.deepEqual(h.focused, ['data'])
   } finally { h.dispose() }
 })
 
-test('a captured pointer callback cannot retoggle the new value, while a fresh control can', () => {
+test('a captured pointer callback cannot retoggle the new value, while a fresh control can', async () => {
   const h = host()
   try {
-    const old = h.entry(); assert.equal(old.activate().accepted, true); const before = cloneModel(h.current())
-    assert.equal(old.activate(false).accepted, false); assert.deepEqual(h.current(), before)
-    const current = h.entry(); assert.equal(current.checked, true); assert.equal(current.activate().accepted, true)
+    const old = h.entry(); assert.equal((await old.activate()).accepted, true); const before = cloneModel(h.current())
+    assert.equal((await old.activate(false)).accepted, false); assert.deepEqual(h.current(), before)
+    const current = h.entry(); assert.equal(current.checked, true); assert.equal((await current.activate()).accepted, true)
     assert.equal(h.current().sheets[0].cells['0:0'].value, 0); assert.equal(h.studio.editor.history.units['checkbox-host'].undo.length, 2)
   } finally { h.dispose() }
 })
@@ -75,19 +75,19 @@ test.each(['cell', 'rule', 'history', 'user', 'sheet', 'input', 'inactive', 'rep
     else if (kind === 'input') h.state.inputSession = { sessionId: 'competing' }
     else if (kind === 'inactive') h.state.active = false
     else h.studio.editor.workbook.replace(cloneModel(h.current()))
-    const before = cloneModel(h.current()); assert.equal(old.activate().accepted, false); assert.deepEqual(h.current(), before)
+    const before = cloneModel(h.current()); assert.equal((await old.activate()).accepted, false); assert.deepEqual(h.current(), before)
     await nextTick(); assert.deepEqual(h.focused, []); assert.deepEqual(h.refreshed, [])
   } finally { h.dispose() }
 })
 
-test.each(['edit', 'view'])('complete merged %s protection disables or removes its control', kind => {
+test.each(['edit', 'view'])('complete merged %s protection disables or removes its control', async kind => {
   const h = host(false, (_model, sheet) => {
     sheet.mergedRanges = [area(0, 0, 1, 1)]; sheet.rangeProtectionRules = [{ id: 'p', permissionId: 'p', ranges: [area(1, 1)],
       ownerUserId: 'peer', allowedUserIds: [], editState: 'onlyMe', viewState: kind === 'view' ? 'noOneElseCanView' : 'othersCanView' }]
   })
   try {
     if (kind === 'view') assert.equal(h.entry(1, 1), undefined)
-    else { assert.equal(h.entry(1, 1).disabled, true); assert.equal(h.entry(1, 1).activate().accepted, false) }
+    else { assert.equal(h.entry(1, 1).disabled, true); assert.equal((await h.entry(1, 1).activate()).accepted, false) }
     assert.equal(h.current().sheets[0].cells['0:0'].value, 0)
   } finally { h.dispose() }
 })
@@ -96,9 +96,9 @@ test('a canceled checkbox command keeps its source and allows a later retry', as
   const h = host(), cancel = h.studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === COMMIT_SHEET_CHECKBOX_INPUT_COMMAND) event.cancel = true })
   try {
     const entry = h.entry(), before = cloneModel(h.current())
-    assert.equal(entry.activate().accepted, false); assert.match(h.control.error.value, /取消/); assert.deepEqual(h.current(), before)
+    assert.equal((await entry.activate()).accepted, false); assert.match(h.control.error.value, /取消/); assert.deepEqual(h.current(), before)
     await nextTick(); assert.deepEqual(h.focused, []); cancel.dispose()
-    assert.equal(entry.activate().accepted, true); assert.equal(h.control.error.value, '')
+    assert.equal((await entry.activate()).accepted, true); assert.equal(h.control.error.value, '')
   } finally { cancel.dispose(); h.dispose() }
 })
 
@@ -107,7 +107,7 @@ test('observer edits prevent the original gesture from publishing a stale view o
     subscription.dispose(); h.book.getActiveSheet().getRange('B1').setValue('observer')
   })
   try {
-    assert.equal(h.entry().activate().accepted, true); assert.equal(h.current().sheets[0].cells['0:0'].value, 1)
+    assert.equal((await h.entry().activate()).accepted, true); assert.equal(h.current().sheets[0].cells['0:0'].value, 1)
     assert.equal(h.current().sheets[0].cells['0:1'].value, 'observer'); assert.deepEqual(h.refreshed, [])
     await nextTick(); assert.deepEqual(h.focused, [])
   } finally { subscription.dispose(); h.dispose() }
@@ -116,11 +116,11 @@ test('observer edits prevent the original gesture from publishing a stale view o
 test('standalone writes publish one actual snapshot and reject the old control after model replacement', async () => {
   const h = host(true)
   try {
-    const old = h.entry(); assert.equal(old.activate().accepted, true)
+    const old = h.entry(); assert.equal((await old.activate()).accepted, true)
     assert.equal(h.state.model.sheets[0].cells.A1.rawValue, 1); assert.equal(h.snapshots.length, 1)
-    assert.equal(old.activate(false).accepted, false); await nextTick(); assert.deepEqual(h.focused, ['data'])
+    assert.equal((await old.activate(false)).accepted, false); await nextTick(); assert.deepEqual(h.focused, ['data'])
     const next = h.entry(); h.state.model = cloneModel(h.state.model)
-    assert.equal(next.activate(false).accepted, false); assert.equal(h.snapshots.length, 1)
+    assert.equal((await next.activate(false)).accepted, false); assert.equal(h.snapshots.length, 1)
   } finally { h.dispose() }
 })
 
@@ -128,6 +128,6 @@ test('a stopped scope leaves no usable keyboard or pointer callback', async () =
   const h = host()
   try {
     const entry = h.entry(), before = cloneModel(h.current()); h.scope.stop()
-    assert.equal(entry.activate().accepted, false); assert.deepEqual(h.current(), before); await nextTick(); assert.deepEqual(h.focused, [])
+    assert.equal((await entry.activate()).accepted, false); assert.deepEqual(h.current(), before); await nextTick(); assert.deepEqual(h.focused, [])
   } finally { h.dispose() }
 })

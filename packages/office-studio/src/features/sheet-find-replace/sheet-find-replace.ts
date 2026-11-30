@@ -233,7 +233,7 @@ export function* iterateSheetReplacePatches(sheets: readonly ExcelSheetView[], m
 }
 
 function replaceSheetFindText(value: string, query: SheetFindQuery): { value: string; operations: SheetCellTextEditOperation[] } {
-  if (query.wholeCell) return { value: query.replacement, operations: [{ start: 0, end: value.length, text: query.replacement }] }
+  if (query.wholeCell) return { value: query.replacement, operations: [{ start: 0, end: value.length, text: query.replacement, deletedText: value, origin: 'programmatic' }] }
   const source = query.caseSensitive ? value : value.toLocaleLowerCase()
   const needle = query.caseSensitive ? query.text : query.text.toLocaleLowerCase()
   if (!needle) return { value, operations: [] }
@@ -255,7 +255,8 @@ function replaceSheetFindText(value: string, query: SheetFindQuery): { value: st
     if (index < 0) break
     const start = starts.length ? starts[index]! : index
     const end = ends.length ? ends[index + needle.length - 1]! : index + needle.length
-    if (!operations.length || start >= operations.at(-1)!.end) operations.push({ start, end, text: query.replacement })
+    if (!operations.length || start >= operations.at(-1)!.end) operations.push({ start, end, text: query.replacement,
+      deletedText: value.slice(start, end), origin: 'programmatic' })
     cursor = index + needle.length
   }
   let result = value

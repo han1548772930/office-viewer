@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -178,7 +179,7 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   sdk = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
   ;({ useSheetAxisDimensions } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-axis-dimensions.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
 async function withStudio(workbook, run) {
   workbook.id = 'axis-command-contract'; workbook.calculationMode = 'manual'
@@ -215,7 +216,7 @@ test('permission refusal, command cancellation, stale revisions and invalid size
     const input = { unitId: workbook.id, sheetId: sheet.id, ranges: [range(0, 0, 0, sheet.columnCount - 1)], value: 0 }
     const initial = copy(studio.getWorkbookModel(workbook.id)), revision = studio.getWorkbookRevision(workbook.id)
     const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === SHEET_AXIS_DIMENSION_COMMANDS.rowHeight) event.cancel = true })
-    assert.throws(() => studio.executeCommandSync(SHEET_AXIS_DIMENSION_COMMANDS.rowHeight, input), /canceled/)
+    assert.equal(studio.executeCommandSync(SHEET_AXIS_DIMENSION_COMMANDS.rowHeight, input), false)
     assert.deepEqual(studio.getWorkbookModel(workbook.id), initial); assert.equal(undoCount(studio), 0); cancellation.dispose()
     api.getActiveWorkbook().getActiveSheet().setColumnWidth(0, 20)
     const changed = copy(studio.getWorkbookModel(workbook.id))
@@ -389,8 +390,8 @@ test('standalone auto-column width uses the inherited style and formatted source
     assert.equal((await h.ui.runAxisDimensionCommand(SHEET_AXIS_DIMENSION_COMMANDS.columnAutoWidth)), true)
     assert.equal(sheetColumnWidth(h.state.model.sheets[0], 0), 68); assert.equal(h.state.model.id, undefined)
     assert.equal(h.calls.prepared, 1); assert.equal(h.calls.applied, 1); assert.equal(h.calls.changed.length, 1)
-    assert.equal(h.calls.changed[0].current(), true); assert.deepEqual(h.state.model.sheets[1], before.sheets[1])
-    assert.deepEqual(h.state.model.sheets[0].cells, before.sheets[0].cells)
+    assert.equal(h.calls.changed[0].current(), true); assertModelSnapshot(h.state.model.sheets[1], before.sheets[1])
+    assertModelSnapshot(h.state.model.sheets[0].cells, before.sheets[0].cells)
   } finally { h.dispose() }
 })
 

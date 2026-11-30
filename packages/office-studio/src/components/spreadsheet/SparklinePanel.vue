@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, useId } from 'vue'
 import { Alert, Button, Form, FormItem, Input, Modal, Select, Tabs, theme } from 'antdv-next'
 import { FOffice } from '../../api/facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -14,6 +14,7 @@ import { parseSparklineRangeList } from '../../features/sparkline/sparkline-refe
 import { parseSparklineSourceList } from '../../features/sparkline/sparkline-source.ts'
 import SparklineSettingsFields from '../../features/sparkline/SparklineSettingsFields.vue'
 
+const fieldId = 'sparkline-panel-' + useId()
 const props = defineProps<{ open: boolean; studio: OfficeStudio; workbookId: string; sheetId: string; targetRange: string; targetRanges?: readonly string[] }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: [owner: SparklinePanelOwner | undefined] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
@@ -21,6 +22,7 @@ const snapshot = shallowRef<SparklinePanelSnapshot>(), owner = shallowRef<Sparkl
 const draft = ref<SparklinePanelDraft>(), original = shallowRef<SparklinePanelDraft>()
 const scope = ref('*'), tab = ref<'basic' | 'advanced'>('basic'), error = ref(''), status = ref('')
 const busy = ref(false), composing = ref(false), generation = ref(0), observation = ref(0)
+const modalSession = ref(0)
 const { token } = theme.useToken()
 const appearance = computed(() => ({ '--sparkline-text': token.value.colorText, '--sparkline-muted': token.value.colorTextSecondary,
   '--sparkline-border': token.value.colorBorderSecondary, '--sparkline-background': token.value.colorBgElevated }))
@@ -213,6 +215,8 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   draft.value = undefined; original.value = undefined; owner.value = undefined; snapshot.value = undefined; scope.value = '*'; tab.value = 'basic'
   error.value = ''; status.value = ''
   if (open) {
+    // A replacement opening owns a fresh dialog, independent of the prior exit motion.
+    modalSession.value += 1
     const focused = typeof document === 'undefined' ? undefined : document.activeElement
     returnFocus = typeof HTMLElement !== 'undefined' && focused instanceof HTMLElement ? focused : undefined
     closingOwner = undefined; closingFocus = undefined; closingGeneration = generation.value
@@ -235,7 +239,7 @@ onBeforeUnmount(() => { disposed = true; generation.value += 1; closingOwner = u
 </script>
 
 <template>
-  <Modal :open="open" :title="t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图')"
+  <Modal :key="modalSession" :open="open" :title="t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图')"
     :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !busy && !composing }" :keyboard="!busy && !composing" :closable="!busy && !composing"
     :focus-trigger-after-close="false" :after-close="afterClosed" destroy-on-hidden @cancel="modalBindings.cancel">
     <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" data-testid="sparkline-panel" :style="appearance"
@@ -248,9 +252,9 @@ onBeforeUnmount(() => { disposed = true; generation.value += 1; closingOwner = u
         <template v-if="existing && draft.dataOperation === 'settings'" #action><Button size="small" :disabled="disabled || dirty" @click="bindings.chooseOperation('item')">修改数据来源</Button></template>
       </Alert>
       <template v-if="existing">
-        <FormItem name="scope" label="编辑范围"><Select :value="scope" :options="scopeOptions" :disabled="busy || composing || dirty || stale" aria-label="迷你图编辑范围" @update:value="bindings.chooseScope" /></FormItem>
-        <FormItem name="primary" label="当前迷你图"><Select :value="draft.primary" :options="primaryOptions" :disabled="busy || composing || dirty || stale" aria-label="当前迷你图单元格" @update:value="bindings.choosePrimary" /></FormItem>
-        <FormItem name="dataOperation" label="数据操作"><Select :value="draft.dataOperation" :options="operationOptions" :disabled="disabled || dirty" aria-label="迷你图数据操作" @update:value="bindings.chooseOperation" /></FormItem>
+        <FormItem name="scope" label="编辑范围" :html-for="fieldId + '-scope'"><Select :id="fieldId + '-scope'" :value="scope" :options="scopeOptions" :disabled="busy || composing || dirty || stale" aria-label="迷你图编辑范围" @update:value="bindings.chooseScope" /></FormItem>
+        <FormItem name="primary" label="当前迷你图" :html-for="fieldId + '-primary'"><Select :id="fieldId + '-primary'" :value="draft.primary" :options="primaryOptions" :disabled="busy || composing || dirty || stale" aria-label="当前迷你图单元格" @update:value="bindings.choosePrimary" /></FormItem>
+        <FormItem name="dataOperation" label="数据操作" :html-for="fieldId + '-dataOperation'"><Select :id="fieldId + '-dataOperation'" :value="draft.dataOperation" :options="operationOptions" :disabled="disabled || dirty" aria-label="迷你图数据操作" @update:value="bindings.chooseOperation" /></FormItem>
         <Alert v-if="scope === '*' && selectedGroups.length > 1 && draft.dataOperation === 'settings'" type="info" title="只将修改过的设置应用到选区中的全部组；未修改的设置继续分别保留。" show-icon />
       </template>
       <div v-if="!existing || draft.dataOperation !== 'settings'" class="sparkline-data-grid">

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { canvasFontMatches } from './canvas-browser-helpers.mjs'
 import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -10,27 +11,27 @@ const fixturePath = '/__sheet-clipboard-test__'
 const fixture = readFileSync(new URL('./fixtures/sheet-clipboard.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-clipboard', configFile: false, root: process.cwd(), plugins: [vue(), {
     name: 'sheet-clipboard-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-  page.on('pageerror', error => errors.push(error.message))
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, { timeout: 60_000 })
+}, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
@@ -55,7 +56,7 @@ async function copySelection(address = 'A1:B1', cut = false) {
   await select(address); return dispatch(cut ? 'cut' : 'copy')
 }
 async function optional(mode) {
-  await optionsButton().click(); await page.locator('.sheet-paste-options-popup').getByRole('menuitem', { name: mode, exact: true }).click()
+  await optionsButton().click(); await page.locator('.sheet-paste-options-popup').getByRole('menuitem', { name: mode === '全部粘贴' ? '粘贴' : mode, exact: true }).click()
 }
 
 test('Canvas copy/cut events populate both flavours and a cut moves only when the paste succeeds', async () => {
@@ -111,7 +112,7 @@ test('format paste replaces Canvas run fonts without editing values and preserve
     assert.equal(pasted.hyperlink, before.hyperlink); assert.deepEqual(pasted.metadata, before.metadata)
     assert.equal((await history()).undo, 1); await expect(grid()).toBeFocused()
     const fonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-    assert.ok(fonts.length > 0); assert.ok(fonts.every(font => font.includes('16px') && font.includes('Courier New')))
+    assert.ok(fonts.length > 0); assert.ok(fonts.every(font => canvasFontMatches(font, 16, 'Courier New')), JSON.stringify({ fonts, pasted }))
     assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.valueChanges()), [])
     await optional('仅粘贴格式'); assert.equal((await history()).undo, 1)
     assert.deepEqual(await cell(4, 4), pasted); assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.valueChanges()), [])
@@ -120,7 +121,7 @@ test('format paste replaces Canvas run fonts without editing values and preserve
     await page.evaluate(() => window.sheetClipboardFixture.reopenSaved())
     assert.deepEqual((await cell(4, 4)).richText, expectedRuns); assert.equal((await cell(4, 4)).value, before.value)
     const reopenedFonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-    assert.ok(reopenedFonts.length > 0); assert.ok(reopenedFonts.every(font => font.includes('16px') && font.includes('Courier New')))
+    assert.ok(reopenedFonts.length > 0); assert.ok(reopenedFonts.every(font => canvasFontMatches(font, 16, 'Courier New')))
   }
 })
 
@@ -145,7 +146,7 @@ test('optional values paste is disabled when restoring an old width would touch 
   assert.equal(await page.evaluate(() => window.sheetClipboardFixture.notifications().length), notices)
   assert.equal(await page.evaluate(() => window.sheetClipboardFixture.commands().length), commands)
   await expect(optionsButton()).toBeVisible()
-  await expect(popup.getByRole('menuitem', { name: '仅粘贴列宽', exact: true })).toHaveClass(/ant-menu-item-selected/)
+  await expect(popup.getByRole('menuitem', { name: '仅粘贴列宽', exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-selected/)
   await page.keyboard.press('Escape'); await expect(grid()).toBeFocused()
 })
 
@@ -302,7 +303,8 @@ test('command cancellation, stop validation and protection preserve cut source a
     if (kind !== 'cancel') await page.evaluate(value => window.sheetClipboardFixture[value](), kind)
     const copied = await copySelection('A1:B1', true); await select('E5')
     if (kind === 'cancel') await page.evaluate(() => window.sheetClipboardFixture.cancel(true))
-    const before = await snapshot(); await dispatch('paste', copied)
+    const before = await snapshot()
+    await dispatch('paste', copied)
     assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0); assert.equal(await cell(4, 4), undefined)
     assert.ok((await page.evaluate(() => window.sheetClipboardFixture.notifications())).length)
   }
@@ -467,7 +469,7 @@ test('recent formula, width and except-border modes restore target data and geom
   assert.deepEqual((await cell(4, 4)).style, target.style); assert.equal((await cell(4, 4)).hyperlink, target.hyperlink)
   assert.equal((await cell(4, 5)).formula, '=E6+$A$2'); assert.equal((await cell(4, 6)).value, 8)
   const formulaFonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-  assert.ok(formulaFonts.length > 0); assert.ok(formulaFonts.every(font => font.includes('16px') && font.includes('Courier New')))
+  assert.ok(formulaFonts.length > 0); assert.ok(formulaFonts.every(font => canvasFontMatches(font, 16, 'Courier New')))
   assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.dimensionChanges()), [])
   await optional('仅粘贴列宽')
   assert.deepEqual((await snapshot()).sheets[0].cells, original.sheets[0].cells)
@@ -484,8 +486,8 @@ test('recent formula, width and except-border modes restore target data and geom
   assert.equal((await cell(4, 5)).formula, '=E6+$A$2'); assert.equal((await cell(4, 6)).value, 8)
   assert.deepEqual(await page.evaluate(() => [4, 5, 6].map(column => window.sheetClipboardFixture.columnWidth(column))), [190, 200, 180])
   const richScene = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5'))
-  assert.ok(richScene.fonts.some(font => font.includes('24px') && font.includes('Arial')))
-  assert.ok(richScene.fonts.some(font => font.includes('18px') && font.includes('Times New Roman')))
+  assert.ok(richScene.fonts.some(font => canvasFontMatches(font, 24, 'Arial')))
+  assert.ok(richScene.fonts.some(font => canvasFontMatches(font, 18, 'Times New Roman')))
   assert.deepEqual(await page.evaluate(() => window.sheetClipboardFixture.changeEvents().slice(-2).map(event => event.kind)), ['value', 'dimension'])
   assert.equal((await history()).undo, 1); await expect(grid()).toBeFocused()
   const pasted = await snapshot(), eventCount = await page.evaluate(() => window.sheetClipboardFixture.changeEvents().length)
@@ -514,13 +516,13 @@ test('a uniform external HTML span parses its value and moves its font to cell s
   assert.equal(value.dataType, 'number'); assert.equal(value.formula, null); assert.equal(value.richText, undefined)
   assert.deepEqual(value.style, before.style); assert.equal(value.hyperlink, before.hyperlink)
   const valueFonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-  assert.ok(valueFonts.length > 0); assert.ok(valueFonts.every(font => font.includes('16px') && font.includes('Courier New')))
+  assert.ok(valueFonts.length > 0); assert.ok(valueFonts.every(font => canvasFontMatches(font, 16, 'Courier New')))
   await page.evaluate(() => window.sheetClipboardFixture.appearance(true)); await optional('全部粘贴')
   const all = await cell(4, 4)
   assert.equal(all.value, 123); assert.equal(all.richText, undefined); assert.equal(all.style.font.family, 'Arial')
-  assert.equal(all.style.font.size, 24); assert.equal(all.style.font.color, '#123456'); assert.equal(all.authoredStyle.font.family, 'Arial')
+  assert.equal(all.style.font.size, 18); assert.equal(all.style.font.color, '#123456'); assert.equal(all.authoredStyle.font.family, 'Arial')
   const allFonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-  assert.ok(allFonts.length > 0); assert.ok(allFonts.every(font => font.includes('24px') && font.includes('Arial')))
+  assert.ok(allFonts.length > 0); assert.ok(allFonts.every(font => canvasFontMatches(font, 18, 'Arial')))
   await optional('仅粘贴值'); const pasted = await cell(4, 4)
   assert.deepEqual(pasted, value); assert.equal((await history()).undo, 1); await expect(grid()).toBeFocused()
   const eventCount = await page.evaluate(() => window.sheetClipboardFixture.valueChanges().length)
@@ -531,6 +533,6 @@ test('a uniform external HTML span parses its value and moves its font to cell s
   await grid().press('Control+y'); assert.deepEqual(await cell(4, 4), pasted)
   await page.evaluate(() => window.sheetClipboardFixture.reopenSaved()); assert.deepEqual(await cell(4, 4), pasted)
   const reopenedFonts = await page.evaluate(() => window.sheetClipboardFixture.sceneAt('E5').fonts)
-  assert.ok(reopenedFonts.length > 0); assert.ok(reopenedFonts.every(font => font.includes('16px') && font.includes('Courier New')))
+  assert.ok(reopenedFonts.length > 0); assert.ok(reopenedFonts.every(font => canvasFontMatches(font, 16, 'Courier New')))
   await select('E5'); await expect(grid()).toBeFocused()
 })

@@ -125,7 +125,7 @@ export function updateCodeBlockWithSelection(model: DocumentModel, blockId: stri
       ...(patch.fontFamily === undefined ? {} : { fontFamily: patch.fontFamily }),
       patch: { ...(patch.language === undefined ? {} : { language: patch.language }), ...(patch.lineNumbers === undefined ? {} : { showLineNumbers: patch.lineNumbers }),
         ...(patch.tabSize === undefined ? {} : { tabSize: patch.tabSize }), ...(patch.wrap === undefined ? {} : { wrap: patch.wrap }) },
-    }, permissionContext ?? { documentId: model.id, userId: 'local-user' })
+    }, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
     return { changed: result.changed, ...(sourceSelection ? { selection: result.selection } : {}) }
   }
   const next: DocumentCodeBlockData = {

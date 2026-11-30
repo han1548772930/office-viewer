@@ -138,65 +138,65 @@ defineExpose({ cancelInteraction, hasInteraction })
   <div v-if="floatLatex" class="structured-latex-toolbar" :style="mobile ? undefined : floatLatex.style" role="toolbar" :aria-label="t('document.latex.floating-tools')" data-document-float-text-style>
     <Tooltip :title="floatLatex.item.disabledReason ?? floatLatex.item.title">
       <Button size="small" :disabled="disabled || floatLatex.item.disabled" :aria-label="floatLatex.item.title" data-document-latex-mount="float-text-style"
-        @pointerdown="event => floatLatex && prepareLatexItem(floatLatex.item, event)" @click="clickLatexItem(floatLatex.item)"><Sigma :size="14" />{{ floatLatex.item.title }}</Button>
+        @pointerdown="(event: PointerEvent) => floatLatex && prepareLatexItem(floatLatex.item, event)" @click="clickLatexItem(floatLatex.item)"><Sigma :size="14" />{{ floatLatex.item.title }}</Button>
     </Tooltip>
   </div>
   <div v-if="mobile && mobileLatex" class="structured-latex-toolbar" role="toolbar" :aria-label="t('document.latex.floating-tools')" data-document-mobile-latex-actions>
     <Tooltip v-for="item in mobileLatex.items" :key="item.id" :title="item.disabledReason ?? item.title">
       <Button size="small" :danger="item.commandId === 'doc.command.remove-latex-formula'" :disabled="disabled || item.disabled" :aria-label="item.title"
-        :data-document-latex-action="item.id" @pointerdown="event => prepareLatexItem(item, event)" @click="clickLatexItem(item)">{{ item.title }}</Button>
+        :data-document-latex-action="item.id" @pointerdown="(event: PointerEvent) => prepareLatexItem(item, event)" @click="clickLatexItem(item)">{{ item.title }}</Button>
     </Tooltip>
   </div>
   <div v-if="active" class="structured-toolbar" :class="{ 'structured-toolbar--mobile': mobile }" :style="floatingStyle" data-document-structured-toolbar :data-document-mobile-toolbar="mobile || undefined">
     <template v-if="active.code">
-      <Popover v-if="!mobile" :open="code?.kind === 'font'" trigger="click" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('font', open)">
+      <Popover v-if="!mobile" :open="code?.kind === 'font'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('font', open)">
         <template #content><DocumentCodeControls v-if="code?.kind === 'font'" kind="font" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></template>
         <Tooltip :title="active.fontFamily ?? '等宽字体'" :trigger="['hover', 'focus']">
-          <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块字体">
+          <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', code?.kind !== 'font')">
             {{ active.fontFamily ?? '等宽字体' }}
           </Button>
         </Tooltip>
       </Popover>
       <Button v-else size="small" :disabled="disabled" aria-label="代码块字体" @click="openCode('font', true)">字体</Button>
-      <Popover v-if="!mobile" :open="code?.kind === 'language'" trigger="click" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('language', open)">
+      <Popover v-if="!mobile" :open="code?.kind === 'language'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('language', open)">
         <template #content><DocumentCodeControls v-if="code?.kind === 'language'" kind="language" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" /></template>
         <Tooltip :title="languageTitle" :trigger="['hover', 'focus']">
-          <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块语言选择">
+          <Button class="structured-code-control" :classes="{ content: 'structured-code-control__label' }" size="small" :disabled="disabled" aria-label="代码块语言选择" @click="openCode('language', code?.kind !== 'language')">
             {{ languageTitle }}
           </Button>
         </Tooltip>
       </Popover>
       <Button v-else size="small" :disabled="disabled" aria-label="代码块语言选择" @click="openCode('language', true)">语言</Button>
-      <Popover v-if="!mobile" :open="code?.kind === 'settings'" trigger="click" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('settings', open)">
+      <Popover v-if="!mobile" :open="code?.kind === 'settings'" :trigger="[]" placement="bottomRight" destroy-on-hidden @open-change="open => openCode('settings', open)">
         <template #content>
           <template v-if="code?.kind === 'settings'">
             <DocumentCodeControls kind="settings" :config="code.config" :font-family="code.fontFamily" :disabled="disabled" @apply="applyCode" @cancel="closeCode(true)" />
             <Divider /><Menu :items="code.actions.map(convertItem)" :selectable="false" @click="codeAction" />
           </template>
         </template>
-        <Button size="small" :disabled="disabled" aria-label="高级块操作">更多</Button>
+        <Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openCode('settings', code?.kind !== 'settings')">更多</Button>
       </Popover>
       <Button v-else size="small" :disabled="disabled" aria-label="高级块操作" @click="openCode('settings', true)">更多</Button>
     </template>
     <template v-else>
       <Tooltip :title="`${active.title}属性`"><Button size="small" :disabled="disabled" @pointerdown="prepareProperties" @click="properties">属性</Button></Tooltip>
-      <Dropdown v-if="!mobile" :open="menu?.kind === 'structure'" :trigger="['click']" :menu="menuConfig('structure')" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('structure', open)"><Button size="small" :disabled="disabled" aria-label="高级块操作">更多</Button></Dropdown>
+      <Dropdown v-if="!mobile" :open="menu?.kind === 'structure'" :trigger="[]" :menu="menuConfig('structure')" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('structure', open)"><Button size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', menu?.kind !== 'structure')">更多</Button></Dropdown>
       <Button v-else size="small" :disabled="disabled" aria-label="高级块操作" @click="openMenu('structure', true)">更多</Button>
     </template>
   </div>
   <div v-if="paragraph" class="structured-paragraph-control" :style="paragraphStyle" data-document-paragraph-insert :data-document-paragraph-menu="paragraph.empty ? 'quick-insert' : 'quick-edit'">
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'paragraph'" :trigger="['click']" :menu="menuConfig('paragraph', paragraph)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('paragraph', open, paragraph)">
-      <Button type="text" size="small" :disabled="disabled" :aria-label="paragraph.empty ? '空段落插入' : '段落操作'">{{ paragraph.empty ? '＋' : 'T' }}</Button>
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'paragraph'" :trigger="[]" :menu="menuConfig('paragraph', paragraph)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('paragraph', open, paragraph)">
+      <Button type="text" size="small" :disabled="disabled" :aria-label="paragraph.empty ? '空段落插入' : '段落操作'" @click="openMenu('paragraph', menu?.kind !== 'paragraph', paragraph)">{{ paragraph.empty ? '＋' : 'T' }}</Button>
     </Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="段落操作" @click="openMenu('paragraph', true, paragraph)">段落</Button>
   </div>
   </div>
   <div v-if="contentInsert" class="structured-content-insert" :style="contentInsert.style" data-document-content-insert>
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'content'" :trigger="['click']" :menu="menuConfig('content', contentInsert)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('content', open, contentInsert)"><Button type="text" size="small" :disabled="disabled" aria-label="在下方插入内容">＋</Button></Dropdown>
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'content'" :trigger="[]" :menu="menuConfig('content', contentInsert)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('content', open, contentInsert)"><Button type="text" size="small" :disabled="disabled" aria-label="在下方插入内容" @click="openMenu('content', menu?.kind !== 'content', contentInsert)">＋</Button></Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="在下方插入内容" @click="openMenu('content', true, contentInsert)">＋</Button>
   </div>
   <div v-for="control in tables" :key="control.key" class="structured-table-insert" :style="control.style" data-document-table-below-insert :data-document-table-id="control.context.afterBlockId">
-    <Dropdown v-if="!mobile" :open="menu?.kind === 'table' && menu.key === control.key" :trigger="['click']" :menu="menuConfig('table', control)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('table', open, control)"><Button size="small" :disabled="disabled" aria-label="在表格下方插入">＋</Button></Dropdown>
+    <Dropdown v-if="!mobile" :open="menu?.kind === 'table' && menu.key === control.key" :trigger="[]" :menu="menuConfig('table', control)" :disabled="disabled" destroy-on-hidden @open-change="open => openMenu('table', open, control)"><Button size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', menu?.kind !== 'table' || menu.key !== control.key, control)">＋</Button></Dropdown>
     <Button v-else size="small" :disabled="disabled" aria-label="在表格下方插入" @click="openMenu('table', true, control)">＋</Button>
   </div>
   <Drawer :open="mobile && !!menu" :title="menu?.title" placement="bottom" :size="360" :focusable="{ focusTriggerAfterClose: false }" destroy-on-hidden @close="closeMenu(true)">

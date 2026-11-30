@@ -6,8 +6,7 @@ import { generateSlicerWorkerRows, fingerprintSlicerWorkerRows, SLICER_WORKER_SE
   slicerWorkerTableWorkbook } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-data.mjs'
 import { observedSlicerWorkerClient, createSlicerMemberWorkerRuntime } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-runtime.mjs'
 
-// Reproducible benchmark draft only. No timings have been collected. The JS
-// baseline is explicit and never injected into the production query service.
+// The JS baseline is explicit and never injected into the production service.
 const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve))
 const sourceOptions = { sortOrder: 'descending', customListSort: true,
@@ -100,9 +99,10 @@ async function measure(mode, regime, rowCount, sample, expected, work, longTasks
     workerLinearMemoryBytes: null, workerResidentMemoryBytes: null }
 }
 
-export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], iterations = 3, locale = 'en-US' } = {}) {
+export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], iterations = 3, locale = 'en-US', memoryBudgetBytes = 256 * 1024 * 1024 } = {}) {
   if (!Array.isArray(sizes) || !sizes.length || sizes.some(size => !Number.isSafeInteger(size) || size < 1 || size > 1_000_000)
-    || !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 20 || typeof locale !== 'string' || !locale.trim()) throw new TypeError('Invalid slicer benchmark configuration')
+    || !Number.isSafeInteger(iterations) || iterations < 1 || iterations > 20 || typeof locale !== 'string' || !locale.trim()
+    || !Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff) throw new TypeError('Invalid slicer benchmark configuration')
   const longTasks = [], longTaskObserverAvailable = typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('longtask') === true
   let observer
   if (longTaskObserverAvailable) {
@@ -118,11 +118,12 @@ export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], i
   const workloads = []
   try {
     for (const rowCount of sizes) {
+      console.info(`SLICER_BENCHMARK ${JSON.stringify({ rowCount, phase: 'prepare', memoryBudgetBytes })}`)
       const generated = generateSlicerWorkerRows(rowCount), { workbook, slicer } = slicerWorkerTableWorkbook(generated.rows, generated.availability, sourceOptions)
       const request = { start: 17, count: 200 }, samples = []
       const owner = { unitId: workbook.id, baseRevision: 0, locale, assertCurrent() {} }
-      const observed = observedSlicerWorkerClient(); let lastMetrics
-      const reused = new SlicerMemberQueryService({ computeClient: observed.client, onMetrics: value => { lastMetrics = value } })
+      const observed = observedSlicerWorkerClient({ memoryBudgetBytes }); let lastMetrics
+      const reused = new SlicerMemberQueryService({ computeClient: observed.client, memoryBudgetBytes, onMetrics: value => { lastMetrics = value } })
       const call = (service, mode) => mode === 'items' ? service.getItems(workbook, slicer, request, owner)
         : mode === 'canvas' ? service.getDisplayMemberWindow(workbook,slicer,request,owner) : service.getSourceMetadata(workbook,slicer,owner)
       try {
@@ -130,6 +131,7 @@ export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], i
         // warmup observations never enter ordinary sample statistics.
         await call(reused,'items'); await call(reused,'canvas'); await call(reused,'metadata')
         for (const mode of ['items','canvas','metadata']) {
+          console.info(`SLICER_BENCHMARK ${JSON.stringify({ rowCount, mode, phase: 'measure' })}`)
           const expected = baselineQuery(workbook, slicer, mode, request, locale)
           for (let sample = 0; sample < iterations; sample++) {
             const regimes = ['main-thread-js', 'new-worker-wasm', 'reused-worker-wasm']
@@ -141,8 +143,8 @@ export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], i
                   lastMetrics = undefined; const value = await call(reused, mode)
                   return { value, metrics: lastMetrics, engineVersion: observed.events.findLast(event => event.data.type === 'result')?.data.engineVersion }
                 }
-                const fresh = observedSlicerWorkerClient(); let metrics
-                const service = new SlicerMemberQueryService({ computeClient: fresh.client, onMetrics: value => { metrics = value } })
+                const fresh = observedSlicerWorkerClient({ memoryBudgetBytes }); let metrics
+                const service = new SlicerMemberQueryService({ computeClient: fresh.client, memoryBudgetBytes, onMetrics: value => { metrics = value } })
                 try {
                   const value = await call(service, mode)
                   return { value, metrics, engineVersion: fresh.events.findLast(event => event.data.type === 'result')?.data.engineVersion }
@@ -157,13 +159,14 @@ export async function runSlicerMemberBenchmark({ sizes = [4096, 16384, 65536], i
         reusedWorkerCount: observed.workers.length, samples,
         summaries: ['items','canvas','metadata'].flatMap(mode => ['main-thread-js', 'new-worker-wasm', 'reused-worker-wasm'].map(regime => ({
           mode, regime, wall: summary(samples.filter(sample => sample.mode === mode && sample.regime === regime).map(sample => sample.wallMs)) }))) })
+      console.info(`SLICER_BENCHMARK ${JSON.stringify({ rowCount, phase: 'complete', samples: samples.length })}`)
     }
     const cancellationRuntime = createSlicerMemberWorkerRuntime(); let cancellation
     try { cancellation = await cancellationRuntime.directCancellation() }
     finally { cancellationRuntime.dispose() }
     return { schemaVersion: 1, generatedAt: new Date().toISOString(), environment: { ...environment,
       mainJSHeapAfterBytes: heapBytes(), userAgentMemoryAfter: await userAgentMemory() },
-      methodology: { datasetVersion: SLICER_WORKER_DATASET_VERSION, seed: SLICER_WORKER_SEED, iterations,
+      methodology: { datasetVersion: SLICER_WORKER_DATASET_VERSION, seed: SLICER_WORKER_SEED, iterations, memoryBudgetBytes,
         baseline: 'Items: existing complete main-thread typed scan/Map/dedup/Intl/sort/availability projection, then bounded slice. Canvas: that projection plus the original all-source checked/partial scan and global caption fold, then slice. Metadata: explicit same-typed-Date source scan.',
         worker: 'Real service includes source read, availability predicate, dictionary packing, queue/startup, real Worker Intl ranks, Rust index/Date scan, output transfer and bounded model projection.',
         sourceModelConstruction: 'Outside sample timing; every regime receives the same unchanged workbook and native Region availability filter.',

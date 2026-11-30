@@ -3,7 +3,7 @@ import { test } from 'vitest'
 import { workbookFromInput } from '../src/api/model-utils.ts'
 import { createCell } from '../src/domain/model.ts'
 import { calculatePivotReport, getPivotValuesPosition, pivotDrillDown, pivotOutputValues,
-  setPivotValuesPosition } from '../src/features/pivot/services/pivot-engine.ts'
+  setPivotValuesPosition, setPivotCollapse } from '../src/features/pivot/services/pivot-engine.ts'
 import { applyPivotChartEdit, getPivotChartReport } from '../src/features/pivot/services/pivot-chart-engine.ts'
 import { transformPivotSourceReport } from '../src/features/pivot/services/pivot-source-lifecycle.ts'
 import { PIVOT_AXIS_RECORDS, pivotAxisWorkbook } from './fixtures/pivot-axis-state-fixture.mjs'
@@ -160,7 +160,7 @@ for (const ownership of owners) for (const position of positions) for (const ind
   test(`${ownership}/${position}/${index} subtotals, grand totals and collapsed paths keep source scopes and drill-down`, () => {
     const f = setup(ownership, { totals: true }), before = clone(source(f))
     f.edit({ type: 'setCollapse', fieldId: 'region-label', collapse: true, item: 'North' })
-    f.edit({ type: 'setCollapse', fieldId: 'quarter-label', collapse: true, item: 'Q1' })
+    setPivotCollapse(f.workbook, f.report(), 'quarter-label', true, 'Q1', ownership === 'owned' ? 'data-only' : 'worksheet')
     f.edit({ type: 'updateValuePosition', position, index })
     const output = f.output(); assertActualAggregates(f, output); assert.deepEqual(source(f), before)
     const row = output.rowAxis.find(entry => entry.kind === 'collapsed'), column = output.columnAxis.find(entry => entry.kind === 'collapsed')

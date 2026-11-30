@@ -182,6 +182,9 @@ impl<'xml> Code<'xml> {
         }
         let simple = node.is_word("fldSimple");
         if simple {
+            if self.frames.len() >= 513 {
+                return Err(ExportError::invalid("嵌套域指令层级超出 512。"));
+            }
             let instruction = node
                 .attributes
                 .iter_mut()

@@ -177,7 +177,7 @@ export function pasteSheetClipboardWorkbookResources(
   const copied = snapshot.workbookResources
   const carryObjects = (mode === 'all' || mode === 'exceptBorders') && !snapshot.externalFormat && !geometry.contentOnlyMerge
   const stationaryPivotIds = new Set(!move && carryObjects && snapshot.source?.unitId === original.id
-    && snapshot.source.sheetId === target.sheetId && geometry.rows.length === snapshot.rows.length
+    && snapshot.source?.sheetId === target.sheetId && geometry.rows.length === snapshot.rows.length
     && geometry.columns.length === snapshot.columns.length && geometry.rows.every((row, index) => row === snapshot.rows[index])
     && geometry.columns.every((column, index) => column === snapshot.columns[index])
     ? (copied?.pivotTables ?? []).filter(pivot => original.pivotTables?.some(current => current.id === pivot.id
@@ -292,7 +292,11 @@ export function pasteSheetClipboardWorkbookResources(
           anchor: { unitId: candidate.id!, subUnitId: target.sheetId, row: range.startRow, col: range.startCol },
           fields: pivot.fields.map(field => ({ ...cloneModel(field), sourceColumn: source.range.startCol + field.sourceColumn - pivot.source.range.startCol })),
           ...(pivot.outputRange ? { outputRange: range } : {}), generatedCellKeys: pivot.generatedCellKeys?.map(key => projectedCellKey(key, snapshot, geometry, rowTile, colTile)),
-          drillDownMap: pivot.drillDownMap ? Object.fromEntries(Object.entries(pivot.drillDownMap).map(([key, entry]) => [projectedCellKey(key, snapshot, geometry, rowTile, colTile), cloneModel(entry)])) : undefined,
+          drillDownMap: pivot.drillDownMap ? Object.fromEntries(Object.entries(pivot.drillDownMap).map(([key, entry]) => {
+            const [row, col] = key.split(':').map(Number), output = pivotRange(pivot)
+            const relative = row! >= 0 && col! >= 0 && row! <= output.endRow - output.startRow && col! <= output.endCol - output.startCol
+            return [relative ? key : projectedCellKey(key, snapshot, geometry, rowTile, colTile), cloneModel(entry)]
+          })) : undefined,
           revision: 0 }
         const reportModels: WorkbookModel = { ...candidate, ...resources }
         copyPivotReportCache(sourceResources, reportModels, pivot, next, pivotCacheIds)

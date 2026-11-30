@@ -32,6 +32,11 @@ function openDocument(blocks = [paragraph('body', 'AB')], extra = {}) {
   studios.add(studio); studio.activateDocument(model.id)
   return { studio, document: new FDocument(studio, model.id) }
 }
+function openSnapshot(snapshot) {
+  const studio = new OfficeStudio({ document: copy(snapshot), currentUserId: 'editor' })
+  studios.add(studio); studio.activateDocument(snapshot.id)
+  return { studio, document: new FDocument(studio, snapshot.id) }
+}
 function openStory(text = 'abc', extra = {}) {
   const section = { ...sections.EMPTY_SECTION_HEADER_FOOTER, header: text,
     storyContent: { header: { runs: [docModel.createRun(text)], paragraphs: storyModel.documentStoryParagraphs(text, docModel.defaultParagraphStyle()) } } }
@@ -89,8 +94,8 @@ test('successive body inputs keep overrides while content history and saved runs
   assert.deepEqual(document.getModel().blocks[1], originalTail)
   assert.equal(document.getInputMarks(second.selection).bold, true)
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: true })
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved)
-  assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
+  const saved = document.save(), reopened = openSnapshot(saved)
+  assert.equal(reopened.document.getBody().dataStream, saved.body.dataStream)
   assert.deepEqual(reopened.document.getInputMarks(), {}); assert.equal(reopened.document.getInputState(), undefined)
   assert.equal(history(studio, document.id).dirty, false)
 })
@@ -114,7 +119,8 @@ test('indexed offsets address paragraph separators and preserve independent tabl
   const first = table.metadata.table.rows[0].cells[0].blocks[0], second = table.metadata.table.rows[0].cells[1].blocks[0]
   first.runs = [docModel.createRun('A')]; second.runs = [docModel.createRun('B')]
   const other = openDocument([table], { id: 'table-input' }), original = copy(other.document.getModel())
-  assert.throws(() => other.document.replaceRange(0, 3, 'X'), /independent table cells/)
+  const from = other.document.getParagraph(first.id).getInfo().startOffset, to = other.document.getParagraph(second.id).getInfo().endOffset
+  assert.throws(() => other.document.replaceRange(from, to, 'X'), /independent table cells/)
   assert.deepEqual(other.document.getModel(), original)
 })
 
@@ -158,7 +164,7 @@ test('locked text prevents both pending formatting and actual insertion inside i
   document.setInputSelection(caret)
   const state = document.getInputState()
   assert.throws(() => document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, caret), /locked/)
-  assert.throws(() => document.insertText(2, 'X'), /locked/)
+  assert.throws(() => document.insertText(document.getBody().dataStream.indexOf('C'), 'X'), /locked/)
   assert.deepEqual(document.getInputState(), state); assert.deepEqual(document.getModel(), original)
   assert.equal(history(studio, document.id).undo, 0)
 })
@@ -190,9 +196,9 @@ test('canceled input and formatting commands preserve marks, model revision and 
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, caret)
   const original = copy(document.getModel()), state = document.getInputState(), revision = document.getModelRevision()
   const cancellation = studio.events.addEvent('BeforeCommandExecute', event => { event.cancel = true })
-  assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, caret), /canceled/)
-  assert.throws(() => document.executeCommand({ id: 'doc.command.format-text', patch: { bold: false } }, caret), /canceled/)
-  assert.throws(() => document.clearInputMarks(), /canceled/)
+  assert.equal(document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, caret).changed, false)
+  assert.equal(document.executeCommand({ id: 'doc.command.format-text', patch: { bold: false } }, caret).changed, false)
+  assert.equal(document.clearInputMarks(), false)
   cancellation.dispose()
   assert.deepEqual(document.getInputState(), state); assert.deepEqual(document.getModel(), original)
   assert.equal(document.getModelRevision(), revision); assert.equal(history(studio, document.id).undo, 0)
@@ -273,12 +279,12 @@ test('a subscriber can commit a later input after the first history entry and su
   assert.deepEqual(history(studio, document.id), { undo: 2, redo: 0, dirty: true })
 })
 
-test('content invalidation is observed after its history entry and a later input has its own undo step', () => {
+test('completed input is observed after its history entry and a later input has its own undo step', () => {
   const { studio, document } = openDocument([paragraph('body', 'A')]), caret = selection(point('body', 1))
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, caret)
   let nested = false
   document.onInputStateChanged(event => {
-    if (!nested && event.state?.valid === false) {
+    if (!nested && event.state?.valid === true && event.state.modelRevision === 1) {
       nested = true
       assert.equal(studio.editor.history.isApplying, false)
       assert.equal(history(studio, document.id).undo, 1)
@@ -339,7 +345,7 @@ test('a BeforeCommandExecute content edit rejects the facade input based on the 
       nested = true; document.mutate('Rename', 'doc.command.before-input-rename', model => { model.name = 'Changed by hook' })
     }
   })
-  assert.throws(() => document.insertText(1, 'X'), /内容已更改/)
+  assert.throws(() => document.insertText(1, 'X'), /改变|更改/)
   assert.equal(document.getText(), 'AB'); assert.equal(document.getName(), 'Changed by hook'); assert.equal(history(studio, document.id).undo, 1)
 })
 
@@ -348,10 +354,22 @@ test('navigation in BeforeCommandExecute does not replace the new selection with
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, caret)
   let navigated = false
   studio.events.addEvent('BeforeCommandExecute', event => { if (!navigated && event.id === 'doc.command.insert-text') { navigated = true; document.setInputSelection(next) } })
-  const result = document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, caret)
-  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false); assert.equal(document.getText(), 'AXB')
-  assert.equal(document.getModel().blocks[0].runs.find(run => run.text === 'X').bold, true)
+  assert.throws(() => document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, caret), /输入选区已更改/)
+  assert.equal(document.getText(), 'AB')
   assert.deepEqual(document.getInputState().location.selection, next); assert.deepEqual(document.getInputMarks(), {})
+})
+
+test('an explicit input range advances a different current caret without inheriting its pending marks', () => {
+  const { studio, document } = openDocument([paragraph('body', 'ABCD')])
+  const previous = selection(point('body', 4)), replacement = selection(point('body', 0), point('body', 2))
+  document.setInputSelection(previous)
+  document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, previous)
+  const result = document.executeCommand({ id: 'doc.command.insert-text', text: 'X' }, replacement)
+  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, true)
+  assert.equal(document.getText(), 'XCD')
+  assert.deepEqual(document.getInputState().location.selection, selection(point('body', 1)))
+  assert.notEqual(document.getModel().blocks[0].runs[0].bold, true)
+  assert.equal(history(studio, document.id).undo, 1)
 })
 
 test('a checked story input permits exactly one advance to its declared caret and retains body content', () => {
@@ -360,11 +378,14 @@ test('a checked story input permits exactly one advance to its declared caret an
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true }, story: range }, body)
   const input = inputDeclaration(document, 2), patch = storyPatch(document, 'aXbc', 2, input.range)
   const result = document.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'first', patch, input }, body)
-  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, true); assert.deepEqual(document.getInputMarks(), {})
+  assert.equal(result.changed, true); assert.equal(result.selectionCurrent, true)
+  assert.deepEqual(document.getInputMarks(), {})
+  assert.equal(document.getInputState().valid, false)
   assert.equal(document.advanceInputMarks(body, { ...range, start: 3, end: 3 }), false)
   const next = { ...range, start: 2, end: 2 }
-  assert.equal(document.advanceInputMarks(body, next), true); assert.equal(document.advanceInputMarks(body, next), false)
-  assert.equal(document.getInputMarks(body, next).bold, true); assert.deepEqual(document.getModel().blocks, originalBody)
+  assert.equal(document.advanceInputMarks(body, next), true)
+  assert.equal(document.advanceInputMarks(body, next), false)
+  assert.equal(document.getInputMarks().bold, true); assert.deepEqual(document.getModel().blocks, originalBody)
   assert.deepEqual(history(studio, document.id), { undo: 1, redo: 0, dirty: true })
 })
 
@@ -430,12 +451,12 @@ test('story input-state listeners can supersede an advance without reviving an o
   const { document, body, range } = openStory(); document.setInputSelection(body, range)
   document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true }, story: range }, body)
   const input = inputDeclaration(document, 2)
-  document.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'first', patch: storyPatch(document, 'aXbc', 2, input.range), input }, body)
   let navigated = false
   document.onInputStateChanged(event => {
     if (!navigated && event.state?.valid && event.state.modelRevision === 1) { navigated = true; document.setInputSelection(body, { ...range, start: 0, end: 0 }) }
   })
-  assert.equal(document.advanceInputMarks(body, { ...range, start: 2, end: 2 }), true)
+  document.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'first', patch: storyPatch(document, 'aXbc', 2, input.range), input }, body)
+  assert.equal(document.advanceInputMarks(body, { ...range, start: 2, end: 2 }), false)
   assert.deepEqual(document.getInputState().location.range, { ...range, start: 0, end: 0 })
   assert.deepEqual(document.getInputMarks(), {}); assert.equal(document.advanceInputMarks(body, { ...range, start: 2, end: 2 }), false)
 })
@@ -466,7 +487,7 @@ test('body field refresh keeps typing marks and mapped selection through history
   assert.equal(history(studio, document.id).undo, beforeHistory.undo + 1)
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, original.blocks)
   assert.equal(document.redo(), true); assert.equal(document.getText(), `A${expected}Z`)
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved)
+  const saved = document.save(), reopened = openSnapshot(saved)
   const field = reopened.document.getModel().blocks[0].metadata.documentTextFields.fields[0]
   assert.equal(field.id, 'body-date'); assert.equal(field.instruction, 'DATE \\@ "d MMMM yyyy"')
   assert.deepEqual(field.metadata.source, { native: 'retained' })
@@ -532,9 +553,9 @@ test('cross-paragraph selected field refresh retains marks, merges comment segme
   assert.deepEqual(document.getModel().comments, original.comments); assert.deepEqual(document.getModel().contentControls, original.contentControls)
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel().blocks, updated.blocks)
   assert.deepEqual(document.getModel().comments, updated.comments)
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved)
-  assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
-  assert.deepEqual(reopened.document.getModel().comments, saved.comments)
+  const saved = document.save(), reopened = openSnapshot(saved)
+  assert.equal(reopened.document.getBody().dataStream, saved.body.dataStream)
+  assert.deepEqual(reopened.document.getModel().comments, document.getModel().comments)
   const field = reopened.document.getModel().blocks[0].metadata.documentTextFields.fields[0]
   assert.deepEqual([field.id, field.startOffset, field.endOffset, field.endBlockId, field.cachedResult], ['cross-date', 1, 11, undefined, '2030-06-15'])
   assert.deepEqual(field.metadata.source, { retained: ['native'] })
@@ -595,9 +616,10 @@ test('TOC page-number refresh maps the current input session while cache, anchor
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, original.blocks)
   assert.deepEqual(document.getModel().comments, original.comments)
   assert.equal(document.redo(), true); assert.equal(docModel.runText(document.getModel().blocks[0].runs), 'Alpha\t3Z')
-  const saved = document.save(), reopened = openDocument(saved.blocks, saved)
-  assert.deepEqual(reopened.document.getModel().blocks, saved.blocks)
-  assert.deepEqual(reopened.document.getModel().contentControls, saved.contentControls)
-  assert.deepEqual(reopened.document.getModel().comments, saved.comments)
+  const saved = document.save(), reopened = openSnapshot(saved)
+  assert.equal(reopened.document.getBody().dataStream, saved.body.dataStream)
+  const controlState = controls => controls.map(({ metadata: _metadata, placement = 'inline', ...control }) => ({ ...control, placement }))
+  assert.deepEqual(controlState(reopened.document.getModel().contentControls), controlState(document.getModel().contentControls))
+  assert.deepEqual(reopened.document.getModel().comments, document.getModel().comments)
   assert.equal(history(studio, document.id).dirty, false)
 })

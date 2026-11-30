@@ -4,11 +4,12 @@ import type {
   HeatmapSeriesOption, LineSeriesOption, PieSeriesOption, RadarSeriesOption, SankeySeriesOption, ScatterSeriesOption, SunburstSeriesOption, TreemapSeriesOption,
 } from 'echarts/charts'
 import type {
-  AxisPointerComponentOption, GraphicComponentOption, GridComponentOption, LegendComponentOption, RadarComponentOption, TitleComponentOption, TooltipComponentOption, VisualMapComponentOption,
+  AxisPointerComponentOption, GridComponentOption, LegendComponentOption, RadarComponentOption, TitleComponentOption, TooltipComponentOption, VisualMapComponentOption,
 } from 'echarts/components'
+import type { ChartGraphicComponentOption as GraphicComponentOption } from './echarts-graphic-elements'
 import type { ComposeOption } from 'echarts/core'
 import type { XAxisComponentOption, YAxisComponentOption } from 'echarts'
-import type { ChartAxisOptions, ChartFontOptions, ChartLabelOptions, ChartModel, WorkbookModel } from '../../domain/model'
+import type { ChartAxisOptions, ChartFontOptions, ChartLabelOptions, ChartModel, WorkbookModel } from '../../domain/model';
 import type { DrawCommand } from '../../rendering/contracts'
 import { readChartData, type ChartData } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
@@ -53,6 +54,7 @@ import { createChartPlotAreaTarget, type ChartCanvasPlotAreaTarget } from './cha
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartCanvasCommandElement, chartCanvasNativeElementRuntime, chartCanvasNativePointOrder, chartCanvasParetoLineRuntimeId, chartCanvasRuntimeSeriesId, type ChartCanvasElementRuntime } from './chart-element-interaction'
 import { pivotChartCategoryAxis, pivotChartCategoryAxisDepth, readPivotChartAxisCommand } from './chart-pivot-axis-layout.ts'
+import { chartGraphicCommandBatches, CHART_POLYGON_BATCH_TYPE } from './echarts-polygon-batch'
 
 export type ChartEChartsPointerRuntime = ChartAxisPointerRuntime | ChartSankeyPointerRuntime | ChartTreemapPointerRuntime | ChartSunburstPointerRuntime | ChartChordPointerRuntime | ChartRelationPointerRuntime
 
@@ -72,11 +74,19 @@ export type ChartEChartsOption = ComposeOption<
 }
 
 export type ChartEChartsTheme = ChartRenderTheme
+type WithoutAxisMainType<T> = T extends unknown ? Omit<T, 'mainType'> : never
+type NativeCartesianAxisOption = WithoutAxisMainType<XAxisComponentOption>
 
 /** Converts authored semantics and derived statistics to a Canvas option without mutating the document. */
-export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderInput, theme: ChartEChartsTheme = {}, computed?: ChartComputedStatistics): ChartEChartsOption {
-  assertChartSourcePresent(workbook, chart)
-  const source = computed?.preparedData ?? readChartData(workbook, chart), derived = deriveChartData(source, chart, computed), data = derived.data
+export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderInput & Partial<Pick<ChartModel, 'sheetId' | 'source'>>, theme: ChartEChartsTheme = {}, computed?: ChartComputedStatistics): ChartEChartsOption {
+  const preparedSource = () => {
+    if (computed?.preparedData) return computed.preparedData
+    if (!chart.source || !chart.sheetId) throw new Error('图表缺少已准备的数据或工作表来源。')
+    const owned = { ...chart, sheetId: chart.sheetId, source: chart.source }
+    assertChartSourcePresent(workbook, owned)
+    return readChartData(workbook, owned)
+  }
+  const source = preparedSource(), derived = deriveChartData(source, chart, computed), data = derived.data
   const businessPercentages = derived.pareto ? chartParetoValuePercentages(derived.pareto.values) : undefined
   const descriptor = resolveChartType(chart.type), color = chart.options?.appearance?.font?.color ?? theme.textColor ?? '#334155'
   const axisColor = theme.axisColor ?? '#94a3b8', splitLineColor = theme.splitLineColor ?? '#e2e8f0', palette = chartPalette(chart, theme.palette)
@@ -96,7 +106,7 @@ export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderIn
     const originalLayout = layoutDerivedChartData(derived, localChart, palette)
     const originalSankeyScene = originalLayout.sankey ? createChartSankeyScene(data, localChart, originalLayout.sankey,
       chart.options?.appearance?.font?.color ?? theme.textColor ?? '#64748b', palette, originalLayout.frame) : undefined
-    const chordScene = originalLayout.chord ? createChartChordScene(data, localChart, originalLayout.chord, theme, palette, originalLayout.frame) : undefined
+    const chordScene = originalLayout.chord?.nodes.length ? createChartChordScene(data, localChart, originalLayout.chord, theme, palette, originalLayout.frame) : undefined
     const originalRelationScene = originalLayout.relation ? createChartRelationScene(data, localChart, originalLayout.relation, theme, palette, originalLayout.frame) : undefined
     const items = [...new Map(chartLegendItems(derived, localChart, originalLayout, palette).map(item => [item.name, item])).values()]
     const nativeLegend = chart.legend.visible && chartHasLegend(chart.type) && chart.type !== 'heatmap' && items.length > 0
@@ -229,7 +239,7 @@ export function chartEChartsOption(workbook: WorkbookModel, chart: ChartRenderIn
   }
   if ((option.xAxis || option.yAxis || isRadar) && (chart.xAxis.title || chart.yAxis.title || chart.options?.rightYAxis?.title)) {
     const layout = pointerRuntime?.mode === 'graphic' ? pointerRuntime.geometry.layout : layoutDerivedChartData(derived, localChart, palette)
-    const titles = chartRectangularAxisTitleCommands(localChart, layout, chart.options?.appearance?.font?.color ?? theme.textColor ?? '#64748b')
+    const titles = chartRectangularAxisTitleCommands(localChart, layout, chart.options?.appearance?.font?.color ?? theme.textColor ?? (chart.type === 'heatmap' ? '#334155' : '#64748b'))
     if (titles.length) {
       const current = option.graphic
       option.graphic = { elements: [...(!Array.isArray(current) ? current?.elements ?? [] : []), ...chartGraphics(titles, `${chart.id}:axis-titles`)] }
@@ -313,10 +323,12 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
         || sharedActiveMark
         // Explicit line/area gradients share the Canvas mark rectangle across
         // fragments; native paints cannot reproduce these segment coordinates.
-        || (kind.type === 'line' || kind.type === 'area') && supportsChartExplicitGradient(chart.type)
+        || ['line', 'area', 'combination'].includes(resolveChartType(chart.type).family)
+          && (kind.type === 'line' || kind.type === 'area') && supportsChartExplicitGradient(chart.type)
           && (isChartLinearGradient(style.color) || supportsChartExplicitGradient(chart.type, 'dataPoint') && Object.values(style.dataPoints ?? {}).some(point => isChartLinearGradient(point?.color)))
         // Native line/area paints cannot vary per segment; use the common scene for authored point overrides.
-        || chartAutoGradientFill(chart) && (kind.type === 'line' || kind.type === 'area') && Object.values(style.dataPoints ?? {}).some(point => point && (point.color !== undefined || point.fillOpacity !== undefined || point.border?.color !== undefined || point.border?.opacity !== undefined))
+        || ['line', 'area', 'combination'].includes(resolveChartType(chart.type).family)
+          && chartAutoGradientFill(chart) && (kind.type === 'line' || kind.type === 'area') && Object.values(style.dataPoints ?? {}).some(point => point && (point.color !== undefined || point.fillOpacity !== undefined || point.border?.color !== undefined || point.border?.opacity !== undefined))
     })
     || paretoGeometry
     || chart.type === 'radar' && data.series.some((source, index) => {
@@ -351,7 +363,7 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
 }
 
 export function chartGraphics(commands: DrawCommand[], chartId: string, zOffset = 0): NonNullable<GraphicComponentOption['elements']> {
-  return commands.map((command, index): NonNullable<GraphicComponentOption['elements']>[number] => {
+  return chartGraphicCommandBatches(commands).map(({ command, index, polygons }): NonNullable<GraphicComponentOption['elements']>[number] => {
     const titleLayout = isChartTitleTextCommand(command) ? command.chartTitle : undefined
     const canvasElement = chartCanvasCommandElement(command)
     const pivotAxisLabel = readPivotChartAxisCommand(command)
@@ -362,10 +374,10 @@ export function chartGraphics(commands: DrawCommand[], chartId: string, zOffset 
     let element: NonNullable<GraphicComponentOption['elements']>[number]
     if (command.kind === 'rect') element = { ...common, type: 'rect', shape: { x: command.x, y: command.y, width: command.width, height: command.height }, style: { fill: command.fill, stroke: command.stroke, lineWidth: command.strokeWidth ?? 1 } }
     else if (command.kind === 'line') element = { ...common, type: 'line', shape: { x1: command.x1, y1: command.y1, x2: command.x2, y2: command.y2 }, style: { stroke: command.color, lineWidth: command.width ?? 1 } }
-    else if (command.kind === 'polygon') element = { ...common, type: 'polygon', shape: { points: command.points.map(point => [point.x, point.y]) }, style: { fill: command.fill } }
+    else if (command.kind === 'polygon') element = { ...common, type: polygons ? CHART_POLYGON_BATCH_TYPE : 'polygon', shape: polygons ? { polygons } : { points: command.points.map(point => [point.x, point.y]) }, style: { fill: command.fill } }
     else if (command.kind === 'text') element = { ...common, type: 'text', x: command.x, y: command.y, rotation: -(command.rotation ?? 0) * Math.PI / 180,
       style: { text: command.text, font: command.font, fill: command.color, align: command.align ?? 'left', verticalAlign: command.baseline === 'middle' ? 'middle' : command.baseline === 'bottom' ? 'bottom' : 'top',
-        ...(command.maxWidth === undefined || titleLayout && command.rotation ? {} : { width: command.maxWidth, overflow: 'truncate' as const }) } }
+        ...(command.maxWidth === undefined || titleLayout && (command.rotation || titleLayout.vertical) ? {} : { width: command.maxWidth, overflow: 'truncate' as const }) } }
     else throw new TypeError('图表几何不能携带位图，请使用图表位图适配层。')
     return command.clip ? { type: 'group', id: `${id}-clip`, silent: !titleLayout && !canvasElement && !pivotAxisLabel, children: [element],
       clipPath: { type: 'rect', shape: { x: command.clip.x, y: command.clip.y, width: command.clip.width, height: command.clip.height } } } : element
@@ -432,10 +444,10 @@ function nativeChartLegend(chart: ChartRenderInput, items: readonly Pick<ChartLe
     textStyle: { ...chartEChartsFont({ ...definedChartStyleFields(inherited), ...definedChartStyleFields(chart.legend.font) }, color, 11),
       width: geometry.textWidth, overflow: 'truncate' },
     pageTextStyle: chartEChartsFont({ ...definedChartStyleFields(inherited), ...definedChartStyleFields(chart.legend.font) }, color, 11),
-    pageIconColor: theme.axisColor ?? color, pageIconInactiveColor: theme.splitLineColor ?? '#cbd5e1', animation: false }
+    pageIconColor: theme.axisColor ?? color, pageIconInactiveColor: theme.splitLineColor ?? '#cbd5e1' }
 }
 
-function categoryAxis(categories: string[], axis: ChartAxisOptions, axisColor: string, splitLineColor: string, inheritedFont?: ChartFontOptions): XAxisComponentOption {
+function categoryAxis(categories: string[], axis: ChartAxisOptions, axisColor: string, splitLineColor: string, inheritedFont?: ChartFontOptions): NativeCartesianAxisOption {
   return { type: 'category', data: categories, ...chartEChartsAxisStyle(axis, axisColor, splitLineColor, false, inheritedFont) }
 }
 
@@ -449,7 +461,7 @@ function numericAxis(axis: ChartAxisOptions, axisColor: string, splitLineColor: 
     ...(dimension === 'x' && axis.gridLine?.visible === undefined ? { splitLine: { show: false } } : {}) }
 }
 
-function dateCategoryAxis(dates: ChartDateAxis, axis: ChartAxisOptions, axisColor: string, splitLineColor: string, inheritedFont?: ChartFontOptions): XAxisComponentOption {
+function dateCategoryAxis(dates: ChartDateAxis, axis: ChartAxisOptions, axisColor: string, splitLineColor: string, inheritedFont?: ChartFontOptions): NativeCartesianAxisOption {
   const style = chartEChartsAxisStyle(axis, axisColor, splitLineColor, false, inheritedFont)
   // Native content keeps the exact shared coordinate extent. Calendar chrome
   // is drawn once from dateTicks; IntervalScale cannot substitute elapsed-day
@@ -473,7 +485,9 @@ function pieSeries(data: ChartData, chart: ChartRenderInput, context: ChartEChar
       const value = Math.max(0, source.values[index] ?? 0), style = chartPieSliceStyle(chart, source, index, palette), label = { ...style.label, ...options?.label }
       const sector = sectors.get(index), gradient = createChartMarkGradient(chart, style, 'pie', {}, sector ? { x: sector.center.x - sector.outer, y: sector.center.y - sector.outer, width: sector.outer * 2, height: sector.outer * 2 } : undefined)
       return { name, value, selected: Boolean(options?.explosion), itemStyle: chartEChartsItemStyle(style, gradient),
-        label: chartEChartsPointLabel({ visible: true, contentType: 'category', position: 'outside', ...label }, color, value, name, source.name, total ? (value / scale) / total * 100 : 0) }
+        label: { ...chartEChartsPointLabel({ visible: true, contentType: 'category', ...label }, color, value, name, source.name, total ? (value / scale) / total * 100 : 0),
+          position: label.position === 'insideBase' || label.position === 'insideEnd' || label.position === 'center' ? 'inside'
+            : !label.position || label.position === 'auto' ? 'outside' : label.position } }
     }) }
 }
 

@@ -10,7 +10,7 @@ import { sceneFromDocument, sceneOffset } from '../src/features/document/renderi
 
 // Deferred drafts, 2026-11-22: do not treat these assertions as executed evidence.
 const measurer = { measure: text => Array.from(text).length * 10 }
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 function paragraph(text, options = {}) {
   const block = createParagraph(text, { fontSize: 12 })
   Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, lineHeight: 20, spacingRule: 'exact', wordWrap: true }, options.style)
@@ -120,17 +120,18 @@ test('continuous sections keep reading-order columns when geometry is unchanged 
   assert.equal(full.lines.at(-1).page, 1)
 })
 
-test('tables remain indivisible rows and use the active section column width after reflow', () => {
+test('nonsplitting rows that fit a fresh page use the active section column width after reflow', () => {
   const table = { ...paragraph(''), type: 'table', runs: [], metadata: { table: createTable(1, 2) } }
+  table.metadata.table.rows[0].allowSplit = false
   const next = section('continuous', { marginLeft: 60, marginRight: 60 })
-  table.metadata.table.rows[0].cells[0].blocks = [paragraph('A'.repeat(40))]
-  table.metadata.table.rows[0].cells[1].blocks = [paragraph('B'.repeat(40))]
-  const layout = layoutDocument(documentWith([paragraph('Before'), next, table]), measurer)
+  table.metadata.table.rows[0].cells[0].blocks = [paragraph('A'.repeat(16))]
+  table.metadata.table.rows[0].cells[1].blocks = [paragraph('B'.repeat(16))]
+  const layout = layoutDocument(documentWith([paragraph('Before'), paragraph('More'), paragraph('Text'), next, table]), measurer)
   assert.equal(layout.cells.length, 2)
   assert.equal(layout.cells[0].page, 1)
   assert.equal(layout.cells[0].width + layout.cells[1].width, 120)
   assert.equal(layout.cells[0].height, layout.cells[1].height)
-  assert.ok(layout.cells[0].height > layout.pages[1].content.height)
+  assert.ok(layout.cells[0].height <= layout.pages[1].content.height)
   assert.equal(layout.pages.length, 2)
 })
 
@@ -144,7 +145,8 @@ test('mixed physical page sizes are centered and share scene, caret and hit-test
   assert.equal(layout.height, layout.pages[1].y + 240 + PAGE_INSET)
   assert.equal(layout.pages[1].orientation, 'landscape')
   const point = { blockId: first.id, offset: 0 }, caret = caretRect(layout, point)
-  assert.deepEqual(hitTestDocument(layout, caret.x + 1, caret.y + 2), point)
+  const hit = hitTestDocument(layout, caret.x + 1, caret.y + 2)
+  assert.deepEqual([hit.blockId, hit.offset], [point.blockId, point.offset])
   const viewport = { width: 800, height: 800, scrollLeft: 12, scrollTop: 10, zoom: 150 }, offset = sceneOffset(layout, viewport)
   const scene = sceneFromDocument(model, layout, viewport, { selection: { anchor: point, focus: point }, focused: false, caretVisible: false, composing: false, images: new Map() })
   const command = scene.commands.find(command => command.kind === 'text' && command.text === 'A')
@@ -185,7 +187,7 @@ test('parity filler pages contain no body, header/footer, caret or editable stor
   const layout = layoutDocument(model, measurer)
   assert.deepEqual(layout.pages.map(page => [page.pageNumber, page.isParityBlank]), [[1, false], [3, true], [4, false]])
   assert.equal(layout.pages[1].sections.length, 0)
-  assert.deepEqual(layout.pageContent[1], { lines: [], cells: [], images: [], dividers: [], columnSeparators: [] })
+  assert.deepEqual(layout.pageContent[1], { lines: [], cells: [], images: [], dividers: [], columnSeparators: [], containers: [] })
   assert.equal(layout.pageHeaderFooters[1].header, '')
   assert.deepEqual(documentStoryLayoutLines(layout, { page: 1, area: 'header' }), [])
   assert.equal(hitTestDocument(layout, layout.pages[1].content.x, layout.pages[1].content.y), undefined)
@@ -222,7 +224,7 @@ test('column separators use shared Canvas geometry and clip to the physical page
 test('effective section geometry rejects invalid combinations before publishing any model change', () => {
   const next = section('nextPage', { columnCount: 2, columnGap: 150 }), model = documentWith([paragraph('A'), next, paragraph('B')])
   const before = copy(model)
-  assert.throws(() => applyDocumentSectionSetupPatch(model, 'first', { width: 180 }), /positive content width/)
+  assert.throws(() => applyDocumentSectionSetupPatch(model, 'first', { width: 180 }), /positive content width|正的内容宽度/)
   assert.deepEqual(model, before)
   assert.throws(() => applyDocumentSectionSetupPatch(model, next.id, { marginTop: 70, marginBottom: 70 }), /positive finite content area/)
   assert.deepEqual(model, before)

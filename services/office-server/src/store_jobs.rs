@@ -40,7 +40,7 @@ impl Store {
         let hash=digest(&serde_json::to_vec(&request)?);let mut connection=self.connection()?;let transaction=connection.transaction()?;Self::active(&transaction,user)?;
         let previous=transaction.query_row("SELECT request_hash,data FROM jobs WHERE unit_id=? AND user_id=? AND request_id=?",params![unit,user,request.request_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).optional()?;
         if let Some((previous,data))=previous {if previous!=hash{return Err(ApiError::new(409,"REQUEST_ID_REUSED","A job request identity already exists with different content."));}let job:Job=serde_json::from_str(&data)?;authorize(&transaction,&job)?;return Ok(job);}
-        let queued:usize=transaction.query_row("SELECT count(*) FROM jobs WHERE status IN ('queued','running')",[],|row|row.get(0))?;
+        let queued:usize=transaction.query_row("SELECT count(*) FROM jobs WHERE status IN ('queued','running')",[],|row|crate::sqlite_numbers::count(row, 0))?;
         if queued>=self.config().max_queue{return Err(ApiError::new(429,"JOB_QUEUE_FULL","The durable job queue is full."));}
         require_snapshot(&transaction, unit, request.source_revision)?;
         if let JobKind::RevisionDiff{from_revision}=&request.kind {
@@ -126,7 +126,7 @@ impl Store {
         let revision = transaction.query_row(
             "SELECT revision,permission_generation FROM units WHERE unit_id=?",
             [&current.unit_id],
-            |row| Ok(JobAuthorizationRevision { revision: row.get(0)?, permission_generation: row.get(1)? }),
+            |row| Ok(JobAuthorizationRevision { revision: crate::sqlite_numbers::unsigned(row, 0)?, permission_generation: crate::sqlite_numbers::unsigned(row, 1)? }),
         )?;
         if authorized_revision.as_ref() != Some(&revision) {
             authorize(&transaction, &current)?;

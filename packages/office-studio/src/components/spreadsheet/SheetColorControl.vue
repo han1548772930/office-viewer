@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch, type Component, type VNode } from 'vue'
-import { Button, ColorPicker, Divider, Form, FormItem, Tooltip, theme } from 'antdv-next'
+import { Button, ColorPicker, Divider, Form, FormItem, Select, Tooltip, theme } from 'antdv-next'
 import { ChevronDown } from 'lucide-vue-next'
 import { OfficeDirectionKey, OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { SHEET_COLOR_PRESETS, sheetColorDraftValue, sheetColorHex, sheetOpaqueColorHex, type SheetColorField, type SheetColorInputFormat } from '../../features/sheet-workbench/sheet-colors'
@@ -12,7 +12,7 @@ const props = withDefaults(defineProps<{
   defaultColor?: string; lastColor?: string; selectedColor?: string | null; mixed?: boolean;
   resetCommandId?: string; resetTitle?: string; open?: boolean; disabled?: boolean;
   measurement?: boolean; grid?: boolean; overflow?: boolean; iconSize?: number; split?: boolean;
-}>(), { mixed: false, disabled: false, measurement: false, grid: false, overflow: false, iconSize: 16, split: true })
+}>(), { mixed: false, disabled: false, measurement: false, grid: false, overflow: false, iconSize: 16, split: true, open: undefined })
 const emit = defineEmits<{ execute: [commandId: string, params?: string]; 'update:open': [value: boolean] }>()
 const translate = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const direction = inject(OfficeDirectionKey, ref<'ltr' | 'rtl'>('ltr'))
@@ -30,18 +30,20 @@ const popupScope = inject(RibbonPopupScopeKey, undefined)
 const editorFocusScope = inject(RibbonEditorFocusScopeKey, undefined)
 const root = ref<HTMLElement>(), palette = ref<HTMLElement>(), trigger = ref<HTMLElement>(), more = ref<HTMLElement>()
 const localOpen = ref(false), custom = ref(false), composing = ref(false)
+const paletteFocusRequest = ref<'first' | 'last' | null>(null)
 const unavailable = computed(() => props.disabled || props.measurement)
 const popupOpen = computed(() => props.open ?? (popupScope ? popupScope.activeId.value === popupId : localOpen.value))
 const draft = ref(selectedPreview.value), format = ref<SheetColorInputFormat>('hex')
 const draftForm = reactive({ color: selectedPreview.value })
+const draftFormModel = computed(() => ({ ...draftForm, format: format.value }))
 const draftFields = ref<string[]>([]), draftTouched = ref(false)
 const invalidDraft = computed(() => draftTouched.value && sheetColorDraftValue(format.value, draftFields.value) === undefined)
 const valueTitle = computed(() => translate('sheet.color.value', '颜色值'))
 const formatTitle = computed(() => translate('sheet.color.format', '颜色格式'))
 const PanelNode = ({ node }: { node: VNode }) => node
-// Nested palettes stay within the owning popup's outside-click and disposal boundary.
+// Keep nested palettes within their owning popup while escaping its scrolling content.
 const popupContainer = (triggerNode: HTMLElement) => props.open === undefined && popupScope
-  ? root.value ?? triggerNode.parentElement ?? triggerNode.ownerDocument.body : triggerNode.ownerDocument.body
+  ? root.value?.closest<HTMLElement>('.ant-popover') ?? triggerNode.ownerDocument.body : triggerNode.ownerDocument.body
 
 function resetDraft() {
   draft.value = selectedPreview.value
@@ -55,7 +57,7 @@ function setOpen(value: boolean) {
     if (value) popupScope.activeId.value = popupId
     else if (popupScope.activeId.value === popupId) popupScope.close()
   }
-  if (!value) { custom.value = false; composing.value = false }
+  if (!value) { custom.value = false; composing.value = false; paletteFocusRequest.value = null }
   emit('update:open', value)
 }
 watch(() => [popupOpen.value, selectedPreview.value, props.mixed] as const, async ([open], previous) => {
@@ -65,6 +67,20 @@ watch(() => [popupOpen.value, selectedPreview.value, props.mixed] as const, asyn
 })
 watch(format, async () => { draftTouched.value = false; await nextTick(); refreshDraftFields() })
 watch(unavailable, value => { if (value) setOpen(false) })
+watch(palette, (element, _previous, onCleanup) => {
+  const observer = element?.ownerDocument.defaultView?.MutationObserver
+  if (!element || !observer) return
+  const fields = new observer(() => { if (custom.value) refreshDraftFields() })
+  // ColorPicker replaces its channel inputs after its own format update.
+  // Observe the actual mount rather than assigning labels to the old format.
+  fields.observe(element, { childList: true, subtree: true })
+  onCleanup(() => fields.disconnect())
+})
+watch([palette, popupOpen], async () => {
+  if (!popupOpen.value) { paletteFocusRequest.value = null; return }
+  await nextTick()
+  focusRequestedPalette()
+}, { flush: 'post' })
 
 function apply(value: unknown) {
   const color = sheetColorHex(value)
@@ -79,7 +95,7 @@ function presetActive(color: string): boolean {
   return !props.mixed && !automatic.value && sheetColorHex(props.selectedColor) === color
 }
 function draftInputs(): HTMLInputElement[] {
-  return Array.from(palette.value?.querySelectorAll<HTMLInputElement>('.sheet-color-custom input:not([role="combobox"])') ?? [])
+  return Array.from(palette.value?.querySelectorAll<HTMLInputElement>('.sheet-color-custom .ant-color-picker-input-container input:not([role="combobox"])') ?? [])
 }
 function refreshDraftFields(force = false) {
   if (!custom.value) return
@@ -101,13 +117,26 @@ function updateDraft(value: unknown) {
   void nextTick(refreshDraftFields)
 }
 function onDraftInput(event: Event) {
-  if (!view || !(event.target instanceof view.HTMLInputElement) || event.target.getAttribute('role') === 'combobox') return
+  if (!view || !(event.target instanceof view.HTMLInputElement)) return
+  const input = event.target, inputs = draftInputs()
+  if (!inputs.includes(input)) return
+  const raw = input.value, values = inputs.map(entry => entry.value)
+  draftFields.value = values
+  if (format.value === 'hex') {
+    const color = sheetColorDraftValue('hex', values)
+    if (color) { draft.value = color; draftForm.color = color }
+  }
   draftTouched.value = true
-  refreshDraftFields(true)
+  // Preserve the channel's raw draft through validation's parent render;
+  // the library otherwise restores its last change/blur value on each input.
+  void nextTick(() => {
+    if (!custom.value || !input.isConnected || !draftTouched.value) return
+    input.value = raw; draftFields.value = values
+  })
 }
 function onCustomPointerDown(event: PointerEvent) {
   if (!view || !(event.target instanceof view.Element)) return
-  if (event.target.closest('.ant-color-picker-select, .ant-color-picker-slider, [role="slider"]')) {
+  if (event.target.closest('.ant-color-picker-select, .ant-color-picker-slider, [role="slider"], input[type="range"]')) {
     draftTouched.value = false
     void nextTick(refreshDraftFields)
   }
@@ -120,6 +149,9 @@ async function openCustom() {
 }
 function confirmCustom() {
   if (unavailable.value || composing.value || !custom.value) return
+  // Slider changes own the canonical ColorPicker value; channel drafts own raw
+  // partial input and must retain validation before a library blur can clamp it.
+  if (!draftTouched.value) { apply(draft.value); return }
   refreshDraftFields(); draftTouched.value = true
   const color = sheetColorDraftValue(format.value, draftFields.value)
   if (!color) { draftInputs()[0]?.focus({ preventScroll: true }); return }
@@ -130,11 +162,19 @@ async function cancelCustom() {
   resetDraft(); custom.value = false
   await nextTick(); more.value?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
 }
+function focusRequestedPalette() {
+  if (!popupOpen.value || !paletteFocusRequest.value) return
+  const controls = palette.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]')
+  const control = paletteFocusRequest.value === 'last' ? controls?.[controls.length - 1] : controls?.[0]
+  if (!control) return
+  control.focus({ preventScroll: true })
+  if (control.ownerDocument.activeElement === control) paletteFocusRequest.value = null
+}
 async function openPalette(last = false) {
   if (unavailable.value) return
+  paletteFocusRequest.value = last ? 'last' : 'first'
   setOpen(true); await nextTick()
-  const controls = palette.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]')
-  ;(last ? controls?.[controls.length - 1] : controls?.[0])?.focus({ preventScroll: true })
+  focusRequestedPalette()
 }
 function closePalette() {
   setOpen(false); trigger.value?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
@@ -163,7 +203,7 @@ function onWindowKeydown(event: KeyboardEvent) {
     if (input && (event.key === 'Enter' || event.key === 'Escape')) event.stopPropagation()
     return
   }
-  if (custom.value && event.target.closest('[role="slider"]') && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+  if (custom.value && event.target.closest('[role="slider"], input[type="range"]') && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
     draftTouched.value = false
     void nextTick(refreshDraftFields)
   }
@@ -188,7 +228,7 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
         <span v-if="overflow" class="sheet-color-main-label">{{ title }}</span>
       </Button>
     </Tooltip>
-    <ColorPicker :value="draft" :open="popupOpen" value-format="hex" v-model:format="format" :disabled-alpha="true" :disabled="unavailable" :placement="direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :get-popup-container="popupContainer" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
+    <ColorPicker :value="draft" :open="popupOpen" value-format="hex" :format="format" :disabled-format="true" :disabled-alpha="true" :disabled="unavailable" :placement="overflow ? 'bottom' : direction === 'rtl' ? 'bottomRight' : 'bottomLeft'" :styles="{ popup: { root: { minWidth: 0, maxWidth: 'calc(100vw - 16px)' }, container: { minWidth: 0, maxWidth: 'calc(100vw - 16px)', padding: 8, boxSizing: 'border-box' } } }" :get-popup-container="popupContainer" :arrow="false" :destroy-on-hidden="true" @update:value="updateDraft" @update:open="setOpen">
       <span ref="trigger" class="sheet-color-arrow">
         <Tooltip :title="measurement ? undefined : optionsTitle" :open="popupOpen || measurement ? false : undefined" :mouse-enter-delay="0.6">
           <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="unavailable || composing" :aria-label="optionsTitle" aria-haspopup="dialog" :aria-expanded="popupOpen" :aria-controls="popupId" @mousedown.prevent @keydown="onTriggerKeydown">
@@ -200,7 +240,10 @@ onBeforeUnmount(() => { view?.removeEventListener('keydown', onWindowKeydown, tr
         <div :id="popupId" ref="palette" class="sheet-color-panel" :data-ribbon-editor-owner="editorFocusScope?.ownerId" role="dialog" :aria-label="optionsTitle" :dir="direction" :style="themeStyle" @keydown="onPanelKeydown" @compositionstart.capture="composing = true" @compositionend.capture="onCompositionEnd">
           <span v-if="mixed" class="sheet-color-state">{{ translate('sheet.color.mixed', '混合') }}</span>
           <span v-else-if="automatic" class="sheet-color-state">{{ automaticTitle }}</span>
-          <Form v-if="custom" :model="draftForm" layout="vertical" class="sheet-color-custom" @input.capture="onDraftInput" @pointerdown.capture="onCustomPointerDown" @finish="confirmCustom">
+          <Form v-if="custom" :model="draftFormModel" layout="vertical" class="sheet-color-custom" @input.capture="onDraftInput" @pointerdown.capture="onCustomPointerDown" @finish="confirmCustom">
+            <FormItem name="format" :label="formatTitle">
+              <Select v-model:value="format" :options="[{ value: 'hex', label: 'HEX' }, { value: 'rgb', label: 'RGB' }, { value: 'hsb', label: 'HSB' }]" :aria-label="formatTitle" size="small" />
+            </FormItem>
             <FormItem name="color" :label="valueTitle" :html-for="inputId" :validate-status="invalidDraft ? 'error' : undefined" :help="invalidDraft ? translate('sheet.color.invalid', '请输入有效的颜色值') : undefined">
               <PanelNode :node="panel" />
             </FormItem>

@@ -73,7 +73,11 @@ export class FormulaIterationController {
   private current: Group | undefined
   private planDirty = false
   private cycle = 0
-  constructor(private readonly settings: IWorkbookCalculationSettings, private readonly host: FormulaIterationHost) {}
+  private readonly settings: IWorkbookCalculationSettings;
+  private readonly host: FormulaIterationHost;
+  constructor(settings: IWorkbookCalculationSettings, host: FormulaIterationHost) {
+    this.settings = settings; this.host = host;
+    }
   get cycleIndex(): number { return this.cycle }
   get pending(): boolean { return this.planDirty || Boolean(this.current) || this.queue.length > 0 }
   get solving(): boolean { return Boolean(this.current) }

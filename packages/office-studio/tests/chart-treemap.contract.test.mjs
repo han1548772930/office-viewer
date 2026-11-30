@@ -90,13 +90,13 @@ test('native fill opacity is encoded in color while the separate outline keeps i
 })
 
 test('Treemap exposes only active category/value label choices, conditional number formats and independent default resets', () => {
-  const { workbook, chart } = treemapFixture({ treemap: { parentLabelLayout: 'overlapping', label: { visible: true, contentType: 27, format: '0.00', fontSize: 18 } } })
+  const { workbook, chart } = treemapFixture({ treemap: { parentLabelLayout: 'overlapping', label: { visible: true, contentType: 26, format: '0.00', fontSize: 18 } } })
   const draft = createChartSettingsDraft(chart), leaf = chartTreemapLeafControls()
   assert.deepEqual(control(leaf, 'treemap.label.contentType').choices.map(choice => choice.value), ['category', 'value'])
   assert.equal(leaf.some(item => item.key.endsWith('.position')), false)
   assert.deepEqual(control(leaf, 'treemap.label.contentType').read(draft.config), ['category', 'value'])
   control(leaf, 'treemap.label.contentType').write(draft.config, ['value'])
-  assert.equal(draft.config.options.treemap.label.contentType, 25)
+  assert.equal(draft.config.options.treemap.label.contentType, 24)
   assert.equal(control(leaf, 'treemap.label.format').visible(draft.config), true)
   control(leaf, 'treemap.label.contentType').write(draft.config, ['category'])
   assert.equal(control(leaf, 'treemap.label.format').visible(draft.config), false)

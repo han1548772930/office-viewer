@@ -30,7 +30,13 @@ abstract class SheetControlBuilder {
   protected source?: SheetSlicerSourceSpec
   protected settings: CommonBuilderSettings = {}
   protected placement: SheetSlicerPlacement = {}
-  constructor(protected readonly api: OfficeStudio, protected readonly unitId: string, protected readonly fieldId: string, private readonly locked = false) {
+  protected readonly api: OfficeStudio;
+  protected readonly unitId: string;
+  protected readonly fieldId: string;
+  private readonly locked: boolean;
+  constructor(api: OfficeStudio, unitId: string, fieldId: string, locked = false) {
+    this.api = api; this.unitId = unitId; this.fieldId = fieldId; this.locked = locked;
+    
     if (typeof fieldId !== 'string' || !fieldId.trim()) throw new TypeError('切片器 Builder 需要稳定来源字段标识。')
   }
   protected setSource(reference: { subUnitId: string; tableId: string } | PivotReference | PivotChartReference): this {

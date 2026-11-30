@@ -66,7 +66,7 @@ test('outline state round-trips through the editor view while derived visibility
     true,
   )
   const view = toExcelWorkbookView(workbook)
-  assert.deepEqual(view.sheets[0].outlineHiddenRows, [2, 3, 4])
+  assert.deepEqual(view.sheets[0].outlineHiddenRowSpans, [{ start: 2, end: 4, value: true }])
   assert.deepEqual(view.sheets[0].hiddenRows, [1])
   view.sheets[0].outline.groups[0].collapsed = false
   const next = applyExcelWorkbookView(workbook, view)
@@ -122,13 +122,15 @@ test('Ribbon operations update the selected model range and summary positions', 
 
   const columnGroup = applySheetOutlineOperation(empty, 'column', 'group', 1, 3, 8, 'ribbon-column')
   const summary = setSheetOutlineSummaryPosition(setSheetOutlineSummaryPosition(columnGroup, 'row', true), 'column', true)
-  const ribbonState = { canUndo: false, canRedo: false, hasSheet: true, canMerge: false, canUnmerge: false, canDeleteRow: true, canDeleteColumn: true, chartAvailable: true, dataValidationAvailable: true, canSort: false, fontFamily: null, fontSize: null, numberFormat: null, gridlines: true, frozen: false, zoom: 100, fullscreen: false, outlineSummaryAbove: true, outlineSummaryLeft: true }
+  const ribbonState = { canUndo: false, canRedo: false, hasSheet: true, canMerge: false, canUnmerge: false, canDeleteRow: true, canDeleteColumn: true, chartAvailable: true, dataValidationAvailable: true, canSort: false, fontFamily: null, fontSize: null, numberFormat: null, gridlines: true, frozen: false, zoom: 100, fullscreen: false, outlineSummaryAbove: true, outlineSummaryLeft: true,
+    outlineContext: { sheet: { ...createBlankWorkbook().sheets[0], outline: columnGroup }, selections: [{ startRow: 2, endRow: 5, startCol: 1, endCol: 3 }], userId: 'local-user' } }
   const ribbon = createSheetRibbon(ribbonState).find(tab => tab.id === 'data')
-  const outline = ribbon.groups.find(group => group.id === 'outline')
-  const rowPosition = outline.items.find(item => item.id === 'sheet.operation.outline-summary-rows')
-  const columnPosition = outline.items.find(item => item.id === 'sheet.operation.outline-summary-columns')
-  assert.deepEqual(ribbonInvocation(rowPosition, 'above'), { commandId: 'sheet.operation.outline-summary-position', params: { axis: 'row', atStart: true } })
-  assert.deepEqual(ribbonInvocation(columnPosition, 'left'), { commandId: 'sheet.operation.outline-summary-position', params: { axis: 'column', atStart: true } })
+  const flatten = items => items.flatMap(item => [item, ...flatten(item.children ?? [])])
+  const entries = flatten(ribbon.groups.flatMap(group => group.items))
+  const rowPosition = entries.find(item => item.id === 'sheet.menu.outline-summary-above')
+  const columnPosition = entries.find(item => item.id === 'sheet.menu.outline-summary-left')
+  assert.deepEqual(ribbonInvocation(rowPosition), { commandId: 'sheet.command.set-outline-summary-position', params: { axis: 'row', atStart: true } })
+  assert.deepEqual(ribbonInvocation(columnPosition), { commandId: 'sheet.command.set-outline-summary-position', params: { axis: 'column', atStart: true } })
   assert.equal(summary.summaryAbove, true)
   assert.equal(summary.summaryLeft, true)
 })

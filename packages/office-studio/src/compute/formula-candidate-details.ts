@@ -4,7 +4,7 @@ import { isRecord } from './protocol.ts'
 import { yieldFormulaHost } from './formula-workbook-codec.ts'
 import type { FormulaCellAddress, FormulaDependencyGraph, FormulaEngineDiagnostic, FormulaReference, FormulaRangeReference } from '../features/formula/formula-types.ts'
 
-const failure = (message: string): never => { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
+function failure(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
 const coordinate = (value: unknown, limit: number): value is number => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) < limit
 function reference(value: unknown): value is FormulaReference {
   return isRecord(value) && value.kind === 'cell' && coordinate(value.row, 1_048_576) && coordinate(value.column, 16_384)

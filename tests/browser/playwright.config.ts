@@ -17,6 +17,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
+    env: { OFFICE_BROWSER_TEST: '1' },
     command: 'pnpm exec vite --config tests/browser/vite.config.ts --host 127.0.0.1 --port 4178 --strictPort',
     url: 'http://127.0.0.1:4178/tests/browser/compute-runtime.html',
     reuseExistingServer: !process.env.CI,

@@ -22,7 +22,7 @@ beforeAll(async () => {
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 afterAll(() => server?.close())
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const permission = { documentId: 'content-search', userId: 'editor' }
 const paragraph = (id, text = 'alpha') => ({ ...model.createParagraph(text), id })
 const point = (id, offset = 0) => ({ blockId: id, offset })

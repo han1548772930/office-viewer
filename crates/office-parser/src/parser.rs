@@ -130,8 +130,24 @@ fn parse_document_impl(
         .transpose()
         .map_err(ParseFailure::office_file)?
         .flatten();
+    let mut office_source = archive.as_mut().filter(|_| is_docx).and_then(|zip| {
+        let (resources, warnings) = crate::document_format_sidecar::read_office_source(zip);
+        format_warnings.extend(warnings);
+        resources
+    });
+    let story_style_sheet = if is_docx {
+        match crate::document_format_sidecar::read_document_style_sheet(office_source.as_ref()) {
+            Ok(sheet) => sheet,
+            Err(error) => {
+                format_warnings.push(format!("DOCX story styles could not be resolved: {error}"));
+                duke_pages::parse::ParsedStyleSheet::empty()
+            }
+        }
+    } else {
+        duke_pages::parse::ParsedStyleSheet::empty()
+    };
     let mut numbering_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
-        crate::document_format_sidecar::restore_numbering_with_extensions(&mut source_model, zip)
+        crate::document_format_sidecar::restore_numbering_with_extensions(&mut source_model, zip, &story_style_sheet)
     } else {
         let mut restoration = crate::document_format_sidecar::NumberingRestoration::default();
         restoration.definitions = source_model
@@ -157,11 +173,6 @@ fn parse_document_impl(
     } else {
         crate::document_format_sidecar::ParagraphWordWrap::default()
     };
-    let mut office_source = archive.as_mut().filter(|_| is_docx).and_then(|zip| {
-        let (resources, warnings) = crate::document_format_sidecar::read_office_source(zip);
-        format_warnings.extend(warnings);
-        resources
-    });
     if let Some(zip) = archive.as_mut().filter(|_| is_docx) {
         let legacy_origins =
             crate::document_format_sidecar::read_legacy_origins(zip).map_err(|error| {
@@ -222,17 +233,6 @@ fn parse_document_impl(
             ))
         })?;
     }
-    let story_style_sheet = if is_docx {
-        match crate::document_format_sidecar::read_document_style_sheet(office_source.as_ref()) {
-            Ok(sheet) => sheet,
-            Err(error) => {
-                format_warnings.push(format!("DOCX story styles could not be resolved: {error}"));
-                duke_pages::parse::ParsedStyleSheet::empty()
-            }
-        }
-    } else {
-        duke_pages::parse::ParsedStyleSheet::empty()
-    };
     let story_owners = if let (Some(package), Some(zip)) =
         (docx_package.as_ref(), archive.as_mut().filter(|_| is_docx))
     {
@@ -1111,6 +1111,7 @@ fn parse_workbook(
                 &mut validation_sidecar,
                 &mut sparkline_sidecar,
                 &mut conditional_format_sidecar,
+                &table_sidecar,
             )
         })
         .collect::<Vec<_>>();
@@ -1335,6 +1336,7 @@ fn sheet_payload(
     validation_sidecar: &mut ValidationSidecar,
     sparkline_sidecar: &mut SparklineSidecar,
     conditional_format_sidecar: &mut ConditionalFormatSidecar,
+    table_sidecar: &crate::table_sidecar::TableSidecar,
 ) -> SheetPayload {
     let metadata = sheet.metadata();
     let mut cells: Vec<CellPayload> = sheet
@@ -1386,6 +1388,31 @@ fn sheet_payload(
         .iter()
         .map(|cell: &CellPayload| (cell.row, cell.col))
         .collect::<std::collections::HashSet<_>>();
+    // The reader stores format-only blanks separately from display cells.
+    // Retain those sparse authored positions without expanding row/column styles.
+    for (&(row, col), style) in sheet.blank_cell_styles() {
+        if known.insert((row, col)) {
+            cells.push(CellPayload {
+                row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
+                display: String::new(), formula: None, native_formula: None,
+                style: Some(style_payload(&sheet.resolved_cell_style(row, col).unwrap_or_else(|| style.clone()))),
+                rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None,
+                sparkline: sparkline_sidecar.take(sheet.name.as_str(), &format!("{}{}", column_label(col), row + 1)),
+                direct_style_properties: None, authored_style: None,
+            });
+        }
+    }
+    for (row, col) in table_sidecar.authored_style_positions(&sheet.name) {
+        if known.insert((row, col)) {
+            cells.push(CellPayload {
+                row, col, value: Value::Null, data_type: "blank".into(), cached_data_type: None,
+                display: String::new(), formula: None, native_formula: None,
+                style: sheet.resolved_cell_style(row, col).as_ref().map(style_payload),
+                rich_text: Vec::new(), hyperlink: None, hyperlink_tooltip: None, sparkline: None,
+                direct_style_properties: None, authored_style: None,
+            });
+        }
+    }
     for (target, sparkline) in sparkline_sidecar.take_sheet(sheet.name.as_str()) {
         let Some((row, col)) = parse_cell_address(&target) else {
             continue;
@@ -1410,6 +1437,7 @@ fn sheet_payload(
             });
         }
     }
+    cells.sort_by_key(|cell| (cell.row, cell.col));
     let dimensions =
         metadata.dimensions.map(
             |(first_row, first_col, last_row, last_col)| DimensionPayload {
@@ -2429,7 +2457,7 @@ mod tests {
             .find(|value| value["row"] == 0 && value["col"] == 5)
             .expect("blank sparkline target is included as a cell");
         assert_eq!(sparkline["sparkline"]["type"], "column");
-        assert_eq!(sparkline["sparkline"]["sourceRange"], "B1:E1");
+        assert_eq!(sparkline["sparkline"]["sourceRange"], "'Data'!B1:E1");
         assert_eq!(sparkline["sparkline"]["color"], "#167A55");
         assert_eq!(sparkline["sparkline"]["negativeColor"], "#C43B3B");
         assert_eq!(sparkline["sparkline"]["highPointColor"], "#F0A000");

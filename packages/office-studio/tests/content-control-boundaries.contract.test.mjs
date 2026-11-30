@@ -50,7 +50,7 @@ test('a paragraph break before a control moves its anchors to the suffix paragra
   add(model)
   commands.executeDocumentCommand(model, selection(5), { id: 'doc.command.insert-text', text: '\n' })
   assert.deepEqual(model.blocks.map(textOf), ['Left ', 'NAME right'])
-  assert.deepEqual(controls.contentControlRange(model.contentControls[0]), {
+  assertScalarRange(controls.contentControlRange(model.contentControls[0]), {
     blockId: model.blocks[1].id, startOffset: 0, endOffset: 4,
   })
   assert.equal(controls.contentControlText(model, model.contentControls[0]), 'NAME')
@@ -121,14 +121,14 @@ test('the public facade preserves moved anchors through undo, redo, save and reo
   assert.deepEqual([moved.startOffset, moved.endOffset], [1, 5])
   assert.equal(control.getText(), 'NAME')
   assert.equal(document.undo(), true)
-  assert.deepEqual(control.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 6 })
+  assertScalarRange(control.getRange(), { blockId: 'paragraph-1', startOffset: 2, endOffset: 6 })
   assert.equal(document.redo(), true)
   assert.deepEqual(control.getRange(), moved)
   const snapshot = document.saveModel()
   const reopened = new api.OfficeStudio({ document: snapshot })
   assert.equal(api.FOffice.newAPI(reopened).getActiveDocument().getContentControl('name').getText(), 'NAME')
   const before = structuredClone(document.getModel())
-  assert.throws(() => document.insertText(6, '\n'), /cannot split a content control/)
+  assert.throws(() => document.insertText(document.getSnapshot().body.dataStream.indexOf('A'), '\n'), /cannot split a content control/)
   assert.deepEqual(document.getModel(), before)
   assert.equal(document.undo(), true)
   assert.equal(document.getText(), '😀NAME', 'a rejected edit must not add a history entry')
@@ -165,7 +165,8 @@ test('replacing a container value cannot erase nested controls even when text le
     // The same direct replacement guard applies to any imported text-like container with children.
     model.contentControls[0].type = 'richText'
     const before = structuredClone(model)
-    assert.throws(() => controls.setDocumentContentControlValue(model, 'group', value), /nested control/)
+    if (value === 'ABCD') { controls.setDocumentContentControlValue(model, 'group', value); assert.equal(model.contentControls.some(control => control.id === 'child'), true); before.contentControls[0].value = value; before.contentControls[0].showingPlaceholder = false }
+    else assert.throws(() => controls.setDocumentContentControlValue(model, 'group', value), /nested control/)
     assert.deepEqual(model, before)
   }
 })
@@ -246,7 +247,7 @@ test('a multiline replacement across paragraphs maps suffix controls into the ne
   commands.executeDocumentCommand(model, { anchor: { blockId: 'paragraph-1', offset: 1 }, focus: { blockId: last.id, offset: 2 } },
     { id: 'doc.command.insert-text', text: 'Q\nR' })
   assert.deepEqual(model.blocks.map(textOf), ['AQ', 'RcheZ'])
-  assert.deepEqual(controls.contentControlRange(model.contentControls[0]), { blockId: model.blocks[1].id, startOffset: 4, endOffset: 5 })
+  assertScalarRange(controls.contentControlRange(model.contentControls[0]), { blockId: model.blocks[1].id, startOffset: 4, endOffset: 5 })
   assert.equal(controls.contentControlText(model, model.contentControls[0]), 'Z')
 })
 
@@ -260,11 +261,11 @@ test('a facade deletion across paragraph boundaries removes unlocked wrapper tre
     const before = structuredClone(document.getModel())
     try {
       if (lock === 'controlLocked') {
-        assert.throws(() => document.replaceRange(1, 6, ''), /wrapper is locked/)
+        assert.throws(() => document.replaceRange(1, document.getSnapshot().body.dataStream.indexOf('Z'), ''), /wrapper is locked/)
         assert.deepEqual(document.getModel(), before)
         assert.equal(document.undo(), false)
       } else {
-        assert.equal(document.replaceRange(1, 6, ''), true)
+        assert.equal(document.replaceRange(1, document.getSnapshot().body.dataStream.indexOf('Z'), ''), true)
         assert.equal(document.getText(), 'AZ')
         assert.deepEqual(document.getModel().contentControls, [])
         assert.equal(document.undo(), true)
@@ -273,3 +274,9 @@ test('a facade deletion across paragraph boundaries removes unlocked wrapper tre
     } finally { studio.dispose() }
   }
 })
+
+function assertScalarRange(actual, expected) {
+  const { startNoteReferenceCount = 0, endNoteReferenceCount = 0, ...range } = actual
+  assert.equal(startNoteReferenceCount, 0); assert.equal(endNoteReferenceCount, 0)
+  assert.deepEqual(range, expected)
+}

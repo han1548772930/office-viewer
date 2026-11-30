@@ -1,3 +1,4 @@
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { nextTick, shallowRef } from 'vue'
@@ -95,7 +96,7 @@ test('controlled standalone fill uses the shared model planner and one existing 
 test('a failed standalone preparation never publishes and a changed host suppresses later callbacks/focus', async t => {
   const failed = host(t, { standalone: true, prepare: () => { throw new Error('prepare failed') } }), before = copy(failed.view.value)
   assert.equal((await failed.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), false)
-  assert.deepEqual(failed.view.value, before); assert.equal(failed.calls.changed, 0); assert.equal(failed.calls.applied, 0)
+  assertModelSnapshot(failed.view.value, before); assert.equal(failed.calls.changed, 0); assert.equal(failed.calls.applied, 0)
   const switched = host(t, { onApply: context => { context.workbook().activeSheetId = 'another' } })
   assert.equal((await switched.ui.fillSelection(gridRange(range(0, 0, 1)), { row: 4, column: 0 })), true)
   await nextTick(); assert.equal(switched.calls.changed, 0); assert.equal(switched.calls.focus, 0)

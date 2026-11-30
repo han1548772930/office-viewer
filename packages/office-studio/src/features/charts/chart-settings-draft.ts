@@ -4,6 +4,7 @@ import { cloneModel } from '../../domain/serialization'
 import type { ChartConfig } from './chart-engine'
 import { cloneChartOptions, cloneOptionValue } from './chart-options'
 import { resolveChartType } from './chart-catalog'
+import { normalizePivotChartControls } from '../pivot/services/pivot-chart-controls'
 
 export interface ChartSettingsDraft { config: ChartConfig; sourceText: string }
 export interface ChartSettingsField { value: number; label: string }
@@ -24,6 +25,7 @@ export function createChartSettingsDraft(source: ChartConfig | ChartModel): Char
     categoryField: source.categoryField ?? 0, valueFields: [...(source.valueFields ?? [])],
     seriesToCategory: source.seriesToCategory ? cloneModel(source.seriesToCategory) : {}, pivotTableId: source.pivotTableId,
     ...(source.ownedPivot ? { ownedPivot: cloneModel(source.ownedPivot) } : {}),
+    ...(source.controls ? { controls: normalizePivotChartControls(source.controls) } : {}),
     legend: { visible: true, position: 'bottom', ...cloneModel(source.legend ?? {}) },
     xAxis: { scaleType: 'linear', ...cloneModel(source.xAxis ?? {}) }, yAxis: { scaleType: 'linear', ...cloneModel(source.yAxis ?? {}) },
     options: source.options ? cloneModel(source.options) : {},
@@ -45,6 +47,7 @@ export function chartConfigFromDraft(draft: ChartSettingsDraft): ChartConfig {
 export function chartSettingsPatch(draft: ChartSettingsDraft): Partial<Omit<ChartModel, 'id' | 'sheetId' | 'revision'>> {
   const config = chartConfigFromDraft(draft)
   return { ...config, categoryField: config.categoryField ?? 0, valueFields: [...(config.valueFields ?? [])],
+    controls: config.controls ? normalizePivotChartControls(config.controls) : undefined,
     legend: { visible: true, position: 'bottom', ...config.legend },
     xAxis: { scaleType: 'linear', ...config.xAxis }, yAxis: { scaleType: 'linear', ...config.yAxis } }
 }

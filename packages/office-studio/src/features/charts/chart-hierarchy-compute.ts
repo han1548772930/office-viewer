@@ -10,8 +10,8 @@ import { finiteChartValue } from './chart-math'
 export const CHART_HIERARCHY_ROOT = 0xffff_ffff
 interface NumericNode { parent: number; key: number; label: number; selfValue: number; value: number; children: number[] }
 interface Token { key: number; label: number }
-const invalid = (message: string): never => { throw new ComputeError('COMPUTE_INVALID_INPUT', message) }
-const mismatch = (message: string): never => { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
+function invalid(message: string): never { throw new ComputeError('COMPUTE_INVALID_INPUT', message) }
+function mismatch(message: string): never { throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', message) }
 
 /** Synchronous small-source compatibility uses the same numeric contract as
  * Rust. The owner service routes asynchronous preparation through its Worker. */

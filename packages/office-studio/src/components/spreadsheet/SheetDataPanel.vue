@@ -228,6 +228,20 @@ watch([() => props.open, () => props.studio, () => props.workbookId, () => props
   } catch (failure) { error.value = failure instanceof Error ? failure.message : String(failure) }
 }, { immediate: true, flush: 'sync' })
 watch(() => props.editable, editable => { if (!editable) { generation++; controller?.abort(); controller = undefined; busy.value = false } }, { flush: 'sync' })
+watch(() => props.studio, (studio, _previous, cleanup) => {
+  const subscription = studio.events.addEvent('FormulaCalculationResultApplied', event => {
+    if (!props.open || event.unitId !== props.workbookId || event.baseRevision !== revision.value
+      || event.modelRevision !== studio.getWorkbookRevision(props.workbookId)
+      || event.historyGeneration !== studio.editor.history.captureSavepoint(props.workbookId).generation) return
+    try {
+      assertPanelCurrent()
+      modelReadVersion.value++
+      revision.value = event.modelRevision
+      hiddenCount.value = table.value?.autoFilter?.filteredRows.length ?? worksheet.value?.autoFilter?.filteredRows.length ?? 0
+    } catch { /* A changed author/selection/permission owner keeps the old draft stale. */ }
+  })
+  cleanup(() => subscription.dispose())
+}, { immediate: true })
 onBeforeUnmount(() => { generation++; controller?.abort() })
 
 function configure(columnsInput: Record<number, SheetFilterCriteria>, remove = false): boolean {
@@ -405,11 +419,11 @@ async function applySort(): Promise<void> {
       <SheetTableConvertFields v-if="tableId" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table-id="tableId" :table="table" :revision="revision"
         :host-open="open" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableConfigChange" @converted="close" @error="message => { error = message }" />
       <template v-if="fields.length && mode === 'filter'">
-        <FormItem label="筛选字段"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
+        <FormItem label="筛选字段" name="filter-field"><Select v-model:value="column" aria-label="筛选字段" :options="fieldOptions" :disabled="controlsDisabled" /></FormItem>
         <div v-if="table" class="data-actions"><Button :disabled="controlsDisabled" @click="runTableColumn('left')">在左侧插入表格列</Button><Button :disabled="controlsDisabled" @click="runTableColumn('right')">在右侧插入表格列</Button><Button danger :disabled="controlsDisabled || table.columns.length <= 1" @click="runTableColumn('remove')">删除此表格列</Button></div>
         <SheetTableRowFields v-if="table" :studio="studio" :unit-id="workbookId" :sheet-id="sheetId" :table="table" :column="column" :primary="sourcePrimary"
           :revision="revision" :disabled="formDisabled" :blocked="composing" :assert-current="assertPanelCurrent" @changed="receiveTableRowChange" @error="message => { error = message }" />
-        <FormItem label="筛选方式"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
+        <FormItem label="筛选方式" name="filter-kind"><Select v-model:value="kind" aria-label="筛选方式" :disabled="controlsDisabled" :options="filterOptions" /></FormItem>
         <template v-if="kind === 'values'">
           <FormItem label="搜索筛选值"><Input v-model:value="search" aria-label="搜索筛选值" placeholder="搜索字段值" /></FormItem>
           <div class="data-actions"><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = matched.map(item => item.key)">全选</Button><Button size="small" :disabled="controlsDisabled" @click="selectedKeys = []">全不选</Button><span>{{ matched.filter(item => selectedKeys.includes(item.key)).length }} / {{ matched.length }} 个值</span></div>
@@ -425,8 +439,8 @@ async function applySort(): Promise<void> {
           </template>
         </template>
         <template v-else-if="kind === 'condition'">
-          <FormItem label="条件"><Select v-model:value="operator" aria-label="筛选条件" :disabled="controlsDisabled" :options="operators" /></FormItem>
-          <FormItem v-if="needsValue" label="比较值类型"><Select v-model:value="valueType" aria-label="比较值类型" :disabled="controlsDisabled" :options="[{ label: '文本', value: 'text' }, { label: '数值或日期序号', value: 'number' }, { label: '逻辑值', value: 'boolean' }]" /></FormItem>
+          <FormItem label="条件" name="filter-operator"><Select v-model:value="operator" aria-label="筛选条件" :disabled="controlsDisabled" :options="operators" /></FormItem>
+          <FormItem v-if="needsValue" label="比较值类型" name="filter-value-type"><Select v-model:value="valueType" aria-label="比较值类型" :disabled="controlsDisabled" :options="[{ label: '文本', value: 'text' }, { label: '数值或日期序号', value: 'number' }, { label: '逻辑值', value: 'boolean' }]" /></FormItem>
           <FormItem v-if="needsValue" label="比较值"><Input v-model:value="expected" aria-label="筛选比较值" /></FormItem><FormItem v-if="needsSecond" label="第二个比较值"><Input v-model:value="second" aria-label="筛选第二个比较值" /></FormItem>
           <FormItem :label="null"><Checkbox v-model:checked="caseSensitive" :disabled="controlsDisabled">区分大小写</Checkbox></FormItem>
         </template>
@@ -455,10 +469,10 @@ async function applySort(): Promise<void> {
       </template>
       <template v-if="fields.length && mode === 'sort'">
         <FormItem label="数据包含标题行"><Switch v-model:checked="hasHeader" aria-label="排序包含标题行" :disabled="controlsDisabled || !!table" /></FormItem>
-        <FormItem label="比较语言"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
+        <FormItem label="比较语言" name="sort-locale"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
         <div v-for="(key, index) in keys" :key="index" class="data-sort-key">
-          <FormItem class="data-sort-item" :label="`排序字段 ${index + 1}`"><Select :id="`${formId}-field-${index}`" v-model:value="key.column" :aria-label="`排序字段 ${index + 1}`" :disabled="formDisabled" :options="fieldOptions" /></FormItem>
-          <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="formDisabled" :options="[{ label: '升序', value: 'ascending' }, { label: '降序', value: 'descending' }]" /></FormItem>
+          <FormItem class="data-sort-item" :label="`排序字段 ${index + 1}`" :html-for="`${formId}-field-${index}`"><Select :id="`${formId}-field-${index}`" v-model:value="key.column" :aria-label="`排序字段 ${index + 1}`" :disabled="formDisabled" :options="fieldOptions" /></FormItem>
+          <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="formDisabled" :options="[{ label: '升序', value: 'ascending' }, { label: '降序', value: 'descending' }]" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
         </div>
         <div class="data-actions"><Button :disabled="controlsDisabled || keys.length >= fields.length" @click="addSortKey">添加排序条件</Button><Button type="primary" :disabled="controlsDisabled" :loading="busy" @click="applySort">应用排序</Button><Button v-if="busy" :disabled="composing" @click="controller?.abort()">取消排序</Button></div>

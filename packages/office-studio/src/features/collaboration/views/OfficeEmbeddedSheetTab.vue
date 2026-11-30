@@ -6,7 +6,7 @@ import type { OfficeEmbeddedSheetTab } from '../office-server-embedding'
 import { officeServerPluginForUnit, type OfficeEmbeddedView } from '../office-server-plugin'
 import { useOfficeServerStore } from '../office-server-store'
 import type { OfficeHistoryLocation } from '../../history/office-history-diff'
-import { canViewStoredOfficeEmbedding, openStoredOfficeEmbedding } from '../office-embedded-snapshot'
+import { canCopyStoredOfficeEmbedding, canViewStoredOfficeEmbedding, openStoredOfficeEmbedding } from '../office-embedded-snapshot'
 
 const OfficeEmbeddedReference = defineAsyncComponent(() => import('./OfficeEmbeddedReference.vue'))
 const OfficeHistoryCanvas = defineAsyncComponent(() => import('../../history/views/OfficeHistoryCanvas.vue'))
@@ -80,7 +80,7 @@ onBeforeUnmount(close)
     <OfficeEmbeddedReference v-if="view?.mode === 'reference' && view.active.value" :key="view.embedding.embeddingId" :view="view" />
     <OfficeHistoryCanvas v-else-if="view?.mode === 'snapshot' && view.active.value" :key="view.embedding.embeddingId" :model="view.model"
       :revision="view.revision" :user-id="studio.currentUserId" :zoom="100" :location="snapshotLocation"
-      :can-copy="policy ? policy.capabilities.copy === true : true" />
+      :can-copy="canCopyStoredOfficeEmbedding(studio, unitId) && (!policy || policy.capabilities.copy === true)" />
     <Result v-else-if="loading" title="正在打开嵌入文档"><template #icon><Spin /></template></Result>
     <Alert v-else-if="error" type="warning" show-icon :message="error">
       <template v-if="canConnect" #action><Button size="small" @click="open">重试</Button></template>

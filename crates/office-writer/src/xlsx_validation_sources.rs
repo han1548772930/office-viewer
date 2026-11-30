@@ -136,6 +136,7 @@ pub(in super::super) fn prepare_list_sources(
         name: sheet_name,
         visible: false,
         validation_source: true,
+        default_column_width: Some(112.0),
         cells,
         metadata: Some(json!({ "hiddenState": "veryHidden" })),
         ..SheetInput::default()

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, InputNumber, Modal, Select, Upload, theme } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Input, InputNumber, Modal, Select, Upload, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import { documentFontAssets, type DocumentFontAsset } from '../../features/document/fonts/document-font-assets'
 import { createDocumentFontAsset } from '../../features/document/fonts/document-font-registry'
@@ -81,8 +81,8 @@ async function apply() {
         <FormItem label="集合字面索引" name="faceIndex"><InputNumber :value="draft.faceIndex" :min="0" :max="faceCount - 1" :precision="0" @change="selectFace" /></FormItem>
       </div>
       <FormItem label="语言" name="language"><Input v-model:value="draft.language" placeholder="例如 ar、zh-Hans" :maxlength="128" /></FormItem>
-      <FormItem label="OpenType 特性（每行一个）" name="features"><Input.TextArea v-model:value="draft.features" :rows="2" placeholder="liga=1&#10;kern=1" /></FormItem>
-      <FormItem label="变量字体轴" name="variations"><Input.TextArea v-model:value="draft.variations" :rows="2" placeholder='[{"tag":"wght","value":400}]' /></FormItem>
+      <FormItem label="OpenType 特性（每行一个）" name="features"><TextArea v-model:value="draft.features" :rows="2" placeholder="liga=1&#10;kern=1" /></FormItem>
+      <FormItem label="变量字体轴" name="variations"><TextArea v-model:value="draft.variations" :rows="2" placeholder='[{"tag":"wght","value":400}]' /></FormItem>
       <Button type="primary" html-type="submit" :disabled="disabled || !bytes" :loading="loading">加入文档</Button>
     </Form>
     <template #footer><Button @click="emit('update:open', false)">关闭</Button></template>

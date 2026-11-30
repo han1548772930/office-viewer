@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartModel } from '../../domain/model'
+
 import type { DrawCommand } from '../../rendering/contracts'
 import type { ChartLayout } from './chart-engine'
 import type { ChartRenderTheme } from './chart-theme'

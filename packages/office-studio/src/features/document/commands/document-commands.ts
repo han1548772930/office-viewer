@@ -12,7 +12,7 @@ import { documentTableSelectionForCell, prepareDocumentTablePasteMutation } from
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
 import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../../domain/office-embedded-anchor'
 import { documentTableGrid } from '../model/document-table-grid'
-import { documentTableCellBlocks, documentTableCellContentContainers } from '../model/document-table-continuations'
+import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
 import { applySectionHeaderFooter, insertSectionPageField, type SectionHeaderFooterPatch } from '../services/section-header-footer'
 import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentSectionSetupPatch } from '../services/document-settings'
@@ -47,9 +47,9 @@ import { executeDocumentLatexCommand, isDocumentLatexCommand, type DocumentLatex
 import { executeDocumentImageCommand, isDocumentImageCommand, type DocumentImageCommand } from './document-image-commands'
 import { executeDocumentShapeCommand, isDocumentShapeCommand, type DocumentShapeCommand } from './document-shape-commands'
 import {executeDocumentChartCommand,isDocumentChartCommand,type DocumentChartCommand} from './document-chart-commands'
-import {reconcileDocumentChartsAfterTextEdit} from '../charts/document-chart-model'
+import {documentChartAtom,reconcileDocumentChartsAfterTextEdit} from '../charts/document-chart-model'
 import {executeDocumentDrawingCommand,isDocumentDrawingCommand,type DocumentDrawingCommand} from './document-drawing-commands'
-import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
+import { documentShapeAtom, reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
 import { documentShapeMutationPermissionTargets } from '../shapes/document-shape-permissions'
 import { documentImageEntries, normalizeDocumentImage } from '../images/document-image-model'
 import { DOCUMENT_IMAGE_ATOM, documentImageAtom, setDocumentImageAtom } from '../images/document-image-atom'
@@ -64,9 +64,9 @@ import { DOCUMENT_WATERMARK_COMMAND, reconcileDocumentWatermarkSections, setDocu
 import { executeDocumentFontCommand, isDocumentFontCommand, type DocumentFontCommand } from './document-font-commands'
 export { blockAtPoint } from '../model/document-model'
 import {
-  DOCUMENT_NAMED_PARAGRAPH_STYLES, applyNamedParagraphStyle, applyRunPatch, blockAtPoint, clampPoint, collapsedSelection, compactRuns, createParagraph, createRun, documentId, documentRunFormatPatch,
+  DOCUMENT_NAMED_PARAGRAPH_STYLES, applyNamedParagraphStyle, applyRunPatch, blockAtPoint, clampPoint, collapsedSelection, createParagraph, createRun, documentId, documentRunFormatPatch,
   marksAtPoint, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed,
-  setTargetRuns, sliceRuns, tableForBlock, textTargets, findDocumentBlock, findDocumentBlockContainer, reconcileDocumentLatexBlockMarker,
+  setTargetRuns, sliceRuns, tableForBlock, textTargets, findDocumentBlock, findDocumentBlockContainer, reconcileDocumentLatexBlockMarker, reconcileDocumentLegacyCodeSource,
   type DocumentImage, type DocumentNamedParagraphStyle, type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget,
 } from '../model/document-model'
 
@@ -136,7 +136,7 @@ export function documentCommandSupportsBlockHost(command: Pick<DocumentCommand, 
 }
 
 export function documentPageSetupCommandState(model: DocumentModel, context: DocumentPermissionContext) {
-  return resolveDocumentPermission(model.permissionRules ?? [], context, 'edit', [{ scope: 'document', id: context.documentId }])
+  return resolveDocumentPermission(model.permissionRules ?? [], context, 'edit')
 }
 
 function blockContainer(model: DocumentModel, point: TextTarget): DocumentBlock[] {
@@ -425,7 +425,7 @@ export function executeDocumentCommand(
     if (command.host) throw new RangeError('页面设置作用于完整文档。')
     const context = permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' }
     const permission = documentPageSetupCommandState(model, context)
-    if (!permission.allowed) throw new Error(permission.reason ?? '没有编辑此文档的权限。')
+    if (!permission.allowed) throw new Error('没有编辑此文档的权限。')
     const candidate = prepareDocumentPageSetup(model, command)
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, candidate))
     Object.assign(model, candidate)
@@ -441,7 +441,11 @@ export function executeDocumentCommand(
   const blockControls = (model.contentControls ?? []).some(control => control.blockRange)
   const pictureControls = (model.contentControls ?? []).some(control => control.type === 'picture' && typeof control.metadata?.pictureBlockId === 'string')
   const sectionWatermarks = !command.host && model.watermark?.rules.some(rule => rule.scope.kind === 'section')
-  const shapeOwners = !!model.shapes?.length||!!model.charts?.length
+  const pastedDrawingOwners = (blocks: readonly DocumentBlock[]): boolean => blocks.some(block =>
+    block.metadata.documentClipboardDrawings !== undefined || block.runs.some(run => documentShapeAtom(run) || documentChartAtom(run))
+    || documentBlockChildContainers(block).some(pastedDrawingOwners))
+  const shapeOwners = !!model.shapes?.length || !!model.charts?.length
+    || command.id === 'doc.command.paste-blocks' && pastedDrawingOwners(command.blocks)
   const bookmarkOwners = documentBookmarkMetadata(model.metadata).length > 0
   if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !bookmarkOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
   const candidate = cloneModel(model)
@@ -449,7 +453,7 @@ export function executeDocumentCommand(
   if (sectionWatermarks) reconcileDocumentWatermarkSections(model, candidate)
   if (pictureControls) synchronizeDocumentPictureControlImages(model, candidate)
   if (shapeOwners) reconcileDocumentShapesAfterTextEdit(model, candidate)
-  if(model.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
+  if(model.charts?.length||candidate.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
   if (bookmarkOwners) reconcileDocumentBookmarkStructures(model, candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
@@ -840,7 +844,7 @@ function executeDocumentCommandMutation(
       const text = paragraph && runText(paragraph.runs)
       if (paragraph && paragraph.metadata[OFFICE_EMBEDDED_DOC_BLOCK] === undefined
         && !(command.isolateNumbering && blockHasNumbering(paragraph)) && text !== undefined && !/[\r\n]/.test(text)) {
-        const { start, end } = orderedSelection(model, selection)
+        const { start } = orderedSelection(model, selection)
         const fields = documentTextFields(paragraph)
         const next = replaceSelectionText(model, selection, text, undefined, { activeControlId: command.activeContentControlId }, paragraph.runs)
         const destination = blockAtPoint(model, next.focus)
@@ -921,6 +925,7 @@ function executeDocumentCommandMutation(
       model.permissionRules = command.rules.map(rule => ({ ...rule, userIds: [...rule.userIds] }))
       return selection
   }
+  throw new TypeError(`未注册的文档编辑命令：${command.id}`)
 }
 
 function cloneDocumentSelectionForHost(selection: DocumentSelection): DocumentSelection {
@@ -1087,6 +1092,7 @@ function setEditingRuns(model: DocumentModel, target: TextTarget, runs: Document
   const block = blockAtPoint(model, target)
   if (!block) return
   block.runs = runs.length ? runs : [createRun('', fallback)]
+  reconcileDocumentLegacyCodeSource(block)
   reconcileDocumentLatexBlockMarker(block)
   delete block.metadata.html
   if (target.row !== undefined) {

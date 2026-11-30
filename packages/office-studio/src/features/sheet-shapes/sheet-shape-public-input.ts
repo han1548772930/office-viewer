@@ -1,6 +1,6 @@
 import type { DocumentModel, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
-import type { SheetShapeArrow, SheetShapeData, SheetShapeEffects, SheetShapeFill, SheetShapePresetGeometry, SheetShapeText, SheetShapeTextRun, SheetSmartArtData, SheetSmartArtInstruction, SheetSmartArtNode } from '../../domain/sheet-shapes.ts'
+import type { SheetShapeArrow, SheetShapeData, SheetShapeFill, SheetShapePresetGeometry, SheetShapeText, SheetShapeTextRun, SheetSmartArtData, SheetSmartArtInstruction, SheetSmartArtNode } from '../../domain/sheet-shapes.ts'
 import { drawingAffineFromFrame, multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine.ts'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetImageProjectAnchor } from '../sheet-images/sheet-image-placement.ts'
@@ -27,7 +27,7 @@ export function sheetShapeGeometryFromPublic(value: unknown): SheetShapePresetGe
     return [operators[value[0]], ...value.slice(1)].join(' ')
   }, adjustment = record(source.adjustValues), guides = record(source.gd), paths = source.pathLst
   if (!Array.isArray(paths) || !paths.length) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_GEOMETRY', '自定义几何缺少路径。')
-  const rect = record(source.rect), result: SheetShapePresetGeometry = { adjustments: Object.entries(adjustment).map(([name, value]) => ({ name, formula: formula(value) })),
+  const rect = record(source.rect), result = { adjustments: Object.entries(adjustment).map(([name, value]) => ({ name, formula: formula(value) })),
     guides: (Array.isArray(source.gdKeyList) ? source.gdKeyList : Object.keys(guides)).map(name => { if (typeof name !== 'string' || !Object.hasOwn(guides, name)) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_GEOMETRY', '自定义guide顺序无效。'); return { name, formula: formula(guides[name]) } }),
     handles: (Array.isArray(source.ahLst) ? source.ahLst : []).map(value => { const handle = record(value), point = record(handle.pos); return detached({ kind: handle.type === 'ahPolar' ? 'polar' : 'xy', x: point.x, y: point.y, xGuide: handle.gdRefX, yGuide: handle.gdRefY, radiusGuide: handle.gdRefR, angleGuide: handle.gdRefAng,
       minX: handle.minX, maxX: handle.maxX, minY: handle.minY, maxY: handle.maxY, minRadius: handle.minR, maxRadius: handle.maxR, minAngle: handle.minAng, maxAngle: handle.maxAng }) }),
@@ -49,9 +49,11 @@ export function sheetShapeGeometryFromPublic(value: unknown): SheetShapePresetGe
   assertSheetShapeGeometry(result); return result
 }
 function publicFill(value: unknown): SheetShapeFill {
-  const fill = object(value, '形状填充'), kind = ({ 1: 'none', 2: 'solid', 3: 'gradient', 4: 'pattern', 5: 'picture' } as const)[scalarNumber(fill.fillType, 2) as 1]
+  const fill = object(value, '形状填充')
+  const kinds: Readonly<Record<number, SheetShapeFill['kind']>> = { 1: 'none', 2: 'solid', 3: 'gradient', 4: 'pattern', 5: 'picture' }
+  const kind = kinds[scalarNumber(fill.fillType, 2)]
   if (!kind) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_FILL', '未知公开填充类型。')
-  const result: SheetShapeFill = { kind, ...(fill.color !== undefined ? { color: optionalString(fill.color) } : {}), ...(fill.opacity !== undefined ? { opacity: scalarNumber(fill.opacity) } : {}) }
+  const result: Record<string, unknown> = { kind, ...(fill.color !== undefined ? { color: optionalString(fill.color) } : {}), ...(fill.opacity !== undefined ? { opacity: scalarNumber(fill.opacity) } : {}) }
   if (kind === 'gradient') result.gradient = detached({ kind: ({ 1: 'linear', 2: 'radial', 3: 'angular', 4: 'diamond' } as const)[scalarNumber(fill.gradientType, 1) as 1], angle: fill.gradientAngle, stops: fill.gradientStops, path: fill.gradientPath, focus: fill.gradientFillToRect })
   if (kind === 'pattern') result.pattern = object(fill.officePattern, '图案来源') as SheetShapeFill['pattern']
   if (kind === 'picture') {
@@ -61,20 +63,20 @@ function publicFill(value: unknown): SheetShapeFill {
     result.picture = detached({ resource: resource ?? sheetImageResourceFromDataUrl(fill.fillImageSource as string), mode: fill.imageFillMode === 2 ? 'tile' : 'stretch', crop: fill.srcRect, stretch: fill.stretchFillRect, tile: fill.imageTile, rotateWithShape: fill.imageRotateWithShape })
     if (fill.imageOpacity !== undefined) result.opacity = scalarNumber(fill.imageOpacity)
   }
-  return result
+  return normalizeSheetShapeData({ version: 1, fill: result }).fill!
 }
-function publicEffects(source: Record<string, unknown>): SheetShapeEffects | undefined {
-  const effects: SheetShapeEffects = {}, shadow = source.outerShadow && record(source.outerShadow), glow = source.glow && record(source.glow), reflection = source.reflection && record(source.reflection), scene = source.scene3d && record(source.scene3d), extrusion = source.shape3d && record(source.shape3d)
+function publicEffects(source: Record<string, unknown>): Record<string, unknown> | undefined {
+  const effects: Record<string, unknown> = {}, shadow = source.outerShadow ? record(source.outerShadow) : undefined, glow = source.glow ? record(source.glow) : undefined, reflection = source.reflection ? record(source.reflection) : undefined, scene = source.scene3d ? record(source.scene3d) : undefined, extrusion = source.shape3d ? record(source.shape3d) : undefined
   if (shadow) effects.shadow = detached({ color: shadow.color, opacity: shadow.opacity ?? 1, blur: shadow.blurRadius ?? 0, distance: shadow.distance ?? 0, angle: shadow.direction ?? 0, preset: shadow.preset, scaleX: shadow.sx, scaleY: shadow.sy, skewX: shadow.skewX, skewY: shadow.skewY, rotateWithShape: shadow.rotateWithShape })
   if (glow) effects.glow = detached({ color: glow.color, opacity: glow.opacity ?? 1, radius: glow.radius ?? glow.blurRadius ?? 0 })
   if (reflection) effects.reflection = detached({ ...reflection, blur: reflection.blurRadius, blurRadius: undefined })
   if (source.softEdge) effects.softEdge = scalarNumber(record(source.softEdge).radius)
-  if (scene) { const backdrop = scene.backdrop && record(scene.backdrop); effects.scene3d = detached({ camera: scene.camera, light: scene.lightRig, backdrop: backdrop ? { anchor: backdrop.anchor, normal: backdrop.normal, up: backdrop.upVector } : undefined }) }
+  if (scene) { const backdrop = scene.backdrop ? record(scene.backdrop) : undefined; effects.scene3d = detached({ camera: scene.camera, light: scene.lightRig, backdrop: backdrop ? { anchor: backdrop.anchor, normal: backdrop.normal, up: backdrop.upVector } : undefined }) }
   if (extrusion) effects.shape3d = detached({ ...extrusion, depth: extrusion.extrusionHeight, extrusionHeight: undefined })
   return Object.keys(effects).length ? effects : undefined
 }
 function publicText(value: unknown, options: SheetShapePublicInputOptions): SheetShapeText {
-  const source = record(value), dataModel = record(source.dataModel), doc = dataModel.doc && record(dataModel.doc), body = doc && record(doc.body), text = typeof source.text === 'string' ? source.text : typeof body?.dataStream === 'string' ? body.dataStream.replace(/\r\n$/, '') : '', result: SheetShapeText = { text }
+  const source = record(value), dataModel = record(source.dataModel), doc = dataModel.doc ? record(dataModel.doc) : undefined, body = doc ? record(doc.body) : undefined, text = typeof source.text === 'string' ? source.text : typeof body?.dataStream === 'string' ? body.dataStream.replace(/\r\n$/, '') : '', result: Record<string, unknown> = { text }
   for (const key of ['fontFamily', 'fontSize', 'color', 'bold', 'italic', 'underline'] as const) if (source[key] !== undefined) Object.assign(result, { [key]: source[key] })
   const direction = ({ horz: 'horizontal', vert: 'vertical', vert270: 'vertical270', wordArtVert: 'stacked', eaVert: 'eastAsianVertical', mongolianVert: 'mongolianVertical', wordArtVertRtl: 'wordArtVerticalRtl' } as const)[String(source.textDirection ?? (source.isHorizontal === false ? 'vert' : 'horz')) as 'horz']
   if (!direction) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_TEXT', '未知文字方向。')
@@ -86,7 +88,7 @@ function publicText(value: unknown, options: SheetShapePublicInputOptions): Shee
   if (dataModel.va !== undefined) result.verticalAlign = ({ 1: 'top', 2: 'middle', 3: 'bottom' } as const)[Number(dataModel.va) as 1]
   if (doc && options.decodeDocument) result.document = options.decodeDocument(doc)
   else if (body && Array.isArray(body.textRuns)) {
-    const textRuns = body.textRuns, boundaries = new Set([0, text.length]); for (const value of textRuns) { const run = record(value); for (const key of ['st', 'ed']) { const offset = scalarNumber(run[key]); if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length + 2) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_TEXT', '形状文字运行越界。'); boundaries.add(Math.min(text.length, offset)) } }
+    const textRuns: unknown[] = body.textRuns, boundaries = new Set([0, text.length]); for (const value of textRuns) { const run = record(value); for (const key of ['st', 'ed']) { const offset = scalarNumber(run[key]); if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length + 2) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_TEXT', '形状文字运行越界。'); boundaries.add(Math.min(text.length, offset)) } }
     const ordered = [...boundaries].sort((a, b) => a - b); result.runs = ordered.slice(0, -1).map((start, index) => {
       const end = ordered[index + 1]!, run = textRuns.find(value => { const range = record(value); return scalarNumber(range.st) <= start && scalarNumber(range.ed) >= end }), style = record(record(run).ts), result: SheetShapeTextRun = { text: text.slice(start, end) }
       for (const [publicKey, local] of [['ff', 'fontFamily'], ['fs', 'fontSize']] as const) if (style[publicKey] !== undefined) Object.assign(result, { [local]: style[publicKey] })
@@ -98,7 +100,7 @@ function publicText(value: unknown, options: SheetShapePublicInputOptions): Shee
   }
   const effects = publicEffects(source); if (effects) result.effects = effects
   if (source.officeTextGeometry !== undefined) result.geometry = normalizeDrawingAffineGeometry(source.officeTextGeometry)
-  return result
+  return normalizeSheetShapeData({ version: 1, text: result }).text!
 }
 export function sheetShapeTextFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetShapeText { assertSheetShapeJson(value); return normalizeSheetShapeData({ version: 1, text: publicText(value, options) }).text! }
 export function sheetSmartArtNodeFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetSmartArtNode {
@@ -126,12 +128,13 @@ function publicInstruction(value: unknown): SheetSmartArtInstruction {
   const source = object(value, 'SmartArt指令')
   if (!Array.isArray(source.parameters) || !Array.isArray(source.children)) throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令缺少参数或子指令。')
   const parameters = source.parameters.map(value => { const parameter = record(value); if (typeof parameter.name !== 'string' || typeof parameter.value !== 'string' || parameter.scope !== undefined && typeof parameter.scope !== 'string') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令参数无效。'); return detached({ name: parameter.name, scope: parameter.scope, value: parameter.value }) }), attributes = Object.fromEntries(parameters.map(parameter => [parameter.name, parameter.value]))
+  if (typeof source.operation !== 'string' || typeof source.scope !== 'string' || source.text !== undefined && typeof source.text !== 'string') throw new SheetShapeError('SHEET_SHAPE_PUBLIC_SMARTART', 'SmartArt指令操作、作用域或文字无效。')
   return detached({ operation: source.operation, scope: source.scope, parameters, attributes, text: source.text, children: source.children.map(publicInstruction) })
 }
 export function sheetSmartArtFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetSmartArtData {
   assertSheetShapeJson(value); const source = object(value, '公开SmartArt'), viewport = record(source.viewport), layout = object(source.layout, 'SmartArt布局'), capabilities = record(layout.editCapabilities), style = record(source.style),
     nodes = object(source.nodes, 'SmartArt节点'), presentations = object(source.presentationShapes, 'SmartArt呈现对象'), overrides = (value: unknown) => { const data = record(value); return detached({ color: data.fontColor, family: data.fontFamily, alignment: data.horizontalAlignment, wrap: data.textWrap }) },
-    result: SheetSmartArtData = detached({ version: source.version, viewport: { width: viewport.width ?? 1000, height: viewport.height ?? 600 }, layout: { id: layout.id, category: layout.category, maxDepth: capabilities.maxDepth, supportsAssistant: capabilities.supportsAssistant, supportsAddAfter: capabilities.supportsAddAfter },
+    result: Record<string, unknown> = detached({ version: source.version, viewport: { width: viewport.width ?? 1000, height: viewport.height ?? 600 }, layout: { id: layout.id, category: layout.category, maxDepth: capabilities.maxDepth, supportsAssistant: capabilities.supportsAssistant, supportsAddAfter: capabilities.supportsAddAfter },
       direction: source.direction === 'rightToLeft' ? 'rtl' : source.direction === 'leftToRight' ? 'ltr' : source.direction, rootNodeIds: source.rootNodeIds,
       nodes: Object.fromEntries(Object.entries(nodes).map(([key, value]) => { const node = record(value); return [key, detached({ id: node.id, parentId: node.parentId, childIds: node.childIds, role: node.role === 'content' ? 'node' : node.role, text: publicText(node.text, options), fontSizeMode: node.fontSizeMode === 'auto' ? 'automatic' : node.fontSizeMode, formatOverrides: node.formatOverrides ? overrides(node.formatOverrides) : undefined })] })),
       presentationOrder: source.presentationShapeOrder, presentationShapes: Object.fromEntries(Object.entries(presentations).map(([key, value]) => { const shape = record(value), data = record(shape.shapeData); return [key, detached({ id: shape.id, name: shape.name, role: shape.role, dataNodeIds: shape.dataNodeIds,
@@ -149,7 +152,7 @@ export function sheetSmartArtFromPublic(value: unknown, options: SheetShapePubli
   return normalizeSheetShapeData({ version: 1, smartArt: result }).smartArt!
 }
 export function sheetShapeDataFromPublic(value: unknown, options: SheetShapePublicInputOptions = {}): SheetShapeData {
-  assertSheetShapeJson(value); const source = object(value, '公开形状数据'), result: SheetShapeData = { version: 1 }, stroke = source.stroke && record(source.stroke)
+  assertSheetShapeJson(value); const source = object(value, '公开形状数据'), result: Record<string, unknown> = { version: 1 }, stroke = source.stroke ? record(source.stroke) : undefined
   if (source.fill !== undefined) result.fill = publicFill(source.fill)
   if (stroke) {
     result.stroke = detached({ fill: stroke.officeFill ? publicFill(stroke.officeFill) : stroke.lineStrokeType === 1 ? { kind: 'none' } : { kind: 'solid', color: stroke.color ?? '#000000', opacity: stroke.opacity }, width: stroke.width ?? 1,
@@ -157,10 +160,10 @@ export function sheetShapeDataFromPublic(value: unknown, options: SheetShapePubl
       join: ['miter', 'round', 'bevel'][scalarNumber(stroke.lineJoinType, 1) - 1], cap: ['flat', 'round', 'square'][scalarNumber(stroke.capType, 1) - 1] })
     if (stroke.sketchType !== undefined) result.sketch = (['none', 'curved', 'freehand', 'handDrawn'] as const)[scalarNumber(stroke.sketchType) - 1]
   }
-  if (source.shapeText !== undefined) { result.text = publicText(source.shapeText, options); if (source.textRectPadding !== undefined) result.text.padding = source.textRectPadding as SheetShapeText['padding'] }
+  if (source.shapeText !== undefined) { const text = publicText(source.shapeText, options); if (source.textRectPadding !== undefined) text.padding = source.textRectPadding as SheetShapeText['padding']; result.text = text }
   if (source.isTextBox !== undefined) result.isTextBox = source.isTextBox as boolean
   const effects = publicEffects(source); if (effects) result.effects = effects
-  if (source.formulaBinding !== undefined) { const binding = record(source.formulaBinding), numberFormat = binding.numberFormat && record(binding.numberFormat), lastValue = binding.lastValue && record(binding.lastValue); result.formulaBinding = detached({ formula: binding.formula, animationEnabled: binding.animationEnabled, numberFormat: numberFormat?.pattern, lastValue: lastValue?.v }) }
+  if (source.formulaBinding !== undefined) { const binding = record(source.formulaBinding), numberFormat = binding.numberFormat ? record(binding.numberFormat) : undefined, lastValue = binding.lastValue ? record(binding.lastValue) : undefined; result.formulaBinding = detached({ formula: binding.formula, animationEnabled: binding.animationEnabled, numberFormat: numberFormat?.pattern, lastValue: lastValue?.v }) }
   if (Array.isArray(source.points) && source.points.length >= 2) {
     const points = source.points.map(value => { const point = record(value); return { x: scalarNumber(point.x), y: scalarNumber(point.y) } }), relation = record(source.relation), from = record(relation.from), to = record(relation.to), line = record(source.ln)
     result.connector = detached({ start: { ...points[0]!, shapeId: from.shapeId, connectionIndex: from.cxnIndex }, end: { ...points[points.length - 1]!, shapeId: to.shapeId, connectionIndex: to.cxnIndex }, route: points.slice(1, -1),
@@ -196,7 +199,7 @@ export function sheetShapeFromPublicSnapshot(value: unknown, drawingValue: unkno
   return normalizeSheetShape(detached({ id: source.id, sheetId: sheet.id, name: exactAuthor && source.name !== exactAuthor.name && drawing.name === exactAuthor.name ? source.name : drawing.name ?? source.name, description: drawing.description, visible: drawing.hidden !== true, selectable: drawing.selectable !== false, geometry: projected.geometry,
     source: shapeSource, shapeData,
     placement: inferMarkers ? sheetShapePlacementFromGeometry(projected.geometry, kind, axes) : kind === 'none' ? { kind, ...frame } : start ? kind === 'both' && end ? { kind, from: { row: start.row, column: start.column, rowOffset: start.offsetY, columnOffset: start.offsetX }, to: { row: end.row, column: end.column, rowOffset: end.offsetY, columnOffset: end.offsetX } } : { kind: 'position', from: { row: start.row, column: start.column, rowOffset: start.offsetY, columnOffset: start.offsetX }, width, height } : undefined,
-    metadata: { ...projected.metadata, publicShapeSource: source, publicDrawingSource: Object.fromEntries(Object.entries(drawing).filter(([key]) => key !== 'officeSheetShape' && key !== 'officeSheetShapeProjection')),
+    metadata: { ...('metadata' in projected ? projected.metadata : undefined), publicShapeSource: source, publicDrawingSource: Object.fromEntries(Object.entries(drawing).filter(([key]) => key !== 'officeSheetShape' && key !== 'officeSheetShapeProjection')),
       ...(exactAuthor ? { publicShapePreviousAuthor: { ...exactAuthor, metadata: Object.fromEntries(Object.entries(exactAuthor.metadata ?? {}).filter(([key]) => !['publicShapeSource', 'publicDrawingSource', 'publicShapePreviousAuthor', 'publicShapeProjectionDiagnostics'].includes(key))) }, publicShapeProjectionDiagnostics: ['SHEET_SHAPE_PUBLIC_PROJECTION_CHANGED'] } : {}) } }), sheet.id)
 }
 /** Unknown or unnormalized fixed records stay in preserved resource metadata.

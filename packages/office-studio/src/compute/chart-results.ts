@@ -54,7 +54,8 @@ export function readChartStatisticsOutput(value: unknown, params: ChartStatistic
         if (candidate.available
           ? candidate.valueLength < 5 || candidate.valueLength > params.rowCount + 5 || candidate.validSampleCount === 0
             || candidate.indexLength !== candidate.valueLength - 5 || candidate.indexLength > candidate.validSampleCount
-          : candidate.valueLength !== 0 || candidate.indexLength !== 0 || candidate.validSampleCount !== 0) return null
+          : candidate.valueLength !== 0 || candidate.indexLength !== 0
+            || candidate.validSampleCount !== 0 && !(job.quartileMethod === 'medianOfHalves' && candidate.validSampleCount === 1)) return null
         break
       case 'pareto':
         if (candidate.valueLength !== candidate.indexLength * 2 || candidate.indexLength > params.rowCount

@@ -1,9 +1,10 @@
-import { parseCellKey, type ExcelCellView } from '../../services/excelViewAdapter.ts'
+import { parseCellKey, sheetViewCellStylePatch, type ExcelCellView } from '../../services/excelViewAdapter.ts'
 import type { GridRange } from '../../rendering/spreadsheet/layout.ts'
 import { defaultCellStyle } from '../../domain/model.ts'
 import { cellAddress } from '../../rendering/spreadsheet/layout.ts'
 import { changeSheetDecimalPlaces, classifySheetNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from './sheet-number-format.ts'
 import { createSheetBorderPlan, type SheetBorderOptions, type SheetBorderPreset } from './sheet-cell-border.ts'
+import { mergeSheetCellStylePatch, sheetStyleResetsAfterPatch } from './sheet-style-inheritance.ts'
 
 export { sheetBorderLabels, sheetBorderStyleLabels, isSheetBorderPreset, type SheetBorderOptions, type SheetBorderPreset, type SheetBorderStyle } from './sheet-cell-border.ts'
 
@@ -12,12 +13,18 @@ export function nextSheetFontSize(size: number, direction: -1 | 1): number {
   return Math.max(6, Math.min(400, size + direction))
 }
 export function applySheetNumberFormat(cell: ExcelCellView, format: SheetNumberFormat): ExcelCellView {
-  return { ...cell, numberFormat: format, rawNumberFormat: SHEET_NUMBER_FORMATS[format] }
+  return withNumberFormat(cell, SHEET_NUMBER_FORMATS[format], format)
 }
 export function adjustSheetDecimals(cell: ExcelCellView, delta: -1 | 1): ExcelCellView {
   const pattern = changeSheetDecimalPlaces(cell.rawNumberFormat ?? SHEET_NUMBER_FORMATS[cell.numberFormat ?? 'general'], delta)
   const kind = classifySheetNumberFormat(pattern)
-  return { ...cell, rawNumberFormat: pattern, numberFormat: kind === 'custom' ? cell.numberFormat : kind }
+  return withNumberFormat(cell, pattern, kind === 'custom' ? cell.numberFormat : kind)
+}
+function withNumberFormat(cell: ExcelCellView, pattern: string, kind: ExcelCellView['numberFormat']): ExcelCellView {
+  const patch = { numberFormat: pattern }
+  return { ...cell, numberFormat: kind, rawNumberFormat: pattern,
+    authoredStyle: mergeSheetCellStylePatch(cell.authoredStyle ?? (cell.authoredStyleReference ? {} : sheetViewCellStylePatch(cell)), patch),
+    clearedStyleProperties: sheetStyleResetsAfterPatch(cell.clearedStyleProperties ?? undefined, patch) ?? null }
 }
 export function clearSheetCellFormat(cell: ExcelCellView): ExcelCellView {
   const style = defaultCellStyle()

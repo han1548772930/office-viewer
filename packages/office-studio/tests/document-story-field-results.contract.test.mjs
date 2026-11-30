@@ -4,14 +4,14 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
 import { createDocumentNumericPageField, resolveDocumentPageFieldResult } from '../src/features/document/model/document-page-field-result.ts'
 import { documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryParagraphs, isDocumentTextBoundary } from '../src/features/document/model/document-story.ts'
-import { EMPTY_SECTION_HEADER_FOOTER, renderSectionStory, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
+import { applySectionHeaderFooter, EMPTY_SECTION_HEADER_FOOTER, renderSectionStory, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
 import { refreshDocumentStoryFieldResult } from '../src/features/document/services/document-story-fields.ts'
 import { documentStoryDisplay } from '../src/features/document/services/story-rendering.ts'
-import { storyBuffer } from '../src/features/document/services/story-editor.ts'
+import { replaceStoryRange, storyBuffer } from '../src/features/document/services/story-editor.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 
-// Deferred pure-model and Canvas layout drafts, 2026-11-22. Not executed.
-const copy = value => JSON.parse(JSON.stringify(value))
+// Pure model and Canvas layout contracts; Office/browser coverage is recorded separately.
+const copy = value => structuredClone(value)
 const visible = runs => runs.filter(run => run.text.length).map(run => [run.text, run.color, run.bold, run.italic])
 const measurer = { measure: text => Array.from(text).length * 8 }
 function fieldModel() {
@@ -52,6 +52,21 @@ test('live numeric results retain mixed cached formats, links and independent me
   const refreshed = refreshDocumentStoryFieldResult(page, '20', model)
   assert.deepEqual(visible(documentStoryFieldCache(refreshed).runs), visible(documentStoryFieldDisplayRuns(page, '20', defaults.text)))
   refreshed.metadata.retained.values.push(3); assert.deepEqual(page, before)
+})
+
+test('inserting a rich numeric field preserves cache styles while inheriting its fallback style', () => {
+  const { model, page, defaults } = fieldModel(), source = copy(page)
+  const section = { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Before' }
+  model.sectionHeaderFooters = { first: section }
+  const { story: _story, offset: _offset, ...insert } = page
+  applySectionHeaderFooter(model, 'first', replaceStoryRange(section, 'header', 0, 6, insert, model))
+  const field = resolveSectionHeaderFooter(model, 'first').pageFields[0]
+  assert.deepEqual(visible(documentStoryFieldDisplayRuns(field, '20', defaults.text)), [
+    ['2', '#aa0000', true, false], ['0', '#0000aa', false, true],
+  ])
+  assert.equal(documentStoryFieldDisplayRuns(field, '20', defaults.text)[1].href, 'https://example.org/field')
+  assert.equal(storyBuffer(resolveSectionHeaderFooter(model, 'first'), 'header').value, '\uFFFC')
+  assert.deepEqual(page, source)
 })
 
 test('result replacement preserves Unicode boundaries and unchanged empty cache entities', () => {

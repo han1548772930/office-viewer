@@ -4,11 +4,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{
-    WriteContext, get,
-    note_writer::{NoteBoundary, NotePositions, optional_reference_count},
-    slice_utf16, xml, xml_attribute,
-};
+use super::note_writer::{NoteBoundary, NotePositions, optional_reference_count};
+use super::{WriteContext, get, slice_utf16, xml, xml_attribute};
 use crate::ExportError;
 
 const IDENTITY_PART: &str = "customXml/office-fields.xml";

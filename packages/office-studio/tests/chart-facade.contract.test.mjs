@@ -46,7 +46,11 @@ test('creates editable chart model, reads bound data and emits canvas commands',
     .setValueFields([1, 2])
     .build())
 
-  assert.deepEqual(chart.getData(), {
+  const { categoryValues, sourceNumericFields, date1904, ...chartData } = chart.getData()
+  assert.deepEqual(categoryValues, ['Jan', 'Feb', 'Mar'])
+  assert.deepEqual(sourceNumericFields, [1, 2])
+  assert.equal(date1904, false)
+  assert.deepEqual(chartData, {
     fields: ['Month', 'North', 'South'],
     records: [['Jan', 10, 15], ['Feb', 20, 18], ['Mar', 30, 24]],
     visibleFields: [0, 1, 2],
@@ -57,8 +61,8 @@ test('creates editable chart model, reads bound data and emits canvas commands',
     ],
   })
   const layout = chart.getLayout()
-  assert.equal(layout.frame.x, 4 * 96)
-  assert.equal(layout.frame.y, 1 * 24)
+  assert.equal(layout.frame.x, chart.getInfo().position.x)
+  assert.equal(layout.frame.y, chart.getInfo().position.y)
   assert.equal(layout.series[0].points.length, 3)
   assert.ok(chart.getRenderCommands().some((command) => command.kind === 'rect' && command.fill === 'rgba(37, 99, 235, 1)'))
   studio.dispose()
@@ -165,7 +169,7 @@ test('builder cell placement resolves current hidden and resized axes and persis
   sheet.setRowHeightsForced(0, 1, 36).hideRows(1)
   assert.equal(builder.build().positionCell, 'E4')
   const created = await sheet.insertChart(builder.build())
-  assert.deepEqual(created.getInfo().position, { x: 332, y: 60 })
+  assert.deepEqual(created.getInfo().position, { x: 140 + 112 * 2, y: 36 + 26 })
   assert.equal(Object.hasOwn(created.getInfo(), 'positionCell'), false)
   const absolute = builder.setAbsolutePosition(17.5, 21.25).build()
   assert.equal(absolute.positionCell, undefined)
@@ -174,7 +178,7 @@ test('builder cell placement resolves current hidden and resized axes and persis
   const snapshot = workbook.save(), reopened = new apiModule.OfficeStudio({ workbook: snapshot })
   try {
     const saved = apiModule.FOffice.newAPI(reopened).getActiveWorkbook().getActiveSheet().getChartById(created.getChartId())
-    assert.deepEqual(saved.getInfo().position, { x: 332, y: 60 })
+    assert.deepEqual(saved.getInfo().position, { x: 140 + 112 * 2, y: 36 + 26 })
   } finally { reopened.dispose(); studio.dispose() }
 })
 
@@ -734,7 +738,7 @@ test('Bubble mapping setter and clear preserve other mappings and fallback field
     workbook.undo(); assert.equal(chart.getData().series[0].field, 2)
     workbook.redo(); assert.equal(chart.getData().series[0].field, 1)
     const before = chart.getInfo()
-    await assert.rejects(() => chart.setBubbleMapping({ xIndex: 0, yIndex: 99 }), RangeError)
+    await assert.rejects(() => chart.setBubbleMapping({ xIndex: 0, yIndex: 99 }), error => error.code === 'COMPUTE_INVALID_INPUT' && /yIndex/.test(error.message))
     await assert.rejects(() => chart.setBubbleMapping({ xIndex: 0 }), RangeError)
     assert.deepEqual(chart.getInfo(), before)
     assert.throws(() => sheet.newChart('line').setBubbleMapping({ xIndex: 0, yIndex: 1 }), TypeError)
@@ -862,7 +866,7 @@ test('P14 malformed patterns fail atomically and keep the published clear-target
     const chart = await sheet.insertChart(sheet.newChart('scatter').setSource('A1:C4').setValueFields([1]).build())
     const before = chart.getInfo(), api = apiModule.FOffice.newAPI(studio)
     assert.equal(Object.values(api.Enum.ChartAllSeriesStyleTarget).length, 6)
-    assert.equal(Object.values(api.Enum.ChartSeriesClearTarget).length, 7)
+    assert.deepEqual(Object.values(api.Enum.ChartSeriesClearTarget), ['border', 'color', 'fillOpacity', 'label', 'point', 'rightAxis', 'dataPoints', 'waterfallStyles'])
     await assert.rejects(() => chart.setSeries(1, { fillPattern: { preset: 'missing', foregroundColor: 'red', backgroundColor: 'white' } }), TypeError)
     await assert.rejects(() => chart.setAllSeriesStyle({ fillPattern: { preset: 'horz', foregroundColor: 'red' } }), TypeError)
     await assert.rejects(() => chart.setSeries({ name: 'North' }, { dataPoints: { 1: { fillPattern: { preset: 'horz', foregroundColor: 'red', backgroundColor: null } } } }), TypeError)

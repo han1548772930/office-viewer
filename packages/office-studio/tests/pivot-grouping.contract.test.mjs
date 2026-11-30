@@ -106,6 +106,7 @@ test('row subtotals repeat or suppress parent labels and drill into filtered sou
   const pivot = await createPivot(workbook, source, target)
   await pivot.addField(2, 'row')
   await pivot.addField(0, 'row')
+  await pivot.setOptions({ repeatRowLabels: true })
 
   let data = pivot.getData()
   assert.deepEqual(data.slice(1).map(row => row.slice(0, 3)), [
@@ -135,9 +136,9 @@ test('column subtotal cells retain drill-down details', async () => {
   await pivot.addField(2, 'column')
   await pivot.addField(0, 'column')
   const data = pivot.getData()
-  assert.equal(data[0][0], 'A')
-  assert.equal(data[0][2], 'A Total')
-  assert.deepEqual(pivot.drillDown(3, 2).rows, [[1, '2026-01-05', 'A', 10], [4, '2026-01-06', 'A', 20]])
+  assert.equal(data[0][1], 'A')
+  assert.equal(data[0][3], 'A Total')
+  assert.deepEqual(pivot.drillDown(7, 3).rows, [[1, '2026-01-05', 'A', 10], [4, '2026-01-06', 'A', 20]])
   studio.dispose()
 })
 

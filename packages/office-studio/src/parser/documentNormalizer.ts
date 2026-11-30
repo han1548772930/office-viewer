@@ -95,7 +95,8 @@ function normalizeRun(value: unknown, id: string): InlineRun {
     if (raw.documentShapeRef !== undefined || reference.version !== 1 || typeof reference.imageId !== 'string' || !reference.imageId.trim()
       || typeof reference.runId !== 'string' || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档图片引用无效。')
     run.id = reference.runId
-    const image = normalizeDocumentImage(reference.image)
+    const rawImage = record(reference.image)
+    const image = normalizeDocumentImage({ ...rawImage, src: text(rawImage.src), alt: text(rawImage.alt), width: finite(rawImage.width), height: finite(rawImage.height) })
     run.metadata = { ...run.metadata, ...record(reference.metadata), officeImportedImageId: reference.imageId }
     setDocumentImageAtom(run, reference.imageId, image)
   }
@@ -269,14 +270,17 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
   if (type === 'image') {
     const image = record(details.image)
     const src = text(details.src, text(details.asset, text(image.src)))
+    // Duke's current figure DTO names pixel dimensions width/height. Older
+    // normalized envelopes may already use the explicit widthPx/heightPx keys.
+    const width = positive(details.widthPx, positive(details.width, positive(image.widthPx, positive(image.width, 320))))
+    const height = positive(details.heightPx, positive(details.height, positive(image.heightPx, positive(image.height, 180))))
     block.metadata.image = {
-      src, width: positive(details.widthPx, positive(image.widthPx, 320)),
-      height: positive(details.heightPx, positive(image.heightPx, 180)),
+      src, width, height,
       alt: text(details.alt, text(details.description, text(raw.content))),
     }
     block.metadata.src = src
-    block.metadata.width = positive(details.widthPx, 320)
-    block.metadata.height = positive(details.heightPx, 180)
+    block.metadata.width = width
+    block.metadata.height = height
   }
   if (type === 'table') {
     block.metadata.table = normalizeDocumentTable(raw, id, (child, childId) => normalizeBlock(child, childId, lists))
@@ -374,6 +378,47 @@ function normalizeSectionHeaderFooters(data: Record<string, unknown>, blocks: Do
   return result
 }
 
+/** Old internal snapshots retain the parsed native tree alongside their flat
+ * story cache. Recover that tree before the first edit without reparsing XML. */
+export function upgradeDocumentLegacyStoryBlocks(model: DocumentModel): DocumentModel {
+  const source = record(model.metadata?.source)
+  if (!Array.isArray(source.blocks) || !Array.isArray(source.sectionLayout)) return model
+  const eligible: Array<{ sectionId: string; story: DocumentPageField['story']; content: DocumentStoryContent }> = []
+  const canonical = (value: unknown): string => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
+    : value && typeof value === 'object' ? '{' + Object.keys(value).filter(key => Reflect.get(value, key) !== undefined).sort()
+      .map(key => JSON.stringify(key) + ':' + canonical(Reflect.get(value, key))).join(',') + '}' : JSON.stringify(value) ?? 'undefined'
+  for (const [sectionId, section] of Object.entries(model.sectionHeaderFooters ?? {})) for (const story of DOCUMENT_STORY_KEYS) {
+    const content = section.storyContent?.[story]
+    if (!content || content.blocks !== undefined) continue
+    const retained = record(content.metadata?.officeSource)
+    if (retained.version !== 1 || typeof retained.xml !== 'string') continue
+    const baseline = { text: section[story] ?? '',
+      runs: content.runs.map(({ id: _id, metadata, ...run }) => ({ ...run, ...(typeof metadata?.link === 'string' ? { href: metadata.link } : {}) })),
+      paragraphs: content.paragraphs.map(({ metadata: _metadata, ...paragraph }) => paragraph),
+      fields: (section.pageFields ?? []).filter(field => field.story === story).map(({ story: _story, metadata, ...field }) => ({ ...field,
+        ...(metadata?.officeStoryFieldCache !== undefined ? { cachedRuns: metadata.officeStoryFieldCache } : {}) })), locks: content.locks ?? [] }
+    if (canonical(retained.baseline) === canonical(baseline)) eligible.push({ sectionId, story, content })
+  }
+  if (!eligible.length) return model
+  const claimed = parsedDocumentBlockOwnership(model.blocks)
+  for (const section of Object.values(model.sectionHeaderFooters ?? {})) for (const content of Object.values(section.storyContent ?? {})) {
+    for (const id of parsedDocumentBlockOwnership(content?.blocks ?? [])) claimed.add(id)
+  }
+  const restored = normalizeSectionHeaderFooters(source, model.blocks, model, documentNumberingIndex(source.numberingDefinitions), claimed)
+  let result: DocumentModel | undefined
+  for (const { sectionId, story, content } of eligible) {
+    const replacement = restored[sectionId]?.storyContent?.[story]
+    if (!replacement?.blocks) continue
+    result ??= cloneModel(model)
+    const section = result.sectionHeaderFooters![sectionId]!
+    section.storyContent = { ...section.storyContent, [story]: { ...replacement, metadata: { ...content.metadata, ...replacement.metadata } } }
+    section[story] = restored[sectionId]![story]
+    section.pageFields = [...(section.pageFields ?? []).filter(field => field.story !== story),
+      ...(restored[sectionId]!.pageFields ?? []).filter(field => field.story === story)]
+  }
+  return result ?? model
+}
+
 function readStory(section: DocumentSectionHeaderFooter, story: DocumentPageField['story'], reference: Record<string, unknown>, rawStory: Record<string, unknown> | undefined,
   model: DocumentModel, lists: ReturnType<typeof documentNumberingIndex>, claimed: Set<string>, sectionId: string) {
   const content = record(reference.storyText)
@@ -437,6 +482,7 @@ function readStory(section: DocumentSectionHeaderFooter, story: DocumentPageFiel
     }
     if (typeof content.sourceXml === 'string') rich.metadata = { officeSource: { version: 1, xml: content.sourceXml,
       ...(typeof content.relationshipsXml === 'string' ? { relationshipsXml: content.relationshipsXml } : {}),
+      ...(content.nativePackage !== undefined ? { nativePackage: cloneModel(content.nativePackage) } : {}),
       unsupportedFeatures: array(content.unsupportedFeatures).filter(feature => typeof feature === 'string'), baseline } }
     section.storyContent = { ...section.storyContent, [story]: rich }
   }

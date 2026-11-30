@@ -20,7 +20,7 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
   isolateNumbering = false): DocumentBlock[] {
   const payloads=blocks.map(block=>block.metadata?.documentClipboardDrawings).filter(value=>value!==undefined)
   if(payloads.length>1)throw new TypeError('复制形状来源重复。')
-  if(shapeContext&&payloads.length)shapeContext={...shapeContext,source:documentShapeClipboardSource(payloads[0],shapeContext.source)}
+  if(shapeContext&&payloads.length)shapeContext={...shapeContext,source:{...documentShapeClipboardSource(payloads[0],shapeContext.source),blocks:cloneModel([...blocks])}}
   let blockCount = 0, cellCount = 0
   const sourceIds = new Set<string>(), imageIds = new Set<string>()
   const shapeIds=new Map<string,string>(),copiedImageIds=new Map<string,string>()

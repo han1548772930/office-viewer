@@ -118,6 +118,25 @@ test('a replaced single long paragraph stops during text measurement', async () 
   assert.ok(!measured.includes('末'))
 })
 
+test('one fixed-width cell yields inside a long nested quote and accepts cancellation', async () => {
+  const model = createBlankDocument(), paragraph = createParagraph('中😀'.repeat(3000)), quote = createParagraph(''), table = createParagraph('')
+  quote.type = 'quote'; quote.children = [paragraph]; quote.runs = []
+  table.type = 'table'; table.runs = []; table.metadata.table = { style: { layout: 'fixed' }, columnWidths: [200],
+    rows: [{ id: 'r', cells: [{ id: 'c', blocks: [quote], style: {}, rowSpan: 1, colSpan: 1 }] }] }
+  model.blocks = [table]
+  const events = [], cancellation = new Error('Replaced cell source')
+  let canceled = false
+  await assert.rejects(layoutDocumentCooperatively(model, { measure: value => value.length * 8 }, {
+    checkCurrent() { if (canceled) throw cancellation }, sliceBudgetMs: 0,
+    onProgress(value) {
+      if (value.phase === 'paragraph-text') { events.push(value); if (value.completed >= 512) canceled = true }
+    },
+  }), cancellation)
+  assert.ok(events.some(value => value.completed === 0))
+  assert.ok(events.some(value => value.completed >= 512 && value.completed < value.total))
+  assert.equal(paragraph.runs[0].text, '中😀'.repeat(3000))
+})
+
 test('layout progress reports accepted paragraph batches and rejects counts from a canceled result', async () => {
   for (const canceled of [false, true]) {
     let release

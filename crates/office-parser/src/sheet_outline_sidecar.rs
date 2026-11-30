@@ -1,7 +1,7 @@
 //! Restore native outlines after dimension/filter provenance has been restored.
 //! Project model and manual visibility have independent staleness guards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Cursor, Read};
 
 use office_io_common::sheet_outline_source::{HiddenSpan, MAX_COLUMN_INDEX, MAX_ROW_INDEX,
@@ -56,6 +56,12 @@ impl SheetOutlineSidecar {
                 sheet.row_hidden_spans = manual.row_hidden_spans.iter().map(payload_span).collect();
                 sheet.column_hidden_spans = manual.column_hidden_spans.iter().map(payload_span).collect();
             } else if !axis_exact {
+                // Dimension provenance has already separated known manual
+                // overlaps from filter visibility after an external resize.
+                let manual_filter_rows = if sheet.source_axis_dimensions.pointer("/projectAutoFilterExtension/restored")
+                    .and_then(serde_json::Value::as_bool) == Some(true) {
+                    sheet.hidden_rows.iter().copied().collect::<BTreeSet<_>>()
+                } else { BTreeSet::new() };
                 // Standard `hidden` is a composite bit. Expand must reveal the
                 // inferred collapsed range; potential manual overlaps remain
                 // explicitly unverified in sourceOutline, never called exact.
@@ -63,14 +69,16 @@ impl SheetOutlineSidecar {
                     ("column", &supplement.source.column_runs, &mut sheet.column_hidden_spans)] {
                     let mut cuts = collapsed_ranges(&state, axis);
                     if axis == "row" {
-                        cuts.extend(sheet.auto_filter.iter().flat_map(|filter| filter.filtered_rows.iter()).map(|row| (*row, *row)));
+                        cuts.extend(sheet.auto_filter.iter().flat_map(|filter| filter.filtered_rows.iter())
+                            .filter(|row| !manual_filter_rows.contains(*row)).map(|row| (*row, *row)));
                         cuts = merge_ranges(cuts);
                     }
                     let hidden = native.iter().filter(|run| run.hidden == Some(true)).map(|run| HiddenSpan { start: run.start, end: run.end, value: true }).collect();
                     *spans = subtract_ranges(hidden, &cuts).iter().map(payload_span).collect();
                 }
                 let mut row_cuts = collapsed_ranges(&state, "row");
-                row_cuts.extend(sheet.auto_filter.iter().flat_map(|filter| filter.filtered_rows.iter()).map(|row| (*row, *row)));
+                row_cuts.extend(sheet.auto_filter.iter().flat_map(|filter| filter.filtered_rows.iter())
+                    .filter(|row| !manual_filter_rows.contains(*row)).map(|row| (*row, *row)));
                 let row_cuts = merge_ranges(row_cuts);
                 let column_cuts = collapsed_ranges(&state, "column");
                 sheet.hidden_rows.retain(|row| !in_ranges(&row_cuts, *row));

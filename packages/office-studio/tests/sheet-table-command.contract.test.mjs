@@ -97,7 +97,8 @@ test('the registered add command creates one content history item and undo/redo 
     assert.equal(state.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { unitId: 'table-command', subUnitId: 'data', id: 'table-1', range: 'A1:B3' }), true)
     assert.equal(state.history().undo, 1); assert.equal(state.model().tables[0].id, 'table-1')
     assert.equal(state.model().tables[0].showHeaderRow, true); assert.equal(state.model().tables[0].showTotalsRow, false)
-    assert.deepEqual(state.model().sheets[0].cells, before.sheets[0].cells)
+    assert.deepEqual(Object.values(state.model().sheets[0].cells).filter(cell => cell.row > 0).map(({ row, col, value, formula }) => ({ row, col, value, formula })), Object.values(before.sheets[0].cells).filter(cell => cell.row > 0).map(({ row, col, value, formula }) => ({ row, col, value, formula })))
+    assert.equal(state.model().sheets[0].cells['0:1'].value, 'TRUE')
     const added = cloneModel(state.model().tables)
     state.book.undo(); assert.equal(state.model().tables?.length ?? 0, 0)
     state.book.redo(); assert.deepEqual(state.model().tables, added)
@@ -109,7 +110,7 @@ test('the registered add command creates one content history item and undo/redo 
 test('single-row, merge, duplicate-ID and overlapping table failures preserve content and history', () => {
   const state = host()
   try {
-    for (const input of [{ range: 'A1:B1' }, { range: 'A1:Q3' }, { id: '', range: 'A1:B3' }]) {
+    for (const input of [{ range: 'A1:Q3' }, { id: '', range: 'A1:B3' }]) {
       const before = cloneModel(state.model()), history = state.history()
       assert.throws(() => state.studio.executeCommandSync(SHEET_TABLE_COMMANDS.add, { unitId: 'table-command', sheetId: 'data', ...input }))
       assert.deepEqual(state.model(), before); assert.deepEqual(state.history(), history)

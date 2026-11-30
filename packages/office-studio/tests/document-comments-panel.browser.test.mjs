@@ -6,7 +6,10 @@ import { createServer } from 'vite'
 
 const fixturePath = '/__document-comments-panel-test__'
 const fixture = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { createApp, h, ref } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider } from 'antdv-next'
 import DocumentCommentsPanel from '/packages/office-studio/src/components/document/DocumentCommentsPanel.vue'
 const comment = { id: 'comment-1', anchor: [], referenceText: 'Selected text', messages: [{ id: 'message-1', authorId: 'alice', authorName: 'Alice', text: 'Original comment', createdAt: '2026-11-21T00:00:00.000Z' }], resolved: false, createdAt: '2026-11-21T00:00:00.000Z', updatedAt: '2026-11-21T00:00:00.000Z' }
@@ -22,7 +25,7 @@ createApp({ render: () => h(ConfigProvider, null, { default: () => h(DocumentCom
   onCreateComment: async (text) => { window.commentPanelFixture.calls.push(['create', text]); if (!createResult.value) return false; comments.value = { ...comments.value, 'comment-2': { ...comment, id: 'comment-2', messages: [{ ...comment.messages[0], id: 'message-2', text }] } }; return true },
   onReplyComment: async (commentId, text, mentions) => { window.commentPanelFixture.calls.push(['reply', commentId, text, mentions]); if (!replyResult.value) return false; comments.value = { ...comments.value, [commentId]: { ...comments.value[commentId], messages: [...comments.value[commentId].messages, { id: 'message-3', authorId: 'alice', authorName: 'Alice', text, createdAt: '2026-11-21T00:01:00.000Z', mentions }] } }; return true },
   onEditComment: async (commentId, messageId, text) => { window.commentPanelFixture.calls.push(['edit', commentId, messageId, text]); if (!editResult.value) return false; comments.value = { ...comments.value, [commentId]: { ...comments.value[commentId], messages: comments.value[commentId].messages.map(message => message.id === messageId ? { ...message, text } : message) } }; return true },
-}) }) }).mount('#app')
+}) }) }).use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server
@@ -33,7 +36,7 @@ const errors = []
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false,
+    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
     root: process.cwd(),
     plugins: [vue(), {
       name: 'document-comments-panel-fixture',
@@ -48,7 +51,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
     logLevel: 'error',
   })
   await server.listen()

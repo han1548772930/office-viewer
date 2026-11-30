@@ -15,7 +15,7 @@ interface Entry {
 export const sheetImageRenderResourceKey = (resource: SheetImageResource): string => resource.metadata?.formulaLinkedImage === true
   ? `formula\0${resource.source}` : `${resource.id}\0${resource.source}`
 const key = sheetImageRenderResourceKey
-const backgroundId = (background: SheetBackgroundImage) => background.resource ? key(background.resource) : `linked\0${background.imageSourceType}\0${background.source}`
+const backgroundId = (background: SheetBackgroundImage) => background.resource ? key(background.resource) : `linked\0${background.imageSourceType}\0${('source' in background ? background.source : '')}`
 /** One editor owns all decodes and background rasterization; no decoded object enters the workbook. */
 export class SheetImageRenderCache {
   private entries = new Map<string, Entry>()
@@ -24,8 +24,15 @@ export class SheetImageRenderCache {
   private background?: HTMLCanvasElement
   private backgroundKey = ''
   private backgroundGeneration = 0
-  constructor(private changed: () => void, private failed: (message: string) => void = () => {}, private maxBytes = 64 * 1024 * 1024,
-    private concurrency = 2, private timeoutMs = 20_000) {
+  private changed: () => void;
+  private failed: (message: string) => void;
+  private maxBytes: number;
+  private concurrency: number;
+  private timeoutMs: number;
+  constructor(changed: () => void, failed: (message: string) => void = () => {}, maxBytes = 64 * 1024 * 1024,
+    concurrency = 2, timeoutMs = 20_000) {
+    this.changed = changed; this.failed = failed; this.maxBytes = maxBytes; this.concurrency = concurrency; this.timeoutMs = timeoutMs;
+    
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 8
       || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError('图片缓存预算、并发或超时参数无效。')
   }
@@ -75,7 +82,7 @@ export class SheetImageRenderCache {
       const linked = entry.linked
       if (!entry.resource && (!linked || linked.resource || linked.imageSourceType === 'UUID')) throw new TypeError('UUID 背景图需要绑定实际媒体资源后再显示。')
       const actual = entry.resource ? (await readSheetImageResources([entry.resource], { signal: entry.controller.signal, current }))[0]!
-        : await readSheetImageUrl(linked!.source, { signal: entry.controller.signal, name: 'background', current })
+        : await readSheetImageUrl(('source' in linked! ? linked!.source : ''), { signal: entry.controller.signal, name: 'background', current })
       if (!current()) return
       // Reserve real encoded and decoded sizes before browser allocation. Placeholder dimensions do not reserve memory.
       const required = actual.width * actual.height * 4 + actual.source.length * 2

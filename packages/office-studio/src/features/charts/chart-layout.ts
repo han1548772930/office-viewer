@@ -1,5 +1,5 @@
 import type { ChartRenderInput } from '../../domain/chart-render'
-import type { ChartAxisOptions, ChartModel, ChartPlotAreaOptions } from '../../domain/model'
+import type { ChartAxisOptions, ChartPlotAreaOptions } from '../../domain/model';
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartConfig, ChartData, ChartLayout, ChartPoint, ChartSeriesLayout } from './chart-engine'
 import { chartHierarchyItems } from './chart-data'

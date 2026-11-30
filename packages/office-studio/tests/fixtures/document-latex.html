@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>LaTeX editing drafts</title><style>body{margin:0}#app{height:100vh}</style></head>
 <body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
 import { computed, createApp, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
@@ -22,7 +24,7 @@ import { createOfficeI18n, createOfficeTranslator, OfficeLocaleKey, OfficeTransl
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 
 // Fixture only; no browser or development server was started for this batch.
-const query = new URLSearchParams(location.search), standalone = query.has('standalone'), copy = value => JSON.parse(JSON.stringify(value))
+const query = new URLSearchParams(location.search), standalone = query.has('standalone'), copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const paragraph = (id, text = '') => ({ ...createParagraph(text), id })
 const math = (id, source) => ({ ...paragraph(id), runs: [createLatexFormulaRun(source)] })
 const initial = createBlankDocument(); initial.id = 'latex-browser'; initial.name = '公式编辑草稿'
@@ -51,17 +53,21 @@ let noteId
 if (query.has('auxiliary') && api.value) {
   noteId = api.value.insertFootnote(1, encodeDocumentBody({ blocks: [math('note-p', 'n_1')], runs: [], paragraphs: [], metadata: {} }))
   model.value = api.value.getModel()
+  api.value.setInputSelection({ anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'p', offset: 0 } })
 }
-const dark = ref(false), active = ref(true), notices = [], locale = ref('zh-CN'), translator = computed(() => createOfficeTranslator(locale.value))
+const dark = ref(false), active = ref(true), workbench = ref(null), notices = [], locale = ref('zh-CN'), translator = computed(() => createOfficeTranslator(locale.value))
 const root = () => api.value?.getModel() ?? model.value
 const sync = () => { if (api.value) model.value = api.value.getModel() }
 function select(id, start = 0, end = start, host) {
   if (!api.value) return false
-  const scoped = host ? documentModelForBlockHost(root(), host) : root(), target = textTargets(scoped).find(target => (target.cellBlockId ?? target.blockId) === id)
+  const scoped = host ? documentModelForBlockHost(root(), host) : root(), targets = textTargets(scoped)
+  const target = targets.find(target => (target.cellBlockId ?? target.blockId) === id) ?? (host?.kind === 'note' && id === 'note-p' ? targets[0] : undefined)
   if (!target) throw new Error('Missing real selection target')
   return api.value.setInputSelection({ anchor: { ...target, offset: start }, focus: { ...target, offset: end } }, undefined, host)
 }
 window.documentLatexFixture = {
+  inputValid: () => api.value?.getInputState()?.valid === true,
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   noteId, notices, select, dark: value => dark.value = value,
   setLocale(value) { locale.value = value; i18n.global.locale.value = value },
   openPopup: (request = {}, local = false) => studio?.executeCommandSync(local ? DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen : DOCUMENT_LATEX_POPUP_OPERATIONS.open,
@@ -106,10 +112,18 @@ window.documentLatexFixture = {
     const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' })
     studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
   },
+  diagnose: (id, host) => {
+    const state = workbench.value.$.setupState, layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)
+    const line = layout.lines.find(line => (line.target.cellBlockId ?? line.target.blockId) === id)
+    const point = window.documentLatexFixture.point(id, 0.5, host), element = document.elementFromPoint(point.x, point.y)
+    return copy({ input: api.value.getInputState(), notices, host: state.editingHost, point, element: element?.outerHTML.slice(0, 500),
+      glyphs: line?.glyphs.map(glyph => ({ x: glyph.x, y: glyph.y, width: glyph.width, height: glyph.height, offset: glyph.offset, end: glyph.end, formula: !!glyph.run.metadata?.latexFormula })), clip: line?.clip,
+      noteRegions: layout.auxiliaryContent?.map(content => ({ host: content.host, bounds: content.bounds })) })
+  },
   point: (id = 'p', fraction = 0.5, host) => {
     const viewport = document.querySelector('.document-scroll'), rect = viewport.getBoundingClientRect()
-    const layout = documentLayoutForBlockHost(layoutDocument(root(), createTextMeasurer()), host)
-    const line = layout.lines.find(line => (line.target.cellBlockId ?? line.target.blockId) === id && line.glyphs.some(glyph => glyph.run.metadata?.latexFormula))
+    const layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)
+    const line = layout.lines.find(line => ((line.target.cellBlockId ?? line.target.blockId) === id || host?.kind === 'note' && id === 'note-p') && line.glyphs.some(glyph => glyph.run.metadata?.latexFormula))
     const glyph = line?.glyphs.find(glyph => glyph.run.metadata?.latexFormula)
     if (!glyph) throw new Error('Missing formula Canvas geometry')
     viewport.scrollTop = Math.max(0, glyph.y - 150)
@@ -118,7 +132,7 @@ window.documentLatexFixture = {
   },
   textPoint: (id, offset = 0, host) => {
     const viewport = document.querySelector('.document-scroll'), rect = viewport.getBoundingClientRect()
-    const layout = documentLayoutForBlockHost(layoutDocument(root(), createTextMeasurer()), host)
+    const layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)
     const line = layout.lines.find(line => (line.target.cellBlockId ?? line.target.blockId) === id && line.start <= offset && line.end >= offset)
     if (!line) throw new Error('Missing text Canvas geometry')
     viewport.scrollTop = Math.max(0, line.y - 150)
@@ -128,7 +142,7 @@ window.documentLatexFixture = {
   },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(KeepAlive, null, { default: () => active.value ? h(DocumentWorkbench, { modelValue: model.value, documentApi: api.value, ribbonVariant: query.get('ribbon') === 'grid' ? 'grid' : 'classic', canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo,
+  default: () => h(KeepAlive, null, { default: () => active.value ? h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, ribbonVariant: query.get('ribbon') === 'grid' ? 'grid' : 'classic', canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo,
     'onUpdate:modelValue': next => model.value = next, onNotify: message => notices.push(message) }) : null }),
 }) })
 const i18n = createOfficeI18n(); i18n.global.locale.value = locale.value

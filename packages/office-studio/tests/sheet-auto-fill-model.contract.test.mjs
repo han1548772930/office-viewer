@@ -1,3 +1,5 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { explicitSheetCellStyle } from '../src/features/sheet-workbench/sheet-style-region.ts'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
@@ -86,11 +88,11 @@ test('copy translates relative formulas, preserves absolute references and rich 
 
 test('only-format replaces the complete source style; no-format continues the sequence with the target style', () => {
   const model = workbook([[2], [4], [90], [91]]), sheet = model.sheets[0]
-  sheet.cells['0:0'].style.font.bold = true; sheet.cells['0:0'].style.fill = '#ff0000'
-  sheet.cells['1:0'].style.font.bold = true; sheet.cells['1:0'].style.fill = '#ff0000'
-  sheet.cells['2:0'].style.font.italic = true; sheet.cells['2:0'].style.fill = '#00ff00'; sheet.cells['2:0'].style.numberFormat = '0.00'
+  setSheetCellStyleProperties(sheet.cells['0:0'], { font: { bold: true } }); setSheetCellStyleProperties(sheet.cells['0:0'], { fill: '#ff0000' })
+  setSheetCellStyleProperties(sheet.cells['1:0'], { font: { bold: true } }); setSheetCellStyleProperties(sheet.cells['1:0'], { fill: '#ff0000' })
+  setSheetCellStyleProperties(sheet.cells['2:0'], { font: { italic: true } }); setSheetCellStyleProperties(sheet.cells['2:0'], { fill: '#00ff00' }); setSheetCellStyleProperties(sheet.cells['2:0'], { numberFormat: '0.00' })
   const format = createSheetAutoFillPlan(model, 'data', range(0, 0, 1), range(0, 0, 3), { applyType: 'ONLY_FORMAT' })
-  assert.equal(format.sheet.cells['2:0'].value, 90); assert.deepEqual(format.sheet.cells['2:0'].style, sheet.cells['0:0'].style)
+  assert.equal(format.sheet.cells['2:0'].value, 90); assert.deepEqual(format.sheet.cells['2:0'].style, explicitSheetCellStyle(sheet.cells['0:0'].style))
   const content = createSheetAutoFillPlan(model, 'data', range(0, 0, 1), range(0, 0, 3), { applyType: 'NO_FORMAT' })
   assert.equal(content.sheet.cells['2:0'].value, 6); assert.equal(content.sheet.cells['3:0'].value, 8)
   assert.deepEqual(content.sheet.cells['2:0'].style, sheet.cells['2:0'].style)
@@ -109,7 +111,7 @@ test('filter-hidden rows are skipped without skipping manual or outline-hidden r
 
 test('shrink clears only trailing content and preserves retained cells, formatting, validation and merges', () => {
   const model = workbook([[1], [2], [3], [4]]), sheet = model.sheets[0]
-  sheet.cells['3:0'].style.fill = '#abcdef'; sheet.cells['3:0'].hyperlink = 'https://example.test'
+  setSheetCellStyleProperties(sheet.cells['3:0'], { fill: '#abcdef' }); sheet.cells['3:0'].hyperlink = 'https://example.test'
   sheet.dataValidations = [{ id: 'rule', type: 'whole', operator: 'greaterThan', formula1: '0', ranges: [range(0, 0, 3)] }]
   const plan = createSheetAutoFillPlan(model, 'data', range(0, 0, 3), range(0, 0, 1))
   assert.equal(plan.target.clear, true); assert.deepEqual(plan.result.selection, range(0, 0, 1))

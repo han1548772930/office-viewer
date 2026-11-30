@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { assertModelSnapshot } from './fixtures/assert-model-snapshot.mjs'
 import { test } from 'vitest'
 import { workbookFromInput } from '../src/api/model-utils.ts'
 import { createCell } from '../src/domain/model.ts'
@@ -171,9 +172,9 @@ test('sorting and repeat-label options change presentation while metadata keeps 
 test('equivalent field/member state changes and untouched levels do not publish or increment revisions', () => {
   const workbook = pivotAxisWorkbook({ ownership: 'linked' }), initial = clone(workbook)
   assert.equal(collapse(workbook, 'region-label', false), false); assert.equal(collapse(workbook, 'region-label', false, 'North'), false)
-  assert.equal(edit(workbook, { type: 'setCategoryLevel', fieldId: 'item-label' }), false); assert.deepEqual(workbook, initial)
+  assert.equal(edit(workbook, { type: 'setCategoryLevel', fieldId: 'item-label' }), false); assertModelSnapshot(workbook, initial)
   collapse(workbook, 'region-label', true, 'North'); const before = clone(workbook)
-  assert.equal(collapse(workbook, 'region-data', true, 'North'), false); assert.deepEqual(workbook, before)
+  assert.equal(collapse(workbook, 'region-data', true, 'North'), false); assertModelSnapshot(workbook, before)
   const read = getPivotChartAxisState(workbook, chart(workbook)); read.fields[0].name = 'Changed'
   assert.equal(getPivotChartAxisState(workbook, chart(workbook)).fields[0].name, 'Region')
 })
@@ -184,7 +185,7 @@ test('restored explicit expansion markers are equivalent to the default state fo
   setPivotCollapse(workbook, current, 'region-label', false, undefined, 'data-only')
   assert.equal(current.revision, revision); assert.equal(collapse(workbook, 'region-label', false), false)
   assert.equal(edit(workbook, { type: 'setFieldsConfig', config: { fields: clone(current.fields), collapseInfo: null } }), false)
-  assert.deepEqual(workbook, before)
+  assertModelSnapshot(workbook, before)
 })
 
 test.each([['region-label', 2, 0], ['product-label', 4, 1], ['item-label', 8, 2]])
@@ -219,7 +220,7 @@ test('a single row level is a valid display depth and has no fold or step capabi
   assert.equal(edit(workbook, { type: 'setCategoryLevel', fieldId: 'region-label' }), false)
   assert.equal(edit(workbook, { type: 'stepCategoryLevel', direction: 'expand' }), false)
   assert.equal(edit(workbook, { type: 'stepCategoryLevel', direction: 'collapse' }), false)
-  assert.throws(() => collapse(workbook, 'region-label'), invalid); assert.deepEqual(workbook, before)
+  assert.throws(() => collapse(workbook, 'region-label'), invalid); assertModelSnapshot(workbook, before)
   const state = getPivotChartAxisState(workbook, chart(workbook)); assert.equal(state.canExpand, false); assert.equal(state.canCollapse, false)
   close(at(workbook, ['North']), 100)
 })
@@ -238,7 +239,7 @@ test('invalid refresh strategies fail before mutating any hierarchy state, inclu
     () => setPivotCollapseInfo(workbook, current, { 'region-label': true }, 'unknown'),
     () => setPivotCategoryLevel(workbook, current, 'region-label', 'unknown'),
     () => stepPivotCategoryLevel(workbook, current, 'expand', 'unknown')]) {
-    assert.throws(operation); assert.deepEqual(workbook, before)
+    assert.throws(operation); assertModelSnapshot(workbook, before)
   }
 })
 
@@ -281,13 +282,13 @@ test('date grouped column collapse retains the real date interval and protects a
   edit(workbook, { type: 'setDateGroup', fieldId: 'year-label', dateType: 'month' })
   assert.deepEqual(getPivotCollapseItems(workbook, current, 'year-label'), ['2024-01', '2024-04'])
   setPivotCollapse(workbook, current, 'year-label', true, '2024-01', 'data-only'); close(at(workbook, ['North', 'A', 'a1'], ['2024-01']), 15)
-  const before = clone(workbook); assert.throws(() => edit(workbook, { type: 'setDateGroup', fieldId: 'year-label', dateType: 'year' }), invalid); assert.deepEqual(workbook, before)
+  const before = clone(workbook); assert.throws(() => edit(workbook, { type: 'setDateGroup', fieldId: 'year-label', dateType: 'year' }), invalid); assertModelSnapshot(workbook, before)
 })
 
 test('grouping that detaches an active member rejects, while one complete config can remap it atomically', () => {
   const workbook = pivotAxisWorkbook(); collapse(workbook, 'product-label', true, 'A'); const before = clone(workbook)
   assert.throws(() => edit(workbook, { type: 'setManualGroups', fieldId: 'product-label', groups: [{ name: 'Mix', members: ['A', 'B'] }] }), invalid)
-  assert.deepEqual(workbook, before)
+  assertModelSnapshot(workbook, before)
   const fields = clone(report(workbook).fields); fields[1].manualGroups = [{ name: 'Mix', members: ['A', 'B'] }]
   const revision = report(workbook).revision
   edit(workbook, { type: 'setFieldsConfig', config: { fields, collapseInfo: { 'product-label': { Mix: true } } } })
@@ -305,7 +306,7 @@ test('removal retires now-leaf hierarchy state and reset clears every attached c
   edit(workbook, { type: 'removeFields', fieldIds: ['item-data'] })
   assert.equal(report(workbook).collapseInfo['product-label'], undefined); assert.equal(getPivotCollapse(report(workbook), 'region-label'), true)
   assert.equal(getPivotChartAxisState(workbook, chart(workbook)).fields[1].canCollapse, false)
-  const before = clone(workbook); assert.throws(() => collapse(workbook, 'product-label'), invalid); assert.deepEqual(workbook, before)
+  const before = clone(workbook); assert.throws(() => collapse(workbook, 'product-label'), invalid); assertModelSnapshot(workbook, before)
   edit(workbook, { type: 'resetFields' }); assert.equal(report(workbook).collapseInfo, undefined)
   assert.deepEqual(result(workbook).rowAxis, []); assert.deepEqual(result(workbook).columnAxis, [])
 })
@@ -331,7 +332,7 @@ test('ambiguous repeated source targets require a report instance ID', () => {
   const workbook = pivotAxisWorkbook(), fields = pivotAxisFields()
   fields[2] = { ...clone(fields[1]), id: 'product-second', position: 2 }
   edit(workbook, { type: 'setFieldsConfig', config: { fields } }); const before = clone(workbook)
-  assert.throws(() => collapse(workbook, 'product-data'), invalid); assert.deepEqual(workbook, before)
+  assert.throws(() => collapse(workbook, 'product-data'), invalid); assertModelSnapshot(workbook, before)
   assert.equal(collapse(workbook, 'product-label', true, 'A'), true)
 })
 
@@ -347,7 +348,7 @@ test.each([
   { type: 'setFieldsConfig', config: { fields: pivotAxisFields(), collapseInfo: { 'region-label': { North: 'true' } } } },
   { type: 'setFieldsConfig', config: { fields: pivotAxisFields(), collapseInfo: { missing: true } } },
 ])('invalid hierarchy DTO %# refuses before publishing content or output', value => {
-  const workbook = pivotAxisWorkbook(), before = clone(workbook); assert.throws(() => edit(workbook, value), invalid); assert.deepEqual(workbook, before)
+  const workbook = pivotAxisWorkbook(), before = clone(workbook); assert.throws(() => edit(workbook, value), invalid); assertModelSnapshot(workbook, before)
 })
 
 test('restored unknown or leaf collapse state is diagnosed instead of silently ignored by calculation', () => {
@@ -360,7 +361,7 @@ test('restored unknown or leaf collapse state is diagnosed instead of silently i
 test('scalar key collisions reject member edits while whole fields preserve both typed branches', () => {
   const records = clone(PIVOT_AXIS_RECORDS); records.forEach(row => { row[0] = row[0] === 'North' ? 1 : '1' })
   const workbook = pivotAxisWorkbook({ records }), before = clone(workbook)
-  assert.throws(() => collapse(workbook, 'region-label', true, '1'), invalid); assert.deepEqual(workbook, before)
+  assert.throws(() => collapse(workbook, 'region-label', true, '1'), invalid); assertModelSnapshot(workbook, before)
   collapse(workbook, 'region-label'); close(at(workbook, [1]), 100); close(at(workbook, ['1']), 100)
 })
 
@@ -390,7 +391,7 @@ test('filtered or changed source members keep dormant collapse identity and reco
 test('linked expansion conflict preserves collapsed output, retained metadata and all chart mirrors', () => {
   const workbook = pivotAxisWorkbook({ ownership: 'linked' }); collapse(workbook, 'region-label')
   workbook.sheets[1].cells['26:5'] = createCell(26, 5, 'Expansion conflict'); const before = clone(workbook)
-  assert.throws(() => collapse(workbook, 'region-label', false), PivotOutputConflictError); assert.deepEqual(workbook, before)
+  assert.throws(() => collapse(workbook, 'region-label', false), PivotOutputConflictError); assertModelSnapshot(workbook, before)
 })
 
 test('full collapse state normalization ignores member key order and explicit reset restores the source hierarchy', () => {

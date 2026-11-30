@@ -26,7 +26,7 @@ beforeAll(async () => {
   tableSelections = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-selection.ts')
 })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const permission = { documentId: 'block-control', userId: 'editor' }
 function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 function tableBlock(id = 'table') {
@@ -167,6 +167,7 @@ test('actual block duplicate allocates a complete nested tree and remaps row con
 test('block copy and deletion include typed note resources, note controls and independent thread messages', () => {
   const value = fixture(), a = model.findDocumentBlock(value, 'a'), noteBlock = paragraph('note-p', 'Note')
   a.runs[0].text = '1'; a.runs[0].metadata = { note: { type: 'footnote', noteId: '7' }, noteReference: { footnoteId: 7 } }
+  for (const owner of value.contentControls.filter(owner => owner.blockId === 'a')) Object.assign(owner, { startNoteReferenceCount: 0, endNoteReferenceCount: 1 })
   value.footnotes = { '7': { id: '7', text: 'Note', referenceBlockId: 'a', referenceRunId: a.runs[0].id, content: storyContent([noteBlock]) } }
   controls.createDocumentContentControl(value, { id: 'note-group', type: 'group', blockId: noteBlock.id, startOffset: 0, endOffset: 4 })
   controls.createDocumentContentControl(value, { id: 'note-child', type: 'richText', parentId: 'note-group', blockId: noteBlock.id, startOffset: 0, endOffset: 4 })
@@ -249,7 +250,7 @@ test('block picture replacements own one empty input bridge and image, including
       assert.deepEqual(control(value, 'picture-control').blockRange.blockIds, [value.blocks[0].id, pictureId])
       value.contentControls.push({ ...copy(control(value, 'picture-control')), id: 'locked-picture', parentId: 'picture-control', lock: 'contentLocked' })
       const before = copy(value)
-      assert.throws(() => controls.replacePictureContentControlImage(value, 'picture-control', { ...image, alt: 'Changed' }), /锁定子控件|多个/)
+      assert.throws(() => controls.replacePictureContentControlImage(value, 'picture-control', { ...image, alt: 'Changed' }), /locked|锁定子控件|多个/)
       assert.deepEqual(value, before)
     }
   }

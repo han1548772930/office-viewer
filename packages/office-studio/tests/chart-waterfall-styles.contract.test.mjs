@@ -166,7 +166,9 @@ test('role axis assignment changes point coordinates, axis extent and automatic 
   const ordinary = chartPlotFrame(model(), source.series)
   assert.ok(chartPlotFrame(chart, source.series).plot.width < ordinary.plot.width)
   const author = chartPlotAreaFromFrame(layout.frame, layout.plot)
-  assert.deepEqual(chartManualPlotFrame('waterfall', layout.frame, author), layout.plot)
+  assert.equal(chartManualPlotFrame('waterfall', layout.frame, author), undefined)
+  const restored = chartManualPlotFrame('column', layout.frame, author)
+  for (const key of ['x', 'y', 'width', 'height']) near(restored[key], layout.plot[key])
 })
 
 test('omitted connectors produce no lines and authored width/opacity/dashes survive scene generation', () => {

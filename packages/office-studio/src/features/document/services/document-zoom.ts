@@ -5,6 +5,12 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 export const DOCUMENT_ZOOM_SHORTCUTS = [50, 80, 100, 130, 150, 170, 200, 400] as const
 export const DOCUMENT_DEFAULT_ZOOM_RATIO = 1
 
+export function documentZoomOptions(current: number): { label: string; value: number }[] {
+  const values: number[] = [...DOCUMENT_ZOOM_SHORTCUTS]
+  if (!values.includes(current)) values.push(current)
+  return values.sort((left, right) => left - right).map(value => ({ label: `${value}%`, value }))
+}
+
 export function validateDocumentZoomRatio(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.1 || value > 4) {
     throw new RangeError('文档缩放比例须为 0.1 到 4 之间的有限数。')

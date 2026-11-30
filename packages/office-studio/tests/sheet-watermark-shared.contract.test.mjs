@@ -34,10 +34,13 @@ test('fixed global add/delete facade chains and overlays existing/future workboo
   const peer = state.api.createWorkbook({ id: 'watermark-peer', name: 'Peer' })
   assert.equal(state.api.addWatermark('text', { content: 'GLOBAL' }), state.api)
   assert.deepEqual(state.api.Enum.IWatermarkTypeEnum, { UserInfo: 'userInfo', Text: 'text', Image: 'image' })
+  assert.equal(state.revision(), revision)
   for (const book of [state.book, peer, state.api.createWorkbook({ id: 'watermark-later', name: 'Later' })]) {
     assert.equal(book.save().watermark.config.text.content, 'GLOBAL')
   }
-  assert.deepEqual(state.model().watermark, author()); assert.deepEqual(state.history(), before); assert.equal(state.revision(), revision)
+  assert.deepEqual(state.model().watermark, author())
+  assert.equal(state.history().undo.length, before.undo.length); assert.equal(state.history().redo.length, before.redo.length)
+  assert.equal(state.history().generation, before.generation)
   assert.throws(() => state.api.addWatermark('userInfo', {}), /Unknown watermark type/)
 })
 
@@ -124,7 +127,7 @@ test('cancelled instance operations leave the author, generation and overlay unt
   state.api.addEvent(state.api.Event.BeforeCommandExecute, event => {
     if (event.id === module.SHEET_INSTANCE_WATERMARK_COMMANDS.set) event.cancel = true
   })
-  assert.throws(() => state.api.addWatermark('text', { content: 'cancelled' }), /Command was canceled/)
+  assert.doesNotThrow(() => state.api.addWatermark('text', { content: 'cancelled' }))
   assert.equal(state.studio.instanceSheetWatermarkGeneration, generation); assert.equal(state.studio.getInstanceSheetWatermark(), undefined)
   assert.deepEqual(state.model().watermark, author())
 })

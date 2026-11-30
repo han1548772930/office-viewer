@@ -15,10 +15,19 @@ export class DocumentEndnoteLayout {
   readonly noticePages = new Set<number>()
   private readonly placed = new Set<string>()
   private readonly sections: string[]
-  constructor(private readonly model: DocumentModel, private readonly measurer: LayoutMeasurer,
-    private readonly labels: ReadonlyMap<string, DocumentNoteLabel>, private readonly display: DocumentTextLayoutDisplay,
-    private readonly decorations: DocumentNoteDecorationLayout, private readonly reservedNoticePages: ReadonlySet<number>,
-    private readonly referencePages: ReadonlyMap<string, number> = new Map()) {
+  private readonly model: DocumentModel;
+  private readonly measurer: LayoutMeasurer;
+  private readonly labels: ReadonlyMap<string, DocumentNoteLabel>;
+  private readonly display: DocumentTextLayoutDisplay;
+  private readonly decorations: DocumentNoteDecorationLayout;
+  private readonly reservedNoticePages: ReadonlySet<number>;
+  private readonly referencePages: ReadonlyMap<string, number>;
+  constructor(model: DocumentModel, measurer: LayoutMeasurer,
+    labels: ReadonlyMap<string, DocumentNoteLabel>, display: DocumentTextLayoutDisplay,
+    decorations: DocumentNoteDecorationLayout, reservedNoticePages: ReadonlySet<number>,
+    referencePages: ReadonlyMap<string, number> = new Map()) {
+    this.model = model; this.measurer = measurer; this.labels = labels; this.display = display; this.decorations = decorations; this.reservedNoticePages = reservedNoticePages; this.referencePages = referencePages;
+
     this.sections = documentSectionIds(model)
   }
 
@@ -63,7 +72,7 @@ export class DocumentEndnoteLayout {
       const scoped = documentModelForBlockHost(this.model, { kind: 'note', noteKind: 'endnote', noteId: label.reference.note.id })
       const body = createDocumentFlowResult(flow)
       appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
-      const fragments = documentNoteContentFragments(body, flow, label)
+      const fragments = documentNoteContentFragments(body, flow, label, sectionId)
       result.auxiliaryContent!.push(...fragments)
       for (const content of fragments) groupPages.add(content.page)
       this.placed.add(label.reference.note.id)
@@ -94,7 +103,7 @@ export class DocumentEndnoteLayout {
         const body = createDocumentFlowResult(flow)
         rawNotes.push(body)
         appendDocumentBlocks(scoped.blocks, flow, body, this.measurer, { textDisplay: documentNoteBodyDisplay(this.model, label, this.display) })
-        result.auxiliaryContent!.push(...documentNoteContentFragments(body, flow, label))
+        result.auxiliaryContent!.push(...documentNoteContentFragments(body, flow, label, sectionId))
         this.placed.add(label.reference.note.id)
       }
       for (const page of pagination.noticePages) this.noticePages.add(page)

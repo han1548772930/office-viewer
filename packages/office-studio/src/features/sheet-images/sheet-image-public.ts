@@ -265,8 +265,9 @@ export function sheetFloatingImageToPublicDrawing(workbook: WorkbookModel, sheet
 }
 export function sheetCellImageToPublicBody(cell: SpreadsheetCell): UniverSheetImageBody | undefined {
   const saved = object(cell.metadata?.publicBody)
-  if (!cell.image && !Object.keys(saved).length) return undefined
+  if (!cell.image && cell.metadata?.publicBody === undefined) return undefined
   const body = cloneModel(saved) as UniverSheetImageBody, priorId = cell.metadata?.sheetImagePublicDrawingId
+  if (!cell.image && typeof priorId !== 'string') return body
   const drawings = body.drawings ??= {}, order = body.drawingsOrder ??= []
   if (typeof priorId === 'string' && priorId !== cell.image?.id) {
     delete drawings[priorId]; body.drawingsOrder = order.filter(id => id !== priorId)
@@ -299,7 +300,7 @@ export function workbookWithPublicSheetImages(workbook: WorkbookModel, shapeOpti
   const prior = resources.find(resource => resource.name === SHEET_DRAWING_PLUGIN)
   const drawingMap = prior?.data ? sheetImageRecord(JSON.parse(prior.data), '公开绘图资源') : {}
   for (const [sheetIndex, sheet] of workbook.sheets.entries()) {
-    const data: UniverWorksheetData = { ...cloneModel(sheet), id: sheet.id, name: sheet.name, cellData: {} }
+    const data: UniverWorksheetData = { ...cloneModel(sheet), backgroundImage: undefined, id: sheet.id, name: sheet.name, cellData: {} }
     if (shapes[sheetIndex] !== undefined) data.shapes = shapes[sheetIndex]
     delete data.cells; delete data.images; delete data.backgroundImage; delete data.rangeThemeRules
     for (const cell of Object.values(sheet.cells)) (data.cellData[cell.row] ??= {})[cell.col] = sheetCellDataWithPublicImage(cell)

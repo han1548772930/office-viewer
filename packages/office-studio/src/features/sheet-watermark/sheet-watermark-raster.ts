@@ -197,7 +197,11 @@ export async function prepareSheetWatermarkOfficeTile(watermark: SheetWatermarkM
 export class SheetWatermarkRenderCache {
   private signature = ''; private controller?: AbortController; private tile?: SheetWatermarkRasterTile; private viewport?: HTMLCanvasElement
   private viewportKey = ''; private generation = 0; private disposed = false; private error = ''; private viewportError = false
-  constructor(private changed: () => void, private failed: (message: string) => void = () => {}) {}
+  private changed: () => void;
+  private failed: (message: string) => void;
+  constructor(changed: () => void, failed: (message: string) => void = () => {}) {
+    this.changed = changed; this.failed = failed;
+    }
   get version(): number { return this.generation }
   sync(model?: SheetWatermarkModel | null, user?: SheetWatermarkUser): void {
     if (this.disposed) return

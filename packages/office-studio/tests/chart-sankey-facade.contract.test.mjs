@@ -100,7 +100,7 @@ test('invalid live graph mappings and negative-weight insertions reject without 
     const chart = await sheet.insertChart(builder.build()), baseline = chart.getInfo(), contents = JSON.stringify(workbook.save())
     for (const mapping of [{ edge: { sourceIndex: 0, targetIndex: 0, valueIndex: 2 } },
       { edge: { sourceIndex: 0, targetIndex: 1, valueIndex: 10 } }]) {
-      await assert.rejects(async () => { await chart.setMapping(mapping) }, RangeError)
+      await assert.rejects(async () => { await chart.setMapping(mapping) }, error => error.code === 'COMPUTE_INVALID_INPUT')
     }
     await assert.rejects(async () => { await chart.setSeries({ name: 'Weight' }, { fillOpacity: 2 }) }, RangeError)
     assert.deepEqual(chart.getInfo(), baseline)
@@ -109,7 +109,7 @@ test('invalid live graph mappings and negative-weight insertions reject without 
     assert.equal(sheet.getCharts().some(candidate => candidate.getChartId() === chart.getChartId()), false)
     sheet.getRange('C3').setValue(-1)
     const invalidSource = JSON.stringify(workbook.save())
-    await assert.rejects(async () => { await sheet.insertChart(builder.build()) }, RangeError)
+    await assert.rejects(async () => { await sheet.insertChart(builder.build()) }, error => error.code === 'COMPUTE_INVALID_INPUT')
     assert.equal(JSON.stringify(workbook.save()), invalidSource)
   } finally { studio.dispose() }
 })

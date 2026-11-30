@@ -16,7 +16,10 @@ export interface FormulaRegexTask {
 export type FormulaRegexResult = FormulaValue | FormulaArrayResult
 export type FormulaRegexExecutor = (task: FormulaRegexTask) => FormulaRegexResult
 export class FormulaRegexPending extends Error {
-  constructor(readonly task: FormulaRegexTask) { super('Formula regular expression is pending'); this.name = 'FormulaRegexPending' }
+  readonly task: FormulaRegexTask;
+  constructor(task: FormulaRegexTask) { super('Formula regular expression is pending');
+    this.task = task;
+     this.name = 'FormulaRegexPending' }
 }
 export interface FormulaRegexLimits { maxOutputCodeUnits?: number; maxMatches?: number; checkCancellation?: () => void }
 export interface FormulaRegexSession { readonly matched: number; step(matchBudget: number): boolean; finish(): FormulaRegexResult }
@@ -144,6 +147,6 @@ export function executeFormulaRegex(task: FormulaRegexTask, limits: FormulaRegex
 export function estimateFormulaRegexBytes(task: FormulaRegexTask, result?: FormulaRegexResult): number {
   const input = (task.text.length + task.pattern.length + (task.replacement?.length ?? 0)) * 2
   const output = typeof result === 'string' ? result.length * 2 : result && typeof result === 'object' && result.kind === 'array'
-    ? result.values.reduce((sum, value) => sum + (typeof value === 'string' ? value.length * 2 : 8), 0) + result.values.length * 8 : 8
+    ? result.values.reduce<number>((sum, value) => sum + (typeof value === 'string' ? value.length * 2 : 8), 0) + result.values.length * 8 : 8
   return input + output
 }

@@ -271,6 +271,7 @@ export function configurePivotFromPanel(workbook: WorkbookModel, input: Configur
   const comparableFields = (items: PivotFieldModel[]) => items.map(field => ({ ...field,
     sourceFieldId: field.sourceFieldId ?? String(field.sourceColumn - validationReport.source.range.startCol),
     ...(field.area === 'value' ? { aggregation: field.aggregation ?? 'sum' } : {}) }))
+    .sort((a, b) => a.area.localeCompare(b.area) || a.position - b.position || a.id.localeCompare(b.id))
   if (pivot && sourceUnchanged && sameConfigurationValue(pivot.source, validationReport.source)
     && sameConfigurationValue(pivot.anchor, validationReport.anchor) && sameConfigurationValue(comparableFields(pivot.fields), comparableFields(fields))
     && sameConfigurationValue({ ...defaultOptions(), ...pivot.options }, options)) return pivot

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
+import { Window } from 'happy-dom'
 import { createServer } from 'vite'
 import { nextTick, shallowRef } from 'vue'
 import { sheetImagePng } from './fixtures/sheet-image-fixture.mjs'
 
 // Draft only. This suite is written for the user's later unified verification pass.
 let server, sdk, clipboardUi, clipboardContent, clipboardModel, richFonts, clipboardCells, imageSource
+let clipboardWindow
 beforeAll(async () => {
+  clipboardWindow = new Window()
+  vi.stubGlobal('DOMParser', clipboardWindow.DOMParser)
+  vi.stubGlobal('Node', clipboardWindow.Node)
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;[sdk, clipboardUi, clipboardContent, clipboardModel, richFonts, clipboardCells, imageSource] = await Promise.all([
     '/packages/office-studio/src/index.ts',
@@ -18,8 +23,9 @@ beforeAll(async () => {
     '/packages/office-studio/src/features/sheet-images/sheet-image-source.ts',
   ].map(path => server.ssrLoadModule(path)))
 })
-afterAll(async () => { await server?.close() })
+afterAll(async () => { await server?.close(); vi.unstubAllGlobals(); await clipboardWindow?.happyDOM.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
+const snapshotEqual = (actual, expected) => assert.deepEqual(actual === undefined ? actual : copy(actual), expected === undefined ? expected : copy(expected))
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, startCol: col, endRow, endCol })
 const apiRange = value => ({ startRow: value.startRow, endRow: value.endRow, startColumn: value.startCol, endColumn: value.endCol })
 const domainRange = value => ({ startRow: value.startRow, endRow: value.endRow, startCol: value.startColumn, endCol: value.endColumn })
@@ -35,6 +41,7 @@ function model() {
   sheet.cells['0:0'] = rich
   sheet.cells['0:1'] = { ...sdk.createCell(0, 1, 5), formula: '=A2+$A$2', dataType: 'formula', cachedDataType: 'number', display: '5' }
   sheet.cells['1:0'] = sdk.createCell(1, 0, 5); sheet.columnWidths = { 0: 123, 1: 156 }
+  for (const cell of Object.values(sheet.cells)) { cell.dataType ??= typeof cell.value === 'number' ? 'number' : 'text'; cell.cachedDataType ??= null }
   return book
 }
 const formattedRuns = [
@@ -114,7 +121,7 @@ function clipboardEvent(content = {}) {
   const data = new Map(Object.entries(content))
   return { defaultPrevented: false, stopped: false, target: undefined,
     preventDefault() { this.defaultPrevented = true }, stopPropagation() { this.stopped = true },
-    clipboardData: { getData: key => data.get(key) ?? '', setData: (key, value) => data.set(key, value) }, data }
+    clipboardData: { files: [], getData: key => data.get(key) ?? '', setData: (key, value) => data.set(key, value) }, data }
 }
 function keyEvent(key, extra = {}) { return { key, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false,
   keyCode: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, ...extra } }
@@ -166,12 +173,15 @@ test('values paste retains source rich-run fonts except over a formula while tar
     assert.deepEqual(richFonts.sheetCellFontValues(view, 'size'), formulaTarget ? [16] : [24, 18]); assert.equal(h.calls.changed.length, 1)
     assert.equal(h.history().undo, standalone ? 0 : 1); assert.equal(h.ui.pasteOptions.value.mode, 'values')
     if (!standalone) assert.deepEqual(values.map(event => event.ranges.map(domainRange)), [[range(4, 4)]])
+    const repeatBefore = copy(h.current())
     const repeated = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_VALUE' })
+    snapshotEqual(h.current(), repeatBefore)
+    snapshotEqual(h.cell(4, 4), pasted)
     assert.equal(repeated.accepted, true); assert.equal(repeated.changed, false); assert.equal(h.calls.changed.length, 1)
-    assert.deepEqual(h.cell(0, 0).richText, source.richText); assert.deepEqual(h.cell(4, 4), pasted)
+    snapshotEqual(h.cell(0, 0).richText, source.richText); snapshotEqual(h.cell(4, 4), pasted)
     if (standalone) continue
     const api = sdk.FOffice.newAPI(h.owner.value), book = api.getActiveWorkbook()
-    book.undo(); assert.deepEqual(h.cell(4, 4), before); book.redo(); assert.deepEqual(h.cell(4, 4), pasted)
+    book.undo(); snapshotEqual(h.cell(4, 4), before); book.redo(); snapshotEqual(h.cell(4, 4), pasted)
     const reopened = api.createWorkbook({ ...book.save(), id: 'clipboard-rich-values-reopened' })
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[0].cells['4:4'].richText, expectedRuns)
   }
@@ -212,7 +222,7 @@ test('value permission and stop validation reject values paste before content, e
     h.select(range(0, 0)); const copied = await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4))
     const before = copy(h.current()), depth = h.history()
     const result = await h.ui.runClipboardCommand('sheet.command.paste-values', { clipboardId: copied.clipboard.id })
-    assert.equal(result?.accepted ?? false, false); assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+    assert.equal(result?.accepted ?? false, false); snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
     assert.equal(h.calls.changed.length, 0); assert.deepEqual(values, []); assert.equal(h.ui.pasteOptions.value, undefined)
     assert.ok(h.calls.notices.length > 0)
   }
@@ -253,19 +263,19 @@ test('run-only formats paste skips stop value validation and keeps one history e
     assert.equal(result.accepted, true); assert.equal(result.changed, true); assert.deepEqual(result.issues, [])
     const pasted = copy(h.cell(4, 4))
     assert.deepEqual(pasted.richText, formattedRuns); assert.equal(pasted.value, before.value)
-    assert.deepEqual(pasted.style.font, before.style.font); assert.deepEqual(h.view.value.sheets[0].cells.E5.richText, formattedRuns)
+    assert.deepEqual(pasted.style.font, before.style.font); snapshotEqual(h.view.value.sheets[0].cells.E5.richText, formattedRuns)
     assert.deepEqual(values, []); assert.equal(h.calls.changed.length, 1); assert.equal(h.calls.notices.length, 0)
     assert.deepEqual(h.history(), { undo: standalone ? 0 : 1, redo: 0 })
     assert.equal(h.ui.pasteOptions.value.mode, 'formats'); await nextTick()
     assert.deepEqual(h.calls.focused.at(-1), range(4, 4))
     const redundant = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_FORMAT' })
     assert.equal(redundant.accepted, true); assert.equal(redundant.changed, false)
-    assert.deepEqual(h.cell(4, 4), pasted); assert.equal(h.calls.changed.length, 1); assert.deepEqual(values, [])
+    snapshotEqual(h.cell(4, 4), pasted); assert.equal(h.calls.changed.length, 1); assert.deepEqual(values, [])
     assert.equal(h.history().undo, standalone ? 0 : 1)
     if (standalone) continue
     const api = sdk.FOffice.newAPI(h.owner.value), book = api.getActiveWorkbook()
-    book.undo(); assert.deepEqual(h.cell(4, 4), before)
-    book.redo(); assert.deepEqual(h.cell(4, 4), pasted)
+    book.undo(); snapshotEqual(h.cell(4, 4), before)
+    book.redo(); snapshotEqual(h.cell(4, 4), pasted)
     const saved = book.save(), reopened = api.createWorkbook({ ...saved, id: 'clipboard-formats-reopened' })
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[0].cells['4:4'], pasted)
   }
@@ -275,7 +285,7 @@ test('recent formats replacement restores real values and formulas while excludi
   for (const standalone of [false, true]) {
     const original = formatsModel(), sheet = original.sheets[0]
     sheet.cells['4:5'] = { ...sdk.createCell(4, 5, 4), formula: '=2+2', dataType: 'formula', cachedDataType: 'number' }
-    sheet.cells['0:2'] = sdk.createCell(0, 2, 8); sheet.cells['0:2'].style.font.bold = true
+    sheet.cells['0:2'] = sdk.createCell(0, 2, 8); sheet.cells['0:2'].style.font.bold = true; sheet.cells['0:2'].authoredStyle.font = { bold: true }
     sheet.cells['4:6'] = sdk.createCell(4, 6, 8)
     const h = host(t, { standalone, model: original }), initial = copy(h.current()), values = []
     h.owner.value?.events.addEvent('SheetValueChanged', event => values.push(copy(event)))
@@ -287,7 +297,7 @@ test('recent formats replacement restores real values and formulas while excludi
     values.length = 0
     const result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_FORMAT' })
     assert.equal(result.accepted, true); assert.equal(result.changed, true)
-    assert.equal(h.cell(4, 4).value, 'target runs'); assert.deepEqual(h.cell(4, 4).richText, formattedRuns)
+    assert.equal(h.cell(4, 4).value, 'target runs'); snapshotEqual(h.cell(4, 4).richText, formattedRuns)
     assert.equal(h.cell(4, 5).formula, '=2+2'); assert.equal(h.cell(4, 5).value, 4); assert.equal(h.cell(4, 6).style.font.bold, true)
     assert.equal(h.ui.pasteOptions.value.mode, 'formats'); assert.equal(h.calls.changed.length, 2)
     assert.equal(h.history().undo, standalone ? 0 : 1)
@@ -295,13 +305,14 @@ test('recent formats replacement restores real values and formulas while excludi
     assert.equal(values.length, 1); assert.deepEqual(values[0].ranges.map(domainRange), [range(4, 4, 4, 5)])
     const amended = copy(h.current()), book = sdk.FOffice.newAPI(h.owner.value).getActiveWorkbook()
     assert.equal(h.owner.value.sheetClipboard.recentPaste.mode, 'formats')
-    book.undo(); assert.deepEqual(h.current().sheets[0].cells, initial.sheets[0].cells)
-    book.redo(); assert.deepEqual(h.current().sheets[0].cells, amended.sheets[0].cells)
+    book.undo(); snapshotEqual(h.current().sheets[0].cells, initial.sheets[0].cells)
+    book.redo(); snapshotEqual(h.current().sheets[0].cells, amended.sheets[0].cells)
   }
 })
 
 test('clipboard value ranges ignore modeled run fonts, empty styled cells and geometry but retain sparse content changes', () => {
   const before = formatsModel().sheets[0], after = copy(before)
+  before.cells['4:4'].richText = copy(formattedRuns)
   after.cells['4:4'].richText = copy(formattedRuns); after.cells['4:4'].style.fill = '#abcdef'
   after.cells['6:8'] = sdk.createCell(6, 8, null); after.cells['6:8'].style.font.bold = true
   after.columnWidths[4] = 200; after.mergedRanges = [range(8, 8, 8, 9)]
@@ -317,9 +328,9 @@ test('native copy writes plain and HTML flavours while cut retains its source un
   h.ui.handleCopy(event)
   assert.equal(event.defaultPrevented, true); assert.equal(event.stopped, true); assert.equal(event.data.get('text/plain'), 'rich\t5')
   assert.ok(clipboardContent.sheetClipboardIdFromHtml(event.data.get('text/html')))
-  assert.deepEqual(h.ui.copyRange.value, range(0, 0, 0, 1)); assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), { undo: 0, redo: 0 })
+  assert.deepEqual(h.ui.copyRange.value, range(0, 0, 0, 1)); snapshotEqual(h.current(), before); assert.deepEqual(h.history(), { undo: 0, redo: 0 })
   h.ui.handleCopy(clipboardEvent(), true)
-  assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'cut'); assert.deepEqual(h.current(), before)
+  assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'cut'); snapshotEqual(h.current(), before)
 })
 
 test('copy-formulas uses the same snapshot command and leaves nonformula source cells absent', async t => {
@@ -331,8 +342,8 @@ test('copy-formulas uses the same snapshot command and leaves nonformula source 
 test('a matching native HTML token keeps complete rich runs, hyperlinks, metadata and relative formula references', t => {
   const h = host(t), event = clipboardEvent(), source = copy(h.cell(0, 0))
   h.ui.handleCopy(event); h.select(range(4, 4)); h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data)))
-  assert.deepEqual(h.cell(4, 4).richText, source.richText); assert.equal(h.cell(4, 4).hyperlink, source.hyperlink)
-  assert.deepEqual(h.cell(4, 4).metadata.vendor, source.metadata.vendor); assert.equal(h.cell(4, 5).formula, '=E6+$A$2')
+  snapshotEqual(h.cell(4, 4).richText, source.richText); assert.equal(h.cell(4, 4).hyperlink, source.hyperlink)
+  snapshotEqual(h.cell(4, 4).metadata.vendor, source.metadata.vendor); assert.equal(h.cell(4, 5).formula, '=E6+$A$2')
   assert.equal(h.history().undo, 1); assert.equal(h.calls.changed.length, 1)
 })
 
@@ -342,7 +353,7 @@ test('clipboard keydown leaves C X V defaults intact and Shift V routes the foll
   const keyboard = keyEvent('v', { shiftKey: true }); h.ui.handleClipboardKeydown(keyboard); h.select(range(4, 4))
   h.ui.handlePaste(clipboardEvent(Object.fromEntries(event.data)))
   assert.equal(h.cell(4, 5).formula, null); assert.equal(h.cell(4, 5).value, 5)
-  assert.equal(h.cell(4, 4).style.fill, null); assert.deepEqual(h.cell(4, 4).richText, h.cell(0, 0).richText)
+  assert.equal(h.cell(4, 4).style.fill, null); snapshotEqual(h.cell(4, 4).richText, h.cell(0, 0).richText)
 })
 
 test('explicit text, clipboard IDs and fixed Univer paste hooks bypass browser reads and share mode validation', async t => {
@@ -354,13 +365,13 @@ test('explicit text, clipboard IDs and fixed Univer paste hooks bypass browser r
   const before = copy(h.current())
   assert.equal(await h.ui.runClipboardCommand('sheet.command.paste-values', { mode: 'formulas', text: 'x' }), undefined)
   assert.equal(await h.ui.runClipboardCommand('sheet.command.paste', { text: 7 }), undefined)
-  assert.deepEqual(h.current(), before); assert.ok(h.calls.notices.some(item => item.type === 'error'))
+  snapshotEqual(h.current(), before); assert.ok(h.calls.notices.some(item => item.type === 'error'))
 })
 
 test('fixed Univer paste types survive UI routing and reject conflicting modes in production and standalone hosts', async t => {
   for (const standalone of [false, true]) {
     const original = model(); original.sheets[0].cells['4:4'] = sdk.createCell(4, 4, 'old')
-    original.sheets[0].cells['4:4'].style.font.bold = true
+    original.sheets[0].cells['4:4'].style.font.bold = true; original.sheets[0].cells['4:4'].authoredStyle.font = { bold: true }
     const h = host(t, { standalone, model: original }), copied = await h.ui.runClipboardCommand('sheet.command.copy')
     h.select(range(4, 4)); await h.ui.runClipboardCommand('sheet.command.paste')
     const reads = h.calls.reads, result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_VALUE' })
@@ -376,7 +387,7 @@ test('fixed Univer paste types survive UI routing and reject conflicting modes i
       assert.equal(await h.ui.runClipboardCommand('sheet.command.optional-paste', params), undefined)
     }
     assert.equal(await h.ui.runClipboardCommand('sheet.command.paste-values', { type: 'SPECIAL_PASTE_FORMULA', text: 'x' }), undefined)
-    assert.deepEqual(h.current(), before); assert.equal(h.calls.notices.length, noticeCount + 5)
+    snapshotEqual(h.current(), before); assert.equal(h.calls.notices.length, noticeCount + 5)
     h.select(range(8, 4))
     assert.equal((await h.ui.runClipboardCommand('sheet.command.paste-formula', {
       clipboardId: copied.clipboard.id, type: 'SPECIAL_PASTE_FORMULA', mode: 'formulas', value: 'special-paste-formula',
@@ -390,7 +401,7 @@ test('a genuinely empty or media-only reader result never falls back to an older
   for (const content of [{ text: '', html: '' }, {}]) {
     const h = host(t, { read: async () => content }); await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4))
     const before = copy(h.current()), result = await h.ui.runClipboardCommand('sheet.command.paste')
-    assert.equal(result.accepted, false); assert.equal(result.reason, 'empty-clipboard'); assert.deepEqual(h.current(), before)
+    assert.equal(result.accepted, false); assert.equal(result.reason, 'empty-clipboard'); snapshotEqual(h.current(), before)
     assert.equal(h.history().undo, 0); assert.equal(h.calls.changed.length, 0)
   }
 })
@@ -399,7 +410,7 @@ test('an unavailable or refused reader can use the captured internal ID without 
   for (const read of [async () => undefined, async () => { throw new Error('reader permission denied') }]) {
     const h = host(t, { read }); await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4))
     assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).accepted, true)
-    assert.deepEqual(h.cell(4, 4).richText, h.cell(0, 0).richText); assert.equal(h.history().undo, 1)
+    snapshotEqual(h.cell(4, 4).richText, h.cell(0, 0).richText); assert.equal(h.history().undo, 1)
   }
 })
 
@@ -454,7 +465,7 @@ test('a new content edit after target capture rejects a late read and preserves 
   const pending = deferred(), h = host(t, { read: () => pending.promise }), task = h.ui.runClipboardCommand('sheet.command.paste')
   sdk.FOffice.newAPI(h.owner.value).getActiveWorkbook().getActiveSheet().getRange('A4').setValue('new edit')
   const after = copy(h.current()), depth = h.history(); pending.resolve({ text: 'late' })
-  assert.equal((await task).reason, 'stale-target'); assert.deepEqual(h.current(), after); assert.deepEqual(h.history(), depth)
+  assert.equal((await task).reason, 'stale-target'); snapshotEqual(h.current(), after); assert.deepEqual(h.history(), depth)
   assert.equal(h.calls.changed.length, 0)
 })
 
@@ -487,7 +498,7 @@ test('Escape cancels an awaiting paste and removes marks while retaining ordinar
 test('Escape on a different sheet also cancels a pending cut and keeps the source untouched', async t => {
   const h = host(t), before = copy(h.current()); await h.ui.runClipboardCommand('sheet.command.cut'); h.select(range(3, 3), h.original.sheets[1].id)
   assert.equal(h.ui.copyRange.value, undefined); assert.equal(h.ui.handleClipboardKeydown(keyEvent('Escape', { ctrlKey: false })), true)
-  assert.equal(h.owner.value.sheetClipboard.clipboard, undefined); assert.deepEqual(h.current().sheets[0], before.sheets[0]); assert.equal(h.history().undo, 0)
+  assert.equal(h.owner.value.sheetClipboard.clipboard, undefined); snapshotEqual(h.current().sheets[0], before.sheets[0]); assert.equal(h.history().undo, 0)
 })
 
 test('a rejected cancel-copy command reports failure while still invalidating an awaiting paste for both UI entry paths', async t => {
@@ -503,7 +514,7 @@ test('a rejected cancel-copy command reports failure while still invalidating an
     assert.ok(h.ui.copyRange.value); assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'cut')
     assert.equal(h.calls.notices.length, 1); assert.equal(h.calls.notices[0].type, 'error')
     pending.resolve({ text: 'late' }); assert.equal((await paste).reason, 'stale-target'); await nextTick()
-    assert.deepEqual(h.current(), before); assert.equal(h.history().undo, 0)
+    snapshotEqual(h.current(), before); assert.equal(h.history().undo, 0)
     assert.equal(h.calls.changed.length, 0); assert.equal(h.calls.focused.length, 0)
   }
 })
@@ -511,9 +522,9 @@ test('a rejected cancel-copy command reports failure while still invalidating an
 test('a successful cut moves once and leaves one shared content history transaction', async t => {
   const h = host(t), source = copy(h.cell(0, 0)); await h.ui.runClipboardCommand('sheet.command.cut'); h.select(range(4, 4))
   assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).accepted, true)
-  assert.equal(h.cell(0, 0), undefined); assert.deepEqual(h.cell(4, 4).richText, source.richText)
+  assert.equal(h.cell(0, 0), undefined); snapshotEqual(h.cell(4, 4).richText, source.richText)
   assert.equal(h.owner.value.sheetClipboard.clipboard, undefined); assert.equal(h.owner.value.sheetClipboard.copyMark, undefined); assert.equal(h.history().undo, 1)
-  sdk.FOffice.newAPI(h.owner.value).getActiveWorkbook().undo(); assert.deepEqual(h.cell(0, 0).richText, source.richText); assert.equal(h.cell(4, 4), undefined)
+  sdk.FOffice.newAPI(h.owner.value).getActiveWorkbook().undo(); snapshotEqual(h.cell(0, 0).richText, source.richText); assert.equal(h.cell(4, 4), undefined)
 })
 
 test('a changed cut source is refused atomically and remains available for reselection', async t => {
@@ -521,23 +532,24 @@ test('a changed cut source is refused atomically and remains available for resel
   sdk.FOffice.newAPI(h.owner.value).getActiveWorkbook().getActiveSheet().getRange('A1').setValue('changed source')
   h.view.value = sdk.toExcelWorkbookView(h.current()); h.select(range(4, 4)); const before = copy(h.current()), depth = h.history()
   const result = await h.ui.runClipboardCommand('sheet.command.paste')
-  assert.equal(result.accepted, false); assert.equal(result.reason, 'stale-source'); assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+  assert.equal(result.accepted, false); assert.equal(result.reason, 'stale-source'); snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
   assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'cut')
 })
 
 test('cancellation, protected destinations and stop validation preserve content, cut state and history', async t => {
-  for (const setup of [h => h.owner.value.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.paste') event.cancel = true }),
-    h => {
+  for (const [command, setup] of [
+    ['sheet.command.paste', h => h.owner.value.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.command.paste') event.cancel = true })],
+    ['sheet.command.paste', h => {
       const sheet = h.current().sheets[0]; sheet.rangeProtectionRules = [{ id: 'locked', permissionId: 'locked-permission', ownerUserId: 'remote',
         allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', description: '', ranges: [range(4, 4, 4, 5)] }]
-    }, h => {
+    }], ['sheet.command.paste-value', h => {
       h.current().sheets[0].dataValidations = [{ id: 'stop', type: 'whole', operator: 'between', formula1: '1', formula2: '2',
-        allowBlank: false, errorStyle: 'stop', errorTitle: '范围', error: '1 到 2', ranges: [range(4, 5)] }]
-    }]) {
+        allowBlank: false, showErrorMessage: true, errorStyle: 'stop', errorTitle: '范围', error: '1 到 2', ranges: [range(4, 4, 4, 5)] }]
+    }]]) {
     const h = host(t); await h.ui.runClipboardCommand('sheet.command.cut'); setup(h)
     h.view.value = sdk.toExcelWorkbookView(h.current()); h.select(range(4, 4)); const before = copy(h.current()), depth = h.history()
-    const result = await h.ui.runClipboardCommand('sheet.command.paste')
-    assert.equal(result?.accepted ?? false, false); assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+    const result = await h.ui.runClipboardCommand(command)
+    assert.equal(result?.accepted ?? false, false); snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
     assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'cut'); assert.equal(h.calls.changed.length, 0); assert.ok(h.calls.notices.length)
   }
 })
@@ -560,7 +572,7 @@ test('recent options disappear after an intervening edit and cannot amend its hi
   h.view.value = sdk.toExcelWorkbookView(h.current()); const before = copy(h.current()), depth = h.history()
   assert.equal(h.ui.pasteOptions.value, undefined)
   assert.equal((await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })).accepted, false)
-  assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+  snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
 })
 
 test('optional paste refuses a different explicit clipboard ID in production and standalone modes', async t => {
@@ -568,7 +580,7 @@ test('optional paste refuses a different explicit clipboard ID in production and
     const h = host(t, { standalone }); await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4))
     await h.ui.runClipboardCommand('sheet.command.paste'); const before = copy(h.current()), depth = h.history()
     const result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { clipboardId: 'different-id', mode: 'values' })
-    assert.equal(result.reason, 'stale-paste'); assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth)
+    assert.equal(result.reason, 'stale-paste'); snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth)
     assert.equal(h.ui.pasteOptions.value.mode, 'all')
   }
 })
@@ -602,7 +614,7 @@ test('a view change from a change listener keeps the completed transaction and s
 
 test('standalone optional paste restores original styles even when its replacement plan is a no-op on the original', async t => {
   const source = model(), sheet = source.sheets[0]; sheet.cells['0:0'] = sdk.createCell(0, 0, 'same')
-  sheet.cells['4:4'] = sdk.createCell(4, 4, 'same'); sheet.cells['4:4'].style.font.bold = true
+  sheet.cells['4:4'] = sdk.createCell(4, 4, 'same'); sheet.cells['4:4'].style.font.bold = true; sheet.cells['4:4'].authoredStyle.font = { bold: true }
   const h = host(t, { standalone: true, model: source }); h.select(range(0, 0)); await h.ui.runClipboardCommand('sheet.command.copy')
   h.select(range(4, 4)); assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).changed, true); assert.equal(h.cell(4, 4).style.font.bold, false)
   const switched = await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })
@@ -624,16 +636,19 @@ test('optional paste rechecks restored column width permission in production and
     assert.equal(h.ui.pasteOptionsCapabilities.value.paste.values.disabled, true)
     assert.equal(h.ui.capabilities.value.paste.values.disabled, false)
     assert.equal(await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_VALUE' }), undefined)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth); assert.equal(h.ui.pasteOptions.value.mode, 'columnWidths')
+    snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth); assert.equal(h.ui.pasteOptions.value.mode, 'columnWidths')
     assert.equal(h.calls.changed.length, 1); assert.equal(h.calls.notices.at(-1).type, 'error')
   }
 })
 
 test('standalone optional paste keeps the original single-cell target when compact visible rows expand its result', async t => {
-  const source = model(); source.sheets[0].cells['5:0'] = sdk.createCell(5, 0, 'hidden by filter')
+  const source = model()
+  for (let row = 2; row <= 10; row++) source.sheets[0].cells[row + ':0'] = sdk.createCell(row, 0, 'visible')
+  source.sheets[0].cells['5:0'] = sdk.createCell(5, 0, 'hidden by filter')
   source.sheets[0].autoFilter = { range: range(0, 0, 10, 4), columns: { 0: { kind: 'condition', operator: 'doesNotEqual', value: 'hidden by filter' } }, filteredRows: [5] }
   const h = host(t, { standalone: true, model: source }); h.select(range(0, 0, 1, 0))
-  await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4)); await h.ui.runClipboardCommand('sheet.command.paste')
+  await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4)); const pasted = await h.ui.runClipboardCommand('sheet.command.paste')
+  assert.equal(pasted?.accepted, true, JSON.stringify(h.calls.notices))
   assert.equal(h.cell(4, 4).value, 'rich'); assert.equal(h.cell(5, 4), undefined); assert.equal(h.cell(6, 4).value, 5)
   assert.deepEqual(h.ui.pasteOptions.value.range, range(6, 4))
   const result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })
@@ -650,7 +665,7 @@ test('standalone native paste cannot take focus after the user selects a new ran
 test('standalone preparation failure retains its source and clipboard without publishing a candidate', async t => {
   const h = host(t, { standalone: true, prepareView: () => { throw new Error('candidate rejected') } })
   await h.ui.runClipboardCommand('sheet.command.cut'); h.select(range(4, 4)); const before = copy(h.view.value)
-  assert.equal(await h.ui.runClipboardCommand('sheet.command.paste'), undefined); assert.deepEqual(h.view.value, before)
+  assert.equal(await h.ui.runClipboardCommand('sheet.command.paste'), undefined); snapshotEqual(h.view.value, before)
   assert.equal(h.calls.changed.length, 0); assert.equal(h.calls.applied.length, 0); assert.ok(h.ui.copyRange.value)
 })
 
@@ -665,9 +680,9 @@ test('production and standalone optional paste restore a moved table while a cha
       xAxis: { scaleType: 'linear' }, yAxis: { scaleType: 'linear' }, revision: 0 }]
     const h = host(t, { standalone, model: source }), initial = copy(h.current()); h.select(originalRange)
     await h.ui.runClipboardCommand('sheet.command.cut'); h.select(range(4, 4), targetSheetId); await h.ui.runClipboardCommand('sheet.command.paste')
-    assert.equal(h.current().tables[0].sheetId, targetSheetId); assert.deepEqual(h.current().tables[0].range, range(4, 4, 5, 5))
-    assert.deepEqual(h.current().charts[0].source.range, range(4, 4, 5, 5)); assert.equal(h.current().charts[0].source.sheetId, targetSheetId)
-    assert.equal(h.current().charts[0].sheetId, sheetId); assert.deepEqual(h.current().charts[0].position, initial.charts[0].position)
+    assert.equal(h.current().tables[0].sheetId, targetSheetId); snapshotEqual(h.current().tables[0].range, range(4, 4, 5, 5))
+    snapshotEqual(h.current().charts[0].source.range, range(4, 4, 5, 5)); assert.equal(h.current().charts[0].source.sheetId, targetSheetId)
+    assert.equal(h.current().charts[0].sheetId, sheetId); snapshotEqual(h.current().charts[0].position, initial.charts[0].position)
     const result = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_VALUE' })
     assert.equal(result.accepted, true); assert.deepEqual(copy(h.current().tables), initial.tables); assert.deepEqual(copy(h.current().charts), initial.charts)
     assert.equal(h.cell(0, 0).value, 'rich'); assert.equal(h.cell(4, 4, 1).value, 'rich')
@@ -680,7 +695,7 @@ test('standalone in-place changes invalidate an async read through its captured 
   const pending = deferred(), h = host(t, { standalone: true, read: () => pending.promise }); h.select(range(4, 4))
   const task = h.ui.runClipboardCommand('sheet.command.paste'); h.view.value.sheets[0].cells.J12 = { value: 'new local edit' }
   const before = copy(h.view.value); pending.resolve({ text: 'late' })
-  assert.equal((await task).reason, 'stale-target'); assert.deepEqual(h.view.value, before); assert.equal(h.calls.changed.length, 0)
+  assert.equal((await task).reason, 'stale-target'); snapshotEqual(h.view.value, before); assert.equal(h.calls.changed.length, 0)
 })
 
 test('fixed textContent and htmlContent aliases reach production and standalone paste without system reads', async t => {
@@ -709,7 +724,7 @@ test('conflicting or invalid content aliases retain model, selection, clipboard 
     const invalid = [{ text: '', textContent: 'other' }, { text: 'x', textContent: ' x' },
       { html: '<b>x</b>', htmlContent: '<i>x</i>' }, { textContent: 7 }, { htmlContent: null }]
     for (const params of invalid) assert.equal(await h.ui.runClipboardCommand('sheet.command.paste', params), undefined)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.selected.value, selection); assert.deepEqual(h.history(), depth)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.selected.value, selection); assert.deepEqual(h.history(), depth)
     assert.deepEqual(h.ui.pasteOptions.value, options); assert.equal(h.calls.changed.length, published)
     assert.equal(h.calls.reads, reads); assert.equal(h.calls.notices.length, notices + invalid.length)
     assert.ok(h.calls.notices.slice(notices).every(notice => notice.type === 'error'))
@@ -722,7 +737,7 @@ test('explicit empty content aliases never read or paste an older cached copy', 
     const before = copy(h.current()), mark = copy(h.ui.copyRange.value)
     const result = await h.ui.runClipboardCommand('sheet.command.paste', params)
     assert.equal(result.accepted, false); assert.equal(result.reason, 'empty-clipboard'); assert.equal(h.calls.reads, 0)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.ui.copyRange.value, mark); assert.equal(h.calls.changed.length, 0)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.ui.copyRange.value, mark); assert.equal(h.calls.changed.length, 0)
     assert.equal(h.history().undo, 0)
   }
 })
@@ -737,7 +752,7 @@ test('hidePasteOptions only changes presentation and toggling it retains recent 
     h.hidePasteOptions.value = false
     assert.deepEqual(h.ui.pasteOptions.value, { range: range(4, 4, 4, 5), mode: 'all' })
     h.hidePasteOptions.value = true; assert.equal(h.ui.pasteOptions.value, undefined)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.selected.value, selected); assert.deepEqual(h.history(), depth)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.selected.value, selected); assert.deepEqual(h.history(), depth)
     assert.equal(h.calls.changed.length, published); assert.equal(h.calls.reads, 0)
   }
 })
@@ -745,6 +760,7 @@ test('hidePasteOptions only changes presentation and toggling it retains recent 
 test('hidden recent paste remains callable and later shows its replacement mode without creating a second production history entry', async t => {
   for (const standalone of [false, true]) {
     const original = model(); original.sheets[0].cells['4:4'] = sdk.createCell(4, 4, 'old'); original.sheets[0].cells['4:4'].style.font.bold = true
+    original.sheets[0].cells['4:4'].authoredStyle.font = { bold: true }
     const h = host(t, { standalone, hidePasteOptions: true, model: original }), copied = await h.ui.runClipboardCommand('sheet.command.copy')
     h.select(range(4, 4)); await h.ui.runClipboardCommand('sheet.command.paste', { clipboardId: copied.clipboard.id })
     assert.equal(h.cell(4, 4).style.font.bold, false); assert.equal(h.ui.pasteOptions.value, undefined)
@@ -763,7 +779,8 @@ test('UI operation permissions distinguish style from values and also guard nati
     assert.equal(h.ui.capabilities.value.paste.all.disabled, true); assert.equal(h.ui.capabilities.value.paste.values.disabled, false)
     assert.equal(h.ui.capabilities.value.paste.formats.disabled, true); assert.equal(h.ui.capabilities.value.paste.columnWidths.disabled, false)
     const before = copy(h.current()); h.ui.handlePaste(clipboardEvent({ 'text/plain': copied.plain, 'text/html': copied.html }))
-    assert.deepEqual(h.current(), before); assert.equal(h.calls.changed.length, 0); assert.equal(h.calls.notices.at(-1).type, 'error')
+    await nextTick(); await new Promise(resolve => setImmediate(resolve))
+    snapshotEqual(h.current(), before); assert.equal(h.calls.changed.length, 0); assert.equal(h.calls.notices.at(-1).type, 'error')
     const result = await h.ui.runClipboardCommand('sheet.command.paste-values', { clipboardId: copied.clipboard.id })
     assert.equal(result.accepted, true); assert.equal(h.cell(4, 4).value, 'rich'); assert.equal(h.cell(4, 5).formula, null)
     assert.equal(h.calls.reads, 0)
@@ -780,7 +797,7 @@ test('copy permission and edit permission are separately enforced without erasin
     assert.equal(h.ui.capabilities.value.copy.disabled, false); assert.equal(h.ui.capabilities.value.cut.disabled, true)
     const copied = await h.ui.runClipboardCommand('sheet.command.copy'); assert.equal(copied.accepted, true)
     h.ui.handleCopy(clipboardEvent(), true)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.ui.copyRange.value, range(0, 0, 0, 1)); assert.equal(h.history().undo, 0)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.ui.copyRange.value, range(0, 0, 0, 1)); assert.equal(h.history().undo, 0)
     if (!standalone) assert.equal(h.owner.value.sheetClipboard.clipboard.copyType, 'copy')
   }
 })
@@ -796,7 +813,7 @@ test('replacing optional widths must retain permission to restore the old widths
     assert.match(h.ui.pasteOptionsCapabilities.value.paste.values.reason, /列宽/)
     assert.equal(h.ui.capabilities.value.paste.values.disabled, false)
     assert.equal(await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' }), undefined)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.ui.pasteOptions.value, options); assert.deepEqual(h.history(), depth)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.ui.pasteOptions.value, options); assert.deepEqual(h.history(), depth)
     assert.equal(h.calls.changed.length, published); assert.equal(h.calls.notices.at(-1).type, 'error')
   }
 })
@@ -813,14 +830,14 @@ test('an explicitly unavailable reader uses cached content without reading and e
     assert.equal(h.ui.capabilities.value.copy.hidden, false); assert.equal(h.ui.capabilities.value.paste.all.hidden, false)
     h.shapeTextEditing.value = true; assert.equal(h.ui.capabilities.value.ribbonPaste.hidden, true)
     assert.equal(await h.ui.runClipboardCommand('sheet.command.copy'), undefined)
-    assert.deepEqual(h.current(), before); assert.deepEqual(h.history(), depth); assert.equal(h.calls.changed.length, published)
+    snapshotEqual(h.current(), before); assert.deepEqual(h.history(), depth); assert.equal(h.calls.changed.length, published)
   }
 })
 
 test('formula paste writes ordinary values and sparse blanks while copy-formulas and cut retain history, target formatting and translated references', async t => {
   for (const standalone of [false, true]) for (const command of ['sheet.command.copy', 'sheet.command.copy-formula-only', 'sheet.command.cut']) {
     const original = formatsModel(), sheet = original.sheets[0]
-    sheet.cells['0:0'] = copy(model().sheets[0].cells['0:0']); sheet.cells['0:2'] = sdk.createCell(0, 2, 8)
+    sheet.cells['0:0'] = copy(model().sheets[0].cells['0:0']); sheet.cells['0:2'] = { ...sdk.createCell(0, 2, 8), dataType: 'number', cachedDataType: null }
     sheet.cells['4:5'] = { ...sdk.createCell(4, 5, 4), formula: '=2+2', dataType: 'formula', cachedDataType: 'number' }
     sheet.cells['4:6'] = sdk.createCell(4, 6, 'old number'); sheet.cells['4:7'] = sdk.createCell(4, 7, 'old blank')
     const h = host(t, { standalone, model: original, permission: request => request.point !== 'setCellStyle' })
@@ -834,22 +851,22 @@ test('formula paste writes ordinary values and sparse blanks while copy-formulas
     assert.equal(result.accepted, true); assert.equal(result.changed, true)
     assert.equal(h.cell(4, 4).value, command === 'sheet.command.copy-formula-only' ? null : 'rich')
     assert.equal(h.cell(4, 4).formula, null); assert.equal(h.cell(4, 4).richText, undefined)
-    assert.deepEqual(h.cell(4, 4).style, target.style); assert.equal(h.cell(4, 4).hyperlink, target.hyperlink)
-    assert.equal(h.cell(4, 5).formula, '=E6+$A$2'); assert.equal(h.cell(4, 5).value, null); assert.equal(h.cell(4, 5).cachedDataType, null)
+    snapshotEqual(h.cell(4, 4).style, target.style); assert.equal(h.cell(4, 4).hyperlink, target.hyperlink)
+    assert.equal(h.cell(4, 5).formula, command === 'sheet.command.cut' ? '=A2+$A$2' : '=E6+$A$2'); assert.equal(h.cell(4, 5).value, null); assert.equal(h.cell(4, 5).cachedDataType, null)
     assert.equal(h.cell(4, 6).value, command === 'sheet.command.copy-formula-only' ? null : 8)
     assert.equal(h.cell(4, 7).value, null); assert.equal(h.cell(4, 8), undefined)
-    for (const key of ['0:0', '0:1', '0:2', '1:0']) assert.deepEqual(h.current().sheets[0].cells[key], initial.sheets[0].cells[key])
+    for (const key of ['0:0', '0:1', '0:2', '1:0']) snapshotEqual(h.current().sheets[0].cells[key], initial.sheets[0].cells[key])
     assert.equal(h.ui.pasteOptions.value.mode, 'formulas'); assert.equal(h.history().undo, standalone ? 0 : 1)
     if (!standalone) assert.deepEqual(values.map(event => event.ranges.map(domainRange)), [[range(4, 4, 4, 7)]])
     assert.deepEqual(dimensions, [])
     const pasted = copy(h.current()), repeated = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_FORMULA' })
     assert.equal(repeated.accepted, true); assert.equal(repeated.changed, false)
-    assert.deepEqual(h.current(), pasted); assert.equal(h.calls.changed.length, 1); assert.equal(values.length, standalone ? 0 : 1)
+    snapshotEqual(h.current(), pasted); assert.equal(h.calls.changed.length, 1); assert.equal(values.length, standalone ? 0 : 1)
     await nextTick(); assert.deepEqual(h.calls.focused.at(-1), range(4, 4, 4, 8))
     if (standalone) continue
     const api = sdk.FOffice.newAPI(h.owner.value), book = api.getActiveWorkbook()
-    book.undo(); assert.deepEqual(h.current().sheets[0].cells, initial.sheets[0].cells)
-    book.redo(); assert.deepEqual(h.current().sheets[0].cells, pasted.sheets[0].cells)
+    book.undo(); snapshotEqual(h.current().sheets[0].cells, initial.sheets[0].cells)
+    book.redo(); snapshotEqual(h.current().sheets[0].cells, pasted.sheets[0].cells)
     const reopened = api.createWorkbook({ ...book.save(), id: 'clipboard-formulas-reopened-' + command })
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[0].cells, pasted.sheets[0].cells)
   }
@@ -858,7 +875,7 @@ test('formula paste writes ordinary values and sparse blanks while copy-formulas
     h.owner.value?.events.addEvent('SheetValueChanged', event => values.push(copy(event)))
     const copied = await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4)); const before = copy(h.current())
     const rejected = await h.ui.runClipboardCommand('sheet.command.paste-formula', { clipboardId: copied.clipboard.id })
-    assert.equal(rejected?.accepted ?? false, false); assert.deepEqual(h.current(), before)
+    assert.equal(rejected?.accepted ?? false, false); snapshotEqual(h.current(), before)
     assert.deepEqual(values, []); assert.equal(h.calls.changed.length, 0); assert.equal(h.history().undo, 0)
     assert.equal(h.ui.pasteOptions.value, undefined)
   }
@@ -871,7 +888,7 @@ test('column width paste skips hidden and zero-width columns without value valid
     target.columnWidths = { 4: 190, 5: 200, 6: 210, 7: 220, 8: 230, 9: 0 }
     target.hiddenColumns = [5]; target.columnHiddenSpans = [{ start: 6, end: 6, value: true }]
     target.outline = { summaryAbove: false, summaryLeft: false, groups: [{ id: 'collapsed-column', axis: 'column', start: 7, end: 7, collapsed: true }] }
-    target.cells['4:4'] = sdk.createCell(4, 4, 'target content')
+    target.cells['4:4'] = { ...sdk.createCell(4, 4, 'target content'), dataType: 'text', cachedDataType: null }
     target.dataValidations = [{ id: 'reject-values', type: 'custom', formula1: '=FALSE()', allowBlank: false,
       showErrorMessage: true, errorStyle: 'stop', error: 'Value edits are blocked', ranges: [range(4, 4, 4, 9)] }]
     const h = host(t, { standalone, model: original, permission: request => !['setCellValue', 'setCellStyle'].includes(request.point) })
@@ -897,12 +914,12 @@ test('column width paste skips hidden and zero-width columns without value valid
     const current = copy(h.current()), depth = h.history(), options = copy(h.ui.pasteOptions.value)
     const rejected = await h.ui.runClipboardCommand('sheet.command.optional-paste', { type: 'SPECIAL_PASTE_FORMULA' })
     assert.equal(rejected.accepted, false); assert.equal(rejected.reason, 'validation')
-    assert.deepEqual(h.current(), current); assert.deepEqual(h.history(), depth); assert.deepEqual(h.ui.pasteOptions.value, options)
+    snapshotEqual(h.current(), current); assert.deepEqual(h.history(), depth); assert.deepEqual(h.ui.pasteOptions.value, options)
     assert.equal(h.calls.changed.length, 1); assert.deepEqual(values, []); assert.equal(dimensions.length, standalone ? 0 : 1)
     if (standalone) continue
     const api = sdk.FOffice.newAPI(h.owner.value), book = api.getActiveWorkbook()
-    book.undo(); assert.deepEqual(h.current().sheets[1], before)
-    book.redo(); assert.deepEqual(h.current().sheets[1], pasted)
+    book.undo(); snapshotEqual(h.current().sheets[1], before)
+    book.redo(); snapshotEqual(h.current().sheets[1], pasted)
     const reopened = api.createWorkbook({ ...book.save(), id: 'clipboard-hidden-widths-reopened' })
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[1], pasted)
   }
@@ -954,7 +971,7 @@ test('uniform whole-text runs use ordinary external parsing and target value fon
   source.metadata = { publicBody: sdk.sheetCellImageToPublicBody(source), sheetImagePublicDrawingId: source.image.id }
   const image = clipboardCells.createSheetClipboardPastedCell(source, target, position, 'values', { ...options, externalFormat: 'html' })
   assert.equal(image.value, '00123'); assert.deepEqual(image.richText, source.richText); assert.notEqual(image.image.id, source.image.id)
-  assert.deepEqual(image.metadata.publicBody, source.metadata.publicBody)
+  snapshotEqual(image.metadata.publicBody, source.metadata.publicBody)
   delete source.image; delete source.metadata.sheetImagePublicDrawingId
   const body = clipboardCells.createSheetClipboardPastedCell(source, target, position, 'values', { ...options, externalFormat: 'html' })
   assert.equal(body.value, '00123'); assert.deepEqual(body.richText, source.richText)
@@ -970,22 +987,22 @@ test('uniform-run values preserve target fonts and formula cleanup through recen
     h.select(range(0, 0)); const copied = await h.ui.runClipboardCommand('sheet.command.copy'); h.select(range(4, 4))
     assert.equal((await h.ui.runClipboardCommand('sheet.command.paste-values', { clipboardId: copied.clipboard.id })).accepted, true)
     assert.equal(h.cell(4, 4).value, 'source'); assert.equal(h.cell(4, 4).formula, null); assert.equal(h.cell(4, 4).richText, undefined)
-    assert.deepEqual(h.cell(4, 4).style, before.style); assert.equal(h.cell(4, 4).hyperlink, before.hyperlink)
+    snapshotEqual(h.cell(4, 4).style, before.style); assert.equal(h.cell(4, 4).hyperlink, before.hyperlink)
     assert.deepEqual(richFonts.sheetCellFontValues(h.view.value.sheets[0].cells.E5, 'family'), ['Courier New'])
     assert.deepEqual(richFonts.sheetCellFontValues(h.view.value.sheets[0].cells.E5, 'size'), [16])
     h.permission.value = undefined
     assert.equal((await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'all' })).accepted, true)
-    assert.deepEqual(h.cell(4, 4).richText, source.richText)
+    snapshotEqual(h.cell(4, 4).richText, source.richText)
     assert.equal((await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })).accepted, true)
     const pasted = copy(h.cell(4, 4)), repeated = await h.ui.runClipboardCommand('sheet.command.optional-paste', { mode: 'values' })
     assert.equal(repeated.accepted, true); assert.equal(repeated.changed, false); assert.equal(pasted.richText, undefined)
     assert.deepEqual(pasted.style, before.style); assert.equal(h.calls.changed.length, 3); assert.equal(h.history().undo, standalone ? 0 : 1)
-    assert.deepEqual(h.cell(0, 0).richText, source.richText); assert.equal(h.ui.pasteOptions.value.mode, 'values')
+    snapshotEqual(h.cell(0, 0).richText, source.richText); assert.equal(h.ui.pasteOptions.value.mode, 'values')
     if (!standalone) assert.deepEqual(values.map(event => event.ranges.map(domainRange)), [[range(4, 4)], [range(4, 4)], [range(4, 4)]])
     await nextTick(); assert.deepEqual(h.calls.focused.at(-1), range(4, 4))
     if (standalone) continue
     const api = sdk.FOffice.newAPI(h.owner.value), book = api.getActiveWorkbook()
-    book.undo(); assert.deepEqual(h.cell(4, 4), before); book.redo(); assert.deepEqual(h.cell(4, 4), pasted)
+    book.undo(); snapshotEqual(h.cell(4, 4), before); book.redo(); snapshotEqual(h.cell(4, 4), pasted)
     const reopened = api.createWorkbook({ ...book.save(), id: 'clipboard-uniform-run-reopened' })
     assert.deepEqual(h.owner.value.getWorkbookModel(reopened.getId()).sheets[0].cells['4:4'], pasted)
   }

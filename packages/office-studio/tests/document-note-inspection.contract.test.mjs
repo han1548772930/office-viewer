@@ -22,7 +22,7 @@ beforeAll(async () => {
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
 afterAll(async () => { await server?.close() })
-const copy = value => JSON.parse(JSON.stringify(value)), measurer = { measure: text => [...text].length * 7 }
+const copy = value => structuredClone(value), measurer = { measure: text => [...text].length * 7 }
 const permission = { documentId: 'note-inspection', userId: 'editor' }
 function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 const story = blocks => stories.projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
@@ -101,7 +101,8 @@ test('default empty continuation notice is a stable detached draft and only its 
   const value = fixture(), studio = new api.OfficeStudio({ document: value, currentUserId: 'editor' }); studio.activateDocument(value.id)
   const document = new api.FDocument(studio, value.id), host = { kind: 'noteDecoration', noteKind: 'footnote', decoration: 'continuationNotice' }
   try {
-    const before = copy(document.getModel()), first = hosts.documentModelForBlockHost(document.getModel(), host), second = hosts.documentModelForBlockHost(document.getModel(), host)
+    const before = copy(document.getModel()), first = hosts.documentModelForInspectionBlockHost(document.getModel(), host), second = hosts.documentModelForInspectionBlockHost(document.getModel(), host)
+    assert.throws(() => hosts.documentModelForStoredBlockHost(document.getModel(), host), /真实存储内容/)
     assert.equal(first.blocks[0].type, 'paragraph'); assert.equal(first.blocks[0].id, second.blocks[0].id)
     inspection.layoutDocumentBlockHostInspection(document.getModel(), host, measurer)
     assert.deepEqual(document.getModel(), before); assert.equal(studio.editor.history.units[document.id]?.undo.length ?? 0, 0)
@@ -109,6 +110,7 @@ test('default empty continuation notice is a stable detached draft and only its 
     document.setInputSelection(selection, undefined, host)
     document.executeCommand({ id: 'doc.command.insert-text', text: 'Continue😀', host }, selection)
     assert.equal(model.runText(document.getModel().noteSettings.footnote.continuationNotice.runs), 'Continue😀')
+    assert.equal(model.runText(hosts.documentModelForInspectionBlockHost(document.getModel(), host).blocks[0].runs), 'Continue😀')
     assert.equal(studio.editor.history.units[document.id].undo.length, 1)
     document.undo(); assert.equal(document.getModel().noteSettings.footnote.continuationNotice, undefined)
     document.redo(); assert.equal(model.runText(document.getModel().noteSettings.footnote.continuationNotice.runs), 'Continue😀')

@@ -103,7 +103,7 @@ test('active date options reject invalid units or fractional month/year interval
   for (const xAxis of [{ baseTimeUnit: 'weeks' }, { majorTimeUnit: 'quarters' }, { baseTimeUnit: 'months', majorUnit: 0.5 },
     { majorTimeUnit: 'years', majorUnit: Number.MAX_SAFE_INTEGER + 1 }, { majorUnit: 0 }, { majorUnit: -1 }, { majorUnit: NaN }, { majorUnit: Infinity }]) {
     const model = emptyChart(xAxis), before = structuredClone(model)
-    assert.throws(() => chartDateAxis({ categories: [], series: [] }, model), /时间单位|主单位/)
+    assert.throws(() => chartDateAxis({ categories: [], series: [] }, model), /日期.*单位|主单位|主刻度间隔/)
     assert.deepEqual(model, before)
   }
   assert.throws(() => chartDateTicks({ min: 1, max: 1, sourceMin: 1, sourceMax: 1, date1904: false }, {}), /坐标范围/)

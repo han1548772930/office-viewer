@@ -1,6 +1,6 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Input, Popover, theme } from 'antdv-next'
+import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
 import type { RenderSurface } from '../../rendering/contracts'
@@ -42,7 +42,7 @@ import { assertDocumentTextSelectionEditable } from '../../features/document/ser
 import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import DocumentTableOverlay from './DocumentTableOverlay.vue'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
-import { documentModelForBlockHost, documentModelForStoredBlockHost } from '../../features/document/services/document-block-host'
+import { documentModelForBlockHost, documentModelForInspectionBlockHost } from '../../features/document/services/document-block-host'
 import { documentLayoutForBlockHost } from '../../features/document/layout/document-auxiliary-layout'
 import { layoutDocumentBlockHostInspection } from '../../features/document/layout/document-block-host-inspection'
 import DocumentContentControlOverlay from './DocumentContentControlOverlay.vue'
@@ -177,7 +177,7 @@ function storyElement() { return bridgeTextArea(storyRef.value) ?? undefined }
 function storyBeforeInput(event: InputEvent) {
   if (!storyEventIsCurrent(event) || props.storyReadonly || readOnly.value) { event.preventDefault(); return }
   captureStoryInput(event)
-  if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') { event.preventDefault(); emit(event.inputType === 'historyUndo' ? 'undo' : 'redo') }
+  if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') { event.preventDefault(); event.inputType === 'historyUndo' ? emit('undo') : emit('redo') }
 }
 const paragraphShortcutCommands: Partial<Record<string, DocumentCommand>> = {
   KeyL: { id: 'doc.command.format-paragraph', patch: { align: 'left' } },
@@ -239,7 +239,7 @@ function storyKeys(event: KeyboardEvent) {
   event.preventDefault(); event.stopPropagation()
   if (key === 'escape') { emit('close-story'); return }
   if (key === 's') { emit('save'); return }
-  emit(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+  key === 'y' || event.shiftKey ? emit('redo') : emit('undo')
 }
 const preview = shallowRef<DocumentModel | null>(null)
 const compositionSelection = shallowRef<DocumentSelection | null>(null)
@@ -271,6 +271,10 @@ function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boole
   const selected=selectedDrawings.value.length===1?selectedDrawings.value[0]:undefined,handle=selected&&drawingsEditable()?documentShapeCanvasHandles(selected,props.zoom).find(handle=>Math.hypot(handle.x-point.x,handle.y-point.y)<=7/Math.max(.1,props.zoom/100))?.kind:undefined,
     hit=handle?selected:documentDrawingAtPoint(drawingObjects.value,point.x,point.y,event.altKey)
   if(!hit||!handle&&hit.ref.kind!=='group'&&hit.ref.kind!=='chart'&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)return false
+  // Keep image-only selections in the image controller, which owns batch
+  // transforms and clipboard. Mixed selections enter the shared drawing path.
+  if (!handle && hit.ref.kind === 'image' && !props.selectedShapeId
+    && !(props.selectedDrawingRefs ?? []).some(ref => ref.kind !== 'image')) return false
   const additive=event.ctrlKey||event.metaKey||event.shiftKey,selection:DocumentDrawingRef[]=additive?[...(props.selectedDrawingRefs?.length?props.selectedDrawingRefs:props.selectedShapeId?[{kind:'shape' as const,id:props.selectedShapeId}]:(props.selectedImageIds??[]).map(id=>({kind:'image' as const,id})))]:[],at=selection.findIndex(ref=>drawingRefKey(ref)===drawingRefKey(hit.ref))
   if(at>=0&&additive)selection.splice(at,1);else if(at<0)selection.push(hit.ref)
   event.preventDefault();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag();emit('shape-selection',undefined);emit('image-selection',undefined);emit('drawing-selection',selection)
@@ -354,6 +358,9 @@ let disposed = false
 let active = true
 let nextPasteMode: DocumentPasteMode = 'source'
 let viewportRestoreVersion = 0
+let pendingCaretReveal = false
+let pendingScrollRestore: { version: number; source: DocumentModel; selection: string; host?: DocumentAuxiliaryBlockHost;
+  session?: DocumentInputSession; offset: DocumentScrollOffset } | undefined
 let pendingContentControlFocus: DocumentContentControlFocusToken | undefined
 let measurer = createTextMeasurer()
 let layoutGeneration = 0
@@ -392,7 +399,7 @@ function fontsChanged() {
   if (!disposed && active) { shapeRaster.invalidate(); chartRender.invalidate(); relayout() }
 }
 const { inputValue: storyInputValue, composing: storyComposing, bridgeVersion: storyBridgeVersion, storyRange, storyEventIsCurrent, syncStorySelection, focusStory, storyInputChanged,
-  captureStoryInput, storyCompositionStart, storyCompositionEnd, storyFocused, cancelStoryInput } = useDocumentStoryInput(props, {
+  captureStoryInput, storyCompositionStart, captureStoryCompositionEnd, storyCompositionEnd, storyFocused, cancelStoryInput } = useDocumentStoryInput(props, {
   element: storyElement, layout: () => layout.value, active: () => active && !disposed,
   edit: (value, caret, marks, input, sourceRange) => emit('edit-story', value, caret, marks, input, sourceRange), select: (range, preserveInputStyle) => emit('update:story-selection', range, preserveInputStyle),
   composing: value => emit('story-composing', value), preview: model => { preview.value = model; relayout() },
@@ -411,8 +418,8 @@ function storyFocusChanged(event: FocusEvent) {
   else requestDraw()
 }
 const displayModel = computed(() => preview.value ?? props.model)
-const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
-const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForStoredBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
+const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
+const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
 const editingLayout = computed(() => documentLayoutForBlockHost(layout.value, props.host))
 const sourceEditingLayout = computed(() => documentLayoutForBlockHost(sourceLayout.value, props.host))
 const selectedImageIds = computed(() => props.selectedImageIds ?? (props.selectedImageId ? [props.selectedImageId] : []))
@@ -672,7 +679,7 @@ const hyperlinkInfoPosition = computed(() => {
   const line = lineForPoint(infoLayout, info.link.selection.anchor)
   if (!line) return undefined
   const rect = caretRect(infoLayout, info.link.selection.anchor), offset = sceneOffset(layout.value, viewport.value), scale = props.zoom / 100
-  return { x: offset.x + rect.x * scale, y: offset.y + (rect.y + rect.height) * scale }
+  return rect ? { x: offset.x + rect.x * scale, y: offset.y + (rect.y + rect.height) * scale } : undefined
 })
 const noteHoverStyle = computed(() => {
   const hover = noteHover.value
@@ -684,7 +691,8 @@ const noteHoverStyle = computed(() => {
 
 watch(() => props.model, () => { clearHyperlinkHover(); clearNoteHover(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(); if (!composing.value && !storyComposing.value) preview.value = null; relayout() }, { deep: false })
 watch(() => props.story, story => { if (story && composing.value) cancelBodyComposition(); hoverTable.value = undefined; cancelSelectionDrag(); tableKeyboardCursor = undefined; requestDraw() })
-watch(() => [props.host, props.inspectionHost], () => {
+watch([() => props.host, () => props.inspectionHost], ([nextHost, nextInspection], [previousHost, previousInspection]) => {
+  if (sameDocumentBlockHost(nextHost, previousHost) && sameDocumentBlockHost(nextInspection, previousInspection)) return
   clearNoteHover(); cancelInput(false); preview.value = null; hoverTable.value = undefined; relayout()
   const source = props.model, host = props.host && { ...props.host }, session = props.captureInputSession?.(), restoreVersion = viewportRestoreVersion
   void nextTick(() => {
@@ -937,7 +945,13 @@ function publishPreparedLayout(source: DocumentModel, generation: number) {
   emit('layout', sourceLayout.value, source)
   publishLayoutState(true)
   publishViewport('layout')
-  void nextTick(() => { if (!disposed && active && layoutSource === displayModel.value && generation === layoutGeneration) syncViewport('layout') })
+  void nextTick(() => {
+    if (!disposed && active && layoutSource === displayModel.value && generation === layoutGeneration) {
+      syncViewport('layout')
+      if (pendingCaretReveal && !pendingScrollRestore) ensureCaretVisible()
+    }
+  })
+  applyPendingScrollRestore()
   requestDraw()
 }
 
@@ -1018,10 +1032,10 @@ function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): Documen
   return coordinates ? hitTestDocument(editingLayout.value, coordinates.x, coordinates.y) : undefined
 }
 
-function select(selection: DocumentSelection) {
+function select(selection: DocumentSelection, activateControl = true) {
   if (!props.host && !legacyStoryActive.value) selection = normalizeDocumentHeadingSelection(editingModel.value, selection)
   emit('update:selection', selection)
-  if (!legacyStoryActive.value) {
+  if (activateControl && !legacyStoryActive.value) {
     const control = selectedDocumentContentControlForSelection(editingModel.value, selection)
     if (control && !control.metadata?.officeStoryLockSource) emit('content-control-selection', { controlId: control.id, selection, source: props.model,
       host: props.host ? { ...props.host } : undefined, inputSession: props.captureInputSession?.(props.model) })
@@ -1072,6 +1086,8 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
   const page = layout.value.pages.find(p => pos.x >= p.x && pos.x <= p.x + p.width && pos.y >= p.y && pos.y <= p.y + p.height)
   const entry = page && layout.value.pageHeaderFooters[page.index]
   if (!page || !entry || page.isParityBlank) return
+  if (!props.host && !props.story && pos.x >= page.content.x && pos.x <= page.content.x + page.content.width
+    && pos.y >= page.content.y && pos.y < page.content.y + page.content.height) return
   if (entry.headerBlockLayout && pos.y >= entry.headerBlockLayout.y && pos.y <= entry.headerBlockLayout.y + entry.headerBlockLayout.height) return { page: page.index, area: 'header' }
   if (entry.footerBlockLayout && pos.y >= entry.footerBlockLayout.y && pos.y <= entry.footerBlockLayout.y + entry.footerBlockLayout.height) return { page: page.index, area: 'footer' }
   if (pos.y < page.content.y || entry.headerLayoutLines.some(line => pos.y >= line.y && pos.y < line.y + line.height)) return { page: page.index, area: 'header' }
@@ -1308,7 +1324,7 @@ function emitHyperlinkInfo(point: DocumentPoint, fromHover: boolean, source = pr
   if (!active || disposed || composing.value || storyComposing.value || source !== props.model || legacyStoryActive.value) return
   const link = documentHyperlinkForSelection(editingModel.value, collapsedSelection(point))
   if (!link) { if (fromHover) emit('hyperlink-hover-end'); return }
-  if (!resolveDocumentPermission(props.model.permissionRules ?? [], permissionContext.value, 'view', permissionTargetsForSelection(editingModel.value, link.selection)).allowed) return
+  if (!resolveDocumentPermission(props.model.permissionRules ?? [], props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }, 'view', permissionTargetsForSelection(editingModel.value, link.selection)).allowed) return
   const index = documentPublicBodyIndex(props.model, props.host), range = index.data.body.customRanges?.find(range => range.rangeType === 0 && range.rangeId === link.id)
   if (!range || source !== props.model) return
   emit('operation', 'doc.operation.toggle-hyper-link-info-popup', { unitId: props.model.id, linkId: link.id,
@@ -1431,8 +1447,12 @@ function pointerUp(event: PointerEvent) {
 function doubleClick(event: MouseEvent) {
   const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
   if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
-  if (!active || disposed || composing.value || storyComposing.value) return
+  if (!active || disposed) return
   const coordinates = coordinatesFromEvent(event), location = storyAt(coordinates)
+  if (composing.value || storyComposing.value) {
+    if (!location || location.page === props.story?.page && location.area === props.story.area) return
+    cancelInput(false)
+  }
   if (coordinates && (hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
     || hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y))) { event.preventDefault(); return }
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
@@ -1490,6 +1510,7 @@ function doubleClick(event: MouseEvent) {
 }
 
 function ensureCaretVisible() {
+  if (layoutController || layoutSource !== displayModel.value) { pendingCaretReveal = true; return }
   const element = scrollRef.value
   if (!element || !focused.value || pointerId !== undefined || dragScrollSource || selectedImageIds.value.length) return
   if (!displaySelection.value.tableSelection) {
@@ -1499,7 +1520,8 @@ function ensureCaretVisible() {
   const cell = documentTableSelectionFocusCell(editingLayout.value, displaySelection.value, tableKeyboardCursor?.focus)
   const rectangle = cell && documentTableVisibleRect(cell)
   const caret = rectangle ? { ...rectangle, width: Math.min(30, rectangle.width), height: Math.min(30, rectangle.height) } : caretRect(editingLayout.value, displaySelection.value.focus)
-  if (!caret) return
+  if (!caret) { pendingCaretReveal = true; return }
+  pendingCaretReveal = false
   const offset = documentRectScrollOffset(layout.value, viewport.value, caret)
   if (element.scrollLeft !== offset.left) element.scrollLeft = offset.left
   if (element.scrollTop !== offset.top) element.scrollTop = offset.top
@@ -1675,7 +1697,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
     const cell = documentTableSelectionFocusCell(editingLayout.value, affinitySelection, result.cursor.focus)
     const next = cell ? { ...result.selection, tableSelection: { ...result.selection.tableSelection!, pageAffinity: cell.page },
       anchor: { ...result.selection.anchor, pageAffinity: cell.page }, focus: { ...result.selection.focus, pageAffinity: cell.page } } : result.selection
-    select(next)
+    select(next, false)
     return
   }
   tableKeyboardCursor = undefined
@@ -1694,7 +1716,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
     const text = runText(runsForTarget(model, point))
     const offsets = byWord ? [...Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text), (part) => part.index), text.length] : graphemeOffsets(text)
     const visual = documentVisualHorizontalNavigation(editingLayout.value, point, direction, byWord ? new Set(offsets) : undefined)
-    if (visual) { select({ anchor: extend ? props.selection.anchor : visual, focus: visual }); return }
+    if (visual) { select({ anchor: extend ? props.selection.anchor : visual, focus: visual }, false); return }
     const offset = direction === 'left' ? offsets.filter((value) => value < point.offset).at(-1) : offsets.find((value) => value > point.offset)
     if (offset != null) point.offset = offset
     else {
@@ -1706,7 +1728,7 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
   } else {
     point = documentPhysicalLineNavigation(editingLayout.value, point, direction) ?? point
   }
-  select({ anchor: extend ? props.selection.anchor : point, focus: point })
+  select({ anchor: extend ? props.selection.anchor : point, focus: point }, false)
 }
 
 function keydown(event: KeyboardEvent) {
@@ -1723,6 +1745,7 @@ function keydown(event: KeyboardEvent) {
       if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
     } else if (event.key === 'Escape') {
       cancelInput(false); emit('image-selection', undefined); emit('shape-selection', undefined); emit('drawing-selection', [])
+      if (props.host?.kind === 'story') emit('close-story')
     } else {
       const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end', Tab: event.shiftKey ? 'left' : 'right' } as const)[event.key as 'ArrowLeft']
       if (direction) move(direction, event.key !== 'Tab' && event.shiftKey, command)
@@ -1794,7 +1817,10 @@ function keydown(event: KeyboardEvent) {
     emit('toggle-format', event.code === 'Comma' ? 'subscript' : 'superscript')
     return
   }
-  if (event.key === 'Escape') { tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tablePreview.value = undefined }
+  if (event.key === 'Escape') {
+    tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tablePreview.value = undefined
+    if (props.host?.kind === 'story') { event.preventDefault(); cancelInput(false); emit('close-story'); return }
+  }
   if (key === 'f9' && !command && !event.altKey && !event.shiftKey) {
     if (document.activeElement !== inputElement()) return
     event.preventDefault(); event.stopPropagation()
@@ -1850,7 +1876,7 @@ function keydown(event: KeyboardEvent) {
 }
 
 function copy(event: ClipboardEvent, cut = false) {
-  if (!bodyEventIsCurrent(event) || composing.value || !selectedImage.value && !canvasShape.value && selectionCollapsed(props.selection)) return
+  if (!bodyEventIsCurrent(event) || composing.value || !selectedImage.value && !canvasShape.value && !selectedDrawings.value.length && selectionCollapsed(props.selection)) return
   event.preventDefault()
   if (cut && readOnly.value) return
   if (event.clipboardData) emit('clipboard-copy', event.clipboardData, cut)
@@ -1883,11 +1909,34 @@ function captureScrollOffset(): DocumentScrollOffset | undefined {
 function restoreScrollOffset(offset: DocumentScrollOffset) {
   const element = scrollRef.value
   if (!element || !active || disposed || !Number.isFinite(offset.left) || !Number.isFinite(offset.top)) return
+  pendingCaretReveal = false
   // A captured body viewport takes precedence over caret/zoom reveals queued
   // by the same host transition. The next user selection captures this version.
-  viewportRestoreVersion++
-  element.scrollLeft = Math.max(0, offset.left); element.scrollTop = Math.max(0, offset.top)
-  syncViewport('selection')
+  pendingScrollRestore = { version: ++viewportRestoreVersion, source: props.model, selection: JSON.stringify(props.selection),
+    host: props.host ? { ...props.host } : undefined, session: props.captureInputSession?.(), offset: { ...offset } }
+  applyPendingScrollRestore()
+}
+function applyPendingScrollRestore() {
+  const request = pendingScrollRestore
+  if (!request) return
+  const current = () => {
+    const session = props.captureInputSession?.()
+    return !disposed && active && request.version === viewportRestoreVersion && request.source === props.model
+      && request.selection === JSON.stringify(props.selection) && sameDocumentBlockHost(request.host, props.host)
+      && (!request.session || session?.valid && session.generation === request.session.generation && session.modelRevision === request.session.modelRevision)
+  }
+  const ready = () => !layoutController && layoutSource === displayModel.value && sameDocumentBlockHost(layout.value.inspectionHost, props.inspectionHost)
+  if (!current()) { pendingScrollRestore = undefined; return }
+  if (!ready()) return
+  pendingScrollRestore = undefined
+  void nextTick(() => {
+    if (!current()) return
+    if (!ready()) { pendingScrollRestore = request; return }
+    const element = scrollRef.value
+    if (!element) return
+    element.scrollLeft = Math.max(0, request.offset.left); element.scrollTop = Math.max(0, request.offset.top)
+    syncViewport('selection')
+  })
 }
 function revealStory(target: StoryLocation) {
   const entry = layout.value.pageHeaderFooters[target.page], el = scrollRef.value
@@ -1947,8 +1996,8 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @action="action => emit('hyperlink-popup-action', action)" @hold="emit('hyperlink-popup-hold')" @leave="emit('hyperlink-hover-end')" />
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
       @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options')" />
-    <Input.TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" aria-label="文档文字输入" :readonly="readOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
-    <Input.TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
+    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="readOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
       :title="watermarkCanvas.error.value" aria-label="水印显示错误" @close="closeWatermarkError" @pointerdown.stop />

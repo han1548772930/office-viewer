@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets watermark contracts</title><style>body{margin:0}#app{height:100vh}#probe{position:absolute;left:-10000px;top:0;width:300px;height:160px}</style></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets watermark contracts</title><style>body{margin:0}#app{height:100vh;display:flex;flex-direction:column}#probe{position:absolute;left:-10000px;top:0;width:300px;height:160px}</style></head>
 <body><div id="app"></div><div id="probe"></div><script type="module">
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
@@ -50,14 +50,15 @@ window.sheetWatermarkFixture = {
     } finally { surface.dispose(); tile.canvas.width = tile.canvas.height = viewport.width = viewport.height = 1 }
   },
 }
-createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
   default: () => h(ExcelWorkbench, { modelValue: view.value, studio: owner.value, watermarkUser: profile, ribbonVariant: variant.value,
     showHeader: true, canUndo: owner.value.editor.canUndo, canRedo: owner.value.editor.canRedo,
     'onUpdate:modelValue': value => owner.value.editor.replaceWorkbookFromView(value, owner.value.regionalSettings.region.value),
     onUndo: () => owner.value.undo('workbook', original.id), onRedo: () => owner.value.redo('workbook', original.id),
     onExport: value => exports.push(copy(value)), onNotify: value => notices.push(copy(value)), style: { height: '100%' },
   }),
-}) }).mount('#app')
+}) })
+app.mount('#app')
 await nextTick()
-window.addEventListener('pagehide', () => owner.value.dispose(), { once: true })
+window.addEventListener('pagehide', () => { app.unmount(); owner.value.dispose() }, { once: true })
 </script></body></html>

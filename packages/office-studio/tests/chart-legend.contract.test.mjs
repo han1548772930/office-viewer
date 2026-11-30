@@ -185,7 +185,7 @@ test('Waterfall role filtering keeps cached accumulation/category labels and rem
   const chart = model({ type: 'waterfall' }), source = data(), a = { x: 10, waterfallRole: 'positive', seriesPosition: 0 }, b = { x: 20, waterfallRole: 'negative', seriesPosition: 1 }
   const layout = { categories: ['First', 'Second'], series: [{ points: [a] }, { points: [b] }], waterfall: { points: [a, b], connectors: [{ from: { x: 10 }, to: { x: 20 } }] } }
   const derived = { data: source, trends: [], errors: [], waterfallLayout: { points: ['authoritative'] } }
-  const result = chartLegendViewLayout(layout, derived, chart, { Revenue: true, Costs: false }, palette)
+  const result = chartLegendViewLayout(layout, derived, chart, { 'Revenue-(增加)': true, 'Costs-(减少)': false }, palette)
   assert.deepEqual(result.categories, layout.categories); assert.deepEqual(result.waterfall.points, [a]); assert.deepEqual(result.waterfall.connectors, [])
   assert.deepEqual(derived.waterfallLayout.points, ['authoritative']); assert.equal(layout.waterfall.points.length, 2)
 })

@@ -1,7 +1,7 @@
 // Deferred DOC-06/DOC-13/14/16/17 block-host, Facade and transaction drafts.
 // Product modules and these assertions have not been executed in this phase.
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { onTestFinished, test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { FDocument } from '../src/api/facade.ts'
@@ -76,7 +76,7 @@ function fixture(host = hostCases[0][1]) {
 }
 function open(t, model) {
   const studio = new OfficeStudio({ document: cloneModel(model), currentUserId: 'editor' })
-  studio.activateDocument(model.id); t.onTestFinished(() => studio.dispose())
+  studio.activateDocument(model.id); onTestFinished(() => studio.dispose())
   return { studio, document: new FDocument(studio, model.id) }
 }
 function peers(model, host) {

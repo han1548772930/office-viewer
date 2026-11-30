@@ -1,3 +1,4 @@
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
@@ -20,11 +21,11 @@ const sample = () => {
   sheet.cells['2:0'] = createCell(2, 0, 7)
   for (const [row, size] of [[0, 9], [1, 19], [2, 30]]) {
     const cell = sheet.cells[row + ':0']
-    cell.style.font.family = 'Courier New'; cell.style.font.size = size
-    cell.style.font.bold = true; cell.style.font.italic = true
-    cell.style.font.color = '#123456'; cell.style.fill = '#abcdef'
-    cell.style.border = { bottom: { style: 'double', color: '#333333' } }
-    cell.style.metadata = { imported: true }
+    setSheetCellStyleProperties(cell, { font: { family: 'Courier New' } }); setSheetCellStyleProperties(cell, { font: { size: size } })
+    setSheetCellStyleProperties(cell, { font: { bold: true } }); setSheetCellStyleProperties(cell, { font: { italic: true } })
+    setSheetCellStyleProperties(cell, { font: { color: '#123456' } }); setSheetCellStyleProperties(cell, { fill: '#abcdef' })
+    setSheetCellStyleProperties(cell, { border: { bottom: { style: 'double', color: '#333333' } } })
+    setSheetCellStyleProperties(cell, { metadata: { imported: true } })
   }
   sheet.cells['4:4'] = createCell(4, 4, 'outside')
   return workbook
@@ -131,11 +132,13 @@ test('model and view family and size edits preserve values, caches, rich text, m
   for (const row of [0, 1, 2]) {
     const key = row + ':0', viewKey = cellKey(row, 0), cell = sheet.cells[key], original = beforeModel.cells[key]
     assert.equal(cell.style.font.family, 'Arial'); assert.equal(cell.style.font.size, 14.5)
-    assert.deepEqual({ ...cell, style: original.style }, original)
+    assert.deepEqual({ ...cell, style: original.style, authoredStyle: original.authoredStyle }, original)
     assert.deepEqual({ ...cell.style, font: original.style.font }, original.style)
     assert.deepEqual({ ...cell.style.font, family: original.style.font.family, size: original.style.font.size }, original.style.font)
     assert.equal(view.cells[viewKey].fontFamily, 'Arial'); assert.equal(view.cells[viewKey].fontSize, 14.5)
-    assert.deepEqual({ ...view.cells[viewKey], fontFamily: beforeView.cells[viewKey].fontFamily, fontSize: beforeView.cells[viewKey].fontSize }, beforeView.cells[viewKey])
+    assert.deepEqual({ ...view.cells[viewKey], fontFamily: beforeView.cells[viewKey].fontFamily, fontSize: beforeView.cells[viewKey].fontSize,
+      authoredStyle: beforeView.cells[viewKey].authoredStyle, authoredStyleReference: beforeView.cells[viewKey].authoredStyleReference,
+      clearedStyleProperties: beforeView.cells[viewKey].clearedStyleProperties }, beforeView.cells[viewKey])
   }
   assert.deepEqual(content(sheet), content(beforeModel))
   assert.deepEqual(sheet.cells['4:4'], beforeModel.cells['4:4'])
@@ -150,7 +153,7 @@ test('null family and size reset a full sparse worksheet without creating blank 
   sheet.rowCount = 1_048_576; sheet.columnCount = 16_384
   for (const [row, col] of [[0, 0], [1, 0], [1_048_575, 16_383]]) {
     const cell = createCell(row, col, 'kept')
-    cell.style.font.family = 'Arial'; cell.style.font.size = 24; cell.style.font.bold = true
+    setSheetCellStyleProperties(cell, { font: { family: 'Arial' } }); setSheetCellStyleProperties(cell, { font: { size: 24 } }); setSheetCellStyleProperties(cell, { font: { bold: true } })
     sheet.cells[row + ':' + col] = cell
   }
   sheet.autoFilter = { range: range(0, 2), columns: {}, filteredRows: [1] }
@@ -233,7 +236,7 @@ test('a sparse primary resolves inherited size before applying one step to model
   workbook.defaultStyle = { font: { family: 'Inter', size: 27 } }
   sheet.defaultStyle = { font: { size: 31.5 } }
   sheet.cells['0:0'] = createCell(0, 0, 'kept')
-  sheet.cells['0:0'].style.font.size = 9
+  setSheetCellStyleProperties(sheet.cells['0:0'], { font: { size: 9 } })
   const view = toExcelWorkbookView(workbook).sheets[0], targets = [range(0, 1)], action = { kind: 'size-step', direction: 1 }
   const primary = { row: 1, col: 0 }
   assert.equal(applySheetFontFormatCommand(sheet, targets, action, 'local-user', [], primary, workbook), true)
@@ -269,11 +272,11 @@ let vite, OfficeStudio, FOffice
 beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, { timeout: 60_000 })
+}, 60_000)
 afterAll(async () => { await vite?.close() })
-function withStudio(run, workbook = sample()) {
+async function withStudio(run, workbook = sample()) {
   const studio = new OfficeStudio({ workbook, currentUserId: 'local-user' })
-  try { return run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
+  try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }
 }
 
 test('Facade family and size setters share commands, history, null reset and snapshot reopen', () => withStudio((studio, api) => {
@@ -326,8 +329,8 @@ test('canceled family and size commands publish no successful event and leave mo
   const book = api.getActiveWorkbook(), target = book.getActiveSheet().getRange('A1'), before = structuredClone(studio.getWorkbookModel(book.getId())), events = []
   studio.events.addEvent('CommandExecuted', event => events.push(event.id))
   studio.events.addEvent('BeforeCommandExecute', event => { if (['sheet.command.set-font-family', 'sheet.command.set-font-size'].includes(event.id)) event.cancel = true })
-  assert.throws(() => target.setFontFamily('Arial'), /canceled/)
-  assert.throws(() => target.setFontSize(24), /canceled/)
+  assert.doesNotThrow(() => target.setFontFamily('Arial'))
+  assert.doesNotThrow(() => target.setFontSize(24))
   assert.deepEqual(studio.getWorkbookModel(book.getId()), before)
   assert.deepEqual(events, []); assert.equal(studio.editor.history.units[book.getId()]?.undo.length ?? 0, 0)
 }))
@@ -364,7 +367,7 @@ test('successful property no-ops still emit CommandExecuted while preserving his
 
 test('registered font commands combine sheet and table filtered rows without losing manually hidden rows', () => {
   const workbook = sample(), sheet = workbook.sheets[0]
-  sheet.cells['3:0'] = createCell(3, 0, 8); sheet.cells['3:0'].style.font.family = 'Courier New'; sheet.cells['3:0'].style.font.size = 9
+  sheet.cells['3:0'] = createCell(3, 0, 8); setSheetCellStyleProperties(sheet.cells['3:0'], { font: { family: 'Courier New' } }); setSheetCellStyleProperties(sheet.cells['3:0'], { font: { size: 9 } })
   sheet.autoFilter = { range: range(0, 3), columns: {}, filteredRows: [1] }; sheet.hiddenRows = [3]
   workbook.tables = [{ id: 'font-table', name: 'FontTable', sheetId: sheet.id, range: range(0, 3), columns: [{ id: 'font-column', name: 'Value' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2', autoFilter: { range: range(0, 3), columns: {}, filteredRows: [2] } }]
   withStudio((studio, api) => {
@@ -381,6 +384,7 @@ test('font history and explicit Facade targets stay isolated while a second work
   const first = api.getActiveWorkbook(), firstRange = first.getActiveSheet().getRange('A1')
   firstRange.setFontFamily('Arial')
   const second = api.createWorkbook({ ...sample(), id: 'font-properties-second' }), secondRange = second.getActiveSheet().getRange('A1')
+  studio.activateWorkbook(second.getId())
   secondRange.setFontSize(24); firstRange.setFontSize(32)
   assert.equal(studio.activeWorkbookId, second.getId())
   first.undo()
@@ -389,7 +393,7 @@ test('font history and explicit Facade targets stay isolated while a second work
   assert.equal(studio.getWorkbookModel(second.getId()).sheets[0].cells['0:0'].style.font.size, 24)
   first.redo()
   assert.equal(studio.getWorkbookModel(first.getId()).sheets[0].cells['0:0'].style.font.size, 32)
-  assert.equal(studio.activeWorkbookId, second.getId())
+  assert.equal(studio.activeWorkbookId, first.getId())
   assert.equal(studio.editor.history.units[first.getId()].undo.length, 2)
   assert.equal(studio.editor.history.units[second.getId()].undo.length, 1)
 }))

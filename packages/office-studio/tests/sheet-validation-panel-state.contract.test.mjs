@@ -51,7 +51,7 @@ test('list and checkbox rules preserve their specialized values and common valid
     showInputMessage: true, promptTitle: 'Status', prompt: 'Select a status', renderMode: 'custom',
   })
   const listRule = validationRuleFromPanel(listSettings, listSettings.type === 'list' ? [{ startRow: 0, startCol: 0, endRow: 4, endCol: 0 }] : [], {})
-  assert.equal(listRule.formula1, '"Open,Closed"')
+  assert.equal(listRule.formula1, '["Open","Closed"]')
   assert.equal(listRule.formula2, '#1677ff,#ff4d4f')
   assert.equal(listRule.allowBlank, false)
   assert.equal(listRule.showDropDown, false)

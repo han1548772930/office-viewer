@@ -19,7 +19,7 @@ const source = (partName = 'customXml/item.xml', patch = {}) => ({ partName, xml
 const propType = 'application/vnd.openxmlformats-officedocument.customXmlProperties+xml'
 const relType = 'application/vnd.openxmlformats-package.relationships+xml'
 const propRelationship = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps'
-const copy = value => JSON.parse(JSON.stringify(value))
+const copy = value => structuredClone(value)
 const resource = (partName, contentType = 'application/octet-stream', dataBase64 = 'AA==') => ({ partName, contentType, dataBase64 })
 const relation = (target, type = 'urn:office-studio:retained-resource', id = 'resource', external = false) => ({ id, target, type, external })
 

@@ -76,13 +76,19 @@ function setSheetPlacement(api: OfficeStudio, unitId: string, sheetId: string, i
   return api.executeCommandSync(SHEET_SHAPE_COMMANDS.update, { unitId, sheetId, shapeId: id, patch: { placement } }) === true
 }
 export class FSheetShape extends SharedShape {
-  constructor(private readonly api: OfficeStudio, unitId: string, sheetId: string, id: string) { super(createSheetShapeHandleHost(api, unitId, sheetId), id) }
+  private readonly api: OfficeStudio;
+  constructor(api: OfficeStudio, unitId: string, sheetId: string, id: string) { super(createSheetShapeHandleHost(api, unitId, sheetId), id)
+    this.api = api;
+     }
   getPlacement() { return sheetPlacement(this.api, this.unitId, this.subUnitId, this.shapeId) }
   setPlacement(input: SheetShapePublicPlacementInput): boolean { return setSheetPlacement(this.api, this.unitId, this.subUnitId, this.shapeId, input) }
   setPosition(row: number, column: number, rowOffset: number, columnOffset: number): this { const current = this.getTransform(); if (current) this.setPlacement({ kind: 'position', from: { row, column, rowOffset, columnOffset }, width: current.width, height: current.height }); return this }
 }
 export class FConnectorShape extends SharedConnector {
-  constructor(private readonly api: OfficeStudio, unitId: string, sheetId: string, id: string) { super(createSheetShapeHandleHost(api, unitId, sheetId), id) }
+  private readonly api: OfficeStudio;
+  constructor(api: OfficeStudio, unitId: string, sheetId: string, id: string) { super(createSheetShapeHandleHost(api, unitId, sheetId), id)
+    this.api = api;
+     }
   getPlacement() { return sheetPlacement(this.api, this.unitId, this.subUnitId, this.shapeId) }
   setPlacement(input: SheetShapePublicPlacementInput): boolean { return setSheetPlacement(this.api, this.unitId, this.subUnitId, this.shapeId, input) }
   setPosition(row: number, column: number, rowOffset: number, columnOffset: number): this { const current = this.getTransform(); if (current) this.setPlacement({ kind: 'position', from: { row, column, rowOffset, columnOffset }, width: current.width, height: current.height }); return this }

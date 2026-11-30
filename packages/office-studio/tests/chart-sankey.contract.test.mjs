@@ -47,7 +47,7 @@ test('duplicate directed edges aggregate while transit nodes carry max(input, ou
   assert.deepEqual(graph.links, [{ source: 'A', target: 'B', value: 5 }, { source: 'B', target: 'C', value: 5 }])
   assert.equal(graph.cyclic, false)
   assert.deepEqual(source, before)
-  const relation = chartGraphData(source, { ...model(), type: 'relation' })
+  const relation = chartGraphData(records([['A', 'B', 2], ['A', 'B', 3], ['B', 'C', 5]]), { ...model(), type: 'relation' })
   assert.equal(relation.nodes.find(node => node.name === 'B').value, 10)
 })
 
@@ -145,7 +145,9 @@ test('prepared Canvas layout is reused for drawing and source point identities s
   const { source, layout, scene } = geometry()
   assert.deepEqual(layout.series[0].points.map(point => point.categoryIndex), layout.sankey.nodes.map(node => node.index))
   const commands = drawChartData(source, model()), bands = commands.filter(command => command.kind === 'polygon')
-  assert.deepEqual(bands.slice(0, scene.layout.links.length).map(command => command.points), scene.layout.links.map(link => link.band))
+  const linkMarks = scene.marks.filter(mark => mark.kind === 'link')
+  assert.deepEqual(bands.map(command => command.points), linkMarks.flatMap(mark => mark.commands.filter(command => command.kind === 'polygon').map(command => command.points)))
+  for (const mark of linkMarks) near(mark.commands.filter(command => command.kind === 'polygon').reduce((sum, command) => sum + polygonArea(command.points), 0), polygonArea(scene.layout.links.find(link => link.index === mark.index).band))
   const option = chartEChartsOption(createBlankWorkbook(), model(), {}, { preparedData: source })
   assert.equal(option.officeChartPointer.mode, 'sankey'); assert.equal(option.series, undefined)
   const group = option.graphic.elements.find(element => element.id === 'sankey-draft:sankey-content')
@@ -164,7 +166,7 @@ test('node paints inherit shared, field and named styles while bands use source 
   near(chartColorChannels(band.commands[0].fill)[3], 0.1)
   const label = scene.commands.find(command => command.kind === 'text' && command.text === 'Weight,B,4.00')
   assert.equal(label.font, 'italic 10px Georgia')
-  assert.ok(scene.commands.some(command => command.kind === 'line' && Math.abs(chartColorChannels(command.color)[3] - 0.8) < 1e-7))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke && Math.abs(chartColorChannels(command.stroke)[3] - 0.8) < 1e-7))
 })
 
 test('all authored label positions have real anchors and default terminal labels face inward', () => {
@@ -221,10 +223,12 @@ test('hover multiplies existing alpha and emphasizes the selected edge without m
   const { scene } = geometry(), before = structuredClone(scene.commands), topology = createChartSankeyTopology(scene.layout)
   const link = scene.layout.links.find(link => link.source === 'A' && link.target === 'B'), hit = { kind: 'link', index: link.index }
   const trajectory = chartSankeyTrajectory(topology, hit), focused = chartSankeyFocusedCommands(scene, trajectory, hit)
-  const selected = focused.find(command => command.kind === 'polygon' && command.points === link.band)
+  const selectedPoints = scene.marks.find(mark => mark.kind === 'link' && mark.index === link.index).commands.find(command => command.kind === 'polygon').points
+  const selected = focused.find(command => command.kind === 'polygon' && command.points === selectedPoints)
   near(chartColorChannels(selected.fill)[3], 0.5)
   const unrelated = scene.layout.links.find(link => link.source === 'A' && link.target === 'C')
-  const faded = focused.find(command => command.kind === 'polygon' && command.points === unrelated.band)
+  const unrelatedPoints = scene.marks.find(mark => mark.kind === 'link' && mark.index === unrelated.index).commands.find(command => command.kind === 'polygon').points
+  const faded = focused.find(command => command.kind === 'polygon' && command.points === unrelatedPoints)
   near(chartColorChannels(faded.fill)[3], 0.03)
   assert.deepEqual(scene.commands, before); assert.equal(chartSankeyFocusedCommands(scene), scene.commands)
 })

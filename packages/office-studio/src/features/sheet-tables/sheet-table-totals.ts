@@ -83,6 +83,9 @@ function totalsCell(workbook: WorkbookModel, table: SheetTableModel, column: She
   if (!formula && column.totalsRowLabel === undefined) return undefined
   const sheet = workbook.sheets.find(sheet => sheet.id === table.sheetId)!, marker = before?.metadata?.nativeFormula
   const next = applyCellValue(before, row, col, formula ? { f: formula, v: null } : { v: column.totalsRowLabel, t: 'string' }, workbook, sheet)
+  if (before?.formula && before.formula !== formula && next.metadata) {
+    for (const source of ['unresolvedNativeFormula', 'chartDependencyFormulaSource', 'chartDependencyDateSource']) delete next.metadata[source]
+  }
   if (formula && before?.formula === formula) {
     next.value = before.value; next.cachedDataType = before.cachedDataType; next.display = before.display
     for (const source of ['unresolvedNativeFormula', 'chartDependencyFormulaSource', 'chartDependencyDateSource']) {

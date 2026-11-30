@@ -62,7 +62,9 @@ function context(event: MouseEvent): void {
 function close(restore = false): void {
   const target = captured.value
   contextOpen.value = false; moreOpen.value = false; captured.value = undefined
-  if (restore) props.restoreFocus(target)
+  if (restore) void nextTick(() => {
+    requestAnimationFrame(() => { if (!contextOpen.value && !moreOpen.value) props.restoreFocus(target) })
+  })
 }
 function popupKeyDown(event: KeyboardEvent): void {
   if ((contextOpen.value || moreOpen.value) && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
