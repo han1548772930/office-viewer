@@ -1,6 +1,7 @@
 import type { DocumentContentControlType, DocumentModel } from '../../../domain/model'
 import { documentId, findDocumentBlock, findDocumentBlockContainer, runText, runsForTarget, sameTarget, tableForBlock, textTargets, type DocumentSelection } from '../model/document-model'
 import { createDocumentTableViewSelection, resolveDocumentTableViewSelection } from '../model/document-table-selection'
+import { documentTableCellsInRange, documentTableGrid } from '../model/document-table-grid'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentContentControlTableRowBlockIds, resolveDocumentContentControlTableRows } from '../model/content-control-table-rows'
 import { documentContentControlBlocksSelection, documentContentControlOwnedBlockIds, resolveDocumentContentControlBlocks } from '../model/content-control-block-range'
@@ -9,7 +10,7 @@ import type { ContentControlInput } from '../services/content-controls'
 import { CONTENT_CONTROL_CHECKBOX_STYLES, CONTENT_CONTROL_DATE_FORMATS } from '../services/content-control-presentation'
 import { documentContentControlSelectionForId } from './content-control-interaction'
 
-/** Turn a live text/whole-row selection into the same persisted input used by the public add command. */
+/** Turn the live selection into the same persisted range used by the public add command. */
 export function documentContentControlInputForSelection(model: DocumentModel, type: DocumentContentControlType,
   selection: DocumentSelection, id = documentId('content-control')): ContentControlInput & { id: string } {
   if (type === 'repeatingSectionItem') throw new RangeError('重复节项由重复节控件生成，不能单独插入。')
@@ -17,9 +18,19 @@ export function documentContentControlInputForSelection(model: DocumentModel, ty
     if (type !== 'repeatingSection') throw new RangeError('请在单元格正文中选择此控件的插入范围。')
     const view = resolveDocumentTableViewSelection(model, selection.tableSelection)
     const canonical = createDocumentTableViewSelection(model, view.tableId, view.range, view.kind, view.pageAffinity, selection)
-    if (!['row', 'table', 'range'].includes(view.kind) || view.range.startColumn !== 0
-      || !sameTarget(canonical.anchor, selection.anchor) || !sameTarget(canonical.focus, selection.focus)
+    if (!sameTarget(canonical.anchor, selection.anchor) || !sameTarget(canonical.focus, selection.focus)
       || canonical.anchor.offset !== selection.anchor.offset || canonical.focus.offset !== selection.focus.offset) {
+      throw new RangeError('重复节必须使用当前表格的真实结构选区。')
+    }
+    if (view.kind === 'cell') {
+      const table = tableForBlock(findDocumentBlock(model, view.tableId)!)
+      const owners = table ? documentTableCellsInRange(documentTableGrid(table), view.range) : []
+      if (owners.length !== 1 || !canonical.anchor.cellBlockId || !canonical.focus.cellBlockId) {
+        throw new RangeError('单元格内的重复节需要一个带文字定位点的完整单元格。')
+      }
+      return documentContentControlInputForSelection(model, type, { anchor: canonical.anchor, focus: canonical.focus }, id)
+    }
+    if (!['row', 'table', 'range'].includes(view.kind) || view.range.startColumn !== 0) {
       throw new RangeError('重复行节必须使用当前完整行的真实结构选区。')
     }
     const block = resolveDocumentContentControlTableRows(model, {
@@ -28,6 +39,14 @@ export function documentContentControlInputForSelection(model: DocumentModel, ty
     if (view.range.endColumn !== block.grid.columnCount - 1
       || !documentContentControlTableRowBlockIds(block).has(canonical.anchor.cellBlockId ?? canonical.anchor.blockId)) {
       throw new RangeError('重复行节必须覆盖完整行并保留合法的输入段落。')
+    }
+    if (view.kind === 'table') {
+      if (view.range.startRow !== 0 || view.range.endRow !== block.grid.rowCount - 1) {
+        throw new RangeError('重复整表必须使用完整表格的真实结构选区。')
+      }
+      return { id, type, blockId: canonical.anchor.cellBlockId ?? canonical.anchor.blockId, startOffset: 0,
+        endOffset: runText(runsForTarget(model, canonical.anchor)).length,
+        placement: 'block', blockRange: { blockIds: [view.tableId] }, repeatingSection: { doNotAllowInsertDelete: false } }
     }
     return { id, type, blockId: canonical.anchor.cellBlockId ?? canonical.anchor.blockId,
       startOffset: 0, endOffset: runText(runsForTarget(model, canonical.anchor)).length, placement: 'row',

@@ -164,3 +164,23 @@ mod tests {
         assert_ne!(properties_signature(Some(&first), None).unwrap(), properties_signature(Some(&changed), None).unwrap());
     }
 }
+pub const GLOSSARY_RELATIONSHIP: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument";
+pub const GLOSSARY_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml";
+
+pub fn validate_glossary_part(content_type: &str, bytes: &[u8]) -> Result<(), String> {
+    use crate::document_custom_xml as opc;
+    let (text, _, _) = opc::decode_xml_text(bytes, crate::document_drawing_package::MAX_PART_BYTES)?;
+    let (name, namespace) = opc::xml_root_identity(&text)?;
+    if name == "glossaryDocument"
+        && content_type.eq_ignore_ascii_case(GLOSSARY_CONTENT_TYPE)
+        && matches!(namespace.as_deref(), Some(
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                | "http://purl.oclc.org/ooxml/wordprocessingml/main"
+        ))
+    {
+        return Ok(());
+    }
+    Err("The glossary relationship must address Word glossary XML".into())
+}

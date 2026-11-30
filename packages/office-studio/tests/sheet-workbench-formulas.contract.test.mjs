@@ -90,13 +90,15 @@ test('unsupported imported formulas preserve typed cache and formatted display a
   assert.ok(result.diagnostics.some(item => item.code === 'FORMULA_UNSUPPORTED_CACHE_PRESERVED'))
 })
 
-test('formula errors and cycles remain visible results without throwing or removing formula source', () => {
+test('the workbench preserves typed circular caches with iteration disabled and displays other formula errors', () => {
   const source = workbook()
   source.sheets[0].cells.B1.formula = '=C1'
   source.sheets[0].cells.C1.formula = '=B1'
+  source.sheets[0].cells.B1.rawValue = 7
+  source.sheets[0].cells.C1.rawValue = 9
   const cyclic = recalculateSheetViewFormulas(source)
-  assert.equal(cyclic.workbook.sheets[0].cells.B1.cachedValue, '#CIRCULAR!')
-  assert.equal(cyclic.workbook.sheets[0].cells.C1.cachedValue, '#CIRCULAR!')
+  assert.equal(cyclic.workbook.sheets[0].cells.B1.rawValue, 7)
+  assert.equal(cyclic.workbook.sheets[0].cells.C1.rawValue, 9)
   source.sheets[0].cells.B1.formula = '=1/0'
   source.sheets[0].cells.C1.formula = '=B1'
   const error = recalculateSheetViewFormulas(source)

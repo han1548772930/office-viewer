@@ -1,11 +1,28 @@
 import type { PivotShowDataAsInfo, PivotShowDataAsType, PivotTableModel } from '../../../domain/model.ts'
-import { getPivotShowDataAsBaseFieldIds, getPivotShowDataAsRule, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_RULES } from './pivot-show-data-as.ts'
+import { getPivotShowDataAsBaseFieldIds, getPivotShowDataAsRule, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_BLANK_ITEM,
+  PIVOT_SHOW_DATA_AS_RULES, type PivotShowDataAsBaseItemOption } from './pivot-show-data-as.ts'
 
 /** Fixed v1.6.0 picker entries. Imported historical rules remain readable without becoming new UI entries. */
 export const PIVOT_SHOW_DATA_AS_OPTIONS = PIVOT_SHOW_DATA_AS_RULES.filter(rule => !rule.compatibilityOnly)
   .map(rule => ({ value: rule.type, label: rule.label }))
 
-export type PivotShowDataAsBaseItemsLoader = (reportFieldId: string) => readonly string[] | Promise<readonly string[]>
+export type PivotShowDataAsBaseItems = readonly (string | PivotShowDataAsBaseItemOption)[]
+export type PivotShowDataAsBaseItemsLoader = (reportFieldId: string) => PivotShowDataAsBaseItems | Promise<PivotShowDataAsBaseItems>
+
+export function pivotShowDataAsMemberOptions(items: PivotShowDataAsBaseItems): PivotShowDataAsBaseItemOption[] {
+  if (!Array.isArray(items)) throw new TypeError('基准成员读取结果无效。')
+  const options = new Map<string, string>()
+  for (const item of items) {
+    if (typeof item === 'string') {
+      const value = item || PIVOT_SHOW_DATA_AS_BLANK_ITEM
+      options.set(value, value === PIVOT_SHOW_DATA_AS_BLANK_ITEM ? '（空白）' : value)
+    } else {
+      if (!item || typeof item.value !== 'string' || !item.value || typeof item.label !== 'string') throw new TypeError('基准成员读取结果无效。')
+      options.set(item.value, item.label)
+    }
+  }
+  return [...options].map(([value, label]) => ({ value, label }))
+}
 
 export function createPivotShowDataAsDraft(value?: PivotShowDataAsInfo | null): PivotShowDataAsInfo {
   return value ? { ...value } : { type: 'normal', baseFieldId: '', baseItem: '' }
@@ -40,14 +57,18 @@ export function changePivotShowDataAsBaseItemType(current: PivotShowDataAsInfo, 
   return { type: current.type, baseFieldId: current.baseFieldId, baseItem: '', ...(type === 'item' ? {} : { baseItemType: type }) }
 }
 
-/** UI validation delegates the DTO semantics to the one Pivot rule service. Actual commands also check scalar-key ambiguity. */
+/** UI and content commands validate the same base keys against the current report. */
 export function preparePivotShowDataAsDraft(report: PivotTableModel, value: PivotShowDataAsInfo | null,
-  items?: readonly string[]): PivotShowDataAsInfo | null {
-  return normalizePivotShowDataAs(report, value, items ? () => items : undefined) ?? null
+  items?: PivotShowDataAsBaseItems): PivotShowDataAsInfo | null {
+  const normalized = normalizePivotShowDataAs(report, value)
+  if (normalized?.baseItem && items && !pivotShowDataAsMemberOptions(items).some(item => item.value === normalized.baseItem)) {
+    throw new Error('值显示方式的基准项不在真实来源成员中。')
+  }
+  return normalized ?? null
 }
 
 export function pivotShowDataAsDraftError(report: PivotTableModel | undefined, value: PivotShowDataAsInfo | null,
-  items?: readonly string[]): string {
+  items?: PivotShowDataAsBaseItems): string {
   if (!report) return '请先读取仍可访问的报告字段。'
   try { preparePivotShowDataAsDraft(report, value, items); return '' }
   catch (reason) { return reason instanceof Error ? reason.message : String(reason) }

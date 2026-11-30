@@ -45,7 +45,9 @@ export function parsedDocumentTextProjection(block: DocumentBlock): ParsedDocume
     sourceText += literal
     const runs = groups[index]!, formula = runs.filter(run => run.metadata?.latexFormula !== undefined)
     const atom = formula.length ? runText(formula) : undefined
-    if (atom !== undefined && (inline.type !== 'form_field' || !text(inline.blockId) || formula.length !== 1 || runs.length !== 1 || atom !== '\uFFFC')) valid = false
+    const nativeFormula = inline.type === 'text' && literal === '\uFFFC' && record(inline.documentMathRef).version === 1
+    if (atom !== undefined && (!nativeFormula && (inline.type !== 'form_field' || !text(inline.blockId))
+      || formula.length !== 1 || runs.length !== 1 || atom !== '\uFFFC')) valid = false
     const note = record(inline.noteReference), noteRun = note.kind !== undefined ? runs.find(run => record(run.metadata?.noteReference).kind !== undefined || record(run.metadata?.note).type !== undefined) : undefined
     const isNote = !!noteRun && (record(noteRun.metadata?.noteReference).kind === note.kind
       || record(noteRun.metadata?.note).type === note.kind)

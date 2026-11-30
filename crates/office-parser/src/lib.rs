@@ -41,15 +41,24 @@ mod document_text_fields;
 mod document_notes;
 mod document_comment_notes;
 mod document_bookmarks;
+mod document_embeds;
+#[cfg(test)]
+mod office_embed_roundtrip_tests;
 mod document_story_owners;
 mod document_custom_xml;
 mod document_watermark;
 mod document_shapes;
+mod document_math;
+#[cfg(test)]
+mod document_math_roundtrip_tests;
 #[cfg(test)]
 mod document_shapes_roundtrip_tests;
 mod document_native_xml;
 mod document_snapshot;
 mod document_content_controls;
+mod document_glossary;
+#[cfg(test)]
+mod document_glossary_roundtrip_tests;
 #[cfg(test)]
 mod document_custom_xml_roundtrip_tests;
 mod document_block_extraction;

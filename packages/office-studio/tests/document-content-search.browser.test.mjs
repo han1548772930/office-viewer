@@ -76,6 +76,19 @@ async function allStories() {
   await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
 }
 
+test('the statistics popover reads the current body and selection without editing content', async () => {
+  const trigger = page.getByRole('button', { name: '文档统计', exact: true })
+  await expect(trigger).toContainText('2 个字词')
+  const before = await page.evaluate(() => window.documentContentSearchFixture.history())
+  await page.evaluate(() => window.documentContentSearchFixture.select(0, 5))
+  await expect(trigger).toContainText('已选 1 / 2')
+  await trigger.click()
+  const panel = page.locator('.document-statistics-rows')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('div').filter({ hasText: '字词数' }).locator('dd')).toHaveText('1')
+  expect(await page.evaluate(() => window.documentContentSearchFixture.history())).toEqual(before)
+})
+
 test('real Ant find controls navigate body/header/note results and replace all in one undoable transaction', async () => {
   await open(); await query().fill('alpha'); await allStories(); await expect(count()).toHaveText('0 / 3')
   await page.getByRole('button', { name: '结果列表', exact: true }).click()

@@ -81,7 +81,14 @@ fn route(store:&Store,request:Request)->Result<Output> {
         }
         ("GET",["units",unit,"events"])=>output(store.wait_events(unit,user,number(&query,"cursor")?.unwrap_or(0),query.get("sessionId").map(String::as_str),number(&query,"waitMs")?.unwrap_or(25000))?),
         ("POST",["units",unit,"socket-ticket"])=>output(store.ticket(unit,user)?),
-        ("GET",["units",unit,"presence"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"presence":store.presence(unit,user)?})),
+        ("GET", ["units", unit, "presence"]) => {
+            let presence = store.presence(unit, user)?;
+            output(json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "serverTime": crate::config::now_ms(),
+                "presence": presence,
+            }))
+        }
         ("PUT",["units",unit,"presence",client])=>output(store.set_presence(unit,user,client,json_body(&request.body)?)?),
         ("DELETE",["units",unit,"presence",client])=>{store.remove_presence(unit,user,client)?;Ok(Output::Empty)}
         ("GET",["units",unit,"jobs"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"jobs":store.jobs(unit,user,limit)?})),
@@ -107,6 +114,10 @@ fn route(store:&Store,request:Request)->Result<Output> {
         ("GET",["units",unit,"comments"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"comments":store.comments(unit,user)?})),
         ("POST",["units",unit,"comments"])=>output(store.write_comment(unit,user,json_body::<CommentWrite>(&request.body)?)?),
         ("GET",["units",unit,"embeddings"])=>output(json!({"protocolVersion":PROTOCOL_VERSION,"embeddings":store.embeddings(unit,user)?})),
+        ("GET", ["units", unit, "embedding-catalog"]) => output(json!({
+            "protocolVersion": PROTOCOL_VERSION, "embeddings": store.embedding_catalog(unit, user)?,
+        })),
+        ("GET", ["units", unit, "embeddings", embedding]) => output(store.embedding(unit, user, embedding)?),
         ("PUT",["units",unit,"embeddings",embedding])=>{let input:Embedding=json_body(&request.body)?;if input.embedding_id!=*embedding{return Err(ApiError::invalid("Embedding path and identity differ."));}output(store.set_embedding(unit,user,input)?)},
         ("DELETE",["units",unit,"embeddings",embedding])=>{store.remove_embedding(unit,user,embedding)?;Ok(Output::Empty)}
         _=>Err(ApiError::not_found()),

@@ -66,6 +66,16 @@ export function compilePivotLabelConditionFilter(value: PivotLabelConditionFilte
   }
 }
 
+export const PivotNumericFilterOperators = Object.freeze({ valueBetween: 57, valueEqual: 58, valueGreaterThan: 59,
+  valueGreaterThanOrEqual: 60, valueLessThan: 61, valueLessThanOrEqual: 62, valueNotBetween: 63, valueNotEqual: 64 } as const)
+export type PivotNumericFilterOperator = PivotFieldFilter['operator'] | typeof PivotNumericFilterOperators[keyof typeof PivotNumericFilterOperators]
+
+export function normalizePivotNumericFilterOperator(value: unknown): PivotFieldFilter['operator'] {
+  const entry = Object.entries(PivotNumericFilterOperators).find(([operator, code]) => value === operator || value === code)
+  if (!entry) throw new TypeError('Invalid pivot numeric filter operator')
+  return entry[0] as keyof typeof PivotNumericFilterOperators
+}
+
 export function normalizePivotValueFilter(value: PivotFieldFilter): PivotFieldFilter {
   if (!object(value) || Object.keys(value).some(key => !['operator', 'expected', 'expected2', 'valueFieldId'].includes(key))
     || !['valueGreaterThan', 'valueGreaterThanOrEqual', 'valueLessThan', 'valueLessThanOrEqual', 'valueEqual', 'valueNotEqual', 'valueBetween', 'valueNotBetween'].includes(value.operator)
@@ -73,6 +83,20 @@ export function normalizePivotValueFilter(value: PivotFieldFilter): PivotFieldFi
   if (!Number.isFinite(value.expected) || value.expected2 !== undefined && !Number.isFinite(value.expected2)
     || ['valueBetween', 'valueNotBetween'].includes(value.operator) && value.expected2 === undefined) throw new TypeError('Pivot value filter requires finite operands')
   return { ...value }
+}
+
+export function testPivotNumericFilter(value: number, filter: Pick<PivotFieldFilter, 'operator' | 'expected' | 'expected2'>): boolean {
+  const first = filter.expected, second = filter.expected2 ?? first
+  switch (filter.operator) {
+    case 'valueGreaterThan': return value > first
+    case 'valueGreaterThanOrEqual': return value >= first
+    case 'valueLessThan': return value < first
+    case 'valueLessThanOrEqual': return value <= first
+    case 'valueEqual': return value === first
+    case 'valueNotEqual': return value !== first
+    case 'valueBetween': return value >= Math.min(first, second) && value <= Math.max(first, second)
+    case 'valueNotBetween': return value < Math.min(first, second) || value > Math.max(first, second)
+  }
 }
 
 const scalar = (value: unknown): value is CellScalar => value === null || typeof value === 'string' || typeof value === 'boolean'

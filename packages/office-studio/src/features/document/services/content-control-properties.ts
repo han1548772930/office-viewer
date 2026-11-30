@@ -55,7 +55,11 @@ export function validateContentControlPropertyPatch(patch: ContentControlPatch, 
     validateStringFields(patch.repeatingSection, ['sectionTitle'])
     validateBooleanField(patch.repeatingSection, 'doNotAllowInsertDelete')
   }
-  if (patch.docPart) { validateStringFields(patch.docPart, ['gallery', 'category']); validateBooleanField(patch.docPart, 'unique') }
+  if (patch.docPart) {
+    validateStringFields(patch.docPart, ['gallery', 'category'])
+    validateBooleanField(patch.docPart, 'unique')
+    if (patch.docPart.nativeKind !== undefined && !['object', 'list'].includes(patch.docPart.nativeKind)) throw new RangeError('文档部件控件的原生类型无效。')
+  }
   if (patch.dataBinding) {
     validateStringFields(patch.dataBinding, ['prefixMappings', 'xpath', 'storeItemID', 'cachedResult'])
     validateBooleanField(patch.dataBinding, 'dirty')

@@ -21,6 +21,7 @@ import {
   type PivotTableOptions,
   type PivotTableSource,
   type PivotValuePosition,
+  type SpreadsheetCell,
   type SpreadsheetSheet,
   type WorkbookModel,
 } from '../../../domain/model'
@@ -32,15 +33,16 @@ import type { ITimelineDateCondition, ITimelineRange } from '../../../domain/tim
 import { compileTimelineSerialCondition, compileTimelineSerialRange, normalizeTimelineDateCondition, normalizeTimelineDateRange,
   timelineDateConditionToPivot } from '../../slicer/timeline-date-filter.ts'
 import { classifySheetNumberFormat, formatSheetValue } from '../../sheet-workbench/sheet-number-format'
-import { applyPivotShowDataAs, normalizePivotShowDataAs, pivotShowDataAsNumberFormat,
-  resolvePivotShowDataAsBaseField, type PivotShowDataAsScope } from './pivot-show-data-as.ts'
+import { applyPivotShowDataAs, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_BLANK_ITEM, pivotShowDataAsItemKey, pivotShowDataAsNumberFormat,
+  resolvePivotShowDataAsBaseField, type PivotShowDataAsBaseItemOption, type PivotShowDataAsScope } from './pivot-show-data-as.ts'
 import { assertPivotCollapseGroupingChange, equalPivotCollapseInfo, getPivotAxisState as pivotAxisState,
   normalizePivotCollapseInfo, pivotAxisField, pivotCategoryStepField, preparePivotCategoryLevel, preparePivotCollapse,
   projectPivotAxis, retainPivotCollapseInfo, type PivotAxisArea, type PivotAxisState } from './pivot-axis-state.ts'
 export { getPivotCollapse } from './pivot-axis-state.ts'
 import { clearPivotFieldFilterState, clearPivotReportFilterState, compilePivotDateFilter, compilePivotLabelConditionFilter,
   compilePivotRecordSelection, getPivotFieldFilterCategories, hasPivotMultipleFilters, normalizePivotDateFilter,
-  normalizePivotLabelConditionFilter, normalizePivotRecordSelection, normalizePivotValueFilter, pivotFilterSourceKey, replacePivotFilterCategory } from './pivot-filter-predicate.ts'
+  normalizePivotLabelConditionFilter, normalizePivotRecordSelection, normalizePivotValueFilter, pivotFilterSourceKey,
+  replacePivotFilterCategory, testPivotNumericFilter } from './pivot-filter-predicate.ts'
 export { getPivotFieldFilterCategories, hasPivotMultipleFilters } from './pivot-filter-predicate.ts'
 import { adjustPivotValuesIndexForFieldEdit, expandPivotValuesAxis, getPivotValuesLayout, normalizePivotValuesPosition,
   retainPivotValuesIndexAfterRemoval } from './pivot-values-position.ts'
@@ -88,6 +90,7 @@ export interface PivotCalculationResult {
   headerRows: number
   drillDownMap: Record<string, PivotDrillDownEntry>
   numberFormats: Record<string, string>
+  indentLevels: Record<string, number>
   rowAxis: PivotAxisOutputEntry[]
   columnAxis: PivotAxisOutputEntry[]
 }
@@ -124,6 +127,7 @@ interface OutputRow {
   total: boolean
   subtotalLevel?: number
   collapsedLevel?: number
+  parentHeaderLevel?: number
 }
 
 interface OutputColumn {
@@ -168,6 +172,7 @@ export function createDetachedPivotReport(workbook: WorkbookModel, sourceInput: 
   const host = workbook.sheets.find(sheet => sheet.id === anchorInput.subUnitId)
   if (!host || anchorInput.unitId !== workbook.id) throw new Error('Pivot anchor worksheet does not belong to the workbook')
   validateIndex(anchorInput.row, 'anchor row'); validateIndex(anchorInput.col, 'anchor column')
+  if (anchorInput.row >= 1_048_576 || anchorInput.col >= 16_384) throw new RangeError('Pivot anchor exceeds worksheet bounds')
   if (typeof id !== 'string' || !id.trim()) throw new TypeError('Invalid pivot report ID')
   return { id, source, ...(source.pivotCacheId ? { pivotCacheId: source.pivotCacheId } : {}),
     anchor: { ...anchorInput }, fields: [], options: defaultOptions(), revision: 0 }
@@ -215,6 +220,88 @@ export function getPivotSourceFields(workbook: WorkbookModel, pivot: PivotTableM
   return result
 }
 
+/** Rebind each report instance to the matching source header, preserving duplicate measures and IDs. */
+export function updatePivotSourceRange(workbook: WorkbookModel, pivot: PivotTableModel, input: PivotTableSourceInput): void {
+  const next = createDetachedPivotReport(workbook, input, pivot.anchor, pivot.id)
+  const oldSource = pivot.source, range = next.source.range
+  if (oldSource.subUnitId === next.source.subUnitId && oldSource.range.startRow === range.startRow
+    && oldSource.range.endRow === range.endRow && oldSource.range.startCol === range.startCol
+    && oldSource.range.endCol === range.endCol && (next.pivotCacheId === undefined || next.pivotCacheId === pivot.pivotCacheId)) return
+
+  const previous = pivot.fields
+  if (next.pivotCacheId === (pivot.pivotCacheId ?? oldSource.pivotCacheId)) {
+    delete next.pivotCacheId
+    delete next.source.pivotCacheId
+  }
+  const cache = workbook.pivotCaches?.find(item => item.id === next.pivotCacheId)
+  if (cache && (cache.source.subUnitId !== next.source.subUnitId
+    || cache.source.range.startRow !== range.startRow || cache.source.range.endRow !== range.endRow
+    || cache.source.range.startCol !== range.startCol || cache.source.range.endCol !== range.endCol)) {
+    throw new Error('Pivot cache belongs to another source range')
+  }
+  ensureNoOutputConflict(workbook, next, pivot.outputRange ?? anchorRange(pivot.anchor), targetSheet(workbook, pivot), pivot.generatedCellKeys)
+  const oldFields = getPivotSourceFields(workbook, pivot), newFields = getPivotSourceFields(workbook, next)
+  const matches = new Map<number, PivotSourceFieldInfo>(), available = new Map<number, PivotSourceFieldInfo>()
+  for (const field of newFields) available.set(field.sourceColumn, field)
+  if (oldSource.subUnitId === next.source.subUnitId) {
+    for (const field of oldFields) {
+      const match = available.get(field.sourceColumn)
+      if (match?.fieldName !== field.fieldName) continue
+      matches.set(field.sourceColumn, match)
+      available.delete(match.sourceColumn)
+    }
+  }
+  const byName = new Map<string, PivotSourceFieldInfo[]>()
+  for (const field of available.values()) {
+    const group = byName.get(field.fieldName) ?? []
+    group.push(field)
+    byName.set(field.fieldName, group)
+  }
+  for (const old of oldFields) {
+    if (matches.has(old.sourceColumn)) continue
+    const match = byName.get(old.fieldName)?.shift()
+    if (match) matches.set(old.sourceColumn, match)
+  }
+  pivot.source = next.source
+  if (next.pivotCacheId) pivot.pivotCacheId = next.pivotCacheId
+  else delete pivot.pivotCacheId
+  pivot.fields = previous.flatMap(field => {
+    const match = matches.get(field.sourceColumn)
+    return match ? [{ ...field, sourceColumn: match.sourceColumn, sourceFieldId: match.fieldId, name: match.fieldName }] : []
+  })
+  const retained = new Set(pivot.fields.map(field => field.id))
+  for (const field of pivot.fields) {
+    if (field.valueFilter && !retained.has(field.valueFilter.valueFieldId)) delete field.valueFilter
+    if (field.showDataAs?.baseFieldId && !retained.has(field.showDataAs.baseFieldId)) delete field.showDataAs
+  }
+  reindexFields(pivot)
+  retainPivotValuesIndexAfterRemoval(pivot, previous)
+  publishPivotCollapseInfo(pivot, retainPivotCollapseInfo(pivot, pivot.collapseInfo))
+  refreshPivotTable(workbook, pivot)
+}
+
+export function movePivotTable(workbook: WorkbookModel, pivot: PivotTableModel, anchor: PivotTableAnchorInput): void {
+  if (anchor.unitId !== workbook.id) throw new Error('Pivot target worksheet does not belong to the workbook')
+  validateIndex(anchor.row, 'anchor row')
+  validateIndex(anchor.col, 'anchor column')
+  if (anchor.row >= 1_048_576 || anchor.col >= 16_384) throw new RangeError('Pivot anchor exceeds worksheet bounds')
+  if (pivot.anchor.subUnitId === anchor.subUnitId && pivot.anchor.row === anchor.row && pivot.anchor.col === anchor.col) return
+  const oldTarget = targetSheet(workbook, pivot)
+  const sameSheet = pivot.anchor.subUnitId === anchor.subUnitId
+  const next = { ...pivot, anchor }
+  ensureNoOutputConflict(workbook, next, anchorRange(anchor), targetSheet(workbook, next), sameSheet ? pivot.generatedCellKeys : [])
+  if (!sameSheet) {
+    removeGeneratedCells(oldTarget, pivot)
+    pivot.generatedCellKeys = []
+  }
+  pivot.anchor = { ...anchor }
+  refreshPivotTable(workbook, pivot)
+}
+
+function anchorRange(anchor: PivotTableAnchorInput): CellRange {
+  return { startRow: anchor.row, endRow: anchor.row, startCol: anchor.col, endCol: anchor.col }
+}
+
 /** Source-order distinct raw values; grouping and report filters do not change this list. */
 export function getPivotSourceFieldItems(workbook: WorkbookModel, pivot: PivotTableModel, sourceFieldId: string): CellScalar[] {
   const info = resolveField(workbook, pivot, sourceFieldId), sheet = sourceSheet(workbook, pivot)
@@ -230,13 +317,13 @@ export function setPivotField(
   area: PivotFieldArea,
   position?: number,
   mode: PivotRefreshMode = 'worksheet',
-  instanceId?: string,
+  instanceId?: string | null,
 ): void {
-  if (!['row', 'column', 'filter', 'value'].includes(area)) throw new TypeError('Invalid pivot field area')
+  if (!['row', 'column', 'filter', 'value', 'hidden'].includes(area)) throw new TypeError('Invalid pivot field area')
   const info = resolveField(workbook, pivot, fieldIdOrIndex)
-  const existing = instanceId === undefined
-    ? pivot.fields.find((field) => field.sourceFieldId === info.fieldId || field.sourceColumn === info.sourceColumn)
-    : requirePivotField(pivot, instanceId)
+  const matchingSource = (field: PivotFieldModel) => field.sourceFieldId === info.fieldId || field.sourceColumn === info.sourceColumn
+  const existing = typeof instanceId === 'string' ? requirePivotField(pivot, instanceId)
+    : pivot.fields.find(field => matchingSource(field) && (instanceId !== null || area !== 'value' && field.area === area))
   if (existing && existing.sourceColumn !== info.sourceColumn) throw new Error('Pivot field instance belongs to another source column')
   if (existing?.area === 'value' && area !== 'value' && pivot.fields.some(field => field.valueFilter?.valueFieldId === existing.id)) {
     throw new Error('A value field used by a surviving value filter cannot leave the value area')
@@ -299,6 +386,20 @@ export function removePivotFields(workbook: WorkbookModel, pivot: PivotTableMode
   refreshPivotTable(workbook, pivot, mode)
 }
 
+export function movePivotField(workbook: WorkbookModel, pivot: PivotTableModel, instanceId: string, area: PivotFieldArea, index: number): void {
+  const field = requirePivotField(pivot, instanceId)
+  setPivotField(workbook, pivot, field.sourceFieldId ?? field.sourceColumn - pivot.source.range.startCol, area, index, 'worksheet', instanceId)
+}
+
+export function resetPivotFields(workbook: WorkbookModel, pivot: PivotTableModel, area?: PivotFieldArea, mode: PivotRefreshMode = 'worksheet'): void {
+  const removed = new Set(pivot.fields.filter(field => area === undefined || field.area === area).map(field => field.id))
+  for (const field of pivot.fields) {
+    if (field.valueFilter && removed.has(field.valueFilter.valueFieldId)) delete field.valueFilter
+    if (field.showDataAs?.baseFieldId && removed.has(field.showDataAs.baseFieldId)) delete field.showDataAs
+  }
+  removePivotFields(workbook, pivot, [...removed], mode)
+}
+
 export function setPivotOptions(workbook: WorkbookModel, pivot: PivotTableModel, options: Partial<PivotTableOptions>, mode: PivotRefreshMode = 'worksheet'): void {
   if (options.valuePosition !== undefined || options.valueIndex !== undefined) {
     normalizePivotValuesPosition(options.valuePosition === undefined ? pivot.options.valuePosition : options.valuePosition,
@@ -307,8 +408,9 @@ export function setPivotOptions(workbook: WorkbookModel, pivot: PivotTableModel,
   for (const key of ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'allowMultipleFilters'] as const) {
     if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new TypeError(`Invalid pivot option: ${key}`)
   }
+  if (options.layout !== undefined && !['compact', 'outline', 'tabular'].includes(options.layout)) throw new TypeError('Invalid pivot table layout')
   const next = { ...pivot.options }
-  for (const key of ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'valuePosition', 'valueIndex', 'allowMultipleFilters'] as const) {
+  for (const key of ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'valuePosition', 'valueIndex', 'allowMultipleFilters', 'layout'] as const) {
     if (key === 'allowMultipleFilters' && options[key] === false && next[key] === undefined) continue
     if (key === 'valueIndex' && options[key] === -1) { delete next.valueIndex; continue }
     if (options[key] !== undefined) Object.assign(next, { [key]: options[key] })
@@ -346,7 +448,8 @@ export function setPivotFieldSetting(
   if (hasShowDataAs) {
     if (!showDataAs) delete field.showDataAs
     else if (!field.showDataAs || field.showDataAs.type !== showDataAs.type || field.showDataAs.baseFieldId !== showDataAs.baseFieldId
-      || field.showDataAs.baseItem !== showDataAs.baseItem || field.showDataAs.baseItemType !== showDataAs.baseItemType) field.showDataAs = showDataAs
+      || field.showDataAs.baseItem !== showDataAs.baseItem || field.showDataAs.baseItemType !== showDataAs.baseItemType
+      || !Object.is(field.showDataAs.baseItemValue, showDataAs.baseItemValue)) field.showDataAs = showDataAs
   }
   if (JSON.stringify(field) !== before) refreshPivotTable(workbook, pivot, mode)
 }
@@ -372,7 +475,22 @@ export function getPivotGroupedFieldItems(workbook: WorkbookModel, pivot: PivotT
 /** Grouped, real source members for the Show Values As base-item picker. */
 export function getPivotShowDataAsBaseItems(workbook: WorkbookModel, pivot: PivotTableModel, fieldId: string): string[] {
   const field = resolvePivotShowDataAsBaseField(pivot, fieldId)
-  return [...new Set(showDataAsBaseItems(workbook, pivot, field).map(value => String(value ?? '')))]
+  return [...new Set(showDataAsBaseItems(workbook, pivot, field).map(pivotShowDataAsItemKey))]
+}
+
+/** Uses the canonical base key even when the display label uses number or date formatting. */
+export function getPivotShowDataAsBaseItemOptions(workbook: WorkbookModel, pivot: PivotTableModel, fieldId: string): PivotShowDataAsBaseItemOption[] {
+  const field = resolvePivotShowDataAsBaseField(pivot, fieldId), sheet = sourceSheet(workbook, pivot)
+  const items = new Map<string, string>()
+  for (let row = pivot.source.range.startRow + 1; row <= pivot.source.range.endRow; row++) {
+    const cell = sheet.cells[`${row}:${field.sourceColumn}`]
+    const item = groupedLabel(field, cell?.value ?? null, workbook.date1904), key = pivotShowDataAsItemKey(item)
+    const label = key === PIVOT_SHOW_DATA_AS_BLANK_ITEM ? '（空白）' : typeof item === 'number'
+      ? formatSheetValue(item, cell?.style.numberFormat ?? 'General', workbook.date1904) ?? key : key
+    const previous = items.get(key)
+    items.set(key, previous === undefined || previous === label ? label : key)
+  }
+  return [...items].map(([value, label]) => ({ value, label }))
 }
 
 export function getPivotCollapseItems(workbook: WorkbookModel, pivot: PivotTableModel, fieldId: string): string[] {
@@ -391,6 +509,30 @@ export function setPivotCollapse(workbook: WorkbookModel, pivot: PivotTableModel
   const field = pivotAxisField(pivot, fieldId, true)
   const next = preparePivotCollapse(pivot, field.id, collapse, item, item === undefined ? [] : showDataAsBaseItems(workbook, pivot, field))
   if (publishPivotCollapseInfo(pivot, next, true)) refreshPivotTable(workbook, pivot, mode)
+}
+
+export function setPivotCellCollapse(workbook: WorkbookModel, pivot: PivotTableModel, row: number, col: number, collapse: boolean): void {
+  validateIndex(row, 'pivot worksheet row')
+  validateIndex(col, 'pivot worksheet column')
+  if (!pivot.outputRange || !contains(pivot.outputRange, row, col)) throw new RangeError('Cell is outside the pivot report')
+  const rowOffset = row - pivot.outputRange.startRow, colOffset = col - pivot.outputRange.startCol
+  const axes = pivot.axisOutput ?? calculatePivotReport(workbook, pivot)
+  const valueLayout = getPivotValuesLayout(pivot)
+  const rowItem = axes.rowAxis.find(item => item.index === rowOffset)
+  const columnItem = axes.columnAxis.find(item => item.index === colOffset)
+  const fieldAt = (index: number, area: PivotAxisArea) => {
+    if (area !== valueLayout.area) return index
+    return index === valueLayout.index ? -1 : index - Number(index > valueLayout.index)
+  }
+  const area = rowItem && !columnItem ? 'row' : columnItem && !rowItem ? 'column' : undefined
+  const item = area === 'row' ? rowItem : columnItem
+  const compactLabels = pivot.options.layout === 'compact' && area === 'row'
+  const compactLabelColumn = Number(valueLayout.area === 'row' && valueLayout.index === 0)
+  const field = compactLabels
+    ? (colOffset === compactLabelColumn ? pivot.fields.find(candidate => candidate.id === item?.fieldId) : undefined)
+    : area && sortedFields(pivot, area)[fieldAt(area === 'row' ? colOffset : rowOffset, area)]
+  if (!item || !field || !Object.hasOwn(item.fieldFilters, field.id)) throw new RangeError('Cell does not contain a collapsible pivot member')
+  setPivotCollapse(workbook, pivot, field.id, collapse, String(item.fieldFilters[field.id] ?? ''))
 }
 
 /** Full configuration can atomically reset or remap the hierarchy alongside new fields/grouping. */
@@ -801,6 +943,10 @@ export function renderPivotTable(workbook: WorkbookModel, pivot: PivotTableModel
       cell.style = { ...defaultCellStyle(), font: { ...defaultCellStyle().font, bold: row < result.headerRows } }
       const numberFormat = result.numberFormats[`${row}:${col}`]
       if (numberFormat) cell.style.numberFormat = numberFormat
+      const indent = result.indentLevels[`${row}:${col}`]
+      if (indent) cell.style.indent = indent
+      cell.authoredStyle = { ...(row < result.headerRows ? { font: { bold: true } } : {}),
+        ...(numberFormat ? { numberFormat } : {}), ...(indent ? { indent } : {}) }
       cell.display = formatSheetValue(cell.value, cell.style.numberFormat, workbook.date1904) ?? cell.display
       cell.metadata = { pivotTableId: pivot.id, pivotGenerated: true }
       target.cells[key] = cell
@@ -846,12 +992,41 @@ export function pivotDrillDown(
   validateIndex(col, 'pivot column offset')
   const map = (pivot as PivotTableModelWithDrillDown).drillDownMap ?? {}
   const entry = map[`${row}:${col}`] ?? map[`${pivot.anchor.row + row}:${pivot.anchor.col + col}`]
+  return { headers: getPivotSourceFields(workbook, pivot).map(field => field.fieldName),
+    rows: pivotDetailRecords(workbook, pivot, entry).map(record => record.values) }
+}
+
+function pivotDetailRecords(workbook: WorkbookModel, pivot: PivotTableModel, entry: PivotDrillDownEntry | undefined): SourceRecord[] {
   if (!entry) throw new RangeError('The selected pivot cell does not contain drill-down detail')
+  const records = filteredSourceRecords(readSourceRecords(sourceSheet(workbook, pivot), pivot), pivot, workbook)
+  return records.filter(record => matchesFilters(record, pivot, entry.fieldFilters, entry.fieldMembers))
+}
+
+export function pivotDrillDownSheetCells(workbook: WorkbookModel, pivot: PivotTableModel, row: number, col: number): Record<string, SpreadsheetCell> {
+  validateIndex(row, 'pivot worksheet row')
+  validateIndex(col, 'pivot worksheet column')
+  const output = pivot.outputRange
+  if (!output || !contains(output, row, col)) throw new RangeError('Cell is outside the pivot report')
+  const records = pivotDetailRecords(workbook, pivot, pivot.drillDownMap?.[`${row - output.startRow}:${col - output.startCol}`])
+  if (!records.length) throw new RangeError('The selected pivot cell has no source records')
+  const cells: Record<string, SpreadsheetCell> = {}
   const source = sourceSheet(workbook, pivot)
-  const fields = getPivotSourceFields(workbook, pivot)
-  const records = filteredSourceRecords(readSourceRecords(source, pivot), pivot, workbook)
-  const filtered = records.filter((record) => matchesFilters(record, pivot, entry.fieldFilters, entry.fieldMembers))
-  return { headers: fields.map((field) => field.fieldName), rows: filtered.map((record) => record.values) }
+  getPivotSourceFields(workbook, pivot).forEach((field, columnIndex) => {
+    cells[`0:${columnIndex}`] = createCell(0, columnIndex, field.fieldName)
+  })
+  records.forEach((record, index) => record.values.forEach((value, column) => {
+    const row = index + 1
+    const original = source.cells[`${record.row}:${pivot.source.range.startCol + column}`]
+    const cell = createCell(row, column, value)
+    if (original) {
+      cell.style.numberFormat = original.style.numberFormat
+      cell.authoredStyle = { numberFormat: original.style.numberFormat }
+      cell.display = formatSheetValue(value, cell.style.numberFormat, workbook.date1904) ?? cell.display
+      cell.dataType = (original.formula ? original.cachedDataType : original.dataType) ?? cell.dataType
+    }
+    cells[`${row}:${column}`] = cell
+  }))
+  return cells
 }
 
 export function pivotFieldIds(pivot: PivotTableModel, area: PivotFieldArea): string[] {
@@ -869,20 +1044,24 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   const rows = sortedFields(pivot, 'row')
   const columns = sortedFields(pivot, 'column')
   const values = sortedFields(pivot, 'value')
-  if (!values.length) return { values: [], headerRows: 0, drillDownMap: {}, numberFormats: {}, rowAxis: [], columnAxis: [] }
+  if (!values.length) return { values: [], headerRows: 0, drillDownMap: {}, numberFormats: {}, indentLevels: {}, rowAxis: [], columnAxis: [] }
   const allRecords = readSourceRecords(sourceSheet(workbook, pivot), pivot)
   const records = filteredSourceRecords(allRecords, pivot, workbook)
 
   const rowGroups = groupsFor(records, rows, pivot, workbook.date1904)
   const colGroups = groupsFor(records, columns, pivot, workbook.date1904)
   const aggregateCache = new Map<string, CellScalar>()
-  const aggregateScope = (field: PivotFieldModel, filters: PivotShowDataAsScope): CellScalar => {
-    const cacheKey = JSON.stringify([field.id, Object.entries(filters).sort(([a], [b]) => a.localeCompare(b))])
+  const aggregateScope = (field: PivotFieldModel, filters: PivotShowDataAsScope, peers?: { fieldId: string; items: readonly CellScalar[] }): CellScalar => {
+    const entries = Object.entries(filters).filter(([id]) => id !== peers?.fieldId).sort(([a], [b]) => a.localeCompare(b))
+    const cacheKey = JSON.stringify([field.id, entries, peers])
     if (aggregateCache.has(cacheKey)) return aggregateCache.get(cacheKey)!
-    const matching = records.filter(record => Object.entries(filters).every(([id, label]) => {
-      const dimension = byId.get(id)
-      return Boolean(dimension && Object.is(groupedLabel(dimension, record.values[dimension.sourceColumn - pivot.source.range.startCol] ?? null, workbook.date1904), label))
-    }))
+    const dimensions = entries.map(([id, label]) => ({ dimension: byId.get(id)!, label }))
+    const peerDimension = peers ? byId.get(peers.fieldId) : undefined
+    const peerItems = peers && new Set(peers.items)
+    const labelOf = (record: SourceRecord, dimension: PivotFieldModel) => groupedLabel(dimension,
+      record.values[dimension.sourceColumn - pivot.source.range.startCol] ?? null, workbook.date1904)
+    const matching = records.filter(record => dimensions.every(({ dimension, label }) => dimension && Object.is(labelOf(record, dimension), label))
+      && (!peers || peerDimension && peerItems!.has(labelOf(record, peerDimension))))
     const aggregate = aggregateValue(matching, field, pivot)
     aggregateCache.set(cacheKey, aggregate)
     return aggregate
@@ -896,8 +1075,10 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
     return [...new Set(peers.map(group => group.values[index] ?? null))]
   }
   const valuesLayout = getPivotValuesLayout(pivot), valueRows = valuesLayout.area === 'row', valueIndex = valuesLayout.index
+  const compact = pivot.options.layout === 'compact' && rows.length > 0
+  const subtotalAtTop = compact || pivot.options.layout === 'outline'
   const emptyGroup = (): Group => ({ values: [], key: '[]', memberValues: {} })
-  const rowAxis = rows.length ? projectPivotAxis(rowGroups, rows, collapseInfo, pivot.options.showRowSubtotals) : [{ group: emptyGroup() }]
+  const rowAxis = rows.length ? projectPivotAxis(rowGroups, rows, collapseInfo, pivot.options.showRowSubtotals, subtotalAtTop, compact) : [{ group: emptyGroup() }]
   const colAxis = columns.length ? projectPivotAxis(colGroups, columns, collapseInfo, pivot.options.showColSubtotals) : [{ group: emptyGroup() }]
   const rowScopes: OutputRow[] = rowAxis.map(entry => ({ ...entry, total: false }))
   if (pivot.options.showRowGrandTotal && rows.length) rowScopes.push({ group: null, total: true })
@@ -907,17 +1088,21 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
   const outputColumns: OutputColumn[] = valueRows ? colScopes : expandPivotValuesAxis(colScopes, values, valueIndex)
 
   const headerRows = Math.max(1, columns.length + (valueRows ? 0 : 1))
-  const width = rows.length + (valueRows ? 1 : 0) + outputColumns.length
+  const rowHeaderCount = (compact ? 1 : rows.length) + Number(valueRows)
+  const width = rowHeaderCount + outputColumns.length
   // Allocate both the header and detail rows before populating the sparse output.
   // Pivot output is a rectangular range even when a field has no matching records.
   const matrix: CellScalar[][] = Array.from({ length: headerRows + outputRows.length }, () => Array.from({ length: width }, () => null))
   const drillDownMap: Record<string, PivotDrillDownEntry> = {}
   const numberFormats: Record<string, string> = {}
-  const rowHeaderCount = rows.length + (valueRows ? 1 : 0)
+  const indentLevels: Record<string, number> = {}
+  const compactLabelColumn = Number(valueRows && valueIndex === 0)
+  const valueColumn = compact ? 1 - compactLabelColumn : valueIndex
   const rowLabelColumn = (index: number): number => index + (valueRows && index >= valueIndex ? 1 : 0)
   const columnLabelRow = (level: number): number => level + (!valueRows && level >= valueIndex ? 1 : 0)
-  rows.forEach((field, index) => { matrix[headerRows - 1]![rowLabelColumn(index)] = field.displayName ?? field.name })
-  if (valueRows) matrix[headerRows - 1]![valueIndex] = 'Values'
+  if (compact) matrix[headerRows - 1]![compactLabelColumn] = 'Row Labels'
+  else rows.forEach((field, index) => { matrix[headerRows - 1]![rowLabelColumn(index)] = field.displayName ?? field.name })
+  if (valueRows) matrix[headerRows - 1]![valueColumn] = 'Values'
   for (let colIndex = 0; colIndex < outputColumns.length; colIndex++) {
     const outputColumn = outputColumns[colIndex]!
     const targetColumn = rowHeaderCount + colIndex
@@ -950,7 +1135,12 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
       rowFieldFilters[field.id] = outputRow.group!.values[index] ?? null
       rowFieldMembers[field.id] = outputRow.group!.memberValues[field.id] ?? [outputRow.group!.values[index] ?? null]
     })
-    rows.forEach((_field, index) => {
+    if (compact) {
+      const depth = (outputRow.group?.values.length ?? 0) - 1
+      matrix[targetRow]![compactLabelColumn] = outputRow.total ? 'Grand total' : outputRow.group?.values[depth] ?? null
+      if (depth > 0) indentLevels[`${targetRow}:${compactLabelColumn}`] = depth
+      if (outputRow.parentHeaderLevel !== undefined) continue
+    } else rows.forEach((_field, index) => {
       const value = outputRow.group?.values[index] ?? null
       const previous = outputRows[rowIndex - 1]
       const targetLabelColumn = rowLabelColumn(index)
@@ -964,7 +1154,7 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
     })
     if (outputRow.valueFieldId && valueRows) {
       const valueField = byId.get(outputRow.valueFieldId)!
-      matrix[targetRow]![valueIndex] = valueField.displayName ?? valueField.name
+      matrix[targetRow]![valueColumn] = valueField.displayName ?? valueField.name
     }
     for (let colIndex = 0; colIndex < outputColumns.length; colIndex++) {
       const outputColumn = outputColumns[colIndex]!
@@ -982,13 +1172,13 @@ function buildPivotOutput(workbook: WorkbookModel, pivot: PivotTableModel): Pivo
       const aggregate = aggregateScope(valueField, groupFilter)
       const cellColumn = rowHeaderCount + colIndex
       matrix[targetRow]![cellColumn] = applyPivotShowDataAs(valueField.showDataAs, { value: aggregate, rowFields: rows, columnFields: columns,
-        rowFilters: rowFieldFilters, columnFilters: colFieldFilters, aggregate: filters => aggregateScope(valueField, filters), baseItems })
+        rowFilters: rowFieldFilters, columnFilters: colFieldFilters, aggregate: (filters, peers) => aggregateScope(valueField, filters, peers), baseItems })
       const numberFormat = valueField.format ?? pivotShowDataAsNumberFormat(valueField.showDataAs)
       if (numberFormat) numberFormats[`${targetRow}:${cellColumn}`] = numberFormat
       drillDownMap[`${targetRow}:${cellColumn}`] = { fieldFilters: groupFilter, fieldMembers: groupMembers, valueFieldId }
     }
   }
-  return { values: matrix, headerRows, drillDownMap, numberFormats,
+  return { values: matrix, headerRows, drillDownMap, numberFormats, indentLevels,
     rowAxis: outputRows.map((entry, index) => pivotAxisOutputEntry(entry, rows, headerRows + index)),
     columnAxis: outputColumns.map((entry, index) => pivotAxisOutputEntry(entry, columns, rowHeaderCount + index)) }
 }
@@ -999,7 +1189,8 @@ function pivotAxisOutputEntry(entry: OutputRow | OutputColumn, fields: readonly 
   const fieldMembers = Object.fromEntries(included.map((field, level) => [field.id, [...(entry.group!.memberValues[field.id] ?? [labels[level] ?? null])]]))
   const fieldId = fields[labels.length - 1]?.id
   return { index, kind: entry.total ? 'grand-total' : entry.collapsedLevel !== undefined ? 'collapsed'
-    : entry.subtotalLevel !== undefined ? 'subtotal' : 'detail', level: labels.length - 1, labels, fieldFilters, fieldMembers,
+    : entry.subtotalLevel !== undefined ? 'subtotal' : 'parentHeaderLevel' in entry && entry.parentHeaderLevel !== undefined ? 'header' : 'detail',
+    level: labels.length - 1, labels, fieldFilters, fieldMembers,
     ...(fieldId ? { fieldId } : {}), ...(entry.valueFieldId ? { valueFieldId: entry.valueFieldId } : {}) }
 }
 
@@ -1040,21 +1231,8 @@ function applyValueFilters(records: SourceRecord[], dimensionFields: PivotFieldM
     const label = groupedLabel(field, record.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904)
     const matching = records.filter(candidate => Object.is(groupedLabel(field, candidate.values[field.sourceColumn - pivot.source.range.startCol] ?? null, date1904), label))
     const value = aggregateValue(matching, valueField, pivot)
-    return typeof value === 'number' && testFilter(value, filter)
+    return typeof value === 'number' && testPivotNumericFilter(value, filter)
   }))
-}
-
-function testFilter(value: number, filter: PivotFieldFilter): boolean {
-  switch (filter.operator) {
-    case 'valueGreaterThan': return value > filter.expected
-    case 'valueGreaterThanOrEqual': return value >= filter.expected
-    case 'valueLessThan': return value < filter.expected
-    case 'valueLessThanOrEqual': return value <= filter.expected
-    case 'valueEqual': return value === filter.expected
-    case 'valueNotEqual': return value !== filter.expected
-    case 'valueBetween': return value >= Math.min(filter.expected, filter.expected2 ?? filter.expected) && value <= Math.max(filter.expected, filter.expected2 ?? filter.expected)
-    case 'valueNotBetween': return value < Math.min(filter.expected, filter.expected2 ?? filter.expected) || value > Math.max(filter.expected, filter.expected2 ?? filter.expected)
-  }
 }
 
 function groupsFor(records: SourceRecord[], fields: PivotFieldModel[], pivot: PivotTableModel, date1904: boolean): Group[] {
@@ -1130,9 +1308,9 @@ function readSourceRecords(sheet: SpreadsheetSheet, pivot: PivotTableModel): Sou
 
 function resolveField(workbook: WorkbookModel, pivot: PivotTableModel, value: string | number): PivotSourceFieldInfo {
   const fields = getPivotSourceFields(workbook, pivot)
-  const normalized = String(value)
-  const field = fields.find((candidate) => candidate.fieldId === normalized)
-  if (!field) throw new Error(`Pivot source field not found: ${normalized}`)
+  if (typeof value === 'number') validateIndex(value, 'pivot source field index')
+  const field = typeof value === 'number' ? fields[value] : fields.find(candidate => candidate.fieldId === value)
+  if (!field) throw new Error(`Pivot source field not found: ${value}`)
   return field
 }
 
@@ -1164,9 +1342,11 @@ function removeGeneratedCells(sheet: SpreadsheetSheet, pivot: PivotTableModel): 
   }
 }
 
-function ensureNoOutputConflict(workbook: WorkbookModel, pivot: PivotTableModel, range: CellRange, target: SpreadsheetSheet): void {
+function ensureNoOutputConflict(workbook: WorkbookModel, pivot: PivotTableModel, range: CellRange, target: SpreadsheetSheet,
+  generatedKeys = pivot.generatedCellKeys): void {
+  if (range.endRow >= 1_048_576 || range.endCol >= 16_384) throw new RangeError('Pivot output exceeds worksheet bounds')
   if (pivot.source.subUnitId === pivot.anchor.subUnitId && overlaps(range, pivot.source.range)) throw new PivotOutputConflictError('Pivot output cannot overlap its source range')
-  const allowed = new Set(pivot.generatedCellKeys ?? [])
+  const allowed = new Set(generatedKeys ?? [])
   for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
     const key = `${row}:${col}`
     const existing = target.cells[key]
@@ -1205,7 +1385,7 @@ function requirePivotField(pivot: PivotTableModel, id: string): PivotFieldModel 
 }
 
 function reindexFields(pivot: PivotTableModel): void {
-  for (const area of ['filter', 'row', 'column', 'value'] as const) areaFields(pivot, area).forEach((field, index) => { field.position = index })
+  for (const area of ['filter', 'row', 'column', 'value', 'hidden'] as const) areaFields(pivot, area).forEach((field, index) => { field.position = index })
 }
 
 function normalizePosition(position: number | undefined, length: number): number {

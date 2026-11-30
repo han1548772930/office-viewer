@@ -403,7 +403,7 @@ export type SheetRangeProtectionDraft = Omit<SheetRangeProtectionRule, 'id' | 'p
   ownerUserId?: string
 }
 
-export type PivotFieldArea = 'filter' | 'row' | 'column' | 'value'
+export type PivotFieldArea = 'filter' | 'row' | 'column' | 'value' | 'hidden'
 export type PivotAggregation = 'average' | 'count' | 'countNums' | 'max' | 'min' | 'product' | 'stdDev' | 'stdDevp' | 'sum' | 'var' | 'varp'
 export type PivotSortDirection = 'ascending' | 'descending'
 export type PivotDateGroupType = 'year' | 'quarter' | 'month' | 'day'
@@ -421,6 +421,8 @@ export interface PivotShowDataAsInfo {
   /** Grouped member key; empty for rules that do not select a concrete member. */
   baseItem: string
   baseItemType?: PivotShowDataAsBaseItemType
+  /** A native cache index can refer to one scalar within a shared display label. */
+  baseItemValue?: CellScalar
 }
 export interface PivotNumberGroup { start: number; end: number; interval: number }
 export interface PivotManualGroup { name: string; members: CellScalar[] }
@@ -510,6 +512,7 @@ export interface PivotFieldModel {
 }
 
 export type PivotValuePosition = 'none' | 'row' | 'column'
+export type PivotTableLayout = 'compact' | 'outline' | 'tabular'
 
 export interface PivotTableOptions {
   repeatRowLabels: boolean
@@ -520,6 +523,7 @@ export interface PivotTableOptions {
   valuePosition: PivotValuePosition
   /** Zero-based ΣValues gap in its dimension axis; omitted/-1 chooses the current tail. */
   valueIndex?: number
+  layout?: PivotTableLayout
   /** Filter categories are exclusive per canonical source unless explicitly enabled. */
   allowMultipleFilters?: boolean
 }
@@ -530,7 +534,7 @@ export type PivotCollapseInfo = Record<string, PivotCollapseState>
 export interface PivotAxisOutputEntry {
   /** Absolute row/column index within the output matrix, including its headers. */
   index: number
-  kind: 'detail' | 'collapsed' | 'subtotal' | 'grand-total'
+  kind: 'detail' | 'header' | 'collapsed' | 'subtotal' | 'grand-total'
   fieldId?: string
   /** Zero-based field depth; -1 for a grand total or an empty dimension axis. */
   level: number
@@ -1362,6 +1366,17 @@ export type DocumentContentControlType =
   | 'repeatingSectionItem'
   | 'docPartObj'
 
+/** An editable projection of a reusable Word glossary entry. */
+export interface DocumentGlossaryEntry {
+  id: string
+  nativeIndex?: number
+  name: string
+  gallery?: string
+  category?: string
+  description?: string
+  blocks: DocumentBlock[]
+}
+
 export type DocumentContentControlPlacement = 'inline' | 'block' | 'table' | 'row' | 'cell' | 'header' | 'footer'
 
 export interface DocumentContentControlListItem {
@@ -1425,7 +1440,7 @@ export interface DocumentContentControl {
   tableRowRange?: { tableId: string; rowIds: string[] }
   /** Block SDTs own complete, ordered contiguous blocks in one body/story/cell container. */
   blockRange?: { blockIds: string[] }
-  docPart?: { gallery?: string; category?: string; unique?: boolean }
+  docPart?: { gallery?: string; category?: string; unique?: boolean; nativeKind?: 'object' | 'list' }
   dataBinding?: { prefixMappings?: string; xpath?: string; storeItemID?: string; cachedResult?: string; dirty?: boolean }
   rawSdtPr?: string
   rawSdtEndPr?: string

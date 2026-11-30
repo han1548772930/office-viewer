@@ -246,6 +246,49 @@ test('function categories insert batch totals in one reversible history action a
   await expect.poll(async () => (await cell(page, '4:1'))?.value).toBe(100)
 })
 
+test('calculation options validates the iteration draft and saves one reversible workbook change', async ({ page }) => {
+  await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
+  await click(page, '计算选项')
+  const dialog = page.getByRole('dialog', { name: '计算选项', exact: true })
+  const toggle = dialog.getByRole('checkbox', { name: '启用迭代计算', exact: true })
+  const count = dialog.getByRole('spinbutton', { name: '最大迭代次数', exact: true })
+  const change = dialog.getByRole('spinbutton', { name: '最大误差', exact: true })
+  const confirm = dialog.getByRole('button', { name: '确定', exact: true })
+  await expect(count).toBeDisabled()
+  await toggle.check()
+  await count.fill('1.5')
+  await change.fill('0')
+  await confirm.click()
+  await expect(dialog.getByText('请输入 1 到 32767 的整数。')).toBeVisible()
+  await expect(dialog.getByText('请输入大于 0 的有限数值。')).toBeVisible()
+  expect((await state(page)).calculationSettings).toEqual({ iterativeCalculation: false, maxIterations: 100, maxChange: 0.001 })
+  await count.fill('12')
+  await change.fill('0.0001')
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
+  const enabled = { iterativeCalculation: true, maxIterations: 12, maxChange: 0.0001 }
+  await expect.poll(async () => (await state(page)).calculationSettings).toEqual(enabled)
+  await click(page, '计算选项')
+  await count.fill('32768')
+  await toggle.uncheck()
+  await confirm.click()
+  const disabled = { ...enabled, iterativeCalculation: false }
+  await expect.poll(async () => (await state(page)).calculationSettings).toEqual(disabled)
+  await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
+  await click(page, '撤销')
+  await expect.poll(async () => (await state(page)).calculationSettings).toEqual(enabled)
+  await click(page, '重做')
+  await expect.poll(async () => (await state(page)).calculationSettings).toEqual(disabled)
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { officeAPI } = await import(path) as RuntimeModule
+    const saved = officeAPI.getActiveWorkbook()!.save()
+    officeAPI.createWorkbook({ ...saved, id: 'calculation-options-reopened' })
+  })
+  await expect.poll(async () => (await state(page)).calculationSettings).toEqual(disabled)
+})
+
 test('Alt equals opens an uncommitted automatic sum in the formula input and commits through its existing input session', async ({ page }) => {
   await address(page, 'B5')
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true })

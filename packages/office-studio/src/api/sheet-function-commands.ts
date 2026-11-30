@@ -12,6 +12,7 @@ import { expandSheetFunctionInsertions, planSheetFunctionInsertion, sheetInserti
 
 export const SHEET_INSERT_FUNCTION_OPERATION = 'formula-ui.operation.insert-function'
 export const INSERT_SHEET_FUNCTION_COMMAND = 'formula.command.insert-function'
+export const SHEET_CALCULATION_OPTIONS_OPERATION = 'sheets-formula-ui.operation.calculation-options'
 export interface SheetFunctionTargetInput {
   unitId?: string; sheetId?: string; subUnitId?: string
   expectedRevision?: number; expectedHistoryGeneration?: number; expectedUserId?: string
@@ -23,7 +24,12 @@ export interface SheetFunctionInsertCommandInput extends SheetFunctionTargetInpu
 }
 export interface SheetFunctionCommandInsertion { range: SheetCommandRange; primary: { row: number; column: number }; formula: string }
 export interface SheetFunctionEditTarget extends SheetFunctionInsertion { unitId: string; sheetId: string }
-export interface SheetFunctionEditor { canInsert(): boolean; open(target: SheetFunctionEditTarget): boolean; release(): void }
+export interface SheetFunctionEditor {
+  canInsert(): boolean
+  open(target: SheetFunctionEditTarget): boolean
+  openCalculationOptions?(): boolean
+  release(): void
+}
 interface EditorOwner { editor: SheetFunctionEditor; disposed: boolean }
 const editors = new WeakMap<OfficeStudio, Map<string, EditorOwner>>()
 
@@ -187,5 +193,11 @@ export function registerSheetFunctionCommands(api: OfficeStudio): Disposable {
       list: plan.list, listOfRangeHasNumber: plan.listOfRangeHasNumber, expectedRevision: target.revision,
       expectedHistoryGeneration: target.historyGeneration, expectedUserId: target.userId }, assertCurrent)) || opened
   })
-  return { dispose() { command.dispose(); operation.dispose(); disposeSheetFunctionEditors(api) } }
+  const calculationOptions = api.registerCommand<{ unitId?: string } | undefined, boolean>(SHEET_CALCULATION_OPTIONS_OPERATION, input => {
+    const unitId = input?.unitId ?? api.activeWorkbookId
+    if (api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook' || !api.getWorkbookModel(unitId)) return false
+    const owner = editors.get(api)?.get(unitId)
+    return owner && !owner.disposed ? owner.editor.openCalculationOptions?.() ?? false : false
+  })
+  return { dispose() { command.dispose(); operation.dispose(); calculationOptions.dispose(); disposeSheetFunctionEditors(api) } }
 }

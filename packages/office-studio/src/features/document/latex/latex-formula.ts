@@ -8,6 +8,7 @@ import { getDocumentContentControls, transformContentControlsForBlockEdit } from
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 
 import type { LatexFormula, LatexFormulaMode } from './latex-types'
+import { readLatexNativeSource } from './latex-types'
 import { compileDocumentMath } from './latex-mathjax'
 export type { LatexFormula, LatexFormulaMode, LatexNode, LatexTextStyle, LatexAccent, LatexMetrics, LatexPrimitive, LatexLayout } from './latex-types'
 export { assertLatexFormulaSource, LatexFormulaError, parseLatexFormula } from './latex-parser'
@@ -47,7 +48,8 @@ export function getLatexFormula(run: DocumentRun): LatexFormula | undefined {
   if (typeof formula.latex !== 'string' || formula.mode !== 'inline' && formula.mode !== 'block' || formula.version !== 1) return undefined
   const proof = formula.mathml, mathml = proof && proof.version === 1 && proof.engine === 'mathjax' && proof.engineVersion === '4.1.3'
     && proof.source === formula.latex && proof.mode === formula.mode && typeof proof.xml === 'string' ? proof : undefined
-  return { latex: formula.latex, mode: formula.mode, version: 1, ...(mathml ? { mathml } : {}) }
+  const native = readLatexNativeSource(formula.native, formula.latex, formula.mode)
+  return { latex: formula.latex, mode: formula.mode, version: 1, ...(mathml ? { mathml } : {}), ...(native ? { native } : {}) }
 }
 
 /** Imported IDs survive edits/reopen. A copied run receives its own range ID. */
@@ -124,7 +126,10 @@ export function updateLatexFormula(model: DocumentModel, runId: string, latex: s
   if (!item) return false
   assertLatexFormulaSelectionEditable(model, { anchor: { ...item.target, offset: item.startOffset }, focus: { ...item.target, offset: item.endOffset } })
   const mathml = documentLatexMathmlSource(latex, item.formula.mode)
-  item.run.metadata = { ...item.run.metadata, latexFormula: { ...item.formula, latex, mathml } }
+  const native = item.formula.latex === latex ? item.formula.native : undefined
+  item.run.metadata = { ...item.run.metadata, latexFormula: {
+    version: 1, mode: item.formula.mode, latex, mathml, ...(native ? { native } : {}),
+  } satisfies LatexFormula }
   return true
 }
 

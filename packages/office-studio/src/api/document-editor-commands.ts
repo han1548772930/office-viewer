@@ -97,6 +97,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.remove-latex-formula': '删除公式',
   'doc.command.replace-latex-formula-with-text': '将公式替换为文本',
   'doc.command.paste-blocks': '粘贴文档内容',
+  'doc.command.insert-embedded-unit': '插入嵌入文档',
   'doc.command.table-tab': '跳转表格单元格',
   'doc.command.set-section-header-footer': '设置页眉页脚',
   'doc.command.set-section-setup': '设置节格式',

@@ -204,6 +204,13 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     observedReads.observe(active, sheet.id, range)
   }
   const recalculatedCells: FormulaCellAddress[] = []
+  const recalculatedKeys = new Set<string>()
+  const processedKeys = new Set<string>()
+  const pendingReads = new Set<string>()
+  const recordRecalculated = (key: string, address: FormulaCellAddress) => {
+    if (recalculatedKeys.has(key)) return
+    recalculatedKeys.add(key); recalculatedCells.push(address)
+  }
   const diagnostics = [...graph.diagnostics]
   const cells = new Map<string, { sheet: SpreadsheetSheet; cell: SpreadsheetCell }>()
   const initialCached = new Set<string>()
@@ -232,7 +239,10 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
       evaluateCell(source.sheet, source.cell.row, source.cell.col)
     },
     invalidateDependents: keys => {
-      for (const key of iteration.dependents(keys)) { memo.delete(key); discardArray(key); calendarValues.delete(key) }
+      for (const key of iteration.dependents(keys)) {
+        memo.delete(key); discardArray(key); calendarValues.delete(key)
+        if (processedKeys.has(key)) pendingReads.add(key)
+      }
     },
     preserve: key => {
       const source = cells.get(key)
@@ -243,13 +253,14 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
         address: { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, footprint })
     },
     completed: (keys, iterations, converged) => {
+      const groupId = keys.join('|')
       for (const key of keys) {
         const source = cells.get(key)
         if (source) diagnostics.push({ code: iterations === 0 ? 'FORMULA_CIRCULAR_CACHE_PRESERVED' : converged ? 'FORMULA_ITERATION_CONVERGED' : 'FORMULA_ITERATION_LIMIT',
           message: iterations === 0 ? 'Circular formula retained its cache or zero because iterative calculation is disabled.'
             : `Circular formula completed ${iterations} iterations; converged=${Boolean(converged)}.`,
           cell: { sheetId: source.sheet.id, row: source.cell.row, column: source.cell.col }, formula: source.cell.formula!,
-          iterations, ...(converged !== undefined ? { converged } : {}), groupId: keys.join('|') })
+          iterations, ...(converged !== undefined ? { converged } : {}), groupId })
       }
     },
     order: key => iterationOrder.get(key) ?? Number.MAX_SAFE_INTEGER,
@@ -400,7 +411,7 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     const stored = memo.get(key)!
     if (isFormulaError(stored)) discardArray(key)
     if (active.at(-1) === key) active.pop()
-    if (stored !== null || current.value !== null || current.display !== '') recalculatedCells.push(address)
+    if (stored !== null || current.value !== null || current.display !== '') recordRecalculated(key, address)
     return stored
   }
   const probeCandidate = (sheet: SpreadsheetSheet, candidate: SpreadsheetCell) => {
@@ -528,7 +539,8 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
           display: isFormulaError(value) ? value.code : formatSheetValue(value, original.style.numberFormat, workbook.date1904, options.numberFormatLocale) ?? displayFormulaValue(value),
           dataType: valueType(value), formula: null, cachedDataType: undefined, metadata }
         changed = true
-        recalculatedCells.push({ sheetId: sheet.id, row, column: col })
+        const child = { sheetId: sheet.id, row, column: col }
+        recordRecalculated(formulaCellKey(child), child)
         yield
       }
     }
@@ -545,7 +557,7 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
   let materialization: Generator<void, FormulaRecalculationResult> | undefined
   const finishStep = (cellBudget: number): boolean => {
     if (!Number.isSafeInteger(cellBudget) || cellBudget < 1) throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '公式候选物化步进预算无效')
-    if (position !== formulas.length) throw new FormulaEvaluationAborted('COMPUTE_NOT_READY', '公式计算尚未完成')
+    if (position !== formulas.length || iteration.pending || pendingReads.size) throw new FormulaEvaluationAborted('COMPUTE_NOT_READY', '公式计算尚未完成')
     if (finished) return true
     materialization ??= materialize()
     for (let work = 0; work < cellBudget; work++) {
@@ -571,13 +583,23 @@ export function createFormulaRecalculationSession(workbook: WorkbookModel, previ
     step(cellBudget) {
       if (!Number.isSafeInteger(cellBudget) || cellBudget < 1) throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '公式步进预算无效')
       if (iteration.pending) { iteration.step(cellBudget); return false }
-      const end = Math.min(formulas.length, position + cellBudget)
+      let remaining = cellBudget
+      for (const key of pendingReads) {
+        if (remaining === 0) return false
+        const { sheet, cell } = cells.get(key)!
+        evaluateCell(sheet, cell.row, cell.col)
+        if (iteration.pending) return false
+        pendingReads.delete(key); remaining--
+      }
+      const end = Math.min(formulas.length, position + remaining)
       while (position < end) {
         const { sheet, cell } = formulas[position]!; evaluateCell(sheet, cell.row, cell.col)
         if (iteration.pending) return false
         // A registered function may reveal an array after its actual callback.
-        if (arrays.has(formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col }))) arrayFormulaKeys.add(cell)
+        const key = formulaCellKey({ sheetId: sheet.id, row: cell.row, column: cell.col })
+        if (arrays.has(key)) arrayFormulaKeys.add(cell)
         if (arrayFormulaKeys.has(cell)) processedArrayFormulas++
+        processedKeys.add(key)
         position++
       }
       return position === formulas.length

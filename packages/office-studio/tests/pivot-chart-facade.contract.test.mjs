@@ -5,14 +5,16 @@ import { createServer } from 'vite'
 
 // Real registry/Facade/history integration drafts. Deferred unified validation;
 // this file has not been executed in the implementation phase.
-let server, api, fixture, connections
+let server, api, fixture, connections, nativeProjection, nativeCharts
 beforeAll(async () => {
   server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixture, connections] = await Promise.all([
+  ;[api, fixture, connections, nativeProjection, nativeCharts] = await Promise.all([
     server.ssrLoadModule('/packages/office-studio/src/index.ts'),
     server.ssrLoadModule('/packages/office-studio/tests/fixtures/pivot-chart-engine-fixture.mjs'),
     server.ssrLoadModule('/packages/office-studio/tests/fixtures/slicer-connections-fixture.mjs'),
+    server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-chart-native-export.ts'),
+    server.ssrLoadModule('/packages/office-studio/src/parser/workbookCharts.ts'),
   ])
 })
 afterAll(async () => { await server?.close() })
@@ -32,6 +34,38 @@ const rangeInfo = f => f.host.newPivotChart('column').setSource(f.data.getRange(
 const context = f => ({ expectedRevision: f.studio.getWorkbookRevision(f.unitId),
   expectedHistoryGeneration: f.studio.editor.history.captureSavepoint(f.unitId).generation,
   expectedUserId: f.studio.currentUserId, host: 'workbench' })
+
+test('worker export projects an owned pivot and chart series to a private sheet and import verifies its ownership', async () => {
+  const f = setup()
+  try {
+    const facade = await f.host.insertPivotChart(rangeInfo(f).setInitialFieldsConfig(config()).build())
+    const author = model(f), original = json(author)
+    const wire = nativeProjection.workbookWithNativePivotCharts(author)
+    const chart = wire.charts.find(item => item.id === facade.getId())
+    const backing = wire.pivotTables.find(item => item.id === chart.pivotTableId)
+    const helper = wire.sheets.find(item => item.id === backing.anchor.subUnitId)
+    assert.deepEqual(json(model(f)), original)
+    assert.equal(helper.metadata.hiddenState, 'veryHidden')
+    assert.equal(helper.cells['0:0'].value, 'office-studio:owned-pivot:v1:1')
+    assert.equal(backing.anchor.row, 2)
+    const { startRow, startCol } = chart.source.range
+    assert.deepEqual([1, 2, 3].map(row => helper.cells[`${startRow + row}:${startCol + 1}`].value), [40, 20, 40])
+    assert.match(helper.cells[`${startRow + 1}:${startCol + 1}`].formula, /__ov_pivot_1'!B4/)
+    const authored = { type: chart.type, source: { ...chart.source, sheetName: helper.name },
+      categoryField: chart.categoryField, valueFields: chart.valueFields, ownedPivot: { ...chart.officeOwnedPivot, report: chart.ownedPivot } }
+    const raw = wire.sheets.map(item => ({ charts: item.id === chart.sheetId ? [{ authored, pivotTableId: backing.id, index: 0 }] : [] }))
+    const imported = nativeCharts.normalizeWorkbookCharts(raw, wire.sheets, wire.pivotTables, () => chart.ownedPivot)
+    assert.deepEqual(imported.ownedPivotHelpers, [{ sheetId: helper.id, reportId: backing.id }])
+    assert.equal(imported.charts[0].ownedPivot.id, chart.ownedPivot.id)
+    assert.equal(imported.charts[0].ownedPivot.anchor.subUnitId, chart.sheetId)
+    assert.equal(imported.charts[0].pivotTableId, undefined)
+    assert.equal(imported.charts[0].source.sheetId, chart.ownedPivot.source.subUnitId)
+    const genuine = { ...helper, cells: { ...helper.cells, '0:0': { ...helper.cells['0:0'], value: 'user data' } } }
+    const changed = nativeCharts.normalizeWorkbookCharts(raw, wire.sheets.map(sheet => sheet.id === helper.id ? genuine : sheet), wire.pivotTables)
+    assert.equal(changed.ownedPivotHelpers, undefined)
+    assert.equal(changed.charts[0].pivotTableId, backing.id)
+  } finally { f.dispose() }
+})
 
 test.each([false, true])('range creation with configured=%s owns a report without reserving worksheet cells', async configured => {
   const f = setup(); let reopened

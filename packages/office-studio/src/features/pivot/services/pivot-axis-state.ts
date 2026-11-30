@@ -29,6 +29,7 @@ export interface PivotAxisProjectionEntry {
   group: PivotAxisGroup
   subtotalLevel?: number
   collapsedLevel?: number
+  parentHeaderLevel?: number
 }
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -159,7 +160,7 @@ export function assertPivotCollapseGroupingChange(state: PivotCollapseState | un
 
 /** Project existing ordered groups; aggregation stays entirely in the original Pivot engine. */
 export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: readonly PivotFieldModel[],
-  info: PivotCollapseInfo | undefined, showSubtotals: boolean): PivotAxisProjectionEntry[] {
+  info: PivotCollapseInfo | undefined, showSubtotals: boolean, subtotalAtTop = false, showParentLabels = false): PivotAxisProjectionEntry[] {
   const prefixes = fields.slice(0, -1).map(() => new Map<string, { group: PivotAxisGroup; members: Map<string, Set<CellScalar>> }>())
   for (const group of groups) for (let level = 0; level < fields.length - 1; level++) {
     const values = group.values.slice(0, level + 1), groupKey = JSON.stringify(values)
@@ -180,14 +181,24 @@ export function projectPivotAxis(groups: readonly PivotAxisGroup[], fields: read
   const result: PivotAxisProjectionEntry[] = [], emitted = new Set<string>()
   groups.forEach((group, index) => {
     const collapsed = fields.slice(0, -1).findIndex((field, level) => pivotMemberCollapsed(info, field.id, group.values[level] ?? null))
+    const lastParent = collapsed < 0 ? fields.length - 2 : collapsed - 1
+    if (subtotalAtTop && (showSubtotals || showParentLabels)) {
+      const previous = groups[index - 1]
+      for (let level = 0; level <= lastParent; level++) {
+        const values = group.values.slice(0, level + 1)
+        if (previous && values.every((value, depth) => Object.is(value, previous.values[depth]))) continue
+        const prefix = prefixes[level]?.get(JSON.stringify(values))
+        if (prefix) result.push({ group: prefix.group, ...(showSubtotals ? { subtotalLevel: level } : { parentHeaderLevel: level }) })
+      }
+    }
     if (collapsed < 0) result.push({ group })
     else {
       const prefix = prefixes[collapsed]!.get(JSON.stringify(group.values.slice(0, collapsed + 1)))!.group
       const identity = JSON.stringify([collapsed, prefix.key])
       if (!emitted.has(identity)) { emitted.add(identity); result.push({ group: prefix, collapsedLevel: collapsed }) }
     }
-    if (!showSubtotals) return
-    const next = groups[index + 1], lastParent = collapsed < 0 ? fields.length - 2 : collapsed - 1
+    if (!showSubtotals || subtotalAtTop) return
+    const next = groups[index + 1]
     for (let level = lastParent; level >= 0; level--) {
       const values = group.values.slice(0, level + 1)
       if (next && values.every((value, depth) => Object.is(value, next.values[depth]))) continue

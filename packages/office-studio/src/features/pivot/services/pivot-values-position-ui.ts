@@ -62,7 +62,7 @@ export function setPivotTableValuesUiDraft(draft: PivotPanelDraft, position: Piv
 }
 
 export function pivotTableValuesUiFieldOrder(draft: Pick<PivotPanelDraft, 'fields'>): FieldOrder[] {
-  const positions: Record<PivotFieldArea, number> = { row: 0, column: 0, filter: 0, value: 0 }
+  const positions: Record<PivotFieldArea, number> = { row: 0, column: 0, filter: 0, value: 0, hidden: 0 }
   return draft.fields.flatMap(field => field.area === 'unused' ? [] :
     [{ id: field.fieldId, area: field.area, position: positions[field.area]++ }])
 }

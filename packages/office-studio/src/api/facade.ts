@@ -328,6 +328,7 @@ import {
   getPivotSourceFields,
   getPivotShowDataAs,
   getPivotShowDataAsBaseItems,
+  getPivotShowDataAsBaseItemOptions,
   getPivotAxisState,
   getPivotCollapse,
   getPivotCollapseItems,
@@ -350,7 +351,15 @@ import { assertPivotReportReadPermission } from '../features/pivot/services/pivo
 import { PIVOT_HIERARCHY_COMMANDS } from '../features/pivot/services/pivot-hierarchy-api-types.ts'
 import { PIVOT_CHART_FIELD_COMMANDS } from '../features/pivot/services/pivot-chart-field-command-types.ts'
 import type { PivotDateFilterInput, PivotLabelConditionInput } from '../features/pivot/services/pivot-filter-api.ts'
-import type { PivotReportCommandContext } from '../features/pivot/services/pivot-report-api-types.ts'
+import { PIVOT_TABLE_COMMANDS, type PivotReportCommandContext } from '../features/pivot/services/pivot-report-api-types.ts'
+import {
+  normalizePivotTableArea, normalizePivotTableLayout, pivotFieldFilterFromRule, pivotTableSourceInfo, pivotTableValueFilter,
+  readPivotTableFieldSetting, readPivotTableFieldsConfig, readPivotTableMatrix, readPivotTableSourceFields, readPreviousPivotMatrix, PivotTableFieldAreas, PivotTableLayouts,
+  type PivotTableConfig, type PivotTableFieldAreaInput, type PivotTableFieldsConfig, type PivotTableLayoutInput, type PivotTableMatrix, type PivotTableValueFilterRule,
+} from '../features/pivot/services/pivot-table-configuration.ts'
+import { FGenericPivotTable, normalizePivotSubtotal, PivotFilterTypes, PivotSubtotalTypes,
+  type GenericPivotDataManager, type GenericPivotSourceData, type PivotSubtotalInput } from '../features/pivot/services/generic-pivot-table.ts'
+import { PivotNumericFilterOperators } from '../features/pivot/services/pivot-filter-predicate.ts'
 import { PIVOT_REPORT_FILTER_COMMANDS } from './pivot-filter-commands.ts'
 import type { PivotAxisArea, PivotAxisState } from '../features/pivot/services/pivot-axis-state.ts'
 import { pivotChartControls } from '../features/pivot/services/pivot-chart-controls.ts'
@@ -418,7 +427,7 @@ export type ChartComputationReadOptions = Omit<ChartStatisticsRequestContext, 'd
 export interface FRangeCoordinates { startRow: number; startColumn: number; endRow: number; endColumn: number; rangeType?: 0 | 1 | 2 | 3 }
 export interface FSelectionCell extends FRangeCoordinates { actualRow: number; actualColumn: number; isMerged: boolean; isMergedMainCell: boolean }
 export type PivotTableSourceInfo = PivotTableSourceInput
-export type PivotTableAnchorInfo = PivotTableAnchorInput
+export type PivotTableAnchorInfo = PivotTableAnchorInput & { sheetName?: string }
 export type ChartInfo = ChartConfig
 export type ChartPatch = Partial<Omit<ChartModel, 'id' | 'sheetId' | 'revision'>>
 export type SlicerInfo = Omit<SlicerCreateInput, 'id' | 'unitId' | 'hostSheetId'> & { id?: string }
@@ -446,6 +455,9 @@ export class FOffice {
     TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
     SparklineTypeEnum, SparklineThemeTypeEnum, SparklineExtremumTypeEnum, SpacialShowAsEnum, DimensionOutlineAxis,
     RecordValueType: Object.freeze(RecordValueType), FilterSelectionMode: Object.freeze(FilterSelectionMode), PivotValuePosition: PivotValuePositions,
+    PositionTypeEnum, PivotTableValuePositionEnum: PivotValuePositions, PivotTableFiledAreaEnum: PivotTableFieldAreas,
+    PivotLayoutTypeEnum: PivotTableLayouts, PivotSubtotalTypeEnum: PivotSubtotalTypes,
+    PivotFilterTypeEnum: PivotFilterTypes, PivotFilterOperatorEnum: PivotNumericFilterOperators,
     SlicerCacheSortOrder: Object.freeze({ Ascending: 'ascending', Descending: 'descending' } as const),
     SlicerCacheCrossFilter: Object.freeze({ None: 'none', ShowItemsWithDataAtTop: 'showItemsWithDataAtTop', ShowItemsWithNoData: 'showItemsWithNoData' } as const),
     ImageSourceType: SheetImageSourceTypes, SheetDrawingAnchorType: Object.freeze(SheetDrawingAnchorTypes), CropType: Object.freeze(SHEET_IMAGE_CROP_TYPES),
@@ -507,6 +519,10 @@ export class FOffice {
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
   getCurrentRegion(): string { return this.studio.regionalSettings.region.value.replace('-', '') }
   getFormula(): FFormula { return new FFormula(this.studio) }
+
+  generatePivotTable(data: GenericPivotSourceData, dataManager?: new () => GenericPivotDataManager): FGenericPivotTable {
+    return new FGenericPivotTable(data, dataManager ? new dataManager() : undefined)
+  }
 
   createWorkbook(data: WorkbookInput = {}, options: CreateUnitOptions = {}): FWorkbook {
     const model = this.studio.createWorkbook(data, options.makeCurrent ?? true)
@@ -777,19 +793,27 @@ export class FWorkbook {
     anchorCellInfo: PivotTableAnchorInfo,
   ): Promise<FPivotTable> {
     if (!sourceInfo || !anchorCellInfo) throw new TypeError('Pivot source and anchor are required')
-    if (positionType !== PositionTypeEnum.Existing) throw new Error(`Unsupported pivot table position: ${positionType}`)
+    if (positionType !== PositionTypeEnum.Existing && positionType !== PositionTypeEnum.New) throw new Error(`Unsupported pivot table position: ${positionType}`)
     const pivotTableId = randomId('pivot')
-    this.api.executeCommandSync('sheet.command.add-pivot-table', {
+    const commandId = positionType === PositionTypeEnum.New ? PIVOT_TABLE_COMMANDS.addOnNewSheet : 'sheet.command.add-pivot-table'
+    const { sheetName, ...anchor } = normalizePivotAnchorInfo(anchorCellInfo, this.id)
+    const changed = this.api.executeCommandSync(commandId, {
       unitId: this.id,
       pivotTableId,
       source: normalizePivotSourceInfo(sourceInfo, this.id),
-      anchor: normalizePivotAnchorInfo(anchorCellInfo, this.id),
+      anchor,
+      ...(sheetName === undefined ? {} : { sheetName }),
     })
+    if (!changed) throw new Error('数据透视表未创建。')
     return new FPivotTable(this.api, this.id, pivotTableId)
   }
 
   getPivotTables(): FPivotTable[] {
     return (this.model().pivotTables ?? []).map((pivot) => new FPivotTable(this.api, this.id, pivot.id))
+  }
+
+  getPivotTableById(pivotTableId: string): FPivotTable | undefined {
+    return this.model().pivotTables?.some(pivot => pivot.id === pivotTableId) ? new FPivotTable(this.api, this.id, pivotTableId) : undefined
   }
 
   getPivotChartById(pivotChartId: string): FSheetPivotChart | null {
@@ -1923,6 +1947,11 @@ export class FSheetPivotChart extends ChartVisualFacade {
     this.assertCanReadSource(chart)
     return getPivotChartShowDataAsBaseItems(this.workbook(), chart, baseFieldId)
   }
+  getShowDataAsBaseItemOptions(baseFieldId: string): ReturnType<typeof getPivotShowDataAsBaseItemOptions> {
+    const chart = this.model(), workbook = this.workbook()
+    this.assertCanReadSource(chart)
+    return getPivotShowDataAsBaseItemOptions(workbook, getPivotChartReport(workbook, chart), baseFieldId)
+  }
   async setShowDataAs(fieldId: string, showDataAs: PivotShowDataAsInfo | null, context: PivotChartCommandContext = {}): Promise<boolean> {
     return this.applyReportEdit({ type: 'setShowDataAs', fieldId, showDataAs }, context)
   }
@@ -2498,7 +2527,7 @@ export class FRange {
   }
 }
 
-export const PositionTypeEnum = { Existing: 'existing' } as const
+export const PositionTypeEnum = { Existing: 'existing', New: 'new' } as const
 export type PositionTypeEnum = typeof PositionTypeEnum[keyof typeof PositionTypeEnum]
 export const PivotValuePositions = PIVOT_VALUE_POSITIONS
 export type PivotValuePositionInput = PivotValuePosition | typeof PivotValuePositions[keyof typeof PivotValuePositions]
@@ -2514,18 +2543,100 @@ export class FPivotTable {
     this.id = id
   }
 
+  getId(): string { return this.id }
   getPivotTableId(): string { return this.id }
   getUnitId(): string { return this.unitId }
   getSubUnitId(): string { return this.model().anchor.subUnitId }
+  getConfig(): PivotTableConfig | null {
+    const workbook = this.api.getWorkbookModel(this.unitId)
+    const report = this.readableReport(workbook)
+    if (!report || !workbook) return null
+    const sourceRangeInfo = pivotTableSourceInfo(report)
+    const targetCellInfo = { ...report.anchor, sheetName: workbook.sheets.find(sheet => sheet.id === report.anchor.subUnitId)?.name }
+    return { targetCellInfo, sourceRangeInfo, pivotCacheId: sourceRangeInfo.pivotCacheId, fieldsConfig: readPivotTableFieldsConfig(workbook, report),
+      isEmpty: !report.fields.some(field => field.area === 'value') }
+  }
+  getSourceRangeInfo(): PivotTableSourceInfo | undefined {
+    const report = this.readableReport(this.api.getWorkbookModel(this.unitId))
+    return report && pivotTableSourceInfo(report)
+  }
+  getTargetCellInfo(): PivotTableConfig['targetCellInfo'] | undefined {
+    const workbook = this.api.getWorkbookModel(this.unitId), report = this.readableReport(workbook)
+    return report && { ...report.anchor, sheetName: workbook?.sheets.find(sheet => sheet.id === report.anchor.subUnitId)?.name }
+  }
+  getDateGroupingMode(): PivotDateGroupingMode { return this.model().dateGroupingMode ?? 'derived' }
+  getLayout(): typeof PivotTableLayouts[keyof typeof PivotTableLayouts] { return PivotTableLayouts[this.model().options.layout ?? 'tabular'] }
+  getPivotTableMatrixInfo(): { matrix: PivotTableMatrix; oldMatrix: PivotTableMatrix } | undefined {
+    const workbook = this.workbook(), report = this.model(workbook)
+    const matrix = readPivotTableMatrix(workbook, report)
+    return matrix ? { matrix, oldMatrix: readPreviousPivotMatrix(workbook, report.id, this.api.currentUserId) } : undefined
+  }
+  getPivotTableRangeInfo(): FRangeCoordinates[] | undefined {
+    const range = this.model().outputRange
+    return range ? [{ startRow: range.startRow, startColumn: range.startCol, endRow: range.endRow, endColumn: range.endCol }] : undefined
+  }
+  getFieldSetting(fieldId: string): ReturnType<typeof readPivotTableFieldSetting> | undefined {
+    const workbook = this.workbook(), report = this.model(workbook)
+    const field = report.fields.find(candidate => candidate.id === fieldId)
+    if (!field) return undefined
+    const sourceId = field.sourceFieldId ?? getPivotSourceFields(workbook, report).find(source => source.sourceColumn === field.sourceColumn)?.fieldId
+    return readPivotTableFieldSetting(field, sourceId ?? field.id)
+  }
+  getValueFilter(fieldId: string): PivotTableValueFilterRule | undefined {
+    return pivotTableValueFilter(this.model().fields.find(field => field.id === fieldId)?.valueFilter)
+  }
+  getValueFilters(): PivotTableFieldsConfig['valueFilter'] {
+    return this.model().fields.flatMap(field => {
+      const filterInfo = pivotTableValueFilter(field.valueFilter)
+      return filterInfo ? [{ fieldId: field.id, filterInfo }] : []
+    })
+  }
+  async setLayout(layout: PivotTableLayoutInput, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.setOptions({ layout: normalizePivotTableLayout(layout) }, context)
+  }
+  async setFieldsConfig(config: PivotTableFieldsConfig, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute(PIVOT_TABLE_COMMANDS.setFieldsConfig, { ...context, config })
+  }
+  async setSourceRange(source: PivotTableSourceInfo, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute(PIVOT_TABLE_COMMANDS.setSourceRange, { ...context, source: normalizePivotSourceInfo(source, this.unitId) })
+  }
+  async updateSourceRange(source: PivotTableSourceInfo, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.setSourceRange(source, context)
+  }
+  async move(sheetName: string, row: number, col: number, context: PivotReportCommandContext = {}): Promise<this> {
+    const sheet = this.workbook().sheets.find(item => item.name === sheetName)
+    if (!sheet) throw new Error(`Worksheet not found: ${sheetName}`)
+    const anchor = normalizePivotAnchorInfo({ unitId: this.unitId, subUnitId: sheet.id, row, col }, this.unitId)
+    return this.execute(PIVOT_TABLE_COMMANDS.move, { ...context, anchor })
+  }
+  async reset(area?: PivotTableFieldAreaInput, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute(PIVOT_TABLE_COMMANDS.reset, { ...context, area })
+  }
+  async updateFieldPosition(fieldId: string, area: PivotTableFieldAreaInput, index: number, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute(PIVOT_TABLE_COMMANDS.moveField, { ...context, fieldId, area, index })
+  }
+  async renameField(fieldId: string, name: string, context: PivotReportCommandContext = {}): Promise<this> {
+    if (typeof name !== 'string' || !name.trim()) throw new TypeError('Pivot field name is required')
+    return this.setFieldSetting(fieldId, { displayName: name }, context)
+  }
+  async setCellCollapse(row: number, col: number, collapse: boolean, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute(PIVOT_TABLE_COMMANDS.setCellCollapse, { ...context, row, col, collapse })
+  }
+  async drillDownToSheet(row: number, col: number, context: PivotReportCommandContext = {}): Promise<FWorksheet> {
+    const sheetId = randomId('sheet')
+    await this.execute(PIVOT_TABLE_COMMANDS.drillDown, { ...context, row, col, sheetId })
+    return new FWorksheet(this.api, this.unitId, sheetId)
+  }
   newChart(type: ChartType): ChartConfigBuilder { return new ChartConfigBuilder(type).setPivotTableId(this.id) }
   async insertChart(info: ChartInfo): Promise<FSheetPivotChart> {
     const sheet = new FWorksheet(this.api, this.unitId, this.model().anchor.subUnitId)
     return sheet.insertPivotChart({ ...info, pivotTableId: this.id })
   }
-  getSourceFieldsInfo(): Array<{ fieldId: string; fieldName: string; sourceColumn: number }> {
-    return getPivotSourceFields(this.workbook(), this.model())
+  getSourceFieldsInfo(): ReturnType<typeof readPivotTableSourceFields> {
+    const workbook = this.workbook()
+    return readPivotTableSourceFields(workbook, this.model(workbook))
   }
-  getFieldIdsByArea(area: PivotFieldArea): string[] { return pivotFieldIds(this.model(), area) }
+  getFieldIdsByArea(area: PivotTableFieldAreaInput): string[] { return pivotFieldIds(this.model(), normalizePivotTableArea(area)) }
   getData(): CellScalar[][] { return pivotOutputValues(this.workbook(), this.model()) }
   getRange(): FRange | null {
     const range = this.model().outputRange
@@ -2538,29 +2649,22 @@ export class FPivotTable {
   }
   getOptions(): PivotTableOptions { return cloneModel(this.model().options) }
   getFieldItems(fieldId: string): string[] {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotGroupedFieldItems(workbook, report, fieldId)
+    const workbook = this.workbook()
+    return getPivotGroupedFieldItems(workbook, this.model(workbook), fieldId)
   }
   getManualFilterItemState(fieldId: string): { checkedItems: string[]; partialItems: string[] } {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotManualFilterItemState(workbook, report, fieldId)
+    const workbook = this.workbook()
+    return getPivotManualFilterItemState(workbook, this.model(workbook), fieldId)
   }
   getFilterCapabilities(fieldId: string): { supportsDateFilter: boolean; date1904: boolean } {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotFieldFilterCapabilities(workbook, report, fieldId)
+    const workbook = this.workbook()
+    return getPivotFieldFilterCapabilities(workbook, this.model(workbook), fieldId)
   }
   getDateFilter(fieldId: string): PivotDateFilter | undefined {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotDateFilter(report, fieldId)
+    return getPivotDateFilter(this.model(), fieldId)
   }
   getLabelConditionFilter(fieldId: string): PivotLabelConditionFilter | undefined {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotLabelConditionFilter(report, fieldId)
+    return getPivotLabelConditionFilter(this.model(), fieldId)
   }
   async setManualFilterItems(fieldId: string, items: string[] | null, isAll = false, partialItems?: string[], context: PivotReportCommandContext = {}): Promise<this> {
     return this.execute(PIVOT_REPORT_FILTER_COMMANDS.setFilter, { ...context, tableFieldId: fieldId, items, isAll, partialItems })
@@ -2576,8 +2680,8 @@ export class FPivotTable {
     return this.execute(PIVOT_REPORT_FILTER_COMMANDS.setLabelConditionFilter, { ...context, tableFieldId: fieldId, filterInfo })
   }
   async clearLabelConditionFilter(fieldId: string, context: PivotReportCommandContext = {}): Promise<this> { return this.setLabelConditionFilter(fieldId, undefined, context) }
-  async addField(fieldIdOrIndex: string | number, area: PivotFieldArea, index?: number, context: PivotReportCommandContext = {}): Promise<this> {
-    return this.execute('sheet.command.set-pivot-field', { ...context, fieldId: fieldIdOrIndex, area, index })
+  async addField(fieldIdOrIndex: string | number, area: PivotTableFieldAreaInput, index?: number, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute('sheet.command.set-pivot-field', { ...context, fieldId: fieldIdOrIndex, area: normalizePivotTableArea(area), index, separateInstance: true })
   }
   async removeField(fieldIds: string | string[], context: PivotReportCommandContext = {}): Promise<this> {
     return this.execute('sheet.command.remove-pivot-field', { ...context, fieldIds: Array.isArray(fieldIds) ? fieldIds : [fieldIds] })
@@ -2597,46 +2701,43 @@ export class FPivotTable {
   async setFieldSetting(fieldId: string, setting: { displayName?: string; format?: string; subtotalType?: PivotAggregation; showDataAs?: PivotShowDataAsInfo | null }, context: PivotReportCommandContext = {}): Promise<this> {
     return this.execute('sheet.command.set-pivot-field-setting', { ...context, fieldId, setting })
   }
-  async setSubtotalType(fieldId: string, subtotalType: PivotAggregation, context: PivotReportCommandContext = {}): Promise<this> {
-    return this.setFieldSetting(fieldId, { subtotalType }, context)
+  async setSubtotalType(fieldId: string, subtotalType: PivotSubtotalInput, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.setFieldSetting(fieldId, { subtotalType: normalizePivotSubtotal(subtotalType) }, context)
   }
   getShowDataAs(fieldId: string): PivotShowDataAsInfo | undefined {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    const info = getPivotShowDataAs(report, fieldId)
+    const info = getPivotShowDataAs(this.model(), fieldId)
     return info ? cloneModel(info) : undefined
   }
   getShowDataAsBaseItems(baseFieldId: string): string[] {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotShowDataAsBaseItems(workbook, report, baseFieldId)
+    const workbook = this.workbook()
+    return getPivotShowDataAsBaseItems(workbook, this.model(workbook), baseFieldId)
+  }
+  getShowDataAsBaseItemOptions(baseFieldId: string): ReturnType<typeof getPivotShowDataAsBaseItemOptions> {
+    const workbook = this.workbook()
+    return getPivotShowDataAsBaseItemOptions(workbook, this.model(workbook), baseFieldId)
   }
   async setShowDataAs(fieldId: string, showDataAs: PivotShowDataAsInfo | null, context: PivotReportCommandContext = {}): Promise<this> {
     return this.execute('sheet.command.set-pivot-show-data-as', { ...context, fieldId, showDataAs })
   }
   async resetShowDataAs(fieldId: string, context: PivotReportCommandContext = {}): Promise<this> { return this.setShowDataAs(fieldId, null, context) }
   getAxisState(area: PivotAxisArea = 'row'): PivotAxisState {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return cloneModel(getPivotAxisState(workbook, report, area))
+    const workbook = this.workbook()
+    return cloneModel(getPivotAxisState(workbook, this.model(workbook), area))
   }
   getCollapse(fieldId: string, item?: string): boolean {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotCollapse(report, fieldId, item)
+    return getPivotCollapse(this.model(), fieldId, item)
   }
   getCollapseItems(fieldId: string): string[] {
-    const workbook = this.workbook(), report = this.model()
-    assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
-    return getPivotCollapseItems(workbook, report, fieldId)
+    const workbook = this.workbook()
+    return getPivotCollapseItems(workbook, this.model(workbook), fieldId)
   }
   async setCollapse(fieldId: string, collapse: boolean, item?: string, context: PivotReportCommandContext = {}): Promise<this> {
     return this.execute(PIVOT_HIERARCHY_COMMANDS.setCollapse, { ...context, fieldId, collapse, item })
   }
   async setCategoryLevel(fieldId: string, context: PivotReportCommandContext = {}): Promise<this> { return this.execute(PIVOT_HIERARCHY_COMMANDS.setCategoryLevel, { ...context, fieldId }) }
   async stepCategoryLevel(direction: 'expand' | 'collapse', context: PivotReportCommandContext = {}): Promise<this> { return this.execute(PIVOT_HIERARCHY_COMMANDS.stepCategoryLevel, { ...context, direction }) }
-  async setValueFilter(fieldId: string, filter: PivotFieldFilter | null, context: PivotReportCommandContext = {}): Promise<this> {
-    return this.execute('sheet.command.set-pivot-value-filter', { ...context, fieldId, filter })
+  async setValueFilter(fieldId: string, filter?: PivotFieldFilter | Omit<PivotTableValueFilterRule, 'type'> | null, context: PivotReportCommandContext = {}): Promise<this> {
+    return this.execute('sheet.command.set-pivot-value-filter', { ...context, fieldId, filter: filter ? pivotFieldFilterFromRule(filter) : null })
   }
   async clearValueFilter(fieldId: string, context: PivotReportCommandContext = {}): Promise<this> { return this.setValueFilter(fieldId, null, context) }
   async setNumberGroup(fieldId: string, settings: PivotNumberGroup | null, context: PivotReportCommandContext = {}): Promise<this> {
@@ -2673,10 +2774,16 @@ export class FPivotTable {
     await this.api.executeCommand(commandId, { ...params, unitId: this.unitId, pivotTableId: this.id })
     return this
   }
-  private model(): PivotTableModel {
-    const model = this.workbook().pivotTables?.find((pivot) => pivot.id === this.id)
+  private model(workbook = this.workbook()): PivotTableModel {
+    const model = this.readableReport(workbook)
     if (!model) throw new Error(`Pivot table not found: ${this.id}`)
     return model
+  }
+  private readableReport(workbook: WorkbookModel | undefined): PivotTableModel | undefined {
+    if (!workbook) return undefined
+    const report = workbook.pivotTables?.find(pivot => pivot.id === this.id)
+    if (report) assertPivotReportReadPermission(workbook, report, this.api.currentUserId)
+    return report
   }
   private workbook(): WorkbookModel {
     const workbook = this.api.getWorkbookModel(this.unitId)

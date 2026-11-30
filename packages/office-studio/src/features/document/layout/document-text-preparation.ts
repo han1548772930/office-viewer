@@ -42,6 +42,7 @@ export class DocumentTextPreparation {
   private readonly math = new DocumentMathPreparation()
   private fonts?: DocumentLoadedFontSet
   private residentBytes = 0
+  private generation = 0
   private disposed = false
   constructor(client?: OfficeComputeClient, private readonly maximumCacheBytes = 64 * 1024 * 1024) {
     this.client = client ?? new OfficeComputeClient()
@@ -91,14 +92,17 @@ export class DocumentTextPreparation {
   }
   async layout<T>(create: (measurer: LayoutMeasurer) => T, base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<T> {
     this.assertCurrent(options)
+    const generation = ++this.generation, ownerCurrent = options.isCurrent
+    options = { ...options, isCurrent: () => this.generation === generation && ownerCurrent?.() !== false }
     this.activeKeys.clear()
     this.activeShapeKeys.clear(); this.fonts = options.fonts
+    this.math.begin()
     const measurer = this.measurer(base)
     // Generated fields/notes can discover new display paragraphs after pagination.
     for (let pass = 0; pass < 32; pass++) {
       this.pending.clear()
       this.pendingShapes.clear()
-      this.math.begin()
+      this.math.nextPass()
       const candidate = create(measurer)
       this.assertCurrent(options)
       if (!this.pending.size && !this.pendingShapes.size && !this.math.hasPending) return candidate
@@ -160,8 +164,8 @@ export class DocumentTextPreparation {
     }
     throw new DocumentTextPreparationError('DOC_TEXT_LAYOUT_UNSTABLE', '动态字段与双向排版未在32轮内收敛。')
   }
-  clear(): void { this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); if (this.ownsClient) this.client.dispose() }
+  clear(): void { this.generation++; this.math.clear(); this.bidi.clear(); this.pending.clear(); this.activeKeys.clear(); this.shapes.clear(); this.pendingShapes.clear(); this.activeShapeKeys.clear(); this.residentBytes = 0 }
+  dispose(): void { if (this.disposed) return; this.disposed = true; this.clear(); this.math.dispose(); if (this.ownsClient) this.client.dispose() }
 }
 
 export async function prepareDocumentTextLayout(model: DocumentModel, base: LayoutMeasurer,

@@ -81,6 +81,17 @@ function selectLogical(id, host) {
 }
 function selectRange(id, start, end = start, host) { const control = api.value.getContentControl(id).getInfo(); return api.value.setInputSelection({ anchor: { blockId: control.blockId, offset: start }, focus: { blockId: control.blockId, offset: end } }, undefined, host) }
 function outside() { return api.value.setInputSelection({ anchor: { blockId: 'outside', offset: 0 }, focus: { blockId: 'outside', offset: 0 } }) }
+function prepareGlossary() {
+  const source = paragraph('glossary-source', 'Standard terms 😀')
+  source.runs[0].bold = true
+  studio.commitDocument(api.value.id, 'Seed the Word glossary fixture', draft => {
+    draft.metadata.documentGlossaryEntries = [
+      { id: 'terms', name: 'Acme terms', gallery: 'docParts', category: 'General', blocks: [source] },
+      { id: 'other', name: 'Other library', gallery: 'autoTxt', category: 'General', blocks: [paragraph('glossary-other', 'Other')] },
+    ]
+  })
+  api.value.getContentControl('text').update({ type: 'docPartObj', docPart: { gallery: 'Quick Parts', category: 'General', unique: true } })
+}
 function prepareTableBinding() {
   const value = api.value.getContentControl('text').getText()
   const table = api.value.insertTableFromData([[value]], { tableId: 'binding-table', position: 'documentEnd' })
@@ -97,6 +108,13 @@ function prepareRepeatingRows() {
     { tableId: 'repeating-row-table', position: 'documentEnd' })
   if (!table) throw new Error('The repeating row fixture table was not inserted')
   table.selectRows(1, 2)
+  return table.getId()
+}
+function prepareRepeatingTableScope(scope) {
+  const table = api.value.insertTableFromData([['A', 'B'], ['C', 'D']], { tableId: 'repeating-table-scope', position: 'documentEnd' })
+  if (!table) throw new Error('The repeating structure fixture table was not inserted')
+  if (scope === 'cell') table.selectCell(0, 1)
+  else table.selectTable()
   return table.getId()
 }
 function prepareRepeatingBlocks() {
@@ -171,7 +189,7 @@ window.contentControlFixture = {
   input: () => { const state = api.value.getInputState(); return state ? copy(state) : null }, observerInputs: () => copy(observerInputs), armObserver, armParentSelectionObserver,
   listenerErrors: () => studio.getEventListenerErrors().map(failure => String(failure.error)),
   select: id => select(id), selectLogical, logicalSelection: id => copy(documentContentControlSelectionForId(api.value.getModel(), id)),
-  selectRange, outside, prepareTableBinding, prepareParentTable, preparePicture, prepareXmlAlias, prepareRepeatingRows, prepareRepeatingBlocks,
+  selectRange, outside, prepareGlossary, prepareTableBinding, prepareParentTable, preparePicture, prepareXmlAlias, prepareRepeatingRows, prepareRepeatingTableScope, prepareRepeatingBlocks,
   holdImageReads, releaseImageReads, imageReadCount: () => pendingImageReads.length,
   selectTable: () => api.value.getTable('binding-table').selectCell(0, 0),
   openHost: area => area === 'header' ? select('header-check', { kind: 'story', sectionId: 'first', story: 'header' }) : select('note-list', { kind: 'note', noteKind: 'footnote', noteId: 'note' }),
@@ -238,6 +256,24 @@ async function insertSelectedRepeatingSection() {
 }
 const duplicateItem = () => page.locator('[data-ribbon-item="doc-controls-duplicate-item"]:visible').getByRole('button', { name: '复制', exact: true })
 const deleteItem = () => page.locator('[data-ribbon-item="doc-controls-delete-item"]:visible').getByRole('button', { name: '删除项目', exact: true })
+
+for (const scope of ['table', 'cell']) test(`the Ribbon repeats the checked ${scope} structure in one content command`, async () => {
+  const tableId = await page.evaluate(scope => window.contentControlFixture.prepareRepeatingTableScope(scope), scope)
+  const item = await insertSelectedRepeatingSection(), before = await history()
+  assert.equal(item.placement, 'block')
+  const host = value => value.blocks.find(block => block.id === tableId)
+  const count = value => scope === 'cell' ? host(value).metadata.table.rows[0].cells[1].blocks.length : value.blocks.filter(block => block.type === 'table').length
+  assert.equal(count(await snapshot()), 1)
+  await expect(duplicateItem()).toBeEnabled()
+  await duplicateItem().click()
+  await expect.poll(async () => count(await snapshot())).toBe(2)
+  assert.equal(host(await snapshot()).metadata.table.rows.length, 2)
+  assert.equal((await history()).undo, before.undo + 1)
+  await page.evaluate(() => window.contentControlFixture.undo())
+  await expect.poll(async () => count(await snapshot())).toBe(1)
+  await page.evaluate(() => window.contentControlFixture.redo())
+  await expect.poll(async () => count(await snapshot())).toBe(2)
+})
 
 test('Ribbon row insert, duplicate, deletion, undo/redo and snapshot reopen retain actual structural input selections', async () => {
   const tableId = await page.evaluate(() => window.contentControlFixture.prepareRepeatingRows()), stack = await history()
@@ -651,8 +687,16 @@ test('synthetic composition disables commit and closing the properties form clea
   await expect(confirm).toBeDisabled(); assert.equal((await history()).undo, 0)
   await editor.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' })))
   await confirm.click(); await expect.poll(async () => control(await snapshot(), 'combo').value).toBe('中文'); assert.equal((await history()).undo, 1)
-  let dialog = await propertiesFor('text'); await dialog.locator('form').evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
-  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled(); await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  let dialog = await propertiesFor('text')
+  const title = dialog.getByLabel('标题', { exact: true })
+  await title.focus()
+  await title.evaluate(element => element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(inputBridge()).toBeFocused()
   dialog = await propertiesFor('text'); await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
 })
 
@@ -689,6 +733,17 @@ test('selecting a table parent uses its real row, column and paragraph coordinat
   assert.equal(input.valid, true); assert.equal(input.modelRevision, inputBefore.modelRevision); assert.equal(input.generation, inputBefore.generation + 1)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previousHistory)
   await expect(inputBridge()).toBeFocused(); await expect(button).toBeDisabled()
+  const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true })
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: '属性', exact: true }).click()
+  await expect(dialog.getByLabel('标题', { exact: true })).toHaveValue('表格上层')
+  await dialog.getByLabel('标题', { exact: true }).fill('已编辑的表格上层')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
+  assert.equal(control(await snapshot(), 'table-parent').alias, '已编辑的表格上层')
+  assert.equal(control(await snapshot(), 'table-child').alias, '表格子控件')
+  assert.equal((await history()).undo, previousHistory.undo + 1)
+  assert.deepEqual((await page.evaluate(() => window.contentControlFixture.input())).location, input.location)
   assert.deepEqual(await page.evaluate(() => window.contentControlFixture.notices()), [])
 })
 
@@ -703,7 +758,81 @@ test('an equal-range header parent preserves its auxiliary host, focus and conte
   assert.equal(input.valid, true); assert.equal(input.modelRevision, inputBefore.modelRevision); assert.equal(input.generation, inputBefore.generation + 1)
   assert.deepEqual(input.location, { kind: 'body', host: { kind: 'story', sectionId: 'first', story: 'header' },
     selection: { anchor: { blockId: 'header-p', offset: 0 }, focus: { blockId: 'header-p', offset: 1 } } })
+  await page.getByRole('button', { name: '属性', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '内容控件属性', exact: true })
+  await expect(dialog.getByLabel('标题', { exact: true })).toHaveValue('页眉上层')
+  await page.keyboard.press('Escape'); await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
+  assert.deepEqual(await page.evaluate(() => window.contentControlFixture.input()), input)
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), previousHistory)
+})
+
+test('a property draft cannot follow a newer selection or save against a newer revision', async () => {
+  const dialog = await propertiesFor('text')
+  const title = dialog.getByLabel('标题', { exact: true })
+  await title.fill('draft title')
+  const previousHistory = await history()
+  await page.evaluate(() => window.contentControlFixture.update('text', { tag: 'external' }))
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  await expect(dialog.getByText('文档已更新，请重新打开属性后再编辑。')).toBeVisible()
+  await page.evaluate(() => window.contentControlFixture.outside())
+  await expect(dialog).toBeHidden()
+  const latest = await page.evaluate(() => window.contentControlFixture.input())
+  assert.equal(latest.location.selection.focus.blockId, 'outside')
+  assert.equal(control(await snapshot(), 'text').alias, '姓名')
+  assert.equal(control(await snapshot(), 'text').tag, 'external')
+  assert.equal((await history()).undo, previousHistory.undo + 1)
+})
+
+test('the Word gallery chooser filters and inserts actual formatted content in one history step', async () => {
+  await page.evaluate(() => window.contentControlFixture.prepareGlossary())
+  const before = await history()
+  const dialog = await propertiesFor('text')
+  await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
+  await expect(page.getByRole('option', { name: 'Other library', exact: true })).toHaveCount(0)
+  await page.getByRole('option', { name: 'Acme terms', exact: true }).click()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden(); await expect(inputBridge()).toBeFocused()
+  const after = await snapshot()
+  assert.equal(blockText(after, 'text-p'), 'Standard terms 😀')
+  assert.equal(after.blocks.find(block => block.id === 'text-p').runs[0].bold, true)
+  assert.equal(control(after, 'text').docPart.unique, true)
+  assert.equal((await history()).undo, before.undo + 1)
+  await page.evaluate(() => window.contentControlFixture.undo())
+  await expect.poll(async () => blockText(await snapshot(), 'text-p')).toBe('Name')
+  await page.evaluate(() => window.contentControlFixture.redo())
+  await expect.poll(async () => blockText(await snapshot(), 'text-p')).toBe('Standard terms 😀')
+  await page.evaluate(() => window.contentControlFixture.saveReopen())
+  await expect.poll(async () => blockText(await snapshot(), 'text-p')).toBe('Standard terms 😀')
+  assert.equal((await snapshot()).metadata.documentGlossaryEntries[0].name, 'Acme terms')
+})
+
+test('the Ant glossary manager saves current content, renames it and deletes it with undo', async () => {
+  await page.evaluate(() => window.contentControlFixture.prepareGlossary())
+  const before = await history()
+  let dialog = await propertiesFor('text')
+  await dialog.getByRole('button', { name: '保存为部件', exact: true }).click()
+  await dialog.getByLabel('部件名称', { exact: true }).fill('Office clause')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(inputBridge()).toBeFocused()
+  assert.ok((await snapshot()).metadata.documentGlossaryEntries.some(entry => entry.name === 'Office clause'))
+  dialog = await propertiesFor('text')
+  await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
+  await page.getByRole('option', { name: 'Office clause', exact: true }).click()
+  await dialog.getByRole('button', { name: '重命名部件', exact: true }).click()
+  await dialog.getByLabel('部件名称', { exact: true }).fill('Office clause revised')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  dialog = await propertiesFor('text')
+  await dialog.locator('.ant-select').filter({ hasText: '选择部件' }).click()
+  await page.getByRole('option', { name: 'Office clause revised', exact: true }).click()
+  await dialog.getByRole('button', { name: '删除部件', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  assert.equal((await history()).undo, before.undo + 3)
+  assert.equal((await snapshot()).metadata.documentGlossaryEntries.length, 2)
+  await page.evaluate(() => window.contentControlFixture.undo())
+  await expect.poll(async () => (await snapshot()).metadata.documentGlossaryEntries.map(entry => entry.name)).toContain('Office clause revised')
 })
 
 test('a parent-selection observer retains its newer outside caret without an extra renewal or old parent focus', async () => {

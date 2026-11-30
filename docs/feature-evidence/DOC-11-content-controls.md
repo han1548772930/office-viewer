@@ -267,7 +267,7 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 - 日期、复选、组合和下拉的共享普通输入、value / checked / dateValue / showingPlaceholder / dirty、边界 inside affinity 和合法 active ID 连续输入已有接线；取消/观察者重入、真实 IME 和全部输入路径仍未验证。
 - 范围模型已有单段落 UTF-16、完整 block range 和连续 table row range。块/行 richText、repeatingSection/item、group 的结构插入、复制/删除和普通输入约束已落盘；部分跨段选择、跨 cell 控件、独立 whole-cell/whole-table 重复容器、全部结构组合与 Office 样本仍有必须继续处理的边界。新增草稿不表示结构功能已验收。
 - “选择上层控件”已接完整 table 点、辅助 host、pageAffinity 和输入版本守卫；导入及公开重开保留 S19 的 customRanges 来源顺序，无 parentId 的同范围导航已按合法且唯一的来源接线。无来源或来源歧义时不猜父关系。properties 模式状态及取消值浮层已有接线，完整父区属性浮层仍未实现；来源契约和 table/header/观察者改写草稿未运行，公开保存重开、滚动定位、焦点与真实浏览器交互未验收。
-- docPartObj 的真实部件库/部件复用/唯一行为尚未实现。基础 scalar custom XML 读写、XPath 1.0 aliases、缓存/权限/整批候选同步及独立数据源 getter / fluent setter / 命令已落盘；完整 Office 关系/来源保真、多节点重复绑定、跨结构控件和所有闭环仍未验收，不能将属性保存或本轮基础实现当作全部能力完成。
+- docPartObj 的导入部件选择、复用、内置标记和库管理见 [DOC-11 / DOC-22 部件库](DOC-11-22-native-glossary-2026-11-30.md)。基础 scalar custom XML 读写、XPath 1.0 aliases、缓存/权限/整批候选同步及独立数据源 getter / fluent setter / 命令已落盘。混合样式和字段的复杂部件、完整 Office 关系和来源保真、多节点重复绑定及跨结构控件仍未验收。
 - 内容控件与 native fields、嵌套图片、linked story、权限变更/历史跳转、取消后的焦点等需要真实集成场景；本批草稿的覆盖不代表这些场景已通过。
 - 非 Gregorian 日历、地区历法/时代格式、全部 Office 日期格式与真实 Windows 字体/IME 未验收。
 - 大量控件的几何扫描、候选复制、header 重复页、图片内存和 XML 主线程任务未测量。XML baseline 是有界主线程平台适配，尚未实现或基准验证 Worker/Rust/WASM 路径；额外遍历、clone、序列化和整段文字重建都不能称为优化。未记录首屏、滚动、编辑、缩放、长任务、Worker/WASM 复制字节/次数、峰值内存等指标，性能状态保持未验收。
@@ -328,3 +328,13 @@ setter 默认捕获当前 revision/history generation；getter 先检查查看�
 [document-content-control-workbench.browser.test.mjs](../../packages/office-studio/tests/document-content-control-workbench.browser.test.mjs) 新增三个声明，各展开 classic/light 与 grid/dark，共六个计划案例。草稿检查别名的真实 Ant Select 选项状态、Escape 不修改模型、属性表单无变更保存和 saveModel 重开保留 controlLocked；权限拒绝时三个修改入口禁用而属性可查看、只读字段/保存及取消，以及 compositionstart 时三个入口禁用且模型历史不变；删除场景检查三种外壳锁下按钮与正文不变、contentLocked 下真实卸壳、一次历史、撤销/重做及内部保存重开。使用原 OfficeStudio/Workbench/Ant 控件和 Canvas 输入桥，没有新增测试 fixture 服务。
 
 本次只执行源码与 diff 回读及 Babel AST 计数：前为 **53 个声明 / 62 个计划案例**，当前为 **56 个声明 / 68 个计划案例 / 0 个运行结果**；HEAD 为 49 / 53。生产增量 +4/-4 行，入口数量、顺序及公开命令不变。最终冻结后由主任务统一静态检查，全部运行验证继续后置。真实主题/弹层/焦点/Windows IME、复杂嵌套/辅助宿主的删除与属性行为，以及 DOCX/Word 保存重开仍未验收。
+
+<a id="sdt-parent-properties-session"></a>
+
+## 2026-11-30 父控件属性与输入会话
+
+固定版来源 S3 的 `SelectParentSdtOperation` 替换选区、关闭值浮层并把父控件标记为 `properties` 模式。`OpenSelectedSdtPropertiesCommand` 单独打开宽 640 的有遮罩窗口，遮罩点击不会关闭。本地保留两个入口的顺序、适用条件和分工。表格父控件使用真实单元格段落坐标，同范围页眉父控件保留辅助宿主和来源判定。
+
+属性窗在打开时保存控件 ID、文档、宿主、选区、模型版本和输入会话。宿主、控件或选区切换及查看权限丢失会关闭窗口。在同一位置发生版本变更时，草稿进入只读状态。表单校验结束后复核上下文，保存调用原属性命令并携带明确的宿主和版本条件，使用同一文档历史事务。显式取消可清理输入法组合状态，组合期间 Escape 不触发关闭。保存或取消后，Ant Modal 关闭回调按仍有效的输入会话恢复 Canvas 焦点。Ant 窗口的关闭与焦点接口按锁定的本地 1.8.3 声明确认，Context7 提供的上游页面用于查阅接口解释。固定版另有窗口拖动能力，仍待对照。[工作台](../../packages/office-studio/src/components/DocumentWorkbench.vue) · [属性表单](../../packages/office-studio/src/components/document/DocumentContentControlPanel.vue) · [Antdv Next Modal](https://github.com/antdv-next/antdv-next/blob/main/docs/src/pages/components/modal/index.en-US.md)
+
+浏览器草稿扩展了表格和页眉父控件场景，覆盖分别打开窗口、保存到真实父控件、一次历史和焦点恢复。新增版本变化与外部选区切换场景，并扩展组合输入草稿检测 Escape 和显式取消。Vue SFC 解析、`node --check` 和定向 `git diff --check` 已通过。交互、真实 Windows IME、主题和 Office 样本尚待统一验证。[浏览器草稿](../../packages/office-studio/tests/document-content-control-workbench.browser.test.mjs)

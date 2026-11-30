@@ -63,6 +63,15 @@ test('literal punctuation, Unicode case folding and whole-word segmentation shar
   }
 })
 
+test('whole-word mode accepts one complete segment and does not join adjacent words into a match', () => {
+  const text = 'red blue red-blue red'
+  const options = { wholeWord: true, locale: 'en-US' }
+  assert.deepEqual([...matcher.createDocumentTextSearcher('red blue', options)(text)], [])
+  assert.deepEqual([...engine.executeDocumentTextSearchBatch(request([scope(text)], 'red blue', options)).ranges], [])
+  assert.deepEqual([...engine.executeDocumentTextSearchBatch(request([scope(text)], 'red', options)).ranges], [0, 0, 3, 0, 9, 12, 0, 18, 21])
+  assert.deepEqual([...matcher.createDocumentTextSearcher('red blue')(text)], [{ start: 0, end: 8 }])
+})
+
 test('invalid surrogate selections and altered task identity or descriptor gaps are rejected', () => {
   assert.throws(() => request([scope('😀', 1)], 'x'), /UTF-16/)
   const input = request([scope('alpha')], 'alpha')

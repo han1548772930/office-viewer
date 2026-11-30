@@ -16,7 +16,8 @@ import { formatSheetValue, SHEET_NUMBER_FORMATS } from '../../features/sheet-wor
 import { capturePivotChartPanelOwner, pivotChartPanelOwnerContext, pivotChartPanelOwnerCurrent,
   type PivotChartPanelOwner } from '../../features/pivot/services/pivot-chart-panel-owner.ts'
 import { assertPivotReportEditPermission, assertPivotReportReadPermission } from '../../features/pivot/services/pivot-report-permissions.ts'
-import { getPivotShowDataAsBaseItems } from '../../features/pivot/services/pivot-engine.ts'
+import { getPivotShowDataAsBaseItemOptions } from '../../features/pivot/services/pivot-engine.ts'
+import type { PivotShowDataAsBaseItemOption } from '../../features/pivot/services/pivot-show-data-as.ts'
 import { createPivotShowDataAsDraft, preparePivotShowDataAsDraft } from '../../features/pivot/services/pivot-show-data-as-ui.ts'
 import PivotShowDataAsFields from '../../features/pivot/views/PivotShowDataAsFields.vue'
 import PivotChartFieldFilterPopup from '../../features/pivot/views/PivotChartFieldFilterPopup.vue'
@@ -380,15 +381,15 @@ function openFieldSettings(fieldId: string, mode: 'all' | 'showDataAs' = 'all') 
   fieldShowDataAs.value = createPivotShowDataAsDraft(Object.hasOwn(field, 'showDataAs') ? field.showDataAs : modelField?.showDataAs)
   fieldShowAsValid.value = true
 }
-async function readSettingsBaseItems(fieldId: string): Promise<string[]> {
+async function readSettingsBaseItems(fieldId: string): Promise<PivotShowDataAsBaseItemOption[]> {
   const captured = settingsSession.value, report = settingsReport.value
   if (!captured || !report || !settingsReadable.value || !settingsCurrent(captured)) throw new Error('基准成员读取已过期，请重新读取透视表。')
-  let items: string[]
+  let items: PivotShowDataAsBaseItemOption[]
   if (directFieldSetting.value && captured.pivotId) {
     const pivot = requireApi().book.getPivotTables().find(candidate => candidate.getPivotTableId() === captured.pivotId)
     if (!pivot) throw new Error('数据透视表已被删除。')
-    items = await pivot.getShowDataAsBaseItems(fieldId)
-  } else items = getPivotShowDataAsBaseItems(workbook.value!, report, fieldId)
+    items = await pivot.getShowDataAsBaseItemOptions(fieldId)
+  } else items = getPivotShowDataAsBaseItemOptions(workbook.value!, report, fieldId)
   if (!settingsReadable.value || !settingsCurrent(captured)) throw new Error('透视表基准成员读取已过期。')
   return items
 }
@@ -594,6 +595,9 @@ onScopeDispose(() => { disposed = true; panelGeneration++; settingsGeneration++;
           </div>
         </section>
         <section class="pivot-options" aria-label="透视表汇总选项">
+          <FormItem label="报表布局"><Select :value="draft.options.layout ?? 'tabular'" :options="[{ label: '紧凑形式', value: 'compact' }, { label: '大纲形式', value: 'outline' }, { label: '表格形式', value: 'tabular' }]"
+            aria-label="透视表报表布局" :disabled="panelNavigationDisabled || panelStale || !settingsEditable"
+            @change="value => { if (draft && (value === 'compact' || value === 'outline' || value === 'tabular')) draft.options.layout = value }" /></FormItem>
           <FormItem class="pivot-option-item"><Switch v-model:checked="draft.options.showRowGrandTotal" size="small" aria-label="显示行总计" />行总计</FormItem>
           <FormItem class="pivot-option-item"><Switch v-model:checked="draft.options.showColGrandTotal" size="small" aria-label="显示列总计" />列总计</FormItem>
           <FormItem class="pivot-option-item"><Switch v-model:checked="draft.options.showRowSubtotals" size="small" aria-label="显示行小计" />行小计</FormItem>

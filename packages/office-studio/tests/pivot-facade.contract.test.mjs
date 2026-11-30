@@ -61,6 +61,227 @@ async function addBasicPivot(workbook, source, target) {
   return pivot
 }
 
+test('a pivot snapshot is detached and reconfigures duplicate measures in one undoable mutation', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    const existing = pivot.getConfig()
+    const fields = existing.fieldsConfig
+    assert.equal(workbook.getPivotTableById(pivot.getId()).getPivotTableId(), pivot.getId())
+    assert.equal(existing.targetCellInfo.sheetName, 'Pivot')
+    assert.equal(existing.sourceRangeInfo.range.endRow, 4)
+    assert.equal(pivot.getSourceFieldsInfo()[2].fieldDataType, 2)
+    const before = studio.getWorkbookRevision(workbook.getId())
+    await pivot.setFieldsConfig(fields)
+    assert.equal(studio.getWorkbookRevision(workbook.getId()), before)
+    fields.measure['mean-sales'] = { ...fields.measure['2'], id: 'mean-sales', subtotal: 'average', displayName: 'Average Sales' }
+    fields.valueFields.unshift('mean-sales')
+    assert.equal(pivot.getFieldSetting('mean-sales'), undefined)
+    await pivot.setFieldsConfig(fields)
+    assert.deepEqual(pivot.getFieldIdsByArea(3), ['mean-sales', '2'])
+    await pivot.updateFieldPosition('2', 3, 0)
+    assert.deepEqual(pivot.getFieldIdsByArea('value'), ['2', 'mean-sales'])
+    assert.equal(pivot.getFieldSetting('mean-sales').subtotal, 'average')
+    workbook.undo()
+    assert.deepEqual(pivot.getFieldIdsByArea('value'), ['mean-sales', '2'])
+    await pivot.setValueFilter('0', { operator: 'valueBetween', expected: [200, 260], valueFieldId: '2' })
+    assert.deepEqual(pivot.getValueFilters(), [{ fieldId: '0', filterInfo: {
+      type: 2, operator: 'valueBetween', expected: [200, 260], valueFieldId: '2',
+    } }])
+    await pivot.reset(apiModule.PivotTableFieldAreas.Value)
+    assert.deepEqual(pivot.getFieldIdsByArea('value'), [])
+    assert.equal(pivot.getValueFilter('0'), undefined)
+    assert.equal(pivot.getConfig().isEmpty, true)
+    workbook.undo()
+    assert.equal(pivot.getValueFilter('0').valueFieldId, '2')
+  } finally { studio.dispose() }
+})
+
+test('source and destination changes keep report IDs, bind by reordered headers, and reject a conflicting destination', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    const next = workbook.insertSheet('Updated source')
+    next.getRange('B2:D4').setValues([['Sales', 'Quarter', 'Region'], [20, 'Q4', 'New'], [40, 'Q4', 'New']])
+    const destination = workbook.insertSheet('Moved result')
+    destination.getRange('F4').setValue('occupied')
+    const newSource = { unitId: workbook.getId(), subUnitId: next.getSheetId(), sheetName: next.getSheetName(),
+      range: { startRow: 1, startColumn: 1, endRow: 3, endColumn: 3 } }
+    await pivot.updateSourceRange(newSource)
+    assert.equal(pivot.getSourceRangeInfo().subUnitId, next.getSheetId())
+    assert.equal(pivot.getFieldSetting('0').sourceName, 'Region')
+    assert.equal(pivot.getFieldSetting('2').sourceName, 'Sales')
+    assert.deepEqual(pivot.getData()[2], ['New', 60, 60])
+    const movedBase = studio.getWorkbookRevision(workbook.getId())
+    await assert.rejects(() => pivot.move('Moved result', 3, 5), /overlaps existing content/)
+    assert.equal(studio.getWorkbookRevision(workbook.getId()), movedBase)
+    await pivot.move('Moved result', 8, 5)
+    assert.equal(pivot.getSubUnitId(), destination.getSheetId())
+    assert.equal(target.getRange('A1:B3').getValue(), null)
+    assert.equal(pivot.getPivotTableMatrixInfo().matrix.getValue(10, 6).v, 60)
+    assert.deepEqual(pivot.getPivotTableRangeInfo(), [{ startRow: 8, endRow: 11, startColumn: 5, endColumn: 7 }])
+    workbook.undo()
+    assert.equal(pivot.getSubUnitId(), target.getSheetId())
+    assert.equal(pivot.getPivotTableMatrixInfo().matrix.getValue(2, 1).v, 60)
+    workbook.undo()
+    assert.equal(pivot.getSourceRangeInfo().subUnitId, source.getSheetId())
+    assert.equal(pivot.getPivotTableMatrixInfo().matrix.getValue(2, 1).v, 100)
+  } finally { studio.dispose() }
+})
+
+test('layout changes project different worksheet geometry and cell coordinates collapse a real parent', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    await pivot.updateFieldPosition('1', 'row', 1)
+    assert.equal(pivot.getLayout(), apiModule.PivotTableLayouts.tabular)
+    assert.deepEqual(pivot.getData()[1], ['East', 'Q1', 100])
+    await pivot.setLayout(apiModule.PivotTableLayouts.outline)
+    assert.deepEqual(pivot.getData()[1], ['East Total', null, 250])
+    await pivot.setLayout('compact')
+    assert.deepEqual(pivot.getData().slice(0, 3), [['Row Labels', 'Sales'], ['East', 250], ['Q1', 100]])
+    assert.equal(pivot.getPivotTableMatrixInfo().matrix.getValue(2, 0).style.indent, 1)
+    await pivot.setCellCollapse(1, 0, true)
+    assert.equal(pivot.getCollapse('0', 'East'), true)
+    assert.deepEqual(pivot.getData()[1], ['East', 250])
+    assert.deepEqual(pivot.getData()[2], ['West', 200])
+    workbook.undo()
+    assert.deepEqual(pivot.getData()[2], ['Q1', 100])
+    await assert.rejects(() => pivot.setCellCollapse(30, 0, true), /outside the pivot report/)
+  } finally { studio.dispose() }
+})
+
+test('drilling down on an absolute data coordinate creates one worksheet with the matched records', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    await pivot.move('Pivot', 6, 5)
+    const worksheetCount = workbook.getNumSheets()
+    await assert.rejects(() => pivot.drillDownToSheet(7, 6), /does not contain drill-down detail/)
+    assert.equal(workbook.getNumSheets(), worksheetCount)
+    const detail = await pivot.drillDownToSheet(8, 6)
+    assert.equal(workbook.getNumSheets(), worksheetCount + 1)
+    assert.deepEqual(detail.getRange('A1:C2').getValues(), [['Region', 'Quarter', 'Sales'], ['East', 'Q1', 100]])
+    assert.equal(workbook.getActiveSheet().getSheetId(), detail.getSheetId())
+    workbook.undo()
+    assert.equal(workbook.getNumSheets(), worksheetCount)
+    workbook.redo()
+    assert.deepEqual(workbook.getSheetBySheetId(detail.getSheetId()).getRange('A2:C2').getValues(), [['East', 'Q1', 100]])
+  } finally { studio.dispose() }
+})
+
+test('new-sheet insertion and pivot creation are one history mutation', async () => {
+  const { studio, workbook, source } = setup()
+  try {
+    const count = workbook.getNumSheets(), sheetId = 'new-pivot-target', unitId = workbook.getId()
+    const pivot = await workbook.addPivotTable({ unitId, subUnitId: source.getSheetId(), sheetName: source.getSheetName(),
+      range: { startRow: 0, startColumn: 0, endRow: 4, endColumn: 2 } }, apiModule.PositionTypeEnum.New,
+    { unitId, subUnitId: sheetId, sheetName: 'Pivot on new sheet', row: 4, col: 2 })
+    assert.equal(workbook.getNumSheets(), count + 1)
+    assert.equal(workbook.getActiveSheet().getSheetId(), sheetId)
+    assert.equal(pivot.getTargetCellInfo().sheetName, 'Pivot on new sheet')
+    assert.equal(pivot.getTargetCellInfo().row, 4)
+    workbook.undo()
+    assert.equal(workbook.getSheetBySheetId(sheetId), null)
+    assert.equal(pivot.getConfig(), null)
+    workbook.redo()
+    assert.equal(workbook.getSheetBySheetId(sheetId).getSheetName(), 'Pivot on new sheet')
+    assert.equal(pivot.getConfig().isEmpty, true)
+  } finally { studio.dispose() }
+})
+
+test('the previous matrix is detached, survives unrelated edits and advances with the rendered report', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    const first = pivot.getPivotTableMatrixInfo()
+    assert.deepEqual(first.oldMatrix.getMatrix(), {})
+    await pivot.setLabelManualFilter('0', ['West'])
+    const filtered = pivot.getPivotTableMatrixInfo()
+    assert.equal(filtered.matrix.getValue(2, 1).v, 80)
+    assert.equal(filtered.oldMatrix.getValue(2, 1).v, 100)
+    filtered.oldMatrix.getValue(2, 1).style.font.bold = true
+    target.getRange('L1').setValue('unrelated')
+    assert.equal(pivot.getPivotTableMatrixInfo().oldMatrix.getValue(2, 1).style.font.bold, false)
+    workbook.undo()
+    workbook.undo()
+    const restored = pivot.getPivotTableMatrixInfo()
+    assert.equal(restored.matrix.getValue(2, 1).v, 100)
+    assert.equal(restored.oldMatrix.getValue(2, 1).v, 80)
+  } finally { studio.dispose() }
+})
+
+test('hidden fields keep a distinct identity and filter results without moving the visible fields', async () => {
+  const { studio, workbook, source, target } = setup()
+  try {
+    const pivot = await addBasicPivot(workbook, source, target)
+    const visibleRows = pivot.getFieldIdsByArea('row')
+    await pivot.addField(0, apiModule.PivotTableFieldAreas.Hidden)
+    const [hidden] = pivot.getFieldIdsByArea(5)
+    assert.ok(hidden && hidden !== visibleRows[0])
+    const fields = pivot.getConfig().fieldsConfig
+    assert.deepEqual(fields.hiddenFields, [hidden])
+    assert.equal(fields.dimension[hidden].dataFieldId, '0')
+    await pivot.setLabelManualFilter(hidden, ['West'])
+    assert.deepEqual(pivot.getData()[2], ['West', 80, 120, 200])
+    assert.deepEqual(pivot.getFieldIdsByArea('row'), visibleRows)
+    await pivot.reset('hidden')
+    assert.deepEqual(pivot.getData()[2], ['East', 100, 150, 250])
+    workbook.undo()
+    assert.deepEqual(pivot.getConfig().fieldsConfig.hiddenFields, [hidden])
+    assert.deepEqual(pivot.getData()[2], ['West', 80, 120, 200])
+  } finally { studio.dispose() }
+})
+
+test('generic pivots share the report engine and isolate input, duplicate measures, numeric filters and removal', () => {
+  const { studio, officeApi, workbook } = setup()
+  try {
+    const source = [['Region', 'Sales', 'Date'], ['East', 10, new Date('2026-10-01T00:00:00Z')], ['East', 30, null], ['West', 50, null]]
+    const report = officeApi.generatePivotTable(source)
+    const before = studio.getWorkbookRevision(workbook.getId())
+    const { PivotTableFiledAreaEnum: area, PivotSubtotalTypeEnum: subtotal, PivotFilterTypeEnum: type, PivotFilterOperatorEnum: operators } = officeApi.Enum
+    assert.equal(report.getFieldDataTypeByFieldName('Date'), 4)
+    assert.equal(report.getNameWithColumnIndex(1), 'Sales')
+    const label = report.addFieldWithName('Region', area.Row)
+    const sum = report.addValueFieldWithName('Sales', { subtotal: subtotal.sum })
+    const mean = report.addValueFieldWithName('Sales', { subtotal: subtotal.average })
+    assert.notEqual(sum.id, mean.id)
+    assert.deepEqual(report.getDimensionInfo(), { row: ['Region'], value: ['Sales', 'Sales'] })
+    source[1][1] = 999
+    report.getPivotSourceData()[1][2].setUTCFullYear(1900)
+    assert.equal(report.getPivotSourceData()[1][2].getUTCFullYear(), 2026)
+    const { dataArr, dataArrWithSplit } = report.getResultByCalculate({ showRowGrandTotal: true })
+    assert.deepEqual(dataArr.slice(1), [['East', 40, 20], ['West', 50, 50], ['Grand total', 90, 30]])
+    assert.deepEqual(dataArrWithSplit[0], dataArr)
+    report.addFilterFieldWithName('Sales', { type: type.CustomFilter, operator: operators.valueGreaterThan, expected: 15 })
+    assert.deepEqual(report.getResultByCalculate().dataArr.slice(1), [['East', 30, 30], ['West', 50, 50]])
+    report.resetDimension(area.Filter)
+    report.removeFieldWithName('Sales')
+    assert.deepEqual(report.getDimensionInfo(), { row: ['Region'] })
+    assert.notEqual(label.id, sum.id)
+    report.remove()
+    assert.throws(() => report.getResultByCalculate(), /removed/)
+    assert.equal(studio.getWorkbookRevision(workbook.getId()), before)
+  } finally { studio.dispose() }
+})
+
+test('generic custom data managers supply field names and a typed record predicate before aggregation', () => {
+  const { studio, officeApi } = setup()
+  try {
+    class Manager extends apiModule.DefaultDataFieldManager {
+      getRangeData(source) { return { ...super.getRangeData(source), header: ['Territory', 'Amount'] } }
+      compileRecordFilter() { return member => member.type === 'number' && member.value > 20 }
+    }
+    const generic = officeApi.generatePivotTable([['Region', 'Sales'], ['East', 12], ['West', 40]], Manager)
+    generic.addFieldWithName('Territory', 'row')
+    generic.addValueFieldWithName('Amount')
+    generic.addFilterFieldWithName('Amount', { type: 4, selection: { mode: 'all' } })
+    assert.equal(generic.getNameWithColumnIndex(0), 'Territory')
+    assert.deepEqual(generic.getPivotSourceData()[0], ['Region', 'Sales'])
+    assert.deepEqual(generic.getResultByCalculate().dataArr.slice(1), [['West', 40]])
+  } finally { studio.dispose() }
+})
+
 test('creates and renders a pivot with row, column, value fields and grand totals', async () => {
   const { studio, workbook, source, target } = setup()
   const rendered = []

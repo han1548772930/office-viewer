@@ -31,12 +31,15 @@ import {drawingDescendants,drawingRefKey,indexDrawingState,readDrawingState} fro
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import type { DocumentGlyphRasterOwner } from './document-glyph-raster'
 import { DocumentTextScenePainter } from './document-text-scene'
+import type { OfficePresenceMember } from '../../collaboration/office-presence-value'
+import { appendDocumentPresence } from './document-presence-scene'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
 export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
+export interface DocumentSceneOptions { remotePresence?: readonly OfficePresenceMember[] }
 export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
@@ -315,6 +318,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     commands.push({ kind: 'rect', ...rect(outline), fill: 'rgba(0, 0, 0, 0)', stroke: `rgba(${primary}, 0.8)`, strokeWidth: Math.max(1, scale), clip: rect(layout.pages[outline.page]!) })
   }
   for (const page of layout.pages) if (visiblePages.has(page.index)) appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'inFrontOfText')
+  if (!options.printing && options.remotePresence?.length) {
+    appendDocumentPresence(commands, model, layout, options.remotePresence, { rect, visible, visiblePages, visibleLines, permission: options.permission })
+  }
   if (options.shapeSelection && !options.printing) {
     const selected = options.shapeSelection, geometry = options.shapePreview?.key === selected.key ? options.shapePreview.geometry : selected.geometry
     const corners = [[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy]) => drawingAffinePoint(geometry.matrix,cx!,cy!))

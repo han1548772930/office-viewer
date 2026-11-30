@@ -25,6 +25,261 @@ fn grant(name:&str,scope:Scope,actions:Vec<Action>,deny:bool)->Grant {
 }
 
 #[test]
+fn presence_is_scoped_to_authenticated_user_and_kept_outside_content_history() {
+    let mut fixture = Fixture::new();
+    let store = fixture.store();
+    store
+        .set_grants(
+            "doc",
+            "owner",
+            0,
+            vec![grant("view", Scope::Unit, vec![Action::View], false)],
+        )
+        .expect("Alice needs unit read access");
+    let payload = json!({"version": 1, "revision": 0, "displayName": "Impersonator"});
+    store
+        .set_presence("doc", "alice", "tab-a", payload)
+        .expect("A reader can publish temporary presence");
+    store
+        .set_presence(
+            "doc",
+            "owner",
+            "tab-a",
+            json!({"version": 1, "revision": 0}),
+        )
+        .expect("The same client name is independent for a different identity");
+    store
+        .remove_presence("doc", "owner", "tab-a")
+        .expect("The owner leaves only their session");
+    let members = store
+        .presence("doc", "owner")
+        .expect("The owner can read presence");
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].user_id, "alice");
+    assert_eq!(members[0].display_name, "Alice");
+    assert!(
+        members[0].expires_at > crate::config::now_ms(),
+        "A joined reader has a live lease"
+    );
+    assert_eq!(
+        store
+            .snapshot("doc", "owner", None)
+            .expect("The author exists")
+            .revision,
+        0
+    );
+    fixture.reopen();
+    assert!(
+        fixture
+            .store()
+            .presence("doc", "owner")
+            .expect("The restarted unit is readable")
+            .is_empty(),
+        "Presence is cleared when the service restarts",
+    );
+}
+
+#[test]
+fn policy_commit_acknowledges_the_generation_when_a_manager_withdraws_access() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store
+        .set_grants(
+            "doc",
+            "owner",
+            0,
+            vec![grant(
+                "manager",
+                Scope::Unit,
+                vec![Action::View, Action::Manage],
+                false,
+            )],
+        )
+        .expect("The owner can grant view and manage rights");
+    assert!(
+        store.set_grants("doc", "alice", 0, Vec::new()).is_err(),
+        "A stale draft cannot replace the current permission generation",
+    );
+    let committed = store
+        .set_grants("doc", "alice", 1, Vec::new())
+        .expect("The current manager's removal commits, including their own access");
+    assert_eq!(committed["generation"], 2);
+    assert_eq!(committed["capabilities"]["view"], false);
+    assert_eq!(committed["capabilities"]["manage"], false);
+    assert!(
+        store.permission_grants("doc", "alice").is_err(),
+        "A subsequent read respects the new policy"
+    );
+    assert_eq!(
+        store
+            .snapshot("doc", "owner", None)
+            .expect("The owner still has access")
+            .revision,
+        0
+    );
+}
+
+#[test]
+fn embedding_keeps_reference_access_separate_and_preserves_snapshot_revision() {
+    let mut fixture = Fixture::new();
+    let store = fixture.store();
+    store
+        .create_unit(
+            "owner",
+            CreateUnit {
+                protocol_version: PROTOCOL_VERSION,
+                unit_id: Some("sheet".into()),
+                model: json!({
+                    "id": "sheet", "kind": "workbook", "name": "First",
+                    "sheets": [{"id": "data", "name": "Sheet1", "visible": true, "cells": {}}]
+                }),
+            },
+        )
+        .expect("The referenced workbook exists");
+    store
+        .set_grants(
+            "doc",
+            "owner",
+            0,
+            vec![grant("view", Scope::Unit, vec![Action::View], false)],
+        )
+        .expect("Alice has only parent access");
+    for mode in ["reference", "snapshot"] {
+        store
+            .set_embedding(
+                "doc",
+                "owner",
+                crate::store::Embedding {
+                    embedding_id: mode.into(),
+                    child_id: "sheet".into(),
+                    mode: mode.into(),
+                    child_revision: None,
+                    snapshot: None,
+                },
+            )
+            .expect("The owner can attach either storage mode");
+    }
+    store
+        .commit(
+            "sheet",
+            "owner",
+            request(
+                "child-edit",
+                0,
+                vec![Mutation::Set {
+                    path: vec![key("name")],
+                    value: json!("Second"),
+                }],
+            ),
+        )
+        .expect("A child edit confirms separately");
+    let retry = store
+        .set_embedding(
+            "doc",
+            "owner",
+            crate::store::Embedding {
+                embedding_id: "snapshot".into(),
+                child_id: "sheet".into(),
+                mode: "snapshot".into(),
+                child_revision: None,
+                snapshot: None,
+            },
+        )
+        .expect("A create retry with the same relation ID acknowledges the pinned version");
+    assert_eq!(retry.child_revision, Some(0));
+    fixture.reopen();
+    let store = fixture.store();
+    let rows = store
+        .embedding_catalog("doc", "alice")
+        .expect("The parent relationship list is public to its reader");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|row| row.snapshot.is_none()),
+        "Listing never loads the snapshot bodies"
+    );
+    assert!(
+        store.embedding("doc", "alice", "reference").is_err(),
+        "A reference still requires child view access"
+    );
+    let saved = store
+        .embedding("doc", "alice", "snapshot")
+        .expect("The parent has a permitted separate copy");
+    assert_eq!(saved.child_revision, Some(0));
+    assert_eq!(
+        saved
+            .snapshot
+            .expect("A snapshot carries its pinned content")["name"],
+        "First"
+    );
+    assert_eq!(
+        store
+            .snapshot("sheet", "owner", None)
+            .expect("The child exists")
+            .model["name"],
+        "Second"
+    );
+    assert_eq!(
+        store
+            .snapshot("doc", "owner", None)
+            .expect("The parent exists")
+            .revision,
+        0
+    );
+    store
+        .remove_embedding("doc", "owner", "snapshot")
+        .expect("The writer can remove a relation");
+    assert!(
+        store.embedding("doc", "owner", "snapshot").is_err(),
+        "The removed relation is unavailable"
+    );
+    assert_eq!(
+        store
+            .snapshot("sheet", "owner", None)
+            .expect("Removing the relation leaves its child")
+            .revision,
+        1
+    );
+}
+
+#[test]
+fn duplicate_comment_creation_acknowledges_only_the_identical_author_and_content() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let write = CommentWrite {
+        comment_id: "comment-retry".into(),
+        thread_id: None,
+        body: Some("Original".into()),
+        anchor: None,
+        resolved: None,
+        deleted: None,
+        source_revision: 0,
+        expected_updated_at: None,
+    };
+    let first = store
+        .write_comment("doc", "owner", write.clone())
+        .expect("The original author's comment commits");
+    let retry = store
+        .write_comment("doc", "owner", write.clone())
+        .expect("An identical create retries without a second thread");
+    assert_eq!(first.updated_at, retry.updated_at);
+    let changed = CommentWrite {
+        body: Some("Different".into()),
+        ..write
+    };
+    assert!(
+        store.write_comment("doc", "owner", changed).is_err(),
+        "A create retry cannot replace a different comment body",
+    );
+    assert_eq!(
+        store
+            .comments("doc", "owner")
+            .expect("The owner can read comments")
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn source_and_destination_grants_can_jointly_authorize_one_move() {
     let fixture=Fixture::new();let store=fixture.store();
     store.set_grants("doc","owner",0,vec![
@@ -54,7 +309,7 @@ fn a_destination_grant_cannot_authorize_removal_from_a_denied_source() {
 #[test]
 fn comments_follow_moved_authors_and_utf16_edits_then_survive_restart() {
     let mut fixture=Fixture::new();let mut path=container("left");path.extend([id("a"),key("text")]);
-    fixture.store().write_comment("doc","owner",CommentWrite{comment_id:"comment".into(),thread_id:None,body:Some("Anchored".into()),anchor:Some(CommentAnchor{path,start:Some(1),end:Some(2),orphaned:false}),resolved:None,deleted:None,source_revision:0,expected_updated_at:None}).unwrap();
+    fixture.store().write_comment("doc","owner",CommentWrite{comment_id:"comment".into(),thread_id:None,body:Some("Anchored".into()),anchor:Some(CommentAnchor{path,start:Some(1),end:Some(2),additional_ranges:Vec::new(),orphaned:false}),resolved:None,deleted:None,source_revision:0,expected_updated_at:None}).unwrap();
     let mut path=container("right");path.extend([id("a"),key("text")]);
     fixture.store().commit("doc","owner",request("move-comment",0,vec![
         Mutation::Move{path:container("right"),from_path:Some(container("left")),id:"a".into(),before_id:None,next_id:None},

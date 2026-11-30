@@ -274,11 +274,24 @@ struct ChartInput {
     #[serde(default)]
     pivot_table_id: Option<String>,
     #[serde(default)]
+    owned_pivot: Option<Value>,
+    #[serde(default)]
+    office_owned_pivot: Option<OfficePivotWorksheetInput>,
+    #[serde(default)]
+    office_pivot_projection: Option<OfficePivotWorksheetInput>,
+    #[serde(default)]
     x_axis: Option<ChartAxisInput>,
     #[serde(default)]
     y_axis: Option<ChartAxisInput>,
     #[serde(skip)]
     native_bindings: Option<chart::NativeBindings>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OfficePivotWorksheetInput {
+    helper_sheet_name: String,
+    key: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -1911,7 +1924,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     let conditional_theme = shapes::merge_theme(&workbook, table_theme::merge_theme(&workbook, sparkline::merge_theme(&workbook, conditional_source::theme_for_workbook(&workbook)?)?)?)?;
     let mut warnings = Vec::new();
-    if renamed_sheets { warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names")); }
+    if renamed_sheets {
+        warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names"));
+    }
+    chart::validate_pivot_bindings(&workbook, &mut warnings)?;
     chart::prepare_native_bindings(&mut workbook, &mut warnings)?;
     table::prepare_identities(&mut workbook.tables, &[])?;
     let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
@@ -1971,6 +1987,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         }
         let table_name = format!("PivotTable{}", pivot_index + 1);
         let parts = pivot::build_parts(pivot_table, &sheet_names[source_index], output_bounds, &workbook.sheets[source_index].cells, source_bounds, &table_name, pivot_index + 1)?;
+        warnings.extend(parts.warnings.iter().cloned());
         let cache_path = format!("xl/pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1);
         let records_path = format!("xl/pivotCache/pivotCacheRecords{}.xml", pivot_index + 1);
         let table_path = format!("xl/pivotTables/pivotTable{}.xml", pivot_index + 1);

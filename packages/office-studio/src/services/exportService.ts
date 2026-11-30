@@ -8,6 +8,7 @@ import {
 import type { WasmTaskBudget, WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import { workbookTableThemeExportContext } from '../features/sheet-tables/sheet-table-export-context.ts'
 import { prepareDocumentCodeTabExport } from '../features/document/services/document-code-tab-export.ts'
+import { prepareDocumentMathExportSources } from '../features/document/latex/latex-math-export.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import type { SheetWatermarkUser } from '../domain/sheet-watermark.ts'
 import { prepareSheetWatermarkExport, type SheetWatermarkExportWorkbook } from '../features/sheet-watermark/sheet-watermark-export.ts'
@@ -177,6 +178,8 @@ export async function exportOfficeModel(kind: OfficeKind, model: WorkbookModel |
         isCurrent: () => { checkPreparation(); return true }, maxWorkingBytes: context.budget.maxWorkingBytes }
       if (detached.kind === 'document') {
         const measured = await prepareDocumentCodeTabExport(detached, { ...preparationOptions, requestId })
+        checkPreparation()
+        await prepareDocumentMathExportSources(measured, { ...preparationOptions, documentId: context.unitId, modelRevision: context.baseRevision })
         checkPreparation()
         candidate = await prepareDocumentWatermarkExport(measured, { ...preparationOptions, user: watermarkUser })
       } else candidate = await prepareSheetWatermarkExport(detached, { ...preparationOptions, user: watermarkUser })

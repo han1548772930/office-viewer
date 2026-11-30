@@ -1,9 +1,9 @@
 import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
-import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
+import { documentBlockHostId, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { DOCUMENT_STORY_KEYS } from '../model/document-story'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
-import { runText, runsForTarget, sameTarget, targetKey, type DocumentSelection } from '../model/document-model'
+import { runText, runsForTarget, targetKey, type DocumentSelection } from '../model/document-model'
 import { documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges } from '../model/document-text-fields'
 import { assertDocumentPermission, permissionTargetsForChangedBlocks, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { applyDocumentBlockHostModel, documentModelForBlockHost, resolveDocumentBlockHost } from './document-block-host'
@@ -13,6 +13,7 @@ import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { synchronizeDocumentContentControlsAfterEdit } from './content-control-editing'
 import { synchronizeDocumentContentControlBindings, type DocumentContentControlBindingOriginTextEdit } from './content-control-bindings'
 import { DocumentTextSearchComputeService } from '../compute/document-text-search-service'
+import { assertDocumentTextSearchScope } from '../compute/document-text-matcher'
 import type { DocumentTextSearchMetrics } from '../compute/document-text-search-protocol'
 import type { WasmTaskBudget } from '../../../platform/wasm/task-protocol'
 
@@ -216,11 +217,17 @@ export async function findDocumentContentMatchesAsync(model: DocumentModel, quer
 export function prepareDocumentContentSearchReplacement(model: DocumentModel, matches: readonly DocumentContentSearchMatch[], replacement: string,
   permissionContext?: DocumentPermissionContext): DocumentContentSearchReplacement {
   if (typeof replacement !== 'string') throw new TypeError('替换文本必须为字符串。')
+  const scopes = new Map<string, {
+    host?: DocumentAuxiliaryBlockHost
+    model: DocumentModel
+    replacementState: ReturnType<typeof replacementStateForHost>
+    matches: DocumentContentSearchMatch[]
+    targets: Map<string, { text: string; matches: DocumentContentSearchMatch[] }>
+  }>()
   const groups: Array<{ host?: DocumentAuxiliaryBlockHost; matches: DocumentContentSearchMatch[] }> = []
-  const seen = new Set<string>(), accepted: DocumentContentSearchMatch[] = []
-  const scopes = new Map<string, { model: DocumentModel; replacementState: ReturnType<typeof replacementStateForHost> }>()
+  const seen = new Set<string>()
   const normalizedReplacement = replacement.replace(/\r\n?/g, '\n')
-  let failure = 0
+  let success = 0, failure = 0
   for (const match of matches) {
     const key = documentContentSearchMatchKey(match, match.host)
     if (seen.has(key) || key !== match.key) throw new RangeError('查找结果重复或身份已变化。')
@@ -229,27 +236,38 @@ export function prepareDocumentContentSearchReplacement(model: DocumentModel, ma
     let scope = scopes.get(hostKey)
     if (!scope) {
       const scoped = match.host ? documentModelForBlockHost(model, match.host) : model
-      scope = { model: scoped, replacementState: replacementStateForHost(scoped, permissionContext,
-        match.host ? resolveDocumentBlockHost(model, match.host).linked : false) }
+      scope = { host: match.host ? cloneModel(match.host) : undefined, model: scoped,
+        replacementState: replacementStateForHost(scoped, permissionContext, match.host ? resolveDocumentBlockHost(model, match.host).linked : false),
+        matches: [], targets: new Map() }
       scopes.set(hostKey, scope)
     }
-    const scoped = scope.model
-    const text = runText(runsForTarget(scoped, match.target))
-    if (!Number.isSafeInteger(match.start) || !Number.isSafeInteger(match.end) || match.start < 0 || match.end <= match.start
-      || match.end > text.length || text.slice(match.start, match.end) !== match.matchedText) throw new RangeError('查找结果已过期，请重新查找。')
-    if (!scope.replacementState(match).replaceable) { failure++; continue }
-    let group = groups.find(group => sameDocumentBlockHost(group.host, match.host))
-    if (!group) { group = { ...(match.host ? { host: cloneModel(match.host) } : {}), matches: [] }; groups.push(group) }
-    if (group.matches.some(previous => sameTarget(previous.target, match.target) && previous.start < match.end && match.start < previous.end)) {
-      throw new RangeError('替换范围不能重叠。')
+    const targetId = targetKey(match.target)
+    let target = scope.targets.get(targetId)
+    if (!target) {
+      target = { text: runText(runsForTarget(scope.model, match.target)), matches: [] }
+      scope.targets.set(targetId, target)
     }
-    group.matches.push(match); accepted.push(match)
+    assertDocumentTextSearchScope(target.text, match.start, match.end)
+    if (match.end === match.start || target.text.slice(match.start, match.end) !== match.matchedText) throw new RangeError('查找结果已过期，请重新查找。')
+    if (!scope.replacementState(match).replaceable) { failure++; continue }
+    if (!scope.matches.length) groups.push(scope)
+    target.matches.push(match)
+    scope.matches.push(match)
+    success++
+  }
+  for (const scope of scopes.values()) for (const target of scope.targets.values()) {
+    target.matches.sort((left, right) => left.start - right.start)
+    let previousEnd = 0
+    for (const match of target.matches) {
+      if (match.start < previousEnd) throw new RangeError('替换范围不能重叠。')
+      previousEnd = match.end
+    }
   }
   const candidate = cloneModel(model)
-  if (!accepted.length) return { model: candidate, success: 0, failure, changed: false }
-  const changedGroups = groups.map(group => ({ ...group, matches: group.matches.filter(match => match.matchedText !== normalizedReplacement) }))
+  if (!success) return { model: candidate, success: 0, failure, changed: false }
+  const changedGroups = groups.map(({ host, matches }) => ({ host, matches: matches.filter(match => match.matchedText !== normalizedReplacement) }))
     .filter(group => group.matches.length)
-  if (!changedGroups.length) return { model: candidate, success: accepted.length, failure, changed: false }
+  if (!changedGroups.length) return { model: candidate, success, failure, changed: false }
   const origins: Array<{ host?: DocumentAuxiliaryBlockHost; edits: DocumentContentControlBindingOriginTextEdit[] }> = []
   let selection: DocumentSelection | undefined, selectedHost: DocumentAuxiliaryBlockHost | undefined
   // The resulting caret belongs to the first result in deterministic source order.
@@ -264,6 +282,6 @@ export function prepareDocumentContentSearchReplacement(model: DocumentModel, ma
   const bindings = synchronizeDocumentContentControlBindings(model, candidate, { selection, host: selectedHost,
     originTextEditsByHost: origins, editResult, permissionContext })
   if (permissionContext) assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
-  return { model: candidate, success: accepted.length, failure, changed: true,
+  return { model: candidate, success, failure, changed: true,
     selection: bindings.selection ?? selection, ...(selectedHost ? { host: selectedHost } : {}) }
 }

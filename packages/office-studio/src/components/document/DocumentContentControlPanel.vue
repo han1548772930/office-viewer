@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Form, FormItem, Input, Modal, Select, Tooltip, theme } from 'antdv-next'
+import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Form, FormItem, Input, Modal, Select, Space, Tooltip, theme } from 'antdv-next'
 import { computed, inject, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import type { ColorValueType, FormInstance } from 'antdv-next'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-vue-next'
-import type { DocumentContentControl, DocumentContentControlType } from '../../domain/model'
+import type { DocumentContentControl, DocumentContentControlType, DocumentGlossaryEntry } from '../../domain/model'
 import type { FDocument } from '../../api/facade'
+import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { cloneModel } from '../../domain/serialization'
 import type { ContentControlPatch } from '../../features/document/services/content-controls'
 import { assertContentControlPropertyDraftCurrent, contentControlPropertyDraftPatch, validateContentControlPropertyPatch } from '../../features/document/services/content-control-properties'
 import { CONTENT_CONTROL_CHECKBOX_STYLES, CONTENT_CONTROL_DATE_FORMATS, contentControlCheckboxStyle, isContentControlCheckboxStyle, validateContentControlCheckboxState, validateContentControlDateProperties, validateContentControlListItems } from '../../features/document/services/content-control-presentation'
+import { documentGlossaryChoices, type DocumentGlossaryEdit } from '../../features/document/services/document-glossary'
 
 type ContentControlProperties = Partial<DocumentContentControl> & {
   date?: { format?: string; locale?: string; calendar?: string; storage?: string }
@@ -20,9 +22,15 @@ const props = defineProps<{
   selectedControlId?: string
   documentApi?: FDocument
   readOnly?: boolean
+  stale?: boolean
+  glossaryEntries?: readonly DocumentGlossaryEntry[]
+  inputTarget?: { host?: DocumentAuxiliaryBlockHost; revision?: number; inputGeneration?: number }
+  isCurrent?: () => boolean
+  afterClose?: () => void
 }>()
 const emit = defineEmits<{
   'update:open': [value: boolean]
+  saved: []
   error: [message: string]
 }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
@@ -34,6 +42,8 @@ const propertyComposing = ref(false)
 const customCheckboxEditing = ref(false)
 const customCheckboxInput = ref<{ focus: () => void }>()
 const validationError = ref('')
+const glossaryEntryId = ref<string>()
+const glossaryDraft = shallowRef<Extract<DocumentGlossaryEdit, { name: string }>>()
 const listKeys = ref<string[]>([])
 let nextListKey = 0
 const themeStyle = computed(() => ({ '--control-properties-border': token.value.colorBorderSecondary }))
@@ -80,6 +90,9 @@ const isDate = computed(() => selected.value?.type === 'date')
 const isList = computed(() => selected.value?.type === 'dropDownList' || selected.value?.type === 'comboBox')
 const isRepeatingSection = computed(() => selected.value?.type === 'repeatingSection')
 const isDocPart = computed(() => selected.value?.type === 'docPartObj')
+const glossaryChoices = computed(() => documentGlossaryChoices(props.glossaryEntries ?? [], properties.docPart)
+  .map(entry => ({ value: entry.id, label: entry.name, title: entry.description })))
+const selectedGlossaryEntry = computed(() => props.glossaryEntries?.find(entry => entry.id === glossaryEntryId.value))
 const isText = computed(() => selected.value?.type === 'text' || selected.value?.type === 'richText')
 const isPlainText = computed(() => selected.value?.type === 'text')
 const isCheckbox = computed(() => selected.value?.type === 'checkbox')
@@ -99,6 +112,8 @@ watch(() => [props.open, props.selectedControlId, props.documentApi] as const, (
   const control = selected.value
   for (const key of Object.keys(properties) as Array<keyof ContentControlProperties>) delete properties[key]
   baseline.value = control ? cloneModel(control) : undefined
+  glossaryEntryId.value = undefined
+  glossaryDraft.value = undefined
   validationError.value = ''; saving.value = false; propertyComposing.value = false; customCheckboxEditing.value = false
   if (control) {
     Object.assign(properties, cloneModel(control))
@@ -112,6 +127,9 @@ watch(() => [props.open, props.selectedControlId, props.documentApi] as const, (
   } else listKeys.value = []
   void nextTick(() => form.value?.clearValidate())
 }, { immediate: true })
+watch(glossaryChoices, choices => {
+  if (glossaryEntryId.value && !choices.some(choice => choice.value === glossaryEntryId.value)) glossaryEntryId.value = undefined
+})
 
 function patch(next: Partial<DocumentContentControl>): void {
   if (props.readOnly) return
@@ -202,13 +220,52 @@ function close(): void {
   emit('update:open', false)
 }
 
-async function save(): Promise<void> {
+function executePropertyCommand(api: FDocument, controlId: string, kind: string, params: Record<string, unknown>,
+  target = props.inputTarget): boolean {
+  return api.executeContentControlCommand(kind, {
+    ...params, controlId, ...(target ? { host: target.host } : {}),
+    ...(target?.revision === undefined ? {} : { expectedRevision: target.revision }),
+    ...(target?.inputGeneration === undefined ? {} : { inputGeneration: target.inputGeneration }),
+  })
+}
+
+function editGlossary(edit: DocumentGlossaryEdit): void {
   const control = baseline.value, api = props.documentApi
+  if (!control || !api || !props.open || props.readOnly || saving.value || propertyComposing.value || props.isCurrent?.() === false) return
+  validationError.value = ''
+  try {
+    const changed = executePropertyCommand(api, control.id, 'doc.command.edit-content-control-document-parts', { edit })
+    if (changed) emit('saved')
+    else if (edit.kind === 'rename' && edit.name.trim() === selectedGlossaryEntry.value?.name) glossaryDraft.value = undefined
+    else throw new Error('文档部件库更改未应用。')
+  } catch (error) {
+    if (error instanceof Error) { validationError.value = error.message; emit('error', error.message) }
+  }
+}
+
+function renameGlossaryEntry(): void {
+  const entry = selectedGlossaryEntry.value
+  if (entry) glossaryDraft.value = { kind: 'rename', entryId: entry.id, name: entry.name }
+}
+
+function deleteGlossaryEntry(): void {
+  const entry = selectedGlossaryEntry.value
+  if (entry) editGlossary({ kind: 'delete', entryId: entry.id })
+}
+
+function updateGlossaryDraftName(name: string): void {
+  if (glossaryDraft.value) glossaryDraft.value = { ...glossaryDraft.value, name }
+}
+
+async function save(): Promise<void> {
+  if (glossaryDraft.value) { editGlossary(glossaryDraft.value); return }
+  const control = baseline.value, api = props.documentApi, target = props.inputTarget
   if (!control || !api || props.readOnly || saving.value || propertyComposing.value) return
   saving.value = true; validationError.value = ''
   try {
     await form.value?.validateFields()
-    if (!props.open || props.readOnly || propertyComposing.value || props.documentApi !== api || props.selectedControlId !== control.id || baseline.value !== control) return
+    if (!props.open || props.readOnly || propertyComposing.value || props.documentApi !== api || props.selectedControlId !== control.id
+      || baseline.value !== control || props.inputTarget !== target || props.isCurrent?.() === false) return
     const date = properties.date
     const draft: ContentControlPatch = {
       alias: properties.alias,
@@ -232,9 +289,13 @@ async function save(): Promise<void> {
     if (!current) throw new Error('内容控件已删除，请重新选择。')
     assertContentControlPropertyDraftCurrent(control, current, submitted)
     validateContentControlPropertyPatch(submitted, current)
-    if (Object.keys(submitted).length) {
-      const changed = api.executeContentControlCommand('doc.command.update-content-control', { controlId: control.id, patch: submitted })
+    const entryId = glossaryEntryId.value
+    if (entryId || Object.keys(submitted).length) {
+      const command = entryId ? 'doc.command.insert-content-control-document-part' : 'doc.command.update-content-control'
+      const changed = executePropertyCommand(api, control.id, command, { patch: submitted, ...(entryId ? { entryId } : {}) }, target)
       if (!changed) throw new Error('内容控件属性修改未应用。')
+      emit('saved')
+      return
     }
     close()
   } catch (error) {
@@ -251,12 +312,17 @@ async function save(): Promise<void> {
     :title="t('doc.content-control.properties', '内容控件属性')"
     :width="640"
     :footer="null"
+    :keyboard="!propertyComposing"
+    :mask="{ closable: false }"
+    :focusable="{ focusTriggerAfterClose: false }"
+    :after-close="afterClose"
     destroy-on-hidden
     @cancel="close"
   >
     <Form v-if="selected" ref="form" :model="properties" :disabled="readOnly" layout="vertical" class="content-control-properties" :style="themeStyle"
       @submit.prevent="save" @compositionstart="propertyComposing = true" @compositionend="propertyComposing = false">
       <Alert v-if="validationError" type="error" :message="validationError" show-icon />
+      <Alert v-else-if="stale" type="warning" :message="t('doc.content-control.stale-properties', '文档已更新，请重新打开属性后再编辑。')" show-icon />
       <section class="properties-grid">
         <FormItem :label="t('doc.content-control.type', '类型')">
           <Select :value="selected.type" :options="contentControlTypes" disabled />
@@ -362,6 +428,28 @@ async function save(): Promise<void> {
       </section>
 
       <section v-if="isDocPart" class="properties-grid properties-section">
+        <FormItem v-if="glossaryChoices.length" :label="t('doc.content-control.building-block', '插入文档部件')">
+          <Select :value="glossaryEntryId" :options="glossaryChoices" allow-clear
+            :disabled="readOnly || selected.lock === 'contentLocked' || selected.lock === 'sdtContentLocked'"
+            :placeholder="t('doc.content-control.select-building-block', '选择部件')"
+            @update:value="value => { glossaryEntryId = typeof value === 'string' ? value : undefined }" />
+        </FormItem>
+        <FormItem v-if="!glossaryDraft" :label="t('doc.content-control.part-management', '部件库管理')">
+          <Space wrap>
+            <Button html-type="button" :disabled="readOnly || propertyComposing"
+              @click="glossaryDraft = { kind: 'capture', name: '' }">{{ t('doc.content-control.capture-part', '保存为部件') }}</Button>
+            <Button v-if="selectedGlossaryEntry" html-type="button" :disabled="readOnly || propertyComposing"
+              @click="renameGlossaryEntry">{{ t('doc.content-control.rename-part', '重命名部件') }}</Button>
+            <Button v-if="selectedGlossaryEntry" html-type="button" danger :disabled="readOnly || propertyComposing"
+              @click="deleteGlossaryEntry">{{ t('doc.content-control.delete-part', '删除部件') }}</Button>
+          </Space>
+        </FormItem>
+        <FormItem v-else name="documentPartName" :label="t('doc.content-control.part-name', '部件名称')">
+          <Space>
+            <Input :value="glossaryDraft.name" @update:value="updateGlossaryDraftName" />
+            <Button html-type="button" :disabled="false" @click="glossaryDraft = undefined">{{ t('common.cancel', '取消') }}</Button>
+          </Space>
+        </FormItem>
         <FormItem :name="['docPart', 'gallery']" :label="t('doc.content-control.gallery', '文档部件库')">
           <Input :value="properties.docPart?.gallery ?? ''" @update:value="value => patch({ docPart: { ...properties.docPart, gallery: value } })" />
         </FormItem>
@@ -372,7 +460,7 @@ async function save(): Promise<void> {
           :checked="properties.docPart?.unique ?? false"
           @change="value => patch({ docPart: { ...properties.docPart, unique: checkboxValue(value) } })"
         >
-          {{ t('doc.content-control.unique', '唯一部件') }}
+          {{ t('doc.content-control.unique', '内置部件') }}
         </Checkbox></FormItem>
       </section>
 

@@ -54,6 +54,7 @@ fn marker(source: &Element, node: &Node, xml: &str, namespaces: &BTreeMap<String
     if start && !name.as_deref().is_some_and(contract::valid_identity) { return Err("DOCX_BOOKMARK_RANGE_INVALID: missing or oversized bookmark name".into()); }
     let internal = node.attribute_ns(contract::INTERNAL_BOOKMARK_NAMESPACE, "role").is_some()
         || name.as_ref().is_some_and(|name| internal_names.contains(name)
+            || name.starts_with(office_io_common::office_embed::BOOKMARK_PREFIX)
             || code && (name.starts_with("office_code_v1_") || name.starts_with("office_code_plain_v1_")));
     Ok(Marker { start, native_id, name, internal, xml: complete_fragment(xml, source, namespaces)? })
 }

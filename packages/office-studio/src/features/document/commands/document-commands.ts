@@ -10,6 +10,7 @@ import { documentPointAtClampedBodyOffset, insertDocumentBlocksAtPoint } from '.
 import { reconcileDocumentTableAnchors } from '../services/document-table-anchors'
 import { documentTableSelectionForCell, prepareDocumentTablePasteMutation } from './table-mutations'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
+import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../collaboration/office-server-embedding'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks, documentTableCellContentContainers } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
@@ -105,6 +106,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.horizontal-line' }
   | { id: 'doc.command.insert-horizontal-line-bellow' }
   | { id: 'doc.command.paste-blocks'; blocks: DocumentBlock[]; tablePasteMode?: 'source' | 'destination' }
+  | { id: 'doc.command.insert-embedded-unit'; blockId: string; anchor: OfficeEmbeddedAnchor }
   | { id: 'doc.command.table-tab'; direction: -1 | 1 }
   | { id: 'doc.command.set-section-header-footer'; sectionId: string; patch: SectionHeaderFooterPatch; input?: DocumentStoryInputCommit }
   | { id: 'doc.command.set-section-setup'; sectionId: string; patch: DocumentSectionSetupPatch }
@@ -453,7 +455,7 @@ export function executeDocumentCommand(
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
   if (blockControls) reconcileDocumentContentControlBlockEdits(model, candidate, { selection, activeControlId: command.activeContentControlId,
     absorbAdjacentInsertions: ['doc.command.insert-text', 'doc.command.paste-blocks', 'doc.command.insert-table-of-contents', 'doc.command.insert-image',
-      'doc.command.insert-latex-formula',
+      'doc.command.insert-latex-formula', 'doc.command.insert-embedded-unit',
       'doc.command.insert-table', 'doc.command.create-table', 'doc.command.insert-divider', 'doc.command.horizontal-line', 'doc.command.insert-horizontal-line-bellow', 'doc.command.insert-page-break', 'doc.command.insert-column-break',
       'doc.command.insert-section-break'].includes(command.id) })
   validateDocumentContentControlRanges(candidate)
@@ -819,12 +821,23 @@ function executeDocumentCommandMutation(
       divider.metadata.documentDividerBorder = { ...DOCUMENT_HORIZONTAL_LINE_BORDER }
       return insertBlocks(model, selection, [divider], { activeControlId: command.activeContentControlId })
     }
+    case 'doc.command.insert-embedded-unit': {
+      const anchor = readOfficeEmbeddedAnchor(command.anchor)
+      if (!anchor || !command.blockId || findDocumentBlock(model, command.blockId) || selection.tableSelection) {
+        throw new RangeError('嵌入块的标识或插入位置无效。')
+      }
+      const block = createParagraph('嵌入文档 · ' + anchor.childId)
+      block.id = command.blockId
+      block.style = { ...block.style, spaceBefore: 8, spaceAfter: 8 }
+      block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] = anchor
+      return insertBlocks(model, selection, [block], { activeControlId: command.activeContentControlId })
+    }
     case 'doc.command.paste-blocks': {
       const blocks = copyDocumentBlocksForPaste(command.blocks,{source:sourceModel,destination:model,permission:context})
       const bookmarks = takeDocumentPasteBookmarks(blocks)
       const paragraph = blocks.length === 1 && blocks[0]?.type === 'paragraph' ? blocks[0] : undefined
       const text = paragraph && runText(paragraph.runs)
-      if (paragraph && text !== undefined && !/[\r\n]/.test(text)) {
+      if (paragraph && paragraph.metadata[OFFICE_EMBEDDED_DOC_BLOCK] === undefined && text !== undefined && !/[\r\n]/.test(text)) {
         const { start, end } = orderedSelection(model, selection)
         const fields = documentTextFields(paragraph)
         const next = replaceSelectionText(model, selection, text, undefined, { activeControlId: command.activeContentControlId }, paragraph.runs)

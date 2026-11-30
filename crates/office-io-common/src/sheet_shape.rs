@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use crate::conditional_format_xml::{self as xml, Element};
+use crate::office_embed::{EmbeddedAnchor, NAMESPACE as EMBED_NAMESPACE, SHEET_DRAWING_KEY};
 
 #[path = "sheet_shape_geometry.rs"] pub mod geometry;
 #[path = "sheet_shape_paint.rs"] pub mod paint;
@@ -169,12 +170,18 @@ pub fn write(shape: &Shape, native_id: u32, ids: &BTreeMap<String,u32>) -> Resul
     let locks = if connector.is_some() { "cxnSpLocks" } else { "spLocks" };
     let name = xml::escape(shape.name.as_deref().unwrap_or(&shape.id));
     let description = xml::escape(shape.description.as_deref().unwrap_or(""));
+    let embed = shape.metadata.as_ref()
+        .map(|metadata| EmbeddedAnchor::from_metadata(metadata, SHEET_DRAWING_KEY))
+        .transpose()?.flatten().map(|anchor| {
+            let element = anchor.element(None);
+            format!("<a:extLst><a:ext uri=\"{EMBED_NAMESPACE}\">{element}</a:ext></a:extLst>")
+        }).unwrap_or_default();
     let hidden = if shape.visible == Some(false) { " hidden=\"1\"" } else { "" };
     let lock = if shape.selectable == Some(false) { format!("<a:{locks} noSelect=\"1\"/>") } else { String::new() };
     let textbox = if flag(data,"isTextBox",false) && connector.is_none() { " txBox=\"1\"" } else { "" };
     if data.get("smartArt").is_some() { unmapped.push("SHEET_SMARTART_NATIVE_DATA_MODEL_PENDING".into()); }
     if string(data,"sketch","none") != "none" { unmapped.push("SHEET_SHAPE_NATIVE_SKETCH_PENDING".into()); }
-    let body = format!("<xdr:{tag}><xdr:{nv}><xdr:cNvPr id=\"{native_id}\" name=\"{name}\" descr=\"{description}\"{hidden}/><xdr:{visual}{textbox}>{lock}{connections}</xdr:{visual}></xdr:{nv}><xdr:spPr>{transform}{geometry}{fill}{line}{effects}</xdr:spPr>{text}</xdr:{tag}>");
+    let body = format!("<xdr:{tag}><xdr:{nv}><xdr:cNvPr id=\"{native_id}\" name=\"{name}\" descr=\"{description}\"{hidden}>{embed}</xdr:cNvPr><xdr:{visual}{textbox}>{lock}{connections}</xdr:{visual}></xdr:{nv}><xdr:spPr>{transform}{geometry}{fill}{line}{effects}</xdr:spPr>{text}</xdr:{tag}>");
     Ok(NativeShape { anchor: geometry::anchor(shape,&body,frame)?, resources, unmapped })
 }
 #[cfg(test)]

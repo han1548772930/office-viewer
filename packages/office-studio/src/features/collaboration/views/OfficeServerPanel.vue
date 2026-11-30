@@ -1,30 +1,39 @@
 <script setup lang="ts">
-import { Alert, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
+import { Alert, Avatar, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio'
 import { OfficeServerPlugin } from '../office-server-plugin'
-import type { OfficeJobKind, OfficeServerComment, OfficeServerJob, SyncVersion } from '../office-server-protocol'
+import type { OfficeJobKind, OfficeServerGrant, OfficeServerJob, SyncValue, SyncVersion } from '../office-server-protocol'
 import type { SyncUnitSession } from '../sync-unit-session'
 import OfficeHistoryViewer from '../../history/views/OfficeHistoryViewer.vue'
+import { officePresenceColor } from '../office-presence-style'
+import type { OfficePresenceMember } from '../office-presence-value'
+import OfficeServerPermissions from './OfficeServerPermissions.vue'
+import OfficeServerEmbeddings from './OfficeServerEmbeddings.vue'
+import OfficeServerThreads from './OfficeServerThreads.vue'
 
 const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 const { token } = theme.useToken()
 const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', resetHistory: false })
 const plugin = shallowRef<OfficeServerPlugin>()
-const busy = ref(false), error = ref(''), comment = ref(''), comparisonRevision = ref<number>()
+const busy = ref(false), error = ref(''), comparisonRevision = ref<number>()
 const restoreTarget = shallowRef<{ unitId: string; revision: number }>()
 const historyTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSession; unitId: string; sourceRevision: number; fromRevision?: number; jobId?: string }>()
 const versionPage = ref(1)
+const embeddingGeneration = ref(0)
 const conflictChoice = ref<'remote' | 'local'>()
 const state = computed(() => plugin.value?.state.connections[props.unitId])
 const policy = computed(() => plugin.value?.state.policies[props.unitId])
+const permissionSheets = computed(() => props.studio.getWorkbookModel(props.unitId)?.sheets.map(({ id, name }) => ({ id, name })) ?? [])
 const versions = computed(() => plugin.value?.state.versions[props.unitId] ?? [])
 const visibleVersions = computed(() => versions.value.slice((versionPage.value - 1) * 10, versionPage.value * 10))
 const historyHasMore = computed(() => plugin.value?.state.historyHasMore[props.unitId] ?? false)
 const historyLoading = computed(() => plugin.value?.state.historyLoading[props.unitId] ?? false)
 const jobs = computed(() => plugin.value?.state.jobs[props.unitId] ?? [])
-const comments = computed(() => (plugin.value?.state.comments[props.unitId] ?? []).filter(item => !item.deleted))
+const comments = computed(() => plugin.value?.state.comments[props.unitId] ?? [])
+const members = computed(() => plugin.value?.state.presence[props.unitId] ?? [])
+const presenceKey = (member: OfficePresenceMember) => JSON.stringify([member.userId, member.clientId])
 const statusLabel = computed(() => ({ connecting: '正在连接', ready: '已同步', syncing: '正在同步', offline: '离线，编辑已保留', conflict: '存在冲突', error: '同步失败', closed: '已断开' })[state.value?.status ?? 'closed'])
 const canWriteComment = computed(() => policy.value?.capabilities.comment === true)
 const jobLabels = { queued: '排队中', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消' }
@@ -46,6 +55,11 @@ function scheduleRefresh(): void {
   clearTimeout(refreshTimer)
   if (!disposed && props.open && jobs.value.some(job => job.status === 'queued' || job.status === 'running')) refreshTimer = setTimeout(() => { void refresh().catch(reason => { error.value = message(reason) }) }, 3000)
 }
+function eventType(entry: SyncValue): string | undefined {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const event = entry.event
+  return event && typeof event === 'object' && !Array.isArray(event) && typeof event.type === 'string' ? event.type : undefined
+}
 async function connect(): Promise<void> {
   const unitId = form.mode === 'open' ? form.remoteUnitId.trim() : props.unitId
   if (!unitId) throw new Error('请输入共享文档标识。')
@@ -53,7 +67,15 @@ async function connect(): Promise<void> {
   if (!current) {
     const bearer = form.token
     current = new OfficeServerPlugin(props.studio, { baseUrl: form.baseUrl, token: () => bearer,
-      onEvents: id => { if (props.open && id === props.unitId) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { void refresh().catch(reason => { error.value = message(reason) }) }, 250) } },
+      onEvents: (id, events, resyncRequired) => {
+        if (!props.open || id !== props.unitId) return
+        const types = new Set(events.map(eventType))
+        if (resyncRequired || types.has('embedding')) embeddingGeneration.value++
+        if (resyncRequired || types.has('job') || types.has('comments') || types.has('revision') || types.has('permissions')) {
+          clearTimeout(refreshTimer)
+          refreshTimer = setTimeout(() => { void refresh().catch(reason => { error.value = message(reason) }) }, 250)
+        }
+      },
     })
     plugin.value = current
   }
@@ -68,6 +90,11 @@ async function connect(): Promise<void> {
 }
 function disconnect(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.disconnect(props.unitId) }
 function disconnectAll(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = '' }
+async function replacePermissions(unitId: string, generation: number, grants: OfficeServerGrant[]): Promise<void> {
+  const current = plugin.value
+  if (!current || unitId !== props.unitId) throw new Error('共享权限的文档已切换。')
+  await current.replacePermissions(unitId, generation, grants)
+}
 function historyCurrent(): boolean {
   const target = historyTarget.value
   return !disposed && props.open && !!target && plugin.value === target.plugin && props.unitId === target.unitId
@@ -111,21 +138,6 @@ async function downloadResult(job: OfficeServerJob): Promise<void> {
     const link = document.createElement('a'); link.href = url; link.download = `office-${job.kind.kind}-${job.sourceRevision}.json`; link.click()
   } finally { setTimeout(() => URL.revokeObjectURL(url), 1000) }
 }
-async function postComment(): Promise<void> {
-  const current = plugin.value, unitId = props.unitId, body = comment.value.trim()
-  if (!current || !body) return
-  await current.flush(unitId)
-  const session = current.session(unitId); if (!session) return
-  await current.client.writeComment(unitId, { commentId: crypto.randomUUID(), body, sourceRevision: session.state.serverRevision })
-  if (props.unitId === unitId) comment.value = ''
-  await refresh()
-}
-async function resolveComment(item: OfficeServerComment): Promise<void> {
-  const current = plugin.value; if (!current) return
-  const session = current.session(item.unitId); if (!session) return
-  await current.client.writeComment(item.unitId, { commentId: item.commentId, resolved: !item.resolved, sourceRevision: session.state.serverRevision, expectedUpdatedAt: item.updatedAt })
-  await refresh()
-}
 async function restore(): Promise<void> {
   const target = restoreTarget.value, current = plugin.value
   if (!target || !current || target.unitId !== props.unitId) return
@@ -144,7 +156,7 @@ function downloadRecovery(): void {
 }
 function revisionLabel(version: SyncVersion): string { return `版本 ${version.revision} · ${new Date(version.timestamp).toLocaleString()}${version.label ? ' · ' + version.label : ''}` }
 watch(() => [props.open, props.unitId] as const, () => {
-  restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; comment.value = ''; clearTimeout(refreshTimer)
+  restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; clearTimeout(refreshTimer)
   if (props.open && plugin.value?.session(props.unitId)) void run(refresh)
 })
 watch(() => policy.value?.capabilities.view, allowed => { if (allowed === false) historyTarget.value = undefined })
@@ -178,6 +190,26 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <Button :disabled="busy" @click="conflictChoice = 'remote'">采用服务版本</Button>
         <Button :disabled="busy || !policy?.capabilities.edit" @click="conflictChoice = 'local'">以当前内容合并</Button>
       </Space>
+      <Divider title-placement="start">在线协作者</Divider>
+      <Listy v-if="members.length" :items="members" :row-key="presenceKey" :row-hoverable="false">
+        <template #itemRender="member">
+          <Space>
+            <Avatar size="small" :style="{ backgroundColor: officePresenceColor(member.userId), color: token.colorWhite }">{{ Array.from(member.displayName)[0] }}</Avatar>
+            <span>{{ member.displayName }}</span>
+          </Space>
+        </template>
+      </Listy>
+      <Empty v-else description="当前没有其他协作者在线" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
+      <template v-if="policy?.capabilities.view">
+        <Divider title-placement="start">共享权限</Divider>
+        <OfficeServerPermissions :key="unitId" :policy="policy" :sheets="permissionSheets" :replace="replacePermissions" />
+      </template>
+      <template v-if="plugin && policy?.capabilities.view && state.error?.status !== 401 && state.error?.status !== 403">
+        <Divider title-placement="start">嵌入文档</Divider>
+        <OfficeServerEmbeddings :key="unitId" :plugin="plugin" :unit-id="unitId" :enabled="open"
+          :can-edit="policy.capabilities.edit" :can-copy="policy.capabilities.copy" :generation="embeddingGeneration"
+          @attached="emit('update:open', false)" />
+      </template>
       <Divider title-placement="start">历史版本</Divider>
       <Listy :items="visibleVersions" row-key="revision" :row-hoverable="false">
         <template #itemRender="item">
@@ -219,16 +251,11 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
           </Flex>
         </template>
       </Listy>
-      <Divider title-placement="start">文档评论</Divider>
-      <Listy :items="comments" row-key="commentId" :row-hoverable="false">
-        <template #itemRender="item">
-          <Flex align="center" justify="space-between" :gap="8" wrap>
-            <div :style="{ minWidth: 0, flex: '1 1 160px' }"><p>{{ item.body }}</p><span :style="{ color: token.colorTextSecondary }">{{ item.userId }} · {{ item.resolved ? '已解决' : '未解决' }}</span></div>
-            <Button size="small" :disabled="busy || !canWriteComment" @click="run(() => resolveComment(item))">{{ item.resolved ? '重新打开' : '解决' }}</Button>
-          </Flex>
-        </template>
-      </Listy>
-      <Form :model="{ comment }" layout="vertical" @finish="run(postComment)"><FormItem label="添加文档评论" name="comment"><Input.TextArea v-model:value="comment" :disabled="busy || !canWriteComment" :maxlength="100000" :auto-size="{ minRows: 2, maxRows: 6 }" /></FormItem><Button html-type="submit" :disabled="busy || !canWriteComment || !comment.trim()">发送评论</Button></Form>
+      <template v-if="plugin && policy?.capabilities.view && state.error?.status !== 401 && state.error?.status !== 403">
+        <Divider title-placement="start">文档评论</Divider>
+        <OfficeServerThreads :key="unitId" :plugin="plugin" :unit-id="unitId" :comments="comments"
+          :can-write="canWriteComment" :can-manage="policy.canManage" @locate="emit('update:open', false)" />
+      </template>
     </template>
     <Divider v-if="plugin" /><Button v-if="plugin" :disabled="busy" @click="disconnectAll">退出服务连接</Button>
     <Modal :open="!!restoreTarget" title="恢复历史版本" ok-text="恢复" cancel-text="取消" :confirm-loading="busy" @ok="run(restore)" @cancel="restoreTarget = undefined"><p>将版本 {{ restoreTarget?.revision }} 的内容保存为新版本，现有版本记录会保留。</p></Modal>

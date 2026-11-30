@@ -145,6 +145,18 @@ test('captured duplicate, overlapping and stale ranges reject the entire candida
   assert.deepEqual(value, before)
 })
 
+test('reverse-ordered matches replace atomically and half of an emoji cannot enter the planner', () => {
+  const value = { ...fixture(), blocks: [paragraph('body', '😀 app app')] }
+  const matches = search.findDocumentContentMatches(value, 'app', { scope: 'body' })
+  const result = search.prepareDocumentContentSearchReplacement(value, [...matches].reverse(), 'X', permission)
+  assert.equal(model.runText(result.model.blocks[0].runs), '😀 X X')
+  assert.equal(result.success, 2)
+  const split = { ...matches[0], start: 0, end: 1, matchedText: '\ud83d' }
+  split.key = search.documentContentSearchMatchKey(split)
+  assert.throws(() => search.prepareDocumentContentSearchReplacement(value, [split], 'X', permission), /UTF-16/)
+  assert.equal(model.runText(value.blocks[0].runs), '😀 app app')
+})
+
 test('temporary binding origins retain separate host coordinates and propagate once after all source replacements', () => {
   const value = fixture(), dataBinding = { storeItemID: '{STORE}', xpath: '/person/name' }
   controls.createDocumentContentControl(value, { id: 'source', type: 'richText', blockId: 'body', startOffset: 0, endOffset: 5, temporary: true, dataBinding })

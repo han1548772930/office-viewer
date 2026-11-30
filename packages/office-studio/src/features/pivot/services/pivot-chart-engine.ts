@@ -64,7 +64,7 @@ export class PivotChartEditError extends Error {
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const identifier = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const own = (value: object, key: PropertyKey): boolean => Object.hasOwn(value, key)
-const areas: readonly PivotFieldArea[] = ['filter', 'row', 'column', 'value']
+const areas: readonly PivotFieldArea[] = ['filter', 'row', 'column', 'value', 'hidden']
 const options = ['repeatRowLabels', 'showRowGrandTotal', 'showColGrandTotal', 'showRowSubtotals', 'showColSubtotals', 'valuePosition', 'valueIndex', 'allowMultipleFilters']
 const editProperties: Record<PivotChartReportEdit['type'], readonly string[]> = {
   setFieldsConfig: ['config'], resetFields: ['area'], addField: ['dataFieldId', 'fieldArea', 'index'],

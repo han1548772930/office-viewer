@@ -61,7 +61,20 @@ pub enum ServerEvent{
     Permissions{unit_id:String,generation:u64},Job{unit_id:String,job_id:String},
     Presence{unit_id:String,user_id:String,client_id:String,value:Value,expires_at:i64},
     Comments{unit_id:String,thread_id:String,updated_at:i64},
+    Embedding { unit_id: String, embedding_id: String },
     ResyncRequired{unit_id:String},
 }
-impl ServerEvent{pub fn unit_id(&self)->&str{match self{Self::Revision{unit_id,..}|Self::Permissions{unit_id,..}|Self::Job{unit_id,..}|Self::Presence{unit_id,..}|Self::Comments{unit_id,..}|Self::ResyncRequired{unit_id}=>unit_id}}}
+impl ServerEvent {
+    pub fn unit_id(&self) -> &str {
+        match self {
+            Self::Revision { unit_id, .. }
+            | Self::Permissions { unit_id, .. }
+            | Self::Job { unit_id, .. }
+            | Self::Presence { unit_id, .. }
+            | Self::Comments { unit_id, .. }
+            | Self::Embedding { unit_id, .. }
+            | Self::ResyncRequired { unit_id } => unit_id,
+        }
+    }
+}
 

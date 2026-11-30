@@ -41,7 +41,9 @@ fn confirm(connection:&Connection,unit:&str,user:&str,request:&ChangesetRequest,
     connection.execute("INSERT INTO changesets(unit_id,revision,client_id,transaction_id,user_id,request_hash,data) VALUES(?,?,?,?,?,?,?)",params![unit,revision(next_revision)?,request.client_id,request.transaction_id,user,hash,serde_json::to_string(&change)?])?;
     connection.execute("INSERT INTO snapshots(unit_id,revision,model,created_at) VALUES(?,?,?,?)",params![unit,revision(next_revision)?,model,timestamp])?;
     connection.execute("UPDATE units SET revision=?,model=?,updated_at=? WHERE unit_id=? AND revision=?",params![revision(next_revision)?,model,timestamp,unit,revision(latest.revision)?])?;
-    super::resources::transform_comment_anchors(connection,unit,next_revision,&change.mutations)?;
+    super::resources::transform_comment_anchors(
+        connection, unit, next_revision, &latest.model, next, &change.mutations,
+    )?;
     Ok(change)
 }
 impl Store {
@@ -133,15 +135,7 @@ impl Store {
     }
     pub fn permission_grants(&self,unit:&str,user:&str)->Result<Value> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
-        let generation:u64=connection.query_row("SELECT permission_generation FROM units WHERE unit_id=?",[unit],|row|row.get(0))?;
-        let owner_user_id:String=connection.query_row("SELECT owner_id FROM units WHERE unit_id=?",[unit],|row|row.get(0))?;
-        // Full policy is an administrative document; consumers still receive their
-        // own rules to evaluate UI capabilities without reading other identities.
-        let can_manage=permissions::authorize(&connection,unit,user,Action::Manage,&Targets::whole()).is_ok();
-        let grants=permissions::grants(&connection,unit)?.into_iter().filter(|grant|can_manage||grant.user_id==user||grant.user_id=="*").collect::<Vec<_>>();
-        let mut capabilities=serde_json::Map::new();
-        for (key,action) in [("view",Action::View),("edit",Action::Edit),("copy",Action::Copy),("comment",Action::Comment),("export",Action::Export),("print",Action::Print),("manage",Action::Manage),("restore",Action::Restore)] {capabilities.insert(key.into(),Value::Bool(permissions::authorize(&connection,unit,user,action,&Targets::whole()).is_ok()));}
-        Ok(json!({"protocolVersion":PROTOCOL_VERSION,"unitId":unit,"generation":generation,"grants":grants,"canManage":can_manage,"capabilities":capabilities,"ownerUserId":owner_user_id}))
+        permission_policy(&connection, unit, user)
     }
     pub fn set_grants(&self,unit:&str,user:&str,expected:u64,grants:Vec<Grant>)->Result<Value> {
         if grants.len()>10000 {return Err(ApiError::new(413,"RESOURCE_LIMIT","Permission rule budget exceeded."));}
@@ -154,6 +148,48 @@ impl Store {
         let next=generation.checked_add(1).ok_or_else(||ApiError::new(507,"REVISION_LIMIT","Policy generation limit reached."))?;
         transaction.execute("UPDATE units SET permission_generation=? WHERE unit_id=?",params![revision(next)?,unit])?;
         transaction.execute("INSERT INTO audit_events(unit_id,user_id,kind,data,created_at) VALUES(?,?,'permissions',?,?)",params![unit,user,serde_json::to_string(&grants)?,now_ms()])?;
-        transaction.commit()?; drop(connection); self.notify(ServerEvent::Permissions{unit_id:unit.into(),generation:next}); Ok(json!({"protocolVersion":PROTOCOL_VERSION,"unitId":unit,"generation":next,"grants":grants}))
+        let policy = permission_policy(&transaction, unit, user)?;
+        transaction.commit()?;
+        drop(connection);
+        self.notify(ServerEvent::Permissions {
+            unit_id: unit.into(),
+            generation: next,
+        });
+        Ok(policy)
     }
+}
+
+fn permission_policy(connection: &Connection, unit: &str, user: &str) -> Result<Value> {
+    let (generation, owner_user_id): (u64, String) = connection.query_row(
+        "SELECT permission_generation,owner_id FROM units WHERE unit_id=?",
+        [unit],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let targets = Targets::whole();
+    let mut capabilities = serde_json::Map::new();
+    for (key, action) in [
+        ("view", Action::View),
+        ("edit", Action::Edit),
+        ("copy", Action::Copy),
+        ("comment", Action::Comment),
+        ("export", Action::Export),
+        ("print", Action::Print),
+        ("manage", Action::Manage),
+        ("restore", Action::Restore),
+    ] {
+        let allowed = permissions::authorize(connection, unit, user, action, &targets).is_ok();
+        capabilities.insert(key.into(), Value::Bool(allowed));
+    }
+    let can_manage = matches!(capabilities.get("manage"), Some(Value::Bool(true)));
+    let mut grants = permissions::grants(connection, unit)?;
+    grants.retain(|grant| can_manage || grant.user_id == user || grant.user_id == "*");
+    Ok(json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "unitId": unit,
+        "generation": generation,
+        "grants": grants,
+        "canManage": can_manage,
+        "capabilities": capabilities,
+        "ownerUserId": owner_user_id,
+    }))
 }

@@ -6,12 +6,13 @@ use serde_json::{Value,json};
 use zip::{ZipArchive,ZipWriter,write::FileOptions};
 use office_io_common::{document_shape as contract,document_custom_xml as opc,document_drawing_package as native_package,sheet_shape as shapes,conditional_format_xml::{self as xml,Element}};
 use duke_pages::{DocModel,StructuredDocument,DocumentBlock,BlockDetails};
+use crate::document_math;
 use crate::document_story_source::{SourceAddress,stories,collect};
 #[path="document_shape_text.rs"] mod text;
 #[path="document_charts.rs"] mod charts;
 pub(crate) use text::restore_text_documents;
 #[derive(Default)]
-pub(crate) struct Restoration {pub sanitized_package:Option<Vec<u8>>,pub shapes:Vec<Value>,pub charts:Vec<Value>,pub drawing_state:Option<Value>,pub retained_native:Vec<Value>,pub warnings:Vec<String>,pub markers:BTreeMap<String,Value>,fresh_count:usize,current_groups:Vec<Value>,current_roots:Vec<Value>}
+pub(crate) struct Restoration {pub sanitized_package:Option<Vec<u8>>,pub shapes:Vec<Value>,pub charts:Vec<Value>,pub drawing_state:Option<Value>,pub retained_native:Vec<Value>,pub warnings:Vec<String>,pub markers:BTreeMap<String,Value>,equations:BTreeMap<String,Value>,equation_bytes:usize,fresh_count:usize,current_groups:Vec<Value>,current_roots:Vec<Value>}
 fn invalid(message:&str)->String{format!("DOCUMENT_SHAPE_NATIVE_INVALID: {message}")}
 fn read(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str,maximum:usize)->Result<Vec<u8>,String>{let file=archive.by_name(path).map_err(|e|invalid(&e.to_string()))?;if file.size()>maximum as u64{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}let mut bytes=Vec::new();file.take(maximum as u64+1).read_to_end(&mut bytes).map_err(|e|invalid(&e.to_string()))?;if bytes.len()>maximum{return Err("DOCUMENT_SHAPE_LIMIT: native part exceeds budget".into());}Ok(bytes)}
 fn text(archive:&mut ZipArchive<Cursor<&[u8]>>,path:&str)->Result<String,String>{opc::decode_xml_text(&read(archive,path,16*1024*1024)?,16*1024*1024).map(|value|value.0)}
@@ -165,6 +166,55 @@ fn add_chart_marker(output:&mut Restoration,author:Value)->Result<String,String>
     let token=format!("shape-{}",output.markers.len());output.charts.push(author.clone());output.markers.insert(token.clone(),author);Ok(token)
 }
 fn marker_atom(token:&str)->Element{let mut atom=Element::prefixed(contract::WORD_NS,"w","t");atom.set_attr_ns(contract::SOURCE_NS,"osDocShape:shapeRef",token);atom.set_attr("xmlns:osDocShape",contract::SOURCE_NS);atom.set_text("\u{fffc}");atom}
+fn add_equation_marker(output: &mut Restoration, formula: Value) -> Result<String, String> {
+    let retained_source = formula["native"]["xml"].as_str();
+    let bytes = retained_source.map_or(0, str::len) + formula["latex"].as_str().map_or(0, |source| source.len() * 2);
+    output.equation_bytes = output.equation_bytes.checked_add(bytes)
+        .filter(|bytes| *bytes <= 64 * 1024 * 1024)
+        .ok_or("DOCX_MATH_LIMIT: retained OfficeMath exceeds the document memory budget")?;
+    let token = format!("math-{}", output.equations.len());
+    output.equations.insert(token.clone(), formula);
+    Ok(token)
+}
+
+fn project_equation_marker(node: &mut Element, part: &str, scope: &BTreeMap<String, String>,
+    in_word_run: bool, output: &mut Restoration) -> Result<bool, String> {
+    let (formula, limitations) = match document_math::project(node, scope) {
+        Ok(projected) => projected,
+        Err(error) => {
+            output.warnings.push(format!("DOCX_MATH_NATIVE_SOURCE: {part}: {error}"));
+            return Ok(false);
+        }
+    };
+    if !limitations.is_empty() {
+        output.warnings.push(format!("DOCX_MATH_NATIVE_SOURCE: {part}: {}", limitations.join(", ")));
+    }
+    let token = add_equation_marker(output, formula)?;
+    *node = document_math::placeholder(marker_atom(&token), in_word_run);
+    Ok(true)
+}
+
+pub(crate) fn project_glossary_equations(root: &mut Element, part: &str) -> Result<Restoration, String> {
+    fn walk(node: &mut Element, part: &str, inherited: &BTreeMap<String, String>,
+        in_word_run: bool, output: &mut Restoration) -> Result<(), String> {
+        let mut scope = inherited.clone();
+        scope.extend(node.attrs.iter().filter(|(key, _)| *key == "xmlns" || key.starts_with("xmlns:"))
+            .map(|(key, value)| (key.clone(), value.clone())));
+        if document_math::is_equation(node) {
+            project_equation_marker(node, part, &scope, in_word_run, output)?;
+            return Ok(());
+        }
+        let in_word_run = in_word_run || node.name == "r" && matches!(node.namespace.as_str(),
+            contract::WORD_NS | office_io_common::document_content_controls::STRICT_WORD_NAMESPACE);
+        for child in &mut node.children {
+            walk(child, part, &scope, in_word_run, output)?;
+        }
+        Ok(())
+    }
+    let mut output = Restoration::default();
+    walk(root, part, &BTreeMap::new(), false, &mut output)?;
+    Ok(output)
+}
 fn supported_word_group(node:&Element)->bool{
     if node.namespace!=contract::WPG_NS||!["wgp","grpSp"].contains(&node.name.as_str()){return false;}
     node.children.iter().all(|child|child.is(contract::WPS_NS,"wsp")||child.is("http://schemas.openxmlformats.org/drawingml/2006/picture","pic")||child.namespace==contract::WPG_NS&&match child.name.as_str(){"wgp"|"grpSp"=>supported_word_group(child),"graphicFrame"=>child.descendants("graphicData").iter().any(|node|shapes::native::main(node,"graphicData")&&node.attribute_ns("","uri").is_some_and(|uri|["http://schemas.openxmlformats.org/drawingml/2006/diagram","http://schemas.openxmlformats.org/drawingml/2006/chart"].contains(&uri))),"cNvPr"|"cNvGrpSpPr"=>true,"grpSpPr"=>child.children.iter().all(|property|shapes::native::main(property,"xfrm")),_=>false})
@@ -223,14 +273,17 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
     for part in parts{
         let file=archive.by_name(&part).map_err(|e|invalid(&e.to_string()))?;
         if file.size()>512*1024*1024{return Err("DOCUMENT_SHAPE_LIMIT: native story scan exceeds 512 MiB".into());}
-        let selected=xml::extract(BufReader::new(file),xml::XmlSelectionLimits::default(),|_,node|Ok(node.is(contract::WORD_NS,"drawing")))?;
-        if !selected.fragments.iter().any(drawing_host){continue;}
+        let selected=xml::extract(BufReader::new(file),xml::XmlSelectionLimits::default(),|_,node|Ok(node.is(contract::WORD_NS,"drawing") || document_math::is_equation(node)))?;
+        if !selected.fragments.iter().any(|node| drawing_host(node) || document_math::is_equation(node)){continue;}
         let source=text(&mut archive,&part)?;
         let mut root=xml::parse(&source)?;let part_relations=relations(&mut archive,&part)?;
         let mut bookmark_counts=BTreeMap::<String,usize>::new();for node in root.descendants("bookmarkStart"){if let Some(name)=node.attribute_ns(contract::WORD_NS,"name"){*bookmark_counts.entry(name.into()).or_default()+=1;}}
         let mut bookmark_tokens=BTreeMap::<String,String>::new();
-        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,theme_xml:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,String>,inherited:&BTreeMap<String,String>)->Result<bool,String>{
+        fn walk(node:&mut Element,part:&str,archive:&mut ZipArchive<Cursor<&[u8]>>,relations:&[opc::CustomXmlRelationship],saved:Option<&contract::Source>,theme:Option<&String>,theme_xml:Option<&String>,output:&mut Restoration,bookmark_counts:&BTreeMap<String,usize>,bookmark_tokens:&mut BTreeMap<String,String>,inherited:&BTreeMap<String,String>,in_word_run:bool)->Result<bool,String>{
             let mut scope=inherited.clone();for(key,value)in &node.attrs{if key=="xmlns"||key.starts_with("xmlns:"){scope.insert(key.clone(),value.clone());}}
+            if document_math::is_equation(node) {
+                return project_equation_marker(node, part, &scope, in_word_run, output);
+            }
             if drawing_host(node){
                 for(key,value)in &scope{if !node.attrs.contains_key(key){node.set_attr(key,value);}}
                 let identity=node.descendants("docPr").into_iter().find(|n|n.namespace==contract::WP_NS).ok_or_else(||invalid("shape is missing native docPr"))?;
@@ -283,9 +336,10 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
                 if let Some(theme)=theme_xml{if author["metadata"]["officeDocumentShapeSource"].is_object(){author["metadata"]["officeDocumentShapeSource"]["themeXml"]=json!(theme);}}
                 output.current_roots.push(json!({"kind":"shape","id":author["id"]}));let token=add_marker(output,author)?;*node=marker_atom(&token);return Ok(true);
             }
-            let mut changed=false;for child in &mut node.children{changed|=walk(child,part,archive,relations,saved,theme,theme_xml,output,bookmark_counts,bookmark_tokens,&scope)?;}Ok(changed)
+            let is_word_run = node.is(contract::WORD_NS, "r");
+            let mut changed=false;for child in &mut node.children{changed|=walk(child,part,archive,relations,saved,theme,theme_xml,output,bookmark_counts,bookmark_tokens,&scope,is_word_run)?;}Ok(changed)
         }
-        if walk(&mut root,&part,&mut archive,&part_relations,saved.as_ref(),theme.as_ref(),theme_xml.as_ref(),&mut restoration,&bookmark_counts,&mut bookmark_tokens,&BTreeMap::new())?{
+        if walk(&mut root,&part,&mut archive,&part_relations,saved.as_ref(),theme.as_ref(),theme_xml.as_ref(),&mut restoration,&bookmark_counts,&mut bookmark_tokens,&BTreeMap::new(),false)?{
             let known=saved.as_ref().map(|source|source.groups.iter().filter(|group|group.part_name==part).flat_map(|group|group.child_ids.values().chain(group.image_ids.values()).chain(group.chart_ids.values())).map(|id|id.to_string()).collect::<BTreeSet<_>>()).unwrap_or_default();
             fn replace_bookmarks(node:&mut Element,tokens:&BTreeMap<String,String>,known:&BTreeSet<String>){
                 if node.is(contract::WORD_NS,"bookmarkStart"){
@@ -305,7 +359,7 @@ pub(crate) fn prepare(bytes:&[u8])->Result<Restoration,String>{
 }
 fn slice_utf16(value:&str,start:usize,end:usize)->Option<String>{let values=value.encode_utf16().collect::<Vec<_>>();String::from_utf16(values.get(start..end)?).ok()}
 pub(crate) fn restore_markers(document:&mut StructuredDocument,source:&DocModel,restoration:&Restoration)->Result<(),String>{
-    if restoration.markers.is_empty(){return Ok(());}
+    if restoration.markers.is_empty() && restoration.equations.is_empty(){return Ok(());}
     let paragraphs=stories(source).iter().flat_map(|story|collect(story).paragraphs).collect::<std::collections::HashMap<_,_>>();
     fn visit(blocks:&mut[DocumentBlock],note:Option<i64>,paragraphs:&std::collections::HashMap<SourceAddress,&duke_pages::ParagraphNode>,restoration:&Restoration)->Result<(),String>{
         for block in blocks{let note=block.note_id.or(note);if let Some(paragraph)=block.source_refs.iter().find_map(|r|paragraphs.get(&SourceAddress::from_ref(r,note))){
@@ -313,9 +367,61 @@ pub(crate) fn restore_markers(document:&mut StructuredDocument,source:&DocModel,
                 let root=crate::document_format_sidecar::parse_xml(source)?;let mut markers=Vec::<(usize,String)>::new();let mut offset=0usize;
                 fn walk(node:&crate::document_format_sidecar::Element,offset:&mut usize,markers:&mut Vec<(usize,String)>){if node.name=="t"{if let Some(id)=node.attribute("shapeRef"){markers.push((*offset,id.into()));}if let Some(ids)=node.attribute("shapeRefs").and_then(|value|serde_json::from_str::<Vec<String>>(value).ok()){for(index,id)in ids.into_iter().enumerate(){markers.push((*offset+index,id));}}*offset+=node.text.encode_utf16().count();}else if ["tab","br","cr"].contains(&node.name.as_str()){*offset+=1;}else{for child in &node.children{walk(child,offset,markers);}}}
                 walk(&root,&mut offset,&mut markers);let mut details=block.details.to_json_value();let mut result=Vec::new();let mut position=0usize;
-                for inline in details.get("inlines").and_then(Value::as_array).into_iter().flatten(){if !matches!(inline["type"].as_str(),Some("text"|"form_field")){result.push(inline.clone());continue;}let text=inline["text"].as_str().unwrap_or("");let start=inline["start"].as_u64().map(|v|v as usize).unwrap_or(position);let end=start+text.encode_utf16().count();let mut boundaries=vec![start,end];for(offset,_)in &markers{if *offset>=start&&*offset<end{boundaries.push(*offset);boundaries.push(*offset+1);}}boundaries.sort_unstable();boundaries.dedup();for pair in boundaries.windows(2){let mut item=inline.clone();item["text"]=json!(slice_utf16(text,pair[0]-start,pair[1]-start).ok_or_else(||invalid("shape marker splits a surrogate"))?);item["start"]=json!(pair[0]);item["end"]=json!(pair[1]);if let Some((_,token))=markers.iter().find(|(offset,_)|*offset==pair[0]&&pair[1]==pair[0]+1){let author=restoration.markers.get(token).ok_or_else(||invalid("unknown parser shape marker"))?;if author.get("data").is_some(){item["documentChartRef"]=json!({"version":1,"chartId":author["id"],"runId":author["placement"]["anchor"]["runId"]});}else if author.get("image").is_some(){item["documentImageRef"]=json!({"version":1,"imageId":author["id"],"runId":author["placement"]["anchor"]["runId"],"image":author["image"],"metadata":author["metadata"]});}else{item["documentShapeRef"]=json!({"version":1,"shapeId":author["id"],"runId":author["placement"]["anchor"]["runId"]});}}result.push(item);}position=end;}
+                for inline in details.get("inlines").and_then(Value::as_array).into_iter().flatten() {
+                    if !matches!(inline["type"].as_str(), Some("text" | "form_field")) {
+                        result.push(inline.clone());
+                        continue;
+                    }
+                    let text = inline["text"].as_str().unwrap_or("");
+                    let start = inline["start"].as_u64().map(|value| value as usize).unwrap_or(position);
+                    let end = start + text.encode_utf16().count();
+                    position = end;
+                    if start == end {
+                        // Note references and source markers can own an empty
+                        // text interval even when a drawing/equation is nearby.
+                        result.push(inline.clone());
+                        continue;
+                    }
+                    let mut boundaries = vec![start, end];
+                    for (offset, _) in &markers {
+                        if *offset >= start && *offset < end {
+                            boundaries.extend([*offset, *offset + 1]);
+                        }
+                    }
+                    boundaries.sort_unstable();
+                    boundaries.dedup();
+                    for pair in boundaries.windows(2) {
+                        let mut item = inline.clone();
+                        item["text"] = json!(slice_utf16(text, pair[0] - start, pair[1] - start)
+                            .ok_or_else(|| invalid("object marker splits a surrogate"))?);
+                        item["start"] = json!(pair[0]);
+                        item["end"] = json!(pair[1]);
+                        if let Some((_, token)) = markers.iter().find(|(offset, _)| *offset == pair[0] && pair[1] == pair[0] + 1) {
+                            attach_marker(&mut item, token, restoration)?;
+                        }
+                        result.push(item);
+                    }
+                }
                 details["inlines"]=json!(result);block.details=BlockDetails::Raw(details);
             }
         }visit(&mut block.children,note,paragraphs,restoration)?;}Ok(())
     }visit(&mut document.blocks,None,&paragraphs,restoration)
+}
+
+fn attach_marker(item: &mut Value, token: &str, restoration: &Restoration) -> Result<(), String> {
+    if let Some(formula) = restoration.equations.get(token) {
+        item["documentMathRef"] = formula.clone();
+        return Ok(());
+    }
+    let author = restoration.markers.get(token).ok_or_else(|| invalid("unknown parser drawing marker"))?;
+    let run_id = &author["placement"]["anchor"]["runId"];
+    if author.get("data").is_some() {
+        item["documentChartRef"] = json!({"version": 1, "chartId": author["id"], "runId": run_id});
+    } else if author.get("image").is_some() {
+        item["documentImageRef"] = json!({"version": 1, "imageId": author["id"], "runId": run_id,
+            "image": author["image"], "metadata": author["metadata"]});
+    } else {
+        item["documentShapeRef"] = json!({"version": 1, "shapeId": author["id"], "runId": run_id});
+    }
+    Ok(())
 }

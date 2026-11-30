@@ -48,11 +48,11 @@ HTTP 数据库任务最多 `HTTP_WORKERS × 16`，事件等待任务另限 `HTTP
 | `GET /units/:id/history?beforeRevision=N&limit=100` | `{protocolVersion,unitId,revision,versions:[{revision,timestamp,userId?,label?}],hasMore}` |
 | `POST /units/:id/restore` | `{protocolVersion,requestId,clientId,baseServerRevision,sourceRevision}` → 新 Changeset；保留旧历史 |
 | `GET /units/:id/permissions` | `{protocolVersion,unitId,generation,grants,canManage,capabilities}` |
-| `PUT /units/:id/permissions` | `{protocolVersion,expectedGeneration,grants}`；Manage、generation 和身份复核 |
+| `PUT /units/:id/permissions` | `{protocolVersion,expectedGeneration,grants}`；使用 Manage 权限与 generation，响应是该提交后的当前身份策略 |
 | `GET /units/:id/events?cursor=N&sessionId=ID&waitMs=25000` | 事件页；包含最新 revision、permissionGeneration 和 resyncRequired |
 | `POST /units/:id/socket-ticket` | 30 秒一次票据，绑定用户和单元 |
 | `GET /units/:id/socket?ticket=TOKEN` | WebSocket；每个 `{cursor,sessionId?,waitMs?}` 请求返回同一事件页 |
-| `GET /units/:id/presence` | 当前有效 presence；30 秒 TTL、与内容日志分开 |
+| `GET /units/:id/presence` | `{protocolVersion,serverTime,presence}`；成员名来自认证身份，30 秒 TTL，与内容日志分开 |
 | `PUT/DELETE /units/:id/presence/:clientId` | 更新/离开，PUT body 为最多 16 KiB 的值 |
 | `POST/GET /units/:id/jobs` | 创建/列出作业；创建 DTO 见下文 |
 | `GET /units/:id/jobs/:jobId` | 当前持久 Job |
@@ -64,6 +64,8 @@ HTTP 数据库任务最多 `HTTP_WORKERS × 16`，事件等待任务另限 `HTTP
 | `GET/POST /units/:id/comments` | 读取 / 新建或带 expectedUpdatedAt 更新评论 |
 | `GET /units/:id/embeddings` | 父文档嵌入关系 |
 | `PUT/DELETE /units/:id/embeddings/:embeddingId` | reference/snapshot 子文档；真实身份/权限与循环校验 |
+| `GET /units/:id/embedding-catalog` | 按父文档返回嵌入关系、来源及版本元数据 |
+| `GET /units/:id/embeddings/:embeddingId` | 按需读取版本快照，实时引用再次校验来源查看权限 |
 
 `capabilities` 包含 view/edit/copy/comment/export/print/manage/restore 八个单元整体判断；范围级规则仍需从 grants 和作者模型逐目标判断。非管理员读取 grants 只返回自己的规则及 `*` 规则。部分隐藏文档不能通过下载整份快照绕过 View；服务目前整份读取按最严格目标拒绝，并未实现受限内容的删减快照协议。
 

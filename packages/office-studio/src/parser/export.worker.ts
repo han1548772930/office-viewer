@@ -10,6 +10,7 @@ import { workbookWithOfficeShapeGeometry } from '../features/sheet-drawings/shee
 import type { WorkbookModel } from '../domain/model.ts'
 import type { DocumentModel } from '../domain/model.ts'
 import { documentWithOfficeShapeGeometry } from '../features/document/shapes/document-shape-office-export.ts'
+import { workbookWithNativePivotCharts } from '../features/pivot/services/pivot-chart-native-export.ts'
 
 const scope = self as unknown as {
   postMessage(message: ExportResponse, transfer?: Transferable[]): void
@@ -45,8 +46,10 @@ async function write(request: ExportRequest): Promise<void> {
     if (request.kind === 'workbook') {
       const model = JSON.parse(request.data) as WorkbookModel
       geometryConversions++
-      if (model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length)) {
-        data = JSON.stringify(workbookWithOfficeShapeGeometry(model)); geometryConversions++
+      const pivots = workbookWithNativePivotCharts(model)
+      const output = model.sheets.some(sheet => sheet.shapes?.length || sheet.images?.length) ? workbookWithOfficeShapeGeometry(pivots) : pivots
+      if (output !== model) {
+        data = JSON.stringify(output); geometryConversions++
       }
     } else {
       const model = JSON.parse(request.data) as DocumentModel

@@ -10,7 +10,8 @@ use crate::{config::{Config, now_ms}, error::{ApiError, Result}, permissions::{s
 #[path="store_content.rs"] mod content;
 #[path="store_jobs.rs"] mod job_store;
 #[path="store_resources.rs"] mod resources;
-pub use resources::{Comment, CommentAnchor, CommentWrite, Embedding, MediaInfo};
+pub use crate::comment_anchors::{CommentAnchor, CommentRange};
+pub use resources::{Comment, CommentWrite, Embedding, MediaInfo};
 pub use content::{ChangesetPage, HistoryPage, RestoreRequest};
 
 #[derive(Clone)] pub struct Store(pub(crate) Arc<Shared>);
@@ -29,7 +30,16 @@ pub(crate) struct Shared {
 pub struct Identity { pub user_id:String, pub display_name:String }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct Presence { pub unit_id:String, pub user_id:String, pub client_id:String, pub value:Value, pub expires_at:i64 }
+#[non_exhaustive]
+/// A transient member of one unit, with identity supplied by the service.
+pub struct Presence {
+    pub unit_id: String,
+    pub user_id: String,
+    pub display_name: String,
+    pub client_id: String,
+    pub value: Value,
+    pub expires_at: i64,
+}
 pub(crate) fn digest(bytes:&[u8])->String { format!("{:x}", Sha256::digest(bytes)) }
 pub(crate) fn id(value:&str)->Result<()> {
     if value.trim().is_empty() || value.len()>256 || value.chars().any(char::is_control) { return Err(ApiError::invalid("An identity must contain 1–256 non-control UTF-8 bytes.")); } Ok(())
@@ -93,15 +103,63 @@ impl Store {
         let mut presence=self.0.presence.lock().map_err(|_|ApiError::internal("Presence owner unavailable."))?;
         presence.retain(|_,entry|entry.expires_at>now); Ok(presence.values().filter(|entry|entry.unit_id==unit).cloned().collect())
     }
-    pub fn set_presence(&self,unit:&str,user:&str,client:&str,value:Value)->Result<Presence> {
-        self.authorize(unit,user,Action::View)?; id(client)?;
-        if serde_json::to_vec(&value)?.len()>16384 { return Err(ApiError::new(413,"RESOURCE_LIMIT","Presence exceeds its byte budget.")); }
-        let presence=Presence{unit_id:unit.into(),user_id:user.into(),client_id:client.into(),value,expires_at:now_ms()+30000};
-        let mut entries=self.0.presence.lock().map_err(|_|ApiError::internal("Presence owner unavailable."))?;
-        entries.retain(|_,value|value.expires_at>now_ms());
-        if entries.len()>=10000 && !entries.contains_key(&(unit.into(),user.into(),client.into())) { return Err(ApiError::new(429,"RESOURCE_LIMIT","Presence capacity reached.")); }
-        entries.insert((unit.into(),user.into(),client.into()),presence.clone()); drop(entries);
-        self.notify(ServerEvent::Presence{unit_id:unit.into(),user_id:user.into(),client_id:client.into(),value:presence.value.clone(),expires_at:presence.expires_at}); Ok(presence)
+    pub fn set_presence(
+        &self,
+        unit: &str,
+        user: &str,
+        client: &str,
+        value: Value,
+    ) -> Result<Presence> {
+        id(client)?;
+        if serde_json::to_vec(&value)?.len() > 16_384 {
+            return Err(ApiError::new(
+                413,
+                "RESOURCE_LIMIT",
+                "Presence exceeds its byte budget.",
+            ));
+        }
+        let connection = self.connection()?;
+        Self::active(&connection, user)?;
+        permissions::authorize(&connection, unit, user, Action::View, &Targets::whole())?;
+        let display_name = connection.query_row(
+            "SELECT display_name FROM identities WHERE user_id=?",
+            [user],
+            |row| row.get(0),
+        )?;
+        drop(connection);
+        let presence = Presence {
+            unit_id: unit.into(),
+            user_id: user.into(),
+            display_name,
+            client_id: client.into(),
+            value,
+            expires_at: now_ms() + 30_000,
+        };
+        let mut entries = self
+            .0
+            .presence
+            .lock()
+            .map_err(|_| ApiError::internal("Presence owner unavailable."))?;
+        entries.retain(|_, value| value.expires_at > now_ms());
+        if entries.len() >= 10000
+            && !entries.contains_key(&(unit.into(), user.into(), client.into()))
+        {
+            return Err(ApiError::new(
+                429,
+                "RESOURCE_LIMIT",
+                "Presence capacity reached.",
+            ));
+        }
+        entries.insert((unit.into(), user.into(), client.into()), presence.clone());
+        drop(entries);
+        self.notify(ServerEvent::Presence {
+            unit_id: unit.into(),
+            user_id: user.into(),
+            client_id: client.into(),
+            value: presence.value.clone(),
+            expires_at: presence.expires_at,
+        });
+        Ok(presence)
     }
     pub fn remove_presence(&self,unit:&str,user:&str,client:&str)->Result<()> {
         self.authorize(unit,user,Action::View)?;

@@ -19,6 +19,14 @@ SHEET-29 和 DOC-22 对齐 [Univer Exchange 的公开行为](UNIVER_REFERENCE_RU
 
 **当前所有条目均为未验收。** 已有组件草稿和 Rust 解析接口不作为完整验收证据。各项可有部分进度，只有补齐第 5 节的证据后才可标为已验收。
 
+2026-11-30 续接线程 `01a22c0f-6496-78f3-aaa5-85f22943206e`。当前已落盘[迭代计算与固定计算选项入口](feature-evidence/SHEET-09-10-iterative-calculation-options-2026-11-30.md)、[原生 OfficeMath 与 Docs 公式读写](feature-evidence/DOC-15-22-native-officemath-2026-11-30.md)以及[共享权限与远端选区](feature-evidence/COMMON-06-07-server-permissions-presence-2026-11-30.md)。计算选项新增 1 个固定常规根，已登记公式目录为 520 项、14 类。Docs 公式读写和共享功能未增加常规根。运行验证统一后置，65 组仍未验收。
+
+同日继续实现 [Docs 查找替换](feature-evidence/DOC-09-exact-search-replace-2026-11-30.md)、[八项文档统计与排版状态](feature-evidence/DOC-23-statistics-layout-status-2026-11-30.md)及[共享嵌入关系、实时子工作台、快照和 Sheets 标签](feature-evidence/COMMON-10-embedded-unit-workbench-2026-11-30.md)。嵌入已接目录、子工作台、版本快照和作者工作表标签，Docs 块、Sheets 浮动对象和 Office 文件映射仍待继续。
+
+同日透视续接 [基准成员、15 类值显示和原生 XLSX 投影](feature-evidence/SHEET-23-24-pivot-show-data-as-members-2026-11-30.md)，协作续接 [共享评论线程与选区定位](feature-evidence/SHEET-17-DOC-10-server-thread-workbench-2026-11-30.md)。两者未增加常规 Ribbon 根。透视文件独立重开和评论的复杂位置变换仍未验收。
+
+Docs 补 [父内容控件属性窗](feature-evidence/DOC-11-content-controls.md#sdt-parent-properties-session)和 [Word 原生部件库](feature-evidence/DOC-11-22-native-glossary-2026-11-30.md)。属性窗复用表格和页眉宿主、内容命令、输入会话及焦点。已接 Word glossary 部件的 OPC 读取、Ant 选择、单次内容历史和写出。固定版窗口拖动、复杂部件、更多重复控件形式和真实 Office/IME 场景仍继续核对。
+
 2026-11-29 恢复线程 `01a220e4-d3c8-7c12-af93-4ea1f6c3e654`，继续 Sheets/Docs 与后端实现；旧“后端暂缓”由该线程后续明确要求解除，Office 转换保留前端 WASM。新增[独立 ntex 服务入口、持久作业与可选前端连接](feature-evidence/COMMON-06-07-08-09-12-server-plugin-2026-11-29.md)，`main.rs`、HTTP/SQLite/作业模块和 Ant“协作与版本”面板均已落盘。先实现、再集中补测试及统一验证；本批新增测试/运行均0，锁文件正常生成不作为构建通过。完整结构OT、编辑器评论锚点/历史选择和大任务等边界继续保留，65组仍全部未验收。Sheets SmartArt程序/主题与Docs混合对象在途增量按各专项证据继续记录，不把新增服务路由算为Ribbon或功能验收数。
 
 2026-11-28 续接以现有提交及在途代码为基线，继续使用 Sheets / Docs 两个子任务。最新修改与缺口见[本次源码续接记录](feature-evidence/WORKBENCH-CONTINUATION-2026-11-28.md)。其中修复填充后网格缩到目标范围、编辑态填充柄命中、Sheets 初始化依赖和 Docs 缺省 metadata 初始化；追加结构化表格原生范围保真与目录命令闭环。历史段落中的“待确认/未实施”应结合最新代码和本次记录阅读，不能重复把既有字符选择器、页面设置、表格创建或页眉页脚公共接口当作空入口；新旧链路均须实际验收。

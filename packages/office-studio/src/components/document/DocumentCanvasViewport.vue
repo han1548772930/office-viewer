@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Input, Popover, theme } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
+import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
 import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
@@ -11,6 +12,7 @@ import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTa
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import type { DocumentClipboardData, DocumentPasteMode } from '../../features/document/services/document-clipboard'
 import { sceneFromDocument, sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
+import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import { documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
 import { codeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
 import { documentStructuredBlockAtSelection } from '../../features/document/commands/document-structure-commands'
@@ -88,7 +90,7 @@ import { DocumentTextPreparation } from '../../features/document/layout/document
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 
-const props = defineProps<{ model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo }>()
+const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo }>()
 const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
@@ -124,6 +126,7 @@ const emit = defineEmits<{
   'content-control-command': [request: DocumentContentControlCommandRequest]
   'navigate-to-heading': [headingId: string]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
+  'open-embedding': [blockId: string]
   'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }]
   layout: [layout: DocumentLayout, source: DocumentModel]
   'layout-state': [publication: DocumentTocLayoutPublication]
@@ -361,10 +364,13 @@ let fontVersion = 0
 let fontSet: FontFaceSet | undefined
 let fontsReady = false
 function publishLayoutState(complete = false) {
+  const officeLayout = active && !disposed && !preview.value && !composing.value && !storyComposing.value && !inspectionActive.value
+  const ready = complete && officeLayout && layoutSource === displayModel.value && fontsReady && fontSet?.status !== 'loading'
+  const pending = officeLayout && !ready
+    ? fontSet?.status === 'loading' ? 'fonts' : layoutController ? 'layout' : undefined
+    : undefined
   emit('layout-state', { source: displayModel.value, layoutGeneration, fontVersion,
-    complete: complete && layoutSource === displayModel.value && active && !disposed && !preview.value && !composing.value && !storyComposing.value
-      && !inspectionActive.value && fontsReady && fontSet?.status !== 'loading',
-    layout: sourceLayout.value, engine: 'main-thread' })
+    complete: ready, pending, layout: sourceLayout.value, engine: 'main-thread' })
 }
 function fontsLoading() { fontVersion++; fontsReady = false; publishLayoutState() }
 function fontsChanged() {
@@ -684,6 +690,7 @@ watch([composing, storyComposing], ([body, story]) => {
   else if (!disposed && active) publishLayoutState(true)
 }, { flush: 'sync' })
 watch(() => props.searchMatches, requestDraw, { deep: true })
+watch(() => props.remotePresence, requestDraw)
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
 watch(() => props.model.id, () => { codeScrollOffsets.value = {} })
@@ -909,6 +916,7 @@ function requestDraw() {
     if (layoutSource !== displayModel.value) return
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
       glyphRaster,
+      remotePresence: displayModel.value === props.model ? props.remotePresence : undefined,
       authorWatermarks: authorWatermarkCanvas.sources.value,
       shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
       charts: chartRender.sources.value,
@@ -1432,6 +1440,17 @@ function doubleClick(event: MouseEvent) {
   if (latexHit) { event.preventDefault(); requestLatexEdit(latexHit); return }
   const point = pointFromEvent(event)
   if (!point) return
+  if (!props.host && !location && coordinates) {
+    const block = blockAtPoint(editingModel.value, point)
+    const line = block && readOfficeEmbeddedDocBlock(block.metadata) && editingLayout.value.lines.find(line =>
+      sameTarget(line.target, point) && coordinates.x >= line.x && coordinates.x <= line.x + line.width
+      && coordinates.y >= line.y && coordinates.y <= line.y + line.height)
+    if (block && line) {
+      event.preventDefault()
+      emit('open-embedding', block.id)
+      return
+    }
+  }
   const text = runText(runsForTarget(editingModel.value, point))
   const words = Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text))
   const word = words.find((item) => point.offset >= item.index && point.offset <= item.index + item.segment.length)

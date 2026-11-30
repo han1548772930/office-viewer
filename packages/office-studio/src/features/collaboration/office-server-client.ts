@@ -2,6 +2,8 @@ import { OFFICE_SERVER_PROTOCOL, OfficeServerError, cloneSyncValue, decodeOffice
   syncIdentity, syncInteger, syncProtocol, syncRecord, syncString, type OfficeJobKind, type OfficeServerJob, type SyncChangeset, type SyncChangesetPage,
   type SyncRequest, type SyncSnapshot, type SyncValue, type SyncVersionPage, type OfficeServerPolicy, type OfficeServerGrant, type OfficeServerComment,
   type OfficeServerCommentWrite } from './office-server-protocol'
+import { decodeOfficePresenceMember, type OfficePresencePage, type OfficePresenceValue } from './office-presence-value'
+import { decodeOfficeServerEmbedding, type OfficeServerEmbedding, type OfficeServerResolvedEmbedding } from './office-server-embedding'
 
 export interface OfficeServerClientOptions {
   baseUrl: string
@@ -140,8 +142,13 @@ export class OfficeServerClient {
     return decodeOfficeServerPolicy(await this.request(`${this.unit(unitId)}/permissions`, 'GET', undefined, options))
   }
   async setPermissions(unitId: string, expectedGeneration: number, grants: OfficeServerGrant[], options?: OfficeServerRequestOptions): Promise<OfficeServerPolicy> {
-    await this.request(`${this.unit(unitId)}/permissions`, 'PUT', cloneSyncValue({ protocolVersion: 1, expectedGeneration, grants }), options)
-    return this.permissions(unitId, options)
+    const value = await this.request(`${this.unit(unitId)}/permissions`, 'PUT',
+      cloneSyncValue({ protocolVersion: 1, expectedGeneration: syncInteger(expectedGeneration), grants }), options)
+    syncRecord(value); syncProtocol(value)
+    if (value.unitId !== unitId || value.generation !== expectedGeneration + 1) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '服务端确认的权限文档或版本无效。')
+    }
+    return value.capabilities === undefined ? this.permissions(unitId, options) : decodeOfficeServerPolicy(value)
   }
   async jobs(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerJob[]> {
     const value = await this.request(`${this.unit(unitId)}/jobs?limit=100`, 'GET', undefined, options); syncRecord(value); syncProtocol(value)
@@ -156,7 +163,44 @@ export class OfficeServerClient {
   async writeComment(unitId: string, input: OfficeServerCommentWrite, options?: OfficeServerRequestOptions): Promise<OfficeServerComment> {
     return decodeOfficeServerComment(await this.request(`${this.unit(unitId)}/comments`, 'POST', cloneSyncValue(input), options))
   }
-  async setPresence(unitId: string, clientId: string, value: SyncValue, options?: OfficeServerRequestOptions): Promise<void> {
+  async embeddingCatalog(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerEmbedding[]> {
+    const value = await this.request(this.unit(unitId) + '/embedding-catalog', 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    if (!Array.isArray(value.embeddings) || value.embeddings.length > 10_000) throw new OfficeServerError('PROTOCOL_INVALID', '嵌入目录无效。')
+    const records = value.embeddings.map(item => decodeOfficeServerEmbedding(item))
+    if (new Set(records.map(item => item.embeddingId)).size !== records.length) throw new OfficeServerError('PROTOCOL_INVALID', '嵌入目录包含重复标识。')
+    return records
+  }
+  async embedding(unitId: string, embeddingId: string, options?: OfficeServerRequestOptions): Promise<OfficeServerResolvedEmbedding> {
+    const value = await this.request(this.embeddingPath(unitId, embeddingId), 'GET', undefined, options)
+    const record = decodeOfficeServerEmbedding(value, true)
+    if (record.embeddingId !== embeddingId || record.childId === unitId) throw new OfficeServerError('PROTOCOL_INVALID', '嵌入对象身份无效。')
+    return record
+  }
+  async setEmbedding(unitId: string, input: OfficeServerEmbedding, options?: OfficeServerRequestOptions): Promise<OfficeServerEmbedding> {
+    const value = await this.request(this.embeddingPath(unitId, input.embeddingId), 'PUT', cloneSyncValue(input), options)
+    const record = decodeOfficeServerEmbedding(value)
+    if (record.embeddingId !== input.embeddingId || record.childId !== input.childId || record.mode !== input.mode) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '嵌入结果与请求不一致。')
+    }
+    return record
+  }
+  async removeEmbedding(unitId: string, embeddingId: string, options?: OfficeServerRequestOptions): Promise<void> {
+    await this.request(this.embeddingPath(unitId, embeddingId), 'DELETE', undefined, options)
+  }
+  private embeddingPath(unitId: string, embeddingId: string): string {
+    return this.unit(unitId) + '/embeddings/' + encodeURIComponent(syncIdentity(embeddingId))
+  }
+  async presence(unitId: string, options?: OfficeServerRequestOptions): Promise<OfficePresencePage> {
+    const value = await this.request(this.unit(unitId) + '/presence', 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    if (!Array.isArray(value.presence) || value.presence.length > 10_000) throw new OfficeServerError('PROTOCOL_INVALID', '协作成员列表无效。')
+    return {
+      serverTime: value.serverTime === undefined ? Date.now() : syncInteger(value.serverTime, '服务时间'),
+      members: value.presence.map(member => decodeOfficePresenceMember(member, unitId)),
+    }
+  }
+  async setPresence(unitId: string, clientId: string, value: SyncValue | OfficePresenceValue, options?: OfficeServerRequestOptions): Promise<void> {
     await this.request(`${this.unit(unitId)}/presence/${encodeURIComponent(syncString(clientId))}`, 'PUT', cloneSyncValue(value, 16 * 1024), options)
   }
   async removePresence(unitId: string, clientId: string, options?: OfficeServerRequestOptions): Promise<void> {
@@ -167,7 +211,9 @@ export class OfficeServerClient {
   }> {
     const value = await this.request(`${this.unit(unitId)}/events?cursor=${syncInteger(cursor)}&waitMs=25000` + (sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ''), 'GET', undefined, options)
     syncRecord(value); syncProtocol(value)
-    if (value.unitId !== unitId || typeof value.resyncRequired !== 'boolean' || !Array.isArray(value.events)) throw new OfficeServerError('PROTOCOL_INVALID', '后端事件页无效。')
+    if (value.unitId !== unitId || typeof value.resyncRequired !== 'boolean' || !Array.isArray(value.events) || value.events.length > 2048) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '后端事件页无效。')
+    }
     return { sessionId: syncString(value.sessionId), cursor: syncInteger(value.cursor), revision: syncInteger(value.revision),
       permissionGeneration: syncInteger(value.permissionGeneration), resyncRequired: value.resyncRequired, events: value.events }
   }

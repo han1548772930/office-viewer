@@ -120,6 +120,9 @@ fn parse_document_impl(
     };
     let mut format_warnings = std::mem::take(&mut watermark_restoration.warnings);
     format_warnings.append(&mut shape_restoration.warnings);
+    let native_embedding_anchors = archive.as_mut().filter(|_| is_docx)
+        .map(crate::document_embeds::read).transpose().map_err(ParseFailure::office_file)?
+        .unwrap_or_default();
     let custom_xml_parts = archive
         .as_mut()
         .filter(|_| is_docx)
@@ -350,6 +353,14 @@ fn parse_document_impl(
     } else {
         None
     };
+    let (native_glossary, glossary_entries) = archive
+        .as_mut()
+        .zip(docx_package.as_ref())
+        .map(|(zip, docx)| crate::document_glossary::read(zip, docx, &mut document.warnings))
+        .transpose()
+        .map_err(|error| ParseFailure::office_file(format!("DOCX glossary could not be retained: {error}")))?
+        .flatten()
+        .map_or_else(|| (None, Vec::new()), |(source, entries)| (Some(source), entries));
     let note_scope = crate::document_paragraph_source::canonical_scope(&source_model)
         .map_err(ParseFailure::office_file)?;
     let body_part = source_model
@@ -592,6 +603,7 @@ fn parse_document_impl(
         size: bytes.len(),
         model: "document".into(),
         payload: DocumentModel::Document(DocumentPayload {
+            native_embedding_anchors,
             document_shapes: std::mem::take(&mut shape_restoration.shapes),
             document_charts: std::mem::take(&mut shape_restoration.charts),
             document_drawing_state: shape_restoration.drawing_state.take(),
@@ -611,6 +623,8 @@ fn parse_document_impl(
             native_field_source,
             custom_xml_parts,
             native_content_controls,
+            native_glossary,
+            glossary_entries,
             native_bookmarks: bookmark_restoration.bookmarks,
             dormant_story_owners,
             native_story_owner_source,

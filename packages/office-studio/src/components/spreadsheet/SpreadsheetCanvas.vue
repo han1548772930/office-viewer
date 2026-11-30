@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
 import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch, type VNode } from 'vue'
 import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
 import type { DrawCommand } from '../../rendering/contracts'
 import type { CellRange, TimelineLevel, SheetTableModel } from '../../domain/model'
+import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
@@ -100,7 +102,7 @@ import { formulaSpillEditorKey } from '../../features/sheet-workbench/sheet-form
 const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
-const props = defineProps<{ readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchText?: string; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
@@ -140,6 +142,7 @@ const forwardEvent = defineEmits<{
   (event: 'save-image', imageId: string): void
   (event: 'image-command', commandId: string, input: SheetImageCommandInput): void
   (event: 'select-drawing', ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
+  (event: 'open-embedding', shapeId: string): void
   (event: 'drawing-command', commandId: string, input: SheetDrawingCommandInput): void
   (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void
   (event: 'clear-checkbox-error'): void
@@ -239,6 +242,9 @@ const scene = computed(() => {
       return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
         && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user')
     },
+    remotePresence: props.remotePresence,
+    canViewPresenceRange: range => canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
+      && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
     searchText: props.searchText, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
     sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
@@ -685,6 +691,8 @@ function shapeAction(id: string, extra: Record<string, unknown> = {}): void {
   emit('context-command', id, { sheetId: props.sheet.id, shapeId, expectedRevision: props.workbookRevision, ...extra })
 }
 const drawingContextMenu = computed(() => ({ selectable: false, items: [
+  ...(drawingMenuShape.value && readOfficeEmbeddedSheetDrawing(drawingMenuShape.value.metadata)
+    ? [{ key: 'shape:open-embedding', label: '打开嵌入文档' }] : []),
   ...(drawingMenuShape.value ? [{ key: 'shape:format', label: '设置形状格式', disabled: !drawingCanvas.editable.value },
     ...(!drawingMenuShape.value.shapeData?.connector && !drawingMenuShape.value.shapeData?.formulaBinding ? [{ key: 'shape:text', label: '编辑文字', disabled: !drawingCanvas.editable.value }] : []),
     { key: 'shape:flipH', label: '水平翻转', disabled: !drawingCanvas.editable.value }, { key: 'shape:flipV', label: '垂直翻转', disabled: !drawingCanvas.editable.value }] : []),
@@ -697,7 +705,8 @@ const drawingContextMenu = computed(() => ({ selectable: false, items: [
 ], onClick: ({ key }: { key: string | number }) => chooseDrawingMenu(String(key)) }))
 function chooseDrawingMenu(key: string): void {
   closeDrawingContextMenu()
-  if (key === 'shape:format') shapeAction(SHEET_SHAPE_COMMANDS.format)
+  if (key === 'shape:open-embedding' && drawingMenuShape.value) emit('open-embedding', drawingMenuShape.value.id)
+  else if (key === 'shape:format') shapeAction(SHEET_SHAPE_COMMANDS.format)
   else if (key === 'shape:text') shapeAction(SHEET_SHAPE_COMMANDS.editText)
   else if (key === 'shape:flipH') shapeAction(SHEET_SHAPE_COMMANDS.flip, { flipH: true })
   else if (key === 'shape:flipV') shapeAction(SHEET_SHAPE_COMMANDS.flip, { flipV: true })
@@ -1644,6 +1653,13 @@ function onDoubleClick(event: MouseEvent) {
   if ((event.target as HTMLElement).closest('input, textarea')) return
   if (props.formatPainter || event.timeStamp < painterDoubleClickUntil) { event.preventDefault(); return }
   const p = point(event)
+  const possibleEmbed = drawingCanvas.pick(p)?.leaf
+  if (possibleEmbed?.kind === 'shape' && readOfficeEmbeddedSheetDrawing(props.sheet.shapes?.find(shape => shape.id === possibleEmbed.id)?.metadata)) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('open-embedding', possibleEmbed.id)
+    return
+  }
   if (drawingCanvas.enterGroup(p)) { event.preventDefault(); event.stopPropagation(); return }
   const drawingHit = drawingCanvas.pick(p)
   if (drawingHit?.leaf.kind === 'shape') { const wasInside = !!smartArtCanvas.parent.value; if (smartArtCanvas.enter(drawingHit.leaf.id, p)) { if (wasInside) smartArtCanvas.openText(); event.preventDefault(); event.stopPropagation(); return }; emit('select-drawing', drawingHit.leaf); shapeAction(SHEET_SHAPE_COMMANDS.editText, { shapeId: drawingHit.leaf.id }); event.preventDefault(); event.stopPropagation(); return }

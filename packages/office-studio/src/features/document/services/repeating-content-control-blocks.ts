@@ -64,6 +64,7 @@ function context(model: DocumentModel, id: string): RepeatingBlocksContext {
 /** All rows, continuations and object blocks in the owned block tree participate in these checks. */
 export function assertDocumentRepeatingContentControlBlocksEditable(model: DocumentModel, id: string, action: DocumentRepeatingBlocksAction): void {
   const source = context(model, id), owned = documentContentControlOwnedBlockIds(source.range)
+  if (source.item.metadata?.nativeTableCellControl === true) throw new RangeError('单元格级控件覆盖一个实体单元格。')
   if (wrapperLocked(source.item) || contentLocked(source.item) || source.ancestors.some(control => contentLocked(control)
     && !documentContentControlGroupOwnsInput(model, control, id))) throw new RangeError('重复块项目或其父控件已锁定。')
   const ancestorIds = new Set(source.ancestors.map(control => control.id))

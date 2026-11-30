@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
-import { shallowReactive } from 'vue'
+import { computed, shallowReactive } from 'vue'
+import type { OfficeStudio } from '../../api/office-studio'
 import type { SyncConnectionState } from './sync-unit-session'
 import type { OfficeServerComment, OfficeServerJob, OfficeServerPolicy, SyncVersion } from './office-server-protocol'
+import type { OfficePresenceMember } from './office-presence-value'
 
 export const useOfficeServerStore = defineStore('office-server-connections', () => {
   const connections = shallowReactive<Record<string, SyncConnectionState>>({})
@@ -11,8 +13,30 @@ export const useOfficeServerStore = defineStore('office-server-connections', () 
   const historyHasMore = shallowReactive<Record<string, boolean>>({})
   const historyLoading = shallowReactive<Record<string, boolean>>({})
   const comments = shallowReactive<Record<string, OfficeServerComment[]>>({})
+  const presence = shallowReactive<Record<string, OfficePresenceMember[]>>({})
+  const embeddingChanges = shallowReactive<Record<string, { reset: number; revisions: ReadonlyMap<string, number> }>>({})
   function setState(value: SyncConnectionState): void { connections[value.unitId] = value }
   function setPolicy(value: OfficeServerPolicy): void { policies[value.unitId] = value }
-  function clear(unitId: string): void { delete connections[unitId]; delete policies[unitId]; delete jobs[unitId]; delete versions[unitId]; delete comments[unitId]; delete historyHasMore[unitId]; delete historyLoading[unitId] }
-  return { connections, policies, jobs, versions, comments, historyHasMore, historyLoading, setState, setPolicy, clear }
+  function markEmbeddingsChanged(unitId: string, changed: readonly string[], reset: boolean): void {
+    const previous = embeddingChanges[unitId]
+    const revisions = new Map(reset ? undefined : previous?.revisions)
+    for (const id of changed) revisions.set(id, (revisions.get(id) ?? 0) + 1)
+    embeddingChanges[unitId] = { reset: (previous?.reset ?? 0) + (reset ? 1 : 0), revisions }
+  }
+  function clear(unitId: string): void { delete connections[unitId]; delete policies[unitId]; delete jobs[unitId]; delete versions[unitId]; delete comments[unitId]; delete presence[unitId]; delete embeddingChanges[unitId]; delete historyHasMore[unitId]; delete historyLoading[unitId] }
+  return { connections, policies, jobs, versions, comments, presence, embeddingChanges, historyHasMore, historyLoading, setState, setPolicy, markEmbeddingsChanged, clear }
 })
+
+const noMembers: readonly OfficePresenceMember[] = []
+
+/** Selections describe confirmed content and only apply to an identical local revision. */
+export function useOfficePresence(studio: OfficeStudio, currentUnitId: () => string) {
+  const store = useOfficeServerStore(studio.pinia)
+  const members = computed(() => store.presence[currentUnitId()] ?? noMembers)
+  const cursors = computed(() => {
+    const connection = store.connections[currentUnitId()]
+    if (connection?.status !== 'ready' || connection.pendingCount || !members.value.length) return noMembers
+    return members.value.filter(member => member.value?.revision === connection.serverRevision && member.value.position)
+  })
+  return { members, cursors }
+}

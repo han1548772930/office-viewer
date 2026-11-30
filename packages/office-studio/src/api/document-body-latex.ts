@@ -1,5 +1,6 @@
 import { cloneModel } from '../domain/serialization'
 import { assertLatexFormulaSource, DOCUMENT_LATEX_RANGE_KIND, type LatexFormula, type LatexFormulaMode } from '../features/document/latex/latex-formula'
+import { readLatexNativeSource } from '../features/document/latex/latex-types'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
 import { documentBodyArray, documentBodyIdentity, documentBodyOffset, type UniverDocumentBodyResources } from './document-body-types'
@@ -41,7 +42,10 @@ export function readDocumentBodyLatexRanges(value: UniverBodyRecord, resources: 
     const extension = bodyRecord(raw.officeStudio)
     const mode: LatexFormulaMode = extension.latexMode === 'block' ? 'block' : 'inline'
     if (extension.latexMode !== undefined && extension.latexMode !== 'inline' && extension.latexMode !== 'block') throw new TypeError('公式本地显示形式无效。')
-    ranges.push({ start, end, rangeId, formula: { latex, mode, version: 1 }, source: cloneModel(raw), config: documentBodyLatexConfig(latex, config) })
+    const native = readLatexNativeSource(extension.latexNative, latex, mode)
+    if (extension.latexNative !== undefined && !native) throw new TypeError('公式原生 OfficeMath 来源与范围不匹配。')
+    ranges.push({ start, end, rangeId, formula: { latex, mode, version: 1, ...(native ? { native } : {}) },
+      source: cloneModel(raw), config: documentBodyLatexConfig(latex, config) })
   }
   ranges.sort((a, b) => a.start - b.start)
   for (let index = 1; index < ranges.length; index++) if (ranges[index]!.start < ranges[index - 1]!.end) throw new RangeError('公式实体范围不能重叠。')

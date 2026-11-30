@@ -142,7 +142,21 @@ pub fn read(anchor:&Element,sheet_id:&str,resources:Vec<Resource>,ids:&BTreeMap<
         else{Some(json!({"kind":"none","left":cx-w/2.0,"top":cy-h/2.0,"width":w,"height":h}))};
     let mut shape=Shape{id:ids.get(&id.to_string()).cloned().unwrap_or_else(||format!("office-shape-{id}")),sheet_id:Some(sheet_id.into()),geometry:frame,source,name:named.attribute_ns("","name").map(str::to_owned),description:named.attribute_ns("","descr").map(str::to_owned),visible:Some(!boolean(named,"hidden",false)),selectable:Some(!nv.descendants("spLocks").iter().any(|n|boolean(n,"noSelect",false))),placement,shape_data:Some(data),metadata:None,office_shape_geometry:None,office_shape_transform:None,office_shape_unmapped:Vec::new(),office_smart_art_shapes:Vec::new()};
     let source=NativeSource{version:1,anchor_xml:anchor.render(),resources,baseline:semantic(&shape)?,unresolved,native_id_to_shape_id:ids.clone(),theme_xml:None,flattened_group:false};
-    shape.metadata=Some(json!({"officeShapeSource":source}));shape.validate()?;Ok(shape)
+    let mut metadata = json!({"officeShapeSource": source});
+    if let Some(extension) = child(named, "extLst").and_then(|list| {
+        list.children.iter().find(|element| {
+            main(element, "ext") && element.attribute_ns("", "uri") == Some(EMBED_NAMESPACE)
+        })
+    }) {
+        let [element] = extension.children.as_slice() else {
+            return Err(invalid("invalid worksheet embed extension"));
+        };
+        metadata[SHEET_DRAWING_KEY] = serde_json::to_value(EmbeddedAnchor::from_element(element)?)
+            .map_err(|error| error.to_string())?;
+    }
+    shape.metadata = Some(metadata);
+    shape.validate()?;
+    Ok(shape)
 }
 pub fn replay(shape:&Shape,id:u32,ids:&BTreeMap<String,u32>)->Result<Option<NativeShape>,String>{
     let Some(value)=shape.metadata.as_ref().and_then(|m|m.get("officeShapeSource"))else{return Ok(None);};

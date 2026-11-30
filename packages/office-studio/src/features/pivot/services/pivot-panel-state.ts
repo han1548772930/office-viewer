@@ -39,7 +39,7 @@ export interface ConfigurePivotFromPanelInput extends PivotChartCommandContext {
   options: Partial<PivotTableOptions>
 }
 const maxRows = 1_048_576, maxColumns = 16_384
-const areas: readonly PivotFieldArea[] = ['filter', 'row', 'column', 'value']
+const areas: readonly PivotFieldArea[] = ['filter', 'row', 'column', 'value', 'hidden']
 const defaultOptions = (): PivotTableOptions => ({ repeatRowLabels: false, showRowGrandTotal: true, showColGrandTotal: true, showRowSubtotals: true, showColSubtotals: true, valuePosition: 'column' })
 
 function columnLabel(column: number): string {
@@ -190,6 +190,7 @@ function validateConfiguration(workbook: WorkbookModel, input: ConfigurePivotFro
   }
   if (input.options.valuePosition !== undefined && !['none', 'row', 'column'].includes(input.options.valuePosition)) throw new Error('值字段排列方向无效。')
   if (input.options.valueIndex !== undefined && (!Number.isSafeInteger(input.options.valueIndex) || input.options.valueIndex < -1)) throw new Error('值字段位置必须是 -1 或非负整数。')
+  if (input.options.layout !== undefined && !['compact', 'outline', 'tabular'].includes(input.options.layout)) throw new Error('透视表布局无效。')
 }
 
 function pivotPanelSourceColumn(field: ConfigurePivotFromPanelInput['fields'][number], range: CellRange, previous?: PivotTableModel): number {
@@ -204,7 +205,7 @@ function configuredPivotPanelFields(workbook: WorkbookModel, sourceInput: PivotT
   const identityReport = createDetachedPivotReport(workbook, sourceInput, { unitId: workbook.id!, subUnitId: sourceInfo.subUnitId, row: 0, col: 0 }, 'pivot-panel-field-identities')
   if (retained) identityReport.fields = cloneModel(retained.fields)
   const sourceFields = getPivotSourceFields(workbook, identityReport)
-  const positions: Record<PivotFieldArea, number> = { row: 0, column: 0, filter: 0, value: 0 }
+  const positions: Record<PivotFieldArea, number> = { row: 0, column: 0, filter: 0, value: 0, hidden: 0 }
   return fields.map(field => {
     const old = retained?.fields.find(candidate => candidate.id === field.fieldId)
     const column = pivotPanelSourceColumn(field, sourceInfo.range, retained), header = sheet.cells[`${sourceInfo.range.startRow}:${column}`]?.value

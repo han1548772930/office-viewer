@@ -7,6 +7,10 @@ import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme.ts'
 import { Alert, Button, Checkbox, ConfigProvider, Form, FormItem, Input, InputNumber, Modal, Progress, Select, Spin, Splitter, SplitterPanel, Tooltip, Upload, theme } from 'antdv-next'
 import { FOffice, type FChart } from '../api/facade'
 import type { OfficeStudio } from '../api/office-studio'
+import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
+import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../features/collaboration/office-server-embedding'
+import OfficeEmbeddedSheetTab from '../features/collaboration/views/OfficeEmbeddedSheetTab.vue'
+import OfficeAnchoredEmbedding from '../features/collaboration/views/OfficeAnchoredEmbedding.vue'
 import type { ApiSheetSelection } from '../api/events.ts'
 import { SPARKLINE_PUBLIC_COMMANDS } from '../api/sparkline-public-commands.ts'
 import { sparklineApiRangeReference } from '../api/sparklines.ts'
@@ -87,6 +91,8 @@ import SheetCellShiftConfirmationDialog from './spreadsheet/SheetCellShiftConfir
 import { sheetAxisHeaderRange } from '../features/sheet-workbench/sheet-axis-header-gesture.ts'
 import SheetAxisSizeDialog from './spreadsheet/SheetAxisSizeDialog.vue'
 import SheetFunctionDialog from './spreadsheet/SheetFunctionDialog.vue'
+import SheetCalculationOptionsDialog from './spreadsheet/SheetCalculationOptionsDialog.vue'
+import { useSheetCalculationOptions } from './spreadsheet/use-sheet-calculation-options.ts'
 import SheetRangeThemeDialog from './spreadsheet/SheetRangeThemeDialog.vue'
 import { useSheetRangeTheme } from './spreadsheet/use-sheet-range-theme.ts'
 import { useSheetTableWorkbench } from './spreadsheet/use-sheet-table-workbench.ts'
@@ -172,7 +178,7 @@ import { useSlicerCanvasData } from '../features/slicer/use-slicer-canvas-data.t
 import type { SlicerCommandContext } from '../api/slicer-command-context.ts'
 import type { SheetFillCommitContext } from '../features/sheet-workbench/sheet-fill-gesture.ts'
 import { registerSheetFilterPanelEditor, SHEET_FILTER_PANEL_COMMANDS } from '../api/sheet-filter-panel-commands.ts'
-import { registerSheetFunctionEditor, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
+import { registerSheetFunctionEditor, SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../api/sheet-function-commands.ts'
 import { isSheetQuickSumShortcut } from './spreadsheet/sheet-function-shortcuts.ts'
 import { canSetSheetHyperlink, normalizeExternalSheetHyperlink, parseSheetHyperlinkTarget, SET_SHEET_HYPERLINK_COMMAND, REMOVE_SHEET_HYPERLINK_COMMAND } from '../features/sheet-workbench/sheet-hyperlink.ts'
 
@@ -201,7 +207,7 @@ export type ExcelCell = ExcelCellView
 export type ExcelSheet = SpreadsheetRenderSheet
 export type ExcelWorkbook = Omit<DomainExcelWorkbookView, 'sheets'> & { sheets: ExcelSheet[]; charts?: ChartModel[] }
 
-const props = withDefaults(defineProps<{ modelValue?: ExcelWorkbook; model?: ExcelWorkbook; canUndo?: boolean; canRedo?: boolean; showHeader?: boolean; studio?: OfficeStudio; ribbonVariant?: RibbonVariant;
+const props = withDefaults(defineProps<{ remotePresence?: readonly OfficePresenceMember[]; modelValue?: ExcelWorkbook; model?: ExcelWorkbook; canUndo?: boolean; canRedo?: boolean; showHeader?: boolean; studio?: OfficeStudio; ribbonVariant?: RibbonVariant;
   hidePasteOptions?: boolean; clipboardPermission?: SheetClipboardPermissionEvaluator; validationDropdownUi?: SheetValidationDropdownUiOptions; watermarkUser?: SheetWatermarkUser;
   clipboardContext?: Pick<SheetClipboardCapabilitiesInput, 'exclusiveRange' | 'shapeTextEditing'> }>(), {
   modelValue: undefined,
@@ -445,6 +451,19 @@ const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
 const sheetCharts = computed(() => (workbook.value.charts ?? []).filter(chart => chart.sheetId === activeSheetId.value))
 const focusedChart = computed(() => sheetCharts.value.find(chart => chart.id === focusedChartId.value) ?? null)
 const activeSheet = computed(() => availableSheets.value.find((sheet) => sheet.id === activeSheetId.value && sheet.visible !== false) ?? availableSheets.value.find(sheet => sheet.visible !== false))
+const embeddedTab = computed(() => {
+  const { id } = workbook.value
+  const sheet = id && activeSheet.value && props.studio?.getWorkbookModel(id)?.sheets.find(item => item.id === activeSheet.value?.id)
+  return sheet ? readOfficeEmbeddedSheetTab(sheet.metadata) : undefined
+})
+const openEmbeddingShapeId = ref<string>()
+const drawingEmbedding = computed(() => readOfficeEmbeddedSheetDrawing(activeSheet.value?.shapes?.find(shape => shape.id === openEmbeddingShapeId.value)?.metadata))
+function closeDrawingEmbedding(): void {
+  openEmbeddingShapeId.value = undefined
+  if (workbenchActive.value) void nextTick(() => spreadsheetCanvas.value?.focus())
+}
+watch(activeSheetId, () => { openEmbeddingShapeId.value = undefined })
+onDeactivated(() => { openEmbeddingShapeId.value = undefined })
 const { context: outlineContext, actionRequest: outlineActionRequest, settingsRequest: outlineSettingsRequest,
   actionOpen: outlineActionOpen, settingsOpen: outlineSettingsOpen, uiOpen: outlineUiOpen, openSettings: openOutlineSettings, run: runOutlineAlias } = useSheetOutlineWorkbench({
   state: () => ({ studio: props.studio, unitId: workbook.value.id ?? 'standalone-workbook', sheetId: activeSheetId.value, sheet: activeSheet.value,
@@ -1174,6 +1193,17 @@ function openTableColumnFilter(tableId: string, column: number, row: number): vo
     filterPanelEditor.execute(SHEET_FILTER_PANEL_COMMANDS.openTable, { sheetId: activeSheetId.value, tableId, row, col: column })
   } catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开表格筛选面板。' }) }
 }
+const calculationOptions = useSheetCalculationOptions({
+  studio: () => props.studio, workbook: () => workbook.value, viewGeneration: () => standaloneInputGeneration,
+  active: () => workbenchActive.value, userId: () => userId.value,
+  finishEdit: () => !editComposing.value && !printPending.value && finishEdit(),
+  changed: (view, published) => {
+    if (published) applyExternalWorkbook(view)
+    else workbook.value = view
+    commitHistory({ prepared: true, formulasPrepared: published, syncSelection: false })
+  },
+  focus: () => spreadsheetCanvas.value?.focus(),
+})
 let functionEditor: ReturnType<typeof registerSheetFunctionEditor> | undefined
 watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previous, onCleanup) => {
   functionEditor = undefined
@@ -1203,7 +1233,11 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
       insertedSessionId = editSession.value.sessionId
       return true
     },
-    release: () => { if (insertedSessionId && editSession.value?.sessionId === insertedSessionId) cancelEdit() },
+    openCalculationOptions: calculationOptions.open,
+    release: () => {
+      calculationOptions.close(false)
+      if (insertedSessionId && editSession.value?.sessionId === insertedSessionId) cancelEdit()
+    },
   })
   functionEditor = editor
   onCleanup(() => { editor.dispose(); if (functionEditor === editor) functionEditor = undefined })
@@ -2243,6 +2277,7 @@ function commitTableTabNavigation(shift: boolean, commandInput?: SheetCellInputC
 }
 
 function handleGridKeydown(event: KeyboardEvent) {
+  if (embeddedTab.value) return
   if (imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || outlineUiOpen.value) return
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   const target = event.target as HTMLElement | null
@@ -3238,6 +3273,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (SHEET_PRINT_COMMAND_IDS.includes(commandId)) { await printUi.run(commandId, params); return }
   if (printPending.value) return
   if ((watermarkUi.pending.value || printPending.value || shapeUiOpen.value) && commandId !== SHEET_INSTANCE_WATERMARK_COMMANDS.reset) return
+  if (commandId === SHEET_CALCULATION_OPTIONS_OPERATION) { calculationOptions.executeOpen(); return }
   const crosshairOperation = commandId === 'sheet.operation.toggle-crosshair-highlight' || commandId === 'sheet.operation.set-crosshair-highlight-color'
   const newRangeProtectionRequested = commandId === 'sheet.operation.open-range-protection'
     && typeof params === 'object' && params !== null && 'mode' in params && params.mode === 'add'
@@ -3552,12 +3588,12 @@ onActivated(() => { workbenchActive.value = true })
       </div>
     </header>
 
-    <WorkbenchRibbon v-if="chrome.toolbar" v-model="activeTab" :data-ribbon-editor-owner="ribbonEditorOwner" :tabs="ribbonTabs" :variant="props.ribbonVariant"
+    <WorkbenchRibbon v-if="chrome.toolbar && !embeddedTab" v-model="activeTab" :data-ribbon-editor-owner="ribbonEditorOwner" :tabs="ribbonTabs" :variant="props.ribbonVariant"
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
-    <SheetFormulaBar v-if="chrome.header" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
-    <div v-if="sortBusy" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
-    <Form v-if="searchOpen" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc.prevent="closeSearch">
+    <SheetFormulaBar v-if="chrome.header && !embeddedTab" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
+    <div v-if="sortBusy && !embeddedTab" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
+    <Form v-if="searchOpen && !embeddedTab" layout="inline" class="sheet-find-panel" role="search" @submit.prevent @keydown.stop @keydown.esc.prevent="closeSearch">
       <div class="find-input-row">
         <Search :size="15" />
         <FormItem no-style>
@@ -3592,9 +3628,9 @@ onActivated(() => { workbenchActive.value = true })
       </div>
     </Form>
 
-    <Splitter class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
+    <Splitter v-if="!embeddedTab" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
-    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
@@ -3613,6 +3649,7 @@ onActivated(() => { workbenchActive.value = true })
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="shapeUi.toolbarVisible.value"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent"
+      @open-embedding="id => { openEmbeddingShapeId = id }"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(watermarkUi.pending.value) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
@@ -3634,6 +3671,10 @@ onActivated(() => { workbenchActive.value = true })
         <SheetDataValidationPanel v-else-if="validationPanelOpen && dataValidationPanelContext" :key="dataValidationPanelContext.key" :open="validationPanelOpen" :context="dataValidationPanelContext" :source-range="dataValidationPanelContext.defaultRange" :canvas-ranges="selectedModelRanges()" @add="applyQuickDataValidation('add-default')" />
       </SplitterPanel>
     </Splitter>
+    <OfficeEmbeddedSheetTab v-else-if="embeddedTab && studio && workbook.id" :studio="studio" :unit-id="workbook.id"
+      :tab="embeddedTab" :active="workbenchActive" />
+    <OfficeAnchoredEmbedding v-if="studio && workbook.id" :studio="studio" :unit-id="workbook.id"
+      :anchor="drawingEmbedding" @close="closeDrawingEmbedding" />
     <div v-if="quickDataValidationBusy && !validationPanelOpen" class="quick-validation-progress" role="status" aria-live="polite">
       <Spin size="small" /><span>{{ t(`sheet.validation.bulk.${quickDataValidationProgress?.phase ?? 'processing'}`, '正在处理单元格') }}<template v-if="quickDataValidationProgress"> {{ quickDataValidationProgress.processed }}<template v-if="quickDataValidationProgress.total !== null"> / {{ quickDataValidationProgress.total }}</template></template></span>
       <Progress v-if="quickDataValidationProgress?.total" :percent="Math.min(100, quickDataValidationProgress.processed / quickDataValidationProgress.total * 100)" :show-info="false" />
@@ -3673,6 +3714,8 @@ onActivated(() => { workbenchActive.value = true })
     </Modal>
     <SheetFunctionDialog v-model:open="functionPanelOpen" v-model:name="functionName" v-model:category="functionCategory"
       v-model:arguments-text="functionArguments" :disabled="!canInsertFormula" :error="functionError" @confirm="insertFunction" />
+    <SheetCalculationOptionsDialog :settings="calculationOptions.settings.value" :editable="calculationOptions.editable.value" :error="calculationOptions.error.value"
+      @confirm="calculationOptions.confirm" @cancel="calculationOptions.close()" @closed="calculationOptions.afterClose" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />
     <SheetRangeThemeDialog :request="rangeThemeRequest" :error="rangeThemeError" @confirm="confirmRangeTheme" @cancel="cancelRangeTheme" @closed="afterRangeThemeClose" />
     <SheetTableSelectorDialog :open="tableSelectorOpen" :range="tableSelectorRequest?.range ?? { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }"
@@ -3700,7 +3743,7 @@ onActivated(() => { workbenchActive.value = true })
     <SheetCellShiftConfirmationDialog :request="cellShiftRequest" :error="cellShiftError" @confirm="confirmCellShift" @cancel="cancelCellShift" @closed="afterCellShiftClose" />
     <SheetMergeConfirmationDialog :request="mergeRequest" :error="mergeError" @confirm="confirmMerge" @cancel="cancelMerge" @closed="afterMergeClose" />
     <SheetMergeConfirmationDialog :request="painterRequest" :error="painterError" :disabled="Boolean(editingKey) || editComposing" @confirm="confirmPainter" @cancel="cancelPainterConfirmation" @closed="afterPainterClose" />
-    <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio?.getWorkbookRevision(workbook.id)" :history-generation="studio?.editor.history.captureSavepoint(workbook.id).generation" :active-sheet-id="activeSheetId" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="zoom = $event" />
+    <SheetFooter v-if="chrome.footer" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio?.getWorkbookRevision(workbook.id)" :history-generation="studio?.editor.history.captureSavepoint(workbook.id).generation" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="zoom = $event" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId"

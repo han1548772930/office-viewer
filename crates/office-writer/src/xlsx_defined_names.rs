@@ -1,5 +1,8 @@
 use super::{WorkbookInput, esc};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use crate::ExportError;
+use office_io_common::office_embed::EmbeddedAnchor;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -84,6 +87,25 @@ pub(super) fn write(workbook: &WorkbookInput, safe_names: &[String]) -> Result<S
     };
     read(workbook.metadata.as_ref(), None)?;
     for (index, sheet) in workbook.sheets.iter().enumerate() { read(sheet.metadata.as_ref(), Some(index))?; }
+    for (index, sheet) in workbook.sheets.iter().enumerate() {
+        let anchor = sheet.metadata.as_ref().map(|metadata| {
+            EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedSheetTab")
+        }).transpose().map_err(ExportError::invalid)?.flatten();
+        let Some(anchor) = anchor else { continue };
+        let payload = STANDARD.encode(anchor.worksheet_payload().map_err(ExportError::invalid)?);
+        let chunks = payload.as_bytes().chunks(160);
+        let count = chunks.len();
+        for (part, chunk) in chunks.enumerate() {
+            let name = format!("_OfficeStudio_EmbeddedTab_V1_{:02}_{count:02}", part + 1);
+            if identities.contains_key(&(Some(index), name.to_lowercase())) {
+                return Err(ExportError::invalid("An Office embed name conflicts with a worksheet name binding."));
+            }
+            let text = std::str::from_utf8(chunk).map_err(|error| ExportError::invalid(error.to_string()))?;
+            names.push(DefinedName {
+                name, reference: format!("\"{text}\""), scope: Some(index), hidden: true, comment: None,
+            });
+        }
+    }
     for (index, sheet) in workbook.sheets.iter().enumerate() {
         if let Some(print) = &sheet.print_projection { for (name, reference) in &print.defined_names {
             names.push(DefinedName { name:name.clone(), reference:reference.clone(), scope:Some(index), hidden:false, comment:None });

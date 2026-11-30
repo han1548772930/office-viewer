@@ -102,11 +102,21 @@ impl Package {
 /// and its actual relationships. Cycles are visited once and remain cycles.
 pub fn capture(
     owner: &str, drawing: &Element, relationships: &[Relationship],
-    mut load: impl FnMut(&str) -> Result<(String, Vec<u8>, Vec<Relationship>), String>,
+    load: impl FnMut(&str) -> Result<(String, Vec<u8>, Vec<Relationship>), String>,
 ) -> Result<Package, String> {
     let used = references(drawing);
     let by_id = relationships.iter().map(|relationship| (relationship.id.as_str(), relationship)).collect::<BTreeMap<_, _>>();
     let roots = used.iter().map(|id| by_id.get(id.as_str()).map(|relationship| (*relationship).clone()).ok_or_else(|| invalid("drawing relationship is missing"))).collect::<Result<Vec<_>, _>>()?;
+    capture_relationships(owner, roots, load)
+}
+
+/// Retain the complete OPC closure of explicitly selected owner relationships.
+/// This also supports owners whose relationship is implicit in their schema.
+pub fn capture_relationships(
+    owner: &str,
+    roots: Vec<Relationship>,
+    mut load: impl FnMut(&str) -> Result<(String, Vec<u8>, Vec<Relationship>), String>,
+) -> Result<Package, String> {
     validate_relationships(owner, &roots)?;
     let mut pending = roots.iter().filter(|relationship| !relationship.external).map(|relationship| opc::resolve_target(owner, &relationship.target)).collect::<Result<Vec<_>, _>>()?;
     let mut seen = BTreeSet::new(); let mut parts = BTreeMap::new(); let mut total = 0usize;

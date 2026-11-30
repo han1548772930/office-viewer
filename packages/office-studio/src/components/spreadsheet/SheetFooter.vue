@@ -11,7 +11,7 @@ import { sheetTabDropOrder } from '../../features/sheet-workbench/sheet-tab-drag
 import type { WorksheetLifecycleCommandInput } from '../../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import SheetTabColorDialog from './SheetTabColorDialog.vue'
 
-const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string }>()
+const props = defineProps<{ sheets: ExcelSheetView[]; sheetOrder?: readonly string[]; workbookId?: string; revision?: number; historyGeneration?: number; activeSheetId: string; embeddedTab?: boolean; zoom: number; statistics: ReturnType<typeof calculateSelectionStatistics>; numberFormat?: string }>()
 const emit = defineEmits<{
   (event: 'activate', id: string): void
   (event: 'add'): void
@@ -188,11 +188,11 @@ onUnmounted(() => { observer?.disconnect(); endTabDrag() })
         <Button type="text" size="small" aria-label="向右滚动工作表" :disabled="!canScrollRight" @click="scrollTabs(1)"><ChevronRight :size="14" /></Button>
       </div>
     </div>
-    <Dropdown v-if="statistic" :trigger="['click']" placement="topRight" :menu="statisticsMenu">
+    <Dropdown v-if="statistic && !embeddedTab" :trigger="['click']" placement="topRight" :menu="statisticsMenu">
       <Button class="selection-statistic" type="text" size="small" aria-label="选区统计" :title="statisticCaption(statistic)"><span class="statistic-caption">{{ statisticCaption(statistic) }}</span><span class="statistic-compact" aria-hidden="true">Σ</span><ChevronDown :size="12" /></Button>
     </Dropdown>
     <Dropdown :trigger="['click']" placement="topRight" :menu="sheetMenu(activeSheetId)"><Button class="sheet-menu" type="text" size="small" aria-label="工作表操作"><MoreHorizontal :size="16" /></Button></Dropdown>
-    <div class="sheet-zoom">
+    <div v-if="!embeddedTab" class="sheet-zoom">
       <Tooltip title="缩小"><Button type="text" size="small" aria-label="缩小工作表" :disabled="zoom <= 10" @click="emit('update:zoom', Math.max(10, zoom - 10))"><ZoomOut :size="15" /></Button></Tooltip>
       <Slider class="zoom-slider" aria-label="工作表缩放" :min="10" :max="400" :step="10" :value="zoom" :tooltip="{ formatter: (value?: number) => `${value}%` }" @change="value => { if (typeof value === 'number') emit('update:zoom', value) }" />
       <Tooltip title="恢复 100%"><Button type="text" size="small" class="zoom-value" aria-label="恢复工作表缩放" @click="emit('update:zoom', 100)">{{ zoom }}%</Button></Tooltip>

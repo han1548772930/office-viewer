@@ -17,6 +17,7 @@ import { documentContentControlPermissionTargets } from '../features/document/pe
 import { prepareDocumentRepeatingContentControlMutation } from '../features/document/services/repeating-content-control-mutation'
 import { prepareRepeatingBindingStructure } from '../features/document/services/document-custom-xml-repeating'
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
+import { editDocumentGlossary, insertDocumentGlossaryEntry, type DocumentGlossaryEdit } from '../features/document/services/document-glossary'
 
 export interface DocumentContentControlExecutionContext {
   unitId: string
@@ -99,6 +100,10 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     })
   })
   register<ControlInput & { patch: ContentControlPatch }>('doc.command.update-content-control', 'Update content control', (model, input) => updateDocumentContentControl(model, input.controlId, input.patch), () => undefined)
+  register<ControlInput & { entryId: string; patch?: ContentControlPatch }>('doc.command.insert-content-control-document-part', 'Insert document part',
+    (model, input) => insertDocumentGlossaryEntry(model, input.controlId, input.entryId, input.patch ?? {}, { documentId: input.unitId, userId: api.currentUserId }))
+  register<ControlInput & { edit: DocumentGlossaryEdit }>('doc.command.edit-content-control-document-parts', 'Manage document parts',
+    (model, input) => editDocumentGlossary(model, input.controlId, input.edit, { documentId: input.unitId, userId: api.currentUserId }))
   register<ControlInput & { value: string }>('doc.command.set-content-control-value', 'Set content control value', (model, input) => setDocumentContentControlValue(model, input.controlId, input.value), input => input.value)
   register<ControlInput & { checked: boolean }>('doc.command.set-content-control-checked', 'Set content control checkbox', (model, input) => setDocumentContentControlChecked(model, input.controlId, input.checked), input => input.checked ? 'true' : 'false')
   register<ControlInput>('doc.command.reset-content-control-placeholder', 'Reset content control placeholder', (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId), () => '')

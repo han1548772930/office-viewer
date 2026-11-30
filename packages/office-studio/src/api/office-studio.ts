@@ -102,6 +102,8 @@ import { registerPivotChartCommands } from './pivot-chart-commands.ts'
 import { registerPivotChartFieldCommands } from './pivot-chart-field-commands.ts'
 import { registerPivotHierarchyCommands } from './pivot-hierarchy-commands.ts'
 import { registerPivotFilterCommands } from './pivot-filter-commands.ts'
+import { registerPivotTableFacadeCommands } from './pivot-table-commands.ts'
+import { retainPreviousPivotMatrices } from '../features/pivot/services/pivot-table-configuration.ts'
 import type { PivotReportCommandContext } from '../features/pivot/services/pivot-report-api-types.ts'
 import type { PivotChartCommandContext } from '../features/pivot/services/pivot-chart-api-types.ts'
 import type { PivotRecordSelection, PivotShowDataAsInfo, PivotTableModel } from '../domain/model.ts'
@@ -2089,6 +2091,7 @@ export class OfficeStudio {
   private replaceWorkbookModel(id: string, model: WorkbookModel, publishSelection = true): void {
     const activeSheetId = this.activeWorksheetIdForView(model)
     if (model.activeSheetId !== activeSheetId) model = { ...model, activeSheetId }
+    retainPreviousPivotMatrices(this.getWorkbookModel(id), model)
     this.workbooks.set(id, model)
     if (id === this._activeWorkbookId) {
       this.workbookSelectionPublicationDepth++
@@ -2682,11 +2685,13 @@ export class OfficeStudio {
     })
     this.registerCommand<{ unitId: string; settings: IWorkbookCalculationSettings }, boolean>('sheet.command.set-workbook-calculation-settings', input => {
       if (!input || !this.getWorkbookModel(input.unitId)) return false
+      const assertCurrent = workbookCommandGuard(input)
+      assertCurrent?.()
       const model = this.getWorkbookModel(input.unitId)!
       try { for (const sheet of model.sheets) this.assertCanEditWorksheet(input.unitId, sheet.id) } catch { return false }
       const settings = normalizeWorkbookCalculationSettings(input.settings)
       if (equivalentModelData(normalizeWorkbookCalculationSettings(model.calculationSettings), settings)) return true
-      return this.commitWorkbook(input.unitId, '设置工作簿迭代计算', candidate => { candidate.calculationSettings = settings })
+      return this.commitWorkbook(input.unitId, '设置工作簿迭代计算', candidate => { candidate.calculationSettings = settings }, { assertCurrent })
     })
     this.registerCommand<{ unitId: string }, boolean>('sheet.command.recalculate-workbook', ({ unitId }) => {
       this.executeFormulaCalculation(unitId); return true
@@ -2804,6 +2809,7 @@ export class OfficeStudio {
     registerPivotChartFieldCommands(this)
     registerPivotHierarchyCommands(this)
     registerPivotFilterCommands(this)
+    registerPivotTableFacadeCommands(this)
     this.registerCommand<{ unitId: string; sheetId: string; chartId: string; chart: ChartConfig }, Promise<boolean>>('sheet.command.add-chart', ({ unitId, sheetId, chartId, chart }) => this.commitChartChange(unitId, 'Insert chart', chartId, (model) => {
       this.assertCanEditWorksheet(unitId, sheetId)
       if (!model.sheets.some((item) => item.id === sheetId)) throw new Error(`Worksheet not found: ${sheetId}`)
@@ -2921,20 +2927,25 @@ export class OfficeStudio {
         model.charts.push(created)
       }, {}, assertCurrent, sourceImport ? { expectedRevision: targetRevision, expectedHistoryGeneration: targetSavepoint.generation } : false)
     }, { asynchronous: true })
-    this.registerCommand<{ unitId: string; pivotTableId: string; source: PivotTableSourceInput; anchor: PivotTableAnchorInput }, boolean>('sheet.command.add-pivot-table', ({ unitId, pivotTableId, source, anchor }) => this.commitPivotChange(unitId, pivotTableId, anchor.subUnitId, 'sheet.command.add-pivot-table', 'Add pivot table', (model) => {
-      if (model.pivotTables?.some((pivot) => pivot.id === pivotTableId)) throw new Error(`Pivot table already exists: ${pivotTableId}`)
-      createPivotTable(model, source, anchor, pivotTableId)
-    }))
+    this.registerCommand<{ unitId: string; pivotTableId: string; source: PivotTableSourceInput; anchor: PivotTableAnchorInput }, boolean>('sheet.command.add-pivot-table', raw => {
+      const { unitId, pivotTableId, source, anchor } = cloneModel(raw), workbook = this.getWorkbookModel(unitId)
+      if (!workbook) throw new Error('透视报告工作簿已关闭。')
+      if (workbook.pivotTables?.some(pivot => pivot.id === pivotTableId)) throw new Error(`Pivot table already exists: ${pivotTableId}`)
+      const prepared = createDetachedPivotReport(workbook, source, anchor, pivotTableId)
+      return this.commitPivotChange(unitId, pivotTableId, anchor.subUnitId, 'sheet.command.add-pivot-table', 'Add pivot table', model => {
+        createPivotTable(model, source, anchor, pivotTableId)
+      }, {}, undefined, prepared)
+    })
     this.registerCommand<{ unitId: string; pivotTableId: string } & PivotReportCommandContext, boolean>('sheet.command.refresh-pivot-table', raw => {
       const input = cloneModel(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.refresh-pivot-table', 'Refresh pivot table', model => {
         refreshPivotTable(model, requirePivot(model, input.pivotTableId))
       }, input, input.hostSheetId)
     })
-    this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string | number; area: PivotFieldArea; index?: number } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field', raw => {
+    this.registerCommand<{ unitId: string; pivotTableId: string; fieldId: string | number; area: PivotFieldArea; index?: number; separateInstance?: boolean } & PivotReportCommandContext, boolean>('sheet.command.set-pivot-field', raw => {
       const input = cloneModel(raw)
       return this.commitPivotChange(input.unitId, input.pivotTableId, undefined, 'sheet.command.set-pivot-field', 'Set pivot field', model => {
-        setPivotField(model, requirePivot(model, input.pivotTableId), input.fieldId, input.area, input.index)
+        setPivotField(model, requirePivot(model, input.pivotTableId), input.fieldId, input.area, input.index, 'worksheet', input.separateInstance === true ? null : undefined)
       }, input, input.hostSheetId)
     })
     this.registerCommand<{ unitId: string; pivotTableId: string; fieldIds: string[] } & PivotReportCommandContext, boolean>('sheet.command.remove-pivot-field', raw => {

@@ -10,6 +10,9 @@ import { selectionFontPatch } from '../features/document/model/document-font'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
 import type { FDocument } from '../api/facade'
+import type { OfficeStudio } from '../api/office-studio'
+import { readOfficeEmbeddedDocBlock } from '../features/collaboration/office-server-embedding'
+import OfficeAnchoredEmbedding from '../features/collaboration/views/OfficeAnchoredEmbedding.vue'
 import type { DocumentTocLayoutHandle, DocumentTocLayoutSnapshot } from '../api/document-toc-layout'
 import type { DocumentTocDialogEditorHandle } from '../api/document-toc-dialog-editors'
 import { normalizeDocumentHeadingSelection, SET_DOCUMENT_HEADING_COLLAPSED_COMMAND } from '../features/document/headings/heading-collapse'
@@ -19,11 +22,14 @@ import { applyDocumentEditorCommand } from '../api/document-editor-commands'
 import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../api/document-public-body'
 import { createBlankDocument } from '../domain/model'
 import DocumentCanvasViewport from './document/DocumentCanvasViewport.vue'
+import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import DocumentContentControlPanel from './document/DocumentContentControlPanel.vue'
 import DocumentFindReplacePanel from './document/DocumentFindReplacePanel.vue'
 import DocumentBookmarkDialog, { type DocumentBookmarkDialogAction } from './document/DocumentBookmarkDialog.vue'
 import DocumentOutline from './document/DocumentOutline.vue'
 import DocumentFooter from './document/DocumentFooter.vue'
+import { useDocumentFooterStatistics } from './document/use-document-footer-statistics'
+import { documentPhysicalStatistics } from '../features/document/services/document-statistics'
 import DocumentPageSettings from './document/DocumentPageSettings.vue'
 import DocumentHeaderFooterPanel from './document/DocumentHeaderFooterPanel.vue'
 import DocumentCodeBlockPanel from './document/DocumentCodeBlockPanel.vue'
@@ -76,7 +82,7 @@ import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-
 import { WORKBENCH_CONTROL_THEME } from '../platform/workbench-theme'
 import { activeOutlineIdForBlock, activeOutlineIdInViewport, buildDocumentOutline, documentOutlineEnabled, documentOutlineParagraphBounds, documentOutlinePlacement, type DocumentOutlineItem } from '../features/document/services/document-outline'
 import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode, documentTableContextMenuItems, documentTocContextMenuItems, type DocumentTocContextActionStates } from './document/document-ribbon'
-import { clampDocumentZoom, documentCharacterCount, documentSelectionCharacterCount, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
+import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, type DocumentToolbarState } from './document/document-toolbar-state'
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
@@ -104,6 +110,7 @@ import { useDocumentCharacterPreferencesStore } from '../features/document/store
 import { useDocumentSearchStore, type DocumentSearchPreferences } from '../features/document/stores/document-search-store'
 import { selectedDocumentContentControlForSelection } from '../features/document/services/content-controls'
 import { contentControlCheckboxStyle } from '../features/document/services/content-control-presentation'
+import { documentGlossaryEntries } from '../features/document/model/document-glossary'
 import type { DocumentContentControlCommandRequest, DocumentContentControlPopupMode, DocumentContentControlRepeatingItemCommand, DocumentContentControlSelectionRequest } from '../features/document/commands/content-control-command-types'
 import { contentControlPictureCommandState, contentControlRepeatingItemCommandState, contentControlValueCommandState } from '../features/document/commands/content-control-command-state'
 import { captureDocumentContentControlFocusToken, documentContentControlFocusCurrent, documentContentControlInteractionCurrent, documentContentControlParentSelection, documentContentControlSelectionAfterRepeatingItemEdit, documentContentControlSelectionAfterValueEdit, documentContentControlSelectionForId, type DocumentContentControlFocusToken } from '../features/document/controllers/content-control-interaction'
@@ -172,7 +179,7 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ studio?: OfficeStudio; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
 const instanceWatermark = shallowRef<SheetWatermarkModel | null | undefined>()
 watch([() => props.documentApi, () => props.documentApi?.instanceWatermarkGeneration], () => {
   instanceWatermark.value = props.documentApi?.getInstanceWatermark()
@@ -355,6 +362,9 @@ interface DocumentContextTarget {
 const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
 const featureSearchTarget = shallowRef<DocumentContextTarget>()
 const contentControlPanelOpen = ref(false)
+const contentControlPropertiesTarget = shallowRef<{ controlId: string; target: StructureDialogTarget }>()
+const contentControlGlossary = computed(() => contentControlPanelOpen.value ? documentGlossaryEntries(model.value) : [])
+let contentControlPropertiesClosingTarget: StructureDialogTarget | undefined
 const activeContentControlId = ref<string>()
 const activeContentControlPopupMode = ref<DocumentContentControlPopupMode>('value')
 type DocumentPictureReplacementRequest = DocumentContentControlSelectionRequest & { api: FDocument }
@@ -547,8 +557,24 @@ const activeCodeBlock = computed(() => legacyStoryActive.value ? undefined : doc
 const activeCodeBlockData = computed(() => activeCodeBlock.value && codeBlockData(activeCodeBlock.value))
 const activeLatexFormula = computed(() => legacyStoryActive.value ? undefined : selectedLatexFormula(editingModel.value, selection.value))
 const pages = computed(() => layout.value.pages)
-const wordCount = computed(() => documentCharacterCount(textTargets(model.value).map((target) => runText(runsForTarget(model.value, target))).join('\n')))
-const selectedCharacters = computed(() => documentSelectionCharacterCount(editingModel.value, selection.value))
+const footerLocale = computed(() => officeLocale.value.replaceAll('_', '-'))
+const footerSelection = computed(() => !editingHost.value && !legacyStoryActive.value && !selectionCollapsed(selection.value) ? selection.value : undefined)
+const { statistics: footerDocumentStatistics, pending: footerDocumentStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer
+  ? { model: model.value, locale: footerLocale.value } : undefined)
+const { statistics: footerSelectionStatistics, pending: footerSelectionStatisticsPending } = useDocumentFooterStatistics(() => chrome.value.footer && footerSelection.value
+  ? { model: model.value, locale: footerLocale.value, selection: footerSelection.value } : undefined)
+const footerStatisticsOpen = ref(false)
+const footerLayoutPublication = computed(() => {
+  const publication = tocLayoutPublication.value
+  return publication?.source === model.value ? publication : undefined
+})
+const footerPhysicalStatistics = computed(() => {
+  const publication = footerLayoutPublication.value
+  if (footerStatisticsOpen.value && publication?.complete && publication.layout) {
+    return documentPhysicalStatistics(publication.layout, model.value, footerSelection.value)
+  }
+  return undefined
+})
 const toolbarState = computed<DocumentToolbarState>(() => {
   const story = currentStoryRange.value
   if (story) return documentStoryToolbarState(model.value, story, pendingMarks.value)
@@ -593,6 +619,21 @@ const previousTabBeforeToc = ref<string>()
 const canEditContextSelection = computed(() => resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
+const openEmbeddingBlockId = ref<string>()
+const documentEmbedding = computed(() => openEmbeddingBlockId.value
+  ? readOfficeEmbeddedDocBlock(findDocumentBlock(model.value, openEmbeddingBlockId.value)?.metadata) : undefined)
+const selectedEmbeddingBlock = computed(() => {
+  if (editingHost.value || legacyStoryActive.value) return undefined
+  const block = blockAtPoint(model.value, selection.value.focus)
+  return readOfficeEmbeddedDocBlock(block?.metadata) ? block : undefined
+})
+function openDocumentEmbedding(blockId: string): void {
+  if (inputStateActive && props.studio && !documentInputComposing.value && !editingHost.value) openEmbeddingBlockId.value = blockId
+}
+function closeDocumentEmbedding(): void {
+  openEmbeddingBlockId.value = undefined
+  if (inputStateActive) void nextTick(() => canvasRef.value?.focus())
+}
 const currentStoryRange = computed<DocumentStoryRange | undefined>(() => legacyStoryActive.value && storyKey.value
   ? { sectionId: headerFooterSectionId.value, story: storyKey.value, ...clampDocumentTextRange(storyValue.value ?? '', storySelection.value) } : undefined)
 watch([model, () => props.documentApi, currentStoryRange, editingHost, selection, pendingMarks], () => { storyActionVersion.value++ }, { flush: 'sync' })
@@ -976,6 +1017,7 @@ onActivated(() => {
 onUnmounted(() => { inputStateActive = false; cancelContentSearch(); documentSearchCompute.dispose(); tocLayoutHandle?.dispose(); tocDialogEditorHandle?.dispose(); tocLayoutListeners.clear(); inputStateEpoch++; closeLatexPopup(true); storyActionVersion.value++; noteNavigationMemory.clear(); fullscreenDocument.value?.removeEventListener('fullscreenchange', syncFullscreen); resizeObserver?.disconnect(); clearInputMarks(); abortPictureImageRead(); clipboardRequest++; if (!inheritedCharacterPinia) { standaloneCharacterPreferences.releaseStorage(); standaloneCharacterPreferences.$dispose(); searchStore.$dispose() } })
 onDeactivated(() => {
   inputStateActive = false
+  openEmbeddingBlockId.value = undefined
   bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
   hideHyperlinkInfo(true)
   cancelContentSearch()
@@ -989,7 +1031,7 @@ onDeactivated(() => {
   abortPictureImageRead()
   clipboardRequest++
   modalOpen.value = false
-  contentControlPanelOpen.value = false
+  closeContentControlProperties(false)
   setPageSettingsOpen(false, false)
   paragraphSettingsPanelOpen.value = false
   sectionSettingsPanelOpen.value = false
@@ -1050,12 +1092,13 @@ watch(selectedContentControlId, (id) => {
   else if (activeTab.value === 'content-control') activeTab.value = 'home'
 })
 watch([() => props.documentApi, () => model.value, () => selection.value, () => editingHost.value,
-  () => permissionContext.value, () => documentInputComposing.value, () => legacyStoryActive.value], () => {
+  () => permissionContext.value, () => documentInputComposing.value, () => legacyStoryActive.value, inputStateVersion], () => {
   const request = pictureReplacementRequest.value
   if (modalOpen.value && request && !pictureRequestCurrent(request)) { abortPictureImageRead(); modalOpen.value = false }
   if (modalOpen.value && modalKind.value === 'link' && hyperlinkDialog.value && !structureTargetCurrent(hyperlinkDialog.value.target)) modalOpen.value = false
   if (bookmarkPanelOpen.value && bookmarkPanelTarget.value && !structureTargetCurrent(bookmarkPanelTarget.value)) bookmarkPanelOpen.value = false
   if (hyperlinkInfoTarget.value && !structureTargetCurrent(hyperlinkInfoTarget.value.target)) hideHyperlinkInfo()
+  if (contentControlPanelOpen.value && !contentControlPropertiesViewCurrent()) closeContentControlProperties(false)
 }, { flush: 'post' })
 watch(modalOpen, open => { insertModalComposing.value = false; if (!open) abortPictureImageRead() }, { flush: 'sync' })
 
@@ -1854,6 +1897,66 @@ function onContentControlSelection(request: DocumentContentControlSelectionReque
   activeContentControlId.value = request.controlId
   activeContentControlPopupMode.value = request.mode ?? 'value'
 }
+function contentControlPropertiesViewCurrent(): boolean {
+  const owner = contentControlPropertiesTarget.value
+  return !!owner && inputStateActive && !legacyStoryActive.value && owner.target.api === props.documentApi
+    && owner.target.unitId === model.value.id && sameDocumentBlockHost(owner.target.host, editingHost.value)
+    && JSON.stringify(owner.target.selection) === JSON.stringify(selection.value)
+    && selectedContentControlId.value === owner.controlId
+    && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+      permissionTargetsForSelection(editingModel.value, owner.target.selection)).allowed
+}
+function contentControlPropertiesCurrent(): boolean {
+  const owner = contentControlPropertiesTarget.value
+  return !!owner && contentControlPropertiesViewCurrent() && structureTargetCurrent(owner.target)
+}
+const contentControlPropertiesStale = computed(() => {
+  const owner = contentControlPropertiesTarget.value
+  return !!owner && !structureTargetCurrent(owner.target)
+})
+function openContentControlProperties() {
+  if (contentControlPanelOpen.value || legacyStoryActive.value) return
+  const controlId = selectedContentControlId.value, target = controlId && captureStructureTarget(false)
+  if (!controlId || !target || !target.api) return
+  contentControlPropertiesTarget.value = { controlId, target }
+  if (!contentControlPropertiesCurrent()) { contentControlPropertiesTarget.value = undefined; return }
+  canvasRef.value?.cancelContentControlPopup()
+  contentControlPropertiesClosingTarget = undefined
+  contentControlPanelOpen.value = true
+}
+function closeContentControlProperties(restoreFocus = true) {
+  const owner = contentControlPropertiesTarget.value
+  contentControlPropertiesClosingTarget = restoreFocus && owner && contentControlPropertiesCurrent() ? owner.target : undefined
+  contentControlPanelOpen.value = false
+  contentControlPropertiesTarget.value = undefined
+}
+function afterSaveContentControlProperties() {
+  const target = contentControlPropertiesTarget.value?.target
+  closeContentControlProperties(false)
+  const api = target?.api
+  if (!target || !api || target.revision === undefined || target.inputGeneration === undefined || api !== props.documentApi
+    || !inputStateActive || documentInputComposing.value || legacyStoryActive.value || target.unitId !== model.value.id
+    || !sameDocumentBlockHost(target.host, editingHost.value) || api.getModelRevision() !== target.revision + 1
+    || api.getHistoryGeneration() !== target.historyGeneration) return
+  const latest = api.getInputState()
+  if (!latest || latest.generation !== target.inputGeneration || latest.location.kind !== 'body'
+    || !sameDocumentBlockHost(latest.location.host, target.host)) return
+  const { selection: restored, stored } = latest.location
+  if (!api.setInputSelection(restored, undefined, target.host, stored)) return
+  const session = captureInputSession()
+  if (session?.valid && session.generation === target.inputGeneration + 1 && session.modelRevision === target.revision + 1
+    && session.location.kind === 'body' && sameDocumentBlockHost(session.location.host, target.host)
+    && JSON.stringify(session.location.selection) === JSON.stringify(restored)) {
+    contentControlPropertiesClosingTarget = captureStructureTarget(false)
+  }
+}
+function focusAfterContentControlProperties() {
+  const target = contentControlPropertiesClosingTarget
+  contentControlPropertiesClosingTarget = undefined
+  if (target && structureTargetCurrent(target)) scheduleInputFocus(() => {
+    if (structureTargetCurrent(target)) canvasRef.value?.focus()
+  })
+}
 function onContentControlCommand(request: DocumentContentControlCommandRequest) {
   const api = props.documentApi
   if (!api || request.command.params.controlId !== request.controlId || !contentControlRequestCurrent(request, true)) return
@@ -2022,7 +2125,7 @@ function insertContentControl(type: DocumentContentControlType) {
       || restored.generation !== inputSession.generation + 1 || restored.location.kind !== 'body'
       || !sameDocumentBlockHost(restored.location.host, host) || JSON.stringify(restored.location.selection) !== JSON.stringify(result.selection)) return
     activeContentControlId.value = result.controlId
-    contentControlPanelOpen.value = false
+    closeContentControlProperties(false)
     activeTab.value = 'content-control'
     canvasRef.value?.scrollToBlock(result.selection.focus.blockId)
     const request = { source, controlId: result.controlId, selection: selected, host, inputSession }
@@ -3705,7 +3808,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       else insertContentControl('richText')
       break
     case 'doc.command.open-selected-sdt-properties':
-      if (selectedContentControlId.value) contentControlPanelOpen.value = true
+      openContentControlProperties()
       break
     case 'doc.operation.select-parent-sdt': {
       const control = selectedContentControl.value, source = model.value, api = props.documentApi
@@ -3867,18 +3970,21 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       <span>{{ createRibbonTranslator(officeLocale, 'doc')(editingHost.noteKind === 'footnote' ? 'doc.notes.footnote-content' : 'doc.notes.endnote-content', editingHost.noteKind === 'footnote' ? '脚注内容' : '尾注内容') }}</span>
       <Button size="small" :disabled="documentInputComposing" @click="returnFromNote">{{ createRibbonTranslator(officeLocale, 'doc')('doc.notes.finish-editing', '返回引用') }}</Button>
     </div>
+    <div v-if="studio && selectedEmbeddingBlock">
+      <Button size="small" type="link" @click="openDocumentEmbedding(selectedEmbeddingBlock.id)">打开嵌入文档</Button>
+    </div>
     <main class="editor-workspace">
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :model="model" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+          <DocumentCanvasViewport ref="canvasRef" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
             :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
-            @note-navigation="onNoteCanvasNavigation"
+            @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
             @clipboard-copy="(transfer, cut) => copySelection(cut, transfer)" @clipboard-paste="pasteFromCanvas"
@@ -3914,7 +4020,14 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
         </SplitterPanel>
       </Splitter>
     </main>
-    <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="pages.length" :character-count="wordCount" :selected-characters="selectedCharacters" :zoom="zoom" :zoom-disabled="zoomDisabled" :modified="model.modified" :focus-mode="isFocusMode" @navigate="movePage" @zoom="setZoom" @exit-focus="isFocusMode = false" />
+    <OfficeAnchoredEmbedding v-if="studio && model.id" :studio="studio" :unit-id="model.id"
+      :anchor="documentEmbedding" @close="closeDocumentEmbedding" />
+    <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
+      :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :layout-pending="footerLayoutPublication?.pending"
+      :document-statistics="footerDocumentStatistics" :selection-statistics="footerSelectionStatistics" :physical-statistics="footerPhysicalStatistics"
+      :statistics-pending="footerDocumentStatisticsPending || footerSelectionStatisticsPending" :zoom="zoom" :zoom-disabled="zoomDisabled"
+      :modified="model.modified" :focus-mode="isFocusMode" @statistics-open="footerStatisticsOpen = $event"
+      @navigate="movePage" @zoom="setZoom" @exit-focus="isFocusMode = false" />
     <DocumentBookmarkDialog :open="bookmarkPanelOpen" :items="bookmarkItems" :editable-ids="bookmarkEditableIds" :can-add="bookmarkSelectionState.available"
       :disabled="!bookmarkPanelCurrent" :error="bookmarkPanelError" :locale="officeLocale.replaceAll('_', '-')" :include-hidden="bookmarkIncludeHidden"
       @update:open="setBookmarkPanelOpen" @update:include-hidden="bookmarkIncludeHidden = $event" @action="onBookmarkAction" @composing="bookmarkPanelComposing = $event" @closed="onBookmarkPanelClosed" />
@@ -3948,7 +4061,13 @@ defineExpose({ save: saveDocument, focus: () => canvasRef.value?.focus() })
       :readonly-reason="watermarkEditor.readonlyReason.value" @apply="watermarkEditor.apply" @cancel="watermarkEditor.cancel" @closed="watermarkEditor.closed" />
     <DocumentPrintDialog :request="printEditor.request.value" :busy="printEditor.busy.value" :error="printEditor.error.value" :progress="printEditor.progress.value"
       :readonly-reason="printEditor.readonlyReason.value" @print="printEditor.print" @cancel="printEditor.cancel" @closed="printEditor.closed" />
-    <DocumentContentControlPanel v-model:open="contentControlPanelOpen" :selected-control-id="selectedContentControlId" :document-api="documentApi" :read-only="!canEditContextSelection || legacyStoryActive" @error="notify" />
+    <DocumentContentControlPanel :open="contentControlPanelOpen" :selected-control-id="contentControlPropertiesTarget?.controlId"
+      :document-api="contentControlPropertiesTarget?.target.api" :input-target="contentControlPropertiesTarget?.target"
+      :glossary-entries="contentControlGlossary"
+      :is-current="contentControlPropertiesCurrent" :after-close="focusAfterContentControlProperties"
+      :read-only="!canEditContextSelection || legacyStoryActive || contentControlPropertiesStale"
+      :stale="canEditContextSelection && contentControlPropertiesStale" @update:open="open => { if (!open) closeContentControlProperties() }"
+      @saved="afterSaveContentControlProperties" @error="notify" />
     <DocumentTableInsertDialog v-model:open="tableInsertOpen" :disabled="!inputStateActive || documentInputComposing || legacyStoryActive || !canEditContextSelection" @insert="insertTableFromDialog" />
     <DocumentTablePropertiesDialog v-if="tableProperties" :open="tableProperties.open" :model="editingModel" :selection="selection" :permission="permissionContext"
       :table-id="tableProperties.tableId" :range="tableProperties.range" :kind="tableProperties.kind" :type="tableProperties.type" :composing="tableRibbonContext.composing"

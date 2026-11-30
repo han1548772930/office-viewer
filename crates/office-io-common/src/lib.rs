@@ -28,6 +28,7 @@ pub mod smart_art_data;
 pub mod smart_art_drawing;
 pub mod smart_art_native;
 pub mod chart_xml;
+pub mod pivot_report_author;
 pub mod chart_native_merge;
 mod xml_namespaces;
 pub mod excel_date;
@@ -44,7 +45,9 @@ pub mod filter_date_groups;
 pub mod document_table_source;
 pub mod document_numbering_source;
 pub mod document_note_source;
+pub mod document_math_source;
 pub mod document_bookmarks;
+pub mod office_embed;
 
 pub const MAXIMUM_DIGIT_WIDTH_PIXELS: f64 = 7.0;
 pub const CSS_PIXELS_PER_POINT: f64 = 4.0 / 3.0;

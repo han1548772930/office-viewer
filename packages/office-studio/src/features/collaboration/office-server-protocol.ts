@@ -31,7 +31,14 @@ export interface OfficeServerPolicy {
   capabilities: Record<OfficeServerAction, boolean>
   ownerUserId?: string
 }
-export interface OfficeServerCommentAnchor { path: SyncPath; start?: number | null; end?: number | null; orphaned?: boolean }
+export interface OfficeServerCommentRange { path: SyncPath; start: number; end: number }
+export interface OfficeServerCommentAnchor {
+  path: SyncPath
+  start?: number | null
+  end?: number | null
+  additionalRanges?: OfficeServerCommentRange[]
+  orphaned?: boolean
+}
 export interface OfficeServerComment {
   commentId: string; threadId: string; unitId: string; userId: string; body: string; anchor: OfficeServerCommentAnchor | null
   resolved: boolean; deleted: boolean; sourceRevision: number; createdAt: number; updatedAt: number
@@ -204,8 +211,24 @@ export function decodeOfficeServerComment(value: unknown): OfficeServerComment {
   let anchor: OfficeServerCommentAnchor | null = null
   if (value.anchor != null) {
     syncRecord(value.anchor)
+    const start = value.anchor.start == null ? undefined : syncInteger(value.anchor.start)
+    const end = value.anchor.end == null ? undefined : syncInteger(value.anchor.end)
+    if ((start === undefined) !== (end === undefined) || start !== undefined && end !== undefined && start > end) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '评论范围无效。')
+    }
+    const rawRanges = value.anchor.additionalRanges
+    if (rawRanges !== undefined && (!Array.isArray(rawRanges) || rawRanges.length > 255 || start === undefined || end === undefined)) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '评论范围无效。')
+    }
+    const additionalRanges = rawRanges?.map(item => {
+      syncRecord(item)
+      const start = syncInteger(item.start), end = syncInteger(item.end)
+      if (start > end) throw new OfficeServerError('PROTOCOL_INVALID', '评论范围无效。')
+      return { path: decodeSyncMutation({ kind: 'remove', path: item.path }).path, start, end }
+    })
     anchor = { path: decodeSyncMutation({ kind: 'remove', path: value.anchor.path }).path,
-      ...(value.anchor.start == null ? {} : { start: syncInteger(value.anchor.start) }), ...(value.anchor.end == null ? {} : { end: syncInteger(value.anchor.end) }),
+      ...(start === undefined ? {} : { start, end }),
+      ...(additionalRanges?.length ? { additionalRanges } : {}),
       ...(typeof value.anchor.orphaned === 'boolean' ? { orphaned: value.anchor.orphaned } : {}) }
   }
   return { commentId: syncString(value.commentId), threadId: syncString(value.threadId), unitId: syncString(value.unitId), userId: syncString(value.userId), body: value.body,

@@ -55,6 +55,7 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   calculationSettings?: import('../domain/workbook-calculation.ts').IWorkbookCalculationSettings
   calculationSource?: { version: 1; xml: string }
   documentShapes?: import('../domain/document-shapes.ts').DocumentDrawingShapeDTO[]
+  nativeEmbeddingAnchors?: Record<string, import('../features/collaboration/office-server-embedding').OfficeEmbeddedAnchor>
   documentDrawingState?: import('../domain/document-shapes.ts').DocumentDrawingState
   documentWatermark?: DocumentWatermarkImportPayload
   printSettings?: SheetPrintSettings | WorkbookPrintImportPayload
@@ -62,6 +63,7 @@ export interface RawParserPayloadData extends Record<string, unknown> {
   officeSource?: DocumentOfficeSourceDto | null
   customXmlParts?: DocumentCustomXmlPart[]
   nativeContentControls?: NativeDocumentContentControlDto[]
+  glossaryEntries?: { id: string; nativeIndex?: number; name: string; gallery?: string; category?: string; description?: string; blocks: unknown[] }[]
   nativeBookmarks?: NativeDocumentBookmarkDto[]
   nativeBookmarkSource?: { version: 1; unmapped: Record<string, unknown>[] }
   dormantStoryOwners?: DocumentDormantStoryOwnerDto[]

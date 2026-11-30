@@ -31,6 +31,10 @@ export const PIVOT_SHOW_DATA_AS_RULES: readonly PivotShowDataAsRule[] = [
 ]
 
 export type PivotShowDataAsScope = Record<string, CellScalar>
+export const PIVOT_SHOW_DATA_AS_BLANK_ITEM = '-$-blk-$-'
+
+export interface PivotShowDataAsBaseItemOption { value: string; label: string }
+interface PivotShowDataAsPeers { fieldId: string; items: readonly CellScalar[] }
 
 /** The aggregation callback always belongs to the existing Pivot engine; this service only transforms its results. */
 export interface PivotShowDataAsCellContext {
@@ -39,13 +43,13 @@ export interface PivotShowDataAsCellContext {
   columnFields: readonly PivotFieldModel[]
   rowFilters: PivotShowDataAsScope
   columnFilters: PivotShowDataAsScope
-  aggregate: (filters: PivotShowDataAsScope) => CellScalar
+  aggregate: (filters: PivotShowDataAsScope, peers?: PivotShowDataAsPeers) => CellScalar
   baseItems: (fieldId: string, filters: PivotShowDataAsScope) => readonly CellScalar[]
 }
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const own = (value: object, key: PropertyKey): boolean => Object.hasOwn(value, key)
-const key = (value: CellScalar): string => String(value ?? '')
+export const pivotShowDataAsItemKey = (value: CellScalar): string => value === null || value === '' ? PIVOT_SHOW_DATA_AS_BLANK_ITEM : String(value)
 
 export function getPivotShowDataAsRule(type: PivotShowDataAsType): PivotShowDataAsRule {
   const rule = PIVOT_SHOW_DATA_AS_RULES.find(rule => rule.type === type)
@@ -76,32 +80,33 @@ export function resolvePivotShowDataAsBaseField(pivot: PivotTableModel, id: stri
 export function normalizePivotShowDataAs(pivot: PivotTableModel, input: PivotShowDataAsInfo | null,
   baseItems?: (field: PivotFieldModel) => readonly CellScalar[]): PivotShowDataAsInfo | undefined {
   if (input === null) return undefined
-  if (!record(input) || Object.keys(input).some(property => !['type', 'baseFieldId', 'baseItem', 'baseItemType'].includes(property))
+  if (!record(input) || Object.keys(input).some(property => !['type', 'baseFieldId', 'baseItem', 'baseItemType', 'baseItemValue'].includes(property))
     || typeof input.baseFieldId !== 'string' || typeof input.baseItem !== 'string') throw new TypeError('透视值显示配置无效。')
   const rule = getPivotShowDataAsRule(input.type)
+  const scalar = input.baseItemValue
+  if (scalar !== undefined && (scalar !== null && typeof scalar !== 'string' && typeof scalar !== 'boolean'
+    && (typeof scalar !== 'number' || !Number.isFinite(scalar)) || pivotShowDataAsItemKey(scalar) !== input.baseItem)) throw new TypeError('基准项的真实值与基准键不一致。')
   if (input.baseItemType !== undefined && !['item', 'previous', 'next'].includes(input.baseItemType)) throw new TypeError('基准项类型无效。')
   if (!rule.requiresParameters) {
-    if (input.baseFieldId !== '' || input.baseItem !== '' || input.baseItemType !== undefined) throw new TypeError('当前值显示方式不接受基准字段或基准项。')
+    if (input.baseFieldId !== '' || input.baseItem !== '' || input.baseItemType !== undefined || scalar !== undefined) throw new TypeError('当前值显示方式不接受基准字段或基准项。')
     return rule.type === 'normal' ? undefined : { type: rule.type, baseFieldId: '', baseItem: '' }
   }
   const field = resolvePivotShowDataAsBaseField(pivot, input.baseFieldId)
   if (!getPivotShowDataAsBaseFieldIds(pivot, rule.type).includes(field.id)) throw new Error('该基准字段没有可用的子层级。')
   if (rule.baseItemMode === 'none') {
-    if (input.baseItem !== '' || input.baseItemType !== undefined) throw new TypeError('当前值显示方式不接受基准项。')
+    if (input.baseItem !== '' || input.baseItemType !== undefined || scalar !== undefined) throw new TypeError('当前值显示方式不接受基准项。')
     return { type: rule.type, baseFieldId: field.id, baseItem: '' }
   }
   const relative = input.baseItemType === 'previous' || input.baseItemType === 'next'
   if (relative) {
-    if (rule.baseItemMode !== 'item-or-relative' || input.baseItem !== '') throw new TypeError('相对基准只支持差值，并且不能同时指定基准项。')
+    if (rule.baseItemMode !== 'item-or-relative' || input.baseItem !== '' || scalar !== undefined) throw new TypeError('相对基准只支持差值，并且不能同时指定基准项。')
     return { type: rule.type, baseFieldId: field.id, baseItem: '', baseItemType: input.baseItemType }
   }
   if (input.baseItem === '') throw new TypeError('当前值显示方式需要一个基准项。')
-  if (baseItems) {
-    const matching = baseItems(field).filter(item => key(item) === input.baseItem)
-    if (!matching.length) throw new Error('值显示方式的基准项不在真实来源成员中。')
-    if (matching.length > 1) throw new Error('基准项的显示键不唯一，无法明确选择成员。')
+  if (baseItems && !baseItems(field).some(item => scalar === undefined ? pivotShowDataAsItemKey(item) === input.baseItem : Object.is(item, scalar))) {
+    throw new Error('值显示方式的基准项不在真实来源成员中。')
   }
-  return { type: rule.type, baseFieldId: field.id, baseItem: input.baseItem }
+  return { type: rule.type, baseFieldId: field.id, baseItem: input.baseItem, ...(scalar === undefined ? {} : { baseItemValue: scalar }) }
 }
 
 export function pivotShowDataAsNumberFormat(value: PivotShowDataAsInfo | undefined): string | undefined {
@@ -159,21 +164,20 @@ export function applyPivotShowDataAs(value: PivotShowDataAsInfo | undefined, con
     case 'percentDifferenceFrom': {
       if (!own(scope, value.baseFieldId)) return null
       const items = context.baseItems(value.baseFieldId, scope), item = scope[value.baseFieldId]!
-      let reference: CellScalar | undefined
+      let references: readonly CellScalar[]
       if (value.baseItemType === 'previous' || value.baseItemType === 'next') {
         const index = items.findIndex(candidate => Object.is(candidate, item))
         if (index < 0) return '#REF!'
         const offset = value.baseItemType === 'previous' ? -1 : 1
         if (index + offset < 0 || index + offset >= items.length) return '#N/A'
-        reference = items[index + offset]
+        references = [items[index + offset]!]
       } else {
-        const matching = items.filter(candidate => key(candidate) === value.baseItem)
-        if (matching.length !== 1) return '#N/A'
-        reference = matching[0]
+        references = items.filter(candidate => value.baseItemValue === undefined ? pivotShowDataAsItemKey(candidate) === value.baseItem : Object.is(candidate, value.baseItemValue))
       }
-      if (reference === undefined) return '#N/A'
-      if (value.type !== 'percentOf' && Object.is(reference, item)) return null
-      const base = context.aggregate({ ...scope, [value.baseFieldId]: reference })
+      if (!references.length) return '#N/A'
+      if (value.type !== 'percentOf' && references.some(reference => Object.is(reference, item))) return null
+      const base = references.length === 1 ? context.aggregate({ ...scope, [value.baseFieldId]: references[0]! })
+        : context.aggregate(scope, { fieldId: value.baseFieldId, items: references })
       if (value.type === 'percentOf') return divide(current, base)
       if (typeof base !== 'number') return base === null ? '#N/A' : base
       if (!Number.isFinite(base)) return '#NUM!'

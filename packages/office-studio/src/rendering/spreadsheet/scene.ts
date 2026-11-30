@@ -23,6 +23,8 @@ import type { CellRange } from '../../domain/model.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { SheetDrawingLeafRef } from '../../domain/sheet-drawings.ts'
 import { orderSheetDrawingCommands } from './drawing-order.ts'
+import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
+import { appendSheetPresence } from './presence'
 import { effectiveFormulaImage, formulaImageCellId, formulaImageRenderLabel, readFormulaPresentation } from '../../features/formula/formula-presentation.ts'
 import type { SheetImageRenderStatus } from '../../features/sheet-images/sheet-image-render-cache.ts'
 import { formulaCellImageRect, formulaImageIntrinsicSize } from '../../features/formula/formula-image-layout.ts'
@@ -65,6 +67,8 @@ export interface SpreadsheetSceneOptions {
   numberFormatPreview?: SheetNumberFormatPreview
   /** Drawing-object commands are expressed in unscaled worksheet CSS pixels. */
   overlayCommands?: readonly DrawCommand[]
+  remotePresence?: readonly OfficePresenceMember[]
+  canViewPresenceRange?: (range: CellRange) => boolean
   imageSource?: (resource: SheetImageResource) => CanvasImageSource | undefined
   imageStatus?: (resource: SheetImageResource) => SheetImageRenderStatus | undefined
   imageVisible?: (row: number, column: number) => boolean
@@ -349,6 +353,9 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   }
   drawingCommands.push(...(options.imageCommands ?? []))
   commands.push(...orderSheetDrawingCommands(drawingCommands, options.drawingOrder))
+  if (options.remotePresence && options.canViewPresenceRange) {
+    appendSheetPresence(commands, geometry, viewport, options.remotePresence, options.canViewPresenceRange)
+  }
   commands.push({ kind: 'rect', x: 0, y: 0, width: viewport.width, height: headerHeight, fill: '#f5f7fa' })
   commands.push({ kind: 'rect', x: 0, y: headerHeight, width: headerWidth, height: Math.max(0, viewport.height - headerHeight), fill: '#f5f7fa' })
   for (const pane of panes) {

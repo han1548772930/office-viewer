@@ -7,9 +7,9 @@ use zip::ZipArchive;
 const CONTENT_TYPES_NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const SOURCE_CLASSIFICATION_BYTES: usize = office_io_common::document_watermark::MAX_SOURCE_BYTES;
 
-struct PackageNames { entries: BTreeMap<String, Option<usize>> }
+pub(crate) struct PackageNames { entries: BTreeMap<String, Option<usize>> }
 impl PackageNames {
-    fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
+    pub(crate) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
         let mut entries = BTreeMap::new();
         for index in 0..archive.len() {
             let entry = archive.by_index(index).map_err(|error| error.to_string())?;
@@ -28,7 +28,7 @@ impl PackageNames {
     }
 }
 
-fn bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, name: &str, maximum: usize) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, name: &str, maximum: usize) -> Result<Option<Vec<u8>>, String> {
     let index = match names.entries.get(&contract::part_name_key(name)?) {
         Some(Some(index)) => *index, Some(None) => return Err(format!("DOCX_CUSTOM_XML_DUPLICATE_PART: ambiguous package URI {name}")), None => return Ok(None),
     };
@@ -45,7 +45,7 @@ fn required_bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames,
     bytes(archive, names, name, contract::MAX_PART_BYTES)?.ok_or_else(|| format!("DOCX_CUSTOM_XML_MISSING_PART: declared package part {name} is missing"))
 }
 
-fn related(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, owner: &str) -> Result<Option<(String, Vec<CustomXmlRelationship>)>, String> {
+pub(crate) fn related(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, owner: &str) -> Result<Option<(String, Vec<CustomXmlRelationship>)>, String> {
     let Some(bytes) = bytes(archive, names, &contract::relationship_part(owner), contract::MAX_PART_BYTES)? else { return Ok(None); };
     let (xml, _, _) = contract::decode_xml(&bytes)?;
     let xml = contract::normalize_xml_encoding(xml);
@@ -53,7 +53,7 @@ fn related(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, owner:
     Ok(Some((xml, entries)))
 }
 
-fn main_part(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> Result<String, String> {
+pub(crate) fn main_part(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> Result<String, String> {
     let Some(bytes) = bytes(archive, names, "_rels/.rels", contract::MAX_PART_BYTES)? else {
         return crate::document_format_sidecar::part_for_type(archive, ".document.main+xml", "word/document.xml");
     };
@@ -65,9 +65,9 @@ fn main_part(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> R
 }
 
 #[derive(Default)]
-struct ContentTypes { defaults: BTreeMap<String, String>, overrides: BTreeMap<String, String> }
+pub(crate) struct ContentTypes { defaults: BTreeMap<String, String>, overrides: BTreeMap<String, String> }
 impl ContentTypes {
-    fn read(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> Result<Self, String> {
+    pub(crate) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames) -> Result<Self, String> {
         let (xml, _, _) = contract::decode_xml(&required_bytes(archive, names, "[Content_Types].xml")?)?;
         let root = chart_xml::parse(&xml)?;
         if root.name != "Types" || root.namespace.as_deref() != Some(CONTENT_TYPES_NAMESPACE) {
@@ -94,7 +94,7 @@ impl ContentTypes {
         }
         Ok(result)
     }
-    fn for_part(&self, name: &str) -> Result<String, String> {
+    pub(crate) fn for_part(&self, name: &str) -> Result<String, String> {
         let kind = self.overrides.get(&contract::part_name_key(name)?).or_else(|| name.rsplit_once('.').and_then(|(_, extension)| self.defaults.get(&extension.to_ascii_lowercase())))
             .cloned().ok_or_else(|| format!("DOCX_CUSTOM_XML_MISSING_CONTENT_TYPE: {name} has no declared content type"))?;
         if !contract::valid_content_type(&kind) || name.to_ascii_lowercase().ends_with(".rels") && !kind.eq_ignore_ascii_case(contract::RELATIONSHIP_CONTENT_TYPE) {

@@ -181,7 +181,7 @@ export function cachedDocumentMath(source: string, display = false): DocumentMat
 }
 
 /** Worker results pass a versioned structural boundary before use. */
-export function retainDocumentMath(source: string, display: boolean, vector: DocumentMathVector): void {
+export function validateDocumentMathVector(source: string, vector: DocumentMathVector): DocumentMathVector {
   if (!vector || ![vector.width, vector.height, vector.baseline, vector.byteLength].every(Number.isFinite) || vector.width < 0 || vector.height <= 0
     || typeof vector.mathml !== 'string' || !Array.isArray(vector.paints) || vector.paints.length > 100_000 || vector.byteLength < 0 || vector.byteLength > MAX_VECTOR) {
     throw new Error('DOC_MATH_PROTOCOL: 数学布局结果无效。')
@@ -202,11 +202,5 @@ export function retainDocumentMath(source: string, display: boolean, vector: Doc
     } else throw new Error('DOC_MATH_PROTOCOL: 未知数学绘制数据。')
   }
   if (measured > MAX_VECTOR) throw new Error('DOC_MATH_MEMORY_LIMIT: 数学布局结果超过预算。')
-  const key = `${display ? 1 : 0}\0${source}`, previous = cache.get(key)
-  if (previous) { residentBytes -= previous.byteLength + key.length * 2; cache.delete(key) }
-  const entry = { ...vector, byteLength: Math.max(vector.byteLength, measured) }, bytes = entry.byteLength + key.length * 2
-  while (residentBytes + bytes > MAX_CACHE && cache.size) {
-    const [oldKey, old] = cache.entries().next().value!; residentBytes -= old.byteLength + oldKey.length * 2; cache.delete(oldKey)
-  }
-  cache.set(key, entry); residentBytes += bytes
+  return { ...vector, byteLength: Math.max(vector.byteLength, measured) }
 }

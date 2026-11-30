@@ -78,6 +78,21 @@ async function commit(kind, count, all = false) {
 }
 async function closeMain(kind) { await main(kind).getByRole('button', { name: '关闭', exact: true }).click(); await expect(main(kind)).not.toBeVisible() }
 
+test('the report layout Ant select updates the real pivot range and follows history', async () => {
+  await mount({ ownership: 'linked' }); await openMain('table')
+  const before = await state(), previous = report(before)
+  await choose('透视表报表布局', '紧凑形式', main('table'))
+  assert.equal(report(await state()).options.layout, previous.options.layout)
+  await main('table').getByRole('button', { name: '应用字段配置' }).click()
+  await page.waitForFunction(beforeHistory => window.showAsUIFixture.state().history.undo === beforeHistory + 1, before.history.undo)
+  const current = report(await state())
+  assert.equal(current.options.layout, 'compact')
+  assert.ok(current.outputRange.endCol < previous.outputRange.endCol)
+  await main('table').getByRole('button', { name: '撤销透视操作' }).click()
+  await page.waitForFunction(beforeHistory => window.showAsUIFixture.state().history.undo === beforeHistory, before.history.undo)
+  assert.deepEqual(report(await state()).outputRange, previous.outputRange)
+})
+
 test.each(surfaces.flatMap(([kind, ownership]) => showAsUICases.map(([value, label, expected]) => [kind, ownership, value, label, expected])))
   ('%s/%s picker applies %j to actual hierarchy values with one captured command', async (kind, ownership, value, label, expected) => {
     await mount({ ownership, initialRule: rule('runningTotal', ids.region) }); await openSurface(kind)
@@ -236,12 +251,12 @@ test('losing readable access clears visible members and a pending read cannot ex
   assert.equal((await state()).shared.valid, false); assert.deepEqual((await state()).model, before.model)
 })
 
-test('the blank real member is displayed as unavailable while a nonblank member stays selectable', async () => {
+test('the blank real member is selectable and keeps its canonical key in the shared picker', async () => {
   await mount({ blank: true }); await page.evaluate(() => window.showAsUIFixture.sharedPicker({ type: 'percentOf', baseFieldId: 'product-label', baseItem: 'B' }))
-  await expect(shared().getByRole('alert').first()).toContainText('空白成员')
   await shared().getByRole('combobox', { name: '基准项', exact: true }).click()
-  await expect(dropdown().locator('.ant-select-item-option').filter({ hasText: '（空白）' })).toHaveClass(/disabled/)
-  await dropdown().getByText('B', { exact: true }).click(); assert.equal((await state()).shared.valid, true)
+  await dropdown().getByText('（空白）', { exact: true }).click()
+  assert.equal((await state()).shared.value.baseItem, '-$-blk-$-')
+  assert.equal((await state()).shared.valid, true)
 })
 
 test.each(surfaces)('%s/%s imported compatibility stays preserved until an explicit reset', async (kind, ownership) => {

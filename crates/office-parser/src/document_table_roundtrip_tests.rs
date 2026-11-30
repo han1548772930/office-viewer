@@ -84,6 +84,30 @@ fn without_bookmarks(xml: &str) -> String {
 }
 
 #[test]
+fn native_cell_sdt_stays_around_the_physical_cell_and_restores_its_editable_blocks() {
+    let mut document = model();
+    let table = &mut document["blocks"][0]["metadata"]["table"];
+    table["rows"] = json!([{"id":"ordinary-row","cells":[cell("cell-owner", "Cell text")]}]);
+    document["contentControls"] = json!([{
+        "id":"cell-control","type":"richText","placement":"block",
+        "blockRange":{"blockIds":["cell-owner-paragraph"]},"blockId":"cell-owner-paragraph",
+        "startOffset":0,"endOffset":9,"alias":"Editable cell","metadata":{"nativeTableCellControl":true}
+    }]);
+    let bytes = export(&document);
+    let body = parse_xml(&part(&bytes, "word/document.xml")).expect("written native story must be valid XML");
+    let row = body.child("body").and_then(|body| body.child("tbl")).and_then(|table| table.child("tr"))
+        .expect("ordinary table row must remain present");
+    assert!(row.child("tc").is_none(), "the real tc must be owned by the SDT");
+    let control = row.child("sdt").and_then(|sdt| sdt.child("sdtContent")).and_then(|content| content.child("tc"))
+        .expect("real cell-level SDT must enclose one native tc");
+    assert!(control.child("p").is_some(), "the real cell text must remain editable");
+    let reopened = reopen(&bytes);
+    let result = &reopened["payload"]["data"]["nativeContentControls"][0];
+    assert_eq!(result["properties"]["metadata"]["nativeTableCellControl"], true);
+    assert_eq!(result["blockIds"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
 fn native_covered_rows_keep_authored_ids_column_types_and_precise_geometry() {
     let bytes = export(&model());
     assert!(part(&bytes, TABLE_SOURCE_PART).contains(TABLE_SOURCE_NAMESPACE));

@@ -37,6 +37,7 @@ fn raw_child(xml: &str, source: &Element, native: &Node, name: &str, namespaces:
 fn properties(xml: &str, source: &Element, native: &Node, namespaces: &BTreeMap<String, String>) -> Result<Value, String> {
     let mut output = Map::new();
     let Some(properties) = child(native, "sdtPr") else { output.insert("type".into(), json!("richText")); return Ok(Value::Object(output)); };
+    let doc_part = child(properties, "docPartObj").or_else(|| child(properties, "docPartList"));
     let kind = if child(properties, "text").is_some() { "text" }
         else if extension_child(properties, WORD_2010_NAMESPACE, "checkbox").is_some() { "checkbox" }
         else if child(properties, "date").is_some() { "date" }
@@ -46,7 +47,7 @@ fn properties(xml: &str, source: &Element, native: &Node, namespaces: &BTreeMap<
         else if child(properties, "group").is_some() { "group" }
         else if extension_child(properties, WORD_2012_NAMESPACE, "repeatingSection").is_some() { "repeatingSection" }
         else if extension_child(properties, WORD_2012_NAMESPACE, "repeatingSectionItem").is_some() { "repeatingSectionItem" }
-        else if child(properties, "docPartObj").is_some() { "docPartObj" }
+        else if doc_part.is_some() { "docPartObj" }
         else { "richText" };
     output.insert("type".into(), json!(kind));
     for (key, name) in [("alias", "alias"), ("title", "alias"), ("tag", "tag"), ("lock", "lock")] {
@@ -108,8 +109,9 @@ fn properties(xml: &str, source: &Element, native: &Node, namespaces: &BTreeMap<
         }
         output.insert("repeatingSection".into(), Value::Object(value));
     }
-    if let Some(part) = child(properties, "docPartObj") {
+    if let Some(part) = doc_part {
         let mut value = Map::new();
+        if part.name == "docPartList" { value.insert("nativeKind".into(), json!("list")); }
         insert_string(&mut value, "gallery", property_value(part, "docPartGallery"));
         insert_string(&mut value, "category", property_value(part, "docPartCategory"));
         if let Some(unique) = child(part, "docPartUnique") { value.insert("unique".into(), json!(on_off(word_attribute(unique, "val")))); }
@@ -256,9 +258,16 @@ impl Walker<'_> {
                     .collect::<Vec<_>>();
                 (!row_indexes.is_empty()).then(|| NativeControlRowRange { table_block_id: table.clone(), row_indexes })
             });
+            let physical_cell = content.and_then(|(source, node)| {
+                if self.current.is_some() || self.table.is_none() || row_range.is_some() { return None; }
+                let mut cells = content_children(source, node, "tc", &scope(source, &namespaces)).into_iter();
+                let cell = cells.next()?;
+                cells.next().is_none().then_some(cell)
+            });
+            let has_physical_cell = physical_cell.is_some();
             let block_ids = if self.current.is_none() && row_range.is_none() {
-                content.map(|(source, node)| {
-                    let namespaces = scope(source, &namespaces);
+                physical_cell.or_else(|| content.map(|(source, node)| (source, node, scope(source, &namespaces))))
+                    .map(|(source, node, namespaces)| {
                     let mut blocks = content_children(source, node, "p", &namespaces);
                     blocks.extend(content_children(source, node, "tbl", &namespaces));
                     blocks.sort_by_key(|(source, _, _)| source.start);
@@ -266,7 +275,16 @@ impl Walker<'_> {
                         .or_else(|| self.tables.get(&source.start).cloned())).collect::<Option<Vec<_>>>().unwrap_or_default()
                 }).unwrap_or_default()
             } else { Vec::new() };
-            if let Some(properties) = value.as_object_mut() { properties.insert("placement".into(), json!(if row_range.is_some() { "row" } else if self.current.is_some() { "inline" } else { "block" })); }
+            if let Some(properties) = value.as_object_mut() {
+                properties.insert("placement".into(), json!(if row_range.is_some() { "row" } else if self.current.is_some() { "inline" } else { "block" }));
+                if has_physical_cell {
+                    let metadata = properties.entry("metadata").or_insert_with(|| json!({}));
+                    if !metadata.is_object() { *metadata = json!({}); }
+                    metadata["nativeTableCellControl"] = json!(true);
+                } else if let Some(metadata) = properties.get_mut("metadata").and_then(Value::as_object_mut) {
+                    metadata.remove("nativeTableCellControl");
+                }
+            }
             let source_xml = complete_fragment(self.xml, source, &namespaces)?;
             *self.source_bytes = self.source_bytes.checked_add(source_xml.len() + serde_json::to_vec(&value).map_err(|error| error.to_string())?.len())
                 .filter(|bytes| *bytes <= contract::MAX_CONTROL_SOURCE_BYTES).ok_or("DOCX_SDT_RESOURCE_LIMIT: retained control source exceeds 16 MiB")?;

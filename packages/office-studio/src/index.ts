@@ -16,6 +16,8 @@ export type { IRegisterFunction, IRegisterAsyncFunction, FormulaCustomFunctionDe
   FormulaCustomLambdaValue, FormulaCustomValueObject, FormulaCustomAsyncObject } from './features/formula/formula-custom-functions.ts'
 export type { FormulaRecalculationPort, WaitForWorkbookFormulaOptions } from './features/formula/workbook-formula-coordinator.ts'
 export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
+export type { OfficeEmbeddedView } from './features/collaboration/office-server-plugin'
+export type { OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { IndexedDbSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './features/collaboration/sync-journal'
 export { SyncUnitSession, type SyncConnectionState, type SyncConnectionStatus } from './features/collaboration/sync-unit-session'
@@ -24,6 +26,8 @@ export type { SyncValue, SyncRecord, SyncMutation, SyncPath, SyncRequest, SyncSn
   OfficeServerPolicy, OfficeServerGrant, OfficeServerAction, OfficeServerComment, OfficeServerCommentWrite, OfficeServerCommentAnchor,
   OfficeServerJob, OfficeJobKind, OfficeJobStatus } from './features/collaboration/office-server-protocol'
 export { default as OfficeServerPanel } from './features/collaboration/views/OfficeServerPanel.vue'
+export { useOfficePresence } from './features/collaboration/office-server-store'
+export type { OfficePresenceMember, OfficePresencePosition, OfficePresenceValue } from './features/collaboration/office-presence-value'
 export type { DocumentOutputPermissions } from './api/office-studio'
 export type { DocumentPrintEditor, DocumentPrintEditorHandle } from './api/document-print-editors'
 export { DOCUMENT_PRINT_COMMAND, normalizeDocumentPrintSettings } from './features/document/printing/document-print-task'
@@ -441,6 +445,12 @@ export { applyPivotChartEdit, createPivotChartReport, getPivotChartReport, getPi
 export { PIVOT_CHART_COMMANDS, type PivotChartCommandContext, type PivotChartConfigureInput, type PivotChartInfo,
   type PivotChartInsertInfo, type PivotChartInsertOptions, type LinkedPivotChartInfo, type PivotChartSourceSpec, type PivotChartTableReference } from './features/pivot/services/pivot-chart-api-types.ts'
 export { PIVOT_SHOW_DATA_AS_RULES, getPivotShowDataAsRule, getPivotShowDataAsBaseFieldIds, type PivotShowDataAsRule } from './features/pivot/services/pivot-show-data-as.ts'
+export { FGenericPivotTable, DefaultDataFieldManager, PivotSubtotalTypes, PivotFilterTypes, type GenericPivotSourceData, type GenericPivotDataManager,
+  type GenericPivotCubeOptions, type GenericPivotDimensionInfo, type GenericPivotFilterOptions, type PivotSubtotalInput } from './features/pivot/services/generic-pivot-table.ts'
+export { PivotNumericFilterOperators, type PivotNumericFilterOperator } from './features/pivot/services/pivot-filter-predicate.ts'
+export { PivotTableFieldAreas, PivotTableLayouts, type PivotTableFieldAreaInput, type PivotTableLayoutInput, type PivotTableConfig, type PivotTableFieldsConfig,
+  type PivotTableMatrix, type PivotTableMatrixCell, type PivotTableValueFilterRule } from './features/pivot/services/pivot-table-configuration.ts'
+export { PIVOT_TABLE_COMMANDS } from './features/pivot/services/pivot-report-api-types.ts'
 export { assertPivotReportReadPermission, assertPivotReportEditPermission } from './features/pivot/services/pivot-report-permissions.ts'
 export { synchronizeLinkedPivotChartReports } from './features/pivot/services/pivot-chart-report-lifecycle.ts'
 export { getPivotAxisState, getPivotCollapse, getPivotCollapseItems, setPivotCollapse, setPivotCollapseInfo, setPivotCategoryLevel, stepPivotCategoryLevel } from './features/pivot/services/pivot-engine.ts'

@@ -18,7 +18,7 @@ import { showAsUIIds as ids, showAsUIRange, showAsUIRule as rule, showAsUIValue,
 const slot = shallowRef(), view = ref(), open = ref(false), mode = ref('table'), chartId = ref(ids.chart), dark = ref(false), variant = ref('classic')
 const display = ref({ chrome: 'full', zoom: 100 }), shared = ref(false), sharedValue = ref(rule('percentOf', ids.product, 'B')), sharedReadable = ref(true), sharedEpoch = ref(0), sharedValid = ref(false)
 const commands = [], notices = [], pending = [], reads = []
-const originals = { tableMembers: FPivotTable.prototype.getShowDataAsBaseItems, tableSet: FPivotTable.prototype.setShowDataAs,
+const originals = { tableMembers: FPivotTable.prototype.getShowDataAsBaseItemOptions, tableSet: FPivotTable.prototype.setShowDataAs,
   tableSettings: FPivotTable.prototype.setFieldSetting, chartConfigure: FSheetPivotChart.prototype.configure }
 let app, stopView, holdShared = false
 const studio = () => slot.value, model = () => studio().getWorkbookModel(ids.unit), book = () => FOffice.newAPI(studio()).getWorkbook(ids.unit)
@@ -26,7 +26,7 @@ const json = value => JSON.parse(JSON.stringify(value))
 const report = () => getPivotChartReport(model(), model().charts[0])
 const settled = async () => { await nextTick(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await nextTick() }
 function restore() {
-  FPivotTable.prototype.getShowDataAsBaseItems = originals.tableMembers
+  FPivotTable.prototype.getShowDataAsBaseItemOptions = originals.tableMembers
   FPivotTable.prototype.setShowDataAs = originals.tableSet; FPivotTable.prototype.setFieldSetting = originals.tableSettings
   FSheetPivotChart.prototype.configure = originals.chartConfigure
 }
@@ -89,7 +89,7 @@ window.showAsUIFixture = { ids, mount, state,
   async reopen() { return mount({ model: json(book().save()), mode: mode.value, currentUserId: studio().currentUserId, dark: dark.value, variant: variant.value }) },
   async setRule(value) { await book().getPivotTables()[0].setShowDataAs(ids.amount, value); await settled(); return state() },
   async readMembers(fieldId = ids.product) { return book().getPivotTables()[0].getShowDataAsBaseItems(fieldId) },
-  delayMembers() { FPivotTable.prototype.getShowDataAsBaseItems = async function(fieldId) {
+  delayMembers() { FPivotTable.prototype.getShowDataAsBaseItemOptions = async function(fieldId) {
     await new Promise(resolve => pending.push({ kind: 'table-members', fieldId, resolve })); return originals.tableMembers.call(this, fieldId)
   } },
   delayMutation(kind = 'tableSet') {

@@ -198,14 +198,15 @@ test('recalculation updates dependent cached values and builds reverse dependenc
   assert.deepEqual(result.diagnostics, [])
 })
 
-test('errors and cycles are represented in cached values without throwing or losing formulas', () => {
+test('disabled iteration leaves an unseeded cycle at zero and ordinary formula errors retain their code', () => {
   const cyclic = structuredClone(model)
   cyclic.sheets[0].cells['0:2'].formula = '=D1'
   cyclic.sheets[0].cells['0:3'].formula = '=C1'
   const result = formula.recalculateWorkbookFormulas(cyclic)
   assert.equal(result.workbook.sheets[0].cells['0:2'].formula, '=D1')
-  assert.equal(result.workbook.sheets[0].cells['0:2'].value, '#CIRCULAR!')
-  assert.equal(result.workbook.sheets[0].cells['0:3'].value, '#CIRCULAR!')
+  assert.equal(result.workbook.sheets[0].cells['0:2'].value, 0)
+  assert.equal(result.workbook.sheets[0].cells['0:3'].value, 0)
+  assert.equal(result.diagnostics.filter(item => item.code === 'FORMULA_CIRCULAR_CACHE_PRESERVED').length, 2)
   const bad = formula.evaluateFormula('=1/0', model, 'sheet-main')
   assert.deepEqual(bad, { kind: 'error', code: '#DIV/0!' })
 })

@@ -32,6 +32,87 @@ function open(model) {
 }
 const permission = { documentId: 'sdt-command-integration', userId: 'editor' }
 
+test('a glossary entry is reusable and a denied replacement publishes neither bytes nor history', () => {
+  const model = fixture('Pick', { type: 'docPartObj', docPart: { gallery: 'quickParts', category: 'General', unique: true } })
+  const template = copy(model.blocks[0])
+  template.id = 'template'; template.runs[0].id = 'template-run'; template.runs[0].text = 'Reusable 😀'; template.runs[0].italic = true
+  model.metadata.documentGlossaryEntries = [{ id: 'terms', name: 'Terms', gallery: 'docParts', category: 'General', blocks: [template] }]
+  const second = copy(model.blocks[0])
+  second.id = 'p2'; second.runs[0].id = 'p2-run'; model.blocks.push(second)
+  controls.createDocumentContentControl(model, { id: 'other', type: 'docPartObj', blockId: 'p2', startOffset: 0, endOffset: 4,
+    docPart: { gallery: 'docParts', category: 'General', unique: true }, lock: 'contentLocked' })
+  const { studio, document } = open(model)
+  const apply = controlId => document.executeContentControlCommand('doc.command.insert-content-control-document-part', { controlId, entryId: 'terms' })
+  try {
+    assert.equal(apply('control'), true)
+    const applied = copy(document.getModel())
+    assert.equal(applied.blocks[0].runs[0].text, 'Reusable 😀')
+    assert.equal(applied.blocks[0].runs[0].italic, true)
+    assert.throws(() => apply('other'), /locked/)
+    assert.deepEqual(document.getModel(), applied)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 1)
+    document.getContentControl('other').update({ lock: 'unlocked' })
+    assert.equal(apply('other'), true)
+    assert.equal(text(document.getModel()), 'Reusable 😀\nReusable 😀')
+    assert.equal(document.getModel().contentControls[1].docPart.unique, true)
+  } finally { studio.dispose() }
+})
+
+test('capture, rename and remove a rich author glossary entry using document history', () => {
+  const value = fixture('Clause 😀', { type: 'docPartObj', docPart: { gallery: 'Quick Parts' } })
+  value.blocks[0].runs[0].bold = true
+  const { studio, document } = open(value)
+  const manage = edit => document.executeContentControlCommand('doc.command.edit-content-control-document-parts', { controlId: 'control', edit })
+  try {
+    assert.equal(manage({ kind: 'capture', name: 'First entry' }), true)
+    const [entry] = document.getModel().metadata.documentGlossaryEntries
+    assert.equal(entry.gallery, 'docParts')
+    assert.equal(entry.blocks[0].runs[0].bold, true)
+    assert.equal(entry.blocks[0].runs[0].text, 'Clause 😀')
+    assert.notEqual(entry.blocks[0].runs[0].id, value.blocks[0].runs[0].id)
+    assert.equal(manage({ kind: 'rename', entryId: entry.id, name: 'Second entry' }), true)
+    assert.equal(manage({ kind: 'delete', entryId: entry.id }), true)
+    assert.equal(document.getModel().metadata.documentGlossaryEntries.length, 0)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 3)
+    document.undo()
+    assert.equal(document.getModel().metadata.documentGlossaryEntries[0].name, 'Second entry')
+    document.undo()
+    assert.equal(document.getModel().metadata.documentGlossaryEntries[0].name, 'First entry')
+    document.redo()
+    const saved = document.saveModel(), reopened = new api.OfficeStudio({ document: saved, currentUserId: 'editor' })
+    try { assert.equal(new api.FDocument(reopened, saved.id).getModel().metadata.documentGlossaryEntries[0].name, 'Second entry') }
+    finally { reopened.dispose() }
+  } finally {
+    studio.dispose()
+  }
+})
+
+test('a multiline glossary part preserves the surrounding text of a partial Unicode paragraph', () => {
+  const value = fixture('😀 before PICK after', { type: 'docPartObj', docPart: { gallery: 'Quick Parts' }, startOffset: 10, endOffset: 14 })
+  const paragraph = (id, text) => ({
+    ...copy(value.blocks[0]), id,
+    runs: [{ ...value.blocks[0].runs[0], id: `${id}-run`, text, italic: true }],
+  })
+  value.metadata.documentGlossaryEntries = [{ id: 'multi', name: 'Multiline terms', gallery: 'docParts',
+    blocks: [paragraph('glossary-first', 'First'), paragraph('glossary-second', 'Second')] }]
+  const { studio, document } = open(value)
+  try {
+    assert.equal(document.executeContentControlCommand('doc.command.insert-content-control-document-part', {
+      controlId: 'control', entryId: 'multi',
+    }), true)
+    const next = document.getModel()
+    assert.deepEqual(next.blocks.map(block => block.runs.map(run => run.text).join('')).filter(Boolean), ['😀 before ', 'First', 'Second', ' after'])
+    assert.equal(info(next).placement, 'block')
+    assert.ok(info(next).blockRange.blockIds.length >= 2)
+    assert.equal(next.blocks.find(block => block.runs[0].text === 'Second').runs[0].italic, true)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 1)
+    document.undo()
+    assert.equal(document.getText(), '😀 before PICK after')
+  } finally {
+    studio.dispose()
+  }
+})
+
 test('the shared editor rejects ordinary dropdown edits without mutating its caller-owned candidate', () => {
   const model = fixture('Alpha', { type: 'dropDownList', value: 'A', items: [{ value: 'A', displayText: 'Alpha' }] }), before = copy(model)
   assert.throws(() => editor.applyDocumentEditorCommand(model, { unitId: model.id, selection: selection(0, 5),

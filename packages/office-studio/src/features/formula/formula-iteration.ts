@@ -5,8 +5,7 @@ export class FormulaIterationPending extends Error {
   constructor() { super('Circular formula iteration is pending'); this.name = 'FormulaIterationPending' }
 }
 
-/** Iterative DFS avoids using the JS stack for long dependency chains. Edges
- * are actual formula reads, so an unchosen IF branch does not create a cycle. */
+/** Traverses observed value reads and returns circular groups in precedent order. */
 export function formulaStronglyConnectedGroups(edges: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
   const visited = new Set<string>(), ordered: string[] = [], reverse = new Map<string, Set<string>>()
   const nodes = new Set<string>(edges.keys())
@@ -35,7 +34,8 @@ export function formulaStronglyConnectedGroups(edges: ReadonlyMap<string, Readon
     }
     if (group.length > 1 || edges.get(group[0]!)?.has(group[0]!)) groups.push(group)
   }
-  return groups
+  // The input edges point from formulas to precedents, so the second pass visits dependents first.
+  return groups.reverse()
 }
 const array = (value: FormulaCustomResult): FormulaArrayResult | undefined => value !== null && typeof value === 'object' && value.kind === 'array' ? value : undefined
 function sameScalar(first: FormulaValue, second: FormulaValue, maxChange: number): boolean {
@@ -88,8 +88,10 @@ export class FormulaIterationController {
   circular(keys: readonly string[]): FormulaValue {
     for (const key of keys) this.pendingKeys.add(key)
     this.planDirty = true
-    const key = keys[0]!, value = this.values.get(key) ?? this.host.seed(key)
-    return array(value)?.values[0] ?? value as FormulaValue
+    const key = keys[0]!, previous = this.values.get(key)
+    const value = previous === undefined ? this.host.seed(key) : previous
+    const block = array(value)
+    return block ? block.values[0]! : value as FormulaValue
   }
   value(key: string): FormulaCustomResult | undefined { return this.values.get(key) }
   *dependents(keys: ReadonlySet<string>): Iterable<string> {
@@ -151,7 +153,8 @@ export class FormulaIterationController {
       const converged = group.keys.every(key => formulaIterationConverged(group.before.get(key)!, this.values.get(key)!, this.settings.maxChange))
       const exhausted = group.keys.every(key => (this.visits.get(key) ?? 0) >= this.settings.maxIterations)
       if (converged || exhausted) {
-        this.host.completed(group.keys, Math.max(...group.keys.map(key => this.visits.get(key) ?? 0)), converged)
+        const maxVisits = group.keys.reduce((maximum, key) => Math.max(maximum, this.visits.get(key) ?? 0), 0)
+        this.host.completed(group.keys, maxVisits, converged)
         this.completed.add(group.id); this.current = undefined
         this.host.invalidateDependents(group.members)
       } else group.index = 0

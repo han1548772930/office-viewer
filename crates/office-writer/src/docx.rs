@@ -30,6 +30,8 @@ mod section_geometry;
 #[path = "docx_text_fields.rs"]
 mod text_fields;
 use text_fields::TextFieldPlan;
+#[path = "docx_math.rs"]
+mod math_writer;
 #[path = "docx_bookmarks.rs"]
 mod bookmark_writer;
 #[path = "docx_table.rs"]
@@ -41,8 +43,12 @@ mod note_writer;
 use note_writer::{EventScope, NoteBoundary};
 #[path = "docx_custom_xml.rs"]
 mod custom_xml;
+#[path = "docx_embeds.rs"]
+mod embedded_anchors;
 #[path = "docx_content_controls.rs"]
 mod control_writer;
+#[path = "docx_glossary.rs"]
+mod glossary_writer;
 #[path = "docx_content_control_ranges.rs"]
 mod control_ranges;
 #[path = "docx_content_control_pictures.rs"]
@@ -259,6 +265,7 @@ struct WriteContext<'a> {
     bookmarks: bookmark_writer::Plan,
     tables: table_writer::TableWriteState,
     custom_xml_stores: BTreeSet<String>,
+    embedding_anchors: Vec<String>,
     table_host_widths: HashMap<String,i64>,
     physical_watermarks: HashMap<String, Vec<watermark_writer::PhysicalEvent>>,
     shapes: shape_writer::Plan,
@@ -330,7 +337,11 @@ impl<'a> WriteContext<'a> {
         let (relationship, reference, extension) = if let Some((content_type, extension, bytes)) = embedded {
             let path = format!("word/media/image{index}.{extension}");
             self.package.add_binary(&path, content_type, bytes)?;
-            let target = format!("media/image{index}.{extension}");
+            let target = if self.relationship_owner.rsplit_once('/').map(|(directory, _)| directory) == Some("word") {
+                format!("media/image{index}.{extension}")
+            } else {
+                format!("/{path}")
+            };
             (self.relationship(REL_IMAGE, &target, false)?, "embed", extension)
         } else { (self.relationship(REL_IMAGE, &src, true)?, "link", "linked") };
         let alt = xml_attribute(&alt);
@@ -353,13 +364,23 @@ impl<'a> WriteContext<'a> {
                 formula_source,
                 formula_mode.filter(|mode| mode == "inline" || mode == "block"),
             ) {
+                let properties = self.run_properties(run)?;
+                let color = properties.child("color").and_then(|element| element.attribute("val"));
+                let size = properties.child("sz").and_then(|element| element.attribute("val"));
+                let fallback = match math_writer::write_equation(formula, color, size) {
+                    Ok(equation) => {
+                        result.push_str(&equation);
+                        continue;
+                    }
+                    Err(reason) => reason,
+                };
                 let source_run = run_with_text(run, &source);
                 let fragments = self.text_run_xml(&source_run, &source)?;
                 let tag = xml_attribute(&format!("office-latex:v1:{mode}"));
                 result.push_str(&format!("<w:sdt><w:sdtPr><w:tag w:val=\"{tag}\"/><w:text/></w:sdtPr><w:sdtContent>{fragments}</w:sdtContent></w:sdt>"));
                 self.warn(
                     "DOCX_LATEX_SOURCE_FALLBACK",
-                    "LaTeX source and mode were preserved in a tagged content control. Word will display the source because this writer does not convert LaTeX to native OfficeMath.",
+                    format!("LaTeX source and display mode were preserved in a tagged content control because OfficeMath could not be written: {fallback}."),
                 );
                 continue;
             }
@@ -912,15 +933,16 @@ impl<'a> WriteContext<'a> {
             sequence.as_ref().map(|sequence| sequence.prefix.as_str()).unwrap_or_default(),
             self.runs_with_comments(block, runs, preserved.as_ref())?
         );
-        if !is_code_block {
+        let embed = embedded_anchors::bookmark(self, block)?;
+        if !is_code_block && embed.is_none() {
             return Ok(paragraph);
         }
         let language = string(get(code_block, "language")).unwrap_or_else(|| "plain".to_owned());
         let line_numbers = get(code_block, "lineNumbers").as_bool() == Some(true);
-        let bookmark_name = xml_attribute(&format!(
+        let bookmark_name = embed.unwrap_or_else(|| xml_attribute(&format!(
             "office_code_v1_{language}_{}",
             u8::from(line_numbers)
-        ));
+        )));
         let bookmark_id = self.sequences.next_bookmark;
         self.sequences.next_bookmark = self.sequences.next_bookmark.checked_add(1).ok_or_else(|| ExportError::invalid("Too many paragraph bookmarks."))?;
         let bookmark_start =
@@ -1311,11 +1333,20 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
         "repeatingSectionItem" => properties.push_str("<w15:repeatingSectionItem/>"),
         "docPartObj" => {
             let doc_part = get(value, "docPart");
+            let tag = match get(doc_part, "nativeKind").as_str() {
+                None | Some("object") => "docPartObj",
+                Some("list") => "docPartList",
+                Some(_) => return Err(ExportError::invalid("DOCX building block content-control kind is invalid")),
+            };
             let gallery = string(get(doc_part, "gallery"));
             let category = string(get(doc_part, "category"));
-            let unique = get(doc_part, "unique").as_bool() == Some(true);
+            let unique = match get(doc_part, "unique").as_bool() {
+                Some(true) => "<w:docPartUnique/>",
+                Some(false) => "<w:docPartUnique w:val=\"0\"/>",
+                None => "",
+            };
             properties.push_str(&format!(
-                "<w:docPartObj>{}{}{}</w:docPartObj>",
+                "<w:{tag}>{}{}{unique}</w:{tag}>",
                 gallery
                     .map(|value| format!("<w:docPartGallery w:val=\"{}\"/>", xml_attribute(&value)))
                     .unwrap_or_default(),
@@ -1325,7 +1356,6 @@ fn content_control_xml(control: &ContentControl, content: &str) -> Result<Option
                         xml_attribute(&value)
                     ))
                     .unwrap_or_default(),
-                if unique { "<w:docPartUnique/>" } else { "" }
             ));
         }
         _ => return Ok(None),
@@ -1572,6 +1602,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     for shape in get(&model,"shapes").as_array().into_iter().flatten(){
         if let Some(blocks)=shape.get("shapeData").and_then(|data|data.get("text")).and_then(|text|text.get("document")).and_then(|document|document.get("blocks")).and_then(Value::as_array){block_groups.push(blocks.as_slice());}
     }
+    block_groups.extend(glossary_writer::authored_block_groups(&model)?);
     block_hosts::validate_ownership(&block_groups)?;
     for blocks in &block_groups { table_writer::validate_document_tables(blocks)?; }
     let (comment_entries, comment_anchors, comment_warnings) = collect_comments(&model)?;
@@ -1647,6 +1678,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         bookmarks: bookmark_writer::Plan::default(),
         tables: table_writer::TableWriteState::default(),
         custom_xml_stores: custom_xml.stores.clone(),
+        embedding_anchors: Vec::new(),
         table_host_widths: prepared.table_host_widths,
         physical_watermarks: HashMap::new(),
         shapes: shape_writer::Plan::new(&model)?,
@@ -1758,6 +1790,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     context
         .package
         .add_xml("word/document.xml", DOCUMENT_CONTENT_TYPE, document_xml)?;
+    embedded_anchors::write(&mut context)?;
     watermarks.write_source(&mut context)?;
     let has_story_fields = section_header_footers.as_object().is_some_and(|sections| sections.values().any(|s| s["pageFields"].as_array().is_some_and(|fields| !fields.is_empty())));
     let tab_default=get(get(get(&model,"metadata"),"source"),"defaultTabStopTwips");
@@ -1774,6 +1807,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     // Package global resources after body, tables, stories, notes and comments
     // have all had the opportunity to import their native dependency closures.
+    glossary_writer::write(&mut context, &model)?;
     let numbering_xml = context.source_styles.numbering_xml(context.package)?;
     context.package.add_xml("word/numbering.xml", NUMBERING_CONTENT_TYPE, numbering_xml)?;
     context.package.add_xml("word/styles.xml", STYLES_CONTENT_TYPE, context.source_styles.styles_xml().map_err(ExportError::invalid)?)?;

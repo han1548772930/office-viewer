@@ -1,5 +1,6 @@
 import type { CellScalar, CellStyle, ChartModel, PivotCacheModel, PivotTableModel, SheetTableModel, WorkbookModel, SpreadsheetCell, SheetDataValidationRule, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetOutlineState, SheetAutoFilter, SparklineSpec, SheetConditionalFormatRule, SlicerCacheModel, SlicerModel } from '../domain/model.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model.ts'
+import { normalizeWorkbookCalculationSettings, type IWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { classifySheetNumberFormat, formatSheetValue, isSheetTextNumberFormat, SHEET_NUMBER_FORMATS, type SheetNumberFormat } from '../features/sheet-workbench/sheet-number-format.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
 import { refreshSheetTableFilter } from '../features/sheet-tables/sheet-table-filter.ts'
@@ -130,7 +131,7 @@ export interface ExcelSheetView {
   worksheetProtection?: SheetWorksheetProtectionRule
   conditionalFormats?: SheetConditionalFormatRule[]
 }
-export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
+export interface ExcelWorkbookView { id?: string; name: string; sheets: ExcelSheetView[]; activeSheetId?: string; watermark?: SheetWatermarkModel | null; printSettings?: SheetPrintSettings | null; charts?: ChartModel[]; pivotTables?: PivotTableModel[]; pivotCaches?: PivotCacheModel[]; slicers?: SlicerModel[]; slicerCaches?: SlicerCacheModel[]; slicerStyles?: ISlicerStylesDefinition; timelineStyles?: ITimelineStylesDefinition; tables?: SheetTableModel[]; date1904?: boolean; calculationMode?: 'automatic' | 'manual'; calculationSettings?: IWorkbookCalculationSettings; metadata?: Record<string, unknown>; defaultStyle?: SheetStyleSource; styles?: Record<string, SheetCellStylePatch>; rangeThemes?: Record<string, SheetRangeThemeStyle> }
 export const cellKey = (row: number, col: number): string => {
   let result = ''
   for (let index = col; index >= 0; index = Math.floor(index/26)-1) result = String.fromCharCode(index%26+65)+result
@@ -172,6 +173,7 @@ export function toExcelWorkbookView(workbook: WorkbookModel): ExcelWorkbookView 
   const shapes = workbookShapesFromInput(workbook.sheets)
   return {
     id: workbook.id, name: workbook.name, activeSheetId: workbook.activeSheetId, date1904: workbook.date1904, calculationMode: workbook.calculationMode ?? 'automatic',
+    ...(workbook.calculationSettings === undefined ? {} : { calculationSettings: normalizeWorkbookCalculationSettings(workbook.calculationSettings) }),
     watermark: workbook.watermark ? cloneModel(workbook.watermark) : null,
     printSettings: workbook.printSettings ? cloneModel(workbook.printSettings) : null,
     defaultStyle: workbook.defaultStyle === undefined ? undefined : cloneModel(workbook.defaultStyle),
@@ -349,6 +351,7 @@ export function applyExcelWorkbookView(workbook: WorkbookModel, view: ExcelWorkb
     timelineStyles: Object.hasOwn(view, 'timelineStyles') ? view.timelineStyles === undefined ? undefined : cloneModel(view.timelineStyles) : workbook.timelineStyles,
     tables: view.tables?.map(cloneSheetTable) ?? workbook.tables,
     calculationMode: view.calculationMode === 'manual' ? 'manual' : 'automatic',
+    ...(view.calculationSettings === undefined ? {} : { calculationSettings: normalizeWorkbookCalculationSettings(view.calculationSettings) }),
     sheets: view.sheets.map((source) => {
       const original = workbook.sheets.find((sheet) => sheet.id === source.id)
       const shapes = sheetShapesFromInput(source, source.id)

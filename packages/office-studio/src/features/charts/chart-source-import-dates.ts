@@ -97,9 +97,11 @@ export function remapChartSourcePivotDates(report: PivotTableModel, delta: numbe
       if (field.manualGroups) field.manualGroups = field.manualGroups.map(group => ({ ...group,
         members: group.members.map(value => remapChartSourceDateValue(value, delta, true)) }))
     }
-    const base = field.showDataAs && report.fields.find(candidate => candidate.id === field.showDataAs!.baseFieldId)
-    if (field.showDataAs && (field.showDataAs.baseItemType ?? 'item') === 'item' && base && datedFields.has(base.id)) field.showDataAs = { ...field.showDataAs,
-      baseItem: remapGroupedDateKey(base, field.showDataAs.baseItem, delta) }
+    const display = field.showDataAs, base = display && report.fields.find(candidate => candidate.id === display.baseFieldId)
+    if (display && (display.baseItemType ?? 'item') === 'item' && base && datedFields.has(base.id)) {
+      field.showDataAs = { ...display, baseItem: remapGroupedDateKey(base, display.baseItem, delta),
+        ...(display.baseItemValue === undefined ? {} : { baseItemValue: remapChartSourceDateValue(display.baseItemValue, delta, true) }) }
+    }
     // Timeline rules contain calendar timestamps, not Excel serial days.
   }
 }

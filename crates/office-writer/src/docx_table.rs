@@ -272,6 +272,7 @@ pub(super) fn write(context: &mut WriteContext<'_>, block: &Value, available: Op
                 let width = widths[anchor.column..anchor.column + anchor.col_span].iter().sum::<i64>();
                 let continuation = anchor.row != row_index;
                 let properties = styles::cell(context, table, anchor.cell, width, anchor.col_span, anchor.row_span, continuation, row_index)?;
+                let cell_start = contents.len();
                 contents.push_str(&format!("<w:tc>{properties}"));
                 let margins = styles::margins(table, Some(anchor.cell))?;
                 let inner_width = (width - ((margins[1] + margins[3]) * 15.0).round() as i64).max(1);
@@ -281,6 +282,7 @@ pub(super) fn write(context: &mut WriteContext<'_>, block: &Value, available: Op
                 // import distinguish a format-required tail from authored text.
                 if blocks.is_empty() || blocks.last().is_some_and(|block| get(block, "type").as_str() == Some("table")) { contents.push_str("<w:p ov:tableEnd=\"1\"/>"); }
                 contents.push_str("</w:tc>");
+                super::control_writer::wrap_cell(context, blocks, &mut contents, cell_start)?;
             }
             contents.push_str("</w:tr>");
             row_contents.push(contents);

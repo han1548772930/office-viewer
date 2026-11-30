@@ -14,7 +14,7 @@ import {
 import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
 import { fontSizeOptions, ribbonFontOptions, type OfficeFontList } from '../../platform/ribbon/ribbon-fonts.ts'
 import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
-import { SHEET_INSERT_FUNCTION_OPERATION } from '../../api/sheet-function-commands.ts'
+import { SHEET_CALCULATION_OPTIONS_OPERATION, SHEET_INSERT_FUNCTION_OPERATION } from '../../api/sheet-function-commands.ts'
 import { SHEET_TABLE_COMMANDS } from '../../features/sheet-tables/sheet-table-create.ts'
 import { quickDropdownPresets } from '../../features/sheet-validation/quick-validation.ts'
 import QuickDropdownPicker from './QuickDropdownPicker.vue'
@@ -494,11 +494,12 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           })),
         ] },
         { id: 'calculation-options', title: '计算选项', order: 10, items: [
-          { id: 'sheet.command.set-calculation-mode', commandId: 'sheet.command.set-calculation-mode', type: 'select', title: '计算模式', width: 116, disabled: !state.hasSheet, value: state.calculationMode ?? 'automatic', gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, width: 116, showLabel: true }, options: [
+          button(SHEET_CALCULATION_OPTIONS_OPERATION, '计算选项', { icon: Calculator, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, columnSpan: 2, showLabel: true } }),
+          { id: 'sheet.command.set-calculation-mode', commandId: 'sheet.command.set-calculation-mode', type: 'select', title: '计算模式', width: 116, disabled: !state.hasSheet, value: state.calculationMode ?? 'automatic', gridLayout: { row: 1, column: 3, rowSpan: 2, columnSpan: 2, width: 116, showLabel: true }, options: [
             { label: '自动', value: 'automatic' }, { label: '手动', value: 'manual' },
           ] },
-          button('sheet.operation.start-formula', '编辑公式', { icon: FunctionSquare, disabled: formulaDisabled, gridLayout: { row: 1, column: 3 } }),
-          button('sheet.command.recalculate', '重新计算', { icon: Calculator, gridLayout: { row: 2, column: 3 } }),
+          button('sheet.operation.start-formula', '编辑公式', { icon: FunctionSquare, disabled: formulaDisabled, gridLayout: { row: 1, column: 5 } }),
+          button('sheet.command.recalculate', '重新计算', { icon: Calculator, gridLayout: { row: 2, column: 5 } }),
         ] },
       ],
     },

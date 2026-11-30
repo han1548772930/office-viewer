@@ -8,6 +8,7 @@ export interface DocumentTocLayoutPublication {
   layoutGeneration: number
   fontVersion: number
   complete: boolean
+  pending?: 'fonts' | 'layout'
   layout?: DocumentLayout
   engine: 'main-thread' | 'worker'
 }

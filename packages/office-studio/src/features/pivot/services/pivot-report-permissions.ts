@@ -1,7 +1,8 @@
 import type { PivotTableModel, WorkbookModel } from '../../../domain/model.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../../sheet-protection/range-protection.ts'
 
-export function assertPivotReportReadPermission(workbook: WorkbookModel, report: PivotTableModel, userId: string): void {
+export function assertPivotReportReadPermission(workbook: WorkbookModel,
+  report: Pick<PivotTableModel, 'source' | 'anchor' | 'outputRange'>, userId: string): void {
   const source = workbook.sheets.find(sheet => sheet.id === report.source.subUnitId)
   const output = workbook.sheets.find(sheet => sheet.id === report.anchor.subUnitId)
   const outputRange = report.outputRange ?? { startRow: report.anchor.row, endRow: report.anchor.row, startCol: report.anchor.col, endCol: report.anchor.col }

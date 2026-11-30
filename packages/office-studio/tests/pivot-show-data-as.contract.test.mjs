@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { workbookFromInput } from '../src/api/model-utils.ts'
 import { createCell } from '../src/domain/model.ts'
-import { calculatePivotReport, getPivotShowDataAs, getPivotShowDataAsBaseItems, pivotDrillDown, pivotOutputValues, refreshPivotTable,
+import { calculatePivotReport, getPivotShowDataAs, getPivotShowDataAsBaseItems, getPivotShowDataAsBaseItemOptions, pivotDrillDown, pivotOutputValues, refreshPivotTable,
   setPivotFieldSetting, setPivotShowDataAs, PivotOutputConflictError } from '../src/features/pivot/services/pivot-engine.ts'
 import { applyPivotChartEdit, getPivotChartConfiguredField, getPivotChartFieldItems, getPivotChartReport,
   getPivotChartShowDataAsBaseItems, PivotChartEditError } from '../src/features/pivot/services/pivot-chart-engine.ts'
-import { getPivotShowDataAsBaseFieldIds, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_RULES } from '../src/features/pivot/services/pivot-show-data-as.ts'
+import { getPivotShowDataAsBaseFieldIds, normalizePivotShowDataAs, PIVOT_SHOW_DATA_AS_BLANK_ITEM, PIVOT_SHOW_DATA_AS_RULES } from '../src/features/pivot/services/pivot-show-data-as.ts'
 import { PIVOT_SHOW_DATA_AS_RECORDS, pivotShowDataAsFields, pivotShowDataAsWorkbook } from './fixtures/pivot-show-data-as-fixture.mjs'
 
 // Deferred contracts only. No tests, type/build, browser, WASM or benchmarks have been run.
@@ -246,11 +246,39 @@ test('stored report-local base IDs remain stable when another axis has a collidi
   set(workbook, rule('runningTotal', 'quarter-data')); close(valueAt(workbook, ['North', 'B']), 40)
 })
 
-test('ambiguous raw scalar members refuse a concrete base key instead of silently selecting one type', () => {
-  const records = clone(PIVOT_SHOW_DATA_AS_RECORDS)
-  records[0][1] = records[1][1] = 1; records[2][1] = records[3][1] = '1'
-  const workbook = pivotShowDataAsWorkbook({ records }), before = clone(workbook)
-  assert.throws(() => set(workbook, rule('percentOf', 'product-label', '1')), invalid); assert.deepEqual(workbook, before)
+test.each(['owned', 'linked'])('%s peer labels combine typed underlying records for nonadditive aggregation', ownership => {
+  const records = [['North', 1, 2024, 'Q1', 10], ['North', 1, 2024, 'Q1', 20], ['North', '1', 2024, 'Q1', 30], ['North', 'B', 2024, 'Q1', 60]]
+  const workbook = pivotShowDataAsWorkbook({ ownership, records })
+  assert.deepEqual(getPivotShowDataAsBaseItems(workbook, report(workbook), 'product-label'), ['1', 'B'])
+  edit(workbook, { type: 'setFieldSetting', fieldId: 'amount-value', setting: { subtotalType: 'average' } })
+  set(workbook, rule('percentOf', 'product-label', '1'))
+  close(valueAt(workbook, ['North', 'B']), 3)
+  close(valueAt(workbook, ['North', 1]), 0.75)
+  close(valueAt(workbook, ['North', '1']), 1.5)
+  set(workbook, rule('differenceFrom', 'product-label', '1'))
+  close(valueAt(workbook, ['North', 'B']), 40)
+  close(valueAt(workbook, ['North', 1]), null)
+  close(valueAt(workbook, ['North', '1']), null)
+  const exact = { ...rule('percentOf', 'product-label', '1'), baseItemValue: '1' }
+  set(workbook, exact)
+  close(valueAt(workbook, ['North', 'B']), 2)
+  close(valueAt(workbook, ['North', 1]), 0.5)
+  close(valueAt(workbook, ['North', '1']), 1)
+  assert.deepEqual(getPivotShowDataAs(report(workbook), 'amount-value'), exact)
+})
+
+test.each(['owned', 'linked'])('%s blank and date members use canonical keys through display and snapshot reopening', ownership => {
+  const records = [['North', null, 2024, 'Q1', 10], ['North', '', 2024, 'Q1', 30], ['North', 45292, 2024, 'Q1', 60]]
+  const workbook = pivotShowDataAsWorkbook({ ownership, records })
+  workbook.sheets[0].cells['4:3'].style.numberFormat = 'yyyy-mm-dd'
+  const items = getPivotShowDataAsBaseItemOptions(workbook, report(workbook), 'product-label')
+  assert.deepEqual(items, [{ value: PIVOT_SHOW_DATA_AS_BLANK_ITEM, label: '（空白）' }, { value: '45292', label: '2024-01-01' }])
+  const setting = rule('percentOf', 'product-label', PIVOT_SHOW_DATA_AS_BLANK_ITEM)
+  set(workbook, setting)
+  close(valueAt(workbook, ['North', 45292]), 1.5)
+  const reopened = workbookFromInput(JSON.parse(JSON.stringify(workbook)))
+  assert.deepEqual(getPivotShowDataAs(report(reopened), 'amount-value'), setting)
+  close(valueAt(reopened, ['North', 45292]), 1.5)
 })
 
 test('source filtering recalculates denominators and refresh retains unavailable reference diagnostics', () => {

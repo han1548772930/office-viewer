@@ -7,16 +7,18 @@ export function createDocumentTextSearcher(query: string, options: DocumentTextM
   const segmenter = options.wholeWord ? new Intl.Segmenter(options.locale, { granularity: 'word' }) : undefined
   return function* (text: string, from = 0, to = text.length): Generator<{ start: number; end: number }> {
     if (!query) return
-    const wordStarts = new Set<number>(), wordEnds = new Set<number>()
-    if (segmenter) for (const segment of segmenter.segment(text)) {
-      if (!segment.isWordLike) continue
-      wordStarts.add(segment.index); wordEnds.add(segment.index + segment.segment.length)
+    // The fixed Docs provider matches one complete word segment. Separate
+    // boundary sets also admit phrases spanning multiple words.
+    const words = segmenter ? new Map<number, number>() : undefined
+    if (segmenter && words) for (const word of segmenter.segment(text)) {
+      if (word.index >= to) break
+      if (word.isWordLike && word.index >= from) words.set(word.index, word.index + word.segment.length)
     }
     expression.lastIndex = from
     for (const match of text.matchAll(expression)) {
       const end = match.index + match[0].length
       if (end > to) break
-      if (segmenter && (!wordStarts.has(match.index) || !wordEnds.has(end))) continue
+      if (words && words.get(match.index) !== end) continue
       yield { start: match.index, end }
     }
   }

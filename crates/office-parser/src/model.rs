@@ -33,6 +33,8 @@ pub enum DocumentModel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentPayload {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub native_embedding_anchors: std::collections::BTreeMap<String, office_io_common::office_embed::EmbeddedAnchor>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub document_charts: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -69,6 +71,10 @@ pub struct DocumentPayload {
     pub custom_xml_parts: Option<Vec<office_io_common::document_custom_xml::DocumentCustomXmlPart>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_content_controls: Option<Vec<office_io_common::document_content_controls::NativeDocumentContentControl>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_glossary: Option<office_io_common::document_drawing_package::Package>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub glossary_entries: Vec<crate::document_glossary::GlossaryEntry>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_bookmarks: Vec<office_io_common::document_bookmarks::NativeDocumentBookmark>,
     #[serde(skip_serializing_if = "Option::is_none")]

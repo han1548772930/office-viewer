@@ -52,6 +52,68 @@ pub(super) fn prepare_native_bindings(workbook: &mut WorkbookInput, diagnostics:
     bindings::prepare(workbook, diagnostics)
 }
 
+pub(super) fn validate_pivot_bindings(
+    workbook: &WorkbookInput,
+    warnings: &mut Vec<crate::ExportWarning>,
+) -> Result<(), ExportError> {
+    for chart in workbook.charts.as_deref().unwrap_or(&[]) {
+        let owned = chart.office_owned_pivot.is_some();
+        if owned && chart.office_pivot_projection.is_some() {
+            return Err(ExportError::invalid("pivot chart has multiple worksheet projections"));
+        }
+        let Some(owner) = chart.office_owned_pivot.as_ref().or(chart.office_pivot_projection.as_ref()) else {
+            if chart.owned_pivot.is_some() {
+                warnings.push(crate::ExportWarning::new(
+                    "CHART_NATIVE_OWNED_PIVOT_PROJECTION",
+                    format!(
+                        "Chart {} has no prepared owned PivotTable worksheet or series projection",
+                        chart.id
+                    ),
+                ));
+            }
+            continue;
+        };
+        let sheet = chart
+            .source
+            .sheet_id
+            .as_deref()
+            .and_then(|id| workbook.sheets.iter().find(|sheet| sheet.id == id));
+        let pivot = chart.pivot_table_id.as_ref().and_then(|id| {
+            workbook
+                .pivot_tables
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|pivot| pivot.id == *id)
+        });
+        let marker = if owned { "office-studio:owned-pivot:v1:" } else { "office-studio:chart-helper:v1:" };
+        let marker = format!("{marker}{}", owner.key);
+        let prefix = if owned { "__ov_pivot_" } else { "__ov_chart_pivot_" };
+        let valid = sheet.zip(pivot).is_some_and(|(sheet, pivot)| {
+            let anchor_matches = if owned {
+                pivot.anchor.sub_unit_id == sheet.id && pivot.anchor.row == 2 && pivot.anchor.col == 0
+            } else {
+                pivot.anchor.sub_unit_id != sheet.id
+            };
+            sheet.name == owner.helper_sheet_name
+                && sheet.name.starts_with(prefix)
+                && !sheet.visible
+                && anchor_matches
+                && scalar(sheet, 0, 0).and_then(serde_json::Value::as_str) == Some(marker.as_str())
+        });
+        if !valid
+            || owned && chart.owned_pivot.as_ref().is_none_or(|report| !report.is_object())
+            || !owned && chart.owned_pivot.is_some()
+        {
+            return Err(ExportError::invalid(format!(
+                "Chart {} has an invalid PivotTable worksheet binding",
+                chart.id
+            )));
+        }
+    }
+    Ok(())
+}
+
 const MAX_SERIES: usize = 1024;
 const MAX_STATISTICS: usize = 4096;
 const DEFAULT_PALETTE: &[&str] = &["#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de", "#3ba272", "#fc8452", "#9a60b4", "#ea7ccc"];
@@ -64,11 +126,36 @@ pub(super) struct Context<'a> {
     point_count: usize,
 }
 
-pub(super) fn context<'a>(workbook: &'a WorkbookInput, chart: &ChartInput) -> Result<Context<'a>, ExportError> {
-    let pivot = chart.pivot_table_id.as_ref().and_then(|id| workbook.pivot_tables.as_deref().unwrap_or(&[]).iter().find(|pivot| pivot.id == *id));
-    let source_id = pivot.map(|pivot| pivot.anchor.sub_unit_id.as_str()).or(chart.source.sheet_id.as_deref()).unwrap_or(&chart.sheet_id);
-    let sheet_index = workbook.sheets.iter().position(|sheet| sheet.id == source_id)
-        .ok_or_else(|| ExportError::invalid(format!("chart {} references an unknown data source worksheet", chart.id)))?;
+pub(super) fn context<'a>(
+    workbook: &'a WorkbookInput,
+    chart: &ChartInput,
+) -> Result<Context<'a>, ExportError> {
+    let pivot = chart
+        .pivot_table_id
+        .as_ref()
+        .filter(|_| chart.office_owned_pivot.is_none() && chart.office_pivot_projection.is_none())
+        .and_then(|id| {
+            workbook
+                .pivot_tables
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .find(|pivot| pivot.id == *id)
+        });
+    let source_id = pivot
+        .map(|pivot| pivot.anchor.sub_unit_id.as_str())
+        .or(chart.source.sheet_id.as_deref())
+        .unwrap_or(&chart.sheet_id);
+    let sheet_index = workbook
+        .sheets
+        .iter()
+        .position(|sheet| sheet.id == source_id)
+        .ok_or_else(|| {
+            ExportError::invalid(format!(
+                "chart {} references an unknown data source worksheet",
+                chart.id
+            ))
+        })?;
     let sheet = &workbook.sheets[sheet_index];
     let sheet_name = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str())).into_iter().nth(sheet_index)
         .ok_or_else(|| ExportError::invalid("missing chart source worksheet name"))?;
@@ -514,7 +601,13 @@ pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, 
     let blanks = match chart.options.invalid_value_strategy.as_deref().unwrap_or("break") { "zero" => "zero", "break" => "gap", "link" => "span", _ => return Err(ExportError::invalid("chart invalid-value strategy is invalid")) };
     // Helpers already exclude the authored source's current hidden data.
     // They reside on a hidden worksheet, so Office must read their data.
-    let native_visible_only = chart.native_bindings.as_ref().is_none_or(|bindings| bindings.helper.is_none()) && chart.options.plot_visible_only.unwrap_or(true);
+    let native_visible_only = chart.office_owned_pivot.is_none()
+        && chart.office_pivot_projection.is_none()
+        && chart
+            .native_bindings
+            .as_ref()
+            .is_none_or(|bindings| bindings.helper.is_none())
+        && chart.options.plot_visible_only.unwrap_or(true);
     out.push_str(&format!("<c:plotVisOnly val=\"{}\"/><c:dispBlanksAs val=\"{blanks}\"/></c:chart>", u8::from(native_visible_only)));
     let appearance = chart.options.appearance.as_ref();
     out.push_str(&style::shape(appearance.and_then(|appearance| appearance.background.as_deref()), None, appearance.and_then(|appearance| appearance.border.as_ref()), None)?);
@@ -524,12 +617,20 @@ pub(super) fn generated_chart_xml(workbook: &WorkbookInput, chart: &ChartInput, 
     let signature = chart_xml::signature(&chart_xml::parse_with_reserved_nodes(&out, 3).map_err(ExportError::invalid)?);
     out.truncate(out.len() - closing.len());
     let (first_row, first_col, last_row, last_col) = context.bounds;
+    let mut helpers = chart.native_bindings.as_ref().and_then(|bindings| bindings.helper.as_ref())
+        .map(|helper| vec![serde_json::json!({"name":helper.sheet_name,"key":helper.key})]).unwrap_or_default();
+    if let Some(helper) = &chart.office_pivot_projection {
+        helpers.push(serde_json::json!({"name":helper.helper_sheet_name,"key":helper.key}));
+    }
     let source = serde_json::json!({"version":1,"nativeSignature":signature,"authored":{
         "id":chart.id,"name":chart.name,"description":chart.description,"visible":chart.visible,"selectable":chart.selectable,"drawingGeometry":chart.drawing_geometry,"type":chart.chart_type,"source":{"sheetName":context.sheet_name,"orientation":chart.source.orientation,"range":{"startRow":first_row,"startCol":first_col,"endRow":last_row,"endCol":last_col}},
         "categoryField":chart.category_field,"valueFields":chart.value_fields,"seriesToCategory":chart.series_to_category,"options":chart.options,
         "title":chart.title,"subtitle":chart.subtitle,"palette":chart.palette,"xAxis":chart.x_axis,"yAxis":chart.y_axis,
         "legend":chart.legend.as_ref().map(|legend| serde_json::json!({"visible":legend.visible,"position":legend.position,"font":legend.font})),
-        "helperSheets":chart.native_bindings.as_ref().and_then(|bindings| bindings.helper.as_ref()).map(|helper| vec![serde_json::json!({"name":helper.sheet_name,"key":helper.key})]).unwrap_or_default()
+        "ownedPivot":chart.office_owned_pivot.as_ref().map(|owner| serde_json::json!({
+            "helperSheetName": owner.helper_sheet_name, "key": owner.key, "report": chart.owned_pivot
+        })),
+        "helperSheets":helpers
     }});
     append_chart_xml(&mut out, &format!("<c:extLst><c:ext uri=\"{}\"><ov:source xmlns:ov=\"{}\">", office_io_common::chart_options::SOURCE_EXTENSION_URI, office_io_common::chart_options::SOURCE_EXTENSION_NS))?;
     append_chart_escaped(&mut out, &source.to_string())?;

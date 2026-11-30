@@ -9,7 +9,7 @@ export interface SyncUnitHost { read(): SyncRecord; publish(model: SyncRecord): 
 export interface SyncUnitSessionOptions {
   client: OfficeServerClient; journal: SyncJournal; userId: string; unitId: string; host: SyncUnitHost
   onState?: (state: SyncConnectionState) => void
-  onEvents?: (events: readonly SyncValue[]) => void
+  onEvents?: (events: readonly SyncValue[], resyncRequired: boolean) => void
   onPolicyGeneration?: (generation: number) => void | Promise<void>
   beforeSynchronize?: () => Promise<void>
 }
@@ -227,14 +227,16 @@ export class SyncUnitSession {
       let cursor = 0, sessionId: string | undefined, failures = 0
       while (!this.lifetime.signal.aborted && !this.blocked) {
         try {
-          await this.synchronize()
+          if (this.pending.length || this.stateValue.status === 'offline') await this.synchronize()
           const page = await this.options.client.events(this.options.unitId, cursor, sessionId, { signal: this.lifetime.signal })
           this.current(); cursor = page.cursor; sessionId = page.sessionId
           await this.options.onPolicyGeneration?.(page.permissionGeneration)
+          this.current()
           // Events only trigger a reliable changeset pull. They never modify
           // confirmed content or declare a version persisted on their own.
           if (page.revision !== this.confirmed!.revision || page.resyncRequired) await this.synchronize()
-          this.options.onEvents?.(page.events); failures = 0
+          this.current()
+          this.options.onEvents?.(page.events, page.resyncRequired); failures = 0
         } catch (error) {
           this.failed(error)
           if (this.blocked || this.lifetime.signal.aborted) break

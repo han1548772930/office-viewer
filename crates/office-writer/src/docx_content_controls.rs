@@ -13,7 +13,7 @@ pub(super) struct ControlWriteState { entries: Vec<ControlSourceEntry>, bytes: u
 fn managed(node: &source_xml::Element) -> bool {
     if node.namespace == source_xml::WORD_NAMESPACE {
         return ["id", "alias", "tag", "lock", "dataBinding", "text", "richText", "date", "dropDownList", "comboBox", "picture",
-            "group", "docPartObj", "appearance", "color", "temporary", "showingPlcHdr", "placeholder"].contains(&node.local.as_str());
+            "group", "docPartObj", "docPartList", "appearance", "color", "temporary", "showingPlcHdr", "placeholder"].contains(&node.local.as_str());
     }
     node.namespace == contract::WORD_2010_NAMESPACE && node.local == "checkbox"
         || node.namespace == contract::WORD_2012_NAMESPACE && ["repeatingSection", "repeatingSectionItem", "appearance", "color"].contains(&node.local.as_str())
@@ -164,13 +164,49 @@ pub(super) fn block_range(control: &ContentControl, blocks: &[Value]) -> Result<
     Ok((start, start + ids.len()))
 }
 
+fn wraps_native_cell(control: &ContentControl) -> bool {
+    get(get(&control.value, "metadata"), "nativeTableCellControl").as_bool() == Some(true)
+}
+
+/// A cell-level SDT owns the complete physical tc. Equal-range wrappers form
+/// a parent chain, with their actual block descendants still written inside.
+pub(super) fn wrap_cell(context: &mut WriteContext<'_>, blocks: &[Value], row: &mut String, start: usize) -> Result<(), ExportError> {
+    let controls = blocks.first().and_then(|block| get(block, "id").as_str()).and_then(|id| context.controls_by_block.get(id))
+        .into_iter().flatten().filter(|control| wraps_native_cell(control)).cloned().collect::<Vec<_>>();
+    if controls.is_empty() { return Ok(()); }
+    if controls.len() > 64 { return Err(ExportError::invalid("DOCX cell SDT nesting exceeds 64")); }
+    let local_ids = controls.iter().map(|control| control.id.as_str()).collect::<HashSet<_>>();
+    let mut children = std::collections::HashMap::new();
+    for control in &controls {
+        if block_range(control, blocks)? != (0, blocks.len()) {
+            return Err(ExportError::invalid("DOCX cell SDT must still own the complete cell"));
+        }
+        let parent = get(&control.value, "parentId").as_str().filter(|id| local_ids.contains(id));
+        if children.insert(parent, control).is_some() {
+            return Err(ExportError::invalid("DOCX cell SDTs cannot be equal-range siblings"));
+        }
+    }
+    let mut chain = Vec::with_capacity(controls.len());
+    let mut parent = None;
+    while let Some(control) = children.remove(&parent) {
+        chain.push(control);
+        parent = Some(control.id.as_str());
+    }
+    if !children.is_empty() { return Err(ExportError::invalid("DOCX cell SDT parent chain is cyclic")); }
+    let mut native = row.split_off(start);
+    for control in chain.into_iter().rev() { native = wrap(context, control, &native)?; }
+    row.push_str(&native);
+    Ok(())
+}
+
 /// The ordinary writers produce p/tbl nodes first; native block SDTs wrap those
 /// complete nodes, preserving paragraph properties, inner rows and inline SDTs.
 pub(super) fn wrap_blocks(context: &mut WriteContext<'_>, blocks: &[Value], contents: &[String]) -> Result<String, ExportError> {
     if blocks.len() != contents.len() { return Err(ExportError::invalid("DOCX block SDT contents do not match their physical blocks")); }
     let controls = blocks.iter().filter_map(|block| get(block, "id").as_str())
         .flat_map(|id| context.controls_by_block.get(id).into_iter().flatten())
-        .filter(|control| get(&control.value, "placement").as_str() == Some("block")).cloned().collect::<Vec<_>>();
+        .filter(|control| get(&control.value, "placement").as_str() == Some("block") && !wraps_native_cell(control))
+        .cloned().collect::<Vec<_>>();
     if controls.is_empty() { return Ok(contents.concat()); }
     let mut ranges = HashMapRanges::default();
     for control in &controls { ranges.values.insert(control.id.clone(), block_range(control, blocks)?); }

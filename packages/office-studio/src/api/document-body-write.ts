@@ -200,10 +200,12 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
           const id = latexFormulaRangeId(run), raw = bodyRecord(run.metadata?.univerBodyLatexRangeSource)
           if (writtenLatex.has(id)) throw new TypeError('公式范围标识重复：' + id)
           writtenLatex.add(id)
+          const officeStudio: UniverBodyRecord = { ...bodyRecord(raw.officeStudio), version: 1, runId: run.id, latexMode: formula.mode }
+          delete officeStudio.latexNative
           append(formula.latex)
           ranges.push({ id, type: 5, startBlockId: block.id, endBlockId: block.id, start: local, end: local + run.text.length,
             properties: { ...bodyRecord(raw.properties), kind: DOCUMENT_LATEX_RANGE_KIND },
-            source: { ...raw, officeStudio: { ...bodyRecord(raw.officeStudio), version: 1, runId: run.id, latexMode: formula.mode } },
+            source: { ...raw, officeStudio: { ...officeStudio, ...(formula.native ? { latexNative: formula.native } : {}) } },
             atomic: true, absolute: { start: from, end: offset } })
           latexFormulas[id] = documentBodyLatexConfig(formula.latex, run.metadata?.univerBodyLatexConfigSource ?? latexFormulas[id])
         } else if (imageAtom) {

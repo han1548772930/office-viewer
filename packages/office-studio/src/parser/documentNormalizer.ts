@@ -1,4 +1,4 @@
-import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentModel, type DocumentPageField, type DocumentParagraphStyle, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
+import { createBlankDocument, type DocumentBlock, type DocumentCommentMessage, type DocumentDefaultStyle, type DocumentGlossaryEntry, type DocumentModel, type DocumentPageField, type DocumentParagraphStyle, type DocumentSectionBreakType, type DocumentSectionHeaderFooter, type DocumentStoryContent, type DocumentStoryLock, type DocumentThreadComment, type InlineRun } from '../domain/model.ts'
 import type { ParseEnvelope } from './contracts.ts'
 import { applyImportedDocumentWatermark } from './documentWatermarks.ts'
 import { applyImportedDocumentShapes } from './documentShapes.ts'
@@ -18,6 +18,7 @@ import { claimParsedDocumentStoryBlocks, normalizeParsedDocumentBlockGroup, pars
 import { projectDocumentStoryBlocks } from '../features/document/model/document-story-blocks'
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { normalizeNativeDocumentContentControls } from './documentContentControls'
+import { restoreNativeDocumentEmbedAnchors } from './office-embedding-interop'
 import { normalizeDocumentStructures } from './documentStructures'
 import { assertHydratedDocumentBookmarks, nativeBookmarkRetainedSource, normalizeNativeDocumentBookmarks } from './documentBookmarks'
 import { cloneModel } from '../domain/serialization'
@@ -27,6 +28,7 @@ import { normalizeParsedDocumentNotes, parsedDocumentSectionNoteSetup, projectPa
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets } from '../features/document/model/document-note-boundary'
 import { setDocumentImageAtom } from '../features/document/images/document-image-atom'
 import { normalizeDocumentImage } from '../features/document/images/document-image-model'
+import { readLatexNativeSource, type LatexFormula } from '../features/document/latex/latex-types'
 
 const pointToPixel = (value: number): number => value * 96 / 72
 const optionalNumber = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
@@ -104,6 +106,17 @@ function normalizeRun(value: unknown, id: string): InlineRun {
       || !reference.runId.trim() || run.text !== '\uFFFC') throw new TypeError('原生文档图表引用无效。')
     run.id = reference.runId
     run.metadata = { ...run.metadata, chartAtom: { version: 1, chartId: reference.chartId, runId: run.id } }
+  }
+  if (raw.documentMathRef !== undefined) {
+    const reference = record(raw.documentMathRef), { latex, mode } = reference
+    if (raw.documentShapeRef !== undefined || raw.documentImageRef !== undefined || raw.documentChartRef !== undefined
+      || reference.version !== 1 || run.text !== '\uFFFC' || typeof latex !== 'string' || !latex.trim() || latex.length > 65_536
+      || mode !== 'inline' && mode !== 'block') throw new TypeError('原生文档公式引用无效。')
+    const native = readLatexNativeSource(reference.native, latex, mode)
+    if (!native) throw new TypeError('原生文档公式来源无效。')
+    run.fontFamily = 'Cambria Math'
+    run.fontSize = positive(reference.fontSizePt, run.fontSize)
+    run.metadata = { ...run.metadata, latexFormula: { version: 1, latex, mode, native } satisfies LatexFormula }
   }
   if (raw.sourceFormat !== undefined) {
     validateStorySourceFormat(raw.sourceFormat)
@@ -184,6 +197,9 @@ function normalizeBlock(value: unknown, fallbackId: string, lists: ReturnType<ty
     id, type, level, runs: ['sectionBreak', 'columnBreak', 'pageBreak'].includes(type) ? [] : runs,
     style: normalizeParagraphStyle(style),
     metadata: { source: raw, sourceRefs: raw.sourceRefs, style, listLabel: details.listLabel, numbering, ...(titleStyle ? { namedStyleType: titleStyle } : {}) },
+  }
+  if (block.runs.length === 1 && record(block.runs[0]?.metadata?.latexFormula).mode === 'block') {
+    block.metadata.latexFormulaBlock = true
   }
   if (details.headingCollapsed !== undefined) {
     if (typeof details.headingCollapsed !== 'boolean') throw new TypeError('DOCX 标题折叠属性必须为布尔值。')
@@ -553,6 +569,36 @@ function importedCommentMessage(raw: Record<string, unknown>, id: string): Docum
   }
 }
 
+function normalizeGlossaryEntries(input: unknown): DocumentGlossaryEntry[] {
+  if (!Array.isArray(input)) throw new TypeError('原生文档部件索引须为数组。')
+  const ids = new Set<string>()
+  const lists = documentNumberingIndex(undefined)
+  return input.map(raw => {
+    const entry = record(raw)
+    const id = entry.id
+    if (typeof id !== 'string' || !id.trim() || ids.has(id) || typeof entry.name !== 'string' || !entry.name.trim()
+      || !Array.isArray(entry.blocks)) throw new TypeError('原生文档部件的身份、名称或内容无效。')
+    const nativeIndex = entry.nativeIndex
+    if (nativeIndex !== undefined && (typeof nativeIndex !== 'number' || !Number.isSafeInteger(nativeIndex) || nativeIndex < 0)) {
+      throw new TypeError('原生文档部件的位置无效。')
+    }
+    ids.add(id)
+    const blocks = entry.blocks.flatMap((block, index) => {
+      const fallback = `${id}-block-${index}`
+      return normalizeParsedDocumentBlockGroup([record(block)], fallback, (value, blockId) => normalizeBlock(value, blockId, lists), fallback)
+    })
+    projectParsedDocumentFieldRanges(blocks)
+    documentTextFieldRanges({ blocks })
+    return {
+      id, name: entry.name, blocks,
+      ...(nativeIndex === undefined ? {} : { nativeIndex }),
+      ...(typeof entry.gallery === 'string' ? { gallery: entry.gallery } : {}),
+      ...(typeof entry.category === 'string' ? { category: entry.category } : {}),
+      ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+    }
+  })
+}
+
 export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   const data = envelope.payload.data
   validateDocumentOfficeSource(data.officeSource, envelope.format)
@@ -582,6 +628,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
     result.blocks.push(...normalizeParsedDocumentBlockGroup([raw], fallbackId, (raw, fallback) => normalizeBlock(raw, fallback, lists), fallbackId))
   }
   if (!result.blocks.length) result.blocks = createBlankDocument().blocks
+  restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
   projectParsedDocumentFieldRanges(result.blocks)
   documentTextFieldRanges(result)
   const claimed = parsedDocumentBlockOwnership(result.blocks)
@@ -620,14 +667,17 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   result.comments = normalizeDocumentComments(data.comments, result.blocks)
   result.modified = false
   result.wordCount = result.blocks.reduce((count, block) => count+block.runs.reduce((sum, run) => sum+run.text.length, 0), 0)
-  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, nativeBookmarks: _nativeBookmarks,
+  const { customXmlParts: _customXmlParts, nativeContentControls: _nativeContentControls, glossaryEntries, nativeBookmarks: _nativeBookmarks,
     nativeBookmarkSource: _nativeBookmarkSource, dormantStoryOwners: _dormantStoryOwners, nativeStoryOwnerSource: _nativeStoryOwnerSource, documentWatermark: _documentWatermark,
-    documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, ...source } = data
+    documentShapes: _documentShapes, documentCharts: _documentCharts, documentDrawingState: _documentDrawingState, nativeDocumentDrawings: _nativeDocumentDrawings, nativeEmbeddingAnchors: _nativeEmbeddingAnchors, ...source } = data
   const nativeGeometry = array(data.sectionLayout).map(section => record(record(section).geometry)).filter(geometry => geometry.version === 1)
   const partialGeometry = nativeGeometry.some(geometry => array(geometry.unsupportedFeatures).length)
+  const documentGlossaryEntries = glossaryEntries === undefined ? undefined : normalizeGlossaryEntries(glossaryEntries)
   result.metadata = {
     // Real data-source parts have one authoritative owner, avoiding duplicate snapshot XML.
     source, stories, format: envelope.format, parserVersion: envelope.parserVersion,
+    ...(documentGlossaryEntries === undefined ? {} : { documentGlossaryEntries,
+      documentGlossaryNativeIndices: documentGlossaryEntries.flatMap(entry => entry.nativeIndex === undefined ? [] : [entry.nativeIndex]) }),
     geometryStatus: nativeGeometry.length ? partialGeometry ? 'native-section-geometry-partial' : 'native-section-geometry' : data.geometryStatus,
     geometryNote: nativeGeometry.length
       ? '使用当前原生节、纸张和逐栏几何；未映射属性保留来源，尚待完整验收。'

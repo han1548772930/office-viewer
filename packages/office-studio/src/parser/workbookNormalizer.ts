@@ -1,4 +1,4 @@
-import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellScalar, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
+import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellScalar, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
 import { normalizeWorkbookSparkline } from './workbookSparkline.ts'
 import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from '../features/conditional-formatting/conditional-format-office-source.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
@@ -10,7 +10,10 @@ import { normalizeWorkbookAxisDimensions } from './workbookAxisDimensions.ts'
 import { normalizeWorkbookAutoFilter } from './workbookAutoFilter.ts'
 import { normalizeWorkbookDataValidations } from './workbookDataValidation.ts'
 import { normalizeWorkbookCharts } from './workbookCharts.ts'
+import { normalizePivotCollapseInfo } from '../features/pivot/services/pivot-axis-state.ts'
+import { readPivotFieldAuthorState } from './pivot-author-state.ts'
 import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-engine.ts'
+import { getPivotShowDataAsBaseFieldIds, PIVOT_SHOW_DATA_AS_RULES, pivotShowDataAsItemKey } from '../features/pivot/services/pivot-show-data-as.ts'
 import { normalizeSlicerCaches } from '../features/slicer/slicer-connections.ts'
 import { importSlicerStyleResources } from '../features/slicer/slicer-style-resources.ts'
 import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from '../features/sheet-outline/sheet-outline-import.ts'
@@ -29,6 +32,7 @@ import { normalizeSheetRangeThemeStyle } from '../features/sheet-workbench/sheet
 import { normalizeSheetStyleInput } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { normalizeWorkbookNativeTableTheme, normalizeWorkbookNativeTableThemes, normalizeWorkbookTableThemes,
   type WorkbookTableThemeSourceBudget } from './workbookTableThemes.ts'
+import { restoreNativeSheetEmbedTabs } from './office-embedding-interop'
 
 function normalizeCell(value: unknown): SpreadsheetCell {
   const raw = record(value)
@@ -288,6 +292,25 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
 }
 
 
+function isImportedPivotScalar(value: unknown): value is CellScalar {
+  return value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)
+}
+
+function importedPivotShowDataAs(value: unknown, pivot: PivotTableModel): PivotShowDataAsInfo | undefined {
+  const raw = record(value), rule = PIVOT_SHOW_DATA_AS_RULES.find(rule => rule.type === raw.type)
+  if (!rule || rule.type === 'normal') return undefined
+  if (!rule.requiresParameters) return { type: rule.type, baseFieldId: '', baseItem: '' }
+  if (typeof raw.baseFieldId !== 'string' || !getPivotShowDataAsBaseFieldIds(pivot, rule.type).includes(raw.baseFieldId)) return undefined
+  const base = { type: rule.type, baseFieldId: raw.baseFieldId, baseItem: '' }
+  if (rule.baseItemMode === 'none') return base
+  if (rule.baseItemMode === 'item-or-relative' && (raw.baseItemType === 'previous' || raw.baseItemType === 'next')) {
+    return { ...base, baseItemType: raw.baseItemType }
+  }
+  if (typeof raw.baseItem !== 'string' || !raw.baseItem.length) return undefined
+  if (raw.baseItemValue !== undefined && (!isImportedPivotScalar(raw.baseItemValue) || pivotShowDataAsItemKey(raw.baseItemValue) !== raw.baseItem)) return undefined
+  return { ...base, baseItem: raw.baseItem, ...(raw.baseItemValue === undefined ? {} : { baseItemValue: raw.baseItemValue }) }
+}
+
 function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId: string): PivotTableModel[] {
   const sheetIdByName = new Map(sheets.map(sheet => [sheet.name, sheet.id]))
   return array(value).flatMap((value, index): PivotTableModel[] => {
@@ -310,20 +333,38 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
     const outputEndCol = finite(outputRange.endCol, -1)
     if (startRow < 0 || startCol < 0 || endRow < startRow || endCol < startCol || outputStartRow < 0 || outputStartCol < 0 || outputEndRow < outputStartRow || outputEndCol < outputStartCol) return []
 
-    const fields = array(raw.fields).flatMap((fieldValue): PivotTableModel['fields'] => {
+    const reportAuthor = record(raw.author)
+    const nativeFields = array(raw.fields)
+    const sourceNames = new Map(nativeFields.map(value => { const field = record(value); return [field.sourceColumn, field.name] }))
+    const sourceRules = new Map<string, unknown>()
+    const fields = array(reportAuthor.fields ?? raw.fields).flatMap((fieldValue): PivotTableModel['fields'] => {
       const field = record(fieldValue)
       const area = field.area
-      if (area !== 'row' && area !== 'column' && area !== 'filter' && area !== 'value') return []
+      if (area !== 'row' && area !== 'column' && area !== 'filter' && area !== 'value' && area !== 'hidden') return []
       const aggregation = field.aggregation
+      const numberGroup = record(field.numberGroup), start = finite(numberGroup.start, NaN), end = finite(numberGroup.end, NaN), interval = finite(numberGroup.interval, NaN)
+      const dateGroupType = field.dateGroupType
+      const manualGroups = array(field.manualGroups).flatMap(value => {
+        const group = record(value), name = text(group.name), members = array(group.members)
+        return name && members.length >= 2 && members.every(isImportedPivotScalar) ? [{ name, members }] : []
+      })
+      const id = text(field.id)
+      if (area === 'value' && field.showDataAs) sourceRules.set(id, field.showDataAs)
       return [{
-        id: text(field.id), sourceFieldId: text(field.sourceFieldId, String(finite(field.sourceColumn) - startCol)), sourceColumn: finite(field.sourceColumn), name: text(field.name), area, position: finite(field.position),
+        ...readPivotFieldAuthorState(field),
+        id, sourceFieldId: text(field.sourceFieldId, String(finite(field.sourceColumn) - startCol)), sourceColumn: finite(field.sourceColumn),
+        name: text(sourceNames.get(field.sourceColumn), text(field.name)), area, position: finite(field.position),
         ...(typeof field.displayName === 'string' ? { displayName: field.displayName } : {}),
         ...(aggregation === 'average' || aggregation === 'count' || aggregation === 'countNums' || aggregation === 'max' || aggregation === 'min' || aggregation === 'product' || aggregation === 'stdDev' || aggregation === 'stdDevp' || aggregation === 'sum' || aggregation === 'var' || aggregation === 'varp' ? { aggregation } : {}),
+        ...(end > start && interval > 0 ? { numberGroup: { start, end, interval } } : {}),
+        ...(dateGroupType === 'year' || dateGroupType === 'quarter' || dateGroupType === 'month' || dateGroupType === 'day' ? { dateGroupType } : {}),
+        ...(manualGroups.length ? { manualGroups } : {}),
       }]
     })
-    if (!fields.length) return []
-    const options = record(raw.options)
-    return [{
+    const options = record(reportAuthor.options ?? raw.options)
+    const dateGroupingMode = reportAuthor.dateGroupingMode ?? raw.dateGroupingMode
+    const collapseInfo = reportAuthor.collapseInfo ?? raw.collapseInfo
+    const pivot: PivotTableModel = {
       id: text(raw.id, `pivot-${index + 1}`),
       ...(text(raw.pivotCacheId || source.pivotCacheId) ? { pivotCacheId: text(raw.pivotCacheId || source.pivotCacheId) } : {}),
       source: { unitId, subUnitId: sourceSheetId, sheetName: text(source.sheetName), range: { startRow, startCol, endRow, endCol },
@@ -337,11 +378,20 @@ function normalizePivotTables(value: unknown, sheets: SpreadsheetSheet[], unitId
         showColGrandTotal: options.showColGrandTotal !== false,
         showRowSubtotals: options.showRowSubtotals !== false,
         showColSubtotals: options.showColSubtotals !== false,
+        ...(options.allowMultipleFilters === true ? { allowMultipleFilters: true } : {}),
         valuePosition: options.valuePosition === 'row' ? 'row' : options.valuePosition === 'none' ? 'none' : 'column',
+        ...(options.layout === 'compact' || options.layout === 'outline' || options.layout === 'tabular' ? { layout: options.layout } : {}),
         ...(typeof options.valueIndex === 'number' && Number.isSafeInteger(options.valueIndex) && options.valueIndex >= 0 ? { valueIndex: options.valueIndex } : {}),
       },
-      revision: finite(raw.revision),
-    }]
+      revision: finite(reportAuthor.revision ?? raw.revision),
+    }
+    if (dateGroupingMode === 'derived' || dateGroupingMode === 'excelLike') pivot.dateGroupingMode = dateGroupingMode
+    if (collapseInfo !== undefined) pivot.collapseInfo = normalizePivotCollapseInfo(pivot, collapseInfo)
+    for (const field of fields) {
+      const rule = sourceRules.has(field.id) ? importedPivotShowDataAs(sourceRules.get(field.id), pivot) : undefined
+      if (rule) field.showDataAs = rule
+    }
+    return [pivot]
   })
 }
 
@@ -437,9 +487,24 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   const id = crypto.randomUUID()
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
+  const localNames = restoreNativeSheetEmbedTabs(sheets, array(data.localDefinedNames))
   assertWorkbookConditionalFormatBudget(sheets)
   const pivotTables = normalizePivotTables(data.pivotTables, sheets, id)
-  const chartImport = normalizeWorkbookCharts(data.sheets, sheets, pivotTables)
+  const chartImport = normalizeWorkbookCharts(data.sheets, sheets, pivotTables, (source, native) => {
+    const author = record(source), authorSource = record(author.source)
+    const sourceRange = record(authorSource.range)
+    if (authorSource.sheetName !== native.source.sheetName || !['startRow', 'startCol', 'endRow', 'endCol'].every(key => {
+      const coordinate = key as keyof typeof native.source.range
+      return sourceRange[coordinate] === native.source.range[coordinate]
+    })) return undefined
+    const sourceSheet = sheets.find(sheet => sheet.id === native.source.subUnitId)
+    const helperSheet = sheets.find(sheet => sheet.id === native.anchor.subUnitId)
+    if (!sourceSheet || !helperSheet) return undefined
+    return normalizePivotTables([{ ...author, pivotCacheId: native.pivotCacheId,
+      source: { ...native.source, subUnitId: sourceSheet.name }, anchor: { ...native.anchor, subUnitId: helperSheet.name },
+      outputRange: native.outputRange,
+    }], sheets, id)[0]
+  })
   if (!sheets.length) throw new Error('解析结果不包含工作表，未用空白工作簿替代原文件')
   const themeSourceBudget = { bytes: 0 }, tables = normalizeTables(data.tables, sheets, themeSourceBudget)
   const rangeThemes = normalizeWorkbookTableThemes(data.rangeThemes, data.rangeThemeOrder)
@@ -458,7 +523,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
     charts: chartImport.charts,
     metadata: {
       format: envelope.format, parserVersion: envelope.parserVersion,
-      definedNames: array(data.definedNames), localDefinedNames: array(data.localDefinedNames),
+      definedNames: array(data.definedNames), localDefinedNames: localNames,
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,
       ...(data.calculationSource ? { nativeCalculationSource: cloneModel(data.calculationSource) } : {}),
       ...(chartImport.unresolved.length ? { unresolvedOfficeCharts: chartImport.unresolved } : {}),
@@ -474,6 +539,13 @@ export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
   normalizeSlicerCaches(workbook)
   for (const reconcile of reconcileFilters) reconcile(workbook)
   rebindImportedShapeChartOwners(workbook, data.sheets)
+  for (const { sheetId, reportId } of chartImport.ownedPivotHelpers ?? []) {
+    if (workbook.activeSheetId === sheetId || workbook.tables?.some(table => table.sheetId === sheetId)
+      || workbook.pivotTables?.some(report => report.id !== reportId && (report.anchor.subUnitId === sheetId || report.source.subUnitId === sheetId))
+      || workbook.charts?.some(chart => chart.pivotTableId === reportId || chart.sheetId === sheetId || chart.source.sheetId === sheetId)) continue
+    workbook.sheets = workbook.sheets.filter(sheet => sheet.id !== sheetId)
+    workbook.pivotTables = workbook.pivotTables?.filter(report => report.id !== reportId)
+  }
   initializeWorkbookDrawingStates(workbook)
   return workbook
 }

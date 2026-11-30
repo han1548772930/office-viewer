@@ -2,7 +2,29 @@ import type { DocumentMathVector } from './latex-mathjax-types'
 
 export type LatexFormulaMode = 'inline' | 'block'
 export interface LatexMathmlSource { version: 1; engine: 'mathjax'; engineVersion: '4.1.3'; source: string; mode: LatexFormulaMode; xml: string }
-export interface LatexFormula { latex: string; mode: LatexFormulaMode; version: 1; mathml?: LatexMathmlSource }
+export interface LatexNativeSource {
+  version: 1
+  source: string
+  mode: LatexFormulaMode
+  xml: string
+  replayable?: boolean
+}
+export interface LatexFormula {
+  latex: string
+  mode: LatexFormulaMode
+  version: 1
+  mathml?: LatexMathmlSource
+  native?: LatexNativeSource
+}
+
+export function readLatexNativeSource(value: unknown, source: string, mode: LatexFormulaMode): LatexNativeSource | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const candidate = value as Partial<LatexNativeSource>
+  if (candidate.version !== 1 || candidate.source !== source || candidate.mode !== mode
+    || typeof candidate.xml !== 'string' || candidate.xml.length === 0 || candidate.xml.length > 1_048_576
+    || candidate.replayable !== undefined && typeof candidate.replayable !== 'boolean') return undefined
+  return { version: 1, source, mode, xml: candidate.xml, ...(candidate.replayable === false ? { replayable: false } : {}) }
+}
 export type LatexTextStyle = 'roman' | 'bold' | 'italic' | 'sans' | 'monospace'
 export type LatexAccent = 'hat' | 'bar' | 'vec' | 'dot' | 'ddot' | 'overline' | 'underline' | 'overbrace'
 export type LatexNode =

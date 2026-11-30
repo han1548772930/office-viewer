@@ -1,5 +1,6 @@
 import type { CellScalar, PivotAxisOutputEntry, PivotTableModel, WorkbookModel } from '../../domain/model'
 import { calculatePivotReport, pivotOutputValues } from '../pivot/services/pivot-engine'
+import { getPivotValuesLayout } from '../pivot/services/pivot-values-position.ts'
 import { formatSheetValue } from '../sheet-workbench/sheet-number-format'
 import type { ChartRecords } from './chart-data'
 import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
@@ -9,11 +10,15 @@ export interface PivotChartSourceData extends ChartRecords {
   categoryFields: number[]
   valueFields: number[]
   syntheticValues?: boolean
+  worksheetCells?: Array<Array<PivotChartWorksheetCell | undefined>>
 }
+
+interface PivotChartWorksheetCell { row: number; col: number }
 
 /** Pivot output has multiple header rows and can put value fields on rows.
  * Normalize it once into the same field/record contract as other chart data. */
-export function readPivotChartSource(workbook: WorkbookModel, pivotTableId: string, retainFormatting = false): PivotChartSourceData {
+export function readPivotChartSource(workbook: WorkbookModel, pivotTableId: string, retainFormatting = false,
+  retainWorksheetCells = false): PivotChartSourceData {
   const pivot = workbook.pivotTables?.find(item => item.id === pivotTableId)
   if (!pivot) throw new Error(`Pivot table not found: ${pivotTableId}`)
   if (!pivot.outputRange) return readOwnedPivotChartSource(workbook, pivot, retainFormatting)
@@ -31,7 +36,7 @@ export function readPivotChartSource(workbook: WorkbookModel, pivotTableId: stri
     const result = calculatePivotReport(workbook, pivot)
     if (equivalentModelData(result.values, matrix)) axes = { rowAxis: result.rowAxis, columnAxis: result.columnAxis }
   }
-  return normalizePivotChartReport(pivot, matrix, format, axes)
+  return normalizePivotChartReport(pivot, matrix, format, axes, retainWorksheetCells)
 }
 
 export function readOwnedPivotChartSource(workbook: WorkbookModel, pivot: PivotTableModel, retainFormatting = false): PivotChartSourceData {
@@ -46,7 +51,7 @@ export function readOwnedPivotChartSource(workbook: WorkbookModel, pivot: PivotT
 
 function normalizePivotChartReport(pivot: PivotTableModel, matrix: CellScalar[][],
   format?: (row: number, column: number, value: CellScalar) => string | null,
-  axes?: PivotTableModel['axisOutput']): PivotChartSourceData {
+  axes?: PivotTableModel['axisOutput'], retainWorksheetCells = false): PivotChartSourceData {
   const rowFields = pivot.fields.filter(field => field.area === 'row').sort((a, b) => a.position - b.position)
   const columnFields = pivot.fields.filter(field => field.area === 'column').sort((a, b) => a.position - b.position)
   const valueFields = pivot.fields.filter(field => field.area === 'value').sort((a, b) => a.position - b.position)
@@ -59,38 +64,56 @@ function normalizePivotChartReport(pivot: PivotTableModel, matrix: CellScalar[][
   // Retain its empty field contract so authoring can continue in the field list.
   if (!rowFields.length || !valueFields.length) return emptyReport()
   if (matrix.length < 2 || (matrix[0]?.length ?? 0) < 2) return emptyReport()
-  const valueRows = pivot.options.valuePosition === 'row'
+  const valuesLayout = getPivotValuesLayout(pivot), valueRows = valuesLayout.area === 'row'
+  const compactLabels = pivot.options.layout === 'compact' && rowFields.length > 0
   const headerRows = Math.max(1, columnFields.length + (valueRows ? 0 : 1))
-  const rowHeaderCount = rowFields.length + (valueRows ? 1 : 0)
+  const rowHeaderCount = (compactLabels ? 1 : rowFields.length) + Number(valueRows)
+  const valueLabelColumn = compactLabels ? Number(valuesLayout.index > 0) : valuesLayout.index
   const rowsByIndex = new Map<number, PivotAxisOutputEntry>(axes?.rowAxis.map(entry => [entry.index, entry]))
   const columnsByIndex = new Map<number, PivotAxisOutputEntry>(axes?.columnAxis.map(entry => [entry.index, entry]))
   const sourceRows = matrix.slice(headerRows).map((row, index) => ({ values: row, index: headerRows + index, axis: rowsByIndex.get(headerRows + index) }))
-    .filter(row => row.axis ? plottedAxisEntry(row.axis) : row.values.some(value => value != null && value !== '') && !isTotalRow(row.values, rowFields.length))
+    .filter(row => row.axis ? plottedAxisEntry(row.axis) : row.values.some(value => value != null && value !== '') && !isTotalRow(row.values, rowHeaderCount))
   const rows = sourceRows.map(row => row.values)
   if (!rows.length) return emptyReport()
+  const range = pivot.outputRange
+  const cell = (row: number, col: number) => retainWorksheetCells && range
+    ? { row: range.startRow + row, col: range.startCol + col } : undefined
   const previousLabels = Array.from({ length: rowFields.length }, () => '')
   const categoryRows = sourceRows.map(sourceRow => rowsByIndex.has(sourceRow.index)
     ? rowFields.map((_field, index) => scalarLabel(sourceRow.axis!.labels[index]))
-    : sourceRow.values.slice(0, rowFields.length).map((value, index) => {
+    : rowFields.map((_field, index) => {
+    const column = compactLabels ? Number(valueRows && valuesLayout.index === 0)
+      : index + Number(valueRows && index >= valuesLayout.index)
+    const value = compactLabels && index > 0 ? undefined : sourceRow.values[column]
     if (value != null && value !== '') previousLabels[index] = scalarLabel(value)
     return previousLabels[index]!
   }))
   if (!valueRows) {
-    const plottedValueFields = matrix[0]!.map((_value, index) => index)
+    const valueColumns = matrix[0]!.map((_value, index) => index)
       .filter(index => index >= rowHeaderCount && (columnsByIndex.has(index)
         ? plottedAxisEntry(columnsByIndex.get(index)!) : !isTotalColumn(matrix, index, headerRows)))
+    const dataFields = matrix[0]!.slice(rowHeaderCount).map((_value, index) => {
+      const field = rowHeaderCount + index
+      const axis = columnsByIndex.get(field), value = valueFields.find(value => value.id === axis?.valueFieldId)
+      const labels = axis && plottedAxisEntry(axis) ? [...axis.labels, ...(value ? [value.displayName ?? value.name] : [])]
+        : matrix.slice(0, headerRows).map(row => row[field])
+      return labels.filter(label => label != null && label !== '').map(scalarLabel).join(' · ') || `字段 ${field + 1}`
+    })
     return {
-      fields: matrix[0]!.map((_value, field) => {
-        const axis = columnsByIndex.get(field), value = valueFields.find(value => value.id === axis?.valueFieldId)
-        const labels = axis && plottedAxisEntry(axis) ? [...axis.labels, ...(value ? [value.displayName ?? value.name] : [])]
-          : matrix.slice(0, headerRows).map(row => row[field])
-        return labels.filter(label => label != null && label !== '').map(scalarLabel).join(' · ') || `字段 ${field + 1}`
-      }),
-      records: rows.map((row, index) => row.map((value, field) => field < rowFields.length ? categoryRows[index]![field]! : value)),
-      ...(format ? { formattedRecords: rows.map((row, index) => row.map((value, field) => field < rowFields.length
-        ? categoryRows[index]![field]! : format(sourceRows[index]!.index, field, value))) } : {}),
-      categoryFields: rowFields.map((_field, index) => index), valueFields: plottedValueFields,
-      ...(axes ? { pivotAxis: pivotChartAxisMetadata(rowFields, columnFields, sourceRows.map(row => row.axis!), plottedValueFields.map(index => columnsByIndex.get(index)!)) } : {}),
+      fields: [...rowFields.map(field => field.displayName ?? field.name), ...dataFields],
+      records: rows.map((row, index) => [...categoryRows[index]!, ...row.slice(rowHeaderCount)]),
+      ...(format ? { formattedRecords: rows.map((row, index) => [...categoryRows[index]!, ...row.slice(rowHeaderCount)
+        .map((value, field) => format(sourceRows[index]!.index, rowHeaderCount + field, value))]) } : {}),
+      ...(retainWorksheetCells ? { worksheetCells: sourceRows.map((row, index) => [
+        ...rowFields.map((_field, field) => {
+          const col = compactLabels ? 0 : field
+          const value = row.values[col]
+          return value !== null && value !== undefined && scalarLabel(value) === categoryRows[index]?.[field] ? cell(row.index, col) : undefined
+        }),
+        ...row.values.slice(rowHeaderCount).map((_value, offset) => cell(row.index, rowHeaderCount + offset)),
+      ]) } : {}),
+      categoryFields: rowFields.map((_field, index) => index), valueFields: valueColumns.map(index => rowFields.length + index - rowHeaderCount),
+      ...(axes ? { pivotAxis: pivotChartAxisMetadata(rowFields, columnFields, sourceRows.map(row => row.axis!), valueColumns.map(index => columnsByIndex.get(index)!)) } : {}),
     }
   }
 
@@ -101,13 +124,15 @@ function normalizePivotChartReport(pivot: PivotTableModel, matrix: CellScalar[][
   const categoryNames = new Map<string, string>()
   const categoryLabels = new Map<string, string[]>()
   const categoryAxes = new Map<string, PivotAxisOutputEntry>()
-  const seriesByKey = new Map<string, { name: string; values: Map<string, CellScalar>; formatted?: Map<string, string | null> }>()
+  const seriesByKey = new Map<string, {
+    name: string; values: Map<string, CellScalar>; formatted?: Map<string, string | null>; worksheetCells?: Map<string, PivotChartWorksheetCell>
+  }>()
   for (const [rowIndex, row] of rows.entries()) {
     const category = categoryKeys[rowIndex]!
     categoryNames.set(category, categories[rowIndex]!)
     categoryLabels.set(category, categoryRows[rowIndex]!)
     if (sourceRows[rowIndex]!.axis && !categoryAxes.has(category)) categoryAxes.set(category, sourceRows[rowIndex]!.axis!)
-    const valueName = scalarLabel(row[rowFields.length])
+    const valueName = scalarLabel(row[valueLabelColumn])
     for (let column = rowHeaderCount; column < matrix[0]!.length; column++) {
       const columnAxis = columnsByIndex.get(column)
       if (columnAxis ? !plottedAxisEntry(columnAxis) : isTotalColumn(matrix, column, headerRows)
@@ -118,9 +143,13 @@ function normalizePivotChartReport(pivot: PivotTableModel, matrix: CellScalar[][
         .filter(label => label != null && label !== '').map(scalarLabel).join(' · ')
       const name = [columnName, valueName].filter(Boolean).join(' · ')
       const seriesKey = JSON.stringify([columnAxis?.labels ?? columnName, sourceRows[rowIndex]!.axis?.valueFieldId ?? valueName])
-      const series = seriesByKey.get(seriesKey) ?? { name, values: new Map<string, CellScalar>(), ...(format ? { formatted: new Map<string, string | null>() } : {}) }
+      const series = seriesByKey.get(seriesKey) ?? { name, values: new Map<string, CellScalar>(),
+        ...(format ? { formatted: new Map<string, string | null>() } : {}),
+        ...(retainWorksheetCells ? { worksheetCells: new Map<string, PivotChartWorksheetCell>() } : {}) }
       series.values.set(category, value); seriesByKey.set(seriesKey, series)
       if (format) series.formatted!.set(category, format(sourceRows[rowIndex]!.index, column, raw))
+      const coordinate = cell(sourceRows[rowIndex]!.index, column)
+      if (coordinate) series.worksheetCells?.set(category, coordinate)
     }
   }
   const allSeries = [...seriesByKey.values()]
@@ -130,6 +159,8 @@ function normalizePivotChartReport(pivot: PivotTableModel, matrix: CellScalar[][
     records: uniqueCategories.map(category => [categoryNames.get(category)!, ...allSeries.map(series => series.values.get(category) ?? null), ...categoryLabels.get(category)!]),
     ...(format ? { formattedRecords: uniqueCategories.map(category => [categoryNames.get(category)!,
       ...allSeries.map(series => series.formatted!.get(category) ?? null), ...categoryLabels.get(category)!]) } : {}),
+    ...(retainWorksheetCells ? { worksheetCells: uniqueCategories.map(category => [undefined,
+      ...allSeries.map(series => series.worksheetCells?.get(category)), ...rowFields.map(() => undefined)]) } : {}),
     categoryFields: [0], valueFields: allSeries.map((_series, index) => index + 1), syntheticValues: true,
     ...(axes ? { pivotAxis: pivotChartAxisMetadata(rowFields, columnFields, uniqueCategories.map(key => categoryAxes.get(key)!),
       axes.columnAxis.filter(plottedAxisEntry), rowFields.map((_field, index) => allSeries.length + 1 + index)) } : {}),
@@ -141,10 +172,11 @@ function plottedAxisEntry(entry: PivotAxisOutputEntry): boolean { return entry.k
 function validPivotAxes(pivot: PivotTableModel, matrix: CellScalar[][], axes: PivotTableModel['axisOutput']): boolean {
   if (!axes || !Array.isArray(axes.rowAxis) || !Array.isArray(axes.columnAxis)) return false
   const headerRows = Math.max(1, pivot.fields.filter(field => field.area === 'column').length + (pivot.options.valuePosition === 'row' ? 0 : 1))
-  const headerColumns = pivot.fields.filter(field => field.area === 'row').length + (pivot.options.valuePosition === 'row' ? 1 : 0)
+  const rowFields = pivot.fields.filter(field => field.area === 'row').length
+  const headerColumns = (pivot.options.layout === 'compact' && rowFields > 0 ? 1 : rowFields) + (pivot.options.valuePosition === 'row' ? 1 : 0)
   const validEntry = (entry: PivotAxisOutputEntry, maximum: number, minimum: number): boolean => !!entry
     && Number.isSafeInteger(entry.index) && entry.index >= minimum && entry.index < maximum
-    && ['detail', 'collapsed', 'subtotal', 'grand-total'].includes(entry.kind) && Array.isArray(entry.labels) && entry.labels.every(isScalar)
+    && ['detail', 'header', 'collapsed', 'subtotal', 'grand-total'].includes(entry.kind) && Array.isArray(entry.labels) && entry.labels.every(isScalar)
     && Number.isSafeInteger(entry.level) && entry.level >= -1
     && !!entry.fieldFilters && typeof entry.fieldFilters === 'object' && !Array.isArray(entry.fieldFilters)
     && Object.values(entry.fieldFilters).every(isScalar)

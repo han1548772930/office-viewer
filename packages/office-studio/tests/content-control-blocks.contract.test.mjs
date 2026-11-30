@@ -3,7 +3,7 @@ import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
 // DOC-11 complete-block drafts. No test, browser, Office or performance acceptance has been executed.
-let server, domain, model, controls, repeating, ranges, rows, fields, insertion, interaction, permissions, hosts, editor, layout, pictureAnchors, geometry, api
+let server, domain, model, controls, repeating, ranges, rows, fields, insertion, interaction, permissions, hosts, editor, layout, pictureAnchors, geometry, api, tableSelections
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'node_modules/.vite/content-control-blocks', optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
@@ -23,6 +23,7 @@ beforeAll(async () => {
   pictureAnchors = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-picture-input-anchor.ts')
   geometry = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/content-control-geometry.ts')
   api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  tableSelections = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-selection.ts')
 })
 afterAll(async () => { await server?.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -51,6 +52,75 @@ const target = (value, id) => model.textTargets(value).find(point => (point.cell
 const table = value => model.tableForBlock(model.findDocumentBlock(value, 'table'))
 const storyContent = blocks => ({ blocks, runs: copy(blocks.flatMap(block => block.runs)), paragraphs: blocks.map(block => ({ startOffset: 0, endOffset: model.runText(block.runs).length, style: {} })) })
 const measurer = { measure: text => [...text].length * 7 }
+
+test('a whole-table selection repeats the complete native table as a separate block', () => {
+  const initial = fixture()
+  initial.contentControls = []
+  const studio = new api.OfficeStudio({ document: initial, currentUserId: 'editor' })
+  studio.activateDocument(initial.id)
+  const document = new api.FDocument(studio, initial.id)
+  const all = { startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }
+  try {
+    const selected = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', all, 'table')
+    const forged = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', { ...all, endRow: 0 }, 'table')
+    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /完整表格/)
+    const input = insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', selected, 'table-section')
+    assert.deepEqual(input.blockRange, { blockIds: ['table'] })
+    assert.equal(input.tableRowRange, undefined)
+    assert.equal(document.executeContentControlCommand('doc.command.add-content-control', { control: input, host: undefined }), true)
+    const item = insertion.documentContentControlSelectionAfterInsertion(initial, document.getModel(), input)
+    assert.ok(item)
+    assert.equal(document.getContentControl(item.controlId).duplicateRepeatingItem(), true)
+    const copiedModel = document.getModel(), tables = copiedModel.blocks.filter(block => block.type === 'table')
+    assert.equal(tables.length, 2)
+    assert.deepEqual(copiedModel.contentControls.find(control => control.id === input.id).blockRange.blockIds, tables.map(block => block.id))
+    assert.equal(model.tableForBlock(tables[0]).rows.length, 2)
+    assert.equal(model.tableForBlock(tables[1]).rows.length, 2)
+    assert.notEqual(model.tableForBlock(tables[0]).rows[0].cells[0].id, model.tableForBlock(tables[1]).rows[0].cells[0].id)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 2)
+    document.undo()
+    assert.equal(document.getModel().blocks.filter(block => block.type === 'table').length, 1)
+    document.redo()
+    assert.equal(document.getModel().blocks.filter(block => block.type === 'table').length, 2)
+  } finally {
+    studio.dispose()
+  }
+})
+
+test('a single cell can own a repeating block without affecting its table row or neighboring cells', () => {
+  const initial = fixture()
+  initial.contentControls = []
+  const studio = new api.OfficeStudio({ document: initial, currentUserId: 'editor' })
+  studio.activateDocument(initial.id)
+  const document = new api.FDocument(studio, initial.id)
+  const oneCell = { startRow: 0, endRow: 0, startColumn: 1, endColumn: 1 }
+  try {
+    const selected = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', oneCell, 'cell')
+    const forged = tableSelections.createDocumentTableViewSelection(document.getModel(), 'table', { ...oneCell, startColumn: 0 }, 'cell')
+    assert.throws(() => insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', forged), /完整单元格/)
+    const input = insertion.documentContentControlInputForSelection(document.getModel(), 'repeatingSection', selected, 'cell-section')
+    assert.deepEqual(input.blockRange, { blockIds: ['table-p0-1'] })
+    assert.equal(document.executeContentControlCommand('doc.command.add-content-control', { control: input, host: undefined }), true)
+    const item = insertion.documentContentControlSelectionAfterInsertion(initial, document.getModel(), input)
+    assert.ok(item)
+    assert.equal(document.getContentControl(item.controlId).duplicateRepeatingItem(), true)
+    const copied = table(document.getModel())
+    assert.equal(copied.rows.length, 2)
+    assert.equal(copied.rows[0].cells.length, 2)
+    assert.deepEqual(copied.rows[0].cells[0], table(initial).rows[0].cells[0])
+    assert.deepEqual(copied.rows[0].cells[1].blocks.map(block => model.runText(block.runs)), ['Cell 01', 'Cell 01'])
+    assert.notEqual(copied.rows[0].cells[1].blocks[0].id, copied.rows[0].cells[1].blocks[1].id)
+    assert.equal(studio.editor.history.units[document.id].undo.length, 2)
+    document.undo()
+    assert.equal(table(document.getModel()).rows[0].cells[1].blocks.length, 1)
+    document.redo()
+    const reopened = new api.OfficeStudio({ document: document.saveModel(), currentUserId: 'editor' })
+    try { assert.equal(table(new api.FDocument(reopened, document.id).getModel()).rows[0].cells[1].blocks.length, 2) }
+    finally { reopened.dispose() }
+  } finally {
+    studio.dispose()
+  }
+})
 
 test('complete-block insertion follows the live container and rejects partial text or a different cell container', () => {
   const value = fixture(), full = selected(value), input = insertion.documentContentControlInputForSelection(value, 'repeatingSection', full, 'new')

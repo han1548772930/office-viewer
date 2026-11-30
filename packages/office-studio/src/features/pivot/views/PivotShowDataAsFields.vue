@@ -2,10 +2,10 @@
 import { Alert, Button, FormItem, Select } from 'antdv-next'
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import type { PivotShowDataAsInfo, PivotTableModel } from '../../../domain/model.ts'
-import { getPivotShowDataAsRule } from '../services/pivot-show-data-as.ts'
+import { getPivotShowDataAsRule, type PivotShowDataAsBaseItemOption } from '../services/pivot-show-data-as.ts'
 import { changePivotShowDataAsBaseField, changePivotShowDataAsBaseItemType, changePivotShowDataAsType,
   createPivotShowDataAsDraft, PIVOT_SHOW_DATA_AS_OPTIONS, pivotShowDataAsBaseFieldOptions, pivotShowDataAsDraftError,
-  pivotShowDataAsMemberRevision, type PivotShowDataAsBaseItemsLoader } from '../services/pivot-show-data-as-ui.ts'
+  pivotShowDataAsMemberOptions, pivotShowDataAsMemberRevision, type PivotShowDataAsBaseItemsLoader } from '../services/pivot-show-data-as-ui.ts'
 
 const props = defineProps<{ value?: PivotShowDataAsInfo | null; report?: PivotTableModel; labelPrefix?: string;
   loadBaseItems: PivotShowDataAsBaseItemsLoader; contextKey?: string; readable?: boolean; disabled?: boolean }>()
@@ -14,12 +14,12 @@ const value = computed(() => createPivotShowDataAsDraft(props.value))
 const rule = computed(() => getPivotShowDataAsRule(value.value.type))
 const readable = computed(() => props.readable !== false && Boolean(props.report))
 const fields = computed(() => readable.value && props.report ? pivotShowDataAsBaseFieldOptions(props.report, value.value.type) : [])
-const memberItems = ref<string[]>([]), loading = ref(false), readError = ref(''), loaded = ref(false), retry = ref(0)
+const memberItems = ref<PivotShowDataAsBaseItemOption[]>([]), loading = ref(false), readError = ref(''), loaded = ref(false), retry = ref(0)
 let generation = 0, disposed = false
 const hasMembers = computed(() => rule.value.baseItemMode !== 'none')
 const explicitItem = computed(() => value.value.baseItemType !== 'previous' && value.value.baseItemType !== 'next')
 const selectedFieldValid = computed(() => fields.value.some(field => field.value === value.value.baseFieldId))
-const memberOptions = computed(() => readable.value ? memberItems.value.map(item => ({ value: item, label: item || '（空白）', disabled: item === '' })) : [])
+const memberOptions = computed(() => readable.value ? memberItems.value : [])
 const relativeOptions = [{ value: 'item', label: '指定成员' }, { value: 'previous', label: '上一项' }, { value: 'next', label: '下一项' }]
 const validationError = computed(() => !readable.value ? '请重新读取可访问的报告字段。' : readError.value
   || pivotShowDataAsDraftError(props.report, value.value, hasMembers.value && explicitItem.value && loaded.value ? memberItems.value : undefined))
@@ -36,8 +36,7 @@ watch(memberKey, async () => {
   try {
     const items = await props.loadBaseItems(value.value.baseFieldId)
     if (disposed || request !== generation || !readable.value) return
-    if (!Array.isArray(items) || items.some(item => typeof item !== 'string')) throw new TypeError('基准成员读取结果无效。')
-    memberItems.value = [...new Set(items)]; loaded.value = true
+    memberItems.value = pivotShowDataAsMemberOptions(items); loaded.value = true
   } catch (reason) { if (!disposed && request === generation) readError.value = reason instanceof Error ? reason.message : String(reason) }
   finally { if (!disposed && request === generation) loading.value = false }
 }, { immediate: true, flush: 'sync' })
@@ -55,7 +54,7 @@ function changeItemType(input: unknown): void {
   if (!props.disabled && readable.value && (input === 'item' || input === 'previous' || input === 'next')) emit('update:value', changePivotShowDataAsBaseItemType(value.value, input))
 }
 function changeItem(input: unknown): void {
-  if (!props.disabled && readable.value && explicitItem.value && typeof input === 'string' && input && memberItems.value.includes(input)) {
+  if (!props.disabled && readable.value && explicitItem.value && typeof input === 'string' && memberItems.value.some(item => item.value === input)) {
     emit('update:value', { type: value.value.type, baseFieldId: value.value.baseFieldId, baseItem: input })
   }
 }
@@ -75,7 +74,6 @@ function changeItem(input: unknown): void {
     <FormItem v-if="hasMembers && explicitItem" :label="`${prefix}基准项`"><Select :value="readable && value.baseItem ? value.baseItem : undefined" :options="memberOptions"
       :aria-label="`${prefix}基准项`" placeholder="选择真实来源成员" show-search option-filter-prop="label" :loading="loading"
       :disabled="disabled || !readable || !selectedFieldValid || loading" @change="changeItem" /></FormItem>
-    <Alert v-if="memberItems.includes('') && hasMembers && explicitItem && readable" type="info" title="来源包含空白成员；当前成员协议不能将空白设为显式基准项。" show-icon />
     <Alert v-if="validationError" type="warning" :title="validationError" show-icon />
     <Button v-if="readError" size="small" :disabled="disabled || !readable || loading" @click="retry++">重新读取基准成员</Button>
     <Button size="small" :aria-label="`${prefix}恢复无计算`" :disabled="disabled || !readable" @click="emit('update:value', null)">恢复无计算</Button>

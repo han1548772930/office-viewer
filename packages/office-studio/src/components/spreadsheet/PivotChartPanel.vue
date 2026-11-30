@@ -14,7 +14,8 @@ import { capturePivotChartPanelOwner, pivotChartPanelOwnerContext, pivotChartPan
   type PivotChartPanelOwner } from '../../features/pivot/services/pivot-chart-panel-owner.ts'
 import { addPivotChartDraftField, movePivotChartDraftField, removePivotChartDraftFields, setPivotChartDraftField,
   pivotChartDraftShowDataAsReport, type PivotChartDraftFieldSetting } from '../../features/pivot/services/pivot-chart-field-draft.ts'
-import { getPivotShowDataAsBaseItems } from '../../features/pivot/services/pivot-engine.ts'
+import { getPivotShowDataAsBaseItemOptions } from '../../features/pivot/services/pivot-engine.ts'
+import type { PivotShowDataAsBaseItemOption } from '../../features/pivot/services/pivot-show-data-as.ts'
 import { preparePivotShowDataAsDraft } from '../../features/pivot/services/pivot-show-data-as-ui.ts'
 import type { PivotChartFieldsConfig } from '../../features/pivot/services/pivot-chart-engine.ts'
 import { chartPlacementGeometry } from '../../features/charts/chart-placement'
@@ -200,10 +201,10 @@ function setField(id: string, patch: PivotChartDraftFieldSetting): void {
   const textOnly = Object.keys(patch).every(key => key === 'displayName' || key === 'format')
   editFields(() => setPivotChartDraftField(draft.value.fieldsConfig, id, patch), textOnly)
 }
-function readShowAsBaseItems(id: string): string[] {
+function readShowAsBaseItems(id: string): PivotShowDataAsBaseItemOption[] {
   const current = draft.value, captured = owner.value, currentGeneration = generation, report = showAsReport.value
   if (!captured || !report || !sourceReady.value || !currentSession(current, captured, currentGeneration)) throw new Error('基准成员读取已过期，请重新读取透视图。')
-  const items = getPivotShowDataAsBaseItems(workbook.value!, report, id)
+  const items = getPivotShowDataAsBaseItemOptions(workbook.value!, report, id)
   if (!sourceReady.value || !currentSession(current, captured, currentGeneration)) throw new Error('透视图基准成员读取已过期。')
   return items
 }
