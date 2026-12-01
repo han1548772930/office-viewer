@@ -13,6 +13,7 @@ import { documentImageAtom } from '../images/document-image-atom'
 import { appendDocumentInlineImages, documentImageGroupBox, documentImageObstacle, positionDocumentImage, type DocumentImageObstacle } from './document-image-layout'
 import { bindDocumentFloatingShapeOrigins, documentShapeGlyph, positionDocumentFloatingShape, type DocumentFloatingShape } from './document-shape-layout'
 import { documentParagraphDirection } from './document-bidi-line'
+import { documentEmbeddedBlockHeight } from './document-embedded-layout'
 
 export interface ParagraphGeometry {
   indent: number
@@ -118,6 +119,7 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, lineIndex = 0, baseOffset = 0,
   maximumImageHeight = Number.MAX_SAFE_INTEGER, nativeTable = parentCode !== undefined): Generator<DocumentPaginationProgress, DocumentParagraphLineMeasurement> {
   const codeData = codeBlockData(block), geometry = paragraphGeometry(block, list, available, measurer)
+  const embeddedHeight = documentEmbeddedBlockHeight(block, maximumImageHeight)
   const code = parentCode ?? (codeData ? { language: codeData.language, showLineNumbers: codeData.lineNumbers, tabSize: codeData.tabSize ?? 4, wrap: codeData.wrap ?? true } : undefined)
   const codeTabGrid = code ? documentCodeTabGrid(block, code.tabSize,
     measurer.measure(' '.repeat(code.tabSize), runFont(documentCodeTabRun(documentCodeTabFont(block)))), undefined, nativeTable) : undefined
@@ -132,9 +134,21 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   }))
   const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length, true)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
-  const lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
-    { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined }, wrapping)
-  const heights = lines.map((line, index) => paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
+  let lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
+    { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined },
+    embeddedHeight === undefined ? wrapping : { ...wrapping, softWrap: false })
+  if (embeddedHeight !== undefined) {
+    // The label remains one logical source range even when it contains hard
+    // breaks. The child owns the visible box, rather than each label line
+    // reserving another full child viewport or dropping the remaining text.
+    const first = lines[0]!
+    lines = [{ ...first, embedded: true, end: remaining.reduce((sum, run) => sum + run.text.length, 0),
+      glyphs: lines.flatMap(line => line.glyphs), width: lines.reduce((sum, line) => sum + line.width, 0),
+      fontHeight: Math.max(...lines.map(line => line.fontHeight)),
+      ascent: Math.max(...lines.map(line => line.ascent ?? line.fontHeight * 0.82)) }]
+  }
+  const heights = lines.map((line, index) => embeddedHeight
+    ?? paragraphLineHeight(Math.max(line.fontHeight, index + lineIndex === 0 ? geometry.markerHeight : 0), block.style))
   return { geometry, lines, heights, height: heights.reduce((sum, value) => sum + value, 0) }
 }
 
@@ -144,6 +158,20 @@ export function* layoutDocumentParagraphSteps(block: DocumentBlock, list: Paragr
   result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, parentCode?: DocumentCodeConfig, trailingHeight = 0,
   continuation?: DocumentParagraphContinuation): Generator<DocumentPaginationProgress, void> {
   const codeData = codeBlockData(block), text = runText(block.runs)
+  const embeddedHeight = documentEmbeddedBlockHeight(block, flow.fullPageContentHeight)
+  if (embeddedHeight !== undefined) {
+    flow.ensureRoom(embeddedHeight)
+    const band = flow.imageWrapBand(embeddedHeight)
+    const measured = yield* measureDocumentParagraphSteps(block, undefined, band.width, measurer, display,
+      undefined, 0, 0, flow.fullPageContentHeight)
+    const raw = measured.lines[0]!
+    const line = positionLine(raw, { blockId: block.id }, band.x, flow.cursor, band.width,
+      measured.heights[0]!, flow.page.index, 'left', false)
+    Object.assign(line, flow.location)
+    result.lines.push(line)
+    flow.consume(measured.heights[0]!)
+    return
+  }
   const flowKey = () => `${flow.page.index}:${flow.location.sectionFragment}:${flow.column.index}`
   let floatingFrame = '', floatingCommitted = false
   const floating: Array<{ image: LayoutImage; obstacle?: DocumentImageObstacle }> = []

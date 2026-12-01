@@ -16,6 +16,12 @@ export function historyWorksheetReadable(sheet: SpreadsheetSheet, userId: string
   return worksheetHiddenState(sheet) !== 2 && canViewWorksheetProtection(sheet, userId)
 }
 
+/** Resolve an initial child view without changing the persisted active sheet or embed target. */
+export function historyDefaultWorksheetId(workbook: WorkbookModel, userId: string, preferredId?: string): string {
+  const available = workbook.sheets.filter(sheet => worksheetHiddenState(sheet) === 0 && historyWorksheetReadable(sheet, userId))
+  return available.find(sheet => sheet.id === (preferredId ?? workbook.activeSheetId))?.id ?? available[0]?.id ?? ''
+}
+
 export function historySheetRangeReadable(workbook: WorkbookModel, sheetId: string, range: CellRange, userId: string): boolean {
   const sheet = workbook.sheets.find(item => item.id === sheetId)
   return !!sheet && historyWorksheetReadable(sheet, userId)

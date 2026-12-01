@@ -1,0 +1,228 @@
+//! Update a Word chart through the shared three-way native chart patcher.
+//! Original OPC styling, extensions and resources remain attached. The active
+//! externalData relationship binds a real workbook with the current data.
+
+use serde_json::Value;
+
+use office_io_common::chart_native_merge;
+use office_io_common::conditional_format_xml::{self as xml, Element};
+use office_io_common::document_custom_xml;
+use office_io_common::document_drawing_package;
+use office_io_common::sheet_shape;
+
+use super::Projection;
+use crate::ExportError;
+
+struct NativeSource {
+    graphic: Element,
+    package: document_drawing_package::Package,
+    root: usize,
+}
+
+fn chart_index(
+    package: &document_drawing_package::Package,
+    graphic: &Element,
+) -> Result<usize, ExportError> {
+    let references = graphic.descendants("chart");
+    let charts = references.iter().filter(|node| {
+        matches!(
+            node.namespace.as_str(),
+            chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS
+        )
+    });
+    let mut charts = charts.peekable();
+    let reference = charts
+        .next()
+        .ok_or_else(|| super::invalid("native Word chart has no actual graphical reference"))?;
+    if charts.peek().is_some() {
+        return Err(super::invalid(
+            "native Word chart has competing graphical references",
+        ));
+    }
+    let id = reference
+        .attribute_ns(sheet_shape::REL_NS, "id")
+        .or_else(|| reference.attribute_ns(document_drawing_package::STRICT_REL_NS, "id"))
+        .ok_or_else(|| super::invalid("native Word chart has no typed graphical relationship"))?;
+    let relationship = package
+        .relationships
+        .iter()
+        .find(|relationship| {
+            relationship.id == id
+                && !relationship.external
+                && document_custom_xml::relationship_is(&relationship.kind, "chart")
+        })
+        .ok_or_else(|| super::invalid("native Word chart graphical relationship is invalid"))?;
+    let target = document_custom_xml::resolve_target(&package.owner_part, &relationship.target)
+        .map_err(ExportError::invalid)?;
+    let key = document_custom_xml::part_name_key(&target).map_err(ExportError::invalid)?;
+    package
+        .parts
+        .iter()
+        .position(|part| {
+            part.content_type == super::CHART_MIME
+                && document_custom_xml::part_name_key(&part.part_name).is_ok_and(|name| name == key)
+        })
+        .ok_or_else(|| super::invalid("native Word chart root part is missing or has wrong type"))
+}
+
+fn chart_xml(part: &document_drawing_package::Part) -> Result<String, ExportError> {
+    let bytes =
+        document_drawing_package::decode(&part.data_base64).map_err(ExportError::invalid)?;
+    document_custom_xml::decode_xml_text(&bytes, document_drawing_package::MAX_PART_BYTES)
+        .map(|(text, _, _)| text)
+        .map_err(ExportError::invalid)
+}
+
+fn source(value: &Value) -> Result<NativeSource, ExportError> {
+    let graphic = xml::parse(
+        value
+            .get("graphicDataXml")
+            .and_then(Value::as_str)
+            .ok_or_else(|| super::invalid("native Word chart has no graphical reference"))?,
+    )
+    .map_err(ExportError::invalid)?;
+    let package: document_drawing_package::Package = serde_json::from_value(
+        value
+            .get("package")
+            .cloned()
+            .ok_or_else(|| super::invalid("native Word chart has no relationship graph"))?,
+    )
+    .map_err(|error| super::invalid(&error.to_string()))?;
+    package.validate().map_err(ExportError::invalid)?;
+    let root = chart_index(&package, &graphic)?;
+    let actual = xml::parse(&chart_xml(&package.parts[root])?).map_err(ExportError::invalid)?;
+    let declared = xml::parse(
+        value
+            .get("nativeChartXml")
+            .and_then(Value::as_str)
+            .ok_or_else(|| super::invalid("native Word chart has no actual XML source"))?,
+    )
+    .map_err(ExportError::invalid)?;
+    if actual.fingerprint() != declared.fingerprint() {
+        return Err(super::invalid(
+            "native Word chart XML does not match its OPC source part",
+        ));
+    }
+    if actual.name != "chartSpace"
+        || !matches!(
+            actual.namespace.as_str(),
+            chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS
+        )
+    {
+        return Err(super::invalid("native Word chart root must be chartSpace"));
+    }
+    Ok(NativeSource {
+        graphic,
+        package,
+        root,
+    })
+}
+
+pub(super) fn replay(value: &Value) -> Result<Projection, ExportError> {
+    let source = source(value)?;
+    Ok(Projection {
+        graphic: source.graphic,
+        package: source.package,
+        warnings: Vec::new(),
+    })
+}
+
+pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportError> {
+    let baseline = value
+        .get("baseline")
+        .ok_or_else(|| super::invalid("native Word chart has no author baseline"))?;
+    let source = source(value)?;
+    let before = super::projected_source(baseline)?;
+    let mut current = super::projected_source(author)?;
+    let mut original = source.package;
+    let root = source.root;
+    let before_root = chart_index(&before.package, &before.graphic)?;
+    let current_root = chart_index(&current.package, &current.graphic)?;
+    let old_xml = chart_xml(&original.parts[root])?;
+    let before_xml = chart_xml(&before.package.parts[before_root])?;
+    let mut generated = xml::parse(&chart_xml(&current.package.parts[current_root])?)
+        .map_err(ExportError::invalid)?;
+
+    let mut relationship_id = "rIdOfficeEditedChartData".to_owned();
+    let mut suffix = 0usize;
+    while original.parts[root]
+        .relationships
+        .iter()
+        .any(|item| item.id == relationship_id)
+    {
+        suffix += 1;
+        relationship_id = format!("rIdOfficeEditedChartData{suffix}");
+    }
+    let external = generated
+        .children
+        .iter_mut()
+        .find(|node| node.is(super::CHART_NS, "externalData"))
+        .ok_or_else(|| super::invalid("edited Word chart has no live workbook binding"))?;
+    let old_id = external
+        .attribute_ns(sheet_shape::REL_NS, "id")
+        .ok_or_else(|| super::invalid("edited Word chart workbook relationship is missing"))?
+        .to_owned();
+    external.set_attr_ns(sheet_shape::REL_NS, "r:id", &relationship_id);
+    let relation = current.package.parts[current_root]
+        .relationships
+        .iter()
+        .find(|item| item.id == old_id && !item.external)
+        .ok_or_else(|| super::invalid("edited Word chart workbook target is missing"))?;
+    let target = document_custom_xml::resolve_target(
+        &current.package.parts[current_root].part_name,
+        &relation.target,
+    )
+    .map_err(ExportError::invalid)?;
+    let target_key = document_custom_xml::part_name_key(&target).map_err(ExportError::invalid)?;
+    let workbook = current
+        .package
+        .parts
+        .iter()
+        .find(|part| {
+            document_custom_xml::part_name_key(&part.part_name).is_ok_and(|name| name == target_key)
+        })
+        .ok_or_else(|| super::invalid("edited Word chart workbook bytes are missing"))?;
+    let mut workbook_name = "word/embeddings/officeEditedChartData.xlsx".to_owned();
+    let mut suffix = 0usize;
+    while original
+        .parts
+        .iter()
+        .any(|part| part.part_name.eq_ignore_ascii_case(&workbook_name))
+    {
+        suffix += 1;
+        workbook_name = format!("word/embeddings/officeEditedChartData{suffix}.xlsx");
+    }
+    let merged = chart_native_merge::merge(
+        &old_xml,
+        &before_xml,
+        &generated.render(),
+        chart_native_merge::MergeOptions {
+            refresh_data: true,
+            replace_external_data: true,
+        },
+    )
+    .map_err(ExportError::invalid)?;
+    original.parts[root].data_base64 = document_custom_xml::encode_resource(merged.xml.as_bytes());
+    original.parts[root]
+        .relationships
+        .push(document_drawing_package::Relationship {
+            id: relationship_id,
+            kind: relation.kind.clone(),
+            target: format!("/{workbook_name}"),
+            external: false,
+        });
+    original.parts.push(document_drawing_package::Part {
+        part_name: workbook_name,
+        content_type: workbook.content_type.clone(),
+        data_base64: workbook.data_base64.clone(),
+        relationships: workbook.relationships.clone(),
+    });
+    original.validate().map_err(ExportError::invalid)?;
+    current.graphic = source.graphic;
+    current.package = original;
+    Ok(current)
+}
+
+#[cfg(test)]
+#[path = "docx_chart_native_merge_tests.rs"]
+mod tests;

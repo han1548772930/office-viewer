@@ -4,6 +4,7 @@ import { cloneDrawingGeometry, drawingGeometryEqual, drawingGroupFrame, drawingG
 import { drawingPlan, drawingTransaction } from './drawing-group-transaction.ts'
 import type { SheetDrawingArrangeRequest, SheetDrawingGeometryChange, SheetDrawingGroupRequest, SheetDrawingGroupTransformRequest, SheetDrawingPlanResult, SheetDrawingSceneInput, SheetDrawingSelectionTransformRequest, SheetDrawingUngroupRequest } from './drawing-group-types.ts'
 import { SheetDrawingError } from './drawing-group-types.ts'
+import { assertDrawingResizePolicy } from './drawing-transform-policy.ts'
 
 export function planDrawingGroup(input: SheetDrawingSceneInput, request: SheetDrawingGroupRequest): SheetDrawingPlanResult {
   return drawingPlan(() => {
@@ -99,6 +100,7 @@ export function planDrawingSelectionTransform(input: SheetDrawingSceneInput, req
     for (const child of descendants) {
       const before = drawingGeometryFor(graph, child), after = frame && selection.length === 1 && child.kind === 'group' && child.id === selection[0]!.id
         ? frame : transformDrawingGeometry(before, delta)
+      if (child.kind !== 'group') assertDrawingResizePolicy(graph.objects.get(drawingRefKey(child))!, before, after)
       geometries.set(drawingRefKey(child), after)
       if (child.kind === 'group') groupMap.get(child.id)!.frame = cloneDrawingGeometry(after)
       else if (!drawingGeometryEqual(before, after)) changes.push({ ref: child as SheetDrawingLeafRef, before, after })

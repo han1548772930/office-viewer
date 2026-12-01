@@ -15,6 +15,7 @@ import { sheetShapeDrawingGeometry, sheetShapeFrame, sheetShapeWithDrawingGeomet
 import { detachSheetShapeConnections } from '../sheet-shapes/sheet-shape-connectors.ts'
 import { sheetShapeDependencyRanges, sheetShapeDependentIds } from '../sheet-shapes/sheet-shape-dependencies.ts'
 import { readSheetDrawingAuthor } from './sheet-drawing-properties.ts'
+import { sheetEmbeddingHostPolicy } from '../sheet-workbench/sheet-embedding-host-policy.ts'
 
 type ShapeSheet = SpreadsheetSheet & { shapes?: SheetDrawingShapeDTO[] }
 export interface SheetDrawingHostOptions {
@@ -57,7 +58,9 @@ export function createSheetDrawingScene(workbook: WorkbookModel, sheetId: string
   for (const shape of sheet.shapes ?? []) {
     if (shape.sheetId !== sheetId) throw new SheetDrawingError('invalid-input', '形状与宿主工作表不一致。', { kind: 'shape', id: shape.id })
     const frame = sheetShapeFrame(shape, axes), collapsed = frame.width === 0 || frame.height === 0
-    add({ ref: { kind: 'shape', id: shape.id }, sheetId, geometry: sheetShapeDrawingGeometry(shape, axes), groupable: true, transformable: true,
+    const policy = sheetEmbeddingHostPolicy(shape)
+    add({ ref: { kind: 'shape', id: shape.id }, sheetId, geometry: sheetShapeDrawingGeometry(shape, axes), groupable: true,
+      transformable: policy?.allowTransform ?? true, ...(policy ? { resizeBehavior: policy.resizeBehavior, aspectRatio: policy.aspectRatio } : {}),
       constrainMovement: shape.placement?.kind !== 'none', ...(collapsed ? { available: false } : {}) })
   }
   for (const slicer of workbook.slicers ?? []) if (slicer.hostSheetId === sheetId) {

@@ -325,7 +325,7 @@ export function applyExcelCellView(position: { row: number; col: number }, cell:
     clearedStyleProperties: cell.clearedStyleProperties === null ? undefined : cell.clearedStyleProperties === undefined
       ? previous?.clearedStyleProperties : [...cell.clearedStyleProperties],
     themeStyle: cell.themeStyle === undefined ? previous?.themeStyle : cell.themeStyle,
-    hyperlink: cell.hyperlink === undefined ? previous?.hyperlink ?? null : cell.hyperlink,
+    hyperlink: cell.hyperlink === undefined ? previous ? previous.hyperlink : null : cell.hyperlink,
     sparkline: cell.sparkline ? { ...cell.sparkline } : undefined,
     image: cell.image === null ? undefined : cell.image ? cloneModel(cell.image) : sameContent ? previous?.image : undefined,
     richText: cell.richText === null ? undefined : cell.richText ? cloneModel(cell.richText) : sameContent ? previous?.richText : undefined,

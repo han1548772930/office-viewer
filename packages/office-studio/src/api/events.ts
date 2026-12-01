@@ -41,6 +41,7 @@ export interface ApiEventMap {
   SheetWatermarkChanged: { scope: 'instance' | 'workbook'; unitId?: string; watermark?: SheetWatermarkModel | null }
   LifeCycleChanged: { stage: 'ready' | 'disposed' }
   ContentChanged: { unitId: string; kind: 'workbook' | 'document'; modelRevision: number }
+  ContentReadPermissionChanged: { unitId: string }
   CommandExecuted: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document' }
   EventListenerError: { eventName: keyof ApiEventMap; error: unknown }
   BeforeCommandExecute: { id: string; params?: unknown; unitId?: string; kind?: 'workbook' | 'document'; cancel?: boolean }

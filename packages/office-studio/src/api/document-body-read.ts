@@ -1,5 +1,6 @@
 import type { DocumentBlock, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { readOfficeEmbeddedDocBlock, OFFICE_EMBEDDED_DOC_BLOCK } from '../domain/office-embedded-anchor'
 import { createParagraph, createRun, documentId, runText, tableForBlock } from '../features/document/model/document-model'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { bodyNumber, bodyRecord, documentRunStyleFromBody, documentRunStyleSource, type UniverBodyRecord } from './document-body-style'
@@ -330,6 +331,19 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
         const from = cursor++, raw = customBlocks.get(from)
         if (!raw) throw new RangeError('内容流的 customBlock 缺少定义。')
         const id = documentBodyIdentity(raw.blockId, 'customBlock'), noteType = raw.noteType
+        const embedded = readOfficeEmbeddedDocBlock(bodyRecord(bodyRecord(raw.officeStudio).metadata))
+        if (embedded) {
+          flush(from, false)
+          const block = createParagraph('\uFFFC')
+          block.id = id
+          applyDocumentBodyBlockSource(block, raw, options.defaults)
+          block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] = embedded
+          block.metadata.univerBodyCustomBlock = cloneModel(raw)
+          blocks.push(reserve(block))
+          structures.blocks.push({ block, container: blocks, start: from, end: cursor })
+          start = cursor
+          continue
+        }
         if (rawCustomOffsets.has(from)) {
           append('\uFFFC', from, cursor, { univerBodyCustomBlock: cloneModel(raw), univerBodyRawCustomBlock: true })
           diagnostics.push(`DOCX 原始运行 ${id} 已保留，当前 body 适配尚未解释其绘制行为。`); continue

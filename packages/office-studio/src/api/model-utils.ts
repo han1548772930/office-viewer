@@ -16,6 +16,8 @@ import {
   type WorkbookModel,
 } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
+import { hydrateOfficeEmbedWorkbook } from '../features/embedding/office-embed-public'
 import { normalizeWorkbookCalculationSettings } from '../domain/workbook-calculation.ts'
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
@@ -127,6 +129,8 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
     const workbook = ensureWorkbookId(input as WorkbookModel)
     importWorkbookSparklineResources(workbook, input.resources)
     importWorkbookOutlineResources(workbook, input.resources)
+    importOfficeEmbedResource(workbook, input.resources)
+    hydrateOfficeEmbedWorkbook(workbook, input.sheets)
     return workbook
   }
   assertWorkbookConditionalFormatBudget(input.sheets)
@@ -181,12 +185,18 @@ export function workbookFromInput(input: WorkbookInput = {}): WorkbookModel {
   importWorkbookSheetShapeResources(base, input.resources, { decodeDocument: snapshot => documentFromInput(snapshot) })
   importWorkbookSparklineResources(base, input.resources)
   importWorkbookOutlineResources(base, input.resources)
+  importOfficeEmbedResource(base, input.resources)
+  hydrateOfficeEmbedWorkbook(base, input.sheets)
   return ensureWorkbookId(base)
 }
 
 export function documentFromInput(input: Partial<DocumentModel> & Record<string, unknown> = {}): DocumentModel {
   if (documentSnapshotNeedsNativePreparation(input)) throw new DocumentSnapshotPreparationRequiredError()
-  if (input.kind === 'document' && Array.isArray(input.blocks)) return normalizeDocument(upgradeDocumentLegacyStoryBlocks(ensureDocumentId(input as DocumentModel)))
+  if (input.kind === 'document' && Array.isArray(input.blocks)) {
+    const model = normalizeDocument(upgradeDocumentLegacyStoryBlocks(ensureDocumentId(input as DocumentModel)))
+    importOfficeEmbedResource(model, input.resources)
+    return model
+  }
   const base = createBlankDocument()
   base.id = typeof input.id === 'string' ? input.id : randomId('document')
   base.name = typeof input.name === 'string' ? input.name : typeof input.title === 'string' ? input.title : base.name

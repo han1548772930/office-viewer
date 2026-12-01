@@ -42,7 +42,7 @@ HTML 剪贴板测试使用 `happy-dom` 提供 `DOMParser` 与 `Node`；生产解
 
 ## 续批生产修复
 
-- 格式刷的 Arrow、Enter、Tab 选区导航接入同一个完成回调，连续应用与 Escape 结束、撤销走内容命令。固定依据为 `packages/sheets-ui/src/services/selection/selection-render.service.ts` 对键盘移动发出 selectionMoveEnd，以及 `packages/sheets-ui/src/controllers/render-controllers/format-painter.render-controller.ts` 的完成订阅；鼠标与键盘不建立两套格式引擎。
+- 格式刷的最终导航合同保留键盘、名称框与右键导航时的采样状态，导航本身不应用格式；合法完成的指针选区或显式命令才提交，连续应用、Escape 结束与撤销复用内容命令。固定 `packages/sheets-ui/src/controllers/render-controllers/format-painter.render-controller.ts` 区分活动 canvas session 与旧 selectionMoveEnd 订阅，不能仅从键盘发出 selectionMoveEnd 推断应当应用。最终完整 105 条浏览器证据见本记录末节。
 - 十个 Sheets Modal 关闭回调用 `:after-close` prop，覆盖计算选项、移位、合并、轴尺寸、图片、页签颜色和表格流程。依据实际安装的 `antdv-next/dist/modal/interface.d.ts` 与 `Modal.js` 的 afterClose 契约；此前 Vue `@after-close` 不执行该回调。计算选项关闭后 Canvas 焦点已由浏览器验证。
 - 函数类别用语义键关联所有 19 个 locale，并修正旧数字索引把财务、逻辑、文本、统计错位的翻译。兼容菜单 ID 保留；分类数、无重名与缺译合同由 `office-i18n.contract.test.mjs` 验证。函数参数表单补 FormItem name/label，使真实 Select 输入具备可操作名称；搜索优先精确名称与前缀，避免单字母函数在虚拟列表中被大量子串结果挤出可见区。
 - 新单元格写值标明样式已物化；继承采集不再把主题/表格计算样式写成直接作者样式。剪切粘贴保留同一继承标记。真实 set、cut、paste、undo、redo 后重新注册范围主题，目标颜色会随主题更新；`registerRangeTheme` 在可覆写的序列化前捕获 revision/history，并在提交前复核，拒绝回调重入留下的旧草稿。
@@ -174,3 +174,52 @@ Worker 使用当前产物的 35 条计算合同已在续批完成；最后统一
 历史失败的修正同时区分产品与样本：Office 字号为 pt、Canvas 字体为 CSS px；单选列表提交后弹层销毁应使用点击而非要求 Checkbox 保持挂载；单元格作者样式、缓存类型与冻结字段需按领域模型构造；筛选尾行样本必须带真实筛选条件；Ant 虚拟 Select 的隐藏无障碍 option 不承担指针点击。上述测试仍检查实际模型、命令、历史、权限、输入焦点和内部保存重开。
 
 此处完整通过的仅为表格控制/输入浏览器合同。范围编辑、格式刷、验证列表及行列尺寸的最后统一结果随后追加；不得用本表替代这几组。原生 Windows IME、原生 Office 读写互操作、WebGPU 后端与大样本性能由其独立统一验证报告认定，未有对应报告的矩阵项仍为“未验收”，不是删除能力或永久禁用入口。
+
+## 2026-12-01 续接：完整格式刷、表格选择与验证列表
+
+续接线程 `01a22cb9-add8-71a2-a5cc-9d069636b47a`。以下报告已完成所列文件的全部用例，无筛选、跳过或待执行项；同一多文件报告中的范围编辑失败单独保留。
+
+| 家族 | 实际结果 | 完整报告 |
+| --- | --- | --- |
+| 格式刷、规则复制、确认取消、输入会话与内容历史 | 105/105 | `test-results/sheets-resume-painter-2026-12-01.json`：`sheet-format-painter.browser.test.mjs`，370.54 秒 |
+| 表格选择器、可用范围、属性及异步所有者 | 15/15 | `test-results/sheets-resume-range-table-validation-2026-12-01.json`：`sheet-table-selector.browser.test.mjs` |
+| 验证列表、日期、输入、规则变更、权限与保存重开 | 53/53 | 同报告：`sheet-validation-cell.browser.test.mjs` |
+| 范围编辑、四项查找保真、合并/清除/保护、链接及内部重开 | 25/25 | `test-results/sheets-resume-range-editor-fixed.json`，140.79 秒 |
+
+同报告的 `sheet-range-editor.browser.test.mjs` 首次续验为 21 条通过、4 条失败。失败为 classic/grid 两种布局下从未命中单元格和工作表进行单次替换的保真断言；替换内容与顺序正确，但无关格被回投增加 `dataType: 'text'`、`cachedDataType: null` 和 `hyperlink: null`。原来的非目标内容、撤销与重开严格比较保持原样，不通过删字段或放宽断言消除失败。
+
+`ExcelWorkbench.prepareObjectWorkbookView` 为绘图重绑构建空模型后回投，会将只用于解释值的推断类型写成作者字段。新增 [sheet-drawing-view-projection.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-drawing-view-projection.ts) 在绘图重绑后按工作表 ID 和单元格坐标对照来源；值、原始值、公式和缓存未变且两份作者来源都未设置的可选类型/链接字段不再补写。真正改值、公式计算更新和新工作表仍保留其类型；图片和绘图重绑结果保持。显式 `hyperlink: null` 在所有来源中单独恢复，避免显示视图将 null 省略后再次映射恢复旧链接。
+
+| 合同 | 实际结果 | 完整报告 |
+| --- | --- | --- |
+| 绘图回投、未修改格字段、显式链接清除、公式缓存和工作表身份 | 4/4 | `test-results/sheets-resume-value-projection-contracts.json`：`sheet-drawing-view-projection.contract.test.mjs` |
+| 查找模式、方向、替换、Worker 查询和取消/过期合同 | 12/12 | 同报告：`sheet-find-replace.contract.test.mjs` |
+| 响应式导入与回投的富文本、元数据和独立所有权 | 2/2 | `test-results/sheets-resume-reactive-view-contracts.json` |
+
+显式链接清除合同从真实的旧 URL 开始，检查投影视图保留 null，再经 `applyExcelWorkbookView` 恢复领域模型后仍为 null；新工作表和计算缓存分别验证，未把显示上的 undefined 当作链接清除成功。共享 `applyExcelCellView` 的缺省链接分支同步改为保留已有格的 `previous.hyperlink`，只有新格才使用 null 缺省，显式 null 清除路径保持。完整范围编辑回归 25 条全部通过，原来的四项非目标内容、撤销/重做和内部重开严格断言未修改。此修复未增加公开命令、Facade、持久 schema 或 Worker/WASM 协议；类型/构建、原生 IME、WebGPU 和大样本性能仍须使用各自真实结果。
+
+## 当前 Sheets 浏览器文件的完整报告审阅
+
+`test-results/sheets-complete-report-audit.mjs` 仅读取已有 Vitest JSON，按文件查找无 pending 且达到该文件已记录最大用例数的最新完整报告，不启动测试、不改全局索引。首次结果为 `test-results/sheets-complete-report-audit.json`：当时 `sheet-*`、`pivot-*`、`slicer-*`、`timeline-*` 共 41 个浏览器文件均有完整通过报告，0 个失败文件、0 个缺失完整报告文件。后续新增原生剪贴板文件的结果见下一节。图表、共享 Ribbon、完整应用壳和原生 Office 专项由主任务的独立报告认定，不混入此口径。
+
+此审阅复用了先前已通过的 40 个完整文件，只对已修复的范围编辑重新运行。定向通过不能覆盖同文件尚未通过的其他用例；最大已记录计数也不能证明新增或改变的源代码声明已经覆盖。41 文件全通过是分批最新报告状态，不是单次全量执行，更不是全部 65 个功能组已验收。
+
+关键闭环仍分开核验：多份 UI 文件显式关闭 `navigator.gpu`，合成 composition 事件不证明 Windows 原生 IME；原剪贴板夹具注入 Clipboard I/O，原生 C/X 事件通过也不证明默认浏览器异步读取、权限失败和跨页面粘贴闭环；文件用例耗时不构成同数据集的帧时间、长任务、传输与内存基准。相关真实路径需要独立证据，不将能力或验收范围缩减。
+
+## 真实浏览器剪贴板与独立页面作者内容
+
+固定版 `packages/sheets-ui/src/services/clipboard/clipboard.service.ts` 的粘贴服务在缓存 token 匹配时使用内部缓存，否则走 HTML 转换与可选公式来源。当前实现仍复用同一粘贴 planner；`sheet-clipboard-content.ts` 生成的 table HTML 额外带 `data-office-clipboard-model`，由新增 `sheet-clipboard-portable.ts` 在独立页面解析，保留作者富文本、vendor metadata、源坐标及公式位移、显式空链接和资源依赖。这是本项目独立序列化方案，不能称为复刻固定版内部协议。跨文档剪切仍须已有来源和权限验证，不允许外部内容请求破坏另一文档。
+
+解码沿用 64 MiB、单元格和资源预算，并限定 JSON 深度 128 与节点值数 4,000,000；非有限数、非法运行范围、错配 token 和无效模型被拒绝，失败不创建内容历史或退化为不完整作者内容。JSON 解码得到独立所有者后不再次 clone。显式传入的 clipboard ID 与 portable ID 冲突时，保留原来的外部 HTML 路径；UI 未明确提供 ID 的真实 HTML 不借用旧内部 clipboard ID。异步读取被拒绝且内部回退为空时，保留实际权限错误反馈，有可用内部剪贴板时继续支持此前的回退合同。
+
+| 范围 | 实际结果 | 完整报告 |
+| --- | --- | --- |
+| portable HTML、系统读写及现有 UI/权限/异步合同 | 3 文件、72/72 | `test-results/sheets-native-clipboard-contracts-fixed.json`；portable 7、system 8、UI 57 |
+| 默认 Clipboard API 的 Ctrl+C/V、右键复制/Ribbon 粘贴、独立页面、权限拒绝与无效作者模型 | 5/5 | `test-results/sheets-native-clipboard-fixed.json`，12.64 秒 |
+| 既有六模式、资源、异步所有者、冻结/缩放与独立宿主完整回归 | 27/27 | `test-results/sheets-clipboard-portable-regression.json`，71.30 秒 |
+
+真实剪贴板夹具用 `?native-clipboard=1` 保留默认 Clipboard API，不注入返回内容；测试通过浏览器权限 API 设置实际访问权限。权限切换先 `clearPermissions()`，避免之前授予的权限累积。右键复制与 Ribbon 粘贴按固定入口执行，未虚构不存在的 Ribbon Copy 根。失败测试验证实际拒绝信息和 error 反馈，非法作者模型验证目标和内容历史均不变；独立页面场景检查富文本/公式来源、一次历史、撤销/重做及内部保存重开。
+
+执行为 `pnpm.cmd exec vitest run --config vitest.config.ts` 的三个定向合同，以及 `pnpm.cmd exec vitest run --config vitest.components.config.ts` 的两个完整浏览器文件，均使用 `--maxWorkers=1` 和 JSON 报告。初次显式 ID 冲突失败报告 `sheets-native-clipboard-contracts.json` 保留，原严格断言未降低；修复后 72 条全通过。浏览器运行来自 headless Edge 的真实浏览器剪贴板，其剪贴板与 Windows OS 隔离；尚未据此验收 Windows/Excel 原生系统剪贴板互操作、原生 IME、WebGPU 或大样本性能。
+
+本节完成后重新运行已有报告审阅器，当前 42 个 Sheets/Pivot/Slicer/Timeline 浏览器文件均有完整通过报告，0 失败、0 缺失。新增的是 1 个真实剪贴板文件，既有剪贴板 27 条也已完整复跑；其余有效报告复用，未宣称单次全量运行或 65 组全部验收。未增公开 Facade、持久文档 schema、Worker/WASM 协议或常规 Ribbon 根。

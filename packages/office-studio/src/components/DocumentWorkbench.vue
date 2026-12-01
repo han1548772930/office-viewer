@@ -101,6 +101,7 @@ import type { DocumentScrollOffset, DocumentViewportLocation } from '../features
 import { blocksFromHtml, cloneDocument, collapsedSelection, documentHtml, documentRunFormatPatch, marksAtPoint, normalizeDocument, orderedSelection, runText, runsForTarget, safeUrl, sameTarget, selectedPlainText, selectionCollapsed, textTargets, type DocumentPoint, type DocumentSelection, type RunPatch } from '../features/document/model/document-model';
 import { DOCUMENT_DEFAULT_TEXT_COLOR, rememberDocumentColors, type DocumentColorMemory } from '../features/document/services/document-colors'
 import { useDocumentPrintEditor } from './document/use-document-print-editor'
+import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
 import DocumentPrintDialog from './document/DocumentPrintDialog.vue'
 import { DOCUMENT_PASTE_OPTIONS, documentClipboardPermissions, documentPasteCommand, documentPasteSpecialCommand, documentSelectionClipboardData, documentTablePasteCommand, readDocumentClipboard, writeDocumentClipboard, type DocumentClipboardData, type DocumentPasteMode } from '../features/document/services/document-clipboard'
 import { prepareDocumentClipboardMedia } from '../features/document/services/document-clipboard-media'
@@ -144,7 +145,7 @@ import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
 import { documentNoteReferenceLocation } from '../features/document/notes/document-note-references'
 import { createDocumentThreadComment, documentCommentAnchorsForSelection, documentCommentTableSelection, deleteDocumentCommentMessage, deleteDocumentThreadComment, editDocumentCommentMessage, replyToDocumentThreadComment, setDocumentThreadCommentResolved } from '../features/document/comments/thread-comments.ts'
-import { canManageDocumentPermissions, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
+import { canManageDocumentPermissions, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions.ts'
 import { documentPermissionTargetOptions } from '../features/document/permissions/permission-rules.ts'
 import { pointForMatch } from '../features/document/services/document-search.ts'
 import { findDocumentContentMatchesAsync, prepareDocumentContentSearchReplacement, type DocumentContentSearchMatch } from '../features/document/services/document-content-search';
@@ -508,10 +509,12 @@ const permissionContext = computed(() => ({
   userId: liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId,
   permissionAdminUserId: props.permissionAdminUserId ?? liveDocumentApi.value?.getPermissionAdminUserId(),
   defaultAllow: props.permissionDefaultAllow,
+  readOnly: props.studio?.isReadOnly === true,
 }))
 const permissionTargets = computed(() => documentPermissionTargetOptions(model.value, createRibbonTranslator(officeLocale.value, 'doc')))
 const canManagePermissionRules = computed(() => canManageDocumentPermissions(permissionContext.value))
-const canComment = computed(() => resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
+const canComment = computed(() => !permissionContext.value.readOnly
+  && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment').allowed)
 const documentInputComposing = computed(() => storyComposing.value || canvasRef.value?.isBodyComposing() === true)
 const watermarkEditor = useDocumentWatermarkEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, pageIndex: () => activePageIndex.value,
@@ -632,21 +635,38 @@ const previousTabBeforeToc = ref<string>()
 const canEditContextSelection = computed(() => resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
-const openEmbeddingBlockId = ref<string>()
-const documentEmbedding = computed(() => openEmbeddingBlockId.value
-  ? readOfficeEmbeddedDocBlock(findDocumentBlock(model.value, openEmbeddingBlockId.value)?.metadata) : undefined)
-const selectedEmbeddingBlock = computed(() => {
-  if (editingHost.value || legacyStoryActive.value) return undefined
-  const block = blockAtPoint(model.value, selection.value.focus)
-  return readOfficeEmbeddedDocBlock(block?.metadata) ? block : undefined
+const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
+function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
+  let source = model.value
+  try { if (host) source = documentModelForBlockHost(model.value, host) }
+  catch { return undefined }
+  const block = findDocumentBlock(source, blockId)
+  if (!block || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view',
+    permissionTargetsForBlock(source, blockId)).allowed) return undefined
+  return readOfficeEmbeddedDocBlock(block.metadata)
+}
+const documentEmbedding = computed(() => {
+  const target = openEmbeddingTarget.value
+  return target ? embeddingAtTarget(target.blockId, target.host) : undefined
 })
-function openDocumentEmbedding(blockId: string): void {
-  if (inputStateActive.value && props.studio && !documentInputComposing.value && !editingHost.value) openEmbeddingBlockId.value = blockId
+const selectedEmbeddingBlock = computed(() => {
+  if (legacyStoryActive.value) return undefined
+  const block = blockAtPoint(editingModel.value, selection.value.focus)
+  return block && embeddingAtTarget(block.id, editingHost.value) ? block : undefined
+})
+function openDocumentEmbedding(blockId: string, host?: DocumentAuxiliaryBlockHost): void {
+  if (!inputStateActive.value || !props.studio || documentInputComposing.value) return
+  const resolvedHost = host ?? documentBlockHostForId(model.value, blockId)
+  if (!embeddingAtTarget(blockId, resolvedHost)) return
+  canvasRef.value?.cancelInput(false)
+  openEmbeddingTarget.value = { blockId, ...(resolvedHost ? { host: { ...resolvedHost } } : {}) }
 }
 function closeDocumentEmbedding(): void {
-  openEmbeddingBlockId.value = undefined
+  openEmbeddingTarget.value = undefined
   if (inputStateActive.value) void nextTick(() => canvasRef.value?.focus())
 }
+watch(documentEmbedding, anchor => { if (!anchor) openEmbeddingTarget.value = undefined }, { flush: 'sync' })
+watch(() => model.value.id, () => { openEmbeddingTarget.value = undefined }, { flush: 'sync' })
 const currentStoryRange = computed<DocumentStoryRange | undefined>(() => legacyStoryActive.value && storyKey.value
   ? { sectionId: headerFooterSectionId.value, story: storyKey.value, ...clampDocumentTextRange(storyValue.value ?? '', storySelection.value) } : undefined)
 watch([model, () => liveDocumentApi.value, currentStoryRange, editingHost, selection, pendingMarks], () => { storyActionVersion.value++ }, { flush: 'sync' })
@@ -958,8 +978,8 @@ const ribbonTabs = computed(() => {
       marginFooter: activeSectionSetup.value.marginFooter ?? 48,
     },
     state: toolbarState.value,
-    canUndo: !!props.canUndo,
-    canRedo: !!props.canRedo,
+    canUndo: !permissionContext.value.readOnly && !!props.canUndo,
+    canRedo: !permissionContext.value.readOnly && !!props.canRedo,
     outline: showOutline.value,
     focus: isFocusMode.value,
     fullscreen: isFullscreen.value,
@@ -1037,7 +1057,7 @@ onDeactivated(() => {
   inputStateActive.value = false
   recentPaste.value = undefined
   clipboardMediaAbort?.abort()
-  openEmbeddingBlockId.value = undefined
+  openEmbeddingTarget.value = undefined
   bookmarkPanelOpen.value = false; bookmarkPanelTarget.value = undefined
   hideHyperlinkInfo(true)
   cancelContentSearch()
@@ -1207,7 +1227,12 @@ function refreshDocumentFieldsOnOpen() {
 function clearInputMarks() {
   standalonePendingMarks.value = {}
   const api = liveDocumentApi.value
-  if (api?.getInputState()) api.clearInputMarks()
+  if (api && !api.isDisposed && api.getInputState()) api.clearInputMarks()
+}
+function inputFocusAvailable(): boolean {
+  const workbench = workbenchRef.value
+  const owner = workbench?.ownerDocument.activeElement?.closest('.document-workbench')
+  return !owner || owner === workbench
 }
 function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateChanged']) {
   const epoch = ++inputStateEpoch
@@ -1219,7 +1244,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
   const controlFocusReleased = () => !controlInputFocused || !activeElement?.isConnected
     && workbenchRef.value?.ownerDocument.activeElement === workbenchRef.value?.ownerDocument.body
   const current = () => {
-    if (!inputStateActive.value || api !== liveDocumentApi.value || api.id !== model.value.id || event.unitId !== api.id || !state?.valid) return false
+    if (!inputStateActive.value || api.isDisposed || api !== liveDocumentApi.value || api.id !== model.value.id || event.unitId !== api.id || !state?.valid) return false
     const latest = api.getInputState()
     return latest?.valid === true && latest.generation === state.generation && latest.modelRevision === state.modelRevision
       && state.modelRevision === api.getModelRevision() && epoch === inputStateEpoch
@@ -1262,7 +1287,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
         }
       }
       visibleBlockId.value = range.focus.cellBlockId ?? range.focus.blockId
-      void nextTick(() => { if (restoreFocus && controlFocusReleased() && current() && sameDocumentBlockHost(host, editingHost.value)) canvasRef.value?.focus() })
+      void nextTick(() => { if (restoreFocus && controlFocusReleased() && inputFocusAvailable() && current() && sameDocumentBlockHost(host, editingHost.value)) canvasRef.value?.focus() })
       return
     }
   } finally { applyingInputState = false }
@@ -1287,7 +1312,7 @@ function applyInputState(api: FDocument, event: ApiEventMap['DocumentInputStateC
       storySelection.value = { start: range.start, end: range.end }
       if (enteringStory && headerFooterRibbonVisible.value) activeTab.value = 'header-footer'
     } finally { applyingInputState = false }
-    void nextTick(() => { if (restoreFocus && controlFocusReleased() && current()) canvasRef.value?.focusStory(range.start, range.end) })
+    void nextTick(() => { if (restoreFocus && controlFocusReleased() && inputFocusAvailable() && current()) canvasRef.value?.focusStory(range.start, range.end) })
   })
 }
 function publish(next: DocumentModel, preserveInputStyle = false) {
@@ -2045,12 +2070,12 @@ function toggleFormat(field: 'bold' | 'italic' | 'underline' | 'strike' | 'subsc
   execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { [field]: marks[field] !== true } })
 }
 function undo() {
-  if (!inputStateActive.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
+  if (!inputStateActive.value || permissionContext.value.readOnly || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
   emit('undo', model.value.id)
   scheduleInputFocus(() => canvasRef.value?.focus())
 }
 function redo() {
-  if (!inputStateActive.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
+  if (!inputStateActive.value || permissionContext.value.readOnly || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
   emit('redo', model.value.id)
   scheduleInputFocus(() => canvasRef.value?.focus())
 }
@@ -2190,7 +2215,7 @@ function insertPageField(story: DocumentStoryKey, field: 'PAGE' | 'NUMPAGES') {
     execute({ id: 'doc.command.insert-page-field', sectionId, story, ...createDocumentNumericPageField(field, page.pageNumber, layout.value.pages.length) }, false)
   } catch (error) { notify(error instanceof Error ? error.message : String(error)) }
 }
-function updateTitle() { emit('update:fileName', documentTitle.value); publish(cloneDocument(model.value)) }
+function updateTitle() { if (!permissionContext.value.readOnly) { emit('update:fileName', documentTitle.value); publish(cloneDocument(model.value)) } }
 function saveDocument() { emit('save', { fileName: documentTitle.value, html: documentHtml(model.value), model: model.value }) }
 function toggleCommentsPanel() {
   commentsPanelOpen.value = !commentsPanelOpen.value
@@ -2216,6 +2241,7 @@ function commentActor() {
   return { ...permissionContext.value, userId, displayName: userId }
 }
 function commitCommentMutation(mutate: (next: DocumentModel) => void) {
+  if (!canComment.value || !inputStateActive.value || documentInputComposing.value) return false
   const next = cloneDocument(model.value)
   try {
     mutate(next)
@@ -2580,6 +2606,20 @@ function dismissTableContextMenu(event?: Event) {
 }
 function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  if (officeEmbedHasInnerBoundary(workbenchRef.value, event.target)) return
+  const key = event.key.toLowerCase()
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['f', 'h', 's', 'p'].includes(key)) {
+    if (!inputStateActive.value || documentInputComposing.value || searchInputComposing.value) return
+    event.preventDefault(); event.stopPropagation()
+    if (key === 'f' || key === 'h') {
+      if (!showFind.value) onRibbonExecute('doc.operation.toggle-find')
+      void nextTick(() => {
+        if (showFind.value && inputStateActive.value && !searchInputComposing.value) searchPanelRef.value?.focus(key === 'h' ? 'replacement' : 'query')
+      })
+    } else if (key === 'p') onRibbonExecute('doc.command.print')
+    else saveDocument()
+    return
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
     && event.target instanceof HTMLElement && event.target === document.activeElement
     && event.target.closest('.document-input-bridge, .document-story-bridge')) {
@@ -4097,7 +4137,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
   <section v-bind="$attrs" ref="workbenchRef" class="document-workbench" :class="{ 'focus-mode': isFocusMode }" :style="workbenchStyle" :dir="officeDirection" aria-label="文档工作台" @pointerdown="dismissTableContextMenu" @keydown="onWorkbenchKeydown">
     <header v-if="showHeader && chrome.header && !isFocusMode" class="document-header">
       <FileText class="document-mark" :size="20" />
-      <Input v-model:value="documentTitle" class="document-name" aria-label="文档名称" variant="borderless" @change="updateTitle" @press-enter="($event.target as HTMLInputElement).blur()" />
+      <Input v-model:value="documentTitle" class="document-name" aria-label="文档名称" :readonly="permissionContext.readOnly" variant="borderless" @change="updateTitle" @press-enter="($event.target as HTMLInputElement).blur()" />
       <Tooltip title="打印文档"><Button type="text" aria-label="打印文档" @click="printDocument"><Printer :size="16" /></Button></Tooltip>
       <Button @click="saveDocument"><Save :size="15" />保存</Button>
       <Upload accept=".doc,.docx,.odt,.txt,.office.json" :show-upload-list="false" :before-upload="importFile">
@@ -4126,13 +4166,14 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <Button size="small" :disabled="documentInputComposing" @click="returnFromNote">{{ createRibbonTranslator(officeLocale, 'doc')('doc.notes.finish-editing', '返回引用') }}</Button>
     </div>
     <div v-if="studio && selectedEmbeddingBlock">
-      <Button size="small" type="link" @click="openDocumentEmbedding(selectedEmbeddingBlock.id)">打开嵌入文档</Button>
+      <Button size="small" type="link" :disabled="!inputStateActive || documentInputComposing"
+        @click="openDocumentEmbedding(selectedEmbeddingBlock.id, editingHost)">打开嵌入文档</Button>
     </div>
     <main class="editor-workspace">
       <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
-          <DocumentCanvasViewport ref="canvasRef" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
+          <DocumentCanvasViewport ref="canvasRef" :studio="studio" :model="model" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" :search-matches="searchMatches"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"

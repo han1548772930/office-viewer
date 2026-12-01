@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { readOfficeEmbeddedSheetDrawing } from '../../features/collaboration/office-server-embedding'
+import { officeEmbedClientPoint, officeEmbedHasInnerBoundary } from '../../features/embedding/office-embed-client-point'
 import { computed, h, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, useId, watch, type VNode } from 'vue'
 import { Alert, AutoComplete, Button, Dropdown, Form, FormItem, Input, Tooltip, theme } from 'antdv-next'
 import type { RenderBackend, RenderSurface } from '../../rendering/contracts'
@@ -163,7 +164,8 @@ const root = ref<HTMLElement | null>(null), canvasHost = ref<HTMLElement | null>
 // The synchronous callback also owns "no session" while Vue is still flushing the previous props.
 const inputSessionId = () => props.readOnly ? undefined : props.inputContext ? props.inputContext().sessionId : props.editSessionId
 const nativeInput = createSheetCellNativeInputBridge({ host: 'cell', sessionId: inputSessionId,
-  value: () => props.inputContext?.().value ?? props.editValue, contains: element => Boolean(root.value?.contains(element) && element.closest('.canvas-cell-input')),
+  value: () => props.inputContext?.().value ?? props.editValue, contains: element => Boolean(root.value?.contains(element)
+    && !officeEmbedHasInnerBoundary(root.value, element) && element.closest('.canvas-cell-input')),
   emit: event => emit('input-event', event) })
 const geometry = computed(() => new SpreadsheetGeometry(props.sheet))
 const viewport = ref<GridViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom / 100,
@@ -877,6 +879,7 @@ function draw() {
   frame = 0
   if (disposed || !active || !surface) return
   surface.render(scene.value)
+  if (viewport.value.width > 0 && viewport.value.height > 0) root.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
   if ((dragging || fillDrag?.moved || headerDrag.value?.moved || headerSelectionDrag) && lastPointer && scroller.value) {
     const axis = headerDrag.value?.axis ?? headerSelectionDrag?.axis
     const dx = axis === 'row' ? 0 : lastPointer.x < geometry.value.headerWidth ? -16 : lastPointer.x > viewport.value.width - 16 ? 16 : 0
@@ -929,7 +932,14 @@ function restoreViewport() {
   resize()
   onScroll()
 }
-function point(event: MouseEvent) { const rect = root.value!.getBoundingClientRect(); return { x: event.clientX - rect.left, y: event.clientY - rect.top } }
+function point(event: MouseEvent) { return officeEmbedClientPoint(root.value!, event.clientX, event.clientY) }
+
+function scrollEmbeddedHost(value: { deltaX: number; deltaY: number; deltaMode: number }): void {
+  if (!active || disposed || !scroller.value) return
+  const scaleX = value.deltaMode === 1 ? 24 : value.deltaMode === 2 ? viewport.value.width : 1
+  const scaleY = value.deltaMode === 1 ? 24 : value.deltaMode === 2 ? viewport.value.height : 1
+  scroller.value.scrollBy(value.deltaX * scaleX, value.deltaY * scaleY)
+}
 
 interface CellLinkHit { key: string; offset?: number; tooltip?: string; target: string; display: string; x: number; y: number }
 const hyperlinkHover = ref<CellLinkHit>()
@@ -1247,7 +1257,8 @@ function routeDrawingEvent(event: MouseEvent, chartId: string): boolean {
   return true
 }
 function editorElement(): HTMLInputElement | HTMLTextAreaElement | undefined {
-  const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
+  const element = [...(root.value?.querySelectorAll('.canvas-cell-input input, .canvas-cell-input textarea') ?? [])]
+    .find(candidate => !officeEmbedHasInnerBoundary(root.value, candidate))
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element : undefined
 }
 function selectEditorText(start: number, end = start, affinity: SheetRichTextEditorCaretAffinity = 'downstream'): void {
@@ -1281,6 +1292,7 @@ function ensureRichEditorCaretVisible(): void {
   scrollRichEditor(left, top)
 }
 function onEditorSelectionCapture(event: Event): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   nativeInput.capture(event, 'selection')
   const target = event.target
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.closest('.canvas-cell-input')) return
@@ -1292,6 +1304,7 @@ function onEditorSelectionCapture(event: Event): void {
   void nextTick(ensureRichEditorCaretVisible)
 }
 function onEditorScrollCapture(event: Event): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.closest('.canvas-cell-input')) return
   // Canvas owns rich-text scrolling because native uniform-font scroll extents can differ.
@@ -1332,6 +1345,7 @@ function updateRichTextPointer(position: { x: number; y: number }): void {
   else if (!outside) stopRichTextDragScroll()
 }
 function onEditorPointerDownCapture(event: PointerEvent): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (event.target instanceof Element && event.target.closest('.sheet-filter-header')) return
   onEditorFillPointerDown(event)
   if (event.defaultPrevented || event.button !== 0 || !active || disposed || composing.value || gesturePointerId !== undefined) return
@@ -1449,6 +1463,7 @@ function onEditorFillPointerDown(event: PointerEvent): void {
   })
 }
 function onPointerDown(event: PointerEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   hyperlinkHover.value = undefined
   if (active && !disposed) shapeHandles.preparePointer()
   if (gesturePointerId !== undefined || shapeHandles.hasGesture() || smartArtCanvas.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
@@ -1546,6 +1561,7 @@ function onPointerDown(event: PointerEvent) {
   root.value?.setPointerCapture(event.pointerId)
 }
 function onPointerMove(event: PointerEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (gesturePointerId !== undefined) clearValidationHover()
   if (onSlicerAntScrollMove(event)) { clearValidationHover(); return }
   if (smartArtCanvas.move(point(event), event)) { clearValidationHover(); return }
@@ -1592,6 +1608,7 @@ function onPointerMove(event: PointerEvent) {
   }
 }
 function onPointerUp(event: PointerEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   // Child editors and Ant controls may release their own capture while the root
   // still owns the active fill. A bubbled child loss cannot end that gesture.
   if (event.type === 'lostpointercapture' && event.target !== root.value) return
@@ -1751,6 +1768,7 @@ function clearPointerGesture() {
   queueRender()
 }
 function onDoubleClick(event: MouseEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (props.readOnly) { event.preventDefault(); return }
   if (richTextEditorScene.value && props.editingKey && !composing.value) {
     const position = point(event), scene = richTextEditorScene.value, clip = scene.clip
@@ -1797,12 +1815,11 @@ function onDoubleClick(event: MouseEvent) {
 }
 
 function onContextMenu(event: MouseEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if ((event.target as HTMLElement).closest('input, textarea')) return
   event.preventDefault()
-  const bounds = root.value?.getBoundingClientRect()
-  if (!bounds) return
-  const localX = event.clientX - bounds.left
-  const localY = event.clientY - bounds.top
+  if (!root.value) return
+  const { x: localX, y: localY } = point(event)
   const drawingHit = props.readOnly ? undefined : drawingCanvas.pick({ x: localX, y: localY })
   if (!props.readOnly && drawingCanvas.selectAt({ x: localX, y: localY })) {
     contextMenuOpen.value = false; drawingContextPosition.value = { x: localX, y: localY }
@@ -1829,6 +1846,7 @@ function changeInputComposition(value: boolean): void {
   emit('composition-change', value)
 }
 function onInputKeydown(event: KeyboardEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!(event.target instanceof HTMLElement) || !root.value?.contains(event.target)) return
   if (!event.defaultPrevented && !composing.value && !event.isComposing && event.keyCode !== 229) emit('editor-keydown', event)
 }
@@ -1840,6 +1858,7 @@ function openValidationFromKey(event: KeyboardEvent): boolean {
   event.preventDefault(); event.stopPropagation(); return true
 }
 function onEditorKeydownCapture(event: KeyboardEvent): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!(event.target as HTMLElement).closest('.canvas-cell-input')) return
   nativeInput.capture(event, 'selection')
   // Capture before AutoComplete's option list can interpret an IME Enter or Alt+Enter as a choice.
@@ -1875,6 +1894,7 @@ function onTextAreaChange(event: Event): void {
   if (event.target instanceof HTMLTextAreaElement) onEditValueChange(event.target.value)
 }
 function onNativeInputCapture(event: Event): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
     if (target.closest('.canvas-cell-input') && /[\r\n]/u.test(target.value)) retainedMultiline.value = true
@@ -1884,7 +1904,14 @@ function onNativeInputCapture(event: Event): void {
   preferredEditorX = undefined
   void nextTick(ensureRichEditorCaretVisible)
 }
+function onBeforeInputCapture(event: InputEvent): void {
+  if (!officeEmbedHasInnerBoundary(root.value, event.target)) nativeInput.capture(event, 'beforeinput')
+}
+function onRootKeyup(event: KeyboardEvent): void {
+  if (!officeEmbedHasInnerBoundary(root.value, event.target) && !smartArtCanvas.keyup(event)) shapeHandles.keyup(event)
+}
 function onCompositionCapture(event: CompositionEvent, value: boolean): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.closest('.canvas-cell-input')) return
   nativeInput.capture(event, value ? 'compositionstart' : 'compositionend')
@@ -1898,12 +1925,13 @@ function onCompositionCapture(event: CompositionEvent, value: boolean): void {
 }
 function onAutoCompleteSelect(value: unknown): void {
   if (!inputSessionId()) { onEditValueChange(value); return }
-  const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
+  const element = editorElement()
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     nativeInput.replace(element, String(value ?? ''), undefined, 'insertReplacementText')
   }
 }
 function onEditorPasteCapture(event: ClipboardEvent): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   const target = event.target
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.closest('.canvas-cell-input')) return
   nativeInput.capture(event, 'selection')
@@ -1919,6 +1947,7 @@ function onEditorPasteCapture(event: ClipboardEvent): void {
   focusEditor(replacement.selection)
 }
 function onEditorBlur(event: FocusEvent): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!(event.target instanceof HTMLElement) || !root.value?.contains(event.target)) return
   editorFocused.value = false
   if (richTextPress) clearPointerGesture()
@@ -1935,6 +1964,7 @@ function onEditorBlur(event: FocusEvent): void {
   })
 }
 function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (props.readOnly && kind !== 'copy') { event.preventDefault(); return }
   if (event.defaultPrevented || !active || disposed || !(event.target instanceof Element)
     || event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return
@@ -1948,8 +1978,12 @@ function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): voi
   else if (kind === 'cut') emit('cut', event)
   else emit('paste', event)
 }
-function onShapeHandleFocusOut(event: FocusEvent): void { if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) {shapeHandles.cancel(true);smartArtCanvas.focusOut()} }
+function onShapeHandleFocusOut(event: FocusEvent): void {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
+  if (!(event.relatedTarget instanceof Node) || !root.value?.contains(event.relatedTarget)) { shapeHandles.cancel(true); smartArtCanvas.focusOut() }
+}
 function onWheel(event: WheelEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (props.readOnly) return
   if (richTextEditorScene.value && !composing.value && (event.target as HTMLElement).closest('.canvas-cell-input')) {
     event.preventDefault()
@@ -1981,6 +2015,7 @@ function onWheel(event: WheelEvent) {
 }
 function clampOffset(value: number, max: number): number { return Math.min(max, Math.max(0, Math.round(value))) }
 function onKeydown(event: KeyboardEvent) {
+  if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!active || disposed || event.defaultPrevented) return
   if (props.readOnly) {
     if (event.key === 'Escape') { clearPointerGesture(); contextMenuOpen.value = false }
@@ -2099,7 +2134,7 @@ function focusEditor(selection?: { start: number; end: number }) {
     editorHasPendingFocus = false
     input.value?.focus()
     // AutoComplete exposes focus but no selection API. Both native elements are owned by antdv-next.
-    const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
+    const element = editorElement()
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       element.focus({ preventScroll: true })
       if (selection && !composing.value) element.setSelectionRange(selection.start, selection.end)
@@ -2109,7 +2144,7 @@ function focusEditor(selection?: { start: number; end: number }) {
 }
 function insertEditorText(text: string): void {
   if (props.readOnly) return
-  const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
+  const element = editorElement()
   if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return
   const selection = { start: element.selectionStart ?? element.value.length, end: element.selectionEnd ?? element.value.length }
   const replacement = inputSessionId() ? nativeInput.replace(element, text, selection, 'insertLineBreak', element.value)
@@ -2166,6 +2201,12 @@ function getScreenshot(raw: CellRange, includeHeaders = false): string | false {
   } catch (error) { screenshotError.value = error instanceof Error ? error.message : '无法生成选区截图。'; return false }
   finally { for (const canvas of shapeCanvases) canvas.width = canvas.height = 1 }
 }
+function beginEmbeddingHostGesture(event: PointerEvent): void {
+  if (!active || disposed || props.readOnly || props.editingKey || composing.value || props.imageInteractionBlocked || props.formatPainter) return
+  clearPointerGesture(); drawingCanvas.begin(point(event), event)
+}
+defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridViewport; scrollHost: typeof scrollEmbeddedHost;
+  cancelGesture: typeof clearPointerGesture; focusGrid: typeof focus; hostPointer: typeof beginEmbeddingHostGesture }): unknown }>()
 defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
     ? { handled: true } : imageCanvas.operateImageCrop(...args),
@@ -2200,7 +2241,7 @@ watch([() => props.richTextEditorCell, () => props.editSelection, () => props.zo
 })
 watch(useMultilineEditor, () => {
   if (!props.editingKey) return
-  const element = root.value?.querySelector('.canvas-cell-input input, .canvas-cell-input textarea')
+  const element = editorElement()
   const focused = element === document.activeElement
   const selection = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
     ? { start: element.selectionStart ?? element.value.length, end: element.selectionEnd ?? element.value.length } : undefined
@@ -2302,8 +2343,8 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
   <div ref="root" class="spreadsheet-canvas"
     :class="{ 'format-painter-active': Boolean(formatPainter), 'fill-handle-hovered': fillHandleHovered, 'rich-text-editor-active': useRichTextEditor && !composing }"
     :style="themeStyle" role="grid" aria-label="工作表画布" :aria-rowcount="sheet.rowCount" :aria-colcount="sheet.columnCount" tabindex="0"
-    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="event=>{if(!smartArtCanvas.keyup(event))shapeHandles.keyup(event)}"
-    @beforeinput.capture="nativeInput.capture($event, 'beforeinput')" @input.capture="onNativeInputCapture"
+    @keydown.capture="onEditorKeydownCapture" @keydown="onKeydown" @keyup.capture="onEditorSelectionCapture" @keyup="onRootKeyup"
+    @beforeinput.capture="onBeforeInputCapture" @input.capture="onNativeInputCapture"
     @compositionstart.capture="onCompositionCapture($event, true)" @compositionend.capture="onCompositionCapture($event, false)"
     @focusin.capture="onEditorSelectionCapture" @focusout="onShapeHandleFocusOut" @select.capture="onEditorSelectionCapture" @scroll.capture="onEditorScrollCapture"
     @pointerdown.capture="onEditorPointerDownCapture" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp"
@@ -2313,6 +2354,7 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
     @paste.capture="onEditorPasteCapture" @paste="event => onClipboard(event, 'paste')" @wheel="onWheel">
     <div ref="scroller" class="canvas-scroll" @scroll="onScroll"><div :style="fullSize" /></div>
     <div ref="canvasHost" class="canvas-surface" :style="{ width: `${viewport.width}px`, height: `${viewport.height}px` }" />
+    <slot name="overlay" :geometry="geometry" :viewport="viewport" :scrollHost="scrollEmbeddedHost" :cancelGesture="clearPointerGesture" :focusGrid="focus" :hostPointer="beginEmbeddingHostGesture" />
     <SheetHyperlinkPopup v-if="hyperlinkHover" :link="hyperlinkHover" :editable="hyperlinkHoverEditable"
       @enter="keepHyperlinkPopup" @leave="hideHyperlinkPopupSoon"
       @open="emit('open-hyperlink', hyperlinkHover.key, hyperlinkHover.offset)"

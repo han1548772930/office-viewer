@@ -6,6 +6,7 @@ import { sheetImageResourceFromDataUrl } from '../sheet-images/sheet-image-sourc
 import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { SheetImageSourceNeedsPreparationError } from '../sheet-images/sheet-image-public.ts'
 import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentation } from '../formula/formula-presentation.ts'
+import { parsePortableSheetClipboard, serializePortableSheetClipboard } from './sheet-clipboard-portable.ts'
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const CSS_UNIT_FACTORS: Readonly<Record<string, number>> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }
@@ -107,7 +108,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
   return image ? `${linked}<img src="${escapeHtml(image.resource.source)}"${dimensions} alt="${escapeHtml(image.altText)}" title="${escapeHtml(image.title)}">` : linked
 }
 
-/** The plain flavour contains evaluated values; the internal HTML token selects the complete snapshot. */
+/** Plain text carries evaluated values; HTML carries a store token and a validated portable author snapshot. */
 export function sheetClipboardContent(snapshot: SheetClipboardSnapshot): { plain: string; html: string } {
   assertSheetClipboardSnapshot(snapshot)
   const covered = new Set<string>(), anchors = new Map(snapshot.merges.map(merge => [cellKey(merge.startRow, merge.startCol), merge]))
@@ -127,7 +128,7 @@ export function sheetClipboardContent(snapshot: SheetClipboardSnapshot): { plain
     }
     plainRows.push(plain.join('\t')); htmlRows.push(`<tr>${html.join('')}</tr>`)
   }
-  const plain = plainRows.join('\r\n'), html = `<table data-office-clipboard-id="${escapeHtml(snapshot.id)}"><colgroup>${snapshot.columnWidths.map(width => `<col style="width:${width}px">`).join('')}</colgroup><tbody>${htmlRows.join('')}</tbody></table>`
+  const plain = plainRows.join('\r\n'), html = `<table data-office-clipboard-id="${escapeHtml(snapshot.id)}" data-office-clipboard-model="${escapeHtml(serializePortableSheetClipboard(snapshot))}"><colgroup>${snapshot.columnWidths.map(width => `<col style="width:${width}px">`).join('')}</colgroup><tbody>${htmlRows.join('')}</tbody></table>`
   assertSheetClipboardBytes(plain); assertSheetClipboardBytes(html)
   return { plain, html }
 }
@@ -246,13 +247,18 @@ function htmlTypedValue(element: Element): { value?: CellScalar; dataType?: stri
 }
 
 /** HTML is parsed in an inert document. The returned cells, runs, merges and widths are the model input. */
-export function parseSheetClipboardHtml(html: string): SheetClipboardSnapshot | undefined {
+export function parseSheetClipboardHtml(html: string, expectedClipboardId?: string): SheetClipboardSnapshot | undefined {
   if (!html.trim()) return undefined
   assertSheetClipboardBytes(html)
   if (typeof DOMParser === 'undefined') throw new Error('当前环境缺少 HTML 剪贴板解析器。')
   const parsed = new DOMParser().parseFromString(html, 'text/html'), table = parsed.querySelector('table')
   if (parsed.querySelector('svg,canvas,video,audio,object,embed')) throw new Error('剪贴板包含尚未接入的绘图或附件资源，未修改目标区域。')
   if (table && Array.from(parsed.querySelectorAll('img')).some(image => !table.contains(image))) throw new Error('剪贴板图片位于表格区域外，无法确定其单元格位置。')
+  const portable = table?.getAttribute('data-office-clipboard-model')
+  if (table && portable !== null && portable !== undefined
+    && (expectedClipboardId === undefined || expectedClipboardId === table.getAttribute('data-office-clipboard-id'))) {
+    return parsePortableSheetClipboard(portable, table.getAttribute('data-office-clipboard-id'))
+  }
   const styles = new Map<string, Record<string, string>>()
   for (const sheet of Array.from(parsed.querySelectorAll('style'))) {
     for (const match of (sheet.textContent ?? '').matchAll(/\.([\w-]+)\s*\{([^{}]+)\}/g)) styles.set(match[1]!, cssDeclarations(match[2]!))

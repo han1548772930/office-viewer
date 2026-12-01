@@ -45,7 +45,7 @@ export function createTextMeasurer(hostDocument: Document = document, requireCon
 }
 
 export type RawGlyph = Omit<LayoutGlyph, 'x' | 'y' | 'height'>
-export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number; bidiBaseLevel?: number }
+export interface RawLine { glyphs: RawGlyph[]; start: number; end: number; width: number; fontHeight: number; ascent?: number; tabBars?: number[]; leadingAdvance?: number; bidiBaseLevel?: number; embedded?: true }
 export interface TextWrappingOptions {
   softWrap?: boolean; tabSize?: number; maximumImageHeight?: number
   codeTabGrid?: DocumentCodeTabGrid
@@ -390,7 +390,8 @@ export function positionLine(raw: RawLine, target: TextTarget, x: number, y: num
   // Existing source transformations consume logical order. Only x/direction
   // reflect the visual permutation; no source run or text string is reversed.
   const glyphs = raw.glyphs.map((_, index) => positions.get(index)!)
-  return { x: x + shift, y, width: Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker,
+  return { x: raw.embedded ? x : x + shift, y, width: raw.embedded ? width : Math.max(2, cursor - x - shift), height: lineHeight, glyphLineHeight: raw.fontHeight, target, start: raw.start, end: raw.end, baseline, glyphs, page, marker,
+    ...(raw.embedded ? { embedded: true as const } : {}),
     direction: (raw.bidiBaseLevel ?? 0) % 2 ? 'rtl' : 'ltr',
     ...(raw.tabBars?.length ? { tabBars: raw.tabBars.map(position => x + position) } : {}) }
 }

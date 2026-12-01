@@ -22,8 +22,8 @@ import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-obj
 import type { SheetShapePlacement } from '../../domain/sheet-shapes'
 import { collapsedSelection, selectionCollapsed } from '../document/model/document-model'
 import { documentPointAtClampedBodyOffset } from '../document/services/document-block-insertion'
-import { canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
+import { historyDefaultWorksheetId } from '../history/office-history-access'
 
 export interface OfficeServerPluginOptions extends OfficeServerClientOptions {
   journal?: SyncJournal
@@ -51,7 +51,7 @@ export type OfficeEmbeddedView = Disposable & {
   parentId: string
   embedding: OfficeServerEmbedding
   active: Readonly<Ref<boolean>>
-} & ({ mode: 'reference'; studio: OfficeStudio; plugin: OfficeServerPlugin; kind: 'workbook' | 'document' }
+} & ({ mode: 'reference'; studio: OfficeStudio; plugin?: OfficeServerPlugin; kind: 'workbook' | 'document'; save?: () => Promise<void> }
   | { mode: 'snapshot'; model: WorkbookModel | DocumentModel; revision: number })
 const runtimeOwners = new WeakMap<OfficeStudio, Map<string, OfficeServerPlugin>>()
 function serverEvent(entry: SyncValue): SyncRecord | undefined {
@@ -201,6 +201,7 @@ export class OfficeServerPlugin implements Disposable {
         authorizationValid = false
         if (session && this.units.get(unitId)?.session === session) this.state.blockedViews[unitId] = true
         this.closeEmbeddings(unitId)
+        this.studio.notifyContentReadPermissionChanged(unitId)
       }
       const acceptPolicy = (latest: OfficeServerPolicy): void => {
         assertCurrent()
@@ -213,6 +214,7 @@ export class OfficeServerPlugin implements Disposable {
         const binding = this.units.get(unitId)
         if (binding) binding.policy = latest
         this.state.setPolicy(latest)
+        this.studio.notifyContentReadPermissionChanged(unitId)
         this.updatePresence(unitId)
         this.notify(() => this.options.onPolicy?.(latest))
       }
@@ -290,11 +292,15 @@ export class OfficeServerPlugin implements Disposable {
         assertSyncPolicyAction(policy, action)
       }
       const outputGuard = this.studio.registerOutputPermissionGuard(unitId, assertOutput, () => assertOutput('copy'))
+      const readGuard = this.studio.registerContentReadGuard(unitId, () => {
+        assertCurrent()
+        if (!authorizationValid || !policy.capabilities.view) throw new OfficeServerError('PERMISSION_DENIED', '后端登录或查看权限已失效。', 403)
+      })
       const presence = new OfficePresenceSession(this.client, unitId, userId, members => {
         if (this.units.get(unitId)?.presence === presence) this.state.presence[unitId] = members
       })
       this.units.set(unitId, { session, policy, presence, acceptPolicy,
-        release: () => { writeGuard.dispose(); outputGuard.dispose(); stopAdapter?.() } })
+        release: () => { writeGuard.dispose(); outputGuard.dispose(); readGuard.dispose(); stopAdapter?.() } })
       this.bound.add(unitId)
       this.updatePresence(unitId)
       this.state.setPolicy(policy); this.notify(() => this.options.onPolicy?.(policy))
@@ -497,11 +503,9 @@ export class OfficeServerPlugin implements Disposable {
     }
     const child = new OfficeStudio({ currentUserId: this.studio.currentUserId })
     const applyDisplayTarget = (model?: WorkbookModel) => {
-      if (!model?.id || !displayTarget) return
-      const sourceSheet = model.sheets.find(sheet => sheet.id === displayTarget.subUnitId)
-      if (sourceSheet && sourceSheet.visible !== false && canViewWorksheetProtection(sourceSheet, child.currentUserId)) {
-        child.setSelection(model.id, sourceSheet.id, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
-      }
+      if (!model?.id) return
+      const sheetId = historyDefaultWorksheetId(model, child.currentUserId, displayTarget?.subUnitId)
+      if (sheetId) child.setSelection(model.id, sheetId, { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 })
     }
     let plugin: OfficeServerPlugin | undefined
     let view: OfficeEmbeddedView | undefined

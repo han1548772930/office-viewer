@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::conditional_format_xml::{self as xml, Element};
+use crate::office_embed_source::{self, EmbeddedInteraction, EmbeddedSource, EmbeddedSourceMeta};
 
 pub const NAMESPACE: &str = "urn:office-studio:embed:1";
 pub const DOCX_RELATIONSHIP: &str = "urn:office-studio:relationships:embed-anchors:1";
@@ -30,6 +31,12 @@ pub struct EmbeddedAnchor {
     display_target: Option<DisplayTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<Snapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<EmbeddedSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interaction: Option<EmbeddedInteraction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_meta: Option<EmbeddedSourceMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,8 +59,7 @@ impl EmbeddedAnchor {
     }
 
     fn from_value(value: &Value) -> Result<Self, String> {
-        let anchor: Self =
-            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        let anchor = Self::deserialize(value).map_err(|error| error.to_string())?;
         anchor.validate()?;
         Ok(anchor)
     }
@@ -74,8 +80,15 @@ impl EmbeddedAnchor {
         {
             return Err("An Office embed has an invalid identity or version.".into());
         }
+        if let Some(source) = &self.source {
+            source.validate()?;
+        }
+        if let Some(meta) = &self.source_meta {
+            meta.validate()?;
+        }
         if let Some(snapshot) = &self.snapshot {
             let model = &snapshot.model;
+            office_embed_source::validate_json(model)?;
             let valid_kind = match model.get("kind").and_then(Value::as_str) {
                 Some("workbook") => model.get("sheets").is_some_and(Value::is_array),
                 Some("document") => {
@@ -132,17 +145,35 @@ impl EmbeddedAnchor {
             })
             .transpose()?
             .unwrap_or_default();
+        let source = self
+            .source
+            .as_ref()
+            .map(|value| json_element("source", value))
+            .transpose()?
+            .unwrap_or_default();
+        let meta = self
+            .source_meta
+            .as_ref()
+            .map(|value| json_element("sourceMeta", value))
+            .transpose()?
+            .unwrap_or_default();
+        let interaction = self.interaction.as_ref().map_or(String::new(), |value| {
+            format!(" interaction=\"{}\"", value.as_str())
+        });
         Ok(format!(
-            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}>{payload}</ov:anchor>"
+            "<ov:anchor xmlns:ov=\"{NAMESPACE}\"{marker} childId=\"{child}\" embeddingId=\"{embedding}\"{parent}{target}{interaction}>{source}{meta}{payload}</ov:anchor>"
         ))
     }
 
     /// Reads one namespaced anchor element from a package or DrawingML extension.
     pub fn from_element(element: &Element) -> Result<Self, String> {
-        if !element.is(NAMESPACE, "anchor") || element.children.len() > 1 {
+        if !element.is(NAMESPACE, "anchor")
+            || element.children.len() > 3
+            || !element.text.trim().is_empty()
+        {
             return Err("Unknown Office embed anchor element.".into());
         }
-        let anchor = Self {
+        let mut anchor = Self {
             version: 1,
             child_id: element
                 .attribute_ns("", "childId")
@@ -158,29 +189,35 @@ impl EmbeddedAnchor {
                     sub_unit_id: sub_unit_id.to_owned(),
                 }
             }),
-            snapshot: element
-                .children
-                .first()
-                .map(|child| {
-                    if !child.is(NAMESPACE, "snapshot")
-                        || !child.children.is_empty()
-                        || child.text.len() > SNAPSHOT_BYTES.div_ceil(3) * 4
-                    {
-                        return Err("Invalid embedded snapshot XML.".to_owned());
-                    }
-                    let revision = child
-                        .attribute_ns("", "revision")
-                        .ok_or("Missing snapshot revision")?
-                        .parse()
-                        .map_err(|_| "Invalid snapshot revision")?;
-                    let data = STANDARD
-                        .decode(&child.text)
-                        .map_err(|error| error.to_string())?;
-                    let model = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
-                    Ok(Snapshot { revision, model })
-                })
-                .transpose()?,
+            snapshot: None,
+            source: None,
+            source_meta: None,
+            interaction: match element.attribute_ns("", "interaction") {
+                None => None,
+                Some("readonly") => Some(EmbeddedInteraction::Readonly),
+                Some("interactive") => Some(EmbeddedInteraction::Interactive),
+                Some(_) => return Err("Invalid embedded interaction policy.".into()),
+            },
         };
+        for child in &element.children {
+            if child.is(NAMESPACE, "snapshot") && anchor.snapshot.is_none() {
+                let revision = child
+                    .attribute_ns("", "revision")
+                    .ok_or("Missing snapshot revision")?
+                    .parse()
+                    .map_err(|_| "Invalid snapshot revision")?;
+                anchor.snapshot = Some(Snapshot {
+                    revision,
+                    model: read_json_element(child)?,
+                });
+            } else if child.is(NAMESPACE, "source") && anchor.source.is_none() {
+                anchor.source = Some(read_json_element(child)?);
+            } else if child.is(NAMESPACE, "sourceMeta") && anchor.source_meta.is_none() {
+                anchor.source_meta = Some(read_json_element(child)?);
+            } else {
+                return Err("Unknown or duplicate embedded anchor payload.".into());
+            }
+        }
         anchor.validate()?;
         Ok(anchor)
     }
@@ -189,6 +226,9 @@ impl EmbeddedAnchor {
     pub fn worksheet_payload(&self) -> Result<Vec<u8>, String> {
         let mut anchor = self.clone();
         anchor.snapshot = None;
+        anchor.source = None;
+        anchor.source_meta = None;
+        anchor.interaction = None;
         serde_json::to_vec(&anchor).map_err(|error| error.to_string())
     }
 
@@ -201,4 +241,22 @@ impl EmbeddedAnchor {
     pub fn embedding_id(&self) -> &str {
         &self.embedding_id
     }
+}
+
+fn json_element<T: Serialize>(name: &str, value: &T) -> Result<String, String> {
+    let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+    Ok(format!("<ov:{name}>{}</ov:{name}>", STANDARD.encode(data)))
+}
+
+fn read_json_element<T: serde::de::DeserializeOwned>(element: &Element) -> Result<T, String> {
+    if !element.children.is_empty() || element.text.len() > SNAPSHOT_BYTES.div_ceil(3) * 4 {
+        return Err("Invalid embedded JSON XML payload.".into());
+    }
+    let data = STANDARD
+        .decode(&element.text)
+        .map_err(|error| error.to_string())?;
+    if data.len() > SNAPSHOT_BYTES {
+        return Err("Embedded JSON XML exceeds its byte budget.".into());
+    }
+    serde_json::from_slice(&data).map_err(|error| error.to_string())
 }

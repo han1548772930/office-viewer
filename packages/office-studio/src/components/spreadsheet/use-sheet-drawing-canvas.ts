@@ -5,6 +5,7 @@ import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsh
 import { drawingDescendants, drawingGraph, drawingGroupFrame, drawingRefKey, planDrawingGroup, planDrawingSelectionTransform, planDrawingUngroup,
   SHEET_DRAWING_GROUP_COMMAND_IDS, sheetDrawingMoveDirectionForKey, type SheetDrawingScene, type SheetDrawingTransaction } from '../../features/drawing-groups/index.ts'
 import { drawingGroupFrameDelta } from '../../features/drawing-groups/drawing-group-geometry.ts'
+import { drawingResizeHandleAllowed } from '../../features/drawing-groups/drawing-transform-policy.ts'
 import { hitSheetDrawingFrame, pickSheetDrawing, sheetDrawingGestureFrame, sheetDrawingPaneLayouts, sheetDrawingWorldPoint,
   type SheetDrawingHandle, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 
@@ -76,6 +77,14 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   })
   const transformable = computed(() => editable.value && !!graph.value && drawingDescendants(graph.value, selection.value).every(ref =>
     ref.kind === 'group' || graph.value!.objects.get(drawingRefKey(ref))?.transformable !== false))
+  const selectedObjects = computed(() => graph.value ? drawingDescendants(graph.value, selection.value).flatMap(ref => {
+    const object = graph.value!.objects.get(drawingRefKey(ref)); return object ? [object] : []
+  }) : [])
+  const allowedHandle = (handle: SheetDrawingHandle) => drawingResizeHandleAllowed(selectedObjects.value, handle)
+  const hitControls = (position: { x: number; y: number }) => {
+    const hit = hitSheetDrawingFrame(layouts.value, position, transformable.value)
+    return hit?.handle && !allowedHandle(hit.handle) ? undefined : hit
+  }
   const layouts = computed(() => sharedControls.value && frame.value ? sheetDrawingPaneLayouts(context.geometry(), context.viewport(), gesture.value?.preview ?? frame.value) : [])
   const canGroup = computed(() => {
     const scene = context.scene()
@@ -94,7 +103,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     if (!transformable.value) return result
     result.push({ kind: 'line', x1: layout.handles.n.x, y1: layout.handles.n.y, x2: layout.handles.rotate.x, y2: layout.handles.rotate.y,
       color: context.color(), width: 1, clip: layout.clip })
-    for (const point of Object.values(layout.handles)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6,
+    for (const [handle, point] of Object.entries(layout.handles)) if (allowedHandle(handle as SheetDrawingHandle)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6,
       fill: context.background(), stroke: context.color(), strokeWidth: 1, clip: layout.clip })
     return result
   }))
@@ -126,7 +135,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     let hit = pick(position)
     if (!hit && editingGroupId.value) { editingGroupId.value = undefined; hit = pick(position) }
     const additive = event.shiftKey || event.ctrlKey || event.metaKey,
-      control = sharedControls.value ? hitSheetDrawingFrame(layouts.value, position, transformable.value) : undefined
+      control = sharedControls.value ? hitControls(position) : undefined
     if (control?.handle && event.button === 0) return start(control.layout, control.handle)
     if (!hit) {
       if (control && selection.value.some(ref => ref.kind === 'group') && !additive && event.button === 0) return start(control.layout)
@@ -149,7 +158,8 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
       error.value = ''
       gesture.value = { scene, signature: JSON.stringify(scene), selection: selection.value.map(ref => ({ ...ref })), frame: before, preview: before,
         start: sheetDrawingWorldPoint(context.viewport(), position, pane), pane, viewport: { ...context.viewport() }, handle,
-        pointerId: event.pointerId, revision: context.revision(), userId: context.userId(), keepRatio: context.keepRatio?.() }
+        pointerId: event.pointerId, revision: context.revision(), userId: context.userId(),
+        keepRatio: context.keepRatio?.() || selectedObjects.value.some(object => object.resizeBehavior === 'aspect-ratio') }
       event.preventDefault(); event.stopPropagation(); context.focus(); context.capture(event.pointerId); context.render(); return true
     }
   }
@@ -226,6 +236,6 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   onUnmounted(() => { disposed = true; active = false; cancel() })
   return { commands, selection, sharedControls, editable, transformable, canGroup, canUngroup, menuPosition, previewGeometry, error, editingGroupId,
     hasGesture: () => !!gesture.value,
-    hasControlAt: (position: { x: number; y: number }) => Boolean(hitSheetDrawingFrame(layouts.value, position, transformable.value)?.handle),
+    hasControlAt: (position: { x: number; y: number }) => Boolean(hitControls(position)?.handle),
     pick, begin, move, end, cancel, selectAt, enterGroup, keydown, run }
 }

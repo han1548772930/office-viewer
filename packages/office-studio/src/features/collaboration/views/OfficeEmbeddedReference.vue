@@ -13,8 +13,10 @@ const props = defineProps<{ view: Extract<OfficeEmbeddedView, { mode: 'reference
 const { studio, plugin } = props.view
 const childId = props.view.embedding.childId
 const editor = studio.editor
-const policy = computed(() => plugin.state.policies[childId])
-const connection = computed(() => plugin.state.connections[childId])
+const policy = computed(() => plugin?.state.policies[childId])
+const connection = computed(() => plugin?.state.connections[childId])
+const canView = computed(() => plugin ? policy.value?.capabilities.view === true : props.view.active.value)
+const canSave = computed(() => props.view.active.value && (plugin ? policy.value?.capabilities.edit === true : !!props.view.save))
 const workbook = computed(() => props.view.kind === 'workbook' ? studio.getWorkbookModel(childId) : undefined)
 const workbookView = computed(() => workbook.value ? toExcelWorkbookView(workbook.value) : undefined)
 const document = computed(() => props.view.kind === 'document' ? studio.getDocumentModel(childId) : undefined)
@@ -35,7 +37,7 @@ async function save(): Promise<void> {
   if (saving.value) return
   saving.value = true
   error.value = ''
-  try { await plugin.flush(childId) }
+  try { if (plugin) await plugin.flush(childId); else await props.view.save?.() }
   catch (reason) { error.value = reason instanceof Error ? reason.message : '子文档同步失败。' }
   finally { saving.value = false }
 }
@@ -43,7 +45,7 @@ function keydown(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
   if (event.key.toLowerCase() === 's') {
     event.preventDefault()
-    if (policy.value?.capabilities.edit) void save()
+    if (canSave.value) void save()
   }
 }
 </script>
@@ -51,12 +53,13 @@ function keydown(event: KeyboardEvent): void {
 <template>
   <div class="embedded-office" data-office-embedded-editor @keydown="keydown">
     <Space wrap class="embedded-controls">
-      <Tag>已确认版本 {{ connection?.serverRevision ?? 0 }}</Tag>
+      <Tag v-if="plugin">已确认版本 {{ connection?.serverRevision ?? 0 }}</Tag>
+      <Tag v-else>{{ studio.isReadOnly ? '只读引用' : editor.history.isDirty(childId) ? '子文档有未保存修改' : '本地引用' }}</Tag>
       <Tag v-if="connection?.pendingCount">待同步 {{ connection.pendingCount }} 项</Tag>
-      <Button size="small" :loading="saving" :disabled="policy?.capabilities.edit !== true" @click="save">同步子文档</Button>
+      <Button size="small" :loading="saving" :disabled="!canSave" @click="save">{{ plugin ? '同步子文档' : '保存子文档副本' }}</Button>
     </Space>
     <Alert v-if="error || connection?.error" type="error" show-icon :message="error || connection?.error?.message" />
-    <template v-if="policy?.capabilities.view && !viewBlocked">
+    <template v-if="canView && !viewBlocked">
       <ExcelWorkbench v-if="workbookView" class="embedded-workbench" :model-value="workbookView" :studio="studio"
         :remote-presence="cursors" :can-undo="editor.canUndo" :can-redo="editor.canRedo"
         @update:model-value="editor.replaceWorkbookFromView($event, studio.regionalSettings.region.value)"
@@ -64,7 +67,7 @@ function keydown(event: KeyboardEvent): void {
       <DocumentWorkbench v-else-if="document && documentApi" class="embedded-workbench" :model-value="document" :document-api="documentApi" :studio="studio"
         :permission-user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId"
         :remote-presence="cursors" :can-undo="editor.canUndo" :can-redo="editor.canRedo"
-        @update:model-value="documentChanged" @undo="history('undo')" @redo="history('redo')" />
+        @update:model-value="documentChanged" @undo="history('undo')" @redo="history('redo')" @save="save" />
     </template>
     <Alert v-else type="warning" show-icon message="当前账户无法查看此来源文档。" />
   </div>

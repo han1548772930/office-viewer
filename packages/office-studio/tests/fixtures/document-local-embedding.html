@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Local Docs embedding acceptance</title>
+<style>
+body{margin:0}#app{height:100vh}.fixture-stage{display:grid;grid-template-columns:minmax(0,1fr) 820px;height:100%}
+.fixture-host,.fixture-author{height:100%;min-width:0;min-height:0;overflow:hidden}.fixture-author{border-inline-start:1px solid #ddd}
+.fixture-host>.excel-workbench,.fixture-author>.document-workbench{height:100%}
+</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { computed, createApp, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument, FOffice } from '/packages/office-studio/src/api/facade'
+import { FEmbedHostSurface } from '/packages/office-studio/src/domain/office-embed'
+import { createBlankDocument, createBlankWorkbook } from '/packages/office-studio/src/domain/model'
+import { readOfficeEmbeddedSheetDrawing } from '/packages/office-studio/src/domain/office-embedded-anchor'
+import { createParagraph, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { createDocumentThreadComment } from '/packages/office-studio/src/features/document/comments/thread-comments'
+import { readOfficeEmbedResource, writeOfficeEmbedResource } from '/packages/office-studio/src/features/embedding/office-embed-model'
+import { updateOfficeEmbedAnchor } from '/packages/office-studio/src/features/embedding/office-embed-host'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
+import { createOfficeI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+
+const query = new URLSearchParams(location.search), runId = crypto.randomUUID()
+const ids = { host: 'local-host-' + runId, child: 'local-doc-' + runId, embed: 'local-embed-' + runId,
+  shape: 'doc-source-shape', body: 'child-body', tail: 'child-tail' }
+const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+const studio = shallowRef(), office = shallowRef(), documentApi = shallowRef(), embed = shallowRef()
+const authorWorkbench = ref(), active = ref(true), dark = ref(false), mounted = ref(false)
+const hostModel = computed(() => studio.value?.getWorkbookModel(ids.host))
+const hostView = computed(() => hostModel.value && toExcelWorkbookView(hostModel.value))
+const authorModel = computed(() => studio.value?.getDocumentModel(ids.child))
+const observations = [], copies = [], notices = [], events = [], paints = { child: 0, author: 0 }
+let rememberedView
+
+function childWorkbench() {
+  const input = document.querySelector('[data-sheet-embedding] .sheet-embedding-runtime .document-workbench textarea.document-input-bridge')
+  let component = input?.__vueParentComponent
+  while (component && !component.props.documentApi) component = component.parent
+  return component
+}
+function childView() {
+  const tab = document.querySelector('[data-sheet-embedding] .office-embedded-tab')
+  let component = tab?.__vueParentComponent
+  while (component && !component.exposed?.view && !component.setupState?.view) component = component.parent
+  return component?.exposed?.view?.value ?? component?.setupState?.view
+}
+function remember() {
+  const view = childView()
+  if (view && !observations.includes(view)) observations.push(view)
+  if (view) rememberedView = view
+  return view
+}
+const history = id => ({ undo: studio.value.editor.history.units[id]?.undo.length ?? 0,
+  redo: studio.value.editor.history.units[id]?.redo.length ?? 0 })
+const childText = () => runText(authorModel.value.blocks[0].runs)
+function state() {
+  const view = remember(), owner = childWorkbench()
+  const canvas = owner?.proxy.$refs.canvasRef?.$
+  const input = document.querySelector('[data-sheet-embedding] .sheet-embedding-runtime textarea.document-input-bridge')
+  return { active: view?.active.value === true, identity: view ? observations.indexOf(view) + 1 : 0,
+    closed: rememberedView?.studio.isDisposed === true, ownerDisposed: studio.value.isDisposed,
+    readonly: view?.studio.isReadOnly, authorReadonly: studio.value.isReadOnly,
+    sameAuthority: view?.studio.authority === studio.value,
+    sameModel: view?.studio.getDocumentModel(ids.child) === studio.value.getDocumentModel(ids.child),
+    sameHistoryUnits: view?.studio.editor.history.units === studio.value.editor.history.units,
+    childUnitId: view?.embedding.childId, plugin: !!view?.plugin, bodyReadonly: owner?.setupState?.permissionContext?.readOnly,
+    canvasReadonly: canvas?.setupState?.readOnly, canvasPermission: copy(canvas?.props.permissionContext),
+    inputReadonly: input?.readOnly, inputComponentReadonly: input?.__vueParentComponent?.props.readOnly,
+    descriptorMode: readOfficeEmbedResource(hostModel.value).embeds[ids.embed]?.mode,
+    parentHistory: history(ids.host), childHistory: history(ids.child), paints: copy(paints), events: copy(events) }
+}
+function layout(owner = 'child') {
+  return (owner === 'child' ? childWorkbench()?.proxy : authorWorkbench.value)?.$refs.canvasRef?.getLayout()
+}
+function canvasReady(owner = 'child') {
+  const element = document.querySelector((owner === 'child' ? '[data-sheet-embedding] .sheet-embedding-runtime' : '[data-author-view]') + ' .document-scroll')
+  return !!element?.clientWidth && !!element?.clientHeight
+    && !!layout(owner)?.lines.find(line => line.target.blockId === ids.body && line.glyphs.length)
+}
+function canvasPoint(owner = 'child', caret = 1) {
+  const component = owner === 'child' ? childWorkbench() : authorWorkbench.value?.$
+  const element = document.querySelector((owner === 'child' ? '[data-sheet-embedding] .sheet-embedding-runtime' : '[data-author-view]') + ' .document-scroll')
+  const value = layout(owner), line = value?.lines.find(line => line.target.blockId === ids.body && line.glyphs.length)
+  const glyph = line?.glyphs.find(glyph => glyph.end === caret)
+  if (!glyph || !element) throw new Error('The requested Docs caret is not laid out')
+  const scale = component.props.documentApi.getZoomRatio()
+  const viewport = { width: element.clientWidth, height: element.clientHeight, scrollLeft: element.scrollLeft,
+    scrollTop: element.scrollTop, zoom: scale * 100 }, offset = sceneOffset(value, viewport)
+  const marker = document.createElement('span')
+  Object.assign(marker.style, { position: 'absolute', width: '0', height: '0', padding: '0', margin: '0', border: '0',
+    visibility: 'hidden', pointerEvents: 'none', left: (offset.x + (glyph.x + glyph.width * 0.8) * scale) + 'px',
+    top: (offset.y + (line.y + line.height / 2) * scale) + 'px' })
+  element.parentElement.append(marker)
+  try { const point = marker.getBoundingClientRect(); return { x: point.x, y: point.y } }
+  finally { marker.remove() }
+}
+function invokeRibbon(id) { childWorkbench().setupState.onRibbonExecute(id) }
+async function setMode(mode) {
+  if (!['readonly', 'interactive'].includes(mode)) throw new Error('Invalid fixture mode')
+  studio.value.commitWorkbook(ids.host, 'Change embedded interaction', draft => {
+    const resource = readOfficeEmbedResource(draft), descriptor = resource.embeds[ids.embed]
+    updateOfficeEmbedAnchor(studio.value, draft, descriptor, anchor => ({ ...anchor, interaction: mode }))
+    resource.embeds[ids.embed] = { ...descriptor, mode, updatedAt: Date.now() }
+    writeOfficeEmbedResource(draft, resource)
+  }, false)
+  await nextTick()
+}
+function tryWrites() {
+  const view = remember(), scoped = view.studio, facade = childWorkbench().props.documentApi
+  const operations = [
+    ['text', () => facade.insertText(5, 'FORBIDDEN')],
+    ['model', () => scoped.commitDocument(ids.child, 'Forbidden title', draft => { draft.name = 'FORBIDDEN' })],
+    ['permissions', () => facade.setPermissionRules([{ id: 'forbidden-rule', scope: 'document', action: 'copy', effect: 'deny', userIds: ['fixture-owner'] }])],
+    ['undo', () => facade.undo()],
+    ['redo', () => facade.redo()],
+  ]
+  return operations.map(([name, operation]) => {
+    try { return { name, rejected: operation() === false } }
+    catch (error) { return { name, rejected: true, error: error.message } }
+  })
+}
+function tryCommentWrites() {
+  const owner = childWorkbench().setupState
+  owner.replyToComment(ids.comment, 'FORBIDDEN')
+  owner.editComment(ids.comment, ids.message, 'FORBIDDEN')
+  owner.resolveComment(ids.comment, true)
+  owner.removeComment(ids.comment)
+  owner.savePermissionRules([{ id: 'forbidden-ui-rule', scope: 'document', action: 'copy', effect: 'deny', userIds: ['fixture-owner'] }])
+}
+async function boot() {
+  studio.value = new OfficeStudio({ currentUserId: 'fixture-owner', permissionAdminUserId: 'fixture-owner' })
+  studio.value.events.addEvent('ContentChanged', event => events.push({ unitId: event.unitId, kind: event.kind }))
+  office.value = FOffice.newAPI(studio.value)
+  const child = createBlankDocument(); child.id = ids.child; child.name = 'Local source Docs'
+  child.page = { width: 760, height: 1050, marginTop: 60, marginBottom: 60, marginLeft: 48, marginRight: 48 }
+  child.blocks = [{ ...createParagraph('Child text'), id: ids.body }, { ...createParagraph('Child tail'), id: ids.tail }]
+  const comment = createDocumentThreadComment(child, { anchor: { blockId: ids.body, offset: 0 },
+    focus: { blockId: ids.body, offset: 5 } }, 'Existing comment', { documentId: ids.child, userId: 'fixture-owner', displayName: 'fixture-owner' })
+  ids.comment = comment.id; ids.message = comment.messages[0].id
+  studio.value.createDocument(child)
+  documentApi.value = new FDocument(studio.value, ids.child)
+  const host = createBlankWorkbook(); host.id = ids.host; host.name = 'Local Docs host'
+  studio.value.createWorkbook(host)
+  embed.value = office.value.createEmbed({ embedId: ids.embed, host: { unitId: ids.host, surface: FEmbedHostSurface.SheetFloating,
+    anchorId: ids.shape, context: { subUnitId: host.sheets[0].id, placement: { kind: '2', left: 24, top: 30, width: 940, height: 760 },
+      runtimeMountMode: 'always' } },
+    content: { unitType: 1, ref: { file: { kind: 'self' }, unit: { selector: ids.child, type: 'doc' } } },
+    interaction: query.get('interaction') === 'interactive' ? 'interactive' : 'readonly' })
+  mounted.value = true; await nextTick()
+  return copy(ids)
+}
+document.addEventListener('office-canvas-rendered', event => {
+  if (!(event.target instanceof HTMLElement) || !event.target.matches('.document-canvas-viewport')) return
+  paints[event.target.closest('[data-author-view]') ? 'author' : 'child']++
+})
+window.documentLocalEmbeddingFixture = {
+  boot, ids, state, history, childText, canvasReady, canvasPoint, invokeRibbon, setMode, tryWrites, tryCommentWrites,
+  model: () => copy(authorModel.value), host: () => copy(hostModel.value), notices: () => [...notices],
+  descriptor: () => copy(office.value.getEmbed({ hostUnitId: ids.host, embedId: ids.embed })?.getDescriptor()),
+  anchor: () => copy(readOfficeEmbeddedSheetDrawing(hostModel.value.sheets[0].shapes.find(shape => shape.id === ids.shape).metadata)),
+  layoutText: () => layout()?.lines.filter(line => line.target.blockId === ids.body).map(line => line.glyphs.map(glyph => glyph.text).join('')).join(''),
+  pointDiagnostic: (x, y) => {
+    const target = document.elementFromPoint(x, y)
+    return { target: target?.outerHTML.slice(0, 300), focus: document.activeElement?.outerHTML.slice(0, 300),
+      authorLocation: copy(documentApi.value.getInputState()?.location), childLocation: copy(childWorkbench()?.props.documentApi.getInputState()?.location) }
+  },
+  selected: () => copy(childWorkbench()?.props.documentApi.getInputState()?.location),
+  select: (start = 0, end = 5) => childWorkbench().props.documentApi.setInputSelection({
+    anchor: { blockId: ids.body, offset: start }, focus: { blockId: ids.body, offset: end } }),
+  authorInsert: text => documentApi.value.insertText(10, text),
+  observeCopy: () => document.querySelector('[data-sheet-embedding] .sheet-embedding-runtime textarea.document-input-bridge').addEventListener('copy',
+    event => copies.push({ prevented: event.defaultPrevented, text: event.clipboardData?.getData('text/plain') })),
+  copies: () => copy(copies),
+  setCopyDenied: denied => documentApi.value.setPermissionRules(denied ? [{ id: 'copy-denial', scope: 'document', action: 'copy', effect: 'deny', userIds: ['fixture-owner'] }] : []),
+  setActive: value => active.value = value, setDark: value => dark.value = value,
+  remove: () => embed.value.remove(), undoHost: () => studio.value.undo('workbook', ids.host),
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+  default: () => mounted.value ? h('div', { class: 'fixture-stage' }, [
+    h('section', { class: 'fixture-host', 'data-host-view': '' }, [h(KeepAlive, null, { default: () => active.value ? h(ExcelWorkbench, {
+      modelValue: hostView.value, studio: studio.value, canUndo: studio.value.editor.canUndo, canRedo: studio.value.editor.canRedo,
+      'onUpdate:modelValue': value => studio.value.editor.replaceWorkbookFromView(value),
+      onUndo: () => studio.value.undo('workbook', ids.host), onRedo: () => studio.value.redo('workbook', ids.host),
+    }) : null })]),
+    h('section', { class: 'fixture-author', 'data-author-view': '' }, [h(DocumentWorkbench, {
+      ref: authorWorkbench, modelValue: authorModel.value, documentApi: documentApi.value, studio: studio.value, showHeader: true,
+      canUndo: !!history(ids.child).undo, canRedo: !!history(ids.child).redo,
+      'onUpdate:modelValue': value => studio.value.editor.replaceDocumentFromView(value), onNotify: message => notices.push(message),
+      onUndo: () => studio.value.undo('document', ids.child), onRedo: () => studio.value.redo('document', ids.child),
+    })]),
+  ]) : null,
+}) })
+app.use(createOfficeI18n()); app.mount('#app')
+window.addEventListener('beforeunload', () => { app.unmount(); studio.value?.dispose() }, { once: true })
+</script></body></html>

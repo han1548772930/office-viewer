@@ -1,0 +1,388 @@
+//! Native Word chart edits must keep foreign XML and bind current XLSX data.
+
+use std::io::{Cursor, Read};
+
+use serde_json::{Value, json};
+use zip::ZipArchive;
+
+use office_io_common::conditional_format_xml::{self as xml, Element};
+use office_io_common::document_custom_xml;
+use office_io_common::document_drawing_package;
+use office_io_common::sheet_shape;
+
+use super::super::Projection;
+
+fn author() -> Value {
+    json!({
+        "id":"word-chart", "type":"bar", "title":"Original title",
+        "data":{"fields":["Region","Amount"],"records":[["North",10],["South",20]]},
+        "categoryField":0, "valueFields":[1], "options":{},
+        "legend":{"visible":true,"position":"bottom"},
+        "geometry":{"width":300,"height":180,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},
+        "placement":{"anchor":{"paragraphId":"body","runId":"chart-run"},"wrappingStyle":"inline"}
+    })
+}
+
+fn projection(author: &Value) -> Projection {
+    super::super::projected_source(author).expect("fixture has a supported real chart")
+}
+
+fn source(projection: &Projection, baseline: &Value) -> Value {
+    let root = super::chart_index(&projection.package, &projection.graphic)
+        .expect("fixture has one root chart");
+    json!({
+        "version":1, "baseline":baseline, "graphicDataXml":projection.graphic.render(),
+        "package":projection.package,
+        "nativeChartXml":super::chart_xml(&projection.package.parts[root])
+            .expect("fixture chart XML is readable")
+    })
+}
+
+fn foreign_source() -> Value {
+    let baseline = author();
+    let mut native = projection(&baseline);
+    let root =
+        super::chart_index(&native.package, &native.graphic).expect("fixture has one root chart");
+    let mut chart =
+        xml::parse(&super::chart_xml(&native.package.parts[root]).expect("fixture chart XML"))
+            .expect("fixture XML parses");
+    chart.set_attr("vendorMark", "keep-root");
+    let series = chart
+        .children
+        .iter_mut()
+        .find(|node| node.name == "chart")
+        .and_then(|node| {
+            node.children
+                .iter_mut()
+                .find(|node| node.name == "plotArea")
+        })
+        .and_then(|node| {
+            node.children
+                .iter_mut()
+                .find(|node| node.name.ends_with("Chart"))
+        })
+        .and_then(|node| node.children.iter_mut().find(|node| node.name == "ser"))
+        .expect("fixture has a real chart series");
+    let paint = xml::parse(&format!(
+        "<c:spPr xmlns:c=\"{}\" xmlns:a=\"{}\"><a:gradFill rotWithShape=\"1\">\
+        <a:gsLst><a:gs pos=\"0\"><a:srgbClr val=\"112233\"/></a:gs>\
+        <a:gs pos=\"100000\"><a:srgbClr val=\"abcdef\"/></a:gs></a:gsLst>\
+        <a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill></c:spPr>",
+        super::super::CHART_NS,
+        sheet_shape::MAIN_NS,
+    ))
+    .expect("foreign gradient is valid DrawingML");
+    series.replace_children(|node| node.name == "spPr", vec![paint]);
+    let extension = xml::parse(&format!(
+        "<c:ext xmlns:c=\"{}\" uri=\"vendor-keep\"><vendor:settings \
+        xmlns:vendor=\"urn:word-chart-vendor\" xmlns:r=\"{}\" \
+        r:id=\"rIdVendor\" value=\"keep-extension\"/></c:ext>",
+        super::super::CHART_NS,
+        sheet_shape::REL_NS,
+    ))
+    .expect("foreign extension is valid XML");
+    if let Some(list) = chart.children.iter_mut().find(|node| node.name == "extLst") {
+        list.push(extension);
+    } else {
+        let mut list = Element::prefixed(super::super::CHART_NS, "c", "extLst");
+        list.push(extension);
+        chart.push(list);
+    }
+    native.package.parts[root].data_base64 =
+        document_custom_xml::encode_resource(chart.render().as_bytes());
+    native.package.parts[root]
+        .relationships
+        .push(document_drawing_package::Relationship {
+            id: "rIdVendor".into(),
+            kind: "urn:word-chart-vendor/resource".into(),
+            target: "/word/charts/vendor-style.xml".into(),
+            external: false,
+        });
+    native.package.parts.push(document_drawing_package::Part {
+        part_name: "word/charts/vendor-style.xml".into(),
+        content_type: "application/xml".into(),
+        data_base64: document_custom_xml::encode_resource(b"<vendor>original</vendor>"),
+        relationships: Vec::new(),
+    });
+    source(&native, &baseline)
+}
+
+fn root_xml(projection: &Projection) -> String {
+    let root = super::chart_index(&projection.package, &projection.graphic)
+        .expect("merged chart has one real root");
+    super::chart_xml(&projection.package.parts[root]).expect("merged chart XML")
+}
+
+fn workbook(projection: &Projection) -> Vec<u8> {
+    let root = super::chart_index(&projection.package, &projection.graphic)
+        .expect("merged chart has one root");
+    let chart = xml::parse(&root_xml(projection)).expect("merged chart is valid XML");
+    let id = chart
+        .children
+        .iter()
+        .find(|node| node.name == "externalData")
+        .and_then(|node| node.attribute_ns(sheet_shape::REL_NS, "id"))
+        .expect("merged chart has active workbook data");
+    let relation = projection.package.parts[root]
+        .relationships
+        .iter()
+        .find(|relation| relation.id == id)
+        .expect("active workbook relationship exists");
+    let target = document_custom_xml::resolve_target(
+        &projection.package.parts[root].part_name,
+        &relation.target,
+    )
+    .expect("active workbook has a valid OPC target");
+    let part = projection
+        .package
+        .parts
+        .iter()
+        .find(|part| part.part_name == target)
+        .expect("active workbook bytes exist");
+    document_drawing_package::decode(&part.data_base64).expect("workbook bytes decode")
+}
+
+fn zip_text(bytes: &[u8], name: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("actual Office ZIP");
+    let mut output = String::new();
+    archive
+        .by_name(name)
+        .expect("Office part exists")
+        .read_to_string(&mut output)
+        .expect("Office XML is UTF-8");
+    output
+}
+
+#[test]
+fn edited_title_keeps_foreign_gradient_extensions_and_dependency_bytes() {
+    let source = foreign_source();
+    let original: document_drawing_package::Package =
+        serde_json::from_value(source["package"].clone()).expect("original package");
+    let mut current = author();
+    current["title"] = json!("Edited title");
+    let edited = super::merge(&current, &source).expect("native title edit");
+    let xml = root_xml(&edited);
+    assert!(
+        xml.contains("Edited title"),
+        "current title must be visible to Word"
+    );
+    assert!(
+        !xml.contains("Original title"),
+        "retired title must not remain in the chart"
+    );
+    assert!(
+        xml.contains("gradFill"),
+        "a title edit must preserve native gradient paint"
+    );
+    assert!(xml.contains("112233"), "retain the original gradient stops");
+    assert!(
+        xml.contains("keep-extension"),
+        "retain unknown native extension content"
+    );
+    assert!(
+        xml.contains("keep-root"),
+        "retain unknown native root attributes"
+    );
+    for part in original
+        .parts
+        .iter()
+        .filter(|part| part.content_type != super::super::CHART_MIME)
+    {
+        let retained = edited
+            .package
+            .parts
+            .iter()
+            .find(|item| item.part_name == part.part_name)
+            .expect("every original non-chart dependency remains available");
+        assert_eq!(
+            retained.data_base64, part.data_base64,
+            "preserve original dependency bytes"
+        );
+        assert_eq!(retained.relationships.len(), part.relationships.len());
+    }
+}
+
+#[test]
+fn edited_data_updates_native_cache_and_the_active_real_workbook() {
+    let source = foreign_source();
+    let mut current = author();
+    current["data"]["records"][0][1] = json!(9876);
+    let edited = super::merge(&current, &source).expect("native data edit");
+    let chart = root_xml(&edited);
+    assert!(
+        chart.contains(">9876<"),
+        "Word's native numeric cache must have edited data"
+    );
+    assert!(
+        chart.contains("gradFill"),
+        "data edits must retain native series paint"
+    );
+    let cells = zip_text(&workbook(&edited), "xl/worksheets/sheet1.xml");
+    assert!(
+        cells.contains(">9876<"),
+        "the active externalData XLSX must own edited values"
+    );
+    edited
+        .package
+        .validate()
+        .expect("edited dependency graph stays complete");
+}
+
+#[test]
+fn untouched_replay_keeps_exact_native_package_and_chart_xml() {
+    let source = foreign_source();
+    let replayed = super::replay(&source).expect("valid unchanged source");
+    assert_eq!(
+        root_xml(&replayed),
+        source["nativeChartXml"].as_str().expect("native source")
+    );
+    assert_eq!(
+        serde_json::to_value(&replayed.package).expect("package JSON"),
+        source["package"]
+    );
+    assert!(
+        replayed.warnings.is_empty(),
+        "untouched replay does not invent projection warnings"
+    );
+}
+
+#[test]
+fn claimed_xml_must_match_the_actual_native_part_before_replay_or_edit() {
+    let mut source = foreign_source();
+    source["nativeChartXml"] = json!(
+        source["nativeChartXml"]
+            .as_str()
+            .expect("source XML")
+            .replace("keep-root", "forged-root")
+    );
+    assert!(
+        super::replay(&source).is_err(),
+        "unchanged author cannot bypass source verification"
+    );
+    let mut current = author();
+    current["title"] = json!("Edited");
+    assert!(
+        super::merge(&current, &source).is_err(),
+        "edited author cannot use unrelated XML"
+    );
+}
+
+#[test]
+fn graphical_reference_selects_its_relationship_instead_of_the_first_chart() {
+    let baseline = author();
+    let mut native = projection(&baseline);
+    let root = super::chart_index(&native.package, &native.graphic).expect("root chart");
+    let mut decoy = native.package.parts[root].clone();
+    decoy.part_name = "word/charts/decoy.xml".into();
+    let mut decoy_xml = xml::parse(&super::chart_xml(&decoy).expect("chart XML")).expect("XML");
+    decoy_xml.set_attr("marker", "wrong-first-chart");
+    decoy.data_base64 = document_custom_xml::encode_resource(decoy_xml.render().as_bytes());
+    native.package.parts.push(decoy);
+    native.package.relationships.insert(
+        0,
+        document_drawing_package::Relationship {
+            id: "rIdDecoy".into(),
+            kind: format!("{}/chart", sheet_shape::REL_NS),
+            target: "/word/charts/decoy.xml".into(),
+            external: false,
+        },
+    );
+    let source = source(&native, &baseline);
+    let mut current = baseline;
+    current["title"] = json!("Correct referenced chart");
+    let edited = super::merge(&current, &source).expect("edit referenced chart");
+    assert!(root_xml(&edited).contains("Correct referenced chart"));
+    assert!(!root_xml(&edited).contains("wrong-first-chart"));
+    let decoy = edited
+        .package
+        .parts
+        .iter()
+        .find(|part| part.part_name == "word/charts/decoy.xml")
+        .expect("unrelated chart remains retained");
+    assert!(
+        super::chart_xml(decoy)
+            .expect("decoy XML")
+            .contains("wrong-first-chart")
+    );
+}
+
+#[test]
+fn wrong_relationship_type_and_competing_chart_references_are_rejected() {
+    let mut source = foreign_source();
+    source["package"]["relationships"][0]["kind"] = json!(format!("{}/image", sheet_shape::REL_NS));
+    assert!(
+        super::replay(&source).is_err(),
+        "a chart must never resolve an image relationship"
+    );
+    let mut source = foreign_source();
+    source["graphicDataXml"] = json!(
+        source["graphicDataXml"]
+            .as_str()
+            .expect("graphic XML")
+            .replace(
+                "</a:graphicData>",
+                "<c:chart r:id=\"rIdDocumentChart\"/></a:graphicData>"
+            )
+    );
+    assert!(
+        super::replay(&source).is_err(),
+        "a single chart author must have one physical chart"
+    );
+}
+
+#[test]
+fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
+    let mut current = author();
+    current["title"] = json!("Actual Word edit");
+    current["data"]["records"][1][1] = json!(4321);
+    current["metadata"] = json!({"officeDocumentChartSource":foreign_source()});
+    let document = json!({
+        "kind":"document","id":"doc","name":"Native chart edit",
+        "page":{"width":816,"height":1056,"marginTop":72,"marginBottom":72,"marginLeft":72,"marginRight":72},
+        "blocks":[{"id":"body","type":"paragraph","style":{"align":"left","lineHeight":1.5},
+            "runs":[{"id":"chart-run","text":"\u{fffc}",
+                "metadata":{"chartAtom":{"version":1,"chartId":"word-chart","runId":"chart-run"}}}]}],
+        "charts":[current]
+    });
+    let (bytes, _) = crate::export_docx_bytes(&document.to_string()).expect("real DOCX export");
+    let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("DOCX is an OPC ZIP");
+    let names = (0..archive.len())
+        .map(|index| {
+            archive
+                .by_index(index)
+                .expect("ZIP entry")
+                .name()
+                .expect("entry name")
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    let mut found_chart = false;
+    let mut found_workbook = false;
+    for name in &names {
+        let mut part = archive.by_name(name).expect("ZIP part");
+        if name.ends_with(".xml") && name.contains("chart") && !name.contains("_rels") {
+            let mut text = String::new();
+            part.read_to_string(&mut text).expect("chart XML");
+            if text.contains("Actual Word edit") {
+                assert!(text.contains("keep-extension"));
+                assert!(text.contains("gradFill"));
+                found_chart = true;
+            }
+        }
+        if name.ends_with(".xlsx") {
+            let mut data = Vec::new();
+            part.read_to_end(&mut data).expect("embedded workbook");
+            if zip_text(&data, "xl/worksheets/sheet1.xml").contains(">4321<") {
+                found_workbook = true;
+            }
+        }
+    }
+    assert!(
+        found_chart,
+        "actual DOCX must contain the edited native chart with retained extensions"
+    );
+    assert!(
+        found_workbook,
+        "actual DOCX must contain an editable current data workbook"
+    );
+}

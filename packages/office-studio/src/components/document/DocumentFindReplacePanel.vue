@@ -18,6 +18,7 @@ const emit = defineEmits<{
 }>()
 const { token } = theme.useToken()
 const findInput = ref<{ focus: (options?: { preventScroll?: boolean }) => void }>()
+const replacementInput = ref<{ focus: (options?: { preventScroll?: boolean }) => void }>()
 const form = computed(() => ({ query: props.query, replacement: props.replacement, scope: props.scope,
   caseSensitive: props.caseSensitive, wholeWord: props.wholeWord, inSelection: props.inSelection }))
 const composingFields = new Set<string>()
@@ -53,7 +54,9 @@ function location(match: DocumentContentSearchMatch): string {
   if (host.kind === 'note') return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${host.noteId}`
   return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${{ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' }[host.decoration]}`
 }
-function focus() { void nextTick(() => findInput.value?.focus({ preventScroll: true })) }
+function focus(field: 'query' | 'replacement' = 'query') {
+  void nextTick(() => (field === 'replacement' ? replacementInput.value : findInput.value)?.focus({ preventScroll: true }))
+}
 onUnmounted(() => { composingFields.clear(); emit('composing', false) })
 defineExpose({ focus })
 </script>
@@ -79,7 +82,7 @@ defineExpose({ focus })
     </div>
     <div class="replace-row">
       <FormItem name="replacement" :label="label('replace-placeholder', 'Replace with')" :colon="false" class="search-text-field">
-        <Input :value="replacement" data-document-replace-input variant="borderless" :disabled="disabled" :placeholder="label('replace-placeholder', 'Replace with')" :aria-label="label('replace-placeholder', 'Replace with')"
+        <Input ref="replacementInput" :value="replacement" data-document-replace-input variant="borderless" :disabled="disabled" :placeholder="label('replace-placeholder', 'Replace with')" :aria-label="label('replace-placeholder', 'Replace with')"
           @update:value="emit('update:replacement', $event)" @press-enter="enter($event, true)" @compositionstart="setComposing('replacement', true)" @compositionend="setComposing('replacement', false)" />
       </FormItem>
       <Button size="small" :disabled="disabled || busy || composing || !canReplaceCurrent" @click="emit('replace')">{{ label('replace', 'Replace') }}</Button>

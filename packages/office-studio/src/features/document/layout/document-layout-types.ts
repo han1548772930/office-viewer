@@ -45,6 +45,8 @@ export interface DocumentTextLayoutDisplay {
 }
 export interface LayoutGlyph extends LayoutRect { text: string; offset: number; end: number; run: DocumentRun; font: string; naturalWidth?: number; bidiLevel?: number; bidiBaseLevel?: number; direction?: 'ltr' | 'rtl'; shaped?: DocumentShapedCluster; latex?: LatexLayout; latexError?: { message: string; offset: number }; shapeAtom?: DocumentShapeGlyph; chartAtom?:DocumentChartGlyph; imageAtom?: { imageId: string; image: DocumentImage; box: DocumentImageBox;group?:DocumentShapeLayoutGroup;origin?:{dx:number;dy:number} }; tab?: LayoutTabGlyph; note?: LayoutNoteGlyphAddress }
 export interface LayoutLine extends LayoutRect, Partial<LayoutFlowLocation> {
+  /** One child viewport occupies this full flow rectangle; source text stays in the host model. */
+  embedded?: true
   host?: DocumentAuxiliaryBlockHost
   rowKey?: string; fragmentIndex?: number; fragmentCount?: number
   target: TextTarget; start: number; end: number; baseline: number; glyphLineHeight?: number; glyphs: LayoutGlyph[]; page: number

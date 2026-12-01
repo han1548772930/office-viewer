@@ -63,11 +63,17 @@ export function normalizeDrawingObjects(sheetId: string, values: readonly SheetD
     if (raw.revision !== undefined && (typeof raw.revision !== 'number' || !Number.isSafeInteger(raw.revision) || raw.revision < 0)) {
       throw new SheetDrawingError('invalid-input', 'Invalid drawing object revision.', ref)
     }
+    if (raw.resizeBehavior !== undefined && !['free', 'aspect-ratio', 'height-auto', 'disabled'].includes(String(raw.resizeBehavior))
+      || raw.aspectRatio !== undefined && (typeof raw.aspectRatio !== 'number' || !Number.isFinite(raw.aspectRatio) || raw.aspectRatio <= 0)) {
+      throw new SheetDrawingError('invalid-input', 'Invalid drawing resize policy.', ref)
+    }
     return { ref, sheetId, geometry: normalizeDrawingGeometry(raw.geometry), ...readProperties(raw),
       ...(raw.revision === undefined ? {} : { revision: raw.revision as number }),
       ...(raw.editable === undefined ? {} : { editable: raw.editable as boolean }),
       ...(raw.groupable === undefined ? {} : { groupable: raw.groupable as boolean }),
       ...(raw.transformable === undefined ? {} : { transformable: raw.transformable as boolean }),
+      ...(raw.resizeBehavior === undefined ? {} : { resizeBehavior: raw.resizeBehavior as SheetDrawingObject['resizeBehavior'] }),
+      ...(raw.aspectRatio === undefined ? {} : { aspectRatio: raw.aspectRatio as number }),
       ...(raw.available === undefined ? {} : { available: raw.available as boolean }),
       ...(raw.constrainMovement === undefined ? {} : { constrainMovement: raw.constrainMovement as boolean }),
     }

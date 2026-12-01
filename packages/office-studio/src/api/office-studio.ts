@@ -1,4 +1,7 @@
 import { createPinia } from 'pinia'
+import { createOfficeStudioContext, type OfficeStudioContextOptions } from './office-studio-context'
+import { registerOfficeEmbedCommands } from '../features/embedding/office-embed-commands'
+import { officeEmbedRuntimeFor, type OfficeEmbedResourceRefUnitProviderRegistration } from '../features/embedding/office-embed-runtime'
 import { prepareDocumentSnapshotInput, type DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import type { Pinia } from 'pinia'
 import { shallowReactive, shallowRef, watch } from 'vue'
@@ -257,6 +260,7 @@ import { prepareDocumentCustomXmlCandidate } from '../features/document/services
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
 
 export interface OfficeStudioOptions {
+  embedding?: { resourceRefUnitProviderRegistrations?: readonly OfficeEmbedResourceRefUnitProviderRegistration[] }
   /** Host-authorized output capabilities for this studio's current user. */
   workbookOutputPermissions?: Record<string, Partial<WorkbookOutputPermissions>>
   /** Shared Sheets/Docs layer; fixed plugin user/text/image startup precedence. */
@@ -353,8 +357,8 @@ export class OfficeStudio {
   private readonly bindServerIdentityOnFirstLogin: boolean
   private readonly authenticatedUserId = shallowRef<string>()
   readonly sheetTextMeasure: SheetTextMeasure
-  private readonly workbooks = new Map<string, WorkbookModel>()
-  private readonly documents = new Map<string, DocumentModel>()
+  private readonly workbooks = shallowReactive(new Map<string, WorkbookModel>())
+  private readonly documents = shallowReactive(new Map<string, DocumentModel>())
   private readonly commands = new Map<string, OfficeCommandHandler<never, unknown>>()
   private readonly asynchronousCommands = new Set<string>()
   private readonly workbenchUiOwners = new Map<string, WorkbenchUiOperationHandler>()
@@ -364,7 +368,7 @@ export class OfficeStudio {
   private _activeDocumentId: string
   private disposed = false
   private _workbenchNavigationGeneration = 0
-  private readonly workbookRevisions = new Map<string, number>()
+  private readonly workbookRevisions = shallowReactive(new Map<string, number>())
   private readonly documentRevisions = shallowReactive(new Map<string, number>())
   private documentInputCommandDepth = 0
   private readonly documentFieldCacheAdapters = new Map<string, DocumentFieldCacheAdapter>()
@@ -391,6 +395,7 @@ export class OfficeStudio {
   private readonly pendingDocumentInputPublications = new Set<string>()
   private readonly contentWriteGuards = new Map<string, Set<(candidate?: WorkbookModel | DocumentModel) => void>>()
   private readonly outputPermissionGuards = new Map<string, Set<(action: 'export' | 'print' | 'copy') => void>>()
+  private readonly contentReadGuards = new Map<string, Set<() => void>>()
   private readonly contentPublications = new Map<string, 'workbook' | 'document'>()
   private contentPublicationScheduled = false
   private publishedSheetSelection: { unitId: string; sheetId: string; selection: ApiSheetSelection | null } | undefined
@@ -472,6 +477,7 @@ export class OfficeStudio {
           normalizeSheetSelection([{ startRow: 0, startCol: 0, endRow: 0, endCol: 0 }], initialSheet)))
     }
     this.registerBuiltinCommands()
+    for (const registration of options.embedding?.resourceRefUnitProviderRegistrations ?? []) officeEmbedRuntimeFor(this).registerUnitProvider(registration)
     const functionSubscription = this.formulaFunctions.onChanged(() => {
       for (const id of [...this.workbooks.keys()]) {
         if (this.disposed) break
@@ -559,6 +565,30 @@ export class OfficeStudio {
   get activeDocumentId(): string { return this._activeDocumentId }
   get workbenchNavigationGeneration(): number { return this._workbenchNavigationGeneration }
   get isDisposed(): boolean { return this.disposed }
+  get isReadOnly(): boolean { return false }
+  /** Computation, persisted models and history callbacks have this single owner. */
+  get authority(): OfficeStudio { return this }
+  /** UI context stores are separate; runtime feature stores use `pinia`. */
+  get workbenchPinia(): Pinia { return this.pinia }
+  createWorkbenchContext(unitId: string, options: OfficeStudioContextOptions = {}): OfficeStudio {
+    this.assertAlive()
+    const kind = this.getWorkbookModel(unitId) ? 'workbook' : this.getDocumentModel(unitId) ? 'document' : undefined
+    if (!kind) throw new Error('子工作台文档尚未加载。')
+    return createOfficeStudioContext(this.authority, kind, unitId, {
+      initialize: context => context.registerBuiltinCommands(),
+      settled: context => {
+        const ids = [...context.pendingDocumentInputPublications]
+        context.pendingDocumentInputPublications.clear()
+        for (const id of ids) if (context.getDocumentModel(id)) context.publishDocumentInputState(id)
+        if (context.pendingSheetSelection) {
+          context.pendingSheetSelection = undefined
+          const workbook = context.getWorkbookModel(context.activeWorkbookId)
+          if (workbook && context.editor.state.activeKind === 'workbook') context.publishSheetSelection(workbook.id!, workbook.activeSheetId)
+        }
+      },
+      release: context => context.disposeWorkbenchContextEditors(),
+    }, options)
+  }
   get currentUserId(): string { return this.authenticatedUserId.value ?? this.localUserId }
   get permissionAdminUserId(): string { return this.localPermissionAdminUserId ?? this.currentUserId }
   get needsServerIdentity(): boolean { return this.bindServerIdentityOnFirstLogin && !this.authenticatedUserId.value }
@@ -611,6 +641,7 @@ export class OfficeStudio {
   }
 
   getWorkbookIds(): string[] { this.assertAlive(); return [...this.workbooks.keys()] }
+  getDocumentIds(): string[] { this.assertAlive(); return [...this.documents.keys()] }
 
   registerFormulaFunction(name: string, callback: IRegisterFunction, description?: FormulaCustomFunctionDescription): Disposable {
     this.assertAlive(); return this.formulaFunctions.register(name, callback, description)
@@ -828,6 +859,23 @@ export class OfficeStudio {
     return { dispose: () => { guards.delete(guard); if (!guards.size && this.contentWriteGuards.get(unitId) === guards) this.contentWriteGuards.delete(unitId) } }
   }
   private assertContentWriteAllowed(unitId: string, candidate?: WorkbookModel | DocumentModel): void { for (const guard of this.contentWriteGuards.get(unitId) ?? []) guard(candidate) }
+  /** Service authorization is checked alongside the model's scoped view rules. */
+  registerContentReadGuard(unitId: string, guard: () => void): Disposable {
+    this.assertAlive()
+    const guards = this.contentReadGuards.get(unitId) ?? new Set<() => void>()
+    guards.add(guard); this.contentReadGuards.set(unitId, guards)
+    return { dispose: () => {
+      guards.delete(guard)
+      if (!guards.size && this.contentReadGuards.get(unitId) === guards) this.contentReadGuards.delete(unitId)
+    } }
+  }
+  assertContentReadAllowed(unitId: string): void {
+    this.assertAlive()
+    for (const guard of this.contentReadGuards.get(unitId) ?? []) guard()
+  }
+  notifyContentReadPermissionChanged(unitId: string): void {
+    this.publishObserverEvent('ContentReadPermissionChanged', () => ({ unitId }))
+  }
   registerOutputPermissionGuard(unitId: string, guard: (action: 'export' | 'print') => void, copyGuard?: () => void): Disposable {
     this.assertAlive()
     const guards = this.outputPermissionGuards.get(unitId) ?? new Set<(action: 'export' | 'print' | 'copy') => void>()
@@ -2178,6 +2226,18 @@ export class OfficeStudio {
     return false
   }
 
+  private disposeWorkbenchContextEditors(): void {
+    disposeSheetFilterPanelEditors(this); disposeSheetFunctionEditors(this)
+    clearSheetShapeEditors(this); clearDocumentShapeEditors(this)
+    disposeDocumentImageEditors(this); disposeDocumentHeaderFooterEditors(this); disposeDocumentHyperlinkEditors(this)
+    cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this); disposeDocumentTocDialogEditors(this)
+    disposeDocumentLatexTemplateEditors(this); disposeDocumentLatexPopupEditors(this)
+    clearDocumentWatermarkEditors(this); clearDocumentPrintEditors(this); clearSheetPrintEditors(this)
+    clearSheetWatermarkEditors(this); clearChartObjectUIHosts(this)
+    this.workbenchUiOwners.clear()
+    this.recentDocumentPastes.clear()
+  }
+
   dispose(): void {
     if (this.disposed) return
     disposeSheetFilterPanelEditors(this)
@@ -2194,7 +2254,7 @@ export class OfficeStudio {
     this.releaseDocumentPrintEditors()
     this.releaseSheetPrintEditors()
     this.disposed = true
-    this.contentWriteGuards.clear(); this.outputPermissionGuards.clear(); this.contentPublications.clear()
+    this.contentWriteGuards.clear(); this.outputPermissionGuards.clear(); this.contentReadGuards.clear(); this.contentPublications.clear()
     for (const controller of this.workbookCreationTasks) controller.abort()
     this.workbookCreationTasks.clear()
     for (const controller of this.documentCreationTasks) controller.abort()
@@ -2617,6 +2677,7 @@ export class OfficeStudio {
   }
 
   private registerBuiltinCommands(): void {
+    registerOfficeEmbedCommands(this)
     for (const id of [OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL] as const) {
       this.registerCommand<unknown, boolean>(id, params => {
         const activeId = this.editor.state.activeKind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId

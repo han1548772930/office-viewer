@@ -125,17 +125,34 @@ fn pinned_docx_embed_contains_a_real_office_child_and_the_offline_author() {
         "snapshot":{"revision":7,"model":child}});
     let parent = json!({"kind":"document","id":"doc","blocks":[{"id":"embed","type":"paragraph",
         "runs":[{"text":"Embedded"}],"metadata":{"officeEmbeddedDocBlock":anchor}}]});
-    let (bytes, _) = office_writer::export_docx_bytes(&parent.to_string()).expect("pinned parent exports");
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&parent.to_string()).expect("pinned parent exports");
     let registry = parsed(&bytes, "pinned.docx")["nativeEmbeddingAnchors"].clone();
-    assert_eq!(registry.as_object().expect("registry exists").values().next(), Some(&anchor));
+    assert_eq!(
+        registry
+            .as_object()
+            .expect("registry exists")
+            .values()
+            .next(),
+        Some(&anchor)
+    );
     let body = text_part(&bytes, "word/document.xml");
-    assert!(body.contains("o:OLEObject"), "Word can activate the embedded native Office package");
+    assert!(
+        body.contains("o:OLEObject"),
+        "Word can activate the embedded native Office package"
+    );
     let mut archive = ZipArchive::new(Cursor::new(&bytes)).expect("parent is ZIP");
     let mut data = Vec::new();
-    archive.by_name("word/embeddings/officeEmbedded1.xlsx").expect("child file is included")
-        .read_to_end(&mut data).expect("child bytes are available offline");
+    archive
+        .by_name("word/embeddings/officeEmbedded1.xlsx")
+        .expect("child file is included")
+        .read_to_end(&mut data)
+        .expect("child bytes are available offline");
     let nested = parsed(&data, "child.xlsx");
-    assert_eq!(nested["sheets"][0]["cells"][0]["value"].as_f64(), Some(42.0));
+    assert_eq!(
+        nested["sheets"][0]["cells"][0]["value"].as_f64(),
+        Some(42.0)
+    );
 }
 
 #[test]
@@ -145,10 +162,19 @@ fn pinned_sheet_tab_uses_the_related_registry_instead_of_unbounded_formula_chunk
     let anchor = json!({"version":1,"embeddingId":"pinned","childId":"child","snapshot":{"revision":2,"model":child}});
     let parent = json!({"id":"parent","kind":"workbook","sheets":[
         {"id":"tab","name":"Pinned", "metadata":{"officeEmbeddedSheetTab":anchor}}]});
-    let (bytes, _) = office_writer::export_xlsx_bytes(&parent.to_string()).expect("workbook with copy exports");
-    assert_eq!(parsed(&bytes, "pinned.xlsx")["nativeEmbeddingAnchors"]["Pinned"], anchor);
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&parent.to_string()).expect("workbook with copy exports");
+    assert_eq!(
+        parsed(&bytes, "pinned.xlsx")["nativeEmbeddingAnchors"]["Pinned"],
+        anchor
+    );
     let mut archive = ZipArchive::new(Cursor::new(&bytes)).expect("parent is ZIP");
-    assert!(archive.by_name("xl/embeddings/officeEmbedded1.docx").is_ok(), "Office child is independently readable");
+    assert!(
+        archive
+            .by_name("xl/embeddings/officeEmbedded1.docx")
+            .is_ok(),
+        "Office child is independently readable"
+    );
 }
 
 #[test]
@@ -164,22 +190,93 @@ fn nested_office_snapshots_keep_independent_docx_xlsx_docx_packages() {
     let parent = json!({"id":"parent-doc","kind":"document","page":{},"blocks":[{
         "id":"embed","type":"paragraph","runs":[{"text":"Nested workbook"}],
         "metadata":{"officeEmbeddedDocBlock":outer}}]});
-    let (bytes, _) = office_writer::export_docx_bytes(&parent.to_string()).expect("nested snapshot exports");
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&parent.to_string()).expect("nested snapshot exports");
     let registry = parsed(&bytes, "parent.docx")["nativeEmbeddingAnchors"].clone();
     assert_eq!(registry.as_object().unwrap().values().next(), Some(&outer));
     let child = {
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut bytes = Vec::new();
-        archive.by_name("word/embeddings/officeEmbedded1.xlsx").unwrap().read_to_end(&mut bytes).unwrap();
+        archive
+            .by_name("word/embeddings/officeEmbedded1.xlsx")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
         bytes
     };
-    assert_eq!(parsed(&child, "middle.xlsx")["nativeEmbeddingAnchors"]["Nested"], inner);
+    assert_eq!(
+        parsed(&child, "middle.xlsx")["nativeEmbeddingAnchors"]["Nested"],
+        inner
+    );
     let leaf = {
         let mut archive = ZipArchive::new(Cursor::new(&child)).unwrap();
         let mut bytes = Vec::new();
-        archive.by_name("xl/embeddings/officeEmbedded1.docx").unwrap().read_to_end(&mut bytes).unwrap();
+        archive
+            .by_name("xl/embeddings/officeEmbedded1.docx")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
         bytes
     };
     assert!(text_part(&leaf, "word/document.xml").contains("Nested offline content 😀"));
-    assert!(parsed(&leaf, "leaf.docx")["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty()));
+    assert!(
+        parsed(&leaf, "leaf.docx")["blocks"]
+            .as_array()
+            .is_some_and(|blocks| !blocks.is_empty())
+    );
+}
+
+#[test]
+fn local_resource_sources_modes_and_metadata_roundtrip_across_all_native_hosts() {
+    let source = json!({"ref":{"file":{"kind":"self"},
+        "unit":{"selector":"child-document","type":"doc"}},"unitType":1,
+        "creationConfig":{"locale":"zhCN","renderMode":"modern"}});
+    let child = json!({"id":"child-document","kind":"document","page":{},"blocks":[
+        {"id":"text","type":"paragraph","runs":[{"text":"Portable current child"}]}]});
+    let doc_anchor = json!({"version":1,"embeddingId":"doc-local","childId":"child-document",
+        "source":source,"interaction":"readonly","sourceMeta":{"floating":false,"tab":false},
+        "snapshot":{"revision":9,"model":child}});
+    let parent = json!({"kind":"document","id":"parent-doc","blocks":[
+        {"id":"embed","type":"paragraph","runs":[{"text":"Local document"}],
+         "metadata":{"officeEmbeddedDocBlock":doc_anchor}}]});
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&parent.to_string()).expect("local DOCX exports");
+    let registry = parsed(&bytes, "local.docx")["nativeEmbeddingAnchors"].clone();
+    assert_eq!(
+        registry
+            .as_object()
+            .expect("DOCX registry exists")
+            .values()
+            .next(),
+        Some(&doc_anchor)
+    );
+
+    let tab_anchor = json!({"version":1,"embeddingId":"tab-local","childId":"child-document",
+        "source":source,"interaction":"interactive",
+        "sourceMeta":{"tab":{"enabled":true,"container":"sheet-tab","hideHostFxBar":true}}});
+    let floating_anchor = json!({"version":1,"embeddingId":"floating-local","childId":"child-document",
+        "source":source,"interaction":"readonly","snapshot":{"revision":9,"model":child},
+        "sourceMeta":{"renderHost":"sheets-drawing-dom","verticalWheelMode":"host"}});
+    let parent = json!({"kind":"workbook","id":"parent-book","sheets":[
+        {"id":"grid","name":"Grid","shapes":[{"id":"embed","sheetId":"grid","name":"Local document",
+            "geometry":{"width":240,"height":160,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":32,"f":48}},
+            "source":{"kind":"preset","preset":"roundRect"},
+            "metadata":{"officeEmbeddedSheetDrawing":floating_anchor}}]},
+        {"id":"tab","name":"Local", "metadata":{"officeEmbeddedSheetTab":tab_anchor}}]});
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&parent.to_string()).expect("local XLSX exports");
+    let payload = parsed(&bytes, "local.xlsx");
+    assert_eq!(payload["nativeEmbeddingAnchors"]["Local"], tab_anchor);
+    assert_eq!(
+        payload["sheets"][0]["shapes"][0]["metadata"]["officeEmbeddedSheetDrawing"],
+        floating_anchor
+    );
+    assert!(
+        payload["localDefinedNames"]
+            .as_array()
+            .expect("short identity carrier exists")
+            .len()
+            < 20,
+        "source options are kept in the related registry"
+    );
 }

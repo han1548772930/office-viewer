@@ -1,4 +1,5 @@
 import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from './office-embedded-snapshot'
+import { readOfficeEmbedSource, type OfficeEmbedSource, type OfficeEmbedSourceMeta } from './office-embed'
 
 /** The serializable author position is owned by the host, independently of
  * the service session currently displaying the embedded child. */
@@ -15,6 +16,9 @@ export interface OfficeEmbeddedAnchor {
   parentUnitId?: string
   displayTarget?: OfficeEmbeddedSheetTarget
   snapshot?: OfficeEmbeddedSnapshot
+  source?: OfficeEmbedSource
+  interaction?: 'readonly' | 'interactive'
+  sourceMeta?: OfficeEmbedSourceMeta
 }
 export type OfficeEmbeddedSheetTab = OfficeEmbeddedAnchor
 
@@ -25,15 +29,22 @@ function validIdentity(value: unknown): value is string {
 
 export function readOfficeEmbeddedAnchor(value: unknown): OfficeEmbeddedAnchor | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const { version, embeddingId, childId, parentUnitId, displayTarget, snapshot: rawSnapshot } = value as Partial<OfficeEmbeddedAnchor>
+  const { version, embeddingId, childId, parentUnitId, displayTarget, snapshot: rawSnapshot,
+    source: rawSource, interaction, sourceMeta } = value as Partial<OfficeEmbeddedAnchor>
   if (version !== 1 || !validIdentity(embeddingId) || !validIdentity(childId)
     || parentUnitId !== undefined && !validIdentity(parentUnitId)
     || displayTarget !== undefined && !validIdentity(displayTarget?.subUnitId)) return undefined
   const snapshot = rawSnapshot === undefined ? undefined : readOfficeEmbeddedSnapshot(rawSnapshot, childId)
   if (rawSnapshot !== undefined && !snapshot) return undefined
+  const source = rawSource === undefined ? undefined : readOfficeEmbedSource(rawSource)
+  if (rawSource !== undefined && !source || interaction !== undefined && interaction !== 'readonly' && interaction !== 'interactive'
+    || sourceMeta !== undefined && (!sourceMeta || typeof sourceMeta !== 'object' || Array.isArray(sourceMeta))) return undefined
   return { version, embeddingId, childId,
     ...(parentUnitId === undefined ? {} : { parentUnitId }),
     ...(snapshot === undefined ? {} : { snapshot }),
+    ...(source === undefined ? {} : { source }),
+    ...(interaction === undefined ? {} : { interaction }),
+    ...(sourceMeta === undefined ? {} : { sourceMeta }),
     ...(displayTarget === undefined ? {} : { displayTarget: { subUnitId: displayTarget.subUnitId } }) }
 }
 

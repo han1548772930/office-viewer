@@ -1,5 +1,6 @@
 import type { DocumentBlock, DocumentContentControl, DocumentDefaultStyle, DocumentStoryContent, InlineRun } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { readOfficeEmbeddedDocBlock } from '../domain/office-embedded-anchor'
 import { documentId, imageForBlock, runText, tableForBlock } from '../features/document/model/document-model'
 import { documentTableGrid } from '../features/document/model/document-table-grid'
 import { documentTableContinuationEntries } from '../features/document/model/document-table-continuations'
@@ -166,6 +167,14 @@ export function writeDocumentBody(input: DocumentStoryContent, defaults: Documen
         append(T.tableEnd)
         tables.push({ ...source, startIndex: start, endIndex: offset, tableId: block.id, officeStudio: documentBodyBlockSource(block) }); tableSource[block.id] = documentTableToBody(table, block.id, rows)
         writtenTableIds.add(block.id)
+        structures.blocks.push({ block, container: blocks, start, end: offset })
+        continue
+      }
+      const embedded = readOfficeEmbeddedDocBlock(block.metadata)
+      if (embedded) {
+        const start = offset, source = bodyRecord(block.metadata.univerBodyCustomBlock)
+        append(T.customBlock)
+        customBlocks.push({ ...source, startIndex: start, blockId: block.id, officeStudio: documentBodyBlockSource(block) })
         structures.blocks.push({ block, container: blocks, start, end: offset })
         continue
       }

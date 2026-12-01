@@ -1,5 +1,6 @@
 import type { DocumentModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { writeOfficeEmbedPublicResources } from '../features/embedding/office-embed-public'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import { documentUsesTraditionalPagination } from '../features/document/model/document-paragraph-pagination'
 import { createRun } from '../features/document/model/document-model'
@@ -84,6 +85,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     if (value !== snapshot) refreshDocumentLatexPluginWrapper(value, liveLatex)
   }
   writeDocumentShapePublicSnapshot(model, snapshot)
+  snapshot.resources = writeOfficeEmbedPublicResources(model, snapshot.resources)
   assertDocumentBodySerializable(snapshot)
   return snapshot
 }

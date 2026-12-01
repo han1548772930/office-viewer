@@ -212,6 +212,24 @@ export function* measureDocumentBlockCollectionSteps(collections: readonly (read
           resumed?.lineIndex ?? 0, resumed?.offset ?? 0, maximumImageHeight, nativeTable)
         let geometry = measured.geometry, rawLines = measured.lines, rawIndex = 0, lineIndex = resumed?.lineIndex ?? 0,
           baseOffset = resumed?.offset ?? 0, heightFloor = 0
+        if (rawLines[0]?.embedded) {
+          // The embedded editor is one object in every host. Reusing its
+          // measured height also prevents a table or story from reducing it
+          // to the font height of its source label or splitting it into bands.
+          const height = measured.heights[0]!, band = documentImageWrapBands(
+            { x: left, y: 0, width: contentWidth, height: 0 }, cursor, height, obstacles,
+          ).sort((a, b) => b.width - a.width || a.x - b.x)[0]!
+          cursor = band.y
+          if (Math.abs(contentWidth - band.width) > 1e-6) measured = yield* measureDocumentParagraphSteps(
+            paragraph, undefined, band.width, measurer, display, undefined, 0, 0, maximumImageHeight, nativeTable,
+          )
+          const line = positionLine(measured.lines[0]!, target(paragraph.id), band.x, cursor, band.width, height, 0, 'left', false)
+          if (options.tableCellId) line.tableCellId = options.tableCellId
+          output.lines.push(line)
+          output.indivisible.push({ start: cursor, end: cursor + height, kind: 'line' })
+          cursor += height
+          rawIndex = rawLines.length
+        }
         while (rawIndex < rawLines.length) {
           const raw = rawLines[rawIndex]!
           const wholeGeometry = paragraphGeometry(paragraph, list, contentWidth, measurer), wholeIndent = lineIndex === 0 ? wholeGeometry.firstIndent : wholeGeometry.indent

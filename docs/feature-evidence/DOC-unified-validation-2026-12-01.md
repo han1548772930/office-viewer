@@ -25,7 +25,7 @@
 
 | 已执行范围 | 真实结果与证据 |
 | --- | --- |
-| Docs 模型、命令、布局、权限和快照契约 | 最终源码冻结后刷新 143 文件（140 个根目录 `document-*`、2 个 rendering/document 文件和 `docs-table-toolbar`），按文件最新完整结果 1959/1959，失败及跳过均 0。18 批单 worker、每进程 2 GiB，逐用例 verbose 与独立 JSON；批1旧编号夹具由整文件 15/15 复验覆盖。`test-results/docs-final-unit-batch-01.json` 至 `docs-final-unit-batch-18.json`、`docs-final-clear-formatting.json`；去重明细 `test-results/docs-final-unit-current.json`。旧 137 文件/1881 项基线已被本轮覆盖，不相加，不等于全仓一次运行或全部功能组验收。 |
+| Docs 模型、命令、布局、权限和快照契约 | 嵌入续接前刷新 143 文件（140 个根目录 `document-*`、2 个 rendering/document 文件和 `docs-table-toolbar`），按文件最新完整结果 1959/1959，失败及跳过均 0。18 批单 worker、每进程 2 GiB，逐用例 verbose 与独立 JSON；批1旧编号夹具由整文件 15/15 复验覆盖。`test-results/docs-final-unit-batch-01.json` 至 `docs-final-unit-batch-18.json`、`docs-final-clear-formatting.json`；去重明细 `test-results/docs-final-unit-current.json`。旧 137 文件/1881 项基线已被本轮覆盖，不相加，不等于全仓一次运行或全部功能组验收。嵌入续接的最新结果另见下节。 |
 | 最后表格与分节回归 | 6 文件、97/97，包含分节 API、异宽表格源后缀重排、真实内容几何和排版统计。`test-results/docs-table-section-final.json`。 |
 | Notes 与默认装饰 | 57/57，包含缺省装饰宿主、清除格式和布局。`test-results/docs-notes-core-final.json`。与上方集合有重叠，不累加。 |
 | Docs 实际工具栏与剪贴板浏览器 | Edge 12/12，页眉字段/Escape/正文光标、页边距、未先聚焦 Canvas 的插表、行列删除及撤销重做、锁定控件、符号/emoji、SDT、实际剪贴板 HTML/纯文本/匹配格式和过期读取。`tests/browser/docs-toolbar-table.spec.ts`；`test-results/docs-toolbar-table-final.log`。最新运行没有 Vue/Worker 错误。 |
@@ -74,7 +74,25 @@
 
 最终非浏览器刷新又纠正一份旧编号夹具：零文本脚注处在缓存前缀内部时，来源基线明确拒绝把该前缀当可消耗编号。正向映射场景把独立脚注放在合法前缀末端，保留注释/控件偏移和空实体 ID 的严格断言；新增负向场景确认前缀内脚注保留原文、实体及正确正文格式。完整 `document-clear-formatting` 15/15 通过，没有修改生产实现或放松实体保护。
 
-## 当前缺口分类（最终 Docs 合同刷新后）
+## Docs 就地嵌入与子工作台边界（2026-12-01）
+
+涉及 COMMON-03/05/06/10/11、DOC-01/06/08/09/12/21。固定 Pro 公开类型依据沿用[嵌入关系记录](COMMON-10-embedded-unit-workbench-2026-11-30.md)，布局与输入仍使用本项目的领域模型、命令、Canvas 和独立协作服务。本批没有新增常规 Ribbon 根。
+
+- 嵌入段落预留完整作者高度，普通标签的字体和硬换行不会把子工作台拆成文本行。正文、嵌套表格、脚注与重复页眉分别发布真实宿主地址、物理页和裁剪区；覆盖层保持完整子编辑尺寸，只裁剪可见区域。frame 身份不包含可变化的 x/y，重复页/栏仍有独立身份。[布局](../../packages/office-studio/src/features/document/layout/document-embedded-layout.ts) · [段落流](../../packages/office-studio/src/features/document/layout/document-paragraph-layout.ts)
+- 父内容变化准备新布局时保留现有子会话，避免短暂的模型/布局身份不一致清空子历史。宿主删除、查看权失效、离开视口、KeepAlive 失活仍释放。完整浏览器已验证前方段落增高后 frame 位置变化、key 不变、子 undo 保留；子 Ctrl+Z 不回退父内容。[Canvas 宿主](../../packages/office-studio/src/components/document/DocumentCanvasViewport.vue) · [覆盖层](../../packages/office-studio/src/components/document/DocumentEmbeddingOverlay.vue)
+- Docs 文字命中、图片本地右键位置、表格与栏宽拖动接入同一二维 client 坐标适配；拖动自动滚动按本地视口边缘计算。实际点击的独立测试 oracle 使用零尺寸 DOM 测量点的真实 BCR，不调用生产转换 helper。父 125% 缩放与祖先旋转/偏斜下均命中 `child-body` 的 UTF-16 offset 5，随后输入和撤销重做只改变子文档。表格/栏宽拖动的全部变换组合仍待专项覆盖。[共享坐标适配](../../packages/office-studio/src/features/embedding/office-embed-client-point.ts)
+- 子 Docs 自身处理 Ctrl/Cmd+F/H/P，分别复用查找 operation 和打印 command；包含它的父工作台跳过内部子边界。Ctrl+K 使用真实 Canvas 点击建立的子输入会话打开链接弹窗。查找/替换和打印取消后均恢复子 Ant 输入焦点，父查找面板与打印请求保持关闭。Ctrl+S 从 Canvas、工作台保存事件到共享 Reference 的真实 flush，独立 ntex 客户端重开读到子内容，且只调用一次 flush、父历史保持 0。[工作台](../../packages/office-studio/src/components/DocumentWorkbench.vue) · [查找表单](../../packages/office-studio/src/components/document/DocumentFindReplacePanel.vue) · [引用保存连接](../../packages/office-studio/src/features/collaboration/views/OfficeEmbeddedReference.vue)
+- Canvas 在实际 render 返回后向视口根派发冒泡的 `office-canvas-rendered`。浏览器夹具在通知回调中立即复制真实父/子 Canvas 有效像素，证明冻结镜像消费者可取得本次绘制结果；该测试是绘制完成通知契约，不是完整视觉或性能基准。
+- `OfficeStudio.isReadOnly` 已传入 Docs permissionContext，字符/段落/对象与内容控件状态随同一能力判断变化；本地评论提交、权限管理、内容历史按钮与文档名输入同步拒绝只读作者操作。只读为 true 的本地引用 UI 闭环继续随共享 source/runtime 验证，不由本次普通引用结果推导完成。
+
+| 本批已执行范围 | 真实结果与证据 |
+| --- | --- |
+| 嵌入布局及关联合同 | 7 文件 69/69，无失败/跳过，含新增嵌入布局 14、段落 5、Office embedding 9 及既有表格/栏宽/note/story 回归。`test-results/docs-embedded-layout-regressions-2026-12-01.json`。与前述 143 文件基线有重叠，不直接相加。 |
+| Docs 嵌入完整浏览器家族 | 22/22，无跳过，Edge、1440×1200、deviceScaleFactor 1.25、真实 Ant/Canvas 与独立 ntex 服务；52.43 秒。覆盖表格、重复页眉、脚注、来源切换、快照离线重开、缩放裁剪、变换命中、子快捷键/历史/保存、权限恢复、重排和会话释放、主题回焦及父组合输入防穿透。`test-results/docs-embedding-browser-complete-new-2026-12-01.json`。早期 17/18 的布局等待失败由当前完整结果覆盖；前置定向报告有跳过，不计为整组结果。 |
+
+完整命令使用 `pnpm.cmd exec vitest run --config vitest.components.config.ts packages/office-studio/tests/document-embedding.browser.test.mjs --maxWorkers 1 --reporter verbose --reporter json --outputFile.json test-results/docs-embedding-browser-complete-new-2026-12-01.json`，`NODE_OPTIONS=--max-old-space-size=2048`。夹具与测试见[实际浏览器用例](../../packages/office-studio/tests/document-embedding.browser.test.mjs)和[嵌入夹具](../../packages/office-studio/tests/fixtures/document-embedding.html)。本次子 workbench 坐标、快捷键与只读 UI 修改之后尚未由主任务刷新最终类型/正式构建；真实 Windows IME、嵌套 Office 包、完整 Pro 宿主交叉组合与大样本仍未验收。
+
+## 当前缺口分类（Docs 合同与嵌入续接后）
 
 本节依据当前代码和上述实际报告，替代早期文档的“全部草稿未运行”“仍没有部件库/对象均衡/原生 Code 等”状态描述；不重新清点入口，也不把本节当所有功能组通过证明。
 
@@ -82,7 +100,7 @@
 | --- | --- | --- |
 | 仍有实现缺口：跨基准原生组合 | 普通 shape/image/chart 混合组与资源闭包已实现。成员的 host、positionH/V、环绕等基准不一致时，writer 跳过整体 WPG 计划，保留各成员写出；尚未等价为同一真实原生组。 | [组计划](../../crates/office-writer/src/docx_shape_groups.rs)、[后续原生实现与保真边界](DOC-18-22-COMMON-05-native-shapes-2026-11-29.md) |
 | 仍有实现缺口：原生图表编辑后的未知属性 | 未改图表内容可回放完整 OPC 关系闭包；修改数据或设置后使用当前作者生成新 chart/嵌入 XLSX，尚无原未知 chart XML 的完整局部合并。普通可编辑图表和混合组图表不能再描述为未实现。 | [图表原生出口](../../crates/office-writer/src/docx_document_charts.rs) |
-| 仍有实现缺口：嵌入公开接口与就地显示 | 实时/固定快照子工作台和离线快照 Canvas 已实现，DOCX/XLSX 已写实际嵌入包及 OLE 关系。Docs 锚点通过 Ant Drawer 打开；内容块内就地 viewer、固定版完整 FEmbed facade 尚无对应入口；嵌套嵌入快照的 Office package 仍明确拒绝。 | [锚点视图](../../packages/office-studio/src/features/collaboration/views/OfficeAnchoredEmbedding.vue)、[离线快照](../../packages/office-studio/src/features/collaboration/office-embedded-snapshot.ts)、[实际 OLE](../../crates/office-writer/src/docx_embeds.rs)、[嵌套包限制](../../crates/office-writer/src/embedded_office_package.rs) |
+| 已实现、覆盖矩阵未完成：Docs 就地嵌入 | 正文、表格、重复页眉与脚注已用完整子 Canvas 工作台就地显示；引用、固定快照、离线快照、父子历史/快捷键、裁剪与生命周期已通过本节 22 项实际浏览器。公开 FEmbed 与本地 source/runtime 正由共享主线继续接入和验证；嵌套嵌入快照的 Office package 仍明确拒绝，完整嵌套包与第三方 Office 改写后交互仍有缺口。 | [就地覆盖层](../../packages/office-studio/src/components/document/DocumentEmbeddingOverlay.vue)、[引用工作台](../../packages/office-studio/src/features/collaboration/views/OfficeEmbeddedReference.vue)、[离线快照](../../packages/office-studio/src/features/collaboration/office-embedded-snapshot.ts)、[实际 OLE](../../crates/office-writer/src/docx_embeds.rs)、[嵌套包限制](../../crates/office-writer/src/embedded_office_package.rs) |
 | 已实现、覆盖矩阵未完成：公开 Pro | 列表/表格、十类内容控件、note、Code、多栏、LaTeX、Quote/Callout、水印和共享形状/SmartArt/图表已有模型、命令、历史与持久链路。上述完整浏览器及合同只验收各自报告中的真实场景；全部公开 Pro 参数组合、演示对照和所有宿主交叉组合仍需逐项验收，不能从按钮数量或文件数推导。 | 本文各完整报告；共享绘图/图表由主任务合并 |
 | 已实现、覆盖矩阵未完成：复杂部件 | 真实库选择、捕获/复用/重命名/删除、原生 glossary、独立样式编号/媒体、字段/公式已实现。模板级库、独立复杂主题、结构字段/浮动对象及 Word 二次编辑的组合覆盖仍无完整证明；其中历史文档标“待补”的细分项应对当前源码再确认，不能整体退回“docPartObj 未实现”。 | [部件服务](../../packages/office-studio/src/features/document/services/document-glossary.ts)、[当前部件实现证据](DOC-11-22-native-glossary-2026-11-30.md) |
 | 已实现、覆盖矩阵未完成：Office 混合对象 | 本轮整文件已通过 balanced image/table/columns、源行跨页、native header Code/PAGE 与实际 DOCX 再导入。真实 Word/Excel 独立打开另存有四份样本证据；复杂 shape/chart/SmartArt/OLE/部件混合及第三方改写后的全部外观、关系和编辑矩阵仍未覆盖。 | 本文 Section42/Structured59；[原生 Office 样本](COMMON-09-native-office-roundtrip-2026-12-01.md) |

@@ -17,6 +17,7 @@ import { hitTestDocument, lineForPoint } from '../../features/document/layout/do
 import type { DocumentLayout, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
 import { documentTableAxisSelection, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentRows, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
+import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { DOCUMENT_TABLE_BORDER_LABELS } from './document-table-ribbon'
 import DocumentColorControl from './DocumentColorControl.vue'
 import DocumentTableColorControl from './DocumentTableColorControl.vue'
@@ -60,8 +61,10 @@ function at(x: number, y: number, centered = true) {
   return { left: `${offset.value.x + x * scale.value}px`, top: `${offset.value.y + y * scale.value}px`, transform: centered ? 'translate(-50%, -50%)' : undefined }
 }
 function point(event: Pick<PointerEvent, 'clientX' | 'clientY'>): { x: number; y: number } | undefined {
-  const bounds = root.value?.getBoundingClientRect()
-  return bounds ? { x: (event.clientX - bounds.left - offset.value.x) / scale.value, y: (event.clientY - bounds.top - offset.value.y) / scale.value } : undefined
+  const element = root.value
+  if (!element) return undefined
+  const local = officeEmbedClientPoint(element, event.clientX, event.clientY)
+  return { x: (local.x - offset.value.x) / scale.value, y: (local.y - offset.value.y) / scale.value }
 }
 function state(command: DocumentTableCommand) {
   return props.disabled || props.storyActive ? { available: false, reason: '请先完成当前输入' } : documentTableCommandState(props.model, props.selection, command, context.value)

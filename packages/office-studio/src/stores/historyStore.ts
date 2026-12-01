@@ -1,5 +1,5 @@
-import { defineStore } from 'pinia'
-import { computed, markRaw, reactive, ref } from 'vue'
+import { defineStore, type Pinia } from 'pinia'
+import { computed, markRaw, reactive, ref, toRef } from 'vue'
 import type { HistorySavepoint, HistorySnapshotPublication, UnitHistory } from '../platform/history/history-types.ts'
 
 export type { HistoryEntry, HistorySavepoint, UnitHistory } from '../platform/history/history-types.ts'
@@ -8,6 +8,55 @@ export interface HistoryContentAdapter {
   capture(): unknown
   validate?(before: unknown, after: unknown): void
   restore(base: unknown, target: unknown, entryRevision: number): void
+}
+/** All model callbacks, revisions, adapters and write guards stay with one owner.
+ * A workbench context only chooses the unit whose stack its UI displays. */
+export interface ContentHistoryAuthority {
+  units: Record<string, UnitHistory>
+  applyingDepth: number
+  isApplying: boolean
+  execute(id: string, label: string, redo: () => void, undo: () => void): HistorySavepoint
+  publishDerived(id: string, publish: () => void): void
+  prepareDerivedCacheRebase(id: string, refresh: (snapshot: unknown, revision: number) => unknown): HistorySnapshotPublication
+  canAmend(id: string, savepoint: HistorySavepoint): boolean
+  amend(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): boolean
+  amendWithReceipt(id: string, savepoint: HistorySavepoint, label: string, redo: () => void, snapshots?: HistorySnapshotPublication): HistorySavepoint | undefined
+  undo(id?: string): string | undefined
+  redo(id?: string): string | undefined
+  clear(id: string): void
+  captureSavepoint(id: string): HistorySavepoint
+  markSaved(id: string, savepoint?: HistorySavepoint): boolean
+  isDirty(id: string): boolean
+  onSettled(changed: (event: HistorySettledEvent) => void, failed: (error: unknown) => void): () => void
+  bindContentAdapter(id: string, adapter: HistoryContentAdapter): () => void
+  registerWriteGuard(id: string, guard: () => void): () => void
+}
+export function bindContentHistoryAuthority(pinia: Pinia, authority: ContentHistoryAuthority, assertWrite?: () => void, readOnly?: () => boolean): () => void {
+  if (pinia.state.value['content-history'] !== undefined) throw new Error('创建工作台之前必须绑定内容历史权威。')
+  // Register this context's store explicitly. Nested editor stores resolve the
+  // same ID in this Pinia, without consulting a global active instance.
+  const context = defineStore('content-history', () => scopedHistory(authority, assertWrite, readOnly))(pinia)
+  return () => context.$dispose()
+}
+function scopedHistory(authority: ContentHistoryAuthority, assertWrite?: () => void, readOnly?: () => boolean) {
+  const activeUnit = ref('')
+  const current = computed(() => authority.units[activeUnit.value])
+  return {
+    units: authority.units, activeUnit, applyingDepth: toRef(authority, 'applyingDepth'),
+    isApplying: computed(() => authority.isApplying),
+    canUndo: computed(() => !readOnly?.() && Boolean(current.value?.undo.length)),
+    canRedo: computed(() => !readOnly?.() && Boolean(current.value?.redo.length)),
+    activate: (id: string) => { authority.captureSavepoint(id); activeUnit.value = id },
+    execute: (...args: Parameters<ContentHistoryAuthority['execute']>) => { assertWrite?.(); return authority.execute(...args) }, publishDerived: authority.publishDerived,
+    prepareDerivedCacheRebase: authority.prepareDerivedCacheRebase,
+    canAmend: authority.canAmend,
+    amend: (...args: Parameters<ContentHistoryAuthority['amend']>) => { assertWrite?.(); return authority.amend(...args) },
+    amendWithReceipt: (...args: Parameters<ContentHistoryAuthority['amendWithReceipt']>) => { assertWrite?.(); return authority.amendWithReceipt(...args) },
+    undo: (id = activeUnit.value) => { assertWrite?.(); return authority.undo(id) }, redo: (id = activeUnit.value) => { assertWrite?.(); return authority.redo(id) },
+    clear: (id: string) => { assertWrite?.(); authority.clear(id) }, captureSavepoint: authority.captureSavepoint, markSaved: authority.markSaved,
+    isDirty: authority.isDirty, onSettled: authority.onSettled,
+    bindContentAdapter: authority.bindContentAdapter, registerWriteGuard: authority.registerWriteGuard,
+  }
 }
 export const useHistoryStore = defineStore('content-history', () => {
   const units = reactive<Record<string, UnitHistory>>(Object.create(null) as Record<string, UnitHistory>)
@@ -130,10 +179,9 @@ export const useHistoryStore = defineStore('content-history', () => {
   function amend(id: string, savepoint: HistorySavepoint, label: string, redo: () => void): boolean {
     return amendWithReceipt(id, savepoint, label, redo) !== undefined
   }
-  function undo(): string | undefined {
-    const id = activeUnit.value
+  function undo(id = activeUnit.value): string | undefined {
     for (const guard of writeGuards.get(id) ?? []) guard()
-    const target = current.value
+    const target = units[id]
     const entry = target?.undo.at(-1)
     if (!target || !entry) return
     begin(id)
@@ -147,10 +195,9 @@ export const useHistoryStore = defineStore('content-history', () => {
     } finally { end(id, 'undo') }
     return entry.label
   }
-  function redo(): string | undefined {
-    const id = activeUnit.value
+  function redo(id = activeUnit.value): string | undefined {
     for (const guard of writeGuards.get(id) ?? []) guard()
-    const target = current.value
+    const target = units[id]
     const entry = target?.redo.at(-1)
     if (!target || !entry) return
     begin(id)

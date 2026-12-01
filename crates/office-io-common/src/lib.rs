@@ -49,6 +49,9 @@ pub mod document_note_source;
 pub mod document_math_source;
 pub mod document_bookmarks;
 pub mod office_embed;
+mod office_embed_source;
+#[cfg(test)]
+mod office_embed_tests;
 
 pub const MAXIMUM_DIGIT_WIDTH_PIXELS: f64 = 7.0;
 pub const CSS_PIXELS_PER_POINT: f64 = 4.0 / 3.0;

@@ -17,6 +17,16 @@ export type { IRegisterFunction, IRegisterAsyncFunction, FormulaCustomFunctionDe
 export type { FormulaRecalculationPort, WaitForWorkbookFormulaOptions } from './features/formula/workbook-formula-coordinator.ts'
 export { OfficeServerPlugin, type OfficeServerPluginOptions, type OfficeServerConnectOptions } from './features/collaboration/office-server-plugin'
 export type { OfficeEmbeddedView } from './features/collaboration/office-server-plugin'
+export { FEmbed, type OfficeCreateEmbedParams, type OfficeEmbedTarget, type OfficeLoadEmbedOptions, type FUnitFacade } from './api/office-embeds'
+export { FEmbedHostSurface, UniverInstanceType, EmbedError, EmbedErrorCode, type FUnitRef, type OfficeResourceRef,
+  type OfficeEmbedSource, type OfficeEmbedSourceMeta, type OfficeEmbedDescriptor, type OfficeEmbedDescriptorSnapshot,
+  type OfficeEmbedPlacement, type OfficeEmbedPlacementInput, type EmbedHostContext, type EmbedSheetDisplayTarget } from './domain/office-embed'
+export { officeEmbedRuntimeFor, type OfficeLoadUnitOptions, type OfficeEmbedResourceRefEnsureUnitInput,
+  type OfficeEmbedResourceRefUnitProvider, type OfficeEmbedResourceRefProviderMatch,
+  type OfficeEmbedResourceRefUnitProviderRegistration, type OfficeReferencedUnitLoadResult } from './features/embedding/office-embed-runtime'
+export { OFFICE_EMBED_COMMANDS } from './features/embedding/office-embed-commands'
+export type { OfficeStudioContextOptions } from './api/office-studio-context'
+export { openLocalOfficeEmbedding } from './features/embedding/office-embed-view'
 export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPreview, type OfficeHistoryProgress,

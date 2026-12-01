@@ -9,6 +9,8 @@ export interface SheetDrawingObject extends SheetDrawingProperties {
   editable?: boolean
   groupable?: boolean
   transformable?: boolean
+  resizeBehavior?: 'free' | 'aspect-ratio' | 'height-auto' | 'disabled'
+  aspectRatio?: number
   /** Missing media is retained in state; an unavailable selected leaf cannot be transformed or grouped. */
   available?: boolean
   /** Absolute (None) anchors can move beyond the worksheet skeleton. Other owners are constrained by it. */

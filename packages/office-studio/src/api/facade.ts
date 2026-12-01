@@ -1,4 +1,10 @@
 import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
+import { FEmbed, createOfficeEmbed, type OfficeCreateEmbedParams, type OfficeEmbedTarget, type FUnitFacade } from './office-embeds'
+import { FEmbedHostSurface, UniverInstanceType, EmbedError, EmbedErrorCode, type FUnitRef } from '../domain/office-embed'
+import { OFFICE_EMBED_COMMANDS, officeEmbedDescriptor } from '../features/embedding/office-embed-commands'
+import { readOfficeEmbedResource } from '../features/embedding/office-embed-model'
+import { writeOfficeEmbedPublicResources, writeOfficeEmbedPublicWorkbookTabs } from '../features/embedding/office-embed-public'
+import { officeEmbedRuntimeFor, type OfficeLoadUnitOptions } from '../features/embedding/office-embed-runtime'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model'
 import type { ApiRange } from './events'
 import { getPivotGroupedFieldItems } from '../features/pivot/services/pivot-engine'
@@ -365,6 +371,7 @@ export class FOffice {
       DRAWING_CHART: 2, DRAWING_TABLE: 3, DRAWING_SMART_ART: 4, DRAWING_VIDEO: 5, DRAWING_GROUP: 6, DRAWING_UNIT: 7,
       DRAWING_DOM: 8, DRAWING_BLOCK: 9, DRAWING_SLICER: 10, DRAWING_TIMELINE: 11, DRAWING_OLE: 12 } as const),
     Dimension: SheetCellShiftDimensions,
+    FEmbedHostSurface, UniverInstanceType,
     WorksheetHiddenState: Object.freeze({ VISIBLE: 0, HIDDEN: 1, VERY_HIDDEN: 2 } as const),
     AUTO_FILL_APPLY_TYPE: Object.freeze({ COPY: 'COPY', SERIES: 'SERIES', ONLY_FORMAT: 'ONLY_FORMAT', NO_FORMAT: 'NO_FORMAT' } as const),
     ChartGaugeMode: ChartGaugeModes, ChartGaugePointerShape: ChartGaugePointerShapes, ChartRadarShape: ChartRadarShapes,
@@ -455,6 +462,32 @@ export class FOffice {
     const workbook = this.getActiveWorkbook()
     const worksheet = workbook?.getActiveSheet() ?? null
     return workbook && worksheet ? { workbook, worksheet } : null
+  }
+
+  createEmbed<TFacade = never, TChildType extends 1 | 2 = 1 | 2>(params: OfficeCreateEmbedParams<TChildType>): FEmbed<[TFacade] extends [never] ? FUnitFacade<TChildType> : TFacade> {
+    return createOfficeEmbed(this.studio, this, params) as FEmbed<[TFacade] extends [never] ? FUnitFacade<TChildType> : TFacade>
+  }
+  removeEmbed(params: OfficeEmbedTarget): boolean { return this.studio.executeCommandSync(OFFICE_EMBED_COMMANDS.remove, params) }
+  getEmbed(params: OfficeEmbedTarget): FEmbed | null {
+    const descriptor = officeEmbedDescriptor(this.studio, params.hostUnitId, params.embedId)
+    return descriptor && descriptor.lifecycle !== 'soft-deleted' ? new FEmbed(this.studio, this, descriptor) : null
+  }
+  listEmbeds(params: { hostUnitId?: string } = {}): FEmbed[] {
+    const ids = params.hostUnitId ? [params.hostUnitId] : [...this.studio.getWorkbookIds(), ...this.studio.getDocumentIds()]
+    return ids.flatMap(id => {
+      const model = this.studio.getWorkbookModel(id) ?? this.studio.getDocumentModel(id)
+      return model ? Object.values(readOfficeEmbedResource(model).embeds).filter(value => value.lifecycle !== 'soft-deleted')
+        .map(value => new FEmbed(this.studio, this, value)) : []
+    })
+  }
+  async loadUnitAsync<TFacade = never, TUnitType extends 1 | 2 | undefined = 1 | 2 | undefined>(ref: FUnitRef,
+    options: OfficeLoadUnitOptions & { unitType?: TUnitType } = {}): Promise<[TFacade] extends [never] ? FUnitFacade<TUnitType> : TFacade> {
+    const result = await officeEmbedRuntimeFor(this.studio).loadUnit(ref, options)
+    const facade = result.unitType === 1 ? this.getDocument(result.unitId) : this.getWorkbook(result.unitId)
+    if (!facade) throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, result)
+    // The public override is caller-selected; the runtime validates the concrete
+    // unit type before constructing its matching facade.
+    return facade as [TFacade] extends [never] ? FUnitFacade<TUnitType> : TFacade
   }
 
   getSheetCommandTarget(params: { unitId?: string; subUnitId?: string; sheetId?: string } = {}): { workbook: FWorkbook; worksheet: FWorksheet; unitId: string; subUnitId: string } | null {
@@ -617,6 +650,8 @@ export class FWorkbook {
     snapshot.resources = [...(snapshot.resources ?? []).filter(resource => resource.name !== SHEET_SPARKLINE_PLUGIN && resource.name !== SHEET_OUTLINE_PLUGIN),
       { name: SHEET_SPARKLINE_PLUGIN, data: JSON.stringify(serializeWorkbookSparklineResource(workbook)) },
       { name: SHEET_OUTLINE_PLUGIN, data: JSON.stringify(serializeWorkbookOutlineResource(workbook)) }]
+    snapshot.resources = writeOfficeEmbedPublicResources(workbook, snapshot.resources)
+    writeOfficeEmbedPublicWorkbookTabs(workbook, snapshot.sheets)
     return snapshot
   }
   savePublicSnapshot(): UniverWorkbookData {
@@ -3162,7 +3197,7 @@ export class FSheetTimeline {
 }
 
 export class FDocument {
-  get isDisposed(): boolean { return !this.api.hasDocument(this.id) }
+  get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }
   get regionalSettings() { return this.api.regionalSettings }
   workbenchUiHost() { return this.api.workbenchUiHost(this.id) }
   private readonly api: OfficeStudio

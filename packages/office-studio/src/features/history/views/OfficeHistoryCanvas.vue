@@ -23,7 +23,7 @@ import { documentClipboardPermissions, documentSelectionClipboardData } from '..
 import { documentNoteReferenceLocation } from '../../document/notes/document-note-references'
 import type { DocumentNoteCanvasNavigationRequest } from '../../document/controllers/document-note-canvas'
 import { documentHyperlinkTargetLocation, resolveDocumentHyperlinkOperation } from '../../../api/document-public-body'
-import { historyDocumentSelectionReadable, historyDrawingReadable, historySheetRangeReadable, historySlicerPageStart, historyWorksheetReadable } from '../office-history-access'
+import { historyDefaultWorksheetId, historyDocumentSelectionReadable, historyDrawingReadable, historySheetRangeReadable, historySlicerPageStart, historyWorksheetReadable } from '../office-history-access'
 import type { OfficeHistoryLocation } from '../office-history-diff'
 import { historyTextHighlights, type OfficeHistoryTextSegment } from '../office-history-text'
 import { useHistorySlicerData } from '../use-history-slicer-data'
@@ -171,8 +171,9 @@ function navigateNote(request: DocumentNoteCanvasNavigationRequest): void {
 function selectDocument(next: DocumentSelection): void {
   if (document.value && historyDocumentSelectionReadable(document.value, next, host.value, permission.value)) selection.value = next
 }
-watch(() => props.model, () => {
-  error.value = ''; chartCommands.value = []; sheetId.value = readableSheets.value[0]?.id ?? ''
+watch([() => props.model, () => props.userId], () => {
+  error.value = ''; chartCommands.value = []
+  sheetId.value = workbook.value ? historyDefaultWorksheetId(workbook.value, props.userId) : ''
   inspectedSlicerId.value = ''; selectCell('A1'); chooseHost('')
 }, { immediate: true })
 watch(() => props.location, async location => {

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Docs embedded workbench acceptance</title>
+<style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { computed, createApp, h, KeepAlive, nextTick, ref, shallowRef } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument, FWorkbook } from '/packages/office-studio/src/api/facade'
+import { encodeDocumentBody } from '/packages/office-studio/src/api/document-body-codec'
+import { OfficeServerPlugin } from '/packages/office-studio/src/features/collaboration/office-server-plugin'
+import { createBlankDocument, createBlankSheet, createBlankWorkbook } from '/packages/office-studio/src/domain/model'
+import { OFFICE_EMBEDDED_DOC_BLOCK } from '/packages/office-studio/src/domain/office-embedded-anchor'
+import { createParagraph, createTable, findDocumentBlock, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { documentEmbeddedLayoutFrames, documentEmbeddedViewportFrames, DOCUMENT_EMBEDDED_LAYOUT } from '/packages/office-studio/src/features/document/layout/document-embedded-layout'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
+import { createOfficeI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+
+const query = new URLSearchParams(location.search), scenario = query.get('scenario') ?? 'body', mode = query.get('mode') ?? 'reference'
+const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+const paragraph = (id, text = id) => ({ ...createParagraph(text), id })
+const studio = shallowRef(), plugin = shallowRef(), api = shallowRef(), workbench = ref(), active = ref(true), dark = ref(false), epoch = ref(0), readyToMount = ref(false)
+const display = ref({ chrome: 'full', zoom: 100 })
+const model = computed(() => api.value?.getModel()), notices = [], runId = crypto.randomUUID()
+const ids = { parent: 'parent-' + runId, book: 'book-' + runId, doc: 'doc-' + runId,
+  bookRelation: 'book-relation-' + runId, docRelation: 'doc-relation-' + runId, firstSheet: 'first-' + runId, activeSheet: 'active-' + runId }
+let connection, embeddedId = 'embed-main'
+const childFlushes = { started: 0, completed: 0 }
+const permission = () => ({ documentId: ids.parent, userId: 'fixture-owner' })
+const rootLayout = () => workbench.value?.$refs.canvasRef?.getLayout()
+const scroll = () => document.querySelector('#app > .ant-app .document-scroll')
+  ?? document.querySelector('#app .document-workbench .document-scroll')
+const frames = () => rootLayout() ? documentEmbeddedLayoutFrames(model.value, rootLayout(), permission()) : []
+const currentViewport = () => {
+  const element = scroll()
+  return { width: element.clientWidth, height: element.clientHeight, scrollLeft: element.scrollLeft, scrollTop: element.scrollTop, zoom: api.value.getZoomRatio() * 100 }
+}
+const entries = () => rootLayout() && scroll() ? documentEmbeddedViewportFrames(frames(), currentViewport(), sceneOffset(rootLayout(), currentViewport())) : []
+const canvasPaints = { parent: { count: 0 }, child: { count: 0 } }
+const paintMirror = document.createElement('canvas'); paintMirror.width = 8; paintMirror.height = 8
+document.addEventListener('office-canvas-rendered', event => {
+  const target = event.target
+  if (!(target instanceof HTMLElement) || !target.matches('.document-canvas-viewport')) return
+  const source = target.querySelector(':scope > .document-surface canvas')
+  if (!(source instanceof HTMLCanvasElement)) return
+  const mirror = paintMirror.getContext('2d')
+  mirror.clearRect(0, 0, 8, 8); mirror.drawImage(source, 0, 0, 8, 8, 0, 0, 8, 8)
+  const owner = target.closest('[data-office-embedding-boundary]') ? 'child' : 'parent'
+  canvasPaints[owner] = { count: canvasPaints[owner].count + 1, width: source.width, height: source.height,
+    pixel: [...mirror.getImageData(0, 0, 1, 1).data] }
+})
+const history = (owner, id) => ({ undo: owner.editor.history.units[id]?.undo.length ?? 0, redo: owner.editor.history.units[id]?.redo.length ?? 0 })
+const views = () => [...(plugin.value?.embeddedViews ?? [])]
+const view = () => views().find(entry => entry.active.value)
+const childModel = () => {
+  const child = view()
+  return child?.mode === 'snapshot' ? child.model : child?.kind === 'workbook' ? child.studio.getWorkbookModel(child.embedding.childId)
+    : child?.studio.getDocumentModel(child.embedding.childId) ?? frames()[0]?.anchor.snapshot?.model
+}
+function childWorkbench() {
+  const input = document.querySelector('[data-document-embedding] .document-workbench textarea.document-input-bridge')
+  let component = input?.__vueParentComponent
+  while (component && !component.props.documentApi) component = component.parent
+  return component
+}
+function childCanvasReady() {
+  const owner = childWorkbench(), element = document.querySelector('[data-document-embedding] .document-workbench .document-scroll')
+  return !!element?.clientWidth && !!element?.clientHeight
+    && !!owner?.proxy.$refs.canvasRef?.getLayout()?.lines.find(line => line.target.blockId === 'child-body' && line.glyphs.length)
+}
+function childCanvasPoint(caret = 1) {
+  const owner = childWorkbench(), element = document.querySelector('[data-document-embedding] .document-workbench .document-scroll')
+  const layout = owner?.proxy.$refs.canvasRef?.getLayout(), line = layout?.lines.find(line => line.target.blockId === 'child-body' && line.glyphs.length)
+  if (!line || !element) throw new Error('The child Docs Canvas has no published body line')
+  const glyph = line.glyphs.find(glyph => glyph.end === caret)
+  if (!glyph) throw new Error('The requested child UTF-16 caret has no glyph')
+  const scale = owner.props.documentApi.getZoomRatio()
+  const viewport = { width: element.clientWidth, height: element.clientHeight, scrollLeft: element.scrollLeft, scrollTop: element.scrollTop, zoom: scale * 100 },
+    offset = sceneOffset(layout, viewport), marker = document.createElement('span')
+  // The browser maps a zero-size point through all real ancestor transforms.
+  // This oracle deliberately does not use the production client-point helper.
+  Object.assign(marker.style, { position: 'absolute', width: '0', height: '0', padding: '0', margin: '0', border: '0',
+    visibility: 'hidden', pointerEvents: 'none', left: (offset.x + (glyph.x + glyph.width * 0.8) * scale) + 'px',
+    top: (offset.y + (line.y + line.height / 2) * scale) + 'px' })
+  element.parentElement.append(marker)
+  try { const bounds = marker.getBoundingClientRect(); return { x: bounds.x, y: bounds.y } }
+  finally { marker.remove() }
+}
+function observeChildFlush() {
+  const child = view()
+  if (child?.mode !== 'reference' || !child.plugin) throw new Error('The live child service is unavailable')
+  const original = child.plugin.flush
+  child.plugin.flush = async function (unitId, ...args) {
+    const observed = unitId === child.embedding.childId
+    if (observed) childFlushes.started++
+    const result = await original.call(this, unitId, ...args)
+    if (observed) childFlushes.completed++
+    return result
+  }
+}
+function uiState() {
+  const parent = workbench.value?.$?.setupState, child = childWorkbench()?.setupState
+  return { parentFind: !!parent?.showFind, childFind: !!child?.showFind,
+    parentPrint: copy(parent?.printRequest), childPrint: copy(child?.printRequest) }
+}
+function makeEmbedded(anchor, height) {
+  return { ...paragraph(embeddedId, '嵌入来源'), metadata: { [OFFICE_EMBEDDED_DOC_BLOCK]: copy(anchor), [DOCUMENT_EMBEDDED_LAYOUT]: { height } } }
+}
+async function boot(config) {
+  connection = config
+  studio.value = new OfficeStudio({ currentUserId: 'fixture-owner' })
+  plugin.value = new OfficeServerPlugin(studio.value, { baseUrl: config.baseUrl, token: () => config.token })
+  await plugin.value.signIn()
+  const book = createBlankWorkbook(); book.id = ids.book; book.name = '嵌入来源工作簿'
+  book.sheets = [createBlankSheet('First sheet'), createBlankSheet('Active source')]
+  book.sheets[0].id = ids.firstSheet; book.sheets[1].id = ids.activeSheet; book.activeSheetId = ids.activeSheet
+  studio.value.createWorkbook(book)
+  const bookApi = new FWorkbook(studio.value, ids.book)
+  bookApi.getSheetBySheetId(ids.firstSheet).getRange('A1').setValue('FIRST SOURCE')
+  bookApi.getSheetBySheetId(ids.activeSheet).getRange('A1').setValue('ACTIVE SOURCE')
+  const childDocument = createBlankDocument(); childDocument.id = ids.doc; childDocument.name = '嵌入来源文档'
+  childDocument.blocks = [paragraph('child-body', 'Child text'), paragraph('child-tail', 'Child tail')]
+  studio.value.createDocument(childDocument)
+  await plugin.value.connect(ids.book, { create: true, resetLocalHistory: true }); await plugin.value.connect(ids.doc, { create: true })
+  const creationSessions = [plugin.value.session(ids.book), plugin.value.session(ids.doc)]
+  plugin.value.disconnect(ids.book); plugin.value.disconnect(ids.doc)
+  await Promise.all(creationSessions.map(session => session.drained()))
+  const childId = query.has('child-doc') ? ids.doc : ids.book, relationId = query.has('child-doc') ? ids.docRelation : ids.bookRelation
+  const anchor = { version: 1, embeddingId: relationId, childId, parentUnitId: ids.parent,
+    ...(['first', 'active'].includes(query.get('target')) ? { displayTarget: { subUnitId: query.get('target') === 'first' ? ids.firstSheet : ids.activeSheet } } : {}),
+    ...(mode === 'snapshot' ? { snapshot: { revision: 0, model: copy(childId === ids.book ? studio.value.getWorkbookModel(ids.book) : studio.value.getDocumentModel(ids.doc)) } } : {}) }
+  const parent = createBlankDocument(); parent.id = ids.parent; parent.name = 'Docs嵌入验收'
+  parent.page = { width: 800, height: 1050, marginLeft: 48, marginRight: 48, marginTop: 80, marginBottom: 80 }
+  parent.blocks = [paragraph('parent-body', 'Parent text'), makeEmbedded(anchor, 480), paragraph('parent-tail', 'Parent tail')]
+  if (scenario === 'table') {
+    const inner = createTable(1, 1), outer = createTable(1, 1)
+    inner.rows[0].cells[0].blocks = [makeEmbedded(anchor, 420), paragraph('cell-tail', 'Cell tail')]
+    outer.rows[0].cells[0].blocks = [{ ...paragraph('inner-table'), type: 'table', runs: [], metadata: { table: inner } }]
+    parent.blocks = [paragraph('parent-body', 'Parent text'), { ...paragraph('outer-table'), type: 'table', runs: [], metadata: { table: outer } }, paragraph('parent-tail', 'Parent tail')]
+  }
+  if (scenario === 'header') {
+    parent.page.marginTop = 220
+    const projected = projectDocumentStoryBlocks({ blocks: [makeEmbedded(anchor, 160)], runs: [], paragraphs: [], metadata: {} })
+    parent.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: projected.text, storyContent: { header: projected.content } } }
+    parent.blocks = [paragraph('parent-body', 'Parent text'), { ...paragraph('page-break'), type: 'pageBreak', runs: [] }, paragraph('parent-tail', 'Parent tail')]
+  } else {
+    if (scenario === 'note') { parent.page.marginBottom = 220; parent.blocks = [paragraph('parent-body', 'Parent text'), paragraph('parent-tail', 'Parent tail')] }
+    parent.blocks.push({ ...paragraph('trailing-page-break'), type: 'pageBreak', runs: [] }, paragraph('last-body', 'Last page'))
+  }
+  studio.value.createDocument(parent); api.value = new FDocument(studio.value, ids.parent)
+  if (scenario === 'note') api.value.insertFootnote(1, encodeDocumentBody({ blocks: [makeEmbedded(anchor, 300)], runs: [], paragraphs: [], metadata: {} }))
+  await plugin.value.connect(ids.parent, { create: true, resetLocalHistory: scenario === 'note' })
+  await plugin.value.addEmbedding(ids.parent, { embeddingId: ids.bookRelation, childId: ids.book, mode, ...(mode === 'snapshot' ? { childRevision: 0 } : {}) })
+  await plugin.value.addEmbedding(ids.parent, { embeddingId: ids.docRelation, childId: ids.doc, mode: 'reference' })
+  studio.value.activateDocument(ids.parent)
+  readyToMount.value = true
+  await nextTick()
+  return copy(ids)
+}
+function scrollToEmbedding(page = 0, delta = -20) {
+  const frame = frames().find(frame => frame.page === page) ?? frames()[0]
+  if (!frame) return false
+  const element = scroll(), scale = api.value.getZoomRatio()
+  element.scrollTop = Math.max(0, frame.rectangle.y * scale + delta)
+  element.dispatchEvent(new Event('scroll'))
+  return true
+}
+window.documentEmbeddingFixture = {
+  boot, ids, ready: () => !!rootLayout()?.lines.length, frames: () => copy(frames()), entries: () => copy(entries()),
+  canvasPaints: () => copy(canvasPaints),
+  parent: () => copy(model.value), child: () => copy(childModel()), parentHistory: () => history(studio.value, ids.parent),
+  childHistory: () => { const child = view(); return child?.mode === 'reference' ? history(child.studio, child.embedding.childId) : undefined },
+  sessions: () => views().filter(entry => entry.active.value).length,
+  scrollToEmbedding, childCanvasReady, childCanvasPoint, scrollAway: () => { const element = scroll(); element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll')) },
+  setActive: value => active.value = value, setDark: value => dark.value = value, setZoom: value => api.value.setZoomRatio(value),
+  setParentDisplay: value => display.value = { ...display.value, ...value },
+  displayState: () => ({ parent: copy(display.value), parentZoom: workbench.value?.$.setupState.zoom,
+    childZoom: childWorkbench()?.setupState.zoom, childApiZoom: childWorkbench()?.props.documentApi.getZoomRatio() }),
+  setParentTransform: value => { const parent = scroll()?.closest('.document-workbench'); parent.style.transformOrigin = '25% 15%'; parent.style.transform = value },
+  childSelected: () => copy(childWorkbench()?.props.documentApi.getInputState()?.location),
+  uiState, observeChildFlush, childFlushes: () => copy(childFlushes),
+  selected: () => copy(api.value.getInputState()?.location), notices: () => [...notices],
+  selectParent: () => api.value.setInputSelection({ anchor: { blockId: 'parent-body', offset: 0 }, focus: { blockId: 'parent-body', offset: 0 } }),
+  denyView: value => api.value.setPermissionRules(value ? [{ id: 'host-view-denial', scope: scenario === 'header' ? 'entity' : 'paragraph',
+    targetId: scenario === 'header' ? 'first:header' : embeddedId, action: 'view', effect: 'deny', userIds: ['fixture-owner'] }] : []),
+  undoParent: () => api.value.undo(), redoParent: () => api.value.redo(),
+  childText: () => { const child = childModel(); return child?.kind === 'document' ? runText(child.blocks[0].runs)
+    : child?.sheets.find(sheet => sheet.id === child.activeSheetId)?.cells['0:0']?.value },
+  diagnose: () => {
+    const child = view(), element = document.querySelector('[data-document-embedding] .document-workbench'), component = childWorkbench(),
+      input = element?.querySelector('textarea.document-input-bridge')
+    return { kind: child?.kind, childId: child?.embedding.childId, activeDocumentId: child?.studio?.activeDocumentId,
+      activeKind: child?.studio?.editor.state.activeKind, policy: child?.plugin?.policy(child.embedding.childId)?.capabilities,
+      readonly: input?.readOnly, focused: input === document.activeElement, input: copy(child?.studio?.getDocumentInputState(child.embedding.childId)),
+      component: component?.type.__name, modalOpen: component?.setupState?.modalOpen,
+      parentPolicy: plugin.value?.state.policies[ids.parent]?.capabilities, parentBlocked: plugin.value?.state.blockedViews[ids.parent],
+      parentConnection: copy(plugin.value?.state.connections[ids.parent]), parentSession: !!plugin.value?.session(ids.parent),
+      parentErrorMessage: plugin.value?.state.connections[ids.parent]?.error?.message,
+      parentErrorDetails: copy(plugin.value?.state.connections[ids.parent]?.error?.details),
+      dialogs: [...document.querySelectorAll('[role="dialog"]')].map(element => element.textContent?.slice(0, 200)),
+      alerts: [...document.querySelectorAll('[data-document-embedding] [role="alert"]')].map(element => element.textContent?.slice(0, 200)) }
+  },
+  flushChild: async () => { const child = view(); if (child?.mode === 'reference') await child.plugin.flush(child.embedding.childId) },
+  peerValue: async () => {
+    const peer = new OfficeStudio({ currentUserId: 'fixture-owner' }), remote = new OfficeServerPlugin(peer, {
+      baseUrl: connection.baseUrl, token: () => connection.token, databaseName: 'docs-embedding-peer-' + crypto.randomUUID(),
+    })
+    try { await remote.open(ids.book); return new FWorkbook(peer, ids.book).getSheetBySheetId(ids.activeSheet).getRange('A1').getValue() }
+    finally { remote.dispose(); peer.dispose() }
+  },
+  peerDocumentText: async () => {
+    const peer = new OfficeStudio({ currentUserId: 'fixture-owner' }), remote = new OfficeServerPlugin(peer, {
+      baseUrl: connection.baseUrl, token: () => connection.token, databaseName: 'docs-embedding-doc-peer-' + crypto.randomUUID(),
+    })
+    try { await remote.open(ids.doc); return runText(new FDocument(peer, ids.doc).getModel().blocks[0].runs) }
+    finally { remote.dispose(); peer.dispose() }
+  },
+  removeRelation: () => plugin.value.removeEmbedding(ids.parent, query.has('child-doc') ? ids.docRelation : ids.bookRelation),
+  replaceSource: () => studio.value.mutateDocument(ids.parent, 'fixture.replace-embedding-source', 'Replace embedded source', draft => {
+    findDocumentBlock(draft, embeddedId).metadata[OFFICE_EMBEDDED_DOC_BLOCK] = { version: 1, embeddingId: ids.docRelation, childId: ids.doc, parentUnitId: ids.parent }
+  }),
+  moveParent: () => studio.value.mutateDocument(ids.parent, 'fixture.move-embedding-flow', 'Expand preceding paragraph', draft => {
+    const block = findDocumentBlock(draft, 'parent-body'); block.style = { ...block.style, spacingRule: 'exact', lineHeight: 110 }
+  }),
+  saveAndReopen: async () => {
+    const saved = api.value.save(); plugin.value?.dispose(); studio.value.dispose(); plugin.value = undefined
+    studio.value = new OfficeStudio({ document: copy(saved), currentUserId: 'fixture-owner' }); studio.value.activateDocument(saved.id)
+    api.value = new FDocument(studio.value, saved.id); epoch.value++; await nextTick(); return copy(saved)
+  },
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+  default: () => h(KeepAlive, null, { default: () => readyToMount.value && active.value && model.value ? h(DocumentWorkbench, {
+    key: epoch.value, ref: workbench, modelValue: model.value, documentApi: api.value, studio: studio.value,
+    canUndo: studio.value?.editor.canUndo, canRedo: studio.value?.editor.canRedo,
+    'onUpdate:modelValue': next => studio.value.editor.replaceDocumentFromView(next), onNotify: message => notices.push(message),
+  }) : null }),
+}) })
+app.provide(WorkbenchDisplayKey, display)
+app.use(createOfficeI18n()); app.mount('#app')
+window.addEventListener('beforeunload', () => { app.unmount(); plugin.value?.dispose(); studio.value?.dispose() }, { once: true })
+</script></body></html>

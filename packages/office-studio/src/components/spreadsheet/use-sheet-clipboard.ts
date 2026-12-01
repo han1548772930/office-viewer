@@ -319,7 +319,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     // Only an actual matching HTML token authorizes using the complete internal model.
     if (cached && content.html && sheetClipboardIdFromHtml(content.html) === cached.id
       && (clipboardId === undefined || clipboardId === cached.id)) return cached
-    return content.html ? parseSheetClipboardHtml(content.html) ?? parseSheetClipboardText(content.text ?? '')
+    return content.html ? parseSheetClipboardHtml(content.html, clipboardId) ?? parseSheetClipboardText(content.text ?? '')
       : parseSheetClipboardText(content.text ?? '')
   }
   function publishStudio(host: SheetClipboardHost, result: SheetClipboardPasteResult, task: number): void {
@@ -565,11 +565,12 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       }
       const clipboardId = input.clipboardId ?? clipboardStore().imageClipboard?.id ?? clipboardStore().clipboard?.id
       let content: SheetSystemClipboardContent | undefined
+      let readFailure: unknown
       if (input.text !== undefined || input.html !== undefined) content = { text: input.text, html: input.html }
       else if (input.clipboardId === undefined && sheetSystemClipboardAvailable(system)) {
         pendingRead = task
         try { content = await system.read() }
-        catch { content = undefined }
+        catch (error) { readFailure = error; content = undefined }
         finally { if (pendingRead === task) pendingRead = undefined }
       }
       if (!host.current() || task !== requestNumber) return stalePaste()
@@ -577,6 +578,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
       if (content?.html && /<img\b/i.test(content.html)) content = await prepareContent(host, content, task)
       if (!host.current() || task !== requestNumber) return stalePaste()
       const result = await paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)
+      if (readFailure !== undefined && result.reason === 'empty-clipboard') throw readFailure
       if (host.sameTarget()) report(result)
       return result
     } catch (error) {

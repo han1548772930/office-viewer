@@ -11,7 +11,9 @@ import { executeSheetWorkbenchCommand } from '../features/sheet-workbench/sheet-
 import type { OfficePresenceMember } from '../features/collaboration/office-presence-value'
 import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../features/collaboration/office-server-embedding'
 import OfficeEmbeddedSheetTab from '../features/collaboration/views/OfficeEmbeddedSheetTab.vue'
-import OfficeAnchoredEmbedding from '../features/collaboration/views/OfficeAnchoredEmbedding.vue'
+import SpreadsheetEmbeddingOverlay from './spreadsheet/SpreadsheetEmbeddingOverlay.vue'
+import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
+import { sheetEmbeddingSceneWithContentHeights } from '../features/sheet-workbench/sheet-embedding-layout'
 import type { ApiSheetSelection } from '../api/events.ts'
 import { SPARKLINE_PUBLIC_COMMANDS } from '../api/sparkline-public-commands.ts'
 import { sparklineApiRangeReference } from '../api/sparklines.ts'
@@ -25,6 +27,7 @@ import { planSheetCellInputTransaction, resolveSheetCellInputNavigationSelection
 import { workbookCommandGuard } from '../api/workbook-command-guards.ts'
 import type { ExcelCellView, ExcelWorkbookView as DomainExcelWorkbookView } from '../services/excelViewAdapter'
 import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView } from '../services/excelViewAdapter'
+import { retainSheetViewCellValueSources } from '../features/sheet-workbench/sheet-drawing-view-projection.ts'
 import { createBlankWorkbook } from '../domain/model'
 import { cloneModel } from '../domain/serialization.ts'
 import type { ChartModel } from '../domain/model'
@@ -150,7 +153,7 @@ import { useSheetClipboard } from './spreadsheet/use-sheet-clipboard.ts'
 import type { SheetClipboardCapabilitiesInput, SheetClipboardPermissionEvaluator } from '../features/sheet-workbench/sheet-clipboard-capabilities.ts'
 import { SHEET_FILL_COMMAND_IDS } from '../features/sheet-workbench/sheet-auto-fill.ts'
 import { useSheetAutoFill } from './spreadsheet/use-sheet-auto-fill.ts'
-import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
+import { canEditProtectedRanges as rangeEditAllowed, canEditWorksheetProtection as worksheetEditAllowed, canViewProtectedRanges, canViewWorksheetProtection } from '../features/sheet-protection/range-protection.ts'
 import { SHEET_FORMAT_PAINTER_COMMAND_IDS } from '../features/sheet-workbench/sheet-format-painter-session.ts'
 import { useSheetFormatPainter } from './spreadsheet/use-sheet-format-painter.ts'
 import { applySheetConditionalFormatsCommand } from '../features/conditional-formatting/conditional-format-command.ts'
@@ -296,6 +299,9 @@ function createDefaultWorkbook(): ExcelWorkbook {
 const workbook = ref<ExcelWorkbook>(cloneWorkbook(props.modelValue ?? props.model ?? createDefaultWorkbook()))
 let autoHeightBaseline = cloneWorkbook(workbook.value)
 const userId = computed(() => props.studio?.currentUserId ?? 'local-user')
+const contextReadOnly = computed(() => props.studio?.isReadOnly === true)
+function canEditWorksheetProtection(...args: Parameters<typeof worksheetEditAllowed>): boolean { return !contextReadOnly.value && worksheetEditAllowed(...args) }
+function canEditProtectedRanges(...args: Parameters<typeof rangeEditAllowed>): boolean { return !contextReadOnly.value && rangeEditAllowed(...args) }
 const detachedFormulaService = new FormulaRecalculationService()
 const detachedFormulaDocumentId = `sheet-formulas-${useId()}`
 let detachedFormulaRevision = 0
@@ -467,7 +473,10 @@ const embeddedTab = computed(() => {
   return sheet ? readOfficeEmbeddedSheetTab(sheet.metadata) : undefined
 })
 const openEmbeddingShapeId = ref<string>()
-const drawingEmbedding = computed(() => readOfficeEmbeddedSheetDrawing(activeSheet.value?.shapes?.find(shape => shape.id === openEmbeddingShapeId.value)?.metadata))
+function openDrawingEmbedding(shapeId: string): void {
+  if (!workbenchActive.value || !props.studio || !readOfficeEmbeddedSheetDrawing(activeSheet.value?.shapes?.find(shape => shape.id === shapeId)?.metadata)) return
+  openEmbeddingShapeId.value = shapeId
+}
 function closeDrawingEmbedding(): void {
   openEmbeddingShapeId.value = undefined
   if (workbenchActive.value) void nextTick(() => spreadsheetCanvas.value?.focus())
@@ -543,10 +552,12 @@ const freezeColumnsCount = computed(() => activeSheet.value?.freeze?.columns ?? 
 const isFrozen = computed(() => freezeRows.value > 0 || freezeColumnsCount.value > 0)
 const canUndo = computed(() => {
   editFontRevision.value
+  if (contextReadOnly.value) return false
   return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canUndoDraft || editInlineDraft?.canUndo(editRecorder.trace) === true) : props.canUndo ?? false
 })
 const canRedo = computed(() => {
   editFontRevision.value
+  if (contextReadOnly.value) return false
   return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canRedoDraft || editInlineDraft?.canRedo(editRecorder.trace) === true) : props.canRedo ?? false
 })
 const selectedStatistics = computed(() => calculateSelectionStatistics(activeSheet.value ?? { id: '', name: '', cells: {}, rowCount: 0, columnCount: 0 }, selectedRanges.value))
@@ -776,7 +787,21 @@ const drawingSelection = useSheetDrawingSelection({
     selectedSlicerId.value = refs.length === 1 && (refs[0]?.kind === 'slicer' || refs[0]?.kind === 'timeline') ? refs[0].id : ''
   },
 })
-const selectedDrawingRefs = drawingSelection.refs, drawingScene = drawingSelection.scene
+const selectedDrawingRefs = drawingSelection.refs
+const drawingEmbeddingHeights = shallowRef<ReadonlyMap<string, number>>(new Map())
+const drawingScene = computed(() => {
+  const scene = drawingSelection.scene.value, sheet = drawingWorkbook.value.sheets.find(sheet => sheet.id === activeSheetId.value)
+  return scene && sheet ? sheetEmbeddingSceneWithContentHeights(sheet, scene, drawingEmbeddingHeights.value) : scene
+})
+function setEmbeddingContentHeight(shapeId: string, height: number | undefined): void {
+  const current = drawingEmbeddingHeights.value.get(shapeId)
+  if (height === undefined ? current === undefined : current !== undefined && Math.abs(current - height) < 0.5) return
+  const next = new Map(drawingEmbeddingHeights.value)
+  if (height === undefined) next.delete(shapeId)
+  else if (Number.isFinite(height) && height > 0) next.set(shapeId, Math.min(100_000, height))
+  drawingEmbeddingHeights.value = next
+}
+watch([() => workbook.value.id, activeSheetId], () => { drawingEmbeddingHeights.value = new Map() })
 const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
   userId: () => userId.value, active: () => workbenchActive.value, selected: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs),
   finishEdit: () => !editComposing.value && !imageUiOpen.value && !printPending.value && !watermarkUi.pending.value && finishEdit(),
@@ -785,6 +810,14 @@ const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => wor
 })
 watch(shapeUi.modalOpen, value => { shapeUiOpen.value = value }, { immediate: true, flush: 'sync' })
 const drawingOrder = computed(() => drawingScene.value ? drawingPaintOrder(drawingScene.value) : undefined)
+const embeddedDrawingSheet = computed(() => drawingWorkbook.value.sheets.find(sheet => sheet.id === activeSheetId.value))
+const embeddingInteractionBlocked = computed(() => Boolean(editingKey.value || editComposing.value || imageUiOpen.value
+  || uiWatermarkPending.value || printPending.value || shapeUiOpen.value || outlineUiOpen.value || validationCellOpen.value
+  || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value || painterActive.value))
+function enterDrawingEmbedding(shapeId: string): void {
+  if (!workbenchActive.value || embeddingInteractionBlocked.value) return
+  selectDrawing({ kind: 'shape', id: shapeId })
+}
 function selectDrawing(ref?: SheetDrawingRef, additive = false, preserve = false): void { drawingSelection.select(ref, additive, preserve) }
 function routeChartDrawingEvent(event: MouseEvent, chartId: string): boolean { return spreadsheetCanvas.value?.routeDrawingEvent(event, chartId) ?? false }
 function routeCanvasChartEvent(event: MouseEvent | KeyboardEvent, chartId: string, pane: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void {
@@ -840,6 +873,7 @@ function prepareObjectWorkbookView(next: DomainExcelWorkbookView, previous: Doma
     candidate = applyExcelWorkbookView(createBlankWorkbook(), next)
   reconcileWorkbookDrawingStates(baseline, candidate)
   const projected = toExcelWorkbookView(candidate)
+  retainSheetViewCellValueSources(projected, next, previous)
   if (next.id === undefined) delete projected.id
   else projected.id = next.id
   return projected
@@ -875,7 +909,8 @@ const { capabilities: clipboardCapabilities, copyRange: clipboardCopyRange, past
   hidePasteOptions: () => props.hidePasteOptions,
   exclusiveRange: () => props.clipboardContext?.exclusiveRange ?? false,
   shapeTextEditing: () => Boolean(props.clipboardContext?.shapeTextEditing || shapeUi.textOpen.value || shapeUi.smartArtOpen.value || spreadsheetCanvas.value?.isShapeTextEditing()),
-  get permission() { return props.clipboardPermission },
+  permission: request => contextReadOnly.value && request.point !== 'copy' && request.point !== 'view'
+    ? { allowed: false, reason: '此嵌入视图为只读。' } : props.clipboardPermission?.(request) ?? true,
   active: () => workbenchActive.value && !printPending.value, editing: () => Boolean(editingKey.value), finishEdit,
   prepareView: prepareAxisWorkbookView, prepareObjectView: prepareObjectWorkbookView, applyView: applyExternalWorkbook,
   selection: ranges => {
@@ -2149,7 +2184,7 @@ function selectCell(key: string, extend = false, keepHidden = false) {
 }
 
 function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell' | 'formula' = 'cell', focusEditor = true) {
-  if (imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
+  if (contextReadOnly.value || imageUiOpen.value || watermarkUi.pending.value || printPending.value || shapeUiOpen.value) return
   drawingSelection.set([])
   const sheet = activeSheet.value
   const unitId = workbook.value.id
@@ -2374,6 +2409,7 @@ function commitTableTabNavigation(shift: boolean, commandInput?: SheetCellInputC
 }
 
 function handleGridKeydown(event: KeyboardEvent) {
+  if (officeEmbedHasInnerBoundary(workbenchRef.value, event.target)) return
   if (embeddedTab.value) return
   if (imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || outlineUiOpen.value) return
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
@@ -3605,6 +3641,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
 }
 
 function handlePainterEscape(event: KeyboardEvent): void {
+  if (officeEmbedHasInnerBoundary(workbenchRef.value, event.target)) return
   if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || editComposing.value || editingKey.value
     || !workbenchActive.value || !painterActive.value || mergeRequest.value || painterRequest.value || axisSizePending.value || rangeThemePending.value || cellShiftPending.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
@@ -3618,7 +3655,10 @@ function handlePainterEscape(event: KeyboardEvent): void {
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
-  if (event.isComposing || event.keyCode === 229 || editComposing.value || validationPanelComposing.value) return
+  if (event.defaultPrevented || officeEmbedHasInnerBoundary(workbenchRef.value, event.target)
+    || event.isComposing || event.keyCode === 229 || editComposing.value || validationPanelComposing.value) return
+  const target = event.target instanceof Element ? event.target : document.activeElement
+  if (target?.closest('.excel-workbench') !== workbenchRef.value) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && workbenchActive.value
     && document.activeElement?.closest('.excel-workbench') === workbenchRef.value) {
     event.preventDefault(); if (!printPending.value) void executeRibbon(SHEET_PRINT_COMMANDS.open); return
@@ -3635,6 +3675,13 @@ function onWindowKeydown(event: KeyboardEvent) {
   }
 }
 
+function handleWorkbenchKeydown(event: KeyboardEvent): void {
+  handleGridKeydown(event)
+  // Embedded roots stop bubbling at their host boundary. Their own shortcuts
+  // must run before that boundary, and window ignores already handled keys.
+  onWindowKeydown(event)
+}
+
 watch(selectedKey, () => {
   if (!applyingShortcutSelection) standaloneSelectionTabStart = undefined
   nameError.value = ''; void nextTick(scrollToSelected)
@@ -3646,6 +3693,7 @@ watch(selectedRanges, (next, previous) => {
 }, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId, () => activeSheet.value?.rowCount, () => activeSheet.value?.columnCount], resetHeaderSelection, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId], cancelEdit, { flush: 'sync' })
+watch(contextReadOnly, readOnly => { if (readOnly) { cancelEdit(); clearPainterSession(); cancelSort() } }, { flush: 'sync' })
 watch([() => workbook.value.id, activeSheetId], () => { validationPanelOpen.value = false })
 watch([() => workbook.value.id, activeSheetId], closeNumberFormatPanel, { flush: 'sync' })
 watch(numberFormatSelectionKey, () => { numberFormatPreview.value = undefined }, { flush: 'sync' })
@@ -3702,7 +3750,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 
 <template>
   <ConfigProvider :locale="componentLocale" :direction="officeDirection" :theme="WORKBENCH_CONTROL_THEME">
-  <section v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleGridKeydown">
+  <section v-bind="$attrs" ref="workbenchRef" class="excel-workbench" :dir="officeDirection" @keydown="handleWorkbenchKeydown">
     <header v-if="showHeader && chrome.header" class="excel-header">
       <div class="document-brand">
         <div class="excel-logo"><FileSpreadsheet :size="18" /></div>
@@ -3767,7 +3815,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 
     <Splitter v-if="!embeddedTab" class="sheet-canvas-layout" :class="{ 'has-sidebar': sheetSidebarOpen }" :styles="sheetSplitterStyles" orientation="horizontal" @resize="resizeSheetSidebar">
       <SplitterPanel class="sheet-canvas-stack" :min="0" :resizable="sheetSidebarOpen" :destroy-on-hidden="false">
-    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+    <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editingKey" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
@@ -3786,7 +3834,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent"
-      @open-embedding="id => { openEmbeddingShapeId = id }"
+      @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
@@ -3796,8 +3844,16 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @slicer-item="handleSlicerItem" @slicer-clear="clearSlicer" @slicer-range="setSlicerTimelineRange" @slicer-scroll-to="scrollSlicerTo"
       @slicer-window="requestSlicerWindow" @slicer-retry="slicerCanvasData.retry"
       @slicer-level="({ slicerId, level, expectedRevision }) => updateSlicerPresentation(slicerId, { level }, expectedRevision)" @slicer-settings="openSlicerSettings" @slicer-connections="openSlicerConnections"
-      @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer" />
-        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
+      @slicer-move="moveSlicer" @slicer-resize="resizeSlicer" @slicer-geometry="transformSlicer">
+      <template #overlay="{ geometry, viewport, scrollHost, cancelGesture, focusGrid, hostPointer }">
+        <SpreadsheetEmbeddingOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
+          :sheet="embeddedDrawingSheet" :scene="drawingScene" :geometry="geometry" :viewport="viewport" :user-id="userId"
+          :active="workbenchActive" :disabled="embeddingInteractionBlocked" :expanded-shape-id="openEmbeddingShapeId" :selected="selectedDrawingRefs"
+          @enter="id => { cancelGesture(); enterDrawingEmbedding(id) }" @expand="openDrawingEmbedding" @collapse="closeDrawingEmbedding"
+          @host-wheel="scrollHost" @host-pointer="hostPointer" @content-height="setEmbeddingContentHeight" @return-focus="() => { closeDrawingEmbedding(); focusGrid() }" />
+      </template>
+    </SpreadsheetCanvas>
+        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :read-only="contextReadOnly" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :drawing-selectable="ref=>!!drawingScene&&effectiveSheetDrawingProperties(drawingScene,ref).selectable!==false" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
@@ -3808,10 +3864,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
         <SheetDataValidationPanel v-else-if="validationPanelOpen && dataValidationPanelContext" :key="dataValidationPanelContext.key" :open="validationPanelOpen" :context="dataValidationPanelContext" :source-range="dataValidationPanelContext.defaultRange" :canvas-ranges="selectedModelRanges()" @add="applyQuickDataValidation('add-default')" />
       </SplitterPanel>
     </Splitter>
-    <OfficeEmbeddedSheetTab v-else-if="embeddedTab && studio && workbook.id" :studio="studio" :unit-id="workbook.id"
+    <OfficeEmbeddedSheetTab v-else-if="embeddedTab && studio && workbook.id" data-office-embedding-boundary :studio="studio" :unit-id="workbook.id"
       :tab="embeddedTab" :active="workbenchActive" />
-    <OfficeAnchoredEmbedding v-if="studio && workbook.id" :studio="studio" :unit-id="workbook.id"
-      :anchor="drawingEmbedding" @close="closeDrawingEmbedding" />
     <div v-if="quickDataValidationBusy && !validationPanelOpen" class="quick-validation-progress" role="status" aria-live="polite">
       <Spin size="small" /><span>{{ t(`sheet.validation.bulk.${quickDataValidationProgress?.phase ?? 'processing'}`, '正在处理单元格') }}<template v-if="quickDataValidationProgress"> {{ quickDataValidationProgress.processed }}<template v-if="quickDataValidationProgress.total !== null"> / {{ quickDataValidationProgress.total }}</template></template></span>
       <Progress v-if="quickDataValidationProgress?.total" :percent="Math.min(100, quickDataValidationProgress.processed / quickDataValidationProgress.total * 100)" :show-info="false" />

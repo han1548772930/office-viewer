@@ -2,7 +2,9 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
+import type { OfficeStudio } from '../../api/office-studio'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
+import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
@@ -21,6 +23,8 @@ import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCu
 import { documentLatexCanvasRequestCurrent, type DocumentLatexCanvasEditRequest } from '../../features/document/controllers/document-latex-canvas'
 import { documentLatexDragAnchor, hitTestDocumentLatex, type DocumentLatexHit } from '../../features/document/layout/document-latex-hit'
 import DocumentStructuredOverlay from './DocumentStructuredOverlay.vue'
+import DocumentEmbeddingOverlay from './DocumentEmbeddingOverlay.vue'
+import type { DocumentEmbeddedLayoutFrame } from '../../features/document/layout/document-embedded-layout'
 import { documentTocHeadingTarget } from '../../features/document/toc/document-toc'
 import type { DocumentTocLayoutPublication } from '../../features/document/toc/document-toc-pagination'
 import { documentHyperlinkForSelection } from '../../features/document/services/document-hyperlinks'
@@ -91,7 +95,7 @@ import { DocumentTextPreparation, type DocumentPreparationProgress } from '../..
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 
-const props = defineProps<{ remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
+const props = defineProps<{ studio?: OfficeStudio; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; selection: DocumentSelection; zoom: number; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
 const readOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const emit = defineEmits<{
   command: [command: DocumentCommand]
@@ -129,7 +133,7 @@ const emit = defineEmits<{
   'content-control-command': [request: DocumentContentControlCommandRequest]
   'navigate-to-heading': [headingId: string]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
-  'open-embedding': [blockId: string]
+  'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
   'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }]
   layout: [layout: DocumentLayout, source: DocumentModel]
   'layout-state': [publication: DocumentTocLayoutPublication]
@@ -141,6 +145,7 @@ const emit = defineEmits<{
   notify: [message: string]
 }>()
 const { token } = theme.useToken()
+const viewportRootRef = ref<HTMLDivElement | null>(null)
 const scrollRef = ref<HTMLDivElement | null>(null)
 const hostRef = ref<HTMLDivElement | null>(null)
 interface DocumentTextAreaBridgeRef { blur: () => void; nativeElement?: HTMLElement; $el?: Node }
@@ -191,6 +196,7 @@ function storyKeys(event: KeyboardEvent) {
   if (!storyEventIsCurrent(event)) return
   if (event.isComposing || event.keyCode === 229) return
   const key = event.key.toLowerCase(), mod = event.ctrlKey || event.metaKey
+  if (mod && !event.altKey && !event.shiftKey && ['f', 'h', 'p'].includes(key)) return
   if (readOnly.value && (mod && !['a', 'c'].includes(key) || key === 'f9')) { event.preventDefault(); event.stopPropagation(); return }
   if (key === 'f9' && !mod && !event.altKey && !event.shiftKey) {
     if (storyComposing.value || document.activeElement !== storyElement()) return
@@ -986,7 +992,10 @@ function requestDraw() {
     if (!legacyStoryActive.value) appendDocumentContentControlScene(scene, contentControlGeometries.value, layout.value, viewport.value,
       { activeControlId: activeContentControl.value?.id, primary: token.value.colorPrimary, border: token.value.colorBorder })
     appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
-    surface?.render(scene)
+    if (surface && viewport.value.width > 0 && viewport.value.height > 0) {
+      surface.render(scene)
+      viewportRootRef.value?.dispatchEvent(new CustomEvent('office-canvas-rendered', { bubbles: true }))
+    }
   })
 }
 
@@ -1022,9 +1031,9 @@ function publishViewport(reason: NonNullable<DocumentViewportLocation['reason']>
 function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): { x: number; y: number } | undefined {
   const element = scrollRef.value
   if (!element) return undefined
-  const bounds = element.getBoundingClientRect()
+  const local = officeEmbedClientPoint(element, event.clientX, event.clientY)
   const offset = sceneOffset(layout.value, viewport.value)
-  return { x: (event.clientX - bounds.left - offset.x) / (props.zoom / 100), y: (event.clientY - bounds.top - offset.y) / (props.zoom / 100) }
+  return { x: (local.x - offset.x) / (props.zoom / 100), y: (local.y - offset.y) / (props.zoom / 100) }
 }
 
 function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): DocumentPoint | undefined {
@@ -1052,6 +1061,20 @@ function focus() {
   // not scroll the document before its captured viewport is restored.
   inputElement()?.focus({ preventScroll: true })
   focused.value = true; requestDraw()
+}
+
+function enterEmbedding(_frame: DocumentEmbeddedLayoutFrame) {
+  if (!active || disposed || composing.value || storyComposing.value) return
+  cancelInput(false)
+  inputRef.value?.blur()
+  storyElement()?.blur()
+  focused.value = false
+  requestDraw()
+}
+
+function expandEmbedding(frame: DocumentEmbeddedLayoutFrame) {
+  if (!active || disposed || composing.value || storyComposing.value) return
+  emit('open-embedding', frame.blockId, frame.host)
 }
 
 function keepNoteHover() { if (noteHoverHide) clearTimeout(noteHoverHide); noteHoverHide = undefined }
@@ -1268,13 +1291,14 @@ function contextMenu(event: MouseEvent) {
   }
   const imageHit = coordinates && documentImageAtPoint(editingModel.value, editingLayout.value, coordinates.x, coordinates.y, event.altKey)
   if (imageHit && !composing.value && !storyComposing.value) {
-    const root = scrollRef.value?.getBoundingClientRect()
+    const root = scrollRef.value
     if (!root) return
     event.preventDefault(); cancelImageGesture(); cancelSelectionDrag()
     const ids = selectedImageIds.value.includes(imageHit.blockId) ? [...selectedImageIds.value] : [imageHit.blockId]
     selectCanvasImage(ids.at(-1)!, imageHit.page, () => {
-      imageContextPoint.value = { x: Math.max(8, Math.min(event.clientX - root.left, viewport.value.width - 210)),
-        y: Math.max(8, Math.min(event.clientY - root.top, viewport.value.height - 240)) }
+      const local = officeEmbedClientPoint(root, event.clientX, event.clientY)
+      imageContextPoint.value = { x: Math.max(8, Math.min(local.x, viewport.value.width - 210)),
+        y: Math.max(8, Math.min(local.y, viewport.value.height - 240)) }
     }, ids, selectedImageIds.value.includes(imageHit.blockId))
     requestDraw(); return
   }
@@ -1400,10 +1424,10 @@ function scrollDrag() {
   dragScrollFrame = 0
   const element = scrollRef.value, pointer = dragScrollPointer, source = dragScrollSource
   if (!element || !pointer || !source || !active || disposed) { cancelDragAutoscroll(); return }
-  const rect = element.getBoundingClientRect(), edge = 26
+  const local = officeEmbedClientPoint(element, pointer.clientX, pointer.clientY), edge = 26
   const step = (value: number, start: number, end: number) => value < start + edge ? -Math.min(24, (start + edge - value) * 0.65)
     : value > end - edge ? Math.min(24, (value - end + edge) * 0.65) : 0
-  const x = step(pointer.clientX, rect.left, rect.right), y = step(pointer.clientY, rect.top, rect.bottom)
+  const x = step(local.x, 0, element.clientWidth), y = step(local.y, 0, element.clientHeight)
   if (!x && !y) return
   const left = element.scrollLeft, top = element.scrollTop
   element.scrollLeft += x; element.scrollTop += y
@@ -1492,14 +1516,14 @@ function doubleClick(event: MouseEvent) {
   if (latexHit) { event.preventDefault(); requestLatexEdit(latexHit); return }
   const point = pointFromEvent(event)
   if (!point) return
-  if (!props.host && !location && coordinates) {
+  if ((!location || props.host) && coordinates) {
     const block = blockAtPoint(editingModel.value, point)
     const line = block && readOfficeEmbeddedDocBlock(block.metadata) && editingLayout.value.lines.find(line =>
       sameTarget(line.target, point) && coordinates.x >= line.x && coordinates.x <= line.x + line.width
       && coordinates.y >= line.y && coordinates.y <= line.y + line.height)
     if (block && line) {
       event.preventDefault()
-      emit('open-embedding', block.id)
+      emit('open-embedding', block.id, props.host)
       return
     }
   }
@@ -1737,6 +1761,7 @@ function keydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if (command && !event.altKey && !event.shiftKey && ['f', 'h', 'p'].includes(key)) return
   if (readOnly.value) {
     if (command && key === 'c') return
     event.preventDefault()
@@ -1952,11 +1977,15 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 </script>
 
 <template>
-  <div class="document-canvas-viewport">
+  <div ref="viewportRootRef" class="document-canvas-viewport">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
     <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
+    <!-- Keep child sessions alive while a new parent layout is prepared. -->
+    <DocumentEmbeddingOverlay v-if="studio && model.id" :studio="studio" :model="model" :layout="layout" :viewport="viewport"
+      :permission="permissionContext" :active="contentControlActive"
+      :disabled="composing || storyComposing" @enter="enterEmbedding" @open="expandEmbedding" @return-focus="focus" />
     <DocumentDrawingOverlay :objects="selectedDrawings" :layout="layout" :viewport="viewport" :disabled="!drawingsEditable()" @group="drawingGroup" @ungroup="drawingUngroup" @format="()=>{if(selectedDrawings[0])emit('drawing-operation',selectedDrawings[0])}"
       @remove="drawingDispatch({id:'doc.command.remove-drawings',selection:[...(selectedDrawingRefs??[])]})"
       @arrange="arrange=>drawingDispatch({id:'doc.command.arrange-drawings',selection:[...(selectedDrawingRefs??[])],arrange})" />

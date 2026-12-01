@@ -12,6 +12,7 @@ import { resolveDocumentPermission, permissionTargetsForSelection, type Document
 import { lineForPoint } from '../../features/document/layout/document-layout'
 import type { DocumentLayout, LayoutContainerDecoration, LayoutRect } from '../../features/document/layout/document-layout-types'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
+import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import { documentCodeScrollRegions, type DocumentCodeScrollOffsets, type DocumentCodeScrollRegion } from '../../features/document/layout/document-code-scroll'
 import { documentTableVisibleRect } from '../../features/document/layout/document-table-interaction'
 import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCurrent, resizeDocumentColumnBoundary,
@@ -150,9 +151,10 @@ function handleStyle(handle: typeof handles.value[number]) {
 interface Gesture { target: DocumentStructuredCanvasTarget; container: LayoutContainerDecoration; index: number; startX: number;
   pointerId: number; element: HTMLElement; preview?: DocumentColumnResizeResult; moved: boolean }
 const gesture = shallowRef<Gesture>()
-function xAt(event: Pick<PointerEvent, 'clientX'>): number | undefined {
-  const rect = root.value?.getBoundingClientRect()
-  return rect ? (event.clientX - rect.left - offset.value.x) / scale.value : undefined
+function xAt(event: Pick<PointerEvent, 'clientX' | 'clientY'>): number | undefined {
+  const element = root.value
+  if (!element) return undefined
+  return (officeEmbedClientPoint(element, event.clientX, event.clientY).x - offset.value.x) / scale.value
 }
 function startGesture(container: LayoutContainerDecoration, index: number, event: PointerEvent) {
   if (event.button !== 0 || disabled.value || !(event.currentTarget instanceof HTMLElement) || !columnBlock.value?.columns) return

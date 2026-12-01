@@ -1,4 +1,4 @@
-//! Related snapshots keep sheet-tab copies independent of short formula carriers.
+//! Related author data keeps sheet-tab sources and copies out of short formula carriers.
 
 use office_io_common::office_embed::{EmbeddedAnchor, NAMESPACE};
 
@@ -22,13 +22,13 @@ pub(super) fn write(
             .map_err(ExportError::invalid)?
             .flatten();
         let Some(anchor) = anchor else { continue };
-        let Some(model) = anchor.snapshot_model() else {
-            continue;
-        };
         let marker = names
             .get(index)
             .ok_or_else(|| ExportError::invalid("Missing embedded worksheet name."))?;
         anchors.push(anchor.element(Some(marker)).map_err(ExportError::invalid)?);
+        let Some(model) = anchor.snapshot_model() else {
+            continue;
+        };
         let (path, _) = embedded_office_package::write(package, "xl", index + 1, model)?;
         package.add_relationship(
             Some("xl/officeStudioEmbeds.xml"),

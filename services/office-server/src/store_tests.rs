@@ -1,6 +1,9 @@
 use serde_json::json;
 use crate::{config::Config, permissions::{Action, Grant, Scope}, protocol::{ChangesetRequest, CreateUnit, Mutation, Segment, PROTOCOL_VERSION}, store::{CommentAnchor, CommentWrite, RestoreRequest, Store}};
 
+#[path = "store_permission_recovery_tests.rs"]
+mod permission_recovery;
+
 struct Fixture { path:std::path::PathBuf, config:Config, store:Option<Store> }
 impl Fixture {
     fn new()->Self {

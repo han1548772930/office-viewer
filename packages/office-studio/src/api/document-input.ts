@@ -1,5 +1,7 @@
 import type { DocumentDefaultStyle, DocumentModel, DocumentSectionSetup } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
+import { importOfficeEmbedResource } from '../features/embedding/office-embed-model'
+import { hydrateOfficeEmbedPublicDocument } from '../features/embedding/office-embed-public'
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { documentDefaultStyle } from '../features/document/model/document-default-style'
 import { normalizeDocument } from '../features/document/model/document-model'
@@ -37,6 +39,8 @@ function publicDefaults(style: UniverBodyRecord): DocumentDefaultStyle {
 /** The API shares the real model used by Canvas, commands, history and native
  * IO. Public stream tokens are decoded before any model enters the workbench. */
 export function documentFromPublicInput(input: UniverBodyRecord, candidate: DocumentModel): DocumentModel {
+  importOfficeEmbedResource(candidate, input.resources)
+  input = hydrateOfficeEmbedPublicDocument(input, candidate)
   assertDocumentBodySerializable(input)
   if (input.rev !== undefined && (typeof input.rev !== 'number' || !Number.isSafeInteger(input.rev) || input.rev < 0)) throw new RangeError('文档公开版本必须为非负安全整数。')
   const extension = readOfficeDocumentSnapshotSource(input.officeStudio)
@@ -59,6 +63,7 @@ export function documentFromPublicInput(input: UniverBodyRecord, candidate: Docu
   delete source.officeStudio
   candidate.metadata = { ...candidate.metadata, ...extension?.metadata, ...decoded.content.metadata, documentStyle: cloneModel(style), documentStyles: cloneModel(styles),
     source: { ...bodyRecord(extension?.metadata?.source), documentStyle: cloneModel(style) }, univerDocumentSource: { version: 1, snapshot: source } }
+  importOfficeEmbedResource(candidate, input.resources)
   if (input.settings !== undefined) {
     const settings = publicDocumentRecord(input.settings, 'settings')
     candidate.metadata.documentZoomRatio = settings.zoomRatio == null ? 1 : validateDocumentZoomRatio(settings.zoomRatio)

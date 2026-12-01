@@ -30,7 +30,8 @@ function prepareFixtureStyles(value) {
   return value
 }
 const original = createBlankWorkbook()
-original.id = 'clipboard-browser-fixture'; original.name = '剪贴板工作台'; original.calculationMode = 'manual'
+const fixtureSearch = new URLSearchParams(location.search)
+original.id = fixtureSearch.get('unit') ?? 'clipboard-browser-fixture'; original.name = '剪贴板工作台'; original.calculationMode = 'manual'
 original.sheets = ['Source', 'Report'].map((name, index) => ({ ...createBlankSheet(name), id: 'clipboard-browser-sheet-' + index,
   rowCount: 80, columnCount: 12, defaultColumnWidth: 110, defaultRowHeight: 28 }))
 original.activeSheetId = original.sheets[0].id
@@ -62,7 +63,9 @@ const browserClipboard = {
   writeText: async text => { clipboard = { text, html: '' }; writes.push(copy(clipboard)) },
 }
 const readerAvailable = !new URLSearchParams(location.search).has('no-reader')
-Object.defineProperty(navigator, 'clipboard', { configurable: true, value: readerAvailable ? browserClipboard : {} })
+if (!fixtureSearch.has('native-clipboard')) {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: readerAvailable ? browserClipboard : {} })
+}
 function connect(studio) {
   studio.regionalSettings.setRegion('en-US')
   studio.events.addEvent('BeforeCommandExecute', event => {
