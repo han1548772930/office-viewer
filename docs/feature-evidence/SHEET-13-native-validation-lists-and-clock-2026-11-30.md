@@ -16,7 +16,7 @@
 ## 测试草稿与剩余验收
 
 - [二进制往返草稿](../../crates/office-parser/src/sheet_validation_roundtrip_tests.rs)覆盖普通 XLSX 字面量、复杂原生区域、颜色、多选值、移除项目扩展、改写来源及外部引用保留。
-- [提交与历史草稿](../../packages/office-studio/tests/sheet-validation-input.contract.test.mjs)覆盖 Excel 单项含逗号、旧 CSV 歧义、RANDARRAY 命令间稳定、源修改、Facade 写入和手动历史。
+- [提交与历史草稿](../../packages/office-studio/tests/sheet-validation-input.contract.test.js)覆盖 Excel 单项含逗号、旧 CSV 歧义、RANDARRAY 命令间稳定、源修改、Facade 写入和手动历史。
 
 本批静态核对 29 个文件、16 段 TypeScript 语法、2 份 Node 脚本、1 个 Vue 模板、8 个 Rust 文件、871 个本地模块引用和 36 个本地或固定源链接。限定 `git diff --check` 通过，行为用例执行数为 0。
 

@@ -22,6 +22,6 @@
 - 新保护规则的 owner 是执行复制的用户，原规则的编辑/查看策略与 allowedUserIds 保留，permissionId 独立；完整持久 ACL 和公开 Pro 复制权限仍待服务端对应。
 - local defined names 的 sheetId/subUnitId/sheet/localSheetId 与 refersTo 保留/重映射；其他上游扩展作用域键、外部结构化表引用、媒体和未建模绘图资源复制尚未核实，不能据此声称完整 Office 保真。
 - 上游大表分块，本地目前是候选快照；Worker 路径、真实大样本内存/耗时未验收。
-- `sheet-worksheet-copy.contract.test.mjs` 已写资源身份/绑定、稀疏轴、自表/外部引用、名称、保护和 DTO 草稿，未执行。API 历史、浏览器主题/焦点/IME、JSON/Office 保存重开和资源独立编辑场景仍待统一验证。
+- `sheet-worksheet-copy.contract.test.js` 已写资源身份/绑定、稀疏轴、自表/外部引用、名称、保护和 DTO 草稿，未执行。API 历史、浏览器主题/焦点/IME、JSON/Office 保存重开和资源独立编辑场景仍待统一验证。
 
 本批没有运行测试、类型检查、构建、Rust/WASM、浏览器、dev 或基准；SHEET-01 保持未验收。

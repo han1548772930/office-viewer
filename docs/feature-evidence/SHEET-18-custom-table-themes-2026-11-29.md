@@ -36,7 +36,7 @@
 
 ## 草稿、静态检查与未验收范围
 
-[18条契约草稿](../../packages/office-studio/tests/sheet-table-theme.contract.test.mjs)覆盖builder/JSON边界、别名/扩展、名称/内置保护/Unicode、11个UI上限及安全命名、四边框、颜色对比和theme/tint释放、候选无别名、共享表/范围依赖、独立原生同名来源、删除fallback、直接格式、Facade一次历史、覆盖旧定义undo、内部保存重开、跨表保护、陈旧owner、observer修改JSON/builder、提交后事件和纯格式不触旧非法值DV。
+[18条契约草稿](../../packages/office-studio/tests/sheet-table-theme.contract.test.js)覆盖builder/JSON边界、别名/扩展、名称/内置保护/Unicode、11个UI上限及安全命名、四边框、颜色对比和theme/tint释放、候选无别名、共享表/范围依赖、独立原生同名来源、删除fallback、直接格式、Facade一次历史、覆盖旧定义undo、内部保存重开、跨表保护、陈旧owner、observer修改JSON/builder、提交后事件和纯格式不触旧非法值DV。
 
 [浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)追加4条：新建取消/保存、实际ColorPicker修改/一次undo、删除fallback/undo、11个上限下的选择和删除入口。草稿尚未运行，不作为IME、焦点、明暗主题或Office应用往返证明。
 

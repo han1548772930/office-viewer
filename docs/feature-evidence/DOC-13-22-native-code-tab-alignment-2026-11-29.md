@@ -23,11 +23,11 @@
 
 | 文件 | 新增声明 / 展开 | 真实预期 |
 | --- | ---: | --- |
-| [document-code-native-tabs.contract.test.mjs](../../packages/office-studio/tests/document-code-native-tabs.contract.test.mjs) | 7 / 10 | 右端/中点/左端、四类 leader、混合字体、默认尾部、缩进 origin、冲突换行、十进制/bar/未知来源保持 |
+| [document-code-native-tabs.contract.test.js](../../packages/office-studio/tests/document-code-native-tabs.contract.test.js) | 7 / 10 | 右端/中点/左端、四类 leader、混合字体、默认尾部、缩进 origin、冲突换行、十进制/bar/未知来源保持 |
 | [docx_code_tabs_tests.rs](../../crates/office-writer/src/docx_code_tabs_tests.rs) | 2 / 2（文件现 13） | 三种对齐及五种 leader 的实际原生 XML 保留和诊断；Duke 枚举回退掩盖的原始 heavy leader 仍保留并诊断 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1 / 1（文件现 45 / 46） | 当前原生停站的真实 Canvas 锚点、Ant 输入、单历史/撤销重做，以及真实 WASM writer/parser Office 重开和来源保持 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1 / 1（文件现 45 / 46） | 当前原生停站的真实 Canvas 锚点、Ant 输入、单历史/撤销重做，以及真实 WASM writer/parser Office 重开和来源保持 |
 
-另更新上一批 [document-code-tabs.contract.test.mjs](../../packages/office-studio/tests/document-code-tabs.contract.test.mjs) 与 Rust 两条既有断言，把“右停站未支持”的预期替换为仍未支持的十进制来源；声明数量不变。全部草稿未运行，合成停站和 Mock 字体不是 Office 验收。
+另更新上一批 [document-code-tabs.contract.test.js](../../packages/office-studio/tests/document-code-tabs.contract.test.js) 与 Rust 两条既有断言，把“右停站未支持”的预期替换为仍未支持的十进制来源；声明数量不变。全部草稿未运行，合成停站和 Mock 字体不是 Office 验收。
 
 静态收尾覆盖 13 文件：5 Rust、5 TS/mjs、3 份证据。只读 Rust 解析、5 段脚本和 1 段浏览器内嵌模块语法、44 处本地 import/export、25 处 Rust 模块路径、88 个相对文档链接和空白/diff 检查均无错误，只有既有 LF/CRLF 提示。未运行测试、类型检查、前端/Rust/WASM 构建、dev、浏览器、Office 或性能基准。
 

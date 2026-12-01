@@ -77,11 +77,11 @@
 
 | 草稿（相对 `packages/office-studio/tests`） | test 数 | 草稿覆盖目标 |
 | --- | ---: | --- |
-| `document-image-model.contract.test.mjs` | 10 | 裁剪 / 预算 / 比例、递归发现、replace / reset / remove、batch 原子性、多对象排列、权限 / 锁、inline picture 镜像与锚点保真 |
-| `document-image-body.contract.test.mjs` | 6 | native crop / 未知字段 / 定位、图片层级槽位、保存重开与删除 |
-| `document-image-canvas.contract.test.mjs` | 8 | 旋转命中 / 角点、对角固定 resize、drag / stale、文字优先级、wrap band、表格 / 辅助 host 与 UTF-16 offset、共享场景预览 |
-| `document-image-facade.contract.test.mjs` | 11 | 真 Facade / 命令 / 历史、File / URL、abort / stale、相同 ID 的 Studio 隔离、五个段落 mount、常规 Ribbon 根、header / note 保存重开 |
-| `document-image-workbench.browser.test.mjs` | 9 | Ant 上传 / URL、Canvas 编辑、crop / reset / delete、history、theme / 合成 composition / 焦点、host 隔离与 KeepAlive |
+| `document-image-model.contract.test.js` | 10 | 裁剪 / 预算 / 比例、递归发现、replace / reset / remove、batch 原子性、多对象排列、权限 / 锁、inline picture 镜像与锚点保真 |
+| `document-image-body.contract.test.js` | 6 | native crop / 未知字段 / 定位、图片层级槽位、保存重开与删除 |
+| `document-image-canvas.contract.test.js` | 8 | 旋转命中 / 角点、对角固定 resize、drag / stale、文字优先级、wrap band、表格 / 辅助 host 与 UTF-16 offset、共享场景预览 |
+| `document-image-facade.contract.test.js` | 11 | 真 Facade / 命令 / 历史、File / URL、abort / stale、相同 ID 的 Studio 隔离、五个段落 mount、常规 Ribbon 根、header / note 保存重开 |
+| `document-image-workbench.browser.test.js` | 9 | Ant 上传 / URL、Canvas 编辑、crop / reset / delete、history、theme / 合成 composition / 焦点、host 隔离与 KeepAlive |
 | `fixtures/document-images.html` | — | Canvas 生成真实 PNG 的浏览器夹具；原 Studio / standalone / table / header / note / locked 场景保留；第二批增加 inline / wrap 场景 |
 
 Facade 草稿使用 Vite SSR 与假 Image / FileReader；已静态修正不存在的方法名、取消后假解码队列及双 Studio 等待数量。浏览器草稿以真实 Canvas / Ant UI 为目标；合成 composition 不等于 Windows 原生 IME 验收。没有实际文件样本、两渲染后端或运行结果。
@@ -148,11 +148,11 @@ Canvas 单击、右键、双击图片统一先发布实际 atom source range，�
 
 | 新增草稿（相对 `packages/office-studio/tests`） | test 数 | 草稿目标 |
 | --- | ---: | --- |
-| `document-image-inline.contract.test.mjs` | 12 | boolean flip、replace / reset、插入 / 邻接打字、Backspace / Delete、控件范围、同段 / 表格 ID、rich / destination / text paste、entity lock、clear format、表格 alt 投影与 picture 镜像候选 |
-| `document-image-inline-body.contract.test.mjs` | 6 | native inline / floating atom、UTF-16 / flip、重复 ID、保存 / 删除、wrapping 切换、同段多图及 layer |
-| `document-image-inline-layout.contract.test.mjs` | 8 | 混合字号 / 图片 baseline / scene flip、双区间消费、emoji / 显式换行 / 尾空行、物理行导航、table / auxiliary source、缩进、同页换栏、超高 topBottom 有限进展 |
-| `document-image-inline-facade.contract.test.mjs` | 5 | textRange、flip 批次失败原子性、save / undo / redo / reopen、image entity view、header / note segment |
-| `document-image-inline.browser.test.mjs` | 5 | 两个 Ant flip 开关 / theme / focus / history、点击 atom 范围及键盘 / 邻接文字、rich copy / cut / paste、合成 composition、双侧物理行 Home / End / Down |
+| `document-image-inline.contract.test.js` | 12 | boolean flip、replace / reset、插入 / 邻接打字、Backspace / Delete、控件范围、同段 / 表格 ID、rich / destination / text paste、entity lock、clear format、表格 alt 投影与 picture 镜像候选 |
+| `document-image-inline-body.contract.test.js` | 6 | native inline / floating atom、UTF-16 / flip、重复 ID、保存 / 删除、wrapping 切换、同段多图及 layer |
+| `document-image-inline-layout.contract.test.js` | 8 | 混合字号 / 图片 baseline / scene flip、双区间消费、emoji / 显式换行 / 尾空行、物理行导航、table / auxiliary source、缩进、同页换栏、超高 topBottom 有限进展 |
+| `document-image-inline-facade.contract.test.js` | 5 | textRange、flip 批次失败原子性、save / undo / redo / reopen、image entity view、header / note segment |
+| `document-image-inline.browser.test.js` | 5 | 两个 Ant flip 开关 / theme / focus / history、点击 atom 范围及键盘 / 邻接文字、rich copy / cut / paste、合成 composition、双侧物理行 Home / End / Down |
 | `fixtures/document-images.html`（扩展） | — | `?inline` / `?wrap` 真实 PNG 场景，selectRange / layoutRows / synthetic clipboard helper；未启动 |
 
 上述草稿均未运行；Facade 草稿的 Vite SSR / 假 Image 和浏览器草稿的 Vite / Edge 仅写在测试代码中，没有实际启动。未运行类型检查、测试、构建、dev、浏览器、Rust / Cargo / WASM、基准或 `git diff --check`。
@@ -232,9 +232,9 @@ transform / align / arrange / remove 只改变同一领域模型，通过现有�
 
 | 新草稿（相对 `packages/office-studio/tests`） | test 声明数 | 草稿目标 |
 | --- | ---: | --- |
-| `document-image-batch.contract.test.mjs` | 19 | 六种对齐独立坐标、水平 / 垂直 / 负间距分布、union 末端来自中间宽图、no-op、旋转 / 局部框 / crop / flip、对角固定均匀缩放、24px 旋转柄 / snap、合法大框中心、单图旋转、缩小 inline 转 float、错误 / 陈旧 / 跨页 / 跨容器、权限 / 锁原子性、同段 atom 删除、目标匹配、多图 clipboard、共享 scene 和重复页眉 page preview |
-| `document-image-batch-facade.contract.test.mjs` | 20 | 四个真实 FDocument 批 API、单次事件 / 内容历史、undo / redo / save / reopen、两 atom / UTF-16、无效 / no-op、同 ID 不同 Studio、锁 / view / edit / peer、header / note segment、live layout 借用 / owner 替换 / cleanup / mismatch、回调重入版本保护、事件取消、公开命令 / Enum / version / segment 守卫 |
-| `document-image-batch.browser.test.mjs` | 18 | Ctrl / Shift toggle、普通 / 右键保留选择、三根 / 八叶 / 两图分布 disabled、八叶实际几何闭环、拖动 / resize / rotate / Esc / 起点 no-op、方向键 / 批删、copy / cut / paste、取消 / 陈旧输入或模型、锁、主题 / focus、合成 composition、KeepAlive、standalone source 替换 |
+| `document-image-batch.contract.test.js` | 19 | 六种对齐独立坐标、水平 / 垂直 / 负间距分布、union 末端来自中间宽图、no-op、旋转 / 局部框 / crop / flip、对角固定均匀缩放、24px 旋转柄 / snap、合法大框中心、单图旋转、缩小 inline 转 float、错误 / 陈旧 / 跨页 / 跨容器、权限 / 锁原子性、同段 atom 删除、目标匹配、多图 clipboard、共享 scene 和重复页眉 page preview |
+| `document-image-batch-facade.contract.test.js` | 20 | 四个真实 FDocument 批 API、单次事件 / 内容历史、undo / redo / save / reopen、两 atom / UTF-16、无效 / no-op、同 ID 不同 Studio、锁 / view / edit / peer、header / note segment、live layout 借用 / owner 替换 / cleanup / mismatch、回调重入版本保护、事件取消、公开命令 / Enum / version / segment 守卫 |
+| `document-image-batch.browser.test.js` | 18 | Ctrl / Shift toggle、普通 / 右键保留选择、三根 / 八叶 / 两图分布 disabled、八叶实际几何闭环、拖动 / resize / rotate / Esc / 起点 no-op、方向键 / 批删、copy / cut / paste、取消 / 陈旧输入或模型、锁、主题 / focus、合成 composition、KeepAlive、standalone source 替换 |
 | `fixtures/document-images.html`（扩展） | — | `?multi` / `?multi-locked` 四张不同位置 / 尺寸的真实 PNG，含 30° 图；groupPoint / imageRectangles / 可取消命令 / API update / transform helper。旧场景保留，夹具未启动 |
 
 本轮只静态回读源文件和草稿，使用 `rg` 读取 test 声明计数；没有执行这些 test。已按现有契约修正：完整块控件锁草稿必须包含合法文字 anchor；重复页眉的 pageContent 使用实际 `cells / columnSeparators` 字段；选区旋转中心允许合法大框的派生坐标，大框草稿使用合法的布局 top-left 并覆盖成员校验和真实内容命令；绝对层级命令拒绝非有限值；浏览器重新选组先用 Esc 清旧 IDs。它们是静态修正，不是通过结果。

@@ -94,10 +94,10 @@ Context7 已用于 Tabs items/content、forceRender、destroyOnHidden 与 Checkb
 | [use-sheet-chart-panels.ts](../../packages/office-studio/src/features/charts/views/use-sheet-chart-panels.ts) | 捕获 owner、重读同步、旧 session 隔离与焦点恢复 |
 | [sheet-ribbon.ts](../../packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts) | 既有透视图根 availability 的禁用原因 |
 | [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) | 真实选区/所选 chart/所在 Pivot 输出初始化、operation 别名、Panel owner 事件接线 |
-| [pivot-chart-ui-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-chart-ui-fixture.mjs) | D3:H7 的真实非零偏移源 cells、全新无报告分支、owned/linked/异宿主图表与保护样本 |
+| [pivot-chart-ui-fixture.js](../../packages/office-studio/tests/fixtures/pivot-chart-ui-fixture.js) | D3:H7 的真实非零偏移源 cells、全新无报告分支、owned/linked/异宿主图表与保护样本 |
 | [pivot-chart-ui-workbench.html](../../packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html) | 真实 Ant/Workbench/Canvas/Facade/history 浏览器夹具；延迟后调用原 API |
-| [pivot-chart-ui-panel.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-ui-panel.contract.test.mjs) | 纯草稿、源权限、真实创建/configure/聚合/历史/owner/hook 合同草稿 |
-| [pivot-chart-ui.browser.test.mjs](../../packages/office-studio/tests/pivot-chart-ui.browser.test.mjs) | 实际控件、操作命令、IME capture、异步竞争、主题、焦点、保护与重开草稿 |
+| [pivot-chart-ui-panel.contract.test.js](../../packages/office-studio/tests/pivot-chart-ui-panel.contract.test.js) | 纯草稿、源权限、真实创建/configure/聚合/历史/owner/hook 合同草稿 |
+| [pivot-chart-ui.browser.test.js](../../packages/office-studio/tests/pivot-chart-ui.browser.test.js) | 实际控件、操作命令、IME capture、异步竞争、主题、焦点、保护与重开草稿 |
 | 本证据 | 固定来源、清点、差异、接口、草稿和未验收项 |
 
 本批 UI 新接口为 `owner-change(PivotChartPanelOwner)`，宿主对应 `ownerChanged(owner)`；open input 新增 sourceKind/sourceSheetId/sourceRange。内容接口依赖主任务的 [pivot-chart-api-types.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-api-types.ts)、[pivot-chart-commands.ts](../../packages/office-studio/src/api/pivot-chart-commands.ts) 和 Facade，字段引擎依赖 [pivot-chart-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-engine.ts)。这些共享 API/model/core 文件不计入本 UI 批修改数；引擎单独见 [SHEET-24 字段引擎证据](SHEET-24-pivot-chart-engine.md)。
@@ -109,7 +109,7 @@ Context7 已用于 Tabs items/content、forceRender、destroyOnHidden 与 Checkb
 | 新 UI 合同 | 22 | 42 | 未运行 |
 | 新 UI 浏览器 | 21 | 28 | 未运行 |
 | 本批新增合计 | 43 | 70 | 未运行 |
-| 保留原 [pivot-chart-panel.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-panel.contract.test.mjs) | 5 | 5 | 本轮未运行，文件未修改 |
+| 保留原 [pivot-chart-panel.contract.test.js](../../packages/office-studio/tests/pivot-chart-panel.contract.test.js) | 5 | 5 | 本轮未运行，文件未修改 |
 | 新草稿加保留 legacy 的计划范围 | 48 | 75 | 不表示运行或通过数量 |
 
 合同参数展开：2 种读取所有权、3 种隐藏范围、3 种编辑保护、2 种 configure 所有权、11 类实际汇总、4 类 owner 变化、2 种刷新/删除。浏览器参数展开：2 种 Ribbon 变体、2 种 configure 所有权、3 类延迟提交变化、3 种编辑保护、2 种刷新/删除。内部断言循环不额外计为用例。

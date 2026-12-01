@@ -1,7 +1,7 @@
 import type { SpreadsheetSheet } from '../../domain/model'
 import { readOfficeEmbeddedSheetDrawing, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings'
-import { multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine'
+import { drawingAffinePoint, multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine'
 import { drawingPaintOrder, drawingRefKey, drawingGroupFrame, type SheetDrawingScene } from '../drawing-groups/index'
 import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties'
 import { sheetDrawingGeometryRange, sheetDrawingPaneLayouts } from '../sheet-drawings/sheet-drawing-viewport'
@@ -115,4 +115,36 @@ export function sheetEmbeddingLivePane(panes: readonly SheetEmbeddingPaneLayout[
   const preferred = preferredKey && panes.find(pane => pane.key === preferredKey)
   return preferred || panes.reduce<SheetEmbeddingPaneLayout | undefined>((largest, pane) =>
     !largest || pane.clip.width * pane.clip.height > largest.clip.width * largest.clip.height ? pane : largest, undefined)
+}
+
+export const SHEET_EMBEDDING_TOOLBAR_HEIGHT = 32
+export interface SheetEmbeddingToolbarPane { clip: RenderRect; frame: SheetDrawingAffineGeometry; keys: string[] }
+
+/** The host toolbar is chrome, not author content, so pane mirrors never copy it.
+ * Panes with an identical projection show the same frame pixels; their clips form
+ * one rectangle in the 2x2 freeze grid. The single toolbar uses the projection that
+ * shows most of its top strip, clipped by that rectangle, independent of which pane
+ * holds the live runtime. A strip visible nowhere keeps the live pane projection. */
+export function sheetEmbeddingToolbarPane(panes: readonly SheetEmbeddingPaneLayout[], liveKey?: string,
+  height = SHEET_EMBEDDING_TOOLBAR_HEIGHT): SheetEmbeddingToolbarPane | undefined {
+  const groups = new Map<string, SheetEmbeddingToolbarPane>()
+  for (const pane of panes) {
+    const { a, b, c, d, e, f } = pane.frame.matrix, key = [a, b, c, d, e, f].join(','), group = groups.get(key)
+    if (!group) { groups.set(key, { clip: { ...pane.clip }, frame: pane.frame, keys: [pane.key] }); continue }
+    const left = Math.min(group.clip.x, pane.clip.x), top = Math.min(group.clip.y, pane.clip.y)
+    group.clip = { x: left, y: top, width: Math.max(group.clip.x + group.clip.width, pane.clip.x + pane.clip.width) - left,
+      height: Math.max(group.clip.y + group.clip.height, pane.clip.y + pane.clip.height) - top }
+    group.keys.push(pane.key)
+  }
+  const live = (group: SheetEmbeddingToolbarPane) => liveKey !== undefined && group.keys.includes(liveKey)
+  let best: SheetEmbeddingToolbarPane | undefined, bestArea = 0
+  for (const group of groups.values()) {
+    const corners = [[0, 0], [group.frame.width, 0], [group.frame.width, height], [0, height]]
+      .map(([x, y]) => drawingAffinePoint(group.frame.matrix, x!, y!))
+    const left = Math.min(...corners.map(point => point.x)), top = Math.min(...corners.map(point => point.y))
+    const visible = intersectRect({ x: left, y: top, width: Math.max(...corners.map(point => point.x)) - left,
+      height: Math.max(...corners.map(point => point.y)) - top }, group.clip), area = visible.width * visible.height
+    if (area > bestArea || area > 0 && area === bestArea && live(group) && !(best && live(best))) { best = group; bestArea = area }
+  }
+  return best ?? [...groups.values()].find(live) ?? groups.values().next().value
 }

@@ -42,7 +42,7 @@
 
 ## 首段状态、宿主与界面
 
-固定顶部对齐读选区起始段；固定段落设置面板读 paragraph[0]。原本地面板基准取 selection.focus，跨段前向选择会显示末段；legacy header/footer 时还会读取休眠正文范围，并因 legacyStoryActive 禁用面板。[DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 已统一 `paragraphContext`，从当前编辑 host 的首个选中段读取段落样式、行距和字号；表格选区读取首个实际文字目标。打开 legacy 段落设置时通过已有 `activateStoryBlockEditing` 迁移至 block host。面板和顶部对齐共用该起点，命令仍通过原执行路径；[document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 与 [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) 已补对应草稿，全部未运行。
+固定顶部对齐读选区起始段；固定段落设置面板读 paragraph[0]。原本地面板基准取 selection.focus，跨段前向选择会显示末段；legacy header/footer 时还会读取休眠正文范围，并因 legacyStoryActive 禁用面板。[DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 已统一 `paragraphContext`，从当前编辑 host 的首个选中段读取段落样式、行距和字号；表格选区读取首个实际文字目标。打开 legacy 段落设置时通过已有 `activateStoryBlockEditing` 迁移至 block host。面板和顶部对齐共用该起点，命令仍通过原执行路径；[document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 与 [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) 已补对应草稿，全部未运行。
 
 命令早已支持既有 host。`documentModelForBlockHost` 将 legacy story locks 投影为当前内容区的 content control；本批缩进预备因此复用相同整段锁判断。链接到前节、权限和输入法限制仍由已有宿主/输入路径负责，没有另建 legacy 执行协议。
 
@@ -62,6 +62,6 @@
 
 ## 草稿、静态核对与未验收
 
-[document-paragraph-indent.contract.test.mjs](../../packages/office-studio/tests/document-paragraph-indent.contract.test.mjs) 原有 7 个 test 声明，本批新增 5 个，共 12 个，全部未运行。新增覆盖锁外 caret/部分选区、后段锁的原子拒绝及前段导入编号缓存、缩进边界的锁段不变化、正反向半开范围、真实 story host 的锁/正文与其他段隔离。草稿直接调用生产实现，没有 Mock。
+[document-paragraph-indent.contract.test.js](../../packages/office-studio/tests/document-paragraph-indent.contract.test.js) 原有 7 个 test 声明，本批新增 5 个，共 12 个，全部未运行。新增覆盖锁外 caret/部分选区、后段锁的原子拒绝及前段导入编号缓存、缩进边界的锁段不变化、正反向半开范围、真实 story host 的锁/正文与其他段隔离。草稿直接调用生产实现，没有 Mock。
 
 本批限定 diff 检查通过；核对 12 个 test 声明、16 个本地链接和 12 个固定源路径，链接/源文件均存在，新增文档无尾随空白。尚需统一运行契约、跨模块历史/save/reopen、classic/grid 浏览器、主题/焦点/Windows IME、真实 Office 读写样本，以及普通/大样本性能和内存指标。未完成实测继续保留**未验收**，本记录不缩减 Docs 或 Pro 的完整交付范围。

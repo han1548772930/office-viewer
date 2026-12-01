@@ -26,10 +26,10 @@ Microsoft [Using the ruler in Word](https://support.microsoft.com/en-us/word/usi
 
 | 文件 | 新增声明 / 展开 | 覆盖 |
 | --- | ---: | --- |
-| [document-code-decimal-bars.contract.test.mjs](../../packages/office-studio/tests/document-code-decimal-bars.contract.test.mjs) | 9 / 15 | 点/逗号/窄空格/阿拉伯数字、隐含锚点、混合字体、无 Tab bar、字体变更、默认间隔、翻译/缩进、横向滚动/clip/scene、header/note、混合物理页宽 |
+| [document-code-native-tabs.contract.test.js](../../packages/office-studio/tests/document-code-native-tabs.contract.test.js) | 9 / 15 | 点/逗号/窄空格/阿拉伯数字、隐含锚点、混合字体、无 Tab bar、字体变更、默认间隔、翻译/缩进、横向滚动/clip/scene、header/note、混合物理页宽 |
 | [docx_code_decimal_bars_tests.rs](../../crates/office-writer/src/docx_code_decimal_bars_tests.rs) | 5 / 5 | 当前 decimal/bar 真实 ZIP、bar 不造字符、重建时保属性、同位冲突明确拒绝、实际表格隐含 Tab 的诊断 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 1 / 1（文件现 16） | 模拟当前原生 decimal/bar 变更后，经真实 Duke parser 同时核对 typed 停站及完整 pPr 来源 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1 / 1（文件现 46 / 47） | 平台小数符的真实 Canvas 锚点和 scene 竖线、Ant 输入、单历史/撤销重做、真实 WASM writer/parser DOCX 重开 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1 / 1（文件现 46 / 47） | 平台小数符的真实 Canvas 锚点和 scene 竖线、Ant 输入、单历史/撤销重做、真实 WASM writer/parser DOCX 重开 |
 
 两条旧“decimal/bar 未支持”合同改成仍未支持的 list tab / unknown leader，既有声明数量不变。 [docx_code_tabs_tests.rs](../../crates/office-writer/src/docx_code_tabs_tests.rs) 只向同级测试模块共享夹具函数，仍为 13 条；新的五条在独立文件中。测试和运行验收次数均为 0。
 

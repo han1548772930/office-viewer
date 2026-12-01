@@ -48,11 +48,11 @@
 
 | 文件 | 本批新增 | 关注点 |
 | --- | ---: | --- |
-| [document-column-balance.contract.test.mjs](../../packages/office-studio/tests/document-column-balance.contract.test.mjs) | 13 | 不等宽重新度量、尾页后缀、keep/widow、触发边界、表/结构、试排原子性、note floor/reservations、真实脚注 fixed point、sectEnd 尾注边界、emoji caret、硬换行/空段/列表、source coverage |
+| [document-column-balance.contract.test.js](../../packages/office-studio/tests/document-column-balance.contract.test.js) | 13 | 不等宽重新度量、尾页后缀、keep/widow、触发边界、表/结构、试排原子性、note floor/reservations、真实脚注 fixed point、sectEnd 尾注边界、emoji caret、硬换行/空段/列表、source coverage |
 | [docx_section_legacy_geometry_tests.rs](../../crates/office-writer/src/docx_section_legacy_geometry_tests.rs) | 7 | 已知 flag、gap 缺省、当前意图优先、冲突拒绝、多节原子、native baseline、标准/未知 prefix |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2（文件共 12） | 旧快照导出→真实 ZIP→Duke parser、冲突写出失败 |
-| [document-section-layout-api.contract.test.mjs](../../packages/office-studio/tests/document-section-layout-api.contract.test.mjs) | 1（文件共 17） | 统一命令、派生布局、撤销重做和公开重开 |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) | 1（文件共 30） | classic/grid 明暗、真实 Canvas 命中/输入、同一历史、公开重开 |
+| [document-section-layout-api.contract.test.js](../../packages/office-studio/tests/document-section-layout-api.contract.test.js) | 1（文件共 17） | 统一命令、派生布局、撤销重做和公开重开 |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) | 1（文件共 30） | classic/grid 明暗、真实 Canvas 命中/输入、同一历史、公开重开 |
 
 已有 equal-width 尾段 spaceAfter 用例保留，未更改其预期以迎合实现。最终只读静态覆盖本批 18 文件：6 个 Rust 文件由只读 rustfmt 解析，8 个 TS/mjs 文件和 1 段浏览器内嵌脚本语法解析；68 个本地 import、26 个显式 Rust 模块路径、46 个文档相对链接和 3 个固定源码路径存在。来源摘录 JSON、文本和 `git diff --check` 均通过，只有既有 LF/CRLF 提示，错误 0。测试草稿、源码语法和引用检查与真实行为验收分开；不执行产品算法、测试、类型检查或构建。
 

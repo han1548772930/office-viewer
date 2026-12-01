@@ -38,7 +38,7 @@
 
 ## 后置验证
 
-已编写但未运行：`sheet-worksheet-lifecycle.contract.test.mjs`（引用词法、资源清理、名称作用域、隐藏、权限、重排、DTO）和 `sheet-worksheet-lifecycle-api.contract.test.mjs`（事件取消／重入、单次内容历史、撤销重做、JSON 保存重开、过期宿主）。菜单草稿加入自定义颜色动作。
+已编写但未运行：`sheet-worksheet-lifecycle.contract.test.js`（引用词法、资源清理、名称作用域、隐藏、权限、重排、DTO）和 `sheet-worksheet-lifecycle-api.contract.test.js`（事件取消／重入、单次内容历史、撤销重做、JSON 保存重开、过期宿主）。菜单草稿加入自定义颜色动作。
 
 浏览器主题切换、键盘、拖放、弹层焦点恢复、IME、standalone 历史、Office 保存重开与跨表资源错误场景仍未验收。大样本候选复制、重命名扫描和重排的 Worker/WASM 路径及内存／耗时基准仍未验收。
 

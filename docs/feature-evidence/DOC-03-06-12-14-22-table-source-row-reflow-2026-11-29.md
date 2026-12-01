@@ -32,8 +32,8 @@
 
 | 文件 | 本批新增声明 / 展开 | 真实关注点 |
 | --- | ---: | --- |
-| [document-table-column-reflow.contract.test.mjs](../../packages/office-studio/tests/document-table-column-reflow.contract.test.mjs)（新） | 13 / 17 | 宽窄双向、固定网格、exact / atLeast、重复表头与正文原子、嵌套表目标、已拆行完成后同栏切换、跨行合并闭合、源游标与 spacing、三类非法游标、跨更早页源后缀均衡、暂不支持的已拆末行保原、note floor、中文 / emoji caret |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) | 2 / 3（文件 35 / 41） | classic / grid 中实际挂载 Canvas、末页 cell 点击、Ant 文字输入、单条历史、撤销重做、内部保存重开；真实 WASM DOCX export → parser 重开 |
+| [document-table-column-reflow.contract.test.js](../../packages/office-studio/tests/document-table-column-reflow.contract.test.js)（新） | 13 / 17 | 宽窄双向、固定网格、exact / atLeast、重复表头与正文原子、嵌套表目标、已拆行完成后同栏切换、跨行合并闭合、源游标与 spacing、三类非法游标、跨更早页源后缀均衡、暂不支持的已拆末行保原、note floor、中文 / emoji caret |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) | 2 / 3（文件 35 / 41） | classic / grid 中实际挂载 Canvas、末页 cell 点击、Ant 文字输入、单条历史、撤销重做、内部保存重开；真实 WASM DOCX export → parser 重开 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件 29） | 共用快照写出 10 个真实 native table row 与异宽节几何；外部修改真实 XML 的 cell 文字后读取当前来源 |
 | [unequal-table-row-continuation.office.json](../../tests/fixtures/docs/unequal-table-row-continuation.office.json)（新） | 领域样本 | 80 / 200 两栏、20 间距、10 行真实可编辑表格、下一 continuous 单栏；浏览器与 Rust include_str 共用 |
 

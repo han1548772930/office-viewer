@@ -27,7 +27,7 @@
 
 ## 草稿与剩余范围
 
-[sheet-public-style.contract.test.mjs](../../packages/office-studio/tests/sheet-public-style.contract.test.mjs) 静态计 **13 个草稿**：10 个纯契约覆盖 sparse/null/false、默认枚举、来源扩展、属性更新、全部线型/边、清除不复活、返回隔离与目录 own key；3 个 Facade 场景覆盖 row/col/direct、reset→读回再写入→历史/重开，以及读取无内容副作用。全部未运行；没有新增浏览器用例，公开 API 与实际 Canvas 输入组合需统一回归。
+[sheet-public-style.contract.test.js](../../packages/office-studio/tests/sheet-public-style.contract.test.js) 静态计 **13 个草稿**：10 个纯契约覆盖 sparse/null/false、默认枚举、来源扩展、属性更新、全部线型/边、清除不复活、返回隔离与目录 own key；3 个 Facade 场景覆盖 row/col/direct、reset→读回再写入→历史/重开，以及读取无内容副作用。全部未运行；没有新增浏览器用例，公开 API 与实际 Canvas 输入组合需统一回归。
 
 基础[公开轴尺寸/自动模式/隐藏](SHEET-03-public-axis-import.md)已续作，另有 17 个未运行草稿。尚未完成或未验收：完整 eastAsia/复杂脚本、上标/下标、全部装饰、theme/tint/td/pd 的行为和每属性来源保真；完整自动行高组合、轴当前值读回、目录编辑 API、全套固定 snapshot DTO；真实 XLSX/独立 Office 往返；所有浏览器/主题/焦点/IME、Worker/WASM、内存与性能。未知字段可读/可存不能算相应产品能力实现。
 

@@ -8,5 +8,5 @@
       "@office-studio/office-studio": ["./src/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "tests/**/*.ts", "tests/**/*.mjs"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "tests/**/*.ts", "tests/**/*.js"]
 }

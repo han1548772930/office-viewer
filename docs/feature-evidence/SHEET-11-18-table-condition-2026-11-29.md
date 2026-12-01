@@ -45,7 +45,7 @@ Above/Below/TopN取整张表的数据行，排除标题和汇总，不受其他�
 
 ## 草稿与静态检查
 
-新[条件契约](../../packages/office-studio/tests/sheet-table-condition.contract.test.mjs)14个声明：完整enum/别名、Date归一化、稀疏/循环/深度/UTF8预算、公开数字/文本转换、平均值/TopN/并列/源变化、1900/1904/负阈值/时区与高精度小数、全部16相对规则与Monday/YTD、全年月季条件、混合逻辑、无效草稿保留、单历史与撤销重开、公共Date输入、动态/固定时钟重应用和非法/过期参数拒绝。
+新[条件契约](../../packages/office-studio/tests/sheet-table-condition.contract.test.js)14个声明：完整enum/别名、Date归一化、稀疏/循环/深度/UTF8预算、公开数字/文本转换、平均值/TopN/并列/源变化、1900/1904/负阈值/时区与高精度小数、全部16相对规则与Monday/YTD、全年月季条件、混合逻辑、无效草稿保留、单历史与撤销重开、公共Date输入、动态/固定时钟重应用和非法/过期参数拒绝。
 
 既有[浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)本批新增3个声明：平均值/TopN表单和回显，嵌套AND/OR及撤销重做，ISO兼容日/无效草稿/IME提交保护。上一批18契约+4浏览器不重计本批。
 

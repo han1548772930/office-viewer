@@ -23,7 +23,7 @@
 
 [Facade](../../packages/office-studio/src/api/facade.ts)的workbook列表保持表格模型顺序，按名称查询遵循固定精确字符串匹配；worksheet列表只取本sheet。每个读取核对Worksheet/Range的View权限，返回的range/columns/meta/style可供调用者修改而不影响模型，也不增加历史。
 
-原本地 `getTableByCell` 返回FSheetTable或null，与固定DTO/undefined不同；本批改为固定信息快照/undefined。原本地流式操作保留为 `getTableHandleByCell`，仍返回FSheetTable/null，既有 `getTables`/`getTableById` 也保留handle；[唯一旧契约调用](../../packages/office-studio/tests/sheet-table-filter.contract.test.mjs)同步迁移。没有让一个返回值同时伪装为领域对象与固定纯DTO。
+原本地 `getTableByCell` 返回FSheetTable或null，与固定DTO/undefined不同；本批改为固定信息快照/undefined。原本地流式操作保留为 `getTableHandleByCell`，仍返回FSheetTable/null，既有 `getTables`/`getTableById` 也保留handle；[唯一旧契约调用](../../packages/office-studio/tests/sheet-table-filter.contract.test.js)同步迁移。没有让一个返回值同时伪装为领域对象与固定纯DTO。
 
 FWorksheet.addTable的非法语法/与sheet名冲突在dispatch前同步false，Workbook.addTable返回undefined；正常路径携带原始options、捕获revision/history/user并执行同一 `sheet.command.add-table`。命令对冲突/无效名称按固定前缀分配自动名，结合所有sheet名、global和每张sheet的local defined names；Workbook使用预分配真实id确定返回对象，避免固定按原请求name回查时可能误返旧表。命令和Facade不隐式切换活动sheet。
 
@@ -51,7 +51,7 @@ FWorksheet.addTable的非法语法/与sheet名冲突在dispatch前同步false，
 
 ## 草稿、静态与剩余
 
-[20条新契约草稿](../../packages/office-studio/tests/sheet-table-public-api.contract.test.mjs)覆盖5枚举、列JSON/共享normalizer、Date先规范化、option形状/holes/冲突、真实默认palette与标题、全字段/array/totals/过滤、无header与footer几何、column ID/name/theme/merge/pivot、全作用域命名、独立info DTO、公式准入预算、FOffice Enum、Workbook/Worksheet创建一次undo/internal reopen、非法名称dispatch前返回、真实新ID、固定DTO与handle、filter/reset、删除、STOP/权限、BeforeCommand/陈旧owner及View查询。
+[20条新契约草稿](../../packages/office-studio/tests/sheet-table-public-api.contract.test.js)覆盖5枚举、列JSON/共享normalizer、Date先规范化、option形状/holes/冲突、真实默认palette与标题、全字段/array/totals/过滤、无header与footer几何、column ID/name/theme/merge/pivot、全作用域命名、独立info DTO、公式准入预算、FOffice Enum、Workbook/Worksheet创建一次undo/internal reopen、非法名称dispatch前返回、真实新ID、固定DTO与handle、filter/reset、删除、STOP/权限、BeforeCommand/陈旧owner及View查询。
 
 [浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)新增2条：公开创建后真实Canvas标题/array/计算值/初始筛选/表头控件与一次undo；headerless保首行数据及resetFilter不揭示隐藏按钮。没有为本批新建自绘或原生表单控件。
 

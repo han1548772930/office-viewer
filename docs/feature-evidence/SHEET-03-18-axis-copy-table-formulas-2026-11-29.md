@@ -29,7 +29,7 @@
 
 ## 草稿与静态检查
 
-[独立契约草稿](../../packages/office-studio/tests/sheet-table-axis-copy.contract.test.mjs)首批冻结 **26 条声明**：行/列正反方向、插入后原表偏移、复制块内偏移、多表同时映射、局部/全局名称遮蔽、命名空间、外部/字符串/隐式语法、单格 CSE 与日期来源、builtin subtotal、typed/rich/Named、inline image 与 sparkline、filter/sort identity、未复制的其它 owner、普通 insert/move、部分复制/范围相交、stale 原子拒绝、Office 末行、嵌套列数据独立、旧计算列 marker、UTF-16 后缀以及 copied CF/DV 的表引用、作用域和字面量。随后越界批在同文件追加 14 条，原 26 条预期未修改，文件现 40 条；两批分开计数。
+[独立契约草稿](../../packages/office-studio/tests/sheet-table-axis-copy.contract.test.js)首批冻结 **26 条声明**：行/列正反方向、插入后原表偏移、复制块内偏移、多表同时映射、局部/全局名称遮蔽、命名空间、外部/字符串/隐式语法、单格 CSE 与日期来源、builtin subtotal、typed/rich/Named、inline image 与 sparkline、filter/sort identity、未复制的其它 owner、普通 insert/move、部分复制/范围相交、stale 原子拒绝、Office 末行、嵌套列数据独立、旧计算列 marker、UTF-16 后缀以及 copied CF/DV 的表引用、作用域和字面量。随后越界批在同文件追加 14 条，原 26 条预期未修改，文件现 40 条；两批分开计数。
 
 以上为待运行草稿，不是验收结果。首批冻结只读检查：2 个脚本语法解析、1 个草稿的 `node --check`、23 个相对引用、9 个本地链接（含 4 个固定源码路径）、26 条声明计数与 diff 检查均未发现错误。越界批检查另记；两批真实测试运行数均为 0。
 

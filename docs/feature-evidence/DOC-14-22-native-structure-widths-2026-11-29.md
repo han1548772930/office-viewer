@@ -66,10 +66,10 @@
 | [docx_structure_width_tests.rs](../../crates/office-writer/src/docx_structure_width_tests.rs) | 12 | 相同 8 案例、每节和各 story、链接源、合并/continuation、nested gutter/columns、note 目标、stack/shrink、缩页重投影、modern 和普通表格 |
 | [document_section_geometry.rs](../../crates/office-parser/src/document_section_geometry.rs) | 3 | strict/别名/foreign、0 边距、非法/重复值、非等宽来源标记 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2（文件共 7） | writer→真实 ZIP→Duke parser 的每节几何及 stack 当前内容/descriptor |
-| [document-structure-widths.contract.test.mjs](../../packages/office-studio/tests/document-structure-widths.contract.test.mjs) | 6 | 共享案例、实际 Canvas section/cell、stack 当前水合、变化拓扑保留、geometry normalizer/Canvas 和错误边界 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1（文件共 39） | 水合 stack 后窄 Canvas、responsive 历史、真实输入及公开保存重开 |
+| [document-structure-widths.contract.test.js](../../packages/office-studio/tests/document-structure-widths.contract.test.js) | 6 | 共享案例、实际 Canvas section/cell、stack 当前水合、变化拓扑保留、geometry normalizer/Canvas 和错误边界 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1（文件共 39） | 水合 stack 后窄 Canvas、responsive 历史、真实输入及公开保存重开 |
 
-[共享案例数据](../../tests/fixtures/docs/column-layout-cases.json) 含 8 个固定输入/期望，用于两端数学契约核对；目前只解析数据，未执行任何业务算法。[原生夹具](../../packages/office-studio/tests/fixtures/document-native-structures.mjs) 扩展 stacked rows。上批两条旧宽度预期已按真实语义栏宽与物理 gap 调整，并未用一次语法检查宣称测试通过。
+[共享案例数据](../../tests/fixtures/docs/column-layout-cases.json) 含 8 个固定输入/期望，用于两端数学契约核对；目前只解析数据，未执行任何业务算法。[原生夹具](../../packages/office-studio/tests/fixtures/document-native-structures.js) 扩展 stacked rows。上批两条旧宽度预期已按真实语义栏宽与物理 gap 调整，并未用一次语法检查宣称测试通过。
 
 最终静态核对本批 23 文件：11 个 Rust 文件只读 rustfmt 解析、9 个 TS/mjs 文件及 1 段内嵌脚本解析通过；26 个 Rust 模块路径、83 处本地 import、两份本批证据的 39 个相对链接和 3 个固定源码路径均存在。共享 JSON 解析为 8 案例；文本和 `git diff --check` 通过（仅既有 LF/CRLF 提示），错误 0。没有运行测试、类型、构建或产品代码。
 

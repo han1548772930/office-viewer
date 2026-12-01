@@ -60,11 +60,11 @@
 
 ## 检查与待验收
 
-新增 [sheet-ribbon-popup-layout.browser.test.mjs](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.mjs)，classic/grid × toolbar/More 共 4 个尺寸计划用例；后续禁用状态续核增加 1 个真实组件草稿，当前共 5 个计划用例。夹具使用完整 `createSheetRibbon`、`WorkbenchRibbon`、`ConfigProvider`，通过宿主宽度触发实际溢出；全部未运行。
+新增 [sheet-ribbon-popup-layout.browser.test.js](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.js)，classic/grid × toolbar/More 共 4 个尺寸计划用例；后续禁用状态续核增加 1 个真实组件草稿，当前共 5 个计划用例。夹具使用完整 `createSheetRibbon`、`WorkbenchRibbon`、`ConfigProvider`，通过宿主宽度触发实际溢出；全部未运行。
 
-草稿测量全部 5 个斜线 SVG、预览宿主内容区、真实 Button 矩形，以及切片器列表视口宽度和样式预览。预览断言扣除宿主实际 computed padding/border，hover 前后比较按钮尺寸；明暗主题分别读取实际 token。续批仍复用这 4 个用例：切换 controlHeightSM 为 24/30px，比较边框颜色字段与实际 small Select 高度；通过真实翻译覆盖注入长中文标签，检查快捷动作的完整可访问名称、文本截断、16×16px 图标和 hover 前后内容区边界，并检查数字格式首列截断、preview 完整及两列不重叠。全部断言未运行。UI 命令记录用于检查仅打开/悬浮未触发编辑，不替代真实模型、撤销重做或保存验证。[sheet-border-format.browser.test.mjs](../../packages/office-studio/tests/sheet-border-format.browser.test.mjs) 的真实 Studio 草稿补 classic/grid 主图标从 all 到 outside、API 同步与保护邻格拒绝后保留 all 的断言。
+草稿测量全部 5 个斜线 SVG、预览宿主内容区、真实 Button 矩形，以及切片器列表视口宽度和样式预览。预览断言扣除宿主实际 computed padding/border，hover 前后比较按钮尺寸；明暗主题分别读取实际 token。续批仍复用这 4 个用例：切换 controlHeightSM 为 24/30px，比较边框颜色字段与实际 small Select 高度；通过真实翻译覆盖注入长中文标签，检查快捷动作的完整可访问名称、文本截断、16×16px 图标和 hover 前后内容区边界，并检查数字格式首列截断、preview 完整及两列不重叠。全部断言未运行。UI 命令记录用于检查仅打开/悬浮未触发编辑，不替代真实模型、撤销重做或保存验证。[sheet-border-format.browser.test.js](../../packages/office-studio/tests/sheet-border-format.browser.test.js) 的真实 Studio 草稿补 classic/grid 主图标从 all 到 outside、API 同步与保护邻格拒绝后保留 all 的断言。
 
-复用 [sheet-number-format.browser.test.mjs](../../packages/office-studio/tests/sheet-number-format.browser.test.mjs) 的已有真实 Studio 草稿：在公式栏区域编辑用例中检查展开为 80px、Button 高度等于扣除实际边框后的内容区、箭头纵向中心、靠近按钮底部的点击能折叠回 28px，随后重新展开到 80px，再继续原有展开态 caret/IME/确认链路；classic/grid 的格式状态用例增加实际 computed 字号与行高断言。这些新增断言未运行。
+复用 [sheet-number-format.browser.test.js](../../packages/office-studio/tests/sheet-number-format.browser.test.js) 的已有真实 Studio 草稿：在公式栏区域编辑用例中检查展开为 80px、Button 高度等于扣除实际边框后的内容区、箭头纵向中心、靠近按钮底部的点击能折叠回 28px，随后重新展开到 80px，再继续原有展开态 caret/IME/确认链路；classic/grid 的格式状态用例增加实际 computed 字号与行高断言。这些新增断言未运行。
 
 前批两个修改组件的限定 `git diff --check` 与引用检查已通过。本轮共享图标、主按钮接线及三个组件小修已纳入主线统一语法、引用、文档链接/锚点与空白检查，范围和结果见[顶部控件静态收尾](../UNIVER_TOOLBAR_PARITY.md#top-ribbon-control-sizing)；测试、类型检查、前端构建、Rust/WASM 检查、dev、浏览器和基准全部后置。
 
@@ -91,7 +91,7 @@
 
 快捷下拉的 disabled 原来作为未声明属性落在根 div 上，未到达内部 Button。[RibbonItem.vue](../../packages/office-studio/src/platform/ribbon/RibbonItem.vue) 继续统一传递 disabled、阻止不可用命令并关闭失效弹层；本轮只补专有组件的接收与控件状态，没有增加第二套权限判断。安装的 antdv-next 1.8.3 [Button](../../node_modules/antdv-next/dist/button/button.js) 与 [variant 样式](../../node_modules/antdv-next/dist/button/style/variant.js) 确认了 disabled 优先级及 colorTextDisabled 的使用。Context7 查询因月度配额不可用，未取得在线库文档，依据来自本地文档和安装源码。
 
-既有弹层草稿新增 1 个真实 QuickDropdownPicker 用例，在明暗主题下检查全部 5 个原生 Button 的 disabled 属性，调用原生 click 时没有 insert，解除禁用后选择仍发布原 action。颜色箭头继续由既有 [Ribbon 组件草稿](../../packages/office-studio/tests/ribbon-component.browser.test.mjs) 检查 LTR/RTL、classic/grid、toolbar/More 的中心与命中；水平中心容差为 0.05px。两个草稿文件均未运行，颜色禁用态的实际样式仍未验收。
+既有弹层草稿新增 1 个真实 QuickDropdownPicker 用例，在明暗主题下检查全部 5 个原生 Button 的 disabled 属性，调用原生 click 时没有 insert，解除禁用后选择仍发布原 action。颜色箭头继续由既有 [Ribbon 组件草稿](../../packages/office-studio/tests/ribbon-component.browser.test.js) 检查 LTR/RTL、classic/grid、toolbar/More 的中心与命中；水平中心容差为 0.05px。两个草稿文件均未运行，颜色禁用态的实际样式仍未验收。
 
 本轮实际修改 2 个生产组件、1 个既有草稿及本证据，视图接口只为 QuickDropdownPicker 增加可选 disabled；模型、命令、内容历史、保存/重开及 Worker/WASM 协议不变。此批追加改动不属于前述主线静态快照：限定两个生产组件的 git diff --check、四个文件的尾部空白检查、草稿文件及其内嵌模块的 node --check 均通过，本文件 33 个本地链接均存在；没有运行测试、类型检查、构建、Rust/WASM、dev、浏览器或基准。连续区域、表格创建等较大方案继续保留，未实施。真实箭头中心、可见内容边界、hover 矩形、明暗主题、禁用态、焦点恢复和输入法保持 **未验收**。
 
@@ -109,7 +109,7 @@
 
 数字格式的 28/24px border-box、12px 箭头与菜单两列约束，边框的 24px 居中预设和同 token 高度字段，快捷下拉的三列/80px 最小高度、10px padding 及动作文本截断均保持现状；这些按钮未在普通状态移除库边框，未发现同一边框恢复导致的新尺寸修项。快捷卡片与固定上游 12px padding 的差异继续保留。打开/禁用的控件状态与已读监听、事件判断按前批记录，明暗主题的实际 CSS 级联、内容矩形、命中及焦点仍未验收。
 
-[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.mjs) 的 classic/grid × toolbar/More 四个用例追加真实颜色主区/箭头检查：明暗主题下分别进入 hover 和 pointer active，确认四侧边框为 0，比较前后完整 Button 矩形；按下后移出再释放，避免执行颜色命令。原用例和 QuickDropdown disabled 用例数量不变，合计仍为 **5 个计划用例**，全部未运行。
+[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.js) 的 classic/grid × toolbar/More 四个用例追加真实颜色主区/箭头检查：明暗主题下分别进入 hover 和 pointer active，确认四侧边框为 0，比较前后完整 Button 矩形；按下后移出再释放，避免执行颜色命令。原用例和 QuickDropdown disabled 用例数量不变，合计仍为 **5 个计划用例**，全部未运行。
 
 本批限定静态检查通过：4 个 Vue 的 SFC 结构与 TypeScript 脚本共 0 条语法诊断；既有浏览器草稿及其内嵌模块 `node --check` 通过；本文件 37 个本地链接及既有 `top-ribbon-control-sizing` 锚点存在，限定 diff 与证据尾空白检查通过。没有运行测试、类型检查、构建、Rust/WASM、dev、浏览器或基准。箭头中心、真实 hover/active 矩形、disabled 外观、主题切换、输入法和保存重开继续保持 **未验收**，未提出新的功能完成或性能结论。
 
@@ -121,7 +121,7 @@
 
 固定 [ToolbarButton.tsx](../../../univer/packages/ui/src/views/components/ribbon/ToolbarButton.tsx) 的激活状态及 [ToolbarItem.tsx](../../../univer/packages/ui/src/views/components/ribbon/ToolbarItem.tsx) 的 selector 居中/尺寸是交互依据；透明边框恢复的依据仍为安装版 [variant.js](../../node_modules/antdv-next/dist/button/style/variant.js)。这些源码赋值与本地修正尚不能证明旧按钮的具体偏移量或最终真实矩形。
 
-[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.mjs) 的四个 classic/grid × toolbar/More 用例追加数字格式按钮检查：明暗主题下打开态背景、四侧零边框、hover 前后尺寸不变、箭头位于按钮纵向中心及内容不越界。仍共 5 个计划用例，未运行。常驻、扩展、溢出和上下文根增量为 0；本次静态检查另行收尾，实际 hover/active、禁用外观、主题、焦点恢复、IME 与文件重开保持未验收。
+[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.js) 的四个 classic/grid × toolbar/More 用例追加数字格式按钮检查：明暗主题下打开态背景、四侧零边框、hover 前后尺寸不变、箭头位于按钮纵向中心及内容不越界。仍共 5 个计划用例，未运行。常驻、扩展、溢出和上下文根增量为 0；本次静态检查另行收尾，实际 hover/active、禁用外观、主题、焦点恢复、IME 与文件重开保持未验收。
 
 ## 2026-11-27 边框与切片器提示续核
 
@@ -141,4 +141,4 @@
 
 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的 Canvas 与 Ribbon 两处 styleOwner 适配使用现有 `toRaw(workbook.value)`，将响应式 UI 状态转换到纯模型投影边界；现有目录会对作者 definition 使用 structuredClone，不向它传 Vue Proxy。没有新增领域引擎、复制工作簿、改变 DTO、内容事务、权限、历史或 Worker/WASM 协议；仍由既有 `sheet.command.update-slicer-presentation` 携带 slicerId、expectedRevision 和 style patch。
 
-[既有 popup 浏览器草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.mjs) 将原四个布局用例的样式块高度改为 72px，并补快捷下拉预设的 12px padding、6px 行距、零边框及 hover 前后真实边界；新增两项类型用例核对作者区域色、默认选中、内置/作者/重置数量、明暗主题、内容边界和真实命令参数。[既有真实工作台草稿](../../packages/office-studio/tests/sheet-slicer-drawing.browser.test.mjs) 新增两项类型用例，覆盖响应式工作簿上的作者默认样式、顶部选择、一次命令历史、撤销/重做、保存重开与默认重置。未新增草稿文件，全部未运行；静态收尾另记，实际 hover/active、主题、焦点、IME、Office 互操作及完整样式功能继续未验收。
+[既有 popup 浏览器草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.js) 将原四个布局用例的样式块高度改为 72px，并补快捷下拉预设的 12px padding、6px 行距、零边框及 hover 前后真实边界；新增两项类型用例核对作者区域色、默认选中、内置/作者/重置数量、明暗主题、内容边界和真实命令参数。[既有真实工作台草稿](../../packages/office-studio/tests/sheet-slicer-drawing.browser.test.js) 新增两项类型用例，覆盖响应式工作簿上的作者默认样式、顶部选择、一次命令历史、撤销/重做、保存重开与默认重置。未新增草稿文件，全部未运行；静态收尾另记，实际 hover/active、主题、焦点、IME、Office 互操作及完整样式功能继续未验收。

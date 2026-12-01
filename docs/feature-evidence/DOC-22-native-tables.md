@@ -33,7 +33,7 @@
 ## 预算与测试草稿
 
 - writer：10,000 物理行、512 逻辑列、整篇 1,000,000 grid slots、32 层、10,000 表；作者 metadata 共 16 MiB。归一化与 legacy merge adapter 也核对各自逻辑网格预算。预算存在不代表峰值内存或大样本性能已达标。
-- 测试草稿：`crates/office-parser/src/document_table_roundtrip_tests.rs`、`document_table_merges.rs`；`crates/office-writer/src/docx_table_tests.rs`、`docx_source_tables_tests.rs`；`packages/office-studio/tests/document-table-import.contract.test.mjs`。
+- 测试草稿：`crates/office-parser/src/document_table_roundtrip_tests.rs`、`document_table_merges.rs`；`crates/office-writer/src/docx_table_tests.rs`、`docx_source_tables_tests.rs`；`packages/office-studio/tests/document-table-import.contract.test.js`。
 - 草稿覆盖真实 writer → Duke parser、覆盖行/嵌套表、来源身份与外部改动、namespace 冒名、续格正文/字段/列表、legacy 横纵合并、原始段落顺序、成员 provenance 和再次写出宽度。全部未运行；独立 Office 重开、浏览器编辑/撤销重做和 IME 尚未验证。
 - XML/metadata 树转换和正文拼接会产生必要的对象/文本分配；没有整条链路零拷贝或性能优化达标的声明。复制字节、Worker/WASM 峰值内存及同数据集前后对照留待统一基准。
 

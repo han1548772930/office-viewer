@@ -72,12 +72,12 @@ Scatter 不增加连线：Break / Link 仍是散点；Zero 可将缺失 Y 转零
 
 | 新测试文件 | 场景 | 实际验证意图 | 运行 |
 | --- | ---: | --- | --- |
-| [chart-line-and-area.contract.test.mjs](../../packages/office-studio/tests/chart-line-and-area.contract.test.mjs) | 13 | 枚举 / 适用性 / 无效输入，未知字段，legacy 优先 / reset，真实控件 writer / draft / binding，旧 Combination 混合态，双边 Step、断点外邻点、逆序 / 重复日期和连接错误 | 未运行 |
-| [chart-line-and-area-rendering.contract.test.mjs](../../packages/office-studio/tests/chart-line-and-area-rendering.contract.test.mjs) | 8 | native 与共享 Canvas 真实几何，堆积 / 百分比上下边界，组合柱形 / 次轴，空值三策略，逆序 / 重复日期，3D 面 / 边线 / 透明度和 Scatter 缺失 X / Y | 未运行 |
-| [chart-line-and-area-facade.contract.test.mjs](../../packages/office-studio/tests/chart-line-and-area-facade.contract.test.mjs) | 6 | Builder / 枚举 / 输入隔离，单次真实更新、内容历史、数据读与 JSON 重开，权限 / veto / 无效值，类型切换、跨 workbook 历史和关闭文档 | 未运行 |
-| [chart-line-and-area.browser.test.mjs](../../packages/office-studio/tests/chart-line-and-area.browser.test.mjs) | 7 | 真 ExcelWorkbench / Ant Select、Line 曲线、面积 / 组合 Step、空值和 Scatter、3D reset / undo / redo / JSON、ConfigProvider 明暗 / 回焦、IME 导航与一次提交 | 未运行 |
+| [chart-line-and-area.contract.test.js](../../packages/office-studio/tests/chart-line-and-area.contract.test.js) | 13 | 枚举 / 适用性 / 无效输入，未知字段，legacy 优先 / reset，真实控件 writer / draft / binding，旧 Combination 混合态，双边 Step、断点外邻点、逆序 / 重复日期和连接错误 | 未运行 |
+| [chart-line-and-area-rendering.contract.test.js](../../packages/office-studio/tests/chart-line-and-area-rendering.contract.test.js) | 8 | native 与共享 Canvas 真实几何，堆积 / 百分比上下边界，组合柱形 / 次轴，空值三策略，逆序 / 重复日期，3D 面 / 边线 / 透明度和 Scatter 缺失 X / Y | 未运行 |
+| [chart-line-and-area-facade.contract.test.js](../../packages/office-studio/tests/chart-line-and-area-facade.contract.test.js) | 6 | Builder / 枚举 / 输入隔离，单次真实更新、内容历史、数据读与 JSON 重开，权限 / veto / 无效值，类型切换、跨 workbook 历史和关闭文档 | 未运行 |
+| [chart-line-and-area.browser.test.js](../../packages/office-studio/tests/chart-line-and-area.browser.test.js) | 7 | 真 ExcelWorkbench / Ant Select、Line 曲线、面积 / 组合 Step、空值和 Scatter、3D reset / undo / redo / JSON、ConfigProvider 明暗 / 回焦、IME 导航与一次提交 | 未运行 |
 
-另改 [P17 route 契约](../../packages/office-studio/tests/chart-edit-panel-route.contract.test.mjs) 的原第 8 个场景及 [P17 route 浏览器](../../packages/office-studio/tests/chart-edit-panel-routing.browser.test.mjs) 的原第 4 个场景，使其定位 / 编辑真实 `area.lineStyle`；**P17 原新增 33 个草稿数量不变**。[chart-object-actions.html](../../packages/office-studio/tests/fixtures/chart-object-actions.html) 增加可选 rows / nativeOptions，保存真实 ECharts option，并通过真实 FChart 提供 scene / data / shape / invalidValues 观察；未替换计算器、Canvas、编辑器或 Ant 控件。另一修改证据为 [P17 后续记录](SHEET-22-chart-edit-panel-routing.md)。
+另改 [P17 route 契约](../../packages/office-studio/tests/chart-edit-panel-route.contract.test.js) 的原第 8 个场景及 [P17 route 浏览器](../../packages/office-studio/tests/chart-edit-panel-routing.browser.test.js) 的原第 4 个场景，使其定位 / 编辑真实 `area.lineStyle`；**P17 原新增 33 个草稿数量不变**。[chart-object-actions.html](../../packages/office-studio/tests/fixtures/chart-object-actions.html) 增加可选 rows / nativeOptions，保存真实 ECharts option，并通过真实 FChart 提供 scene / data / shape / invalidValues 观察；未替换计算器、Canvas、编辑器或 Ant 控件。另一修改证据为 [P17 后续记录](SHEET-22-chart-edit-panel-routing.md)。
 
 涉及的可替换 UI 全部复用 `antdv-next` Form / FormItem / Select / Button、既有 Drawer / Collapse 和输入组件，走统一 ConfigProvider / token；没有新增原生表单或输入桥。浏览器草稿关闭 navigator.gpu，验证意图为 Canvas2D；IME 场景使用合成 composition / input 事件，不能代替真实系统输入法验收。
 

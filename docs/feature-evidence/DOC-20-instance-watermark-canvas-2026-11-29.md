@@ -41,8 +41,8 @@ API owner 同时用于 Canvas 缓存归属；相同文档 ID 换 Studio / Facade
 
 | 文件 | 新增声明 / 展开 | 关注点 |
 | --- | ---: | --- |
-| [document-watermark-scene.contract.test.mjs](../../packages/office-studio/tests/rendering/document-watermark-scene.contract.test.mjs)（新） | 8 / 11 | 顶层命令位于内容 / caret / 控件之后、三种缩放 / 滚动、缺 raster 保原、resize / version；真实 Facade generation、跨文档共享且历史 / revision 不变、脱离副本 / Studio 隔离、关闭 unit 拒绝 |
-| [document-watermark-workbench.browser.test.mjs](../../packages/office-studio/tests/document-watermark-workbench.browser.test.mjs)（新） | 8 / 9 | classic / grid 实际 Canvas 消费、Ant 输入 / 历史 / 重开、回退 / 显式隐藏 / 委托、旧图任务与 owner、KeepAlive / resize / 相位、运行时用户、Ant 错误恢复、两后端真实提交；无可用 adapter 的 WebGPU 场景单列 skip |
+| [document-watermark-scene.contract.test.js](../../packages/office-studio/tests/rendering/document-watermark-scene.contract.test.js)（新） | 8 / 11 | 顶层命令位于内容 / caret / 控件之后、三种缩放 / 滚动、缺 raster 保原、resize / version；真实 Facade generation、跨文档共享且历史 / revision 不变、脱离副本 / Studio 隔离、关闭 unit 拒绝 |
+| [document-watermark-workbench.browser.test.js](../../packages/office-studio/tests/document-watermark-workbench.browser.test.js)（新） | 8 / 9 | classic / grid 实际 Canvas 消费、Ant 输入 / 历史 / 重开、回退 / 显式隐藏 / 委托、旧图任务与 owner、KeepAlive / resize / 相位、运行时用户、Ant 错误恢复、两后端真实提交；无可用 adapter 的 WebGPU 场景单列 skip |
 | [document-watermark.html](../../packages/office-studio/tests/fixtures/document-watermark.html)（新） | 浏览器夹具，非测试声明 | 真实 Workbench / Studio / FOffice，追踪实际缓存 source 到 Canvas drawImage / GPU copy 的消费；不向产品增加测试专用状态或方法 |
 
 本批 **16 声明 / 20 展开，运行 0**；前十批 168 / 204，累计 **184 声明 / 224 展开，运行 0**。共享主线另增的 bridge / 初始化测试独立统计，不在此重复累加。

@@ -58,8 +58,8 @@
 | [PivotChartFieldConditionEditor.vue](../../packages/office-studio/src/features/pivot/views/PivotChartFieldConditionEditor.vue) | 普通表条件 aria、Ant calendar/caption/day60 输入 |
 | [PivotFieldToolsDialog.vue](../../packages/office-studio/src/features/pivot/views/PivotFieldToolsDialog.vue) | 已触及工具的主题、readonly/stale/IME 和真实日期能力保护 |
 | [工作台 fixture](../../packages/office-studio/tests/fixtures/pivot-table-field-filter-workbench.html) | 真 Ribbon → ExcelWorkbench → PivotTablePanel；未手工重复挂 Panel，gates 释放后调原 Facade |
-| [合同草稿](../../packages/office-studio/tests/pivot-table-field-filter-ui.contract.test.mjs) | 真实模型/算法/Facade/controller 草稿 |
-| [浏览器草稿](../../packages/office-studio/tests/pivot-table-field-filter-ui.browser.test.mjs) | 真工作台、Ant/Canvas、命令/history、草稿/权限/异步/主题/合成 IME/焦点 |
+| [合同草稿](../../packages/office-studio/tests/pivot-table-field-filter-ui.contract.test.js) | 真实模型/算法/Facade/controller 草稿 |
+| [浏览器草稿](../../packages/office-studio/tests/pivot-table-field-filter-ui.browser.test.js) | 真工作台、Ant/Canvas、命令/history、草稿/权限/异步/主题/合成 IME/焦点 |
 | 本证据 | 来源、入口分类、实际行为、计数、差异与未验收 |
 
 人工源码清点，未运行计数脚本；内部断言循环不增加场景。

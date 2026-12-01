@@ -44,9 +44,9 @@
 
 ## 4. 用例与未运行的验收
 
-[sheet-range-editor.contract.test.mjs](../../packages/office-studio/tests/sheet-range-editor.contract.test.mjs) 已编写选项/别名、输入、矩形裁减、稀疏划分、方向、多选交叉、0/false/公式/富文本、确认原子性、扩展权限、边框恢复、旧模型适配、全表稀疏清除、筛选、资源/相对公式、Facade、版本冲突、验证拒绝、历史隔离和无操作重算用例。
+[sheet-range-editor.contract.test.js](../../packages/office-studio/tests/sheet-range-editor.contract.test.js) 已编写选项/别名、输入、矩形裁减、稀疏划分、方向、多选交叉、0/false/公式/富文本、确认原子性、扩展权限、边框恢复、旧模型适配、全表稀疏清除、筛选、资源/相对公式、Facade、版本冲突、验证拒绝、历史隔离和无操作重算用例。
 
-[sheet-range-editor.browser.test.mjs](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs) 当前有 13 个静态调用声明（一个外层 for 注册 classic/grid 两项，按源码数组预计 14 个用例），包含真实 OfficeStudio / ExcelWorkbench / Canvas2D 的确认取消/接受与归焦、编辑历史和内部重开、Delete/右键/API、筛选与手动隐藏、版本/权限变化、多选取消合并、工作簿切换、暗色 classic/grid、独立 view 保真，以及清除格式和合并的输入会话。**全部尚未运行**，循环样本和声明数量不代表通过或功能完成。
+[sheet-range-editor.browser.test.js](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 当前有 13 个静态调用声明（一个外层 for 注册 classic/grid 两项，按源码数组预计 14 个用例），包含真实 OfficeStudio / ExcelWorkbench / Canvas2D 的确认取消/接受与归焦、编辑历史和内部重开、Delete/右键/API、筛选与手动隐藏、版本/权限变化、多选取消合并、工作簿切换、暗色 classic/grid、独立 view 保真，以及清除格式和合并的输入会话。**全部尚未运行**，循环样本和声明数量不代表通过或功能完成。
 
 本切片新增的可替换控件均为 `antdv-next`，未引入原生表单控件。主题、焦点、系统 IME、生产 WebGPU、实际 XLSX 导出及第三方 Office 重开均未验证；功能清单保持未验收。
 
@@ -78,7 +78,7 @@
 
 通过后的清除仍由 `use-sheet-range-editor` → 原注册 sheet clear 命令或 standalone view 计划完成，沿原过滤行、合并、权限、run 字体、内容历史和内部保存链路；公开 API、领域模型、命令 ID、事件字段、Office 和 Worker/WASM 协议没有新增。共享 `ui.command.clear-formatting` 尚未注册且跨产品派发缺口仍在，不能把这次 Sheets UI 接线登记为共享实现。`clear-range` 的可选 formatOnly 不属于本批两个入口的输入禁用修复。
 
-本批只改上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs)及本页，生产增量为 Excel `+2/-0`、Ribbon `+2/-1`，合计 `+4/-1`。合同新增 1 个声明，直接检查真实 schema 的独立能力、缺表禁用、原位置与实际 invocation；浏览器新增 1 个声明，含 production/standalone × cell/formula × classic/grid 八个输入样本，通过真实 Input/TextArea、原生禁用点击与真实 WorkbenchRibbon 的 `execute` 事件验证草稿/模型/版本/历史不变、合成 composition、明转暗、输入结束仍禁用、Esc 取消后清除、生产 undo/redo/内部 JSON 重开和 standalone 一次 view 发布/JSON 读回。既有权限变更用例补清除格式禁用和 execute 拒绝。事件直接经真实 Vue emitter 到 Excel，未给产品新增测试接口，也不将合成事件视为 Windows IME 验收。
+本批只改上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js)及本页，生产增量为 Excel `+2/-0`、Ribbon `+2/-1`，合计 `+4/-1`。合同新增 1 个声明，直接检查真实 schema 的独立能力、缺表禁用、原位置与实际 invocation；浏览器新增 1 个声明，含 production/standalone × cell/formula × classic/grid 八个输入样本，通过真实 Input/TextArea、原生禁用点击与真实 WorkbenchRibbon 的 `execute` 事件验证草稿/模型/版本/历史不变、合成 composition、明转暗、输入结束仍禁用、Esc 取消后清除、生产 undo/redo/内部 JSON 重开和 standalone 一次 view 发布/JSON 读回。既有权限变更用例补清除格式禁用和 execute 拒绝。事件直接经真实 Vue emitter 到 Excel，未给产品新增测试接口，也不将合成事件视为 Windows IME 验收。
 
 当前静态声明为 Ribbon 合同 25、浏览器 12（含一个为 classic/grid 注册两个用例的外层 for；按源码数组预计 13 个浏览器用例），八个输入循环样本不另计独立声明；全部运行 0。可替换控件仍为原 `antdv-next` Button/Input/TextArea，复用统一 ConfigProvider/主题；[docs/llm.md](../llm.md) 的 Button Disabled 指引已查阅。只完成源码/diff 阅读与声明计数，静态语法/引用/文档收尾由主线统一；未运行测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 或性能。原生 IME、实际主题/焦点、两个渲染后端、Office 独立重开与性能仍未验收，SHEET-02/04 状态不变。
 
@@ -92,7 +92,7 @@
 
 选择契约已读到具体来源：固定 `AddMergeRedoSelectionsOperationFactory` 保留原选区与 actual 主格并重建末选区的合并 primary，undo 恢复此前 selections；固定取消命令把末选区的 redo primary 改为该选区左上单格，undo 恢复原 selections。本地现已补取消合并的选择编排，UI 继续从真实模型重算 mergeActive；实现与保留差异见下一节，运行验收仍后置。
 
-主线在 [sheet-ui-ribbon.contract.test.mjs](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) 及 [sheet-cell-layout.browser.test.mjs](../../packages/office-studio/tests/sheet-cell-layout.browser.test.mjs) 补 activated / 真实工作台 primary 草稿。按既定安排未运行测试、类型、构建、Rust/WASM、浏览器或 Office 样本；主题、焦点、IME、完整资源联动与性能仍未验收。本轮包含工作台状态及取消合并选择历史接线，不能将其作为 SHEET-02 / SHEET-04 整体验收。
+主线在 [sheet-ui-ribbon.contract.test.js](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) 及 [sheet-cell-layout.browser.test.js](../../packages/office-studio/tests/sheet-cell-layout.browser.test.js) 补 activated / 真实工作台 primary 草稿。按既定安排未运行测试、类型、构建、Rust/WASM、浏览器或 Office 样本；主题、焦点、IME、完整资源联动与性能仍未验收。本轮包含工作台状态及取消合并选择历史接线，不能将其作为 SHEET-02 / SHEET-04 整体验收。
 
 ### 合并选择与统一内容历史
 
@@ -102,7 +102,7 @@
 
 保留差异：固定版只在末选区持有 primary，本地允许非末 activeRangeIndex，取消后使用该活动范围起点并保留其他选区。固定取消命令即使显式目标不相交当前选择，也会重建当前末选区的 primary；本地仅编排与实际移除合并相交的选择，保留无关活动表及目标表的已保存选择。固定 Add helper 直接持有 selection 中的合并旗标，本地由模型推导真实形状，不保留过期旗标。确认请求仍捕获原目标范围与版本；接受时若仅选择发生变化，本地保存接受时的实际选择，不用捕获范围覆盖后来选择。隐藏 / 筛选轴继续遵循已有可见主格规则，未据此宣称所有上游选择细节或第三方 Office 行为都已验收。
 
-[sheet-range-editor.contract.test.mjs](../../packages/office-studio/tests/sheet-range-editor.contract.test.mjs) 新增 3 个真实 Studio / Facade 合同草稿，分别包含三种合并模式的实际主格与形状、末段 / 非末活动范围的取消及完整 undo / redo、无相交显式 API 与非活动表选择隔离；扩展既有确认用例覆盖待定 / 取消 / 版本失败的选择原子性，以及选择切换后接受捕获范围的历史。主线已在独立 view 的 `context.applyView(candidate)` 与 `context.changed(...)` 之间，仅成功取消时调用 `resetPrimary()`；ExcelWorkbench 以实际 activeSelectionIndex 设置 selectedKey / selectionAnchor 到起点，归入同一次宿主历史。真实独立工作台的成功 / Add / 失败浏览器草稿由主线补充，运行验证继续后置，本节为实现与静态源码证据。
+[sheet-range-editor.contract.test.js](../../packages/office-studio/tests/sheet-range-editor.contract.test.js) 新增 3 个真实 Studio / Facade 合同草稿，分别包含三种合并模式的实际主格与形状、末段 / 非末活动范围的取消及完整 undo / redo、无相交显式 API 与非活动表选择隔离；扩展既有确认用例覆盖待定 / 取消 / 版本失败的选择原子性，以及选择切换后接受捕获范围的历史。主线已在独立 view 的 `context.applyView(candidate)` 与 `context.changed(...)` 之间，仅成功取消时调用 `resetPrimary()`；ExcelWorkbench 以实际 activeSelectionIndex 设置 selectedKey / selectionAnchor 到起点，归入同一次宿主历史。真实独立工作台的成功 / Add / 失败浏览器草稿由主线补充，运行验证继续后置，本节为实现与静态源码证据。
 
 <a id="sheets-merge-input-session-review"></a>
 
@@ -116,7 +116,7 @@
 
 输入结束后的合并仍由 `use-sheet-range-editor` → 原 model / view 计划 → 注册命令和统一内容历史执行，确认取消/接受、首项 donor、真实 primary 的 activated、取消合并选择编排、权限与保存路径保持原契约。普通字体仍允许已有草稿格式行为；程序化 OfficeStudio / Facade 合并没有新增 UI 输入限制。公开 API、命令 ID、模型、事件字段、内容历史、Office 和 Worker/WASM 协议均无新增，只有可选内部 UI 能力。固定子项没有同样的逐项 disabled，本地保留 canMerge / canUnmerge 子项限制，未以此声称全量一致。
 
-本批共上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs) 和本页五文件；生产增量 Excel `+2/-0`、Ribbon `+7/-5`，合计 `+9/-5`。合同新增 1 个声明，检查五项禁用、可选状态、省略状态行为、缺表/字体权限、原位置、activated 和 canMerge / canUnmerge 的不同组合。浏览器新增 1 个声明，包含 production/standalone × cell/formula × classic/grid 八个循环样本，使用原 Input/TextArea、原生 disabled 点击和真实 WorkbenchRibbon 的 Vue execute emitter 覆盖全部 11 个 ID；断言普通输入/合成 composition/明转暗时草稿、模型、版本、历史、确认请求和 valueChanges 不变，composition 结束仍编辑时继续禁用，Esc 后真实确认一次，生产 undo/redo/内部 JSON 重开和 standalone 一次 view 发布/JSON 读回。未给产品新增测试接口，standalone 不以 OfficeStudio reopen 冒充宿主重开，也不把合成 composition 当作 Windows IME 验收。
+本批共上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 和本页五文件；生产增量 Excel `+2/-0`、Ribbon `+7/-5`，合计 `+9/-5`。合同新增 1 个声明，检查五项禁用、可选状态、省略状态行为、缺表/字体权限、原位置、activated 和 canMerge / canUnmerge 的不同组合。浏览器新增 1 个声明，包含 production/standalone × cell/formula × classic/grid 八个循环样本，使用原 Input/TextArea、原生 disabled 点击和真实 WorkbenchRibbon 的 Vue execute emitter 覆盖全部 11 个 ID；断言普通输入/合成 composition/明转暗时草稿、模型、版本、历史、确认请求和 valueChanges 不变，composition 结束仍编辑时继续禁用，Esc 后真实确认一次，生产 undo/redo/内部 JSON 重开和 standalone 一次 view 发布/JSON 读回。未给产品新增测试接口，standalone 不以 OfficeStudio reopen 冒充宿主重开，也不把合成 composition 当作 Windows IME 验收。
 
 当前静态声明为 Ribbon 合同 26、浏览器 13（一个外层 for 注册两个变体，按源码数组预计 14 个浏览器用例），全部运行 0。可替换控件仍为既有 `antdv-next` Button/Input/TextArea/Modal，复用统一 ConfigProvider 与主题，没有新表单或输入桥。仅做源码/diff 阅读与 rg 计数，静态语法/引用/文档收尾由主线统一；未运行测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 或基准。真实系统 IME、明暗主题/焦点运行、WebGPU/Canvas2D、Office 独立文件重开和性能仍 **未验收**，SHEET-02/04 整体状态不变。
 
@@ -130,6 +130,6 @@
 
 输入退出后的内容清除仍经 [use-sheet-range-editor.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-range-editor.ts) → model/view 算法 → [注册事务](../../packages/office-studio/src/api/sheet-range-editor-commands.ts)；保留值/公式/缓存清理、样式及未知 metadata、筛选行排除、资源裁减、权限、内容历史和内部保存。程序化 OfficeStudio / Facade、Delete/Backspace 和右键的既有入口没有新增本 UI 会话限制；值/样式细分权限与排他范围的完整差异仍沿前文保留。仅修改同步 UI 能力和分发顺序，没有更换模型权威来源、公开命令/API/事件、历史格式或 Worker/WASM 协议。
 
-本批五文件：上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs) 和本页。生产增量 Excel +2/-1、Ribbon +2/-1，合计 +4/-2。合同新增 1 声明，检查可选状态、独立字体能力、缺表、五根顺序、位置及真实 invocation；浏览器新增 1 声明，在 production/standalone × cell/formula × classic/grid 八个循环样本中覆盖全部 7 个 ID 与 clear-range 的两种显式选项，断言普通输入、合成 composition、明转暗及组字结束仍编辑时不写内容/历史，Esc 后真实清值、样式与邻格保留、一次生产历史/standalone 发布、生产 undo/redo/内部 JSON 重开和 standalone JSON 读回。没有新增产品测试接口。当前 rg 计数为 Ribbon 29 声明/29 计划、范围编辑浏览器 14 声明/15 计划（其中 1 个外层 for 注册 classic/grid 两例）；八个输入循环样本不另计声明，全部运行 0。
+本批五文件：上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 和本页。生产增量 Excel +2/-1、Ribbon +2/-1，合计 +4/-2。合同新增 1 声明，检查可选状态、独立字体能力、缺表、五根顺序、位置及真实 invocation；浏览器新增 1 声明，在 production/standalone × cell/formula × classic/grid 八个循环样本中覆盖全部 7 个 ID 与 clear-range 的两种显式选项，断言普通输入、合成 composition、明转暗及组字结束仍编辑时不写内容/历史，Esc 后真实清值、样式与邻格保留、一次生产历史/standalone 发布、生产 undo/redo/内部 JSON 重开和 standalone JSON 读回。没有新增产品测试接口。当前 rg 计数为 Ribbon 29 声明/29 计划、范围编辑浏览器 14 声明/15 计划（其中 1 个外层 for 注册 classic/grid 两例）；八个输入循环样本不另计声明，全部运行 0。
 
 本批可替换 UI 仍由既有 antdv-next Button/Input/TextArea/Modal 与统一 ConfigProvider 承载，没有新增表单或原生输入桥。只做源码/diff 阅读与 rg 计数；静态语法/引用收尾由主线统一，未运行测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 或基准。合成组字不代表原生 Windows IME；内部 JSON 不代表 Office 文件往返。真实明暗主题/焦点、IME、WebGPU/Canvas2D、Office 重开及性能均保留 **未验收**，SHEET-02/04 总状态不变。

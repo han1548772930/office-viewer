@@ -50,5 +50,5 @@ UI 只持有草稿和控件适配值。权威值仍是 SpreadsheetCell 的数值
 ## 后置验证范围与实际草稿
 
 - 新单元/命令契约草稿：1900 serial 0 / 59 / 60 / 61、1904 epoch / 1462 差值、纯日期保留隐藏时间、时间修改保留伪日期、fractionalSecond、空格午夜、no-op、不可表示 serial、STOP 拒绝、受保护目标、会话冲突、一次历史及原生重开。
-- 已补 [真实 Canvas/Studio 浏览器草稿](../../packages/office-studio/tests/sheet-validation-cell.browser.test.mjs) 与 [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html)，包含日期/时间/数字/duration、面板 showTime、日期系统、冻结缩放、关闭回焦、主题和合成 composition；这些草稿尚未运行，不能仅用 metadata 或合成事件冒充日期控件/Windows IME 验收。
+- 已补 [真实 Canvas/Studio 浏览器草稿](../../packages/office-studio/tests/sheet-validation-cell.browser.test.js) 与 [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html)，包含日期/时间/数字/duration、面板 showTime、日期系统、冻结缩放、关闭回焦、主题和合成 composition；这些草稿尚未运行，不能仅用 metadata 或合成事件冒充日期控件/Windows IME 验收。
 - XLSX 文件样本和浏览器运行、类型、前端、Rust/WASM 及性能检查统一后置。取得实际证据后更新 SHEET-13 状态；当前全部保持未验收。

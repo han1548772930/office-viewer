@@ -16,4 +16,4 @@ Ant Modal、Form、Checkbox、InputNumber 管理临时草稿。启用时次数�
 
 静态读取固定函数注册表共 520 个名字、14 个源码类别。生成目录和求值分支引用均已对照，函数参数、数组形状和异常行为仍需逐项验证。该批未新增函数名称。[固定名称与参数来源](../../packages/office-studio/src/features/formula/formula-function-registry.ts)
 
-补 8 条契约和 1 条工作台浏览器草稿，覆盖字段、来源顺序、有界步进、缓存、活动 owner、命令重入、单一历史和内部保存重开。系统 IME、明暗主题、两种布局、真实 XLSX 往返、异步内核和大工作簿性能均等待统一验证。[契约](../../packages/office-studio/tests/workbook-iterative-calculation.contract.test.mjs) [浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)
+补 8 条契约和 1 条工作台浏览器草稿，覆盖字段、来源顺序、有界步进、缓存、活动 owner、命令重入、单一历史和内部保存重开。系统 IME、明暗主题、两种布局、真实 XLSX 往返、异步内核和大工作簿性能均等待统一验证。[契约](../../packages/office-studio/tests/workbook-iterative-calculation.contract.test.js) [浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)

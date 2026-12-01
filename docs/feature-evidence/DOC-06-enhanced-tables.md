@@ -123,10 +123,10 @@
 
 以下均已编写、**未执行**；也未执行格式、语法或 diff 检查。
 
-- [表格编辑合同草稿](../../packages/office-studio/tests/document-table-editing.contract.test.mjs)：合法 covered rows、预算、object-only select、clone/Shift contraction、结构格式/clear/TSV/search、mixed patch/undefined、邻格 ACL、独立续格输入/索引/unmerge/插删/copy 重绑、字段/批注/控件移动、rich paste source 不变/稳定目标 ID/拓扑/nested/destination formatting/越界与 merge-cut/空锁/实际 footprint 权限、同名 dropdown ID、输入 store 重验与 guarded completion、Facade/history/JSON reopening。
-- [排版合同草稿](../../packages/office-studio/tests/document-table-layout.contract.test.mjs)：固定尺寸/整表位置/内边距、exact 溢出裁剪、rowSpan 可调整行、nested targets/deepest hit、重复表头与 page affinity、合并表头 closure、长行跨页完整文字、分页 gap 与 resize contentHeight。
-- [工作台浏览器草稿](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs)：handles / insert dots、resize 延后提交与 Escape、autoscroll / 跨页行移动、mixed 属性/焦点、同名选项、主题/classic/grid、HTML+TSV 复制、merged/nested/continuation 粘贴与重开、rowspan=0、多段 HTML、合成 composition。用例可暴露待修复实现；未启动 Vite 或浏览器。
-- [旧表格工具栏合同](../../packages/office-studio/tests/docs-table-toolbar.contract.test.mjs) 已修订过时断言：当前上下文 17 根分组、Form 尺寸预算、命令发布后重新读取 table 对象、显式逻辑 columnIndex、非法 overlap/hole 与合法 vertical/mixed-horizontal 区分。
+- [表格编辑合同草稿](../../packages/office-studio/tests/document-table-editing.contract.test.js)：合法 covered rows、预算、object-only select、clone/Shift contraction、结构格式/clear/TSV/search、mixed patch/undefined、邻格 ACL、独立续格输入/索引/unmerge/插删/copy 重绑、字段/批注/控件移动、rich paste source 不变/稳定目标 ID/拓扑/nested/destination formatting/越界与 merge-cut/空锁/实际 footprint 权限、同名 dropdown ID、输入 store 重验与 guarded completion、Facade/history/JSON reopening。
+- [排版合同草稿](../../packages/office-studio/tests/document-table-layout.contract.test.js)：固定尺寸/整表位置/内边距、exact 溢出裁剪、rowSpan 可调整行、nested targets/deepest hit、重复表头与 page affinity、合并表头 closure、长行跨页完整文字、分页 gap 与 resize contentHeight。
+- [工作台浏览器草稿](../../packages/office-studio/tests/document-table-workbench.browser.test.js)：handles / insert dots、resize 延后提交与 Escape、autoscroll / 跨页行移动、mixed 属性/焦点、同名选项、主题/classic/grid、HTML+TSV 复制、merged/nested/continuation 粘贴与重开、rowspan=0、多段 HTML、合成 composition。用例可暴露待修复实现；未启动 Vite 或浏览器。
+- [旧表格工具栏合同](../../packages/office-studio/tests/docs-table-toolbar.contract.test.js) 已修订过时断言：当前上下文 17 根分组、Form 尺寸预算、命令发布后重新读取 table 对象、显式逻辑 columnIndex、非法 overlap/hole 与合法 vertical/mixed-horizontal 区分。
 - Root 的 [DOC-22 原生表格草稿](DOC-22-native-tables.md) 另覆盖 Rust writer → Duke parser、DTO、source 身份、legacy merges 与 native widths / borders。真实 Office 样本与独立重开仍未执行。
 
 ## 真实剩余缺口与未核实项
@@ -145,7 +145,7 @@
 
 [document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的 `doc-table` 和 `doc-table-insert` 已由本地 open-table 改接真实 create-table ID；[DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 接受真实 ID，并保留旧 open-table 调用。沿用 [DocumentTableInsertDialog.vue](../../packages/office-studio/src/components/document/DocumentTableInsertDialog.vue) 的 Ant Modal/Form/InputNumber 和 3×5 默认值，经 `insertTableFromDialog` 将确认尺寸作为 `doc.command.create-table` 的 rowCount/colCount 提交，保留已有插入选项并进入现有模型与内容历史。默认页宽接线见下文；没有新增 UI、内容模型或 Worker/WASM 协议。
 
-[docs-table-toolbar.contract.test.mjs](../../packages/office-studio/tests/docs-table-toolbar.contract.test.mjs) 同步真实根与子项 ID；[document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 新增一个真实 Ribbon → 菜单 → Ant 尺寸表单 → 插入的草稿，检查默认 3×5、确认 4×7、保留作者文字、撤销/重做和内部快照重开。全部草稿未运行，不把源码读取断言当成实际 UI 或 Office 验收。
+[docs-table-toolbar.contract.test.js](../../packages/office-studio/tests/docs-table-toolbar.contract.test.js) 同步真实根与子项 ID；[document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 新增一个真实 Ribbon → 菜单 → Ant 尺寸表单 → 插入的草稿，检查默认 3×5、确认 4×7、保留作者文字、撤销/重做和内部快照重开。全部草稿未运行，不把源码读取断言当成实际 UI 或 Office 验收。
 
 本段记录顶部操作接线；公开内容命令与尺寸预算的后续接线见下节。从 Studio 注册表转发到 UI 操作的完整宿主协议、结构 gap 和完整 story 插表仍需继续补齐；实际主题、焦点恢复、输入法、浏览器、Office 样本和大样本保持未验收。常规根数与完整功能目标没有因本批改名增加或缩减。
 
@@ -158,7 +158,7 @@
 - [document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 的 create-table / insert-table 共用原插表分支，并共用候选模型、实际位置权限、字段与批注/控件锚点处理和发布路径；没有二次进入 command bus 或追加逐格内容命令。
 - [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts) 单独注册创建命令。公开 flat `{ rowCount, colCount }` 读取当前活动 Docs 的有效正文输入会话，保留已有块 host 和 revision/history/inputGeneration，直接进入同一个 commitDocumentEditorCommand，返回 changed:boolean；原 `{ unitId, command, selection, ...guards }` envelope 保留 DocumentEditorCommandResult。没有有效输入选区、输入会话修订不匹配或当前活动 Sheets 时，flat 返回 false；尺寸非法时抛出现有 RangeError，不发布部分内容历史。
 
-[docs-table-toolbar.contract.test.mjs](../../packages/office-studio/tests/docs-table-toolbar.contract.test.mjs) 新增草稿覆盖 21×21、合法预算边界、缺失/错误类型/非整数/行列与格数越界、old/create 在既有 10000 行 / 512 列边界共同拒绝且不改变模型/历史、旧默认值与初始数据/几何保留、真实 Studio flat/envelope 注册、一次 CommandExecuted/内容历史、撤销重做和内部快照重开；已有 footnote 块 host 的接线另覆盖正文不变与 note 内容保存。这些草稿均未执行，未启动服务或浏览器，也未运行类型、构建、Rust/WASM 或性能检查。
+[docs-table-toolbar.contract.test.js](../../packages/office-studio/tests/docs-table-toolbar.contract.test.js) 新增草稿覆盖 21×21、合法预算边界、缺失/错误类型/非整数/行列与格数越界、old/create 在既有 10000 行 / 512 列边界共同拒绝且不改变模型/历史、旧默认值与初始数据/几何保留、真实 Studio flat/envelope 注册、一次 CommandExecuted/内容历史、撤销重做和内部快照重开；已有 footnote 块 host 的接线另覆盖正文不变与 note 内容保存。这些草稿均未执行，未启动服务或浏览器，也未运行类型、构建、Rust/WASM 或性能检查。
 
 [document-table-grid.ts](../../packages/office-studio/src/features/document/model/document-table-grid.ts) 的原有 10000 行 / 512 列构建限制保留。10001×1 / 1×513 虽曾能通过旧尺寸参数校验，真实 createDocumentTableBlock 仍会被该网格限制拒绝；本批只是提前拒绝，未宣称这些尺寸此前可插入或已获得真实性能改善。
 
@@ -174,7 +174,7 @@
 
 单列 `columnWidths[column]` 优先于 `width / colCount`；canonical 缺省 width 使用上述页面宽度，旧 insert-table 缺省仍为 100 px/列。已有 style.columnWidths 随后整体替换列宽，style.width 再按解析后的比例缩放；初始内容、标题行、行高、边距、列类型及扩展元数据保持原处理顺序。传入命令对象不会因默认宽度计算被修改。
 
-[docs-table-toolbar.contract.test.mjs](../../packages/office-studio/tests/docs-table-toolbar.contract.test.mjs) 新增 4 个声明，文件共 35 个声明：固定 540/90/90 样本与旧默认、节级覆盖和多栏的整页宽度、offset/documentEnd/反向选区、显式宽度/部分与完整列宽/style 优先级、嵌套表格所在节。已有 flat 内容历史及 footnote flat/envelope 草稿补列宽断言，后者使用第二节的 720/90/120 几何，连同撤销重做与内部快照重开检查来源节设置未丢失。根任务同步补顶部浏览器草稿；这些声明均未运行，也未执行类型、构建、Rust/WASM、服务或基准。
+[docs-table-toolbar.contract.test.js](../../packages/office-studio/tests/docs-table-toolbar.contract.test.js) 新增 4 个声明，文件共 35 个声明：固定 540/90/90 样本与旧默认、节级覆盖和多栏的整页宽度、offset/documentEnd/反向选区、显式宽度/部分与完整列宽/style 优先级、嵌套表格所在节。已有 flat 内容历史及 footnote flat/envelope 草稿补列宽断言，后者使用第二节的 720/90/120 几何，连同撤销重做与内部快照重开检查来源节设置未丢失。根任务同步补顶部浏览器草稿；这些声明均未运行，也未执行类型、构建、Rust/WASM、服务或基准。
 
 已知差异：headless canonical 未收到实际 width 时使用 nominal 节几何。本地 [document-section-flow.ts](../../packages/office-studio/src/features/document/layout/document-section-flow.ts) 的连续分节可沿用前一节物理页的边距，到新页才采用当前节设置，因此不同页边距的 continuous 场景可能与实际物理页宽度不同；精确页定位仍待核实。顶部已接当前实际页宽度，但完整辅助 host/inspection、跨页光标与布局版本行为尚未通过浏览器验证。嵌套表格沿用本地增强能力，不能由默认宽度补齐推断上游限制、跨页布局或 Office 往返全部等价。
 
@@ -190,7 +190,7 @@
 
 禁用期间保留表单草稿和取消操作，尺寸不合法的现有提示仍只由尺寸与数据校验决定。恢复权限或结束编辑器组合输入后可继续编辑，沿用原 create-table、候选模型、权限、内容历史与保存链路。本轮没有修改业务命令、WASM/Worker 协议或保存格式；组件接口仅增加可选 disabled。
 
-[document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 增加一个 test.each 声明，共四个案例：light/classic、dark/grid 下分别在打开弹窗后通过真实 FDocument 权限 API 收回编辑权，或对现有 Canvas 输入桥发送合成 composition。草稿检查五个数字输入、两个开关、初始数据及插入按钮禁用，指定宽度保留、取消仍可用、Form submit 不发布模型/历史，恢复后继续使用同一表单。全部未运行；合成事件不是 Windows 原生 IME 或弹窗文本输入的验收证据。
+[document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 增加一个 test.each 声明，共四个案例：light/classic、dark/grid 下分别在打开弹窗后通过真实 FDocument 权限 API 收回编辑权，或对现有 Canvas 输入桥发送合成 composition。草稿检查五个数字输入、两个开关、初始数据及插入按钮禁用，指定宽度保留、取消仍可用、Form submit 不发布模型/历史，恢复后继续使用同一表单。全部未运行；合成事件不是 Windows 原生 IME 或弹窗文本输入的验收证据。
 
 相邻的[分隔线](DOC-02-horizontal-line.md)与[分隔符](DOC-03-section-breaks.md)本轮仅复核现有注册、默认值与执行路径。结构 gap、非空段落下边框绘制、分隔符完整辅助 host 状态、插表模式/位置和物理页差异继续保留缺口。实际弹层尺寸、主题、hover、关闭后焦点、原生 IME、浏览器、Office 文件样本与性能均未验收。
 
@@ -214,7 +214,7 @@ inputStateActive 沿用原普通 let；tableRibbonContext 显式读取既有 sto
 
 本次改动属于 Vue 工作台输入会话边界。表格命令、detached planner、真实跨度/预算、模式、ACL、内容控件锁、锚点更新、一次发布和按文档隔离历史均沿用原链路；标准 FDocument / Studio envelope 内容命令仍可在没有 UI 输入会话时调用。公开 flat 创建命令原有的有效正文输入要求保持。接口、领域模型、保存格式及 Worker/WASM 协议变更均为 0；没有新建计算路径或可替换 UI。
 
-[document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 在原夹具加入最小 KeepAlive 隐藏/恢复，并补一个 test.each 声明、四个计划案例：light/classic 和 dark/grid 分别覆盖合成 composition 与工作台失活。草稿读取真实 Ribbon 状态，检查已打开右键菜单的实时禁用；向真实 Ribbon 发送合法 create、旧 insert、插行和背景回调，检查模型、内容历史及模型变化事件不变。恢复后在任何 focus、selection 或右键操作前检查六个表格控件重新启用，再通过实际右键插行，检查原单元格 ID、一次历史、Canvas 输入焦点、撤销/重做和公开保存后内部重开的领域 blocks；不将 FDocument.save() 的公开数据误读为领域模型。既有插表弹窗草稿同步实际 grid 选择器。
+[document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 在原夹具加入最小 KeepAlive 隐藏/恢复，并补一个 test.each 声明、四个计划案例：light/classic 和 dark/grid 分别覆盖合成 composition 与工作台失活。草稿读取真实 Ribbon 状态，检查已打开右键菜单的实时禁用；向真实 Ribbon 发送合法 create、旧 insert、插行和背景回调，检查模型、内容历史及模型变化事件不变。恢复后在任何 focus、selection 或右键操作前检查六个表格控件重新启用，再通过实际右键插行，检查原单元格 ID、一次历史、Canvas 输入焦点、撤销/重做和公开保存后内部重开的领域 blocks；不将 FDocument.save() 的公开数据误读为领域模型。既有插表弹窗草稿同步实际 grid 选择器。
 
 本批结束时该文件共 12 个 test 声明、18 个计划案例，本批新增四个；运行结果为 0，下一节继续补充。所有控件继续使用既有 antdv-next / ConfigProvider；当时限定静态检查通过：三个脚本（Vue、浏览器草稿及已解码夹具）、一个模板、123 处本地 import、35 条本地链接、18 处固定上游链接源路径、两个稳定锚点，以及该 mjs 的 Node 语法和三文件 diff 检查。实际主题弹层、hover、焦点恢复、原生 Windows IME、浏览器与 Office 文件样本仍未验收；合成事件不代表原生 IME 已通过。
 
@@ -234,7 +234,7 @@ inputStateActive 沿用原普通 let；tableRibbonContext 显式读取既有 sto
 
 保存仍经 [document-output.ts](../../packages/office-studio/src/api/document-output.ts) / [document-body-table.ts](../../packages/office-studio/src/api/document-body-table.ts) 的公开 body/tableSource 与扩展元数据。项目原生 [docx_table_styles.rs](../../crates/office-writer/src/docx_table_styles.rs) 读取真实宽度、对齐、偏移、内边距、背景/边框、行高规则、跨页拆分及重复表头；[DOC-22](DOC-22-native-tables.md) 记录 writer、作者扩展和原生来源边界。本批没有改保存/写出链路，静态读取不证明实际 Office 往返。
 
-[document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 新增两个 test.each 声明、12 个计划案例：属性声明八例，分别在 light/classic、dark/grid 下覆盖 table、row、cell、background，每例顺序检查 composition 和 KeepAlive 失活两轮；另一声明四例检查失活/组合输入期间的延迟属性、create、旧 open 与浮动切换，并通过真实 FDocument 权限 API 验证只读创建拒绝和浮动偏好仍可切换且无内容历史。
+[document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 新增两个 test.each 声明、12 个计划案例：属性声明八例，分别在 light/classic、dark/grid 下覆盖 table、row、cell、background，每例顺序检查 composition 和 KeepAlive 失活两轮；另一声明四例检查失活/组合输入期间的延迟属性、create、旧 open 与浮动切换，并通过真实 FDocument 权限 API 验证只读创建拒绝和浮动偏好仍可切换且无内容历史。
 
 属性草稿使用真实 Ant 色值/数字输入准备可提交的修改，读取实际控件和按钮禁用状态，检查取消保留、Form submit 不改变模型/历史/事件；恢复后在重新 focus/selection 前检查控件启用，再通过真实应用提交一次历史，撤销/重做及公开保存后内部重开领域 blocks。控件数量有明确断言，不允许空集合使禁用检查通过。没有新建夹具文件、Mock、API、DTO、领域模型或 Worker/WASM 协议。
 

@@ -47,7 +47,7 @@
 
 2026-11-27 接线为 `apply → createSheetDataValidationRule → sheet.command.replace-data-validation → commitWorkbook/replaceSheetDataValidationRule`。2026-11-28 已拆出规则 planner/命令适配和完整列表 owner，在规划、mutator、prepareView 校验原/新完整范围 View/Edit、模型、用户与历史，保留原规则 ID/metadata/源和无关内容。本地仍采用显式应用，上游按回调提交。面板反馈已迁移 Ant Alert，输入增加 TextArea 与 ColorPicker/顺序编辑；新批运行验证后置，见完整控件记录。
 
-原 [sheet-format-painter.browser.test.mjs](../../packages/office-studio/tests/sheet-format-painter.browser.test.mjs) 追加 2 个 `test.each` 声明、16 个计划场景，复用真实 ExcelWorkbench/Studio、命令和原 `painterFixture`，未新增 fixture 或生产测试入口：
+原 [sheet-format-painter.browser.test.js](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) 追加 2 个 `test.each` 声明、16 个计划场景，复用真实 ExcelWorkbench/Studio、命令和原 `painterFixture`，未新增 fixture 或生产测试入口：
 
 - classic/grid × list/listMultiple × 内联/引用，共 8 例：范围编辑、主题切换保留 Ant 输入焦点与草稿、列表类型互换、颜色字符串/空位置/ID/metadata、两次独立编辑历史、撤销重做与内部快照重开。
 - classic/grid × 整数/自定义复选框/无色单选/无色多选，共 8 例：转换为列表后不写入数字、布尔第二操作数或默认 `10` 颜色，并记录一次转换历史。
@@ -68,7 +68,7 @@
 
 以下为历史执行记录；2026-11-27 新增命令及浏览器草稿均未运行。
 
-- `node --experimental-strip-types --test packages/office-studio/tests/sheet-validation-engine.contract.test.mjs packages/office-studio/tests/office-api.contract.test.mjs packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs`：20/20 通过，包含更新规则后保留未覆盖区域的回归。
+- `node --experimental-strip-types --test packages/office-studio/tests/sheet-validation-engine.contract.test.js packages/office-studio/tests/office-api.contract.test.js packages/office-studio/tests/sheet-ui-ribbon.contract.test.js`：20/20 通过，包含更新规则后保留未覆盖区域的回归。
 - `pnpm.cmd --filter @office-studio/office-studio check:types`：通过。
 - `pnpm.cmd exec playwright test --config tests/browser/sheet-toolbar.playwright.config.ts`：7/7 通过。验证 Data Ribbon 面板创建整数/比较规则、有效键入、STOP 拒绝且保留原值、内联下拉候选输入，以及模型保存/重开后下拉候选保留。
 - `cargo test --manifest-path crates/office-writer/Cargo.toml`：39/39 通过，包含新写出模块测试、原 AutoFilter 测试和 DOCX run formatting 测试。

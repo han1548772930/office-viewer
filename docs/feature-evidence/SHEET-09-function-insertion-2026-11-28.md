@@ -25,8 +25,8 @@
 
 未新增函数算法或常规 Ribbon 根。唯一函数目录仍为 215 项、8 类，常用七项为同一目录的重复投影。函数菜单九根及选择器子项沿原清点口径；Sheets 72 / Docs 54 是常规根基线，不是完成数量。
 
-- [模型契约草稿](../../packages/office-studio/tests/sheet-function-insertion-model.contract.test.mjs)：10 个声明，覆盖引用优先级、富文本身份、物化空格、结果行对齐、相对/绝对引用、多选中断及预算。
-- [真实 API 草稿](../../packages/office-studio/tests/sheet-function-insertion-api.contract.test.mjs)：10 个声明，覆盖固定 DTO、内容事件、一次历史、撤销重做/内部保存重开、保护/整批验证拒绝、跨结果依赖、owner 替换、过期版本及观察者重入。
+- [模型契约草稿](../../packages/office-studio/tests/sheet-function-insertion-model.contract.test.js)：10 个声明，覆盖引用优先级、富文本身份、物化空格、结果行对齐、相对/绝对引用、多选中断及预算。
+- [真实 API 草稿](../../packages/office-studio/tests/sheet-function-insertion-api.contract.test.js)：10 个声明，覆盖固定 DTO、内容事件、一次历史、撤销重做/内部保存重开、保护/整批验证拒绝、跨结果依赖、owner 替换、过期版本及观察者重入。
 - [顶部浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)继续覆盖参数 Form、自动引用输入及批量单次撤销。
 
 以上均未运行。测试、类型检查、构建、Rust/WASM、dev、浏览器、Office 文件与性能统一后置。完整函数目录、数组/spill、迭代计算、Pro、高级依赖与 Office 互操作继续保留全部目标；本批没有据此将 SHEET-09/10 或其他功能组标为已验收。

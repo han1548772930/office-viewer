@@ -33,9 +33,9 @@
 
 ## 未运行草稿
 
-[pivot-filter-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.mjs) 使用真实稀疏数据范围：Data 行 2..9、列 3..7，7 条 records，总金额 280。样本包含同一天两种时间、1900/1904、无效日期、大小写不同的 North/north、number `1` 与 text `"1"`、boolean `true` 与 text `"true"`、null 与 empty string，另有 General numeric 字段 `Date count`。
+[pivot-filter-fixture.js](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.js) 使用真实稀疏数据范围：Data 行 2..9、列 3..7，7 条 records，总金额 280。样本包含同一天两种时间、1900/1904、无效日期、大小写不同的 North/north、number `1` 与 text `"1"`、boolean `true` 与 text `"true"`、null 与 empty string，另有 General numeric 字段 `Date count`。
 
-[pivot-filter.contract.test.mjs](../../packages/office-studio/tests/pivot-filter.contract.test.mjs) 静态清点 **19 条 test 声明、86 个计划用例，全部未运行**：日期参数化为 2 个日期系统 × 2 种报告所有权 × 8 个操作符；caption 为 2 × 14；另含非法参数原子性、来源 capability、drill-down、canonical 重复实例、互斥/交集、日期专属 reset、全报告清理、grouped/partial、no-op 与 JSON 重开。
+[pivot-filter.contract.test.js](../../packages/office-studio/tests/pivot-filter.contract.test.js) 静态清点 **19 条 test 声明、86 个计划用例，全部未运行**：日期参数化为 2 个日期系统 × 2 种报告所有权 × 8 个操作符；caption 为 2 × 14；另含非法参数原子性、来源 capability、drill-down、canonical 重复实例、互斥/交集、日期专属 reset、全报告清理、grouped/partial、no-op 与 JSON 重开。
 
 切片器跨报告的 typed fan-out、原生 Table 与命令历史草稿独立记录在[typed 切片器证据](SHEET-25-slicer-typed-members.md)，不重复计数。
 

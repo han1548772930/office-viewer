@@ -23,7 +23,7 @@
 - `crates/office-io-common/src/sparkline_io_tests.rs`：引用与默认值、独立标记/极值、主题及索引/alpha、来源预算与字段、投影签名、导入线宽与 Pie。
 - `crates/office-writer/src/xlsx_sparkline_tests.rs`：分组及颜色顺序、精度/引号、原生与本地配置、来源冲突拆组、主题/调色板冲突、0/非整数/大线宽、晚失败不返回部分 XML。
 - `crates/office-parser/src/sparkline_sidecar_tests.rs`：由 ZIP helper 构造 relocated OPC 与 Strict 片段；本项目真实 writer → parser 的合同草稿；外部原生修改/删除/移动、主题改色/无关改色刷新、重复来源及日期轴元数据保留。
-- `packages/office-studio/tests/sparkline-office-source.contract.test.mjs`：UTF8 预算、DTO → normalizer、逐成员模板、整组/合并/拆组/改源与移动、插件资源保存重开、非法晚成员原子拒绝。
+- `packages/office-studio/tests/sparkline-office-source.contract.test.js`：UTF8 预算、DTO → normalizer、逐成员模板、整组/合并/拆组/改源与移动、插件资源保存重开、非法晚成员原子拒绝。
 
 合成片段位于 `crates/office-parser/tests/fixtures/sparklines/`。theme/palette 是字段合同片段，不代表完整主题 schema 或 Office 打开已通过。Strict 草稿仅核验命名空间与 Sidecar，完整 Strict 的第三方 cell parser 支持仍未验收。旧 writer XML 精确断言、旧原生 parser 的源 qualifier 断言需要主任务同步迁移，未运行本批检查。
 

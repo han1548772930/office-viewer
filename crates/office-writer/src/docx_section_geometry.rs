@@ -19,7 +19,7 @@ fn number(value:&Value,key:&str,default:f64,min:f64,max:f64)->Result<f64,ExportE
 
 #[derive(Clone)]
 pub(super) struct Section {
-    pub id:String,pub page:PageGeometry,pub orientation:String, pub count:usize, pub gap:u32, pub separator:bool,
+    pub id:String,pub page:PageGeometry,pub orientation:String, pub count:usize, pub gap:u32,
     pub header:u32,pub footer:u32,pub page_start:Option<u32>,pub setup:Value,
     pub columns:Vec<Column>,column_xml:String,
 }
@@ -131,7 +131,7 @@ impl Plan{
             let available=f64::from(page.width-page.left-page.right)/15.0;
             let columns=if let Some(columns)=&declared{fit_columns(columns,available)}else{let width=(available-f64::from(gap)/15.0*(count-1.0))/count;(0..count as usize).map(|index|Column{width,padding_end:if index+1==count as usize{0.0}else{f64::from(gap)/15.0}}).collect()};
             let column_xml=column_xml(&setup,count as usize,gap,separator,declared.as_deref(),&columns,available)?;
-            let section=Section{id:id.clone(),page,orientation:orientation.to_owned(),count:count as usize,gap,separator,columns,column_xml,
+            let section=Section{id:id.clone(),page,orientation:orientation.to_owned(),count:count as usize,gap,columns,column_xml,
                 header:(number(&setup,"marginHeader",48.0,0.0,200.0)?*15.0).round()as u32,
                 footer:(number(&setup,"marginFooter",48.0,0.0,200.0)?*15.0).round()as u32,page_start,setup};
             if index.insert(id,sections.len()).is_some(){return Err(invalid("section identities repeat"));}sections.push(section);

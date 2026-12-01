@@ -53,10 +53,10 @@ Drawer/Modal 弹层和图库从统一 ConfigProvider / `theme.useToken()` 获取
 | [use-slicer-cache-options.ts](../../packages/office-studio/src/features/slicer/use-slicer-cache-options.ts) | 弹窗独立草稿、真实发布识别、stale/busy/generation、旧完成隔离 |
 | [SlicerCacheOptionsDialog.vue](../../packages/office-studio/src/features/slicer/SlicerCacheOptionsDialog.vue) | 四个 Select、反馈、默认清除、提交/取消、主题与触发焦点 |
 | [slicer-panel-state.ts](../../packages/office-studio/src/features/slicer/slicer-panel-state.ts)、[slicer-connections-panel-state.ts](../../packages/office-studio/src/features/slicer/slicer-connections-panel-state.ts) | 配合正式 Facade 分类接口迁移合并控制 lookup/list 与 raw model 读取 |
-| [slicer-settings-ui-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-settings-ui-fixture.mjs) | 真来源、文档样式、可选作者设置与 March 上下文 |
+| [slicer-settings-ui-fixture.js](../../packages/office-studio/tests/fixtures/slicer-settings-ui-fixture.js) | 真来源、文档样式、可选作者设置与 March 上下文 |
 | [slicer-connections-workbench.html](../../packages/office-studio/tests/fixtures/slicer-connections-workbench.html) | 真实 Ant/Canvas/Facade 宿主，settings/cache/displayMembers、patch presence 和等待 gate |
-| [slicer-settings-ui.contract.test.mjs](../../packages/office-studio/tests/slicer-settings-ui.contract.test.mjs)、[slicer-settings-ui.browser.test.mjs](../../packages/office-studio/tests/slicer-settings-ui.browser.test.mjs) | 新批合同与浏览器草稿 |
-| [slicer-connections-panel.contract.test.mjs](../../packages/office-studio/tests/slicer-connections-panel.contract.test.mjs)、[slicer-connections-ui.browser.test.mjs](../../packages/office-studio/tests/slicer-connections-ui.browser.test.mjs) | 旧草稿只迁移 raw 模型读取和纯 caption 的 settings 等待 gate；不增加旧批统计 |
+| [slicer-settings-ui.contract.test.js](../../packages/office-studio/tests/slicer-settings-ui.contract.test.js)、[slicer-settings-ui.browser.test.js](../../packages/office-studio/tests/slicer-settings-ui.browser.test.js) | 新批合同与浏览器草稿 |
+| [slicer-connections-panel.contract.test.js](../../packages/office-studio/tests/slicer-connections-panel.contract.test.js)、[slicer-connections-ui.browser.test.js](../../packages/office-studio/tests/slicer-connections-ui.browser.test.js) | 旧草稿只迁移 raw 模型读取和纯 caption 的 settings 等待 gate；不增加旧批统计 |
 
 正式 settings DTO 与 Facade/core 校验由父任务维护。本批新增服务接受 captured snapshot、optional 显示/cache patch 和当前 UI owner 回调；cache 的可选 `prepared` 回调只用于捕获实际 normalized command DTO。`updatePresentation(): Promise<this>` 拒绝抛错，两个正式 settings/cache setter 返回 boolean；服务正确处理这两种结果。
 
@@ -66,13 +66,13 @@ Drawer/Modal 弹层和图库从统一 ConfigProvider / `theme.useToken()` 获取
 
 | 草稿 | 声明数 | 计划场景 | 状态 |
 | --- | ---: | ---: | --- |
-| `slicer-settings-ui.contract.test.mjs` | 21 | 64 | 全未运行 |
-| `slicer-settings-ui.browser.test.mjs` | 19 | 43 | 全未运行 |
+| `slicer-settings-ui.contract.test.js` | 21 | 64 | 全未运行 |
+| `slicer-settings-ui.browser.test.js` | 19 | 43 | 全未运行 |
 | 合计 | **40** | **107** | 不是通过数 |
 
 合同草稿覆盖八项 getter/setter、纯/混合单事务、own undefined 与显式默认、名称唯一性和非法参数、文档自定义/未知样式、shared/独立 cache、四项排序/六种交叉显示组合、no-op/undo/redo/JSON 重开、权限、pending 来源/历史/用户/宿主/关闭/卸载、Before listener 重入、真实发布和旧 guard/finally。浏览器草稿覆盖 classic/grid、Pivot/Table、Ant 成员排序/隐藏、父草稿保留、焦点、主题、synthetic composition 和 Timeline 隔离。
 
-真实样本复用[连接夹具](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.mjs)：unit `slicer-connections-book`，source `source`，host `reports`，other `other`；A1:C5 Region/Date/Amount、North/South、10/20/30/40；普通/shared slicer、Timeline 与 Table 控制。March 上下文中 North 无数据、South 有数据；自身 North selection 保留，availability 排除自身字段筛选。JSON 保存重开不属于 XLSX/Office 验收。
+真实样本复用[连接夹具](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.js)：unit `slicer-connections-book`，source `source`，host `reports`，other `other`；A1:C5 Region/Date/Amount、North/South、10/20/30/40；普通/shared slicer、Timeline 与 Table 控制。March 上下文中 North 无数据、South 有数据；自身 North selection 保留，availability 排除自身字段筛选。JSON 保存重开不属于 XLSX/Office 验收。
 
 新批草稿单列；不重计[连接 UI 旧批](SHEET-25-slicer-connections-ui.md)、[cache 核心批](SHEET-25-slicer-cache-options.md)、ΣValues 或其他字段筛选批。
 

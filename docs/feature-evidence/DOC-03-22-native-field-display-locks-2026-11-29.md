@@ -25,8 +25,8 @@ SDT 内容锁仍按既有独立权限/锁服务处理：未锁定的数值字段
 
 | 文件 | 新增声明 / 展开 | 覆盖 |
 | --- | ---: | --- |
-| [document-story-field-results.contract.test.mjs](../../packages/office-studio/tests/document-story-field-results.contract.test.mjs) | 4 / 9 | 六种 native lock/nested 来源在字符串、运行与 Canvas 中保缓存；锁定结果的混合格式/输入对象；显式 false 的来源覆盖；SDT 内容锁与原生字段锁分离 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 2 / 2（文件现 54 / 56） | 实际注册 set-section-header-footer 命令解锁、单历史/撤销重做、内部保存及 Office 重开恢复 live 页码；保持锁定的真实 Office 重开场景 |
+| [document-story-field-results.contract.test.js](../../packages/office-studio/tests/document-story-field-results.contract.test.js) | 4 / 9 | 六种 native lock/nested 来源在字符串、运行与 Canvas 中保缓存；锁定结果的混合格式/输入对象；显式 false 的来源覆盖；SDT 内容锁与原生字段锁分离 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 2 / 2（文件现 54 / 56） | 实际注册 set-section-header-footer 命令解锁、单历史/撤销重做、内部保存及 Office 重开恢复 live 页码；保持锁定的真实 Office 重开场景 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件现 25） | 真正 `w:fldLock`、缓存与指令写出/重开；外部修改真实 header XML 解锁后使用当前原生标志 |
 
 新增草稿均未运行。只读静态收尾覆盖本批 8 个修改文件：5 份 TS/mjs、1 份 Rust、2 份证据；5 段脚本与 1 段浏览器内嵌模块语法、47 处本地 import/export、Rust 解析、1 处测试模块注册、17 个相对文档链接及空白/diff 均无错误，仅既有 LF/CRLF 提示。没有执行测试、类型、构建、dev、浏览器、Office 或性能。

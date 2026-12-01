@@ -34,7 +34,7 @@ Sheets子任务按固定sheets-table的TableManager/ITableFilterButtonConfig核�
 
 ## 草稿、检查与剩余
 
-新增4份TS共享边界声明见[table-filter-shared-boundary.contract.test.mjs](../../packages/office-studio/tests/table-filter-shared-boundary.contract.test.mjs)，以及原[身份恢复草稿](../../packages/office-studio/tests/workbook-table-identity.contract.test.mjs)追加排序身份断言。Rust新增filter_values两个、table_view两个、[二进制filter读写](../../crates/office-parser/src/sheet_filter_roundtrip_tests.rs)四个声明，覆盖member身份/日期系统、非法结构、全局与列按钮互不覆盖、headerless首行、真实排序方向和外部编辑使旧快照失效。全部未运行；子任务的模型/API/浏览器草稿另计，避免重复累计。
+新增4份TS共享边界声明见[table-filter-shared-boundary.contract.test.js](../../packages/office-studio/tests/table-filter-shared-boundary.contract.test.js)，以及原[身份恢复草稿](../../packages/office-studio/tests/workbook-table-identity.contract.test.js)追加排序身份断言。Rust新增filter_values两个、table_view两个、[二进制filter读写](../../crates/office-parser/src/sheet_filter_roundtrip_tests.rs)四个声明，覆盖member身份/日期系统、非法结构、全局与列按钮互不覆盖、headerless首行、真实排序方向和外部编辑使旧快照失效。全部未运行；子任务的模型/API/浏览器草稿另计，避免重复累计。
 
 本批没有执行测试、类型、前端构建、Rust编译/WASM打包、dev、浏览器、Office或性能。只读rustfmt语法解析与TS/Vue/引用检查不是功能验收；上一批0Rust警告的构建结果不外推到本批新代码。
 

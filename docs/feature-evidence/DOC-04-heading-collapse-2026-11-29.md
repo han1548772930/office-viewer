@@ -51,11 +51,11 @@ Antdv 依据为项目缓存的官方 [主题文档](https://www.antdv-next.com/d
 
 | 文件 | 草稿覆盖意图 |
 | --- | --- |
-| [document-heading-collapse.contract.test.mjs](../../packages/office-studio/tests/document-heading-collapse.contract.test.mjs) | 父子/同级边界、独立表格/栏、源文字/对象保留、可见 Canvas 行与编号、前后向选择、非现代/非标题/空/重复/隐藏拒绝、ACL/内容锁、Enter/Delete/Backspace、Studio 单历史与 undo/redo 选区、公开快照重开/子标志和 BeforeCommand 取消/改选。10 条声明，包含循环场景，未将循环自动计入固定计划数量。 |
-| [document-heading-collapse.browser.test.mjs](../../packages/office-studio/tests/document-heading-collapse.browser.test.mjs) | classic/grid、明暗主题、真实 Ant 折叠按钮/Canvas 行、隐藏光标迁回和 undo 恢复、键盘激活/子级状态/保存重开、组合输入禁用、只读和失活控件；续项补真实 Title、cell/column 地址、隐藏导航迁回、无内容历史及只读阅读导航。4 条声明 / 5 个字面量 each 展开计划；合成 composition 不等于原生 Windows IME 验收。 |
-| [document-outline.contract.test.mjs](../../packages/office-studio/tests/document-outline.contract.test.mjs) | 原 11 条加 4 条声明：真实 Title 优先、Subtitle/旧 source 排除、嵌套与续格 canonical 地址/顺序/active、嵌套 ID 避碰、真实布局行合并/可见标题。共 15 条声明，未运行。 |
-| [document-viewport.contract.test.mjs](../../packages/office-studio/tests/document-viewport.contract.test.mjs) | 原 7 条加 1 条声明：cell 同时报告根/paragraph ID，根行不添加字段，零高度视口不产生假目标。共 8 条声明，未运行。 |
-| [document-outline.browser.test.mjs](../../packages/office-studio/tests/document-outline.browser.test.mjs) | 原 3 条加 2 条声明：作者 Title 实际按钮、ConfigProvider 明暗 token、实际 Ant 导航按钮禁用/恢复且无非法派发；fixture 外部按钮同步使用 Ant Button。共 5 条声明，未运行。 |
+| [document-heading-collapse.contract.test.js](../../packages/office-studio/tests/document-heading-collapse.contract.test.js) | 父子/同级边界、独立表格/栏、源文字/对象保留、可见 Canvas 行与编号、前后向选择、非现代/非标题/空/重复/隐藏拒绝、ACL/内容锁、Enter/Delete/Backspace、Studio 单历史与 undo/redo 选区、公开快照重开/子标志和 BeforeCommand 取消/改选。10 条声明，包含循环场景，未将循环自动计入固定计划数量。 |
+| [document-heading-collapse.browser.test.js](../../packages/office-studio/tests/document-heading-collapse.browser.test.js) | classic/grid、明暗主题、真实 Ant 折叠按钮/Canvas 行、隐藏光标迁回和 undo 恢复、键盘激活/子级状态/保存重开、组合输入禁用、只读和失活控件；续项补真实 Title、cell/column 地址、隐藏导航迁回、无内容历史及只读阅读导航。4 条声明 / 5 个字面量 each 展开计划；合成 composition 不等于原生 Windows IME 验收。 |
+| [document-outline.contract.test.js](../../packages/office-studio/tests/document-outline.contract.test.js) | 原 11 条加 4 条声明：真实 Title 优先、Subtitle/旧 source 排除、嵌套与续格 canonical 地址/顺序/active、嵌套 ID 避碰、真实布局行合并/可见标题。共 15 条声明，未运行。 |
+| [document-viewport.contract.test.js](../../packages/office-studio/tests/document-viewport.contract.test.js) | 原 7 条加 1 条声明：cell 同时报告根/paragraph ID，根行不添加字段，零高度视口不产生假目标。共 8 条声明，未运行。 |
+| [document-outline.browser.test.js](../../packages/office-studio/tests/document-outline.browser.test.js) | 原 3 条加 2 条声明：作者 Title 实际按钮、ConfigProvider 明暗 token、实际 Ant 导航按钮禁用/恢复且无非法派发；fixture 外部按钮同步使用 Ant Button。共 5 条声明，未运行。 |
 
 折叠初批静态快照为 19 个生产/草稿文件、20 段脚本、3 个 Vue 模板和 999 处本地 import/export 路径；parser 错误 0、两份 mjs `node --check` 通过。大纲续项后的本子任务限定快照为 **24 个生产/草稿文件、26 段脚本（含 2 段 fixture）、4 个 Vue 模板、4 个样式块、1001 处本地 import/export 路径，语法/模板/样式/重复 import 绑定/引用错误 0**；五份 mjs 的 `node --check`、两份 DOC-04 证据的 61 条本地链接/源码路径和限定 diff 空白检查通过。本子任务没有执行业务模块或测试；主线处理用户明确要求的 Vite/WASM 检查另有共享证据，不混记为本批浏览器与 Office 验收。测试、类型检查、前端构建、浏览器、Office 与性能基准继续后置，全部功能保持未验收。
 

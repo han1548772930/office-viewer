@@ -40,15 +40,15 @@ Facade/Studio/命令、source/date bounds query、generic Slicer synchronization
 
 ## 未运行合同与合成样本
 
-[timeline-filter-fixture.mjs](../../packages/office-studio/tests/fixtures/timeline-filter-fixture.mjs) 复用固定真实 Pivot 模型服务；含两个 worksheet reports、一个 owned report、linked chart、两个 shared Timeline views 与不同源字段的普通 Slicer。十一条合成源记录包含 formatted typed Date、cachedDataType=date、同 serial 普通 number、ISO text string、cached Error、invalid date text；两个 date systems 和 grouped original date fields 共用样本。没有执行夹具。
+[timeline-filter-fixture.js](../../packages/office-studio/tests/fixtures/timeline-filter-fixture.js) 复用固定真实 Pivot 模型服务；含两个 worksheet reports、一个 owned report、linked chart、两个 shared Timeline views 与不同源字段的普通 Slicer。十一条合成源记录包含 formatted typed Date、cachedDataType=date、同 serial 普通 number、ISO text string、cached Error、invalid date text；两个 date systems 和 grouped original date fields 共用样本。没有执行夹具。
 
 该样本精确 `[first+.25,first+.75)` 的源汇总计划为 90：含 start Date 金额 10 和 cached Date 金额 80，排除 end Date 金额 20；whole-day 或 inclusive fixed between 为 110。普通同值 number 的 1000、ISO text 的 2000 与 Error 的 3000 均不属于 typed Date。未筛选汇总为 6360。以上是静态可复查的计划期望，不是运行结果。
 
 | 草稿 | 静态 test 声明 | 按固定循环展开的计划用例 | 尚未运行的主要场景 |
 | --- | ---: | ---: | --- |
-| [timeline-date-filter.contract.test.mjs](../../packages/office-studio/tests/timeline-date-filter.contract.test.mjs) | 13 | 102 | numeric levels、非法 DTO、precise/whole-day half-open boundaries、negative fractions、equal empty standalone、typed Date-only、八个 inclusive conditions、三个 optional modes、defensive captured operands、Pivot 映射、Excel compatibility day 60 |
-| [timeline-settings.contract.test.mjs](../../packages/office-studio/tests/timeline-settings.contract.test.mjs) | 12 | 62 | 16 个独立 grains 组合、serial navigation、四个 switches、七个 own undefined、required/refusal 原子性、名称/样式、no-op/revisions、source-loss view settings、防御读与 JSON 重开 |
-| [timeline-filter.contract.test.mjs](../../packages/office-studio/tests/timeline-filter.contract.test.mjs) | 19 | 91 | 两个 date systems 与 grouping、48 个 fixed condition/mode 组合、typed cached source、新源日期刷新、范围/条件互斥、source loss/missing identities、no-op、零连接/重连、generic/external Pivot synchronization、legacy/manual member policy、source sibling clear、user-cell/new-output/owned-calculation 原子失败、JSON 重开 |
+| [timeline-filter.contract.test.js](../../packages/office-studio/tests/timeline-filter.contract.test.js) | 13 | 102 | numeric levels、非法 DTO、precise/whole-day half-open boundaries、negative fractions、equal empty standalone、typed Date-only、八个 inclusive conditions、三个 optional modes、defensive captured operands、Pivot 映射、Excel compatibility day 60 |
+| [timeline-settings.contract.test.js](../../packages/office-studio/tests/timeline-settings.contract.test.js) | 12 | 62 | 16 个独立 grains 组合、serial navigation、四个 switches、七个 own undefined、required/refusal 原子性、名称/样式、no-op/revisions、source-loss view settings、防御读与 JSON 重开 |
+| [timeline-filter.contract.test.js](../../packages/office-studio/tests/timeline-filter.contract.test.js) | 19 | 91 | 两个 date systems 与 grouping、48 个 fixed condition/mode 组合、typed cached source、新源日期刷新、范围/条件互斥、source loss/missing identities、no-op、零连接/重连、generic/external Pivot synchronization、legacy/manual member policy、source sibling clear、user-cell/new-output/owned-calculation 原子失败、JSON 重开 |
 | 合计 | **44** | **255** | **全部未运行，没有通过数** |
 
 计数仅含本批新增三个合同文件，不重复计入前批 Slicer cache options、typed members、style resources、Values position 或主任务后续 Facade/Studio 草稿。

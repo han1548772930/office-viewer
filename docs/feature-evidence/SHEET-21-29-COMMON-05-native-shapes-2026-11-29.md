@@ -38,8 +38,8 @@ SmartArt 随后补[同一 presentation helper](../../packages/office-studio/src/
 
 | 主任务草稿 | 声明 | 运行 |
 | --- | ---: | ---: |
-| [克隆前与快照/view](../../packages/office-studio/tests/sheet-shape-shared-input.contract.test.mjs) | 5 | 0 |
-| [共享命令、native DTO 与公共资源](../../packages/office-studio/tests/sheet-shape-shared-io.contract.test.mjs) | 9 | 0 |
+| [克隆前与快照/view](../../packages/office-studio/tests/sheet-shape-shared-input.contract.test.js) | 5 | 0 |
+| [共享命令、native DTO 与公共资源](../../packages/office-studio/tests/sheet-shape-shared-io.contract.test.js) | 9 | 0 |
 | [原生 XML 合同](../../crates/office-io-common/src/sheet_shape_tests.rs) | 13 | 0 |
 | [共享 native group 仿射/身份/媒体](../../crates/office-io-common/src/sheet_shape_group_tests.rs) | 5 | 0 |
 | [真实 ZIP writer/parser](../../crates/office-parser/src/sheet_shapes_roundtrip_tests.rs) | 15 | 0 |

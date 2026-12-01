@@ -76,20 +76,20 @@ Rust 复用 [bridge DTO](../../crates/office-wasm-bridge/src/dto.rs)、[buffer/l
 
 | 新增文件 | 静态声明 | 计划用例 | 覆盖范围；全部未运行 |
 | --- | ---: | ---: | --- |
-| [compute contract](../../packages/office-studio/tests/slicer-member-compute.contract.test.mjs) | 16 | 18 | packing、exact UTF-16、locale ranks/yield、shape/budget、transfer/detached/alias、owned output、context/copy stats、old artifact 拒绝、client cancel/stale/kill/reuse、Canvas raw/caption 分离、clone/短列/mode 错配与 packed tri-state |
+| [compute contract](../../packages/office-studio/tests/slicer-member-compute.contract.test.js) | 16 | 18 | packing、exact UTF-16、locale ranks/yield、shape/budget、transfer/detached/alias、owned output、context/copy stats、old artifact 拒绝、client cancel/stale/kill/reuse、Canvas raw/caption 分离、clone/短列/mode 错配与 packed tri-state |
 | [native Rust](../../crates/office-compute/src/slicer/tests.rs) | 21 | 21 | 固定 typed representative expectations、OR、stable sort/ties、六种 options、total/tail/Date、malformed/failure/no partial output、steps/progress/consumption、Canvas 全局 fold/隐藏 partial/ISO Date/独立 error caption |
 | [wasm-bindgen-test](../../crates/office-compute/tests/wasm_slicer.rs) | 8 | 8 | 专用 Worker 的真实 wasm32 binding、source copy、防 alias、memory.grow、独立输出 transfer/detach、control/budget、Future yield/drop/reuse、metadata/empty/null、Canvas packed output |
-| [real Worker browser](../../packages/office-studio/tests/slicer-member-worker.browser.test.mjs) | 12 | 40 | 真实 OfficeComputeClient/Worker/WASM、fixed window、六种 options、3 locale×2 order、Table/Pivot predicates、cached Date metadata、empty 三模式、items/Canvas/metadata cancel、revision/owner/close/dispose、reuse、output release、全局 caption window 及六种 options 的 caption 顺序 |
+| [real Worker browser](../../packages/office-studio/tests/slicer-member-worker.browser.test.js) | 12 | 40 | 真实 OfficeComputeClient/Worker/WASM、fixed window、六种 options、3 locale×2 order、Table/Pivot predicates、cached Date metadata、empty 三模式、items/Canvas/metadata cancel、revision/owner/close/dispose、reuse、output release、全局 caption window 及六种 options 的 caption 顺序 |
 
-本批新增独立文件共 **57 条声明 / 87 个计划用例，全部未运行**。浏览器 text case 内还有 customListSort true/false 子场景，Canvas case 内还有六种 options 子场景，均未另外重计。client contract 使用 port double 验证消息调度；source/Facade 原草稿用 [test-only reference client](../../packages/office-studio/tests/fixtures/slicer-member-compute-fixture.mjs)，明确没有执行 WASM。浏览器与 binding 另走真实产物，不能用 double 通过代替。
+本批新增独立文件共 **57 条声明 / 87 个计划用例，全部未运行**。浏览器 text case 内还有 customListSort true/false 子场景，Canvas case 内还有六种 options 子场景，均未另外重计。client contract 使用 port double 验证消息调度；source/Facade 原草稿用 [test-only reference client](../../packages/office-studio/tests/fixtures/slicer-member-compute-fixture.js)，明确没有执行 WASM。浏览器与 binding 另走真实产物，不能用 double 通过代替。
 
 浏览器 late-result case 是将之前实际 Worker 返回的包故意重放给当前 handler，验证晚包 delivery guard；当前计算仍来自真实 WASM。source/permission 场景通过真实在途查询的 owner guard 失效，不证明整套应用权限 UI 已验收。
 
-既有 [query contract](../../packages/office-studio/tests/slicer-member-query.contract.test.mjs) 当前 13 条声明 / 17 个计划用例，新增 bounded raw-caption lookup、全局 Canvas tri-state、metadata signal；旧 source/metadata/lifecycle 草稿亦迁移显式 test client/baseRevision。本文件总数单列，不与前批叠加。另改旧 cache-options source 草稿和 protocol-v2 mock module 的必需导出，未把已有声明计入上述 57/87。
+既有 [query contract](../../packages/office-studio/tests/slicer-member-query.contract.test.js) 当前 13 条声明 / 17 个计划用例，新增 bounded raw-caption lookup、全局 Canvas tri-state、metadata signal；旧 source/metadata/lifecycle 草稿亦迁移显式 test client/baseRevision。本文件总数单列，不与前批叠加。另改旧 cache-options source 草稿和 protocol-v2 mock module 的必需导出，未把已有声明计入上述 57/87。
 
 ## 可复现基准草稿
 
-新增 [browser benchmark](../../tests/benchmarks/slicer-member-benchmark.mjs)、[HTML](../../tests/benchmarks/slicer-member-benchmark.html)、[CLI](../../scripts/benchmarks/slicer-member-benchmark.mjs)，共用 [deterministic dataset](../../packages/office-studio/tests/fixtures/slicer-member-worker-data.mjs)。版本 `typed-members-v1-lcg-1664525-1013904223`，seed `0x511ce2`；输出记录 row count、seed、版本与 exact UTF-16 checksum。输入包含六种 raw 类型、重复/空串/calendar aliases/lone surrogate/原生 Region availability。
+新增 [browser benchmark](../../tests/benchmarks/slicer-member-benchmark.mjs)、[HTML](../../tests/benchmarks/slicer-member-benchmark.html)、[CLI](../../scripts/benchmarks/slicer-member-benchmark.mjs)，共用 [deterministic dataset](../../packages/office-studio/tests/fixtures/slicer-member-worker-data.js)。版本 `typed-members-v1-lcg-1664525-1013904223`，seed `0x511ce2`；输出记录 row count、seed、版本与 exact UTF-16 checksum。输入包含六种 raw 类型、重复/空串/calendar aliases/lone surrogate/原生 Region availability。
 
 后续统一验证时可执行（本轮未执行）：
 
@@ -108,7 +108,7 @@ fresh Worker 不是保证磁盘冷启动。JS heap 和 admission estimate 不是
 - 计算新增：`compute/slicer-member-{protocol,tasks,results}.ts`、`compute/slicer-member.worker.ts`；修改 `compute/{protocol,tasks,guards,compute.worker,wasm.worker,index}.ts`。
 - feature 新增：`features/slicer/slicer-member-{order,input,transport}.ts`；修改 `slicer-member-query.ts`、`slicer-cache-options.ts`。
 - 平台/Rust：`platform/wasm/task-protocol.ts`、`office-wasm-bridge/src/control.rs`、`office-compute/src/lib.rs`，新增 `src/slicer.rs`、`src/slicer_wasm.rs`、`src/slicer/tests.rs`、`tests/wasm_slicer.rs`。
-- 前端新增：`tests/slicer-member-compute.contract.test.mjs`、`tests/slicer-member-worker.browser.test.mjs`、`tests/fixtures/slicer-member-{compute-fixture,worker-data,worker-runtime}.mjs`、`tests/fixtures/slicer-member-worker.html`；修改 `slicer-member-query.contract.test.mjs`、`slicer-cache-options.contract.test.mjs`、`wasm-protocol-v2.contract.test.mjs`。
+- 前端新增：`tests/slicer-member-compute.contract.test.js`、`tests/slicer-member-worker.browser.test.js`、`tests/fixtures/slicer-member-{compute-fixture,worker-data,worker-runtime}.mjs`、`tests/fixtures/slicer-member-worker.html`；修改 `slicer-member-query.contract.test.js`、`slicer-cache-options.contract.test.js`、`wasm-protocol-v2.contract.test.js`。
 - 基准新增：`tests/benchmarks/slicer-member-benchmark.{html,mjs}`、`scripts/benchmarks/slicer-member-benchmark.mjs`；证据新增本文件，并补录 `SHEET-25-slicer-cache-options.md`。
 
 仍需统一类型/前端/Rust/binding/浏览器验证、重建产物，以及同一数据集真实大样本测量；在此之前保持未验收。Table/Pivot availability、native/retained selection 编译与源模型读取仍在主线程，Pivot 的既有 availability 可能同步重扫多个报告；没有将这些工作宣称为 WASM 化。旧 synchronous member helper 的其他消费者也需由 Root 完成核对。

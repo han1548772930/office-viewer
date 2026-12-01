@@ -88,11 +88,11 @@ API 捕获 workbook 实例、revision、历史 generation、用户与选区；�
 
 | 文件 | `test` 声明数 | 有意义的待执行场景 |
 | --- | ---: | --- |
-| [sheet-drawing-groups.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-groups.contract.test.mjs) | 16 | 非连续成员、typed 同 ID、坏图、嵌套命中、多组取消组合、父子重叠、稳定层级、NaN/Infinity、只读/不可用/控制能力、resize/shear/reflection、多选、逆事务及陈旧 guard |
-| [sheet-drawing-reconcile.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-reconcile.contract.test.mjs) | 9 | singleton/empty 祖先、显式删除、缺媒体保留、完整嵌套 copy、缺映射/冲突拒绝、独立复制、显式矩阵与同事务源删除/新身份 |
-| [sheet-drawing-host.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-host.contract.test.mjs) | 9 | 真实 native owner/轴、资源/样式保留、直接正反重放、后续 revision 拒绝、隐藏 Both、前后权限 footprint、Delete/主图保护、图表 mask 所有权 |
-| [sheet-drawing-commands.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-commands.contract.test.mjs) | 11 | 实际 OfficeStudio registry/commit/history、选区 restore、JSON reopening、多批组、宿主推导、no-op/参数拒绝、delegated arrangement、stale/Abort/权限、切片器事件、主图/源权限、隔离和 registry undo/redo |
-| [sheet-drawing-model-fixture.mjs](../../packages/office-studio/tests/fixtures/sheet-drawing-model-fixture.mjs) | 0 | 本项目模型、图表 definition、Table/Slicer 实际工厂和序列化媒体 DTO；HTTP 图片未抓取/解码，不是 Office 或浏览器验收样本 |
+| [sheet-drawing-groups.contract.test.js](../../packages/office-studio/tests/sheet-drawing-groups.contract.test.js) | 16 | 非连续成员、typed 同 ID、坏图、嵌套命中、多组取消组合、父子重叠、稳定层级、NaN/Infinity、只读/不可用/控制能力、resize/shear/reflection、多选、逆事务及陈旧 guard |
+| [sheet-drawing-reconcile.contract.test.js](../../packages/office-studio/tests/sheet-drawing-reconcile.contract.test.js) | 9 | singleton/empty 祖先、显式删除、缺媒体保留、完整嵌套 copy、缺映射/冲突拒绝、独立复制、显式矩阵与同事务源删除/新身份 |
+| [sheet-drawing-host.contract.test.js](../../packages/office-studio/tests/sheet-drawing-host.contract.test.js) | 9 | 真实 native owner/轴、资源/样式保留、直接正反重放、后续 revision 拒绝、隐藏 Both、前后权限 footprint、Delete/主图保护、图表 mask 所有权 |
+| [sheet-drawing-commands.contract.test.js](../../packages/office-studio/tests/sheet-drawing-commands.contract.test.js) | 11 | 实际 OfficeStudio registry/commit/history、选区 restore、JSON reopening、多批组、宿主推导、no-op/参数拒绝、delegated arrangement、stale/Abort/权限、切片器事件、主图/源权限、隔离和 registry undo/redo |
+| [sheet-drawing-model-fixture.js](../../packages/office-studio/tests/fixtures/sheet-drawing-model-fixture.js) | 0 | 本项目模型、图表 definition、Table/Slicer 实际工厂和序列化媒体 DTO；HTTP 图片未抓取/解码，不是 Office 或浏览器验收样本 |
 
 **45 个草稿均未运行。** 集成文件中的 Vite hooks 只是待执行代码，本阶段没有启动任何 server。草稿覆盖假设仍需实际运行并修正，不能记录为「已通过」。
 

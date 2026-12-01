@@ -43,7 +43,7 @@ Word 文字当前映射多段、基本字体/大小/粗斜体/下划线/删除�
 | 主任务 Docs 草稿 | 声明 | 运行 |
 | --- | ---: | ---: |
 | [真实 DOCX writer/parser](../../crates/office-parser/src/document_shapes_roundtrip_tests.rs) | 20 | 0 |
-| [导入 owner、连接、组和来源身份](../../packages/office-studio/tests/document-shape-native-import.contract.test.mjs) | 7 | 0 |
+| [导入 owner、连接、组和来源身份](../../packages/office-studio/tests/document-shape-native-import.contract.test.js) | 7 | 0 |
 | 合计 | 27 | 0 |
 
 两产品共用的 native group 数学/身份/资源5条草稿只计入 [Sheets 主线47条](SHEET-21-29-COMMON-05-native-shapes-2026-11-29.md)，不再次相加；Docs 子任务和 Sheets 自有草稿独立。14辅助 host、4种浮动样式是草稿内展开输入，不等于新增功能组或测试通过数量。

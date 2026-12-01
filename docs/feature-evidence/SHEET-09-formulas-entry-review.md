@@ -85,7 +85,7 @@ classic 按相同分组和 order 排列。常用下拉的静态列表是 `SUMIF 
 
 WEEKDAY 使用固定 [日期基础函数](../../../univer/packages/engine-formula/src/basics/date.ts) 的 1900 offset 6、1904 offset 5；复用本地 `serialWeekday`，删除不再调用的旧 `excelWeekday`。类型 2/11 以周一为首日，12–17 分别以周二至周日为首日，类型 3 返回周一 0；非法类型返回 #NUM!，类型转换产生的 #VALUE! 或已有 #N/A 保持原错误。原日期有效范围判断继续复用。示例 `WEEKDAY(DATE(2024,1,7),12)` 为 6，`WEEKDAY(DATE(2024,1,9),12)` 为 1。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增两条声明，覆盖小数、零长度、负小数、越界、参数错误、全部返回类型及 serial 0/59/60/61 的双日期系统。八个信息谓词的类型/错误和 ISBLANK 引用草稿此前已在同一文件中存在。[计算模式契约草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一条真实 Facade 集成声明，覆盖源格编辑后四个函数重算、一次范围编辑的撤销重做、公式文本与缓存保存重开及重开后再次重算。全部未运行；内部快照重开不替代 XLSX 独立重开。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增两条声明，覆盖小数、零长度、负小数、越界、参数错误、全部返回类型及 serial 0/59/60/61 的双日期系统。八个信息谓词的类型/错误和 ISBLANK 引用草稿此前已在同一文件中存在。[计算模式契约草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一条真实 Facade 集成声明，覆盖源格编辑后四个函数重算、一次范围编辑的撤销重做、公式文本与缓存保存重开及重开后再次重算。全部未运行；内部快照重开不替代 XLSX 独立重开。
 
 本批常驻、插件扩展、上下文、溢出根与函数子项增量均为 0。控制 DTO、模型、命令 ID 及 Worker/WASM 协议未变；现有 TS 计算路径的修正不表示 Rust 公式引擎迁移或性能目标已完成。
 
@@ -101,7 +101,7 @@ WEEKDAY 的日期文本转换只使用日期/时间解析和纯数值，保留�
 
 LEFT/RIGHT/MID 从 `Array.from(...).slice(...).join('')` 改为字符串 slice，与固定版 substring 的正下标语义一致。`LEFT("A😀B",2)` 返回 A 和高代理代码单元，`MID("A😀B",2,2)` 保留整个 Emoji；组合标记按 UTF-16 下标截取，不按字素簇扩展。多格范围仍返回 #VALUE!，未把标量修正标记为数组/spill 完成。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)追加三条声明，直接覆盖格式化/空白/无界数值文本、真实单格及错误引用、代理对/组合标记、日期时间文本和双系统序列上限；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)把四个公式扩展为数值文本及单格范围，继续验证源编辑、重算、一次撤销重做、公式/缓存保存与重开后重算。均未运行；该标量小修阶段没有新增 UI、目录、命令、模型字段或计算引擎，随后目录补项见下文。Worker/Rust/WASM 迁移与 Office/性能仍未完成验收。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)追加三条声明，直接覆盖格式化/空白/无界数值文本、真实单格及错误引用、代理对/组合标记、日期时间文本和双系统序列上限；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)把四个公式扩展为数值文本及单格范围，继续验证源编辑、重算、一次撤销重做、公式/缓存保存与重开后重算。均未运行；该标量小修阶段没有新增 UI、目录、命令、模型字段或计算引擎，随后目录补项见下文。Worker/Rust/WASM 迁移与 Office/性能仍未完成验收。
 
 <a id="scalar-catalog-continuation"></a>
 
@@ -111,7 +111,7 @@ LEFT/RIGHT/MID 从 `Array.from(...).slice(...).join('')` 改为字符串 slice�
 
 现有 Ribbon 分类按 catalog 生成子项，全部函数表单也读取同一目录。四项都派发 `sheet.operation.insert-function` 并预选真实名称，通过原 Ant Modal/Form/Input 进入公式栏，确认后走现有单格输入命令、权限、内容历史和重算。新增目录子项 4，文本 21→24、日期 26→27，唯一名称 126→130；9 个分类、12 个公式常驻根及其他入口口径不变。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增一条从真实目录构造公式再求值的声明；[Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)在现有分类用例中明确四项的名称派发；[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)在现有分类用例中追加菜单选择、参数填写、确认结果和一次撤销。随后三处草稿再加入 VALUE，见下文。全部未运行。函数数量记录目录补项，不计作四个新算法或行为验收；完整目录、数组、定义名称、Office 重开和性能仍有缺口。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增一条从真实目录构造公式再求值的声明；[Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)在现有分类用例中明确四项的名称派发；[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)在现有分类用例中追加菜单选择、参数填写、确认结果和一次撤销。随后三处草稿再加入 VALUE，见下文。全部未运行。函数数量记录目录补项，不计作四个新算法或行为验收；完整目录、数组、定义名称、Office 重开和性能仍有缺口。
 
 <a id="value-input-continuation"></a>
 
@@ -121,7 +121,7 @@ LEFT/RIGHT/MID 从 `Array.from(...).slice(...).join('')` 改为字符串 slice�
 
 VALUE 的固定字符串纯数值路径可返回 Infinity；本地保留该结果，未把它作为有限数值的 Office 保存证明。完整格式化转换、紧凑英文月年及数组/spill 仍需核对。catalog 追加固定文本分类 VALUE（示例 `"123"`），文本 24→25、唯一目录 130→131；当前相对续作前共新增 **5** 个函数子项，9 分类和所有常驻/扩展/上下文/溢出根不变。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)追加真实转换声明，覆盖分组/货币/百分比/会计负数、双系统日期、时间、空白、逻辑拒绝、单格/INDEX/空引用、多格范围与已有错误；目录构造、Ribbon 派发和既有浏览器分类用例追加 VALUE。浏览器草稿覆盖 `VALUE("25%")` 的确认结果与撤销，公式源/缓存保存重开继续由已有 Facade 草稿和统一 Office 样本验证。均未运行，不能由目录 131 项推断全部函数或跨模块行为验收。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)追加真实转换声明，覆盖分组/货币/百分比/会计负数、双系统日期、时间、空白、逻辑拒绝、单格/INDEX/空引用、多格范围与已有错误；目录构造、Ribbon 派发和既有浏览器分类用例追加 VALUE。浏览器草稿覆盖 `VALUE("25%")` 的确认结果与撤销，公式源/缓存保存重开继续由已有 Facade 草稿和统一 Office 样本验证。均未运行，不能由目录 131 项推断全部函数或跨模块行为验收。
 
 <a id="scalar-text-reference-continuation"></a>
 
@@ -131,7 +131,7 @@ VALUE 的固定字符串纯数值路径可返回 Infinity；本地保留该结�
 
 TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连续空格保留第一个代码单元，Tab、换行和 NBSP 保留。本地原先 trim 与 `\s+` 同时清掉这些字符；现在按相同两步规则处理。UPPER/LOWER 的 toLocaleUpperCase/toLocaleLowerCase 已与固定版相同，本次只接单格/INDEX；LEN 仍按 UTF-16 长度，带格式数值转文字与全数组/spill 未验收。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)追加两条真实实现声明：普通/全角/混合空格和 Tab/换行/NBSP，以及四函数的单格/INDEX、已有错误、空引用与多格范围。[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)追加一条源格编辑、四个缓存重算、撤销重做、公式/缓存快照重开及重开后再次输入 Tab/换行的集成声明。全部未运行；该文本批无目录或入口增量，当时为131项/9类，真实 Office、主题/IME 和性能继续未验收。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)追加两条真实实现声明：普通/全角/混合空格和 Tab/换行/NBSP，以及四函数的单格/INDEX、已有错误、空引用与多格范围。[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)追加一条源格编辑、四个缓存重算、撤销重做、公式/缓存快照重开及重开后再次输入 Tab/换行的集成声明。全部未运行；该文本批无目录或入口增量，当时为131项/9类，真实 Office、主题/IME 和性能继续未验收。
 
 <a id="trigonometric-scalar-continuation"></a>
 
@@ -143,7 +143,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 三角批 catalog 增加六个数学名称，当时数学 9→15、唯一名称 131→137、9 类；所有常驻/扩展/上下文/溢出根不变。六项沿现有分类菜单派发 sheet.operation.insert-function，通过已有 Ant Modal/Form/Input、公式输入确认、权限与 commitWorkbook。common 当时仍为独占六项分类，随后按[常用函数投影](#common-function-projection)修正；MIN/COUNTA 仍保留在真实统计分类和完整目录中。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)补真实标量转换、单格/INDEX/错误引用、空值、参数数目、上下限及目录构造求值；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)补源格编辑、六个缓存重算、一次撤销重做、公式/缓存快照重开及重开后零值错误缓存。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)核对六项的实际名称派发，[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)扩展既有分类循环，覆盖名称预选、填写、确认结果与撤销，浮点结果按容差判断。全部未运行。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)补真实标量转换、单格/INDEX/错误引用、空值、参数数目、上下限及目录构造求值；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)补源格编辑、六个缓存重算、一次撤销重做、公式/缓存快照重开及重开后零值错误缓存。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)核对六项的实际名称派发，[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)扩展既有分类循环，覆盖名称预选、填写、确认结果与撤销，浮点结果按容差判断。全部未运行。
 
 数组/spill、紧凑英文月年、全部格式化转换、Office 文件往返及 Worker/Rust/WASM 路径仍未完成或未验收。common 投影随后已接，但实际交互与完整分类目录仍未验收。六个新标量算法、六个目录子项与完整功能验收分别记录；该批没有新增 UI 控件、命令 ID、模型字段或跨计算域协议，也没有性能优化结论。
 
@@ -159,7 +159,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 三份生产文件仅修改目录和既有 UI 接线，Form / Select / Input / Modal 继续使用 antdv-next；公式确认、权限、数据验证、内容历史及 native 保存链路沿用上文记录。模型、公共命令/Facade 和 Worker/WASM 协议未变，本批没有迁移计算域或性能结论。
 
-[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增一条七项顺序、同一目录对象、真实类别与构造后实际求值的声明；[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)扩展既有分类用例，检查精确顺序、真实分类入口、重复出现计数和原名称派发；[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)在既有 SUM 编辑/历史/native 重开闭环检查七项菜单和参数表单的数学分类。全部未运行。常用根仍用本地“常用与统计”标签，与固定“常用函数”文案有差异；全目录/数组、自动范围/批量插入、迭代计算、主题/焦点/IME/Office 与性能继续未完成或未验收。
+[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增一条七项顺序、同一目录对象、真实类别与构造后实际求值的声明；[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)扩展既有分类用例，检查精确顺序、真实分类入口、重复出现计数和原名称派发；[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)在既有 SUM 编辑/历史/native 重开闭环检查七项菜单和参数表单的数学分类。全部未运行。常用根仍用本地“常用与统计”标签，与固定“常用函数”文案有差异；全目录/数组、自动范围/批量插入、迭代计算、主题/焦点/IME/Office 与性能继续未完成或未验收。
 
 <a id="na-argument-count"></a>
 
@@ -167,7 +167,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 固定 [Na](../../../univer/packages/engine-formula/src/functions/information/na/index.ts) 的 minParams/maxParams 均为0，正常结果为 #N/A；[FunctionNode._calculate / _calculateAsync](../../../univer/packages/engine-formula/src/engine/ast-node/function-node.ts) 在参数数目不匹配时同样返回 #N/A，先于函数计算。因此 NA(1)、NA(1/0)、NA(#REF!)、NA(A1:B1) 都应保持 #N/A 身份。本地原先只在末尾识别 NA()，多余参数可能成为 #NAME? 或被统一错误传播改成其他错误。
 
-本批把既有 NA 分支移到参数求值前，统一返回 #N/A；目录、零参数菜单、命令及持久模型不变。[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)扩展既有用例，覆盖六种多余参数及 IFNA/IFERROR；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一次三格公式编辑、错误处理、撤销重做和 native 保存重开。均未运行，没有新增算法名称、UI 入口或 Worker/WASM 协议，独立 Office 与完整公式功能仍未验收。
+本批把既有 NA 分支移到参数求值前，统一返回 #N/A；目录、零参数菜单、命令及持久模型不变。[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)扩展既有用例，覆盖六种多余参数及 IFNA/IFERROR；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一次三格公式编辑、错误处理、撤销重做和 native 保存重开。均未运行，没有新增算法名称、UI 入口或 Worker/WASM 协议，独立 Office 与完整公式功能仍未验收。
 
 <a id="pi-angle-conversion-continuation"></a>
 
@@ -185,7 +185,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 计算归属为 SHEET-09 既有纯同步 TS 求值器；UI 目录、命令编排与模型历史沿用原接口，Worker/Rust/WASM 批量公式路径仍待实现和基准。目录数学由16增至19，唯一函数137→140；函数菜单出现项144→147，加插入函数子项共148。函数根9、Sheets71 / Docs54以及常驻/扩展/上下文/溢出根均不变。新增 DEGREES / RADIANS 的示例分别为 PI() / 270，使用原 antdv-next 参数表单；PI 的空示例和零参数构造进入既有公式输入与确认链路。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增两个用例，覆盖零参数、严格参数数目、转换、原错误、非有限输入及溢出；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增真实公式编辑、依赖重算、撤销重做、native 保存重开及错误处理。既有 [Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)补三个名称派发，[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补两个参数表单提交及 PI 直接编辑/提交/撤销。全部未运行；主题、焦点/IME、两种 Canvas 后端、真实 Office 文件、数组与大样本性能继续未验收。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增两个用例，覆盖零参数、严格参数数目、转换、原错误、非有限输入及溢出；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增真实公式编辑、依赖重算、撤销重做、native 保存重开及错误处理。既有 [Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)补三个名称派发，[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补两个参数表单提交及 PI 直接编辑/提交/撤销。全部未运行；主题、焦点/IME、两种 Canvas 后端、真实 Office 文件、数组与大样本性能继续未验收。
 
 <a id="inverse-trigonometric-scalar-continuation"></a>
 
@@ -206,7 +206,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 六个委托函数的具体数值规则来自 [NumberValueObject、NullValueObject、BooleanValueObject](../../../univer/packages/engine-formula/src/engine/value-object/primitive-object.ts) 的对应方法；ACOT/ACOTH 使用固定独立实现。原输入错误保持身份，非法/空字符串为 #VALUE!，空单元格和布尔走原数值转换；不使用 atan2 改写 ACOT 的负数/负零约定。目录示例按固定 [数学描述](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts) 取 0/2/0/6/0/10/1/0.1，原 antdv-next 菜单和参数表单自动复用，无新增 UI、命令、模型或 Worker/WASM 协议。
 
-本小批唯一函数140→148、数学19→27，函数菜单出现项147→155，加插入函数子项共156；与续作起点137项相比共新增11个标量分支和数学子项。函数根9、Sheets71 / Docs54及扩展/上下文/溢出根保持。[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)补八个名称的转换/引用、参数数目、原错误与定义域；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)补负数、定义域变化、撤销重做与 native 重开；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)与[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补八个名称的派发和实际参数表单提交/撤销，全部未运行。完整数组/spill、Office 文件、大样本与全部功能验收仍有缺口。
+本小批唯一函数140→148、数学19→27，函数菜单出现项147→155，加插入函数子项共156；与续作起点137项相比共新增11个标量分支和数学子项。函数根9、Sheets71 / Docs54及扩展/上下文/溢出根保持。[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)补八个名称的转换/引用、参数数目、原错误与定义域；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)补负数、定义域变化、撤销重做与 native 重开；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)与[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补八个名称的派发和实际参数表单提交/撤销，全部未运行。完整数组/spill、Office 文件、大样本与全部功能验收仍有缺口。
 
 同批复查既有 [SIN/COS/TAN/COT/SEC/CSC](#trigonometric-scalar-continuation) 的 minParams/maxParams 均为1。将参数数目判断移到通用参数求值前，错误从本地 #VALUE! 改为固定 FunctionNode 的 #N/A，并移除原分支中的重复长度判断；数值与倒数计算未变。既有公式草稿分开记录参数数目与参数内容错误，Facade 草稿追加六项 IFNA 错误处理。均未运行，没有新增算法名称、目录或入口。
 
@@ -233,7 +233,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 目录示例按固定来源接回既有 antdv-next 菜单和参数 Form：ATAN2 `4,3`、COSH `4`、COTH `2`、CSCH `1.5`、EXP `2`、LN `EXP(3)`、LOG `8,2`、LOG10 `100000`、SECH `30`、SIGN `10`、SINH `0.0342*1.03`、TANH `1`。该小批唯一函数148→160、数学27→39，函数菜单出现项155→167，含 picker 子项156→168；后续四项见下文。函数根9、Sheets71/Docs54及常驻/扩展/上下文/溢出根不变。模型、公开命令、历史和跨边界协议不变，没有性能优化结论。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)补三条真实实现声明，覆盖12名称、双曲转换/溢出、指数对数定义域与错误、SIGN 和 ATAN2 顺序/象限；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)补两条依赖编辑、错误缓存、撤销重做、native 保存重开及再次改值；[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补12名称派发与原参数表单提交/撤销。全部未运行，Office 文件、主题/焦点/IME、完整公式与大样本仍未验收。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)补三条真实实现声明，覆盖12名称、双曲转换/溢出、指数对数定义域与错误、SIGN 和 ATAN2 顺序/象限；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)补两条依赖编辑、错误缓存、撤销重做、native 保存重开及再次改值；[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补12名称派发与原参数表单提交/撤销。全部未运行，Office 文件、主题/焦点/IME、完整公式与大样本仍未验收。
 
 <a id="even-odd-quotient-sqrtpi-scalar-continuation"></a>
 
@@ -251,7 +251,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 固定目录示例分别为 EVEN/ODD `1.5`、QUOTIENT `5,2`、SQRTPI `1`。唯一函数160→164、数学39→43；函数菜单出现项167→171，含 picker 子项168→172。函数根9、Sheets71/Docs54及扩展/上下文/溢出根保持，16个新增标量名称不等于16个已验收完整函数。
 
-既有[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)补三条精度边界、零/符号、布尔/特殊文本、单格/错误/参数数目和非有限结果声明；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)补一条四依赖的编辑、错误缓存、撤销重做与 native 保存重开；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补四名称派发和原表单提交/撤销。全部未运行；完整数组、非有限缓存的 Office/JSON 往返、主题/焦点/IME 和批量性能仍未验收。
+既有[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)补三条精度边界、零/符号、布尔/特殊文本、单格/错误/参数数目和非有限结果声明；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)补一条四依赖的编辑、错误缓存、撤销重做与 native 保存重开；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补四名称派发和原表单提交/撤销。全部未运行；完整数组、非有限缓存的 Office/JSON 往返、主题/焦点/IME 和批量性能仍未验收。
 
 <a id="zero-argument-function-arity"></a>
 
@@ -259,7 +259,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 固定 [True](../../../univer/packages/engine-formula/src/functions/logical/true/index.ts)、[False](../../../univer/packages/engine-formula/src/functions/logical/false/index.ts)、[Now](../../../univer/packages/engine-formula/src/functions/date/now/index.ts)、[Today](../../../univer/packages/engine-formula/src/functions/date/today/index.ts) 的 minParams/maxParams 均为0，[FunctionNode](../../../univer/packages/engine-formula/src/engine/ast-node/function-node.ts) 对多余参数返回 #N/A。本地 TRUE/FALSE 原为 #VALUE!，NOW/TODAY 还会先传播参数错误；本批恢复 #N/A 身份及数目错误优先，删掉 NOW/TODAY 在通用求值后的重复长度判断。零参数正常结果、原时钟/日期系统、菜单和输入行为不变，没有新增函数名称或入口。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)修正两个旧错误断言并补一条四函数的普通/错误/范围多余参数、IFNA 和空参数构造声明；[既有 NA Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)把同一编辑扩为七格，补四个数目错误处理、一次撤销重做与 native 保存重开。均未运行；该零参数小修时目录为164项/8类，随后四个阶乘/组合名称另计，完整功能未验收状态保持。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)修正两个旧错误断言并补一条四函数的普通/错误/范围多余参数、IFNA 和空参数构造声明；[既有 NA Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)把同一编辑扩为七格，补四个数目错误处理、一次撤销重做与 native 保存重开。均未运行；该零参数小修时目录为164项/8类，随后四个阶乘/组合名称另计，完整功能未验收状态保持。
 
 <a id="factorial-combination-scalar-continuation"></a>
 
@@ -277,7 +277,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 目录示例沿固定来源：FACT `5`、FACTDOUBLE `6`、COMBIN/COMBINA `8,2`。唯一函数164→168、数学43→47，函数菜单出现项171→175，含 picker 子项172→176；函数根9、Sheets71/Docs54及扩展/上下文/溢出根保持。与反三角批148项相比，本批合计20个新增数学标量名称和子项，不等于20个已验收完整函数。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增两条，覆盖 floor/步长、零/布尔/单格/格式化文本、参数数目、定义域、错误顺序、固定 NaN/Infinity 特例和溢出；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一条四依赖编辑、撤销重做、native保存重开与错误恢复；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补四名称派发及原 Ant 参数表单提交/撤销。均未运行，没有产品、类型、构建或性能通过结论。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增两条，覆盖 floor/步长、零/布尔/单格/格式化文本、参数数目、定义域、错误顺序、固定 NaN/Infinity 特例和溢出；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一条四依赖编辑、撤销重做、native保存重开与错误恢复；[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补四名称派发及原 Ant 参数表单提交/撤销。均未运行，没有产品、类型、构建或性能通过结论。
 
 <a id="rounding-scalar-continuation"></a>
 
@@ -297,7 +297,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 已静态读取固定 [ROUND 测试](../../../univer/packages/engine-formula/src/functions/math/round/__tests__/index.spec.ts)、[ROUNDDOWN 测试](../../../univer/packages/engine-formula/src/functions/math/rounddown/__tests__/index.spec.ts)、[ROUNDUP 测试](../../../univer/packages/engine-formula/src/functions/math/roundup/__tests__/index.spec.ts)、[TRUNC 测试](../../../univer/packages/engine-formula/src/functions/math/trunc/__tests__/index.spec.ts)和[ROUNDBANK 测试](../../../univer/packages/engine-formula/src/functions/math/roundbank/__tests__/index.spec.ts)，没有运行上游或本地求值器。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增三条真实求值声明，覆盖截断精度、半值/整数 epsilon、负数/布尔小数位、默认/空引用、单格/INDEX、参数数目、格式化文本、错误优先、非有限和负零；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一条五依赖输入、精度修改、撤销重做、native 保存重开与错误恢复。[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)派发和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)的原参数表单提交/撤销循环补五项，包含既有 ROUND。全部未运行，真实 Office/JSON 非有限缓存往返、主题/焦点/IME、完整数组和性能未验收。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增三条真实求值声明，覆盖截断精度、半值/整数 epsilon、负数/布尔小数位、默认/空引用、单格/INDEX、参数数目、格式化文本、错误优先、非有限和负零；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一条五依赖输入、精度修改、撤销重做、native 保存重开与错误恢复。[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)派发和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)的原参数表单提交/撤销循环补五项，包含既有 ROUND。全部未运行，真实 Office/JSON 非有限缓存往返、主题/焦点/IME、完整数组和性能未验收。
 
 新增目录示例为 ROUNDBANK `2.345,2`、ROUNDDOWN/ROUNDUP `3.2,0`、TRUNC `0.45,1`，沿固定描述目录。唯一名称168→172、数学47→51，菜单出现项175→179，含 picker 子项176→180；ROUND 只修原名称，不重复计数。函数根9、Sheets71/Docs54以及扩展/上下文/溢出根保持。
 
@@ -322,7 +322,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 已读取固定 [CEILING](../../../univer/packages/engine-formula/src/functions/math/ceiling/__tests__/index.spec.ts)、[CEILING.MATH](../../../univer/packages/engine-formula/src/functions/math/ceiling-math/__tests__/index.spec.ts)、[CEILING.PRECISE](../../../univer/packages/engine-formula/src/functions/math/ceiling-precise/__tests__/index.spec.ts)、[ISO.CEILING](../../../univer/packages/engine-formula/src/functions/math/iso-ceiling/__tests__/index.spec.ts)、[FLOOR](../../../univer/packages/engine-formula/src/functions/math/floor/__tests__/index.spec.ts)、[FLOOR.MATH](../../../univer/packages/engine-formula/src/functions/math/floor-math/__tests__/index.spec.ts)和[FLOOR.PRECISE](../../../univer/packages/engine-formula/src/functions/math/floor-precise/__tests__/index.spec.ts)测试源码，未执行。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增三条真实求值声明，覆盖带符号步长、模式/default、点号名称、目录示例、文本/空引用/单格/INDEX、零步长、错误优先、参数数目、epsilon、负零与非有限结果；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一条七依赖的真实输入、步长/模式修改、撤销重做、native保存重开和错误恢复。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)原名称派发列表与[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)原 Ant 参数表单提交/撤销循环补七项。全部运行验证继续后置，完整数组、自动范围/批量插入、Office/主题/焦点/IME/性能仍未验收。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增三条真实求值声明，覆盖带符号步长、模式/default、点号名称、目录示例、文本/空引用/单格/INDEX、零步长、错误优先、参数数目、epsilon、负零与非有限结果；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一条七依赖的真实输入、步长/模式修改、撤销重做、native保存重开和错误恢复。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)原名称派发列表与[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)原 Ant 参数表单提交/撤销循环补七项。全部运行验证继续后置，完整数组、自动范围/批量插入、Office/主题/焦点/IME/性能仍未验收。
 
 <a id="integer-aggregate-mround-continuation"></a>
 
@@ -343,7 +343,7 @@ TRIM 固定版只处理 U+0020 与 U+3000：删除首尾连续空格，内部连
 
 已读取固定 [GCD](../../../univer/packages/engine-formula/src/functions/math/gcd/__tests__/index.spec.ts)、[LCM](../../../univer/packages/engine-formula/src/functions/math/lcm/__tests__/index.spec.ts)、[MULTINOMIAL](../../../univer/packages/engine-formula/src/functions/math/multinomial/__tests__/index.spec.ts)和 [MROUND](../../../univer/packages/engine-formula/src/functions/math/mround/__tests__/index.spec.ts)测试源码，未执行。固定[数学 map](../../../univer/packages/engine-formula/src/functions/math/function-map.ts)及[描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)提供分类与示例：GCD/LCM/MULTINOMIAL `5,2`，MROUND `10,3`；已有分类菜单及 Ant 参数表单直接复用。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增三条声明，覆盖空值、文本/布尔转换、255/256参数、负数与2^53/170边界、反序插入的稀疏区域错误顺序、MROUND 单格约束/错误优先/epsilon/非有限结果及目录示例；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增一条四依赖的范围重算、文本小数、布尔/原错误恢复、撤销重做与 native 保存重开。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)原名称派发列表和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)原 Ant 参数提交/撤销循环各补四项，全部未运行。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增三条声明，覆盖空值、文本/布尔转换、255/256参数、负数与2^53/170边界、反序插入的稀疏区域错误顺序、MROUND 单格约束/错误优先/epsilon/非有限结果及目录示例；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增一条四依赖的范围重算、文本小数、布尔/原错误恢复、撤销重做与 native 保存重开。[Ribbon 草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)原名称派发列表和[浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)原 Ant 参数提交/撤销循环各补四项，全部未运行。
 
 唯一目录179→183、数学58→62、菜单出现项186→190、含 picker 子项187→191；常用七项仍引用原目录对象，函数根9、Sheets71/Docs54及扩展/上下文/溢出新增根为0。模型、公开命令、权限、单格输入、内容历史、native 保存及 Worker/WASM 协议沿原链路。完整函数/数组、自动范围与批量插入、Office 样本、真实 IME/主题/焦点/两后端和性能仍未验收。
 
@@ -369,7 +369,7 @@ SUMSQ 区域文本语义已追到 [BaseReferenceObject.getCellValueObject/toArra
 
 已读固定 [ABS](../../../univer/packages/engine-formula/src/functions/math/abs/__tests__/index.spec.ts)、[SQRT](../../../univer/packages/engine-formula/src/functions/math/sqrt/__tests__/index.spec.ts)、[INT](../../../univer/packages/engine-formula/src/functions/math/int/__tests__/index.spec.ts)、[MOD](../../../univer/packages/engine-formula/src/functions/math/mod/__tests__/index.spec.ts)、[POWER](../../../univer/packages/engine-formula/src/functions/math/power/__tests__/index.spec.ts)与 [SUMSQ](../../../univer/packages/engine-formula/src/functions/math/sumsq/__tests__/index.spec.ts)测试源码，未执行。[目录](../../packages/office-studio/src/features/sheet-workbench/sheet-function-catalog.ts)只新增 SUMSQ，示例3,4来自固定[数学描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)；常用七项、分类顺序、Ant参数表单和 sheet.operation.insert-function 共用原链路。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增4声明，覆盖转换/精度/参数数目/错误顺序、Boolean divisor、零底数、typed text/@/@@@、INDEX与稀疏区域算术错误顺序；[Facade草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增2声明，覆盖六依赖的重算/错误恢复及文本引用与标量区别、撤销重做/native保存重开。原 [Ribbon名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)和 [Ant参数提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补6项，全部运行0。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增4声明，覆盖转换/精度/参数数目/错误顺序、Boolean divisor、零底数、typed text/@/@@@、INDEX与稀疏区域算术错误顺序；[Facade草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增2声明，覆盖六依赖的重算/错误恢复及文本引用与标量区别、撤销重做/native保存重开。原 [Ribbon名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)和 [Ant参数提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补6项，全部运行0。
 
 唯一目录183→184、数学62→63、函数菜单出现项190→191、含picker子项191→192；五个修正名称不重复计数。函数根9、Sheets71/Docs54及常驻/扩展/上下文/溢出新增根0。完整数组/broadcast/spill、其他引用返回函数和类型细节、自动范围/批量插入、全部目录/迭代计算/Pro、Office、真实IME/主题/焦点/两后端和性能仍未完成或未验收；本批不提升功能组验收状态。
 
@@ -393,7 +393,7 @@ SUMX 的字符串有限性依据是固定 [isRealNum](../../../univer/packages/c
 
 已读取固定 [SUMX2MY2](../../../univer/packages/engine-formula/src/functions/math/sumx2my2/__tests__/index.spec.ts)、[SUMX2PY2](../../../univer/packages/engine-formula/src/functions/math/sumx2py2/__tests__/index.spec.ts)、[SUMXMY2](../../../univer/packages/engine-formula/src/functions/math/sumxmy2/__tests__/index.spec.ts)、[SUMPRODUCT](../../../univer/packages/engine-formula/src/functions/math/sumproduct/__tests__/index.spec.ts)和 [SERIESSUM](../../../univer/packages/engine-formula/src/functions/math/seriessum/__tests__/index.spec.ts)测试源码，未执行。固定不同形状的六元素样本对应 SUMX 结果28/56/8；幂级数样本对应0.707103215205。
 
-[原公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增5声明：标量/空格/原始 Number 转换、参数数目、不同形状配对、反序区域/INDEX/冒号、左侧略过与错误顺序、@/@@@、单/多参数算术、255/256参数、分阶段检查及稀疏系数索引。[原 Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增2声明，覆盖五依赖的源编辑、typed text/Boolean 差异、撤销重做、native保存重开和错误恢复。原 [Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)与 [Ant参数提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补5个样本；全部运行0。
+[原公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增5声明：标量/空格/原始 Number 转换、参数数目、不同形状配对、反序区域/INDEX/冒号、左侧略过与错误顺序、@/@@@、单/多参数算术、255/256参数、分阶段检查及稀疏系数索引。[原 Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增2声明，覆盖五依赖的源编辑、typed text/Boolean 差异、撤销重做、native保存重开和错误恢复。原 [Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)与 [Ant参数提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补5个样本；全部运行0。
 
 唯一目录184→189、数学63→68、函数菜单出现项191→196、含picker子项192→197；常用七项仍是原对象投影，函数根9、Sheets71/Docs54及常驻/扩展/上下文/溢出新增根0。数组常量、区域算术产生的派生数组、完整广播/spill、显式数组缺失项与引用Null区别、其他引用返回函数、自动范围/批量插入、完整目录/迭代与 Pro 继续未完成或未验收。此次矩阵读取仍同步遍历逻辑范围，大样本 Worker/Rust/WASM、预算/取消、内存和真实性能没有本批实测；没有声称优化或完整函数已验收。真实主题/焦点/IME、两渲染后端、Office文件与独立重开仍待统一验证。
 
@@ -414,7 +414,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 分类、参数数目和示例核对固定[数学map](../../../univer/packages/engine-formula/src/functions/math/function-map.ts)及[数学描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)；四份固定测试源码 [ARABIC](../../../univer/packages/engine-formula/src/functions/math/arabic/__tests__/index.spec.ts)、[ROMAN](../../../univer/packages/engine-formula/src/functions/math/roman/__tests__/index.spec.ts)、[BASE](../../../univer/packages/engine-formula/src/functions/math/base/__tests__/index.spec.ts)、[DECIMAL](../../../univer/packages/engine-formula/src/functions/math/decimal/__tests__/index.spec.ts)只读未执行。
 
-[既有公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增4声明，覆盖五种罗马形式、字符规则/255边界、Boolean/Null、负零、进制/2^53/填充长度、原错误顺序、单格/矩形区别和固定非有限路径。[Facade草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增1声明，四条相互依赖公式覆盖文本/形式编辑、重算/错误恢复、撤销重做及native保存重开。原 [Ribbon名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)和 [Ant参数表单提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补4项，全部运行0。
+[既有公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增4声明，覆盖五种罗马形式、字符规则/255边界、Boolean/Null、负零、进制/2^53/填充长度、原错误顺序、单格/矩形区别和固定非有限路径。[Facade草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增1声明，四条相互依赖公式覆盖文本/形式编辑、重算/错误恢复、撤销重做及native保存重开。原 [Ribbon名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)和 [Ant参数表单提交/撤销循环](../../tests/browser/sheet-toolbar.spec.ts)各补4项，全部运行0。
 
 唯一目录189→193、数学68→72、函数菜单出现项196→200、含picker子项197→201；常用七项投影与函数根9不变，各类新增根0。当前RuntimeValue未承载完整数组输出；固定ARABIC映射及其他三函数的数组广播/spill、完整目录/Pro、自动引用/批量插入、非有限值Office/JSON往返及大样本Worker/Rust/WASM仍有未完成或未核实项。主题、焦点、原生IME、两后端、Office样本与性能全部留待统一验证，SHEET-09/SHEET-10继续未验收。
 
@@ -426,7 +426,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 保留固定空整数区间行为：0.1,0.2 返回1，-1.9,-1.1 返回-1；没有添加统一 finite 拒绝，两个 Infinity 上界/下界可返回 NaN。固定 [RANDBETWEEN 测试](../../../univer/packages/engine-formula/src/functions/math/randbetween/__tests__/index.spec.ts) 已只读；分类和示例来自 [数学 map](../../../univer/packages/engine-formula/src/functions/math/function-map.ts)及 [数学描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)。RAND 示例为空，RANDBETWEEN 使用固定 1,100；两项进入现有数学菜单和 Ant 参数表单，RAND 直接进入零参数公式编辑。
 
-[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增2声明，检查真实随机区间、整数/单值上下界、空白/Null、单格/矩形、Boolean/原错误顺序、非有限值及严格参数数目，不断言相邻随机结果必然不同。[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增1声明，覆盖 manual 缓存冻结、上下界修改、撤销重做、显式重算和 native 保存重开。原 [Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)循环补两个名称；原 [Ant 表单浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补固定7,7的提交/撤销及 RAND 的直接编辑/提交/撤销，全部运行0。完整 volatile 依赖调度、重算时钟/种子、动态随机数组、Office 缓存和真实运行仍待核实或验收。
+[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增2声明，检查真实随机区间、整数/单值上下界、空白/Null、单格/矩形、Boolean/原错误顺序、非有限值及严格参数数目，不断言相邻随机结果必然不同。[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增1声明，覆盖 manual 缓存冻结、上下界修改、撤销重做、显式重算和 native 保存重开。原 [Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)循环补两个名称；原 [Ant 表单浏览器草稿](../../tests/browser/sheet-toolbar.spec.ts)补固定7,7的提交/撤销及 RAND 的直接编辑/提交/撤销，全部运行0。完整 volatile 依赖调度、重算时钟/种子、动态随机数组、Office 缓存和真实运行仍待核实或验收。
 
 唯一目录193→195、数学72→74、菜单出现项200→202、含 picker 子项201→203；常用七项、函数根9和各类新增根0保持。该批固定数学 map 注册82项，对应74，仍缺 AGGREGATE、MDETERM、MINVERSE、MMULT、MUNIT、RANDARRAY、SEQUENCE、SUBTOTAL；[数学名称枚举](../../../univer/packages/engine-formula/src/functions/math/function-names.ts)另有未在数学 map 注册的 LET，但它已在[逻辑 map](../../../univer/packages/engine-formula/src/functions/logical/function-map.ts)注册，应归入逻辑缺口。当前 RuntimeValue 未承载完整数组输出/spill，不能只补矩阵/数组菜单冒充功能。既有数组/引擎方案、自动范围/批量插入、迭代设置、完整 Pro 继续保留；模型/公开命令/历史/Worker/WASM 协议无新增，SHEET-09/10仍未验收。
 
@@ -436,7 +436,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 [固定实现](../../../univer/packages/engine-formula/src/functions/math/mdeterm/index.ts)严格一个参数，先按行读取内容、保留原错误并拒绝 Null/Boolean，再检查方阵；数值文本走既有数字转换。[calculateMdeterm / performLUDecomposition](../../../univer/packages/engine-formula/src/basics/math.ts)对一阶直接返回原值、二阶直接计算，三阶起先转置再按 LU 顺序求值、交换主元，非有限或绝对值不大于 1e-11 的主元返回0，最终零规范为正零。本地复用引用矩阵读取，读取时填转置矩阵；不改源模型，不新建求值或历史引擎。
 
-已读取[固定测试](../../../univer/packages/engine-formula/src/functions/math/mdeterm/__tests__/index.spec.ts)、[数学 map](../../../univer/packages/engine-formula/src/functions/math/function-map.ts)及[描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)，目录示例为 A1:C3。原[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增2声明，覆盖正常/奇异方阵、主元交换、两阶与三阶阈值差异、30阶单位阵、数值文本、行序错误、形状、参数数目和源模型不变；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增1声明，覆盖矩阵修改、错误恢复、manual 缓存、撤销重做和 native 保存重开。原[Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)与[Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts)补 MDETERM，均未运行。
+已读取[固定测试](../../../univer/packages/engine-formula/src/functions/math/mdeterm/__tests__/index.spec.ts)、[数学 map](../../../univer/packages/engine-formula/src/functions/math/function-map.ts)及[描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/math.ts)，目录示例为 A1:C3。原[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增2声明，覆盖正常/奇异方阵、主元交换、两阶与三阶阈值差异、30阶单位阵、数值文本、行序错误、形状、参数数目和源模型不变；[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增1声明，覆盖矩阵修改、错误恢复、manual 缓存、撤销重做和 native 保存重开。原[Ribbon 名称派发](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)与[Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts)补 MDETERM，均未运行。
 
 目录195→196、数学74→75，函数根不变。固定数学 map 注册82项，本地对应75，仍缺 AGGREGATE、MINVERSE、MMULT、MUNIT、RANDARRAY、SEQUENCE、SUBTOTAL；LET 已注册于逻辑 map，继续保留本地求值缺口。标量非有限值沿既有路径保留，引用非有限值沿公共读取返回 #NUM!；数组常量、派生数组、spill、真实 Office、性能和大型 Worker/Rust/WASM 路径仍未完成或未验收，不据算法改写宣称优化。
 
@@ -480,7 +480,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 比较依据为 [primitive-object](../../../univer/packages/engine-formula/src/engine/value-object/primitive-object.ts)、[math-kit](../../../univer/packages/engine-formula/src/engine/utils/math-kit.ts) 与 [compare](../../../univer/packages/engine-formula/src/engine/utils/compare.ts)：数值＜文本＜Boolean，数值文本不转换；Null 在左侧按右侧类型变为空文本/false/0，Null 在右侧按原 getValue 的0处理，并保留 Boolean 对 Null 的数值比较。普通数值使用固定12/15位和1e-10误差规则；文字保留 NFC、大小写和连字折叠及 localeCompare。右侧含 * / ? 时使用固定通配路径，包括 ~ 转义、dotAll、保持 UTF-16 长度的大小写折叠，以及 >/>= 与 </<= 的不同命中规则。原通用 compare 的数字文本排序不符合这些规则，本次没有改变它的其他调用方。
 
-已读取[固定测试](../../../univer/packages/engine-formula/src/functions/information/isbetween/__tests__/index.spec.ts) 与[描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/information.ts)，示例为7.9,1.2,12.45。原[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增2声明，[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)新增1声明，覆盖边界/类型/空值方向/精度/通配/错误顺序、范围与标志修改、typed text、manual 缓存、历史及内部保存重开。原 [Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) 和 [Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts) 增加该名称；两个信息菜单名称断言均已与实际21项目录做 AST 对比，均未运行。
+已读取[固定测试](../../../univer/packages/engine-formula/src/functions/information/isbetween/__tests__/index.spec.ts) 与[描述目录](../../../univer/packages/engine-formula/src/services/formula/function-list/information.ts)，示例为7.9,1.2,12.45。原[公式草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增2声明，[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)新增1声明，覆盖边界/类型/空值方向/精度/通配/错误顺序、范围与标志修改、typed text、manual 缓存、历史及内部保存重开。原 [Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) 和 [Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts) 增加该名称；两个信息菜单名称断言均已与实际21项目录做 AST 对比，均未运行。
 
 目录207→208、信息20→21、函数菜单出现项214→215、含 picker 子项215→216；常用七项、函数根9和各类新增根0保持。该批固定信息 map 23项仍缺 CELL / ISDATE，INFO / ISOMITTED 继续单列未注册枚举项。RuntimeValue 尚未保留数值格式身份，因此 ISBETWEEN 的双日期格式比较（固定源码舍入至1e-8）、ISDATE 及派生数组等当时仍待补协议，不按日期函数名称假推断类型；ISFORMULA 数组/si、ERROR.TYPE 数组、TYPE 对象和完整函数/Pro 继续未完成。该批公式82声明/82计划、calculation27/27、sheet-toolbar14/14，运行0；小型路径保持同步 TS，大样本 Worker/Rust/WASM、Office、两后端、系统 IME、主题及性能未验收。ISDATE 后续标量/引用进度见[日期判断续接](#information-isdate-continuation)。
 
@@ -494,7 +494,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 固定 ISNA 比较 getValue() 是否等于 #N/A，没有要求 ErrorValueObject 身份；本地现在对字面文本和强制字符串 #N/A 同样返回 true。这是固定 v1.6.0 的明确契约，不能用 Office 常见的仅错误身份判断替代。ISERROR 仍对这种文本返回 false，ISERR 返回 false，ISTEXT 返回 true；其他错误类型和原命令/历史/保存链路沿用。已读取 [ISNA 固定测试](../../../univer/packages/engine-formula/src/functions/information/isna/__tests__/index.spec.ts)，未运行。
 
-原 [公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs) 修正两处文本 ISNA 与八个函数的旧参数断言，新增一条真实引用回归，覆盖 @ / @@@、缓存数值公式、INDEX、跨表、强制错误文本与源值不变。原 [calculation 契约草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs) 新增一条真实 Facade 闭环，覆盖只改数字格式的依赖重算、undo/redo、强制文本错误、manual 缓存、内部保存重开及显式重算。全部草稿未运行；唯一目录仍为208项/8类，信息21，根与菜单子项增量0。
+原 [公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js) 修正两处文本 ISNA 与八个函数的旧参数断言，新增一条真实引用回归，覆盖 @ / @@@、缓存数值公式、INDEX、跨表、强制错误文本与源值不变。原 [calculation 契约草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js) 新增一条真实 Facade 闭环，覆盖只改数字格式的依赖重算、undo/redo、强制文本错误、manual 缓存、内部保存重开及显式重算。全部草稿未运行；唯一目录仍为208项/8类，信息21，根与菜单子项增量0。
 
 该批无 UI、模型、公共 API、命令、内容历史或 Worker/WASM 协议变更。数组广播/spill、当时未实现的 CELL / ISDATE、ISFORMULA 的 si、日期格式身份、完整函数/Pro、真实输入与主题、Office 文件及大样本性能继续未完成或未验收；不能由参数和标量引用修正认定八个函数完整验收。
 
@@ -506,7 +506,7 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 参数数目依据 [FunctionNode](../../../univer/packages/engine-formula/src/engine/ast-node/function-node.ts) 及 [AND](../../../univer/packages/engine-formula/src/functions/logical/and/index.ts)、[OR](../../../univer/packages/engine-formula/src/functions/logical/or/index.ts)、[XOR](../../../univer/packages/engine-formula/src/functions/logical/xor/index.ts)、[NOT](../../../univer/packages/engine-formula/src/functions/logical/not/index.ts)、[IF](../../../univer/packages/engine-formula/src/functions/logical/if/index.ts)、[IFERROR](../../../univer/packages/engine-formula/src/functions/logical/iferror/index.ts)、[IFNA](../../../univer/packages/engine-formula/src/functions/logical/ifna/index.ts) 和 [IFS](../../../univer/packages/engine-formula/src/functions/logical/ifs/index.ts)。AND / OR / XOR 为1–255参数，NOT为1，IF为2–3，IFERROR / IFNA为2，IFS为2–254且必须成对；无效参数数目在读取参数错误前返回 #N/A，IF 的未选分支继续保持惰性。TRUE / FALSE 及既有 NOW / TODAY 的零参数行为沿用前批修正。
 
-原[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.mjs)新增 PERCENTOF 与逻辑参数各1声明；原[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs)各新增1声明，覆盖编辑重算、参数错误、255上界、manual缓存、一次撤销重做和内部保存重开。[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)及[Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts)增加 PERCENTOF 名称派发与真实参数场景，全部未运行。唯一目录208→209，逻辑11→12；根入口不增加，数组/高阶逻辑及完整公式仍未验收。
+原[公式契约草稿](../../packages/office-studio/tests/formula-engine.contract.test.js)新增 PERCENTOF 与逻辑参数各1声明；原[Facade 草稿](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js)各新增1声明，覆盖编辑重算、参数错误、255上界、manual缓存、一次撤销重做和内部保存重开。[Ribbon](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)及[Ant 参数表单](../../tests/browser/sheet-toolbar.spec.ts)增加 PERCENTOF 名称派发与真实参数场景，全部未运行。唯一目录208→209，逻辑11→12；根入口不增加，数组/高阶逻辑及完整公式仍未验收。
 
 <a id="information-isdate-continuation"></a>
 
@@ -547,19 +547,19 @@ ROMAN 沿同一[固定词元及形式表](../../../univer/packages/engine-formul
 
 撤销/重做使用当前工作簿内容历史。`FWorkbook.save()` 克隆领域模型并标记已保存，重新 `createWorkbook(saved)` 保留公式与缓存值；本批浏览器草稿覆盖此 native 模型保存重开，不代表独立 XLSX 文件往返已验收。
 
-计算模式通过 `FWorkbook.setCalculationMode` → `sheet.command.set-calculation-mode` → `commitWorkbook` 保存。重算通过 `FWorkbook.recalculate` → `sheet.command.recalculate-workbook` → 强制公式求值提交。既有 [计算模式契约](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.mjs) 已包含 manual 缓存、显式重算、切回 automatic 与保存重开场景，本批未运行。
+计算模式通过 `FWorkbook.setCalculationMode` → `sheet.command.set-calculation-mode` → `commitWorkbook` 保存。重算通过 `FWorkbook.recalculate` → `sheet.command.recalculate-workbook` → 强制公式求值提交。既有 [计算模式契约](../../packages/office-studio/tests/workbook-calculation-mode.contract.test.js) 已包含 manual 缓存、显式重算、切回 automatic 与保存重开场景，本批未运行。
 
 固定 [CalculationOptions operation](../../../univer/packages/sheets-formula-ui/src/commands/operations/calculation-options.operation.ts) 打开 420px dialog；[表单实现](../../../univer/packages/sheets-formula-ui/src/views/calculation-options/CalculationOptions.tsx) 配置 `iterativeCalculation / maxIterations / maxChange` 并派发 `SetWorkbookCalculationSettingsCommand`。本地顶部 automatic/manual 与重新计算不是这三个设置的替代实现；本批未接入对应迭代配置表单，底层迭代求值、资源与 Office 映射仍未核实。
 
 ## 草稿与未验收项
 
-[既有 Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) 补文本/日期图标、确切函数名称派发、所有公式根/子项的无工作表禁用、公式能力/绘图焦点禁用但计算模式/重算仍可用，以及 calculation mode 默认/手动/禁用状态。
+[既有 Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) 补文本/日期图标、确切函数名称派发、所有公式根/子项的无工作表禁用、公式能力/绘图焦点禁用但计算模式/重算仍可用，以及 calculation mode 默认/手动/禁用状态。
 
 [既有浏览器用例](../../tests/browser/sheet-toolbar.spec.ts) 改用当前分类菜单和 Ant Menu 的 menuitem：SUM 参数错误/填写/编辑确认/撤销重做/native 保存重开；ABS 的数学名称预选与取消无编辑；跨到逻辑 IF 的名称预选、参数填写、确认和撤销；TRUE、FALSE、NOW、TODAY 直接编辑并取消。另补一条真实 Facade 选区变化：打开参数表单后从可写 C1 扩到含受保护 D1 的 C1:D1，表单输入/确认与顶部入口同步禁用，缩回 C1 后恢复。三条用例均未运行。
 
 参数入口批仅执行限定静态检查：Ribbon 契约 `node --check` 无语法错误；schema 与浏览器草稿的 TypeScript AST 解析共 2 个文件、0 条语法诊断；当时本证据 15 个链接均存在，限定变更及新证据无空白错误。
 
-NA 批补 [既有公式契约](../../packages/office-studio/tests/formula-engine.contract.test.mjs) 中的构造、#N/A、IFNA、IFERROR 和错误传播草稿；全目录契约明确 NA 应返回 #N/A，其他示例仍要求正常求值。该批信息根最初只有 NA；当时 Ribbon 契约明确九个信息子项、Info 图标、分类顺序和函数派发，并继续覆盖权限禁用。浏览器草稿将 NA 加入既有零参数编辑/取消循环。当前22项见本轮续接记录，全部草稿仍未运行。
+NA 批补 [既有公式契约](../../packages/office-studio/tests/formula-engine.contract.test.js) 中的构造、#N/A、IFNA、IFERROR 和错误传播草稿；全目录契约明确 NA 应返回 #N/A，其他示例仍要求正常求值。该批信息根最初只有 NA；当时 Ribbon 契约明确九个信息子项、Info 图标、分类顺序和函数派发，并继续覆盖权限禁用。浏览器草稿将 NA 加入既有零参数编辑/取消循环。当前22项见本轮续接记录，全部草稿仍未运行。
 
 NA 批静态检查通过：3 个既有契约 `node --check`；catalog/schema 两个 TypeScript AST 解析 0 条语法诊断；本证据 38 个链接均存在；26 个固定 map/description 文件中的枚举引用无缺失；按已有 CRLF 规则执行限定空白检查通过。RIGHT 小修在同一公式契约追加零长度、默认长度、正长度、超出文本长度及负数参数的真实实现回归草稿，未运行。追加后该契约 `node --check`、引擎 TypeScript AST（0 条语法诊断）、38 个证据链接和限定空白检查均通过。
 

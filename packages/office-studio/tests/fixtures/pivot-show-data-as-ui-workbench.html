@@ -14,7 +14,7 @@ import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbenc
 import PivotTablePanel from '/packages/office-studio/src/components/spreadsheet/PivotTablePanel.vue'
 import PivotChartPanel from '/packages/office-studio/src/components/spreadsheet/PivotChartPanel.vue'
 import PivotShowDataAsFields from '/packages/office-studio/src/features/pivot/views/PivotShowDataAsFields.vue'
-import { showAsUIIds as ids, showAsUIRange, showAsUIRule as rule, showAsUIValue, showAsUIWorkbook } from './pivot-show-data-as-ui-fixture.mjs'
+import { showAsUIIds as ids, showAsUIRange, showAsUIRule as rule, showAsUIValue, showAsUIWorkbook } from './pivot-show-data-as-ui-fixture.js'
 
 // Deferred fixtures use the production Ant panels, Canvas, field engine and Facade/history. Gates release into real methods.
 const slot = shallowRef(), view = ref(), open = ref(false), mode = ref('table'), chartId = ref(ids.chart), dark = ref(false), variant = ref('classic')

@@ -34,9 +34,9 @@
 
 | 未运行草稿 | 声明 / 计划展开用例 | 覆盖意图 |
 | --- | --- | --- |
-| [document-toc-insertion-command.contract.test.mjs](../../packages/office-studio/tests/document-toc-insertion-command.contract.test.mjs) | 10 / 27 | 固定命令、光标拆段、TOC/PAGEREF 父关系、标题、级别、缺失标签、原型 ID、错误 DTO、上下文、ACL、字段锁和源模型不变。 |
-| [document-toc-insertion-runtime.contract.test.mjs](../../packages/office-studio/tests/document-toc-insertion-runtime.contract.test.mjs) | 9 / 13 | 真实 Studio/FDocument、typed/flat、取消/改选/同 ID 重开/活动切换、版本守卫、文档隔离历史、undo/redo、公开 JSON 保存重开；省略参数与无输入会话。 |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) 本批增量 | 5 / 6 | classic/grid 真实菜单、取消保留草稿、规范事件、undo/redo/快照；陈旧光标、level 4+ 修正、同 ID Studio 更换、更新拒绝后重试。 |
+| [document-toc-insertion-command.contract.test.js](../../packages/office-studio/tests/document-toc-insertion-command.contract.test.js) | 10 / 27 | 固定命令、光标拆段、TOC/PAGEREF 父关系、标题、级别、缺失标签、原型 ID、错误 DTO、上下文、ACL、字段锁和源模型不变。 |
+| [document-toc-insertion-runtime.contract.test.js](../../packages/office-studio/tests/document-toc-insertion-runtime.contract.test.js) | 9 / 13 | 真实 Studio/FDocument、typed/flat、取消/改选/同 ID 重开/活动切换、版本守卫、文档隔离历史、undo/redo、公开 JSON 保存重开；省略参数与无输入会话。 |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) 本批增量 | 5 / 6 | classic/grid 真实菜单、取消保留草稿、规范事件、undo/redo/快照；陈旧光标、level 4+ 修正、同 ID Studio 更换、更新拒绝后重试。 |
 
 数量来自 AST 静态声明和字面量 test.each 展开。**运行 0**；未启动测试、类型检查、构建、Rust/WASM、dev、浏览器、Office 或性能基准。真实 IME、焦点、主题、两种 Canvas 后端和页面像素均未验收。DOCX / 独立 Office 重开未验收，JSON 草稿不代替其证据。
 

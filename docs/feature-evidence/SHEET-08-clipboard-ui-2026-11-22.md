@@ -126,13 +126,13 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 
 | `tests/` 文件 | 声明数 | 草稿覆盖意图 |
 | --- | ---: | --- |
-| `sheet-clipboard-input.contract.test.mjs` | 4 | 同义参数、冲突/非字符串、空字符串/空白、输入不变 |
-| `sheet-clipboard-capabilities.contract.test.mjs` | 13 | reader/缓存候选、空白/formulaOnly、独立 copy/view/edit/value/style/width、目标扩展/过滤/合并、active/exclusive/shape、活源/cut、整列与合并锚点、无效列宽、旧模式恢复权限、别名与不修改输入 |
-| `sheet-clipboard-menu.contract.test.mjs` | 4 | Ribbon/context 共用叶项状态、根 split/menu 切换、禁用分发、exclusive 与无缓存 |
-| `sheet-clipboard-ui.contract.test.mjs` | 57 | 原生事件、rich token、相对公式、模式/type/内容别名冲突、显式空与回退、乱序/宿主/取消、生产 amendment、实际结果范围、发布回调、standalone no-op/资源恢复；hide 切换与隐藏期间 optional、独立操作点、新旧模式权限和缓存保留；formats 的 model/view 字体、run-only 历史/值验证隔离、recent 真实值恢复与稀疏内容事件；外部 forced-string、values 源局部字体与公式目标正文、cell image/publicBody、权限/stop 验证和内部重开；formulas 的普通值/空格、formulaOnly/cut 引用平移、隐藏/零宽列、宽度验证隔离和 recent 拒绝；单段均匀 run 的普通解析、目标字体、forced-string、局部/未知/图片/body 排除与 recent |
-| `sheet-system-clipboard.contract.test.mjs` | 8 | plain/HTML 双格式、实际空内容、缺 reader、读取错误、Blob 写出、纯文本回退、实际 callable/probe |
-| `sheet-clipboard-overlay.contract.test.mjs` | 5 | zoom、冻结、滚动/裁切、边缘余量、隐藏/零尺寸/无效 viewport、既有 whole-sheet 虚线命令 |
-| `sheet-clipboard.browser.test.mjs` | 27 | 真实库控件与事件、active range、六模式/历史、HTML/多行输入、异步宿主/焦点、取消/权限、主题/冻结/缩放、menu 重开、外部 Input/standalone；旧列宽恢复禁用、跨表资源/undo/redo、hide 切换、无 reader、独立 copy/value/style 权限和 exclusive/shape；明暗主题的 formats run 字体、内容事件/重复粘贴/历史及内部保存重开；forced-string HTML 的 values 快捷键/最近模式、历史和内部重开；formulas/widths/exceptBorders 的目标恢复、局部字体/边框、事件顺序和单条历史；均匀 HTML span 的数值解析、整段字体归源 cell 样式、目标字体恢复与内部重开 |
+| `sheet-clipboard-input.contract.test.js` | 4 | 同义参数、冲突/非字符串、空字符串/空白、输入不变 |
+| `sheet-clipboard-capabilities.contract.test.js` | 13 | reader/缓存候选、空白/formulaOnly、独立 copy/view/edit/value/style/width、目标扩展/过滤/合并、active/exclusive/shape、活源/cut、整列与合并锚点、无效列宽、旧模式恢复权限、别名与不修改输入 |
+| `sheet-clipboard-menu.contract.test.js` | 4 | Ribbon/context 共用叶项状态、根 split/menu 切换、禁用分发、exclusive 与无缓存 |
+| `sheet-clipboard-ui.contract.test.js` | 57 | 原生事件、rich token、相对公式、模式/type/内容别名冲突、显式空与回退、乱序/宿主/取消、生产 amendment、实际结果范围、发布回调、standalone no-op/资源恢复；hide 切换与隐藏期间 optional、独立操作点、新旧模式权限和缓存保留；formats 的 model/view 字体、run-only 历史/值验证隔离、recent 真实值恢复与稀疏内容事件；外部 forced-string、values 源局部字体与公式目标正文、cell image/publicBody、权限/stop 验证和内部重开；formulas 的普通值/空格、formulaOnly/cut 引用平移、隐藏/零宽列、宽度验证隔离和 recent 拒绝；单段均匀 run 的普通解析、目标字体、forced-string、局部/未知/图片/body 排除与 recent |
+| `sheet-system-clipboard.contract.test.js` | 8 | plain/HTML 双格式、实际空内容、缺 reader、读取错误、Blob 写出、纯文本回退、实际 callable/probe |
+| `sheet-clipboard-overlay.contract.test.js` | 5 | zoom、冻结、滚动/裁切、边缘余量、隐藏/零尺寸/无效 viewport、既有 whole-sheet 虚线命令 |
+| `sheet-clipboard.browser.test.js` | 27 | 真实库控件与事件、active range、六模式/历史、HTML/多行输入、异步宿主/焦点、取消/权限、主题/冻结/缩放、menu 重开、外部 Input/standalone；旧列宽恢复禁用、跨表资源/undo/redo、hide 切换、无 reader、独立 copy/value/style 权限和 exclusive/shape；明暗主题的 formats run 字体、内容事件/重复粘贴/历史及内部保存重开；forced-string HTML 的 values 快捷键/最近模式、历史和内部重开；formulas/widths/exceptBorders 的目标恢复、局部字体/边框、事件顺序和单条历史；均匀 HTML span 的数值解析、整段字体归源 cell 样式、目标字体恢复与内部重开 |
 | 合计 | 118 | 声明数量，非通过数量 |
 
 浏览器草稿通过 Vite / Vue plugin 和 Playwright Edge 使用真实组件，注入系统剪贴板并强制 Canvas2D。没有启动浏览器；注入 reader、合成剪贴板事件及 composition 不能证明系统权限、跨应用剪贴板或真实 IME 行为。资源恢复与旧列宽权限草稿已跟随共享领域接口接线，仍需统一验证。
@@ -191,7 +191,7 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 
 [sheet-auto-fill.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-auto-fill.ts) 的 `ONLY_FORMAT` 也调用同一个 cell factory，会同步采用清除目标 run 建模字体的行为。本批没有修改 fill 命令、fill 内容事件、其他粘贴模式或单独扩展填充验收。
 
-本批在既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.mjs) 新增 4 条声明：领域 planner 与 view 的字体继承/内容保留；生产及 standalone 的 run-only 格式、stop 值验证隔离和重复 no-op；recent 恢复真实值/公式并排除同区域纯格式单格的事件；稀疏内容变化与空白样式/几何隔离。生产历史草稿覆盖 undo、redo、`FWorkbook.save` 和内部 `createWorkbook` 重开。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.mjs) 新增 1 条，配合 [fixture](../../packages/office-studio/tests/fixtures/sheet-clipboard.html) 经 `antdv-next` Ribbon / 最近粘贴菜单检查明暗主题、焦点、Canvas 字体场景、内容事件、重复模式和内部保存重开。
+本批在既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 4 条声明：领域 planner 与 view 的字体继承/内容保留；生产及 standalone 的 run-only 格式、stop 值验证隔离和重复 no-op；recent 恢复真实值/公式并排除同区域纯格式单格的事件；稀疏内容变化与空白样式/几何隔离。生产历史草稿覆盖 undo、redo、`FWorkbook.save` 和内部 `createWorkbook` 重开。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.js) 新增 1 条，配合 [fixture](../../packages/office-studio/tests/fixtures/sheet-clipboard.html) 经 `antdv-next` Ribbon / 最近粘贴菜单检查明暗主题、焦点、Canvas 字体场景、内容事件、重复模式和内部保存重开。
 
 本 formats 子项仅完成源码核对、修改和 `rg` 声明清点；该批次落盘时合同为 49 条、浏览器为 24 条，运行均为 0。生产 UI 未新增可替换控件，继续沿用统一 ConfigProvider 与 `antdv-next`。浏览器草稿强制 Canvas2D，字体场景检查和合成事件不能证明实际像素、系统剪贴板权限、真实 IME、WebGPU、XLSX 写出/独立读取或性能。本修复及完整 SHEET-08 均保持 **未验收**。
 
@@ -211,7 +211,7 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 
 权限和 stop 值验证继续由既有 planner 与 API 检查；本批没有另建权限、验证、事件或历史路径。values 在无 setCellStyle 权限时仍可保留目标样式并写值，缺 setCellValue 或违反 stop 验证时原子拒绝。recent 仍恢复最初模型后重规划，因此公式目标的清 runs 行为能够参与原 history entry 的 amendment；内容事件复用前一 formats 批次的实际内容范围比较。
 
-既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.mjs) 新增 4 条声明：text/HTML 与三种 forced 类型别名及 all/values/formulas；生产/standalone 的局部字体、旧公式目标正文、目标样式/链接、recent no-op、内容事件及生产 undo/redo/内部重开；真实 PNG 的 cell image/publicBody 复制、公开 drawing ID 重写与 plain/公式目标清除；权限和 stop 验证拒绝后无内容/事件/历史/recent 变化。[浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.mjs) 新增 1 条，经名称框选 E5，合成 Ctrl+Shift+V 与无富文本的 typed HTML paste 检查两列 forced 字符串、最近模式、undo/redo、焦点和既有内部保存重开；fixture 未为该条新增接口。
+既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 4 条声明：text/HTML 与三种 forced 类型别名及 all/values/formulas；生产/standalone 的局部字体、旧公式目标正文、目标样式/链接、recent no-op、内容事件及生产 undo/redo/内部重开；真实 PNG 的 cell image/publicBody 复制、公开 drawing ID 重写与 plain/公式目标清除；权限和 stop 验证拒绝后无内容/事件/历史/recent 变化。[浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.js) 新增 1 条，经名称框选 E5，合成 Ctrl+Shift+V 与无富文本的 typed HTML paste 检查两列 forced 字符串、最近模式、undo/redo、焦点和既有内部保存重开；fixture 未为该条新增接口。
 
 该批次落盘时已用 `rg -c '^test\('` 核对 UI 合同 53 条、浏览器 25 条、本表专项合计 112 条；**运行均为 0**。本批修改一个生产 cell 工厂、两份既有草稿和本证据文件；前序 formats 文件保留。没有新增 UI 控件，现有输入、Ribbon 和最近粘贴菜单继续使用统一 ConfigProvider / `antdv-next`。合成事件和内部重开草稿不证明真实系统剪贴板、IME、XLSX 独立读取、WebGPU 或性能；本批及完整 SHEET-08 继续保持 **未验收**。
 
@@ -231,7 +231,7 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 
 固定 service 通过 top undo 后重放实现 recent；本地保留原 undo、替换最终 redo。已核对 `historyStore.ts` 的 generation 在文档重建/clear 时变化，execute/amend 不改变 generation；本批没有虚构 cut 的 generation 冲突或另建历史路径。保存继续由 `FWorkbook.save` 深克隆领域模型并 markSaved，内部重开经 `createWorkbook` / `workbookFromInput`，内容、列宽与隐藏状态沿既有模型持久化。
 
-既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.mjs) 新增 2 条声明，分别覆盖 production/standalone 的普通 copy、formulaOnly、cut、普通值/稀疏空格、引用平移、目标样式/链接、权限、内容事件、重复 recent 与生产 undo/redo/内部重开；跨表 widths 覆盖三种隐藏原因、源/目标零宽、值权限及 stop 验证隔离、实际整列维度事件和被 stop 拒绝的 recent 候选。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.mjs) 新增 1 条，配合 [fixture](../../packages/office-studio/tests/fixtures/sheet-clipboard.html) 新增的维度/事件顺序记录和样本接口，经真实 `antdv-next` 最近菜单从 all 切 formulas、widths、exceptBorders，检查目标正文/字体/边框和原宽恢复、源保留、重复 no-op、值事件先于维度事件、单条历史、焦点及内部保存重开。没有新增或迁移 UI 控件，仍使用统一 ConfigProvider；草稿切换明暗主题并强制 Canvas2D。
+既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 2 条声明，分别覆盖 production/standalone 的普通 copy、formulaOnly、cut、普通值/稀疏空格、引用平移、目标样式/链接、权限、内容事件、重复 recent 与生产 undo/redo/内部重开；跨表 widths 覆盖三种隐藏原因、源/目标零宽、值权限及 stop 验证隔离、实际整列维度事件和被 stop 拒绝的 recent 候选。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.js) 新增 1 条，配合 [fixture](../../packages/office-studio/tests/fixtures/sheet-clipboard.html) 新增的维度/事件顺序记录和样本接口，经真实 `antdv-next` 最近菜单从 all 切 formulas、widths、exceptBorders，检查目标正文/字体/边框和原宽恢复、源保留、重复 no-op、值事件先于维度事件、单条历史、焦点及内部保存重开。没有新增或迁移 UI 控件，仍使用统一 ConfigProvider；草稿切换明暗主题并强制 Canvas2D。
 
 该批次落盘时已用 `rg -c '^test\('` 核对 UI 合同 **55** 条、浏览器 **26** 条、本表专项合计 **115** 条；运行均为 **0**。两份既有 mjs 与 fixture module 的静态语法、diff 空白、本页引用及固定源码路径检查通过；未运行产品、测试、类型检查、构建、浏览器或基准。本批生产改动仅上述两个剪贴板文件，前序 API/内容事件修复保留。共享/数组公式身份与 ft/fd 标志、完整 run/body 分类、非文本 p/body、默认宽过滤、完整范围/绘图资源、跨工作簿 cut、真实系统/Office 剪贴板、IME、XLSX 写出和独立读取、WebGPU 与性能仍未核实或未运行；本批及完整 SHEET-08 保持 **未验收**。
 
@@ -249,7 +249,7 @@ eligible external HTML 用 `sheetCellRichTextRunView` 将整段字体应用于�
 
 旧公式目标的正文提取、公式/缓存失效和 runs/image/publicBody 清除保留前批路径，图片来源继续复用原 ID 复制与公开 drawing 引用重写。有 publicBody 的单段 run 不参与本次归一。非图片原始 publicBody 当前仍在 values 的 metadata 失效阶段清除；本地尚无完整正文类型、布局与复制分类，这个真实保真缺口保留，不能据普通 run 的小修宣称全部 p 支持完成。
 
-既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.mjs) 新增 2 条声明：嵌套/顶层字体别名、内部 values、外部 General/文本格式、forced-string、局部/va/未知/链接/换行及图片/publicBody 排除；production/standalone 的目标字体、旧公式清除、独立权限、recent 切换/重复 no-op、内容事件、源保留及生产 undo/redo/内部重开。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.mjs) 新增 1 条，复用现有 fixture 的 `specialPasteModes`，以合成 HTML paste / Ctrl+Shift+V 和 `antdv-next` 最近菜单检查普通 span 的解析、all 字体写入 authoredStyle、values 目标字体恢复、明转暗、Canvas 字体场景、重复事件、单条历史、焦点和内部重开；fixture 未新增接口或控件。
+既有 [UI 合同草稿](../../packages/office-studio/tests/sheet-clipboard-ui.contract.test.js) 新增 2 条声明：嵌套/顶层字体别名、内部 values、外部 General/文本格式、forced-string、局部/va/未知/链接/换行及图片/publicBody 排除；production/standalone 的目标字体、旧公式清除、独立权限、recent 切换/重复 no-op、内容事件、源保留及生产 undo/redo/内部重开。既有 [浏览器草稿](../../packages/office-studio/tests/sheet-clipboard.browser.test.js) 新增 1 条，复用现有 fixture 的 `specialPasteModes`，以合成 HTML paste / Ctrl+Shift+V 和 `antdv-next` 最近菜单检查普通 span 的解析、all 字体写入 authoredStyle、values 目标字体恢复、明转暗、Canvas 字体场景、重复事件、单条历史、焦点和内部重开；fixture 未新增接口或控件。
 
 本批实际声明数为 UI 合同 **57**、浏览器 **27**，本表专项合计 **118**；运行均为 **0**。本批仅修改上述 cell 工厂、两份既有草稿和本证据，统一静态收尾由主线执行；不运行产品、测试、类型检查、构建、Rust/WASM、dev、浏览器或基准。现有控件继续使用 ConfigProvider / `antdv-next`，合成剪贴板与 Canvas2D 场景不证明真实系统权限、Office p/RTF、IME、XLSX 独立重开、WebGPU 或性能。完整 run/body 分类与前述 SHEET-08 缺口保持 **未验收**。
 

@@ -88,19 +88,19 @@ Office 继续复用本项目 parser/writer；本批未补齐 slicer/timeline aff
 
 | 文件 | 声明 | 计划场景 | 验证意图 |
 | --- | ---: | ---: | --- |
-| [sheet-slicer-drawing.contract.test.mjs](../../packages/office-studio/tests/sheet-slicer-drawing.contract.test.mjs) | 10 | 11 | 五种 leaf 与组、affine、lock、native arrangement、逆 revision、删除/作者保留 |
-| [sheet-slicer-final-geometry.contract.test.mjs](../../packages/office-studio/tests/sheet-slicer-final-geometry.contract.test.mjs) | 10 | 13 | Position/Both/None、filter/auto-height/outline、折叠恢复、作者跳过、组框顺序 |
-| [slicer-affine-canvas.contract.test.mjs](../../packages/office-studio/tests/slicer-affine-canvas.contract.test.mjs) | 11 | 22 | 旋转/反射/shear 命中、preview、pane、移动/resize/keepRatio、失效捕获 |
-| [render-affine-command.contract.test.mjs](../../packages/office-studio/tests/render-affine-command.contract.test.mjs) | 7 | 9 | UV/local clip、winding、大平移、文本逆 bounds、Canvas2D 应用顺序 |
-| [sheet-slicer-facade-history.contract.test.mjs](../../packages/office-studio/tests/sheet-slicer-facade-history.contract.test.mjs) | 19 | 53 | registry/Facade、历史/内部重开、Before/settled 重入、前后 View/Edit、五 mutation 版本/active host |
-| [sheet-slicer-affine-clipboard.contract.test.mjs](../../packages/office-studio/tests/sheet-slicer-affine-clipboard.contract.test.mjs) | 8 | 17 | 区域 capture、copy/cut、AABB/矩阵/伪造拒绝、paste modes、未解析跨 workbook 依赖 |
-| [slicer-control-overlay.contract.test.mjs](../../packages/office-studio/tests/slicer-control-overlay.contract.test.mjs) | 8 | 14 | affine/pane、多个重叠遮挡、owner order、View/available、nested group、Tab 去重 |
-| [slicer-control-selection.contract.test.mjs](../../packages/office-studio/tests/slicer-control-selection.contract.test.mjs) | 6 | 15 | 普通/Ctrl/Meta/多选/Shift、all/empty、来源失效和纯派生 |
-| [slicer-canvas-scroll.contract.test.mjs](../../packages/office-studio/tests/slicer-canvas-scroll.contract.test.mjs) | 4 | 10 | 反射/旋转/local scroll、preview/cancel、真实日期 offset、无 overflow |
-| [sheet-slicer-drawing.browser.test.mjs](../../packages/office-studio/tests/sheet-slicer-drawing.browser.test.mjs) | 15 | 18 | Ant/native 项目/菜单/Slider、键盘外框/内容、Escape/焦点/主题、stale switch、混合组、冻结、历史/重开 |
+| [sheet-slicer-drawing.contract.test.js](../../packages/office-studio/tests/sheet-slicer-drawing.contract.test.js) | 10 | 11 | 五种 leaf 与组、affine、lock、native arrangement、逆 revision、删除/作者保留 |
+| [sheet-slicer-final-geometry.contract.test.js](../../packages/office-studio/tests/sheet-slicer-final-geometry.contract.test.js) | 10 | 13 | Position/Both/None、filter/auto-height/outline、折叠恢复、作者跳过、组框顺序 |
+| [slicer-affine-canvas.contract.test.js](../../packages/office-studio/tests/slicer-affine-canvas.contract.test.js) | 11 | 22 | 旋转/反射/shear 命中、preview、pane、移动/resize/keepRatio、失效捕获 |
+| [render-affine-command.contract.test.js](../../packages/office-studio/tests/render-affine-command.contract.test.js) | 7 | 9 | UV/local clip、winding、大平移、文本逆 bounds、Canvas2D 应用顺序 |
+| [sheet-slicer-facade-history.contract.test.js](../../packages/office-studio/tests/sheet-slicer-facade-history.contract.test.js) | 19 | 53 | registry/Facade、历史/内部重开、Before/settled 重入、前后 View/Edit、五 mutation 版本/active host |
+| [sheet-slicer-affine-clipboard.contract.test.js](../../packages/office-studio/tests/sheet-slicer-affine-clipboard.contract.test.js) | 8 | 17 | 区域 capture、copy/cut、AABB/矩阵/伪造拒绝、paste modes、未解析跨 workbook 依赖 |
+| [slicer-control-overlay.contract.test.js](../../packages/office-studio/tests/slicer-control-overlay.contract.test.js) | 8 | 14 | affine/pane、多个重叠遮挡、owner order、View/available、nested group、Tab 去重 |
+| [slicer-control-selection.contract.test.js](../../packages/office-studio/tests/slicer-control-selection.contract.test.js) | 6 | 15 | 普通/Ctrl/Meta/多选/Shift、all/empty、来源失效和纯派生 |
+| [slicer-canvas-data.contract.test.js](../../packages/office-studio/tests/slicer-canvas-data.contract.test.js) | 4 | 10 | 反射/旋转/local scroll、preview/cancel、真实日期 offset、无 overflow |
+| [sheet-slicer-drawing.browser.test.js](../../packages/office-studio/tests/sheet-slicer-drawing.browser.test.js) | 15 | 18 | Ant/native 项目/菜单/Slider、键盘外框/内容、Escape/焦点/主题、stale switch、混合组、冻结、历史/重开 |
 | 合计 | **98** | **182** | **全部未运行** |
 
-[slicer-drawing-model-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-drawing-model-fixture.mjs) 采用真实 Table 及 Date Pivot；scrollable 选项扩展为 48 项 Table 与连续 36 个月。Pivot 输出避开 Table，行列尺寸固定。[sheet-drawing-workbench.html](../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html) 的 `withSlicers` 保留默认三对象旧夹具，新增 control point、presentation、user remount 和真正 OfficeStudio/Pinia/Ant/Canvas 工作台路径。夹具未启动；真实 GPU、Office 文件、输入法和性能不能由静态源码证明。
+[slicer-drawing-model-fixture.js](../../packages/office-studio/tests/fixtures/slicer-drawing-model-fixture.js) 采用真实 Table 及 Date Pivot；scrollable 选项扩展为 48 项 Table 与连续 36 个月。Pivot 输出避开 Table，行列尺寸固定。[sheet-drawing-workbench.html](../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html) 的 `withSlicers` 保留默认三对象旧夹具，新增 control point、presentation、user remount 和真正 OfficeStudio/Pinia/Ant/Canvas 工作台路径。夹具未启动；真实 GPU、Office 文件、输入法和性能不能由静态源码证明。
 
 ## 7. 未完成与差异
 

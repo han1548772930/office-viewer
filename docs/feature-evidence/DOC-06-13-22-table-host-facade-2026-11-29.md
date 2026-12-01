@@ -33,8 +33,8 @@
 
 | 新增草稿 | 声明 | 展开 | 未运行覆盖 |
 | --- | ---: | ---: | --- |
-| [document-table-host-facade.contract.test.mjs](../../packages/office-studio/tests/document-table-host-facade.contract.test.mjs) | 20 | 55 | 14 宿主批量插删/移动一次历史与 stable cell ID；scoped range/选表；6 story 数字排序/样式/merge/public save reopen；结构锁/字段/权限原子拒绝；作者、foreign ID、linked owner、getter、Before 参数/host/input、所属节几何、nested image no-op 和新行格式 |
-| [document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 本批增量 | 1 | 12 | 6 story × light/classic、dark/grid；真实 Canvas 选区、Ant 右键批量删除、焦点、一次历史、undo/redo、公开保存重开与正文隔离 |
+| [document-table-host-facade.contract.test.js](../../packages/office-studio/tests/document-table-host-facade.contract.test.js) | 20 | 55 | 14 宿主批量插删/移动一次历史与 stable cell ID；scoped range/选表；6 story 数字排序/样式/merge/public save reopen；结构锁/字段/权限原子拒绝；作者、foreign ID、linked owner、getter、Before 参数/host/input、所属节几何、nested image no-op 和新行格式 |
+| [document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 本批增量 | 1 | 12 | 6 story × light/classic、dark/grid；真实 Canvas 选区、Ant 右键批量删除、焦点、一次历史、undo/redo、公开保存重开与正文隔离 |
 | [document_table_roundtrip_tests.rs](../../crates/office-parser/src/document_table_roundtrip_tests.rs) 本批增量 | 3 | 3 | 真实 DOCX writer → 唯一 Duke parser 的14辅助表格、稳定源ID/尺寸/列提示；外部 header 文本和几何修改只影响原宿主 |
 | 合计 | **24** | **70** | **运行 0** |
 

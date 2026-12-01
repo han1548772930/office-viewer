@@ -58,11 +58,11 @@ Office 依据为 ECMA [标准页](https://ecma-international.org/publications-an
 | [docx_section_columns_tests.rs](../../crates/office-writer/src/docx_section_columns_tests.rs) | 6 | 同源 8 案例、原生属性、equal 覆盖、作者基线/namespace、body/note/story 宽度、非法输入 |
 | [document_section_geometry.rs](../../crates/office-parser/src/document_section_geometry.rs) | 7（文件共 10） | XSD 缺省、缺 width、Strict/foreign、作者新鲜度、损坏来源、未映射 Word 内容、count/switch；另更新 1 个旧预期 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 3（文件共 10） | 真实 writer→ZIP→Duke reader 的当前逐栏、拟合元数据及外部编辑、缺省 gap |
-| [document-section-columns.contract.test.mjs](../../packages/office-studio/tests/document-section-columns.contract.test.mjs) | 11 | 同源几何/Canvas 换行、frame、数组所有权、公开 body、normalizer、page resize、两种脚注流 |
-| [document-section-layout-api.contract.test.mjs](../../packages/office-studio/tests/document-section-layout-api.contract.test.mjs) | 4（文件共 16） | 命令/历史、内部与公开重开、equal 不复活旧源、多节隔离及原子拒绝 |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) | 2（文件共 29） | Ant 真实侧栏、classic/grid 与明暗、Canvas 输入/焦点、历史和公开重开、equal 后缩放页宽 |
+| [document-section-columns.contract.test.js](../../packages/office-studio/tests/document-section-columns.contract.test.js) | 11 | 同源几何/Canvas 换行、frame、数组所有权、公开 body、normalizer、page resize、两种脚注流 |
+| [document-section-layout-api.contract.test.js](../../packages/office-studio/tests/document-section-layout-api.contract.test.js) | 4（文件共 16） | 命令/历史、内部与公开重开、equal 不复活旧源、多节隔离及原子拒绝 |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) | 2（文件共 29） | Ant 真实侧栏、classic/grid 与明暗、Canvas 输入/焦点、历史和公开重开、equal 后缩放页宽 |
 
-[共享固定预期](../../tests/fixtures/docs/section-column-cases.json) 覆盖不等宽保留余宽、比例压 gap、宽度溢出比例拟合、精确满宽、最后 gap 忽略、单个显式栏、三栏位置与无 gap。旧 [document-settings.contract.test.mjs](../../packages/office-studio/tests/document-settings.contract.test.mjs) 的两项草稿按 45 栏及 geometry budget 更新。
+[共享固定预期](../../tests/fixtures/docs/section-column-cases.json) 覆盖不等宽保留余宽、比例压 gap、宽度溢出比例拟合、精确满宽、最后 gap 忽略、单个显式栏、三栏位置与无 gap。旧 [document-settings.contract.test.js](../../packages/office-studio/tests/document-settings.contract.test.js) 的两项草稿按 45 栏及 geometry budget 更新。
 
 最终只读静态覆盖本批 22 文件，错误 0：5 个 Rust 文件以 `rustfmt --emit stdout --config skip_children=true` 解析；13 个 TS/mjs 文件、1 个 SFC 脚本/模板及 1 段浏览器内嵌脚本解析；82 处普通本地 import、1 个显式 Rust 模块路径、3 个固定源码路径和本专项/上批文档的 32 个相对链接均存在，JSON 为 8 案例。SFC 未发现原生可替换控件。文本与 `git diff --check` 通过，只有既有 LF/CRLF 提示。未执行产品算法，不将这些检查称为类型、Cargo 或行为通过。
 

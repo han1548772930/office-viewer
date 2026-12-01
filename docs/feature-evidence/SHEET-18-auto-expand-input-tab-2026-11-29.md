@@ -55,7 +55,7 @@ Tab末格扩行依据[Microsoft Moderator对Excel表格行为的说明](https://
 
 ## 草稿、静态状态与剩余
 
-[27条契约草稿](../../packages/office-studio/tests/sheet-table-auto-expand.contract.test.mjs)包含相邻/反例/边界、保原有内容和stable/native ID、空列公式模板、精确paste空格、多行/多列paste、header富文本和拒绝损失、table/pivot/merge、纯候选DTO、shouldFill默认兼容、可见轴Tab/ShiftTab、末格append、一次input/paste/Tab历史及保存重开、普通scalarAPI不扩表、权限/STOP、部分merge原子准备、BeforeCommand/observer，以及Studio和standalone确认取消/陈旧owner。
+[27条契约草稿](../../packages/office-studio/tests/sheet-table-auto-expand.contract.test.js)包含相邻/反例/边界、保原有内容和stable/native ID、空列公式模板、精确paste空格、多行/多列paste、header富文本和拒绝损失、table/pivot/merge、纯候选DTO、shouldFill默认兼容、可见轴Tab/ShiftTab、末格append、一次input/paste/Tab历史及保存重开、普通scalarAPI不扩表、权限/STOP、部分merge原子准备、BeforeCommand/observer，以及Studio和standalone确认取消/陈旧owner。
 
 [浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)追加6条：下方真实输入/计算列/一次undo；右侧公式新列；原生paste显式空值；末格编辑+Tab移动totals/tail/undo selection；未修改Tab/ShiftTab无内容历史；Ant拆分取消保draft和确认一次提交。草稿未运行，不能作为独立Office应用往返或IME验收。
 

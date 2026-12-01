@@ -74,10 +74,10 @@ UI 基准字段始终传 report-local ID；重名标签额外显示行/列和 ID
 | [PivotChartPanel.vue](../../packages/office-studio/src/components/spreadsheet/PivotChartPanel.vue) | 成员、source/session 校验、无效草稿禁用与一次 configure |
 | [pivot-panel-state.ts](../../packages/office-studio/src/features/pivot/services/pivot-panel-state.ts) | local/source/column 身份、重复实例保留、纯草稿 report、参数预检与归一 no-op |
 | [PivotTablePanel.vue](../../packages/office-studio/src/components/spreadsheet/PivotTablePanel.vue) | 普通菜单、独立/组合设置、草稿配置、上下文与新设置生命周期、主题/IME |
-| [UI 数值夹具](../../packages/office-studio/tests/fixtures/pivot-show-data-as-ui-fixture.mjs) | 复用前批真实 Region→Product / Year→Quarter 原始数据；grouped/repeated/blank/compatibility 与保护样本 |
+| [UI 数值夹具](../../packages/office-studio/tests/fixtures/pivot-show-data-as-ui-fixture.js) | 复用前批真实 Region→Product / Year→Quarter 原始数据；grouped/repeated/blank/compatibility 与保护样本 |
 | [UI 工作台夹具](../../packages/office-studio/tests/fixtures/pivot-show-data-as-ui-workbench.html) | 真 Ant/Canvas/面板/Facade/history；gate 释放后调用原方法，未用假成功结果 |
-| [UI 合同草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.contract.test.mjs) | 参数、身份、分组、真实数值、隔离、reset/no-op、invalid preflight、JSON 与 collapse 保留 |
-| [UI 浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.mjs) | 控件到真实命令/数值、普通/owned/linked、相邻项、组合/配置、竞争、权限、history/JSON、主题/IME/focus |
+| [UI 合同草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.contract.test.js) | 参数、身份、分组、真实数值、隔离、reset/no-op、invalid preflight、JSON 与 collapse 保留 |
+| [UI 浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.js) | 控件到真实命令/数值、普通/owned/linked、相邻项、组合/配置、竞争、权限、history/JSON、主题/IME/focus |
 | 本证据 | 来源、计数、差异与未验收边界 |
 
 新增共享控件 props 为 value/report/loadBaseItems/contextKey/readable/disabled/labelPrefix，events 为 update:value 与 validity-change。`PivotChartFieldsForm` 新 show-as-validity(id,valid)；`PivotChartDraftFieldSetting` 接受 showDataAs 或显式 null。普通 configure DTO 新 sourceFieldId/sourceColumn/showDataAs 与上下文字段；底层 Facade/commands 由主任务维护，不在这里重复计文件/草稿。

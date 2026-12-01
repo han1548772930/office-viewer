@@ -53,9 +53,9 @@ OSS：`E:/rust_test/univer`，v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3450459f
 
 ## 未运行的草稿
 
-[pivot-source-lifecycle-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-source-lifecycle-fixture.mjs) 使用真实稀疏 source：行 2..6、列 3..7，Region/Segment/Amount/Other/Date；两份普通报告、两个 linked chart、一个 owned chart 共用 cache，Amount 有 SUM/AVG 两个 local 实例，North 折叠，并有可选 self-contained/disconnected 情形。
+[pivot-source-lifecycle-fixture.js](../../packages/office-studio/tests/fixtures/pivot-source-lifecycle-fixture.js) 使用真实稀疏 source：行 2..6、列 3..7，Region/Segment/Amount/Other/Date；两份普通报告、两个 linked chart、一个 owned chart 共用 cache，Amount 有 SUM/AVG 两个 local 实例，North 折叠，并有可选 self-contained/disconnected 情形。
 
-静态声明清点：[模型/资源合同](../../packages/office-studio/tests/pivot-source-lifecycle.contract.test.mjs) **32 条声明、41 个计划用例**；[命令/Facade 合同](../../packages/office-studio/tests/pivot-source-lifecycle-facade.contract.test.mjs) **8 条声明、11 个计划用例**；合计 **40 条声明、52 个计划用例，全部未运行**。参数化/循环展开是草稿统计，没有通过数。
+静态声明清点：[模型/资源合同](../../packages/office-studio/tests/pivot-source-lifecycle.contract.test.js) **32 条声明、41 个计划用例**；[命令/Facade 合同](../../packages/office-studio/tests/pivot-source-lifecycle-facade.contract.test.js) **8 条声明、11 个计划用例**；合计 **40 条声明、52 个计划用例，全部未运行**。参数化/循环展开是草稿统计，没有通过数。
 
 草稿覆盖来源外及内部列编辑、重复 value 退役、依赖清理、内部 move/no-op、行复制/删除、cache 身份隔离、宿主输出坐标、owned 无虚构 cells、whole-band shift、候选拒绝隔离、copy/self-contained/external、rename/remove/同名重建、snapshot reopen、完整 source cut、复制后矩阵缩小、真实 clipboard value 更新、presentation-only 和同步幂等。Facade 草稿使用注册命令、同一内容 history、undo/redo、save/reopen、取消及重入；模型断言不能替代浏览器或 Office 文件验收。
 

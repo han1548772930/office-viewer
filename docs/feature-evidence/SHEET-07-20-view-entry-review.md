@@ -49,7 +49,7 @@
 
 ## 草稿与未验收项
 
-[sheet-crosshair-highlight.contract.test.mjs](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.mjs) 移除以源文本正则代替行为的断言，直接检查真实 Ribbon / Menu 的 operation、当前颜色，以及冻结、隐藏轴、滚动、缩放场景中的单元格中心裁剪和去重。原场景误用 x 坐标判定选区被覆盖，现改为验证选区中心不在高亮矩形内。
+[sheet-crosshair-highlight.contract.test.js](../../packages/office-studio/tests/sheet-crosshair-highlight.contract.test.js) 移除以源文本正则代替行为的断言，直接检查真实 Ribbon / Menu 的 operation、当前颜色，以及冻结、隐藏轴、滚动、缩放场景中的单元格中心裁剪和去重。原场景误用 x 坐标判定选区被覆盖，现改为验证选区中心不在高亮矩形内。
 
 [sheet-view-toolbar.spec.ts](../../tests/browser/sheet-view-toolbar.spec.ts) 与 [独立配置](../../tests/browser/sheet-view-toolbar.playwright.config.ts) 是未运行草稿：覆盖 toggle / 选色自动开启、内容与历史不变、当前颜色、Canvas 焦点、单元格输入草稿保留与取消。未验证 Windows IME、明暗主题、More、原生文件保存/重开、WebGPU / Canvas2D 实际绘制或大样本性能；SHEET-07 / SHEET-20 保持未验收。
 

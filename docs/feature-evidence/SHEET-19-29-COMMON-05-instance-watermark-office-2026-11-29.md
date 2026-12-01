@@ -53,11 +53,11 @@
 
 | root 文件 | 声明 / 展开 | 覆盖 |
 | --- | ---: | --- |
-| [shared contract](../../packages/office-studio/tests/sheet-watermark-shared.contract.test.mjs) | 18 / 18 | 全实例 / 多工作簿 / 多 studio、storage、启动配置、BeforeCommand / getter / 重入、取消、事件、Docs 桥、公共重开 / view、跨语言指纹 |
-| [export contract](../../packages/office-studio/tests/sheet-watermark-export.contract.test.mjs) | 9 / 9 | 双向取代 Docs / Sheets 准备、signal / timeout / stale、冻结作者副本、UTF-8 与工作预算；mock raster / Worker，不冒充真实 IO |
+| [shared contract](../../packages/office-studio/tests/sheet-watermark-shared.contract.test.js) | 18 / 18 | 全实例 / 多工作簿 / 多 studio、storage、启动配置、BeforeCommand / getter / 重入、取消、事件、Docs 桥、公共重开 / view、跨语言指纹 |
+| [export contract](../../packages/office-studio/tests/sheet-watermark-export.contract.test.js) | 9 / 9 | 双向取代 Docs / Sheets 准备、signal / timeout / stale、冻结作者副本、UTF-8 与工作预算；mock raster / Worker，不冒充真实 IO |
 | [common Rust](../../crates/office-io-common/src/sheet_watermark_tests.rs) | 8 / 8 | schema、source XML、actual resource、数字身份 / -0、native projection、PNG / 像素 / 几何边界 |
 | [parser ZIP](../../crates/office-parser/src/sheet_watermark_roundtrip_tests.rs) | 12 / 12 | 真 writer / ZIP / parser、top drawing、repeat / single、stale / external / relocated / renamed、隐藏组合、实际媒体来源、无水印 |
-| [实际 IO 浏览器](../../tests/browser/sheet-watermark-office.spec.ts) 及 [fixture](../../packages/office-studio/tests/fixtures/sheet-watermark-office.mjs) | 2 / 6 | text / image / userInfo、repeat / single、全局覆盖、内容历史与连续两次真实 XLSX 重开、复制统计；仍需重建匹配 WASM 后运行 |
+| [实际 IO 浏览器](../../tests/browser/sheet-watermark-office.spec.ts) 及 [fixture](../../packages/office-studio/tests/fixtures/sheet-watermark-office.js) | 2 / 6 | text / image / userInfo、repeat / single、全局覆盖、内容历史与连续两次真实 XLSX 重开、复制统计；仍需重建匹配 WASM 后运行 |
 
 root 合计 49 声明 / 53 展开，运行 0；不与 Sheets 自有 model / editor / raster / scene / UI 草稿或 Docs 子任务草稿重复计数。草稿不能作为功能数或通过数。
 

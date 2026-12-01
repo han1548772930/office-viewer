@@ -24,7 +24,7 @@
 - [pivot-chart-report-lifecycle.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-report-lifecycle.ts)：共同 linked source/revision 投影。
 - [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts)、[facade.ts](../../packages/office-studio/src/api/facade.ts)、[index.ts](../../packages/office-studio/src/index.ts)：新 command/field setting/context/读写/导出片段。
 - [chart-pivot-data.ts](../../packages/office-studio/src/features/charts/chart-pivot-data.ts)、[chart-source-compute.ts](../../packages/office-studio/src/features/charts/chart-source-compute.ts)：error-only/null 和 formattedRecords 片段。
-- [pivot-show-data-as-facade.contract.test.mjs](../../packages/office-studio/tests/pivot-show-data-as-facade.contract.test.mjs)：**13 条声明 / 24 个计划场景**。真实 OfficeStudio、PivotChart source cells、Facade/history；owned/linked/PivotTable、汇总+视觉一次提交、累积/排名/基准、reset/no-op、非法/删除依赖、直接报告事件、取消/过期/权限、error-only 双方向、百分比格式与 lifecycle 去重。
+- [pivot-show-data-as-facade.contract.test.js](../../packages/office-studio/tests/pivot-show-data-as-facade.contract.test.js)：**13 条声明 / 24 个计划场景**。真实 OfficeStudio、PivotChart source cells、Facade/history；owned/linked/PivotTable、汇总+视觉一次提交、累积/排名/基准、reset/no-op、非法/删除依赖、直接报告事件、取消/过期/权限、error-only 双方向、百分比格式与 lifecycle 去重。
 
 引擎独立草稿为 [34 条声明 / 65 个计划用例](SHEET-23-24-pivot-show-data-as.md)，不重复计入上述 13/24。只做静态回读和声明/参数清点，所有草稿未运行。新 UI 无新增顶部根，15 个模式属于字段设置枚举，不能与按钮数量相加。
 

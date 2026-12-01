@@ -21,9 +21,9 @@
 
 ## 本批测试草稿
 
-- `packages/office-studio/tests/document-custom-xml.contract.test.mjs`
-- `packages/office-studio/tests/document-custom-xml-bindings.browser.test.mjs`
-- `packages/office-studio/tests/document-custom-xml-candidate.browser.test.mjs`
+- `packages/office-studio/tests/document-custom-xml.contract.test.js`
+- `packages/office-studio/tests/document-custom-xml-bindings.browser.test.js`
+- `packages/office-studio/tests/document-custom-xml-candidate.browser.test.js`
 - `crates/office-io-common/src/document_custom_xml_tests.rs`
 - `crates/office-parser/src/document_custom_xml_roundtrip_tests.rs`
 - `crates/office-writer/src/docx_custom_xml_tests.rs`

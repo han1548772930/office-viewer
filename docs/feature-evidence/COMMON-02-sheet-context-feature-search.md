@@ -34,8 +34,8 @@ Canvas 增加可选 `activeRangeIndex`，由工作台传入活动选区索引；
 
 新增 5 个契约测试声明及 3 个浏览器测试声明，均未运行：
 
-- `sheet-context-menu.contract.test.mjs`：显式/推导选区类型、数量翻译、完整轴参数、真实剪贴板 capability 隐藏/禁用、搜索过滤、图片/链接/迷你图参数和大纲 owner。
-- `sheet-context-menu.browser.test.mjs`：实际 Canvas getter 的选区/内容/焦点不变、未打开右键菜单时的文本转数字和迷你图、行列/隐藏/保护状态变化、大纲 owner 更新、较早活动多选范围。既有行菜单断言改为检查当前完整轴 `ranges` 参数。
+- `sheet-context-menu.contract.test.js`：显式/推导选区类型、数量翻译、完整轴参数、真实剪贴板 capability 隐藏/禁用、搜索过滤、图片/链接/迷你图参数和大纲 owner。
+- `sheet-context-menu.browser.test.js`：实际 Canvas getter 的选区/内容/焦点不变、未打开右键菜单时的文本转数字和迷你图、行列/隐藏/保护状态变化、大纲 owner 更新、较早活动多选范围。既有行菜单断言改为检查当前完整轴 `ranges` 参数。
 
 本批只做静态阅读和 `git diff --check`。按用户要求，测试、类型、前端构建、Rust/WASM、浏览器和基准全部后置，未启动 dev。
 

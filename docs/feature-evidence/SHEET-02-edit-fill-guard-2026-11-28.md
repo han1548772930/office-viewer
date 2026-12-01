@@ -24,9 +24,9 @@ Canvas 另在处理 `lostpointercapture` 前核对真实事件目标，子输入
 
 ## 草稿与验证边界
 
-- [sheet-grid-extents.contract.test.mjs](../../packages/office-studio/tests/sheet-grid-extents.contract.test.mjs)：主线覆盖缺省、公开/领域/解析输入、旧无维度模型、填充后的 view/scene 空白网格、显式小尺寸和内部快照重开。
-- [sheet-selection-input.browser.test.mjs](../../packages/office-studio/tests/sheet-selection-input.browser.test.mjs)：新增省略维度、C5 输入并同指针填到 C17，检查 1000×20、Canvas CSS/backing/viewport 尺寸、两条独立撤销和重做、F21 空白格可选择及内部快照重开；另对普通、多行和富文本输入执行真实 `elementFromPoint` 与鼠标按下/移动/抬起，检查方块可命中、根宿主持有 capture，以及子元素冒泡捕获丢失后仍能同指针续拖。既有组字与校验拒绝草稿继续保留。
-- [sheet-fill-gesture.contract.test.mjs](../../packages/office-studio/tests/sheet-fill-gesture.contract.test.mjs)：主线补普通选区类型省略/显式 0 等价与行/列/全表区别的草稿。
-- [sheet-auto-fill-model.contract.test.mjs](../../packages/office-studio/tests/sheet-auto-fill-model.contract.test.mjs)：新增沿两轴填充时目标外单元格、元数据、原模型与显式行列规模保持不变。
+- [sheet-grid-extents.contract.test.js](../../packages/office-studio/tests/sheet-grid-extents.contract.test.js)：主线覆盖缺省、公开/领域/解析输入、旧无维度模型、填充后的 view/scene 空白网格、显式小尺寸和内部快照重开。
+- [sheet-selection-input.browser.test.js](../../packages/office-studio/tests/sheet-selection-input.browser.test.js)：新增省略维度、C5 输入并同指针填到 C17，检查 1000×20、Canvas CSS/backing/viewport 尺寸、两条独立撤销和重做、F21 空白格可选择及内部快照重开；另对普通、多行和富文本输入执行真实 `elementFromPoint` 与鼠标按下/移动/抬起，检查方块可命中、根宿主持有 capture，以及子元素冒泡捕获丢失后仍能同指针续拖。既有组字与校验拒绝草稿继续保留。
+- [sheet-fill-gesture.contract.test.js](../../packages/office-studio/tests/sheet-fill-gesture.contract.test.js)：主线补普通选区类型省略/显式 0 等价与行/列/全表区别的草稿。
+- [sheet-auto-fill-model.contract.test.js](../../packages/office-studio/tests/sheet-auto-fill-model.contract.test.js)：新增沿两轴填充时目标外单元格、元数据、原模型与显式行列规模保持不变。
 
 草稿均未运行。只读 SFC / TypeScript 语法解析、草稿 `node --check` 和限定 `git diff --check` 不构成验收。未执行测试、类型检查、前端或 Rust/WASM 构建、dev、浏览器、Office 二进制往返和性能基准；真实输入法、两渲染后端、用户场景与最终闭环仍未验收。内部 JSON 快照保存/重开不等于 XLSX 导出或独立 Office 重开。

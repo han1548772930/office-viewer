@@ -1,6 +1,6 @@
 # SHEET-15 查找替换入口与单次替换定位
 
-2026-11-30，value 模式现使用 Canvas 的数值格式、有效区域与日期系统，在旧原值匹配之外定位格式化数字、日期及已计算的公式结果。单元格只有实际原值可替换的匹配才进入修改事务；区域切换使用当前展示文本，失效命中与无变化替换都从候选中排除。固定版 `Worksheet.iterateByRow/Column` 从 `getCell` 取得经过 numfmt 内容拦截的值，`_getReplacedCellData` 则读取原始单元格。[固定工作表迭代](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/sheets/worksheet.ts) · [numfmt 拦截](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-numfmt/src/controllers/numfmt-cell-content.controller.ts) · [运行入口](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-replace.ts) · [回归草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.mjs)
+2026-11-30，value 模式现使用 Canvas 的数值格式、有效区域与日期系统，在旧原值匹配之外定位格式化数字、日期及已计算的公式结果。单元格只有实际原值可替换的匹配才进入修改事务；区域切换使用当前展示文本，失效命中与无变化替换都从候选中排除。固定版 `Worksheet.iterateByRow/Column` 从 `getCell` 取得经过 numfmt 内容拦截的值，`_getReplacedCellData` 则读取原始单元格。[固定工作表迭代](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/sheets/worksheet.ts) · [numfmt 拦截](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-numfmt/src/controllers/numfmt-cell-content.controller.ts) · [运行入口](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-replace.ts) · [回归草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.js)
 
 状态：2026-11-27 已静态核对固定版入口与定位契约；前批补单次替换定位参数，本续批将查找面板迁移到 Ant Form / Form.Item 并接入主题 token。契约及浏览器草稿已落盘，全部未运行；功能未验收。固定来源为 `E:\rust_test\univer`，Univer v1.6.0，提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
 
@@ -32,9 +32,9 @@
 
 ## 草稿与剩余缺口
 
-[sheet-find-replace.contract.test.mjs](../../packages/office-studio/tests/sheet-find-replace.contract.test.mjs) 在原真实查找、定位及 patch 实现上追加上述两个未命中目标回归，当前 7 个声明、7 个计划用例。
+[sheet-find-replace.contract.test.js](../../packages/office-studio/tests/sheet-find-replace.contract.test.js) 在原真实查找、定位及 patch 实现上追加上述两个未命中目标回归，当前 7 个声明、7 个计划用例。
 
-[sheet-range-editor.browser.test.mjs](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs) 复用原真实 OfficeStudio / Workbench、seed、选区、主题、历史和 JSON 保存/重开能力。定位批追加两条 `test.each(['classic', 'grid'])`，仍为 2 个声明、4 个计划用例；本续批补超链接草稿后全文件为 19 个声明位置、23 个计划用例（15 个普通 test、1 个循环声明展开 2 例、3 个 test.each 展开 6 例）。查找每例经 Data 根和原 Ant 控件，检查非目标内容不变、一次历史、撤销/重做及内部重开；主题切换检查输入草稿与焦点。按列草稿改用替换 Input 的 Enter 和查找 Input 的 Escape，跨表草稿保留替换/关闭按钮；未新增 fixture 或产品测试接口，保留前批全部范围编辑及保护草稿。
+[sheet-range-editor.browser.test.js](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 复用原真实 OfficeStudio / Workbench、seed、选区、主题、历史和 JSON 保存/重开能力。定位批追加两条 `test.each(['classic', 'grid'])`，仍为 2 个声明、4 个计划用例；本续批补超链接草稿后全文件为 19 个声明位置、23 个计划用例（15 个普通 test、1 个循环声明展开 2 例、3 个 test.each 展开 6 例）。查找每例经 Data 根和原 Ant 控件，检查非目标内容不变、一次历史、撤销/重做及内部重开；主题切换检查输入草稿与焦点。按列草稿改用替换 Input 的 Enter 和查找 Input 的 Escape，跨表草稿保留替换/关闭按钮；未新增 fixture 或产品测试接口，保留前批全部范围编辑及保护草稿。
 
 <a id="find-form-review"></a>
 ## 查找 Form 与主题续修
@@ -51,4 +51,4 @@
 
 稀疏扫描按有界时间和输入块推进，在读取值前检查工作表及整个合并范围的查看权限。大查询复用 Rust UTF-16 Worker 匹配器并新增完整单元格匹配模式。每批独立传输 offset、字符及查询 TypedArray，WASM 入站和匹配索引出站沿用已有复制计量；排序、结果置换及进度更新可让出主线程。用户取消、查询变化、切换工作簿和 revision 更新后不发布旧结果。当前每批重复传输查询字符串，未建立长期持有的全文索引。
 
-草稿验证精确匹配原生核、分块顺序、查看保护与合并下级单元格、取消和 stale revision 拒绝、浏览器跨工作表导航。现有 Replace All 事务仍使用同步 patch 准备及原写入边界。重新生成 WASM、运行草稿、浏览器焦点、WebGPU 和同数据集性能基准继续待统一验证。 [查询与取消](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-query.ts) · [结果列表](../../packages/office-studio/src/components/spreadsheet/SheetFindResults.vue) · [TS 草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.mjs) · [浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs)
+草稿验证精确匹配原生核、分块顺序、查看保护与合并下级单元格、取消和 stale revision 拒绝、浏览器跨工作表导航。现有 Replace All 事务仍使用同步 patch 准备及原写入边界。重新生成 WASM、运行草稿、浏览器焦点、WebGPU 和同数据集性能基准继续待统一验证。 [查询与取消](../../packages/office-studio/src/features/sheet-find-replace/sheet-find-query.ts) · [结果列表](../../packages/office-studio/src/components/spreadsheet/SheetFindResults.vue) · [TS 草稿](../../packages/office-studio/tests/sheet-find-replace.contract.test.js) · [浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js)

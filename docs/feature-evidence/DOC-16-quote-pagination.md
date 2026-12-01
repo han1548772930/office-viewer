@@ -92,9 +92,9 @@ object-led 容器的预检只保证首个可见内容能开始；没有宣称完
 
 | 草稿 | 本批新增 |
 | --- | --- |
-| [document-quote-pagination.contract.test.mjs](../../packages/office-studio/tests/document-quote-pagination.contract.test.mjs) | 25 个：四项校验、默认/FALSE、命名来源、BooleanNumber、作者恢复、移出/相邻/break、重复 body 往返、模式、真实行高 widow、fit/oversized 段/Quote、hit offsets、keepNext 首尾、物理 break、section columns、真实 reference floor 路径、Enter、多段内容锁 |
-| [document-structured-facade.contract.test.mjs](../../packages/office-studio/tests/document-structured-facade.contract.test.mjs) | 6 个：共享 command/history、Enter/merge、公共快照恢复、同值作者格式、锁/非法值/cancel、Quote→Code undo |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 6 个：真实工作台 fit/Canvas 命中、四个 Ant 控件和 mixed/中英/主题/history/focus、合成 composition、公共模式/body 重开恢复、超高装饰分片、真实 Canvas Enter/undo/redo/重开 |
+| [document-quote-pagination.contract.test.js](../../packages/office-studio/tests/document-quote-pagination.contract.test.js) | 25 个：四项校验、默认/FALSE、命名来源、BooleanNumber、作者恢复、移出/相邻/break、重复 body 往返、模式、真实行高 widow、fit/oversized 段/Quote、hit offsets、keepNext 首尾、物理 break、section columns、真实 reference floor 路径、Enter、多段内容锁 |
+| [document-structured-facade.contract.test.js](../../packages/office-studio/tests/document-structured-facade.contract.test.js) | 6 个：共享 command/history、Enter/merge、公共快照恢复、同值作者格式、锁/非法值/cancel、Quote→Code undo |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 6 个：真实工作台 fit/Canvas 命中、四个 Ant 控件和 mixed/中英/主题/history/focus、合成 composition、公共模式/body 重开恢复、超高装饰分片、真实 Canvas Enter/undo/redo/重开 |
 
 浏览器草稿仍使用该文件的内联 fixture，新增 `?pagination=fitting|oversized`、`flavor` 和 `locale` 变体，没有另建不存在的 HTML fixture。fixture 对外保存/重开允许选择当前段落，避免分页场景强制选择 Code。全部草稿数量只描述可审阅代码，不是测试通过或行为覆盖完成记录。
 

@@ -72,9 +72,9 @@ Form 捕获 composition；IME 期间阻止 Enter/Escape、确定、重新读取�
 | [use-timeline-date-filter.ts](../../packages/office-studio/src/features/slicer/use-timeline-date-filter.ts) | 独立查询和草稿 generation、真实 publish、stale/busy、composition、取消 |
 | [TimelineDateInput.vue](../../packages/office-studio/src/features/slicer/TimelineDateInput.vue) | Ant calendar/serial/compatibility 输入适配与未修改 fractions 保留 |
 | [TimelineDateFilterDialog.vue](../../packages/office-studio/src/features/slicer/TimelineDateFilterDialog.vue) | 三模式、八条件、inclusive metadata、主题与 owner 安全焦点 |
-| [timeline-settings-ui-fixture.mjs](../../packages/office-studio/tests/fixtures/timeline-settings-ui-fixture.mjs) | 真 typed/cached Date、raw colliders、共享 views、样式、optional/default/权限样本 |
+| [timeline-settings-ui-fixture.js](../../packages/office-studio/tests/fixtures/timeline-settings-ui-fixture.js) | 真 typed/cached Date、raw colliders、共享 views、样式、optional/default/权限样本 |
 | [timeline-settings-workbench.html](../../packages/office-studio/tests/fixtures/timeline-settings-workbench.html) | 真实 Ant/ExcelWorkbench/Canvas2D/Facade/history，独立 retained state 和受控等待 gate |
-| [timeline-settings-ui.contract.test.mjs](../../packages/office-studio/tests/timeline-settings-ui.contract.test.mjs)、[timeline-settings-ui.browser.test.mjs](../../packages/office-studio/tests/timeline-settings-ui.browser.test.mjs) | 新批未运行验证草稿 |
+| [timeline-settings-ui.contract.test.js](../../packages/office-studio/tests/timeline-settings-ui.contract.test.js)、[timeline-settings-ui.browser.test.js](../../packages/office-studio/tests/timeline-settings-ui.browser.test.js) | 新批未运行验证草稿 |
 | 本文件、[Slicer 设置 UI](SHEET-25-slicer-settings-ui.md)、[连接 UI](SHEET-25-slicer-connections-ui.md) | 固定来源、接口衔接、分类与本批未验收记录 |
 
 正式 `FSheetTimeline`、Info/Builder/exports、canonical 生命周期、命令/权限、源 query、引擎、渲染和 Worker 由主任务维护。本批新增服务接受 captured snapshot、设置/几何或日期 draft 和当前 UI 回调；日期 prepared 回调只标识真实待提交 DTO。正式 settings/date setter 返回 boolean acceptance；mixed presentation 返回 `Promise<this>`，拒绝通过异常传递。本批按这两类实际结果处理。
@@ -85,15 +85,15 @@ Form 捕获 composition；IME 期间阻止 Enter/Escape、确定、重新读取�
 
 | 新草稿 | 声明数 | 计划场景 | 状态 |
 | --- | ---: | ---: | --- |
-| `timeline-settings-ui.contract.test.mjs` | 27 | 97 | 全未运行 |
-| `timeline-settings-ui.browser.test.mjs` | 21 | 59 | 全未运行 |
+| `timeline-settings-ui.contract.test.js` | 27 | 97 | 全未运行 |
+| `timeline-settings-ui.browser.test.js` | 21 | 59 | 全未运行 |
 | 合计 | **48** | **156** | 不是通过数 |
 
 合同覆盖真实 getter、十项显示/七个 optional、纯/混合/默认/no-op、正式来源/Info 插入、numeric grains、exact fractional bounds、whole-day、八条件、清除、Date1900/Date1904/serial60、typed cached Date、raw collision、无日期/权限、保存/undo/redo/JSON 重开、真实 Before listener、旧 clear/bounds/finally、host/history/user/source/close/disposal 与 composition。
 
 浏览器草稿覆盖实际来源插入 Form 与 Canvas publish、classic/grid 两个 Timeline view、正式设置及样式、三种筛选、八条件、inclusive metadata、Date1900/Date1904、serial60 Ant bridge、未修改导航 precision、父草稿/焦点、旧查询与旧提交、synthetic composition、主题弹层、readonly disabled entry 与 API refusal。
 
-真实合成样本复用 [timeline-filter-fixture.mjs](../../packages/office-studio/tests/fixtures/timeline-filter-fixture.mjs)：两个 worksheet reports、一个 owned report、linked chart、两个共享 Timeline 和一个不同源字段的普通 Slicer，十一条原始记录。`[Jan1+.5,Jan1+.75)` 的静态期望为三个报告各 80，只有 typed cached Date；end Date 金额 20 不含，raw number 1000、ISO text 2000、Error 3000 不进入 typed 日期谓词。whole-day 或 `[Jan1+.25,Jan1+.75]` inclusive between 的静态期望各 110。这些是草稿期望，未执行。JSON 保存重开不是 XLSX 或独立 Office 验收。
+真实合成样本复用 [timeline-filter-fixture.js](../../packages/office-studio/tests/fixtures/timeline-filter-fixture.js)：两个 worksheet reports、一个 owned report、linked chart、两个共享 Timeline 和一个不同源字段的普通 Slicer，十一条原始记录。`[Jan1+.5,Jan1+.75)` 的静态期望为三个报告各 80，只有 typed cached Date；end Date 金额 20 不含，raw number 1000、ISO text 2000、Error 3000 不进入 typed 日期谓词。whole-day 或 `[Jan1+.25,Jan1+.75]` inclusive between 的静态期望各 110。这些是草稿期望，未执行。JSON 保存重开不是 XLSX 或独立 Office 验收。
 
 本批只统计上述两份新草稿，不重复计入[Timeline 核心批](SHEET-25-timeline-settings-and-date-filters.md)、[Slicer 设置 UI](SHEET-25-slicer-settings-ui.md)、[连接 UI](SHEET-25-slicer-connections-ui.md)、cache 选项、ΣValues 或主任务 Facade/Worker 草稿。
 

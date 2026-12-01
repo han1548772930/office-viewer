@@ -104,8 +104,8 @@ Duke 的 typed SDT 聚合为单个 FormField，而 review walker 计数内部运
 
 以下来自本文件此前的清单切片记录，未在 2026-11-22 本轮重跑，不代表修改后的编号链路已通过：
 
-- `document-checklist.contract.test.mjs`、`document-command-boundaries.contract.test.mjs`、`document-toolbar-state.contract.test.mjs` 和 `rendering/document-scene.contract.test.mjs`：历史 26/26 通过。
-- `document-toolbar.browser.test.mjs`：历史 6/6 通过，覆盖 Ribbon 创建、Canvas 勾选、撤销 / 重做、Enter 和内部 HTML 重开。此前记录的执行命令为 `node --experimental-strip-types --test packages/office-studio/tests/document-toolbar.browser.test.mjs`。
+- `document-checklist.contract.test.js`、`document-command-boundaries.contract.test.js`、`document-toolbar-state.contract.test.js` 和 `rendering/document-scene.contract.test.js`：历史 26/26 通过。
+- `document-toolbar.browser.test.js`：历史 6/6 通过，覆盖 Ribbon 创建、Canvas 勾选、撤销 / 重做、Enter 和内部 HTML 重开。此前记录的执行命令为 `node --experimental-strip-types --test packages/office-studio/tests/document-toolbar.browser.test.js`。
 - `rustfmt --edition 2024 --check crates/office-writer/src/docx.rs`：历史通过。此前 crate 级格式检查在同期的 `src/xlsx_validation.rs` 存在差异，这不是本轮执行结果。
 - `cargo test --manifest-path crates/office-writer/Cargo.toml`：历史 38/38 通过，含清单符号 writer 用例。
 - `pnpm.cmd --filter @office-studio/office-studio check:types`：历史通过。
@@ -117,9 +117,9 @@ Duke 的 typed SDT 聚合为单个 FormField，而 review walker 计数内部运
 
 | 文件 | 待执行场景 |
 | --- | --- |
-| [document-numbering-model.contract.test.mjs](../../packages/office-studio/tests/document-numbering-model.contract.test.mjs) | 标题 / 编号层级独立、跨标题 / 表格实例重启和继续、零起始及首个嵌套覆盖；基线复制、运行切分、代理对与内联对象；缓存替换后的反向选区、点 / 范围批注、内容控件和锁定事务；正文及嵌套表格点目标归一化、无效目标的消息保留和 orphaned 状态；脚注 ID 及编辑后的标签文本保留。 |
-| [document-numbering-ribbon.contract.test.mjs](../../packages/office-studio/tests/document-numbering-ribbon.contract.test.mjs) | 既有命令映射、编号起始参数及能力状态回归；本轮未运行。 |
-| [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 编号 / 标题重启、继续和保持各自级别；公开命令事件、历史及 JSON 重开；缓存删除后点批注、正文批注 / 内容控件范围、焦点恢复及 Canvas 宿主。修正夹具 `[0] 原始正文` 偏移 2–8 对应的文本为 `] 原始正文`。该套夹具不执行 DOCX Worker 往返。 |
+| [document-numbering-model.contract.test.js](../../packages/office-studio/tests/document-numbering-model.contract.test.js) | 标题 / 编号层级独立、跨标题 / 表格实例重启和继续、零起始及首个嵌套覆盖；基线复制、运行切分、代理对与内联对象；缓存替换后的反向选区、点 / 范围批注、内容控件和锁定事务；正文及嵌套表格点目标归一化、无效目标的消息保留和 orphaned 状态；脚注 ID 及编辑后的标签文本保留。 |
+| [document-numbering-model.contract.test.js](../../packages/office-studio/tests/document-numbering-model.contract.test.js) | 既有命令映射、编号起始参数及能力状态回归；本轮未运行。 |
+| [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 编号 / 标题重启、继续和保持各自级别；公开命令事件、历史及 JSON 重开；缓存删除后点批注、正文批注 / 内容控件范围、焦点恢复及 Canvas 宿主。修正夹具 `[0] 原始正文` 偏移 2–8 对应的文本为 `] 原始正文`。该套夹具不执行 DOCX Worker 往返。 |
 | [document_format_roundtrip_tests.rs](../../crates/office-parser/src/document_format_roundtrip_tests.rs) | 真正的 writer / parser DOCX 往返：源编号覆盖、标题 / 表格、补零、自定义格式错误；缺失 / 改动映射、编辑缓存和样式、明确新列表、旧批注 ID 替换、跨段 / 正文 / 点批注；同段嵌套 richText / plainText 控件与内含、跨边界和点批注；typed SDT 跨正文及表格的批注；空脚注 / 尾注在批注及嵌套控件边界、段尾、全空段落和非空引用不重复；字符样式 / 段落继承、ID 冲突及依赖改写、直接格式、缺省字号、非标准样式 / 主题关系路径、主题字体 / 颜色与反复保存；缺失 / 无效 / 循环样式和不安全主题的诊断。 |
 | [document_comment_sidecar.rs](../../crates/office-parser/src/document_comment_sidecar.rs) 内测试 | 源 XML 缺少 / 无效、可见投影不一致及混合正文非文本对象目标时，既有批注目标保持完整并报告诊断。 |
 | [document-numbering-roundtrip.spec.ts](../../tests/browser/document-numbering-roundtrip.spec.ts) | 生产 WASM 在专用 Worker 生成合成 DOCX；应用的 parser / export Worker、Canvas 正文编辑、两次真实下载和再导入保留缓存字符样式与标签批注；Ribbon 更换列表、撤销 / 重做、下载和两次再导入保留标签删除后的点批注。独立配置为 [document-numbering-roundtrip.playwright.config.ts](../../tests/browser/document-numbering-roundtrip.playwright.config.ts)，复用生产 preview 和 WASM 资源；暂未运行。 |

@@ -46,9 +46,9 @@
 | [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts)、[events.ts](../../packages/office-studio/src/api/events.ts)、[index.ts](../../packages/office-studio/src/index.ts) | 主任务注册/释放命令，公开类型化 SheetTableSelectorRequested 事件及命令/请求类型 |
 | [sheet-ribbon.ts](../../packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts) | 固定创建根、tableAvailable/tableEditable 状态和 grid 位置；移动本地增强大纲项 |
 | [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) | hook/弹窗与命令装配；普通单格编辑先 finishEdit，组字/图形/冲突弹层拒绝开窗；已有弹窗的延迟回焦避开表格输入；发布新投影而不重复内容历史 |
-| [sheet-table-command.contract.test.mjs](../../packages/office-studio/tests/sheet-table-command.contract.test.mjs) | 10 个未运行声明：纯候选与真实 Studio 创建、默认名/表头、完整范围权限、合并/重叠、非法参数、owner、取消、Undo/Redo 与内部保存重开 |
-| [sheet-table-host.contract.test.mjs](../../packages/office-studio/tests/sheet-table-host.contract.test.mjs) | 10 个未运行声明：真实 Studio/hook 的请求、阻塞、取消、错误校正、失效、同 ID 模型更换、销毁、重入发布/刷新与延迟焦点 |
-| [sheet-table-selector.browser.test.mjs](../../packages/office-studio/tests/sheet-table-selector.browser.test.mjs)、[真实夹具](../../packages/office-studio/tests/fixtures/sheet-table-selector.html) | 7 个参数化声明，计划展开为 classic/grid 的 14 场景；真实 ExcelWorkbench、Ant Modal 与 Canvas2D，覆盖输入/IME、保护/冲突、取消、历史和内部重开 |
+| [sheet-table-command.contract.test.js](../../packages/office-studio/tests/sheet-table-command.contract.test.js) | 10 个未运行声明：纯候选与真实 Studio 创建、默认名/表头、完整范围权限、合并/重叠、非法参数、owner、取消、Undo/Redo 与内部保存重开 |
+| [sheet-table-host.contract.test.js](../../packages/office-studio/tests/sheet-table-host.contract.test.js) | 10 个未运行声明：真实 Studio/hook 的请求、阻塞、取消、错误校正、失效、同 ID 模型更换、销毁、重入发布/刷新与延迟焦点 |
+| [sheet-table-selector.browser.test.js](../../packages/office-studio/tests/sheet-table-selector.browser.test.js)、[真实夹具](../../packages/office-studio/tests/fixtures/sheet-table-selector.html) | 7 个参数化声明，计划展开为 classic/grid 的 14 场景；真实 ExcelWorkbench、Ant Modal 与 Canvas2D，覆盖输入/IME、保护/冲突、取消、历史和内部重开 |
 
 模块归属为 table feature 的同步模型、API 命令和 Vue 工作台视图；当前创建候选复用 TypeScript 模型，连续区域路径仍需同数据集基准决定大规模 Worker/Rust/WASM 分派。本批不变更 WASM 内存所有权或跨边界协议，不能把逐单元格读取记为已优化。
 
@@ -66,7 +66,7 @@
 
 `createSheetTable` 在构造表候选前拒绝包含、被包含、边缘接触及部分交叠的合并区域；四侧相邻合并允许。这里把公开 selector 的合并语义落实在本项目既有领域创建入口，不声称固定上游 Add mutation 已有相同 guard。没有新增内部重复校验、UI、命令、公共 DTO 或 Worker/WASM 协议。
 
-新增 [sheet-tables.contract.test.mjs](../../packages/office-studio/tests/sheet-tables.contract.test.mjs) 的 6 个测试声明，直接测真实领域函数与既有快照归一化：标量/重复/空表头、声明和缓存布尔、富文本与来源保留、合并交叠拒绝及原子性、四侧邻接、内部保存重开和旧严格名称调用。全部未运行；内部重开草稿不能替代真实 UI 内容历史或 Office 重导入证据。
+新增 [sheet-tables.contract.test.js](../../packages/office-studio/tests/sheet-tables.contract.test.js) 的 6 个测试声明，直接测真实领域函数与既有快照归一化：标量/重复/空表头、声明和缓存布尔、富文本与来源保留、合并交叠拒绝及原子性、四侧邻接、内部保存重开和旧严格名称调用。全部未运行；内部重开草稿不能替代真实 UI 内容历史或 Office 重导入证据。
 
 完整公开 `p.body.dataStream` 与非文本正文、表列调整和结构资源/Office 目标仍有缺口；创建/权限/历史接线已按上节实施，但真实验收仍后置。此补项没有性能实测，也没有将现有逐列表头读取记为性能优化。SHEET-18 保持未验收。
 

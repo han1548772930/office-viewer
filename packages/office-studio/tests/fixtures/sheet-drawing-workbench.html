@@ -23,9 +23,9 @@ import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbe
 import { slicerObjectLayouts } from '/packages/office-studio/src/features/slicer/slicer-renderer.ts'
 import { updateSlicerPresentation } from '/packages/office-studio/src/features/slicer/slicer-engine.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { sheetDrawingWorkbook } from './sheet-drawing-model-fixture.mjs'
-import { slicerDrawingControls, slicerDrawingWorkbook } from './slicer-drawing-model-fixture.mjs'
-import { sheetImagePng } from './sheet-image-fixture.mjs'
+import { sheetDrawingWorkbook } from './sheet-drawing-model-fixture.js'
+import { slicerDrawingControls, slicerDrawingWorkbook } from './slicer-drawing-model-fixture.js'
+import { sheetImagePng } from './sheet-image-fixture.js'
 
 // Draft fixture: real Workbench/Pinia/Ant/Canvas/ECharts/native commands. It has not been opened in a browser.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })

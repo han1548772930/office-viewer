@@ -99,15 +99,15 @@
 
 | 文件 | `test` 声明 | 参数化后计划场景 | 待验证的行为 |
 | --- | ---: | ---: | --- |
-| [chart-drawing-affine.contract.test.mjs](../../packages/office-studio/tests/chart-drawing-affine.contract.test.mjs) | 8 | 10 | affine 正反投影、local delta、边界微移、裁剪后轮廓和作者 local size |
-| [sheet-drawing-align.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-align.contract.test.mjs) | 10 | 17 | 六种对齐、两种分布、固定 span/count/一位小数、嵌套与只读/不可用原子性 |
-| [sheet-drawing-selection.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-selection.contract.test.mjs) | 9 | 9 | dedupe、父子冲突、native 重入、Studio/工作表切换、主动空选区、旧 owner 释放 |
-| [sheet-drawing-final-image-geometry.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-final-image-geometry.contract.test.mjs) | 8 | 10 | 最终尺寸/filter/auto-height、隐藏 Both 恢复、placement 跳过、父组重新拟合 |
-| [sheet-drawing-ui-facade.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-ui-facade.contract.test.mjs) | 9 | 9 | 真实 registry/Facade、单次历史、取消/权限/宿主 guard、最终轴提交、复制与内部重开 |
-| [sheet-drawing-workbench.browser.test.mjs](../../packages/office-studio/tests/sheet-drawing-workbench.browser.test.mjs) | 12 | 12 | 实际工作台混合选择/对齐/组拖动与取消、resize/rotate、覆盖命中、冻结作者交互、主题/焦点/只读、批删；移动增量含混合/组/单图连续历史及输入/保存点屏障 |
-| [sheet-drawing-move.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-move.contract.test.mjs) | 10 | 15 | 四方向、完整 bounds、混合共同边界、嵌套组、None、六位精度和批量拒绝 |
-| [sheet-drawing-move-history.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-move-history.contract.test.mjs) | 7 | 7 | 1000ms 窗口、续期、receipt、保存/重开/内容/选区屏障和释放 |
-| [sheet-drawing-move-facade.contract.test.mjs](../../packages/office-studio/tests/sheet-drawing-move-facade.contract.test.mjs) | 9 | 9 | 实际 registry/Facade/历史、各步结果、保存点、选区 owner、目的权限、取消和观察事件重入 |
+| [chart-drawing-affine.contract.test.js](../../packages/office-studio/tests/chart-drawing-affine.contract.test.js) | 8 | 10 | affine 正反投影、local delta、边界微移、裁剪后轮廓和作者 local size |
+| [sheet-drawing-align.contract.test.js](../../packages/office-studio/tests/sheet-drawing-align.contract.test.js) | 10 | 17 | 六种对齐、两种分布、固定 span/count/一位小数、嵌套与只读/不可用原子性 |
+| [sheet-drawing-selection.contract.test.js](../../packages/office-studio/tests/sheet-drawing-selection.contract.test.js) | 9 | 9 | dedupe、父子冲突、native 重入、Studio/工作表切换、主动空选区、旧 owner 释放 |
+| [sheet-drawing-final-image-geometry.contract.test.js](../../packages/office-studio/tests/sheet-drawing-final-image-geometry.contract.test.js) | 8 | 10 | 最终尺寸/filter/auto-height、隐藏 Both 恢复、placement 跳过、父组重新拟合 |
+| [sheet-drawing-ui-facade.contract.test.js](../../packages/office-studio/tests/sheet-drawing-ui-facade.contract.test.js) | 9 | 9 | 真实 registry/Facade、单次历史、取消/权限/宿主 guard、最终轴提交、复制与内部重开 |
+| [sheet-drawing-workbench.browser.test.js](../../packages/office-studio/tests/sheet-drawing-workbench.browser.test.js) | 12 | 12 | 实际工作台混合选择/对齐/组拖动与取消、resize/rotate、覆盖命中、冻结作者交互、主题/焦点/只读、批删；移动增量含混合/组/单图连续历史及输入/保存点屏障 |
+| [sheet-drawing-move.contract.test.js](../../packages/office-studio/tests/sheet-drawing-move.contract.test.js) | 10 | 15 | 四方向、完整 bounds、混合共同边界、嵌套组、None、六位精度和批量拒绝 |
+| [sheet-drawing-move-history.contract.test.js](../../packages/office-studio/tests/sheet-drawing-move-history.contract.test.js) | 7 | 7 | 1000ms 窗口、续期、receipt、保存/重开/内容/选区屏障和释放 |
+| [sheet-drawing-move-facade.contract.test.js](../../packages/office-studio/tests/sheet-drawing-move-facade.contract.test.js) | 9 | 9 | 实际 registry/Facade/历史、各步结果、保存点、选区 owner、目的权限、取消和观察事件重入 |
 | 合计 | **82** | **98** | 全部未运行；声明数和计划场景数不代表功能数或通过数 |
 
 [sheet-drawing-workbench.html](../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html) 使用实际 OfficeStudio/Pinia/ConfigProvider/ExcelWorkbench/Canvas/ECharts、真实 PNG 和独立工作表。测试读取 native title/plot target，按 frozen pane 投影；没有打开浏览器。静态复核把历史草稿中的无变化“置顶”改为实际“置底”，并补手柄 composition/修饰键保护场景；仍须统一运行后修正夹具或实现。

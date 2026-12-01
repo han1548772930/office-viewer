@@ -64,12 +64,12 @@
 
 | 草稿 | 数量 | 计划覆盖 |
 | --- | --- | --- |
-| [sheet-cell-rich-text-font.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-rich-text-font.contract.test.mjs) | 7 | 别名/继承、未知字段、显式 false、整格运行更新、颜色恢复、筛除与保护。 |
-| [sheet-cell-inline-format.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-inline-format.contract.test.mjs) | 14 | 运行拆分/身份、重置、无效轨迹、时间重放、typing、apostrophe、journal 分支、文本类型、验证和字号步进。 |
-| [sheet-cell-rich-text-rendering.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-rich-text-rendering.contract.test.mjs) | 15 | 运行宽度/行高、重复文字、grapheme、绘制/缩放、auto-fit、justify、命中/导航、滚动、主题/IME、懒测及共享偏移的视觉行 affinity。 |
-| [sheet-cell-inline-format-api.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-inline-format-api.contract.test.mjs) | 7 | 注册/API、取消/no-op、目标隔离、合并、权限、内容历史、内部快照重开与过期会话。 |
-| [sheet-cell-rich-text-scroll.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-rich-text-scroll.contract.test.mjs) | 5 | clip/内容界限、方向/距离/速度上限、静止鼠标连续步进/反向、帧时间/晚帧、非法值和隐藏 clip。 |
-| [sheet-cell-inline-format.browser.test.mjs](../../packages/office-studio/tests/sheet-cell-inline-format.browser.test.mjs) | 12 | 真实库输入/Ribbon、公式栏、弹层焦点、Canvas 拖选/导航、数字外观文本、主题/替换宿主、静止鼠标滚动/取消后重入、重复 End/Home 行边界及 classic/grid 字号步进。 |
+| [sheet-cell-rich-text-rendering.contract.test.js](../../packages/office-studio/tests/sheet-cell-rich-text-rendering.contract.test.js) | 7 | 别名/继承、未知字段、显式 false、整格运行更新、颜色恢复、筛除与保护。 |
+| [sheet-cell-inline-format.contract.test.js](../../packages/office-studio/tests/sheet-cell-inline-format.contract.test.js) | 14 | 运行拆分/身份、重置、无效轨迹、时间重放、typing、apostrophe、journal 分支、文本类型、验证和字号步进。 |
+| [sheet-cell-rich-text-rendering.contract.test.js](../../packages/office-studio/tests/sheet-cell-rich-text-rendering.contract.test.js) | 15 | 运行宽度/行高、重复文字、grapheme、绘制/缩放、auto-fit、justify、命中/导航、滚动、主题/IME、懒测及共享偏移的视觉行 affinity。 |
+| [sheet-cell-inline-format.contract.test.js](../../packages/office-studio/tests/sheet-cell-inline-format.contract.test.js) | 7 | 注册/API、取消/no-op、目标隔离、合并、权限、内容历史、内部快照重开与过期会话。 |
+| [sheet-cell-rich-text-rendering.contract.test.js](../../packages/office-studio/tests/sheet-cell-rich-text-rendering.contract.test.js) | 5 | clip/内容界限、方向/距离/速度上限、静止鼠标连续步进/反向、帧时间/晚帧、非法值和隐藏 clip。 |
+| [sheet-cell-inline-format.browser.test.js](../../packages/office-studio/tests/sheet-cell-inline-format.browser.test.js) | 12 | 真实库输入/Ribbon、公式栏、弹层焦点、Canvas 拖选/导航、数字外观文本、主题/替换宿主、静止鼠标滚动/取消后重入、重复 End/Home 行边界及 classic/grid 字号步进。 |
 
 共 **60 个用例草稿，全部未运行**。[浏览器样本](../../packages/office-studio/tests/fixtures/sheet-rich-text-input.html) 保留 A1–D1 原样本，新增 E1 `A🙂BC` 混合字号、F1 `aa\nbb` 可变行高、E2 General 文本 `123`、G1 两段混合字号长文本及 H1 隐式换行样本。仅静态阅读了本批代码和草稿；没有声称这些用例通过。
 

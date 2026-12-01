@@ -62,9 +62,9 @@ Docs 原生作者水印 reader 已在唯一 Duke parse 前恢复：先核验原 
 | --- | ---: | ---: |
 | [common print](../../crates/office-io-common/src/sheet_print_tests.rs) | 10 | 0 |
 | [真实 ZIP writer/parser](../../crates/office-parser/src/sheet_print_roundtrip_tests.rs) | 19 | 0 |
-| [import ID/source](../../packages/office-studio/tests/sheet-print-import.contract.test.mjs) | 7 | 0 |
-| [结构与 reset](../../packages/office-studio/tests/sheet-print-resources.contract.test.mjs) | 7 | 0 |
-| [Docs shared print](../../packages/office-studio/tests/document-print-shared.contract.test.mjs) | 9 | 0 |
+| [import ID/source](../../packages/office-studio/tests/sheet-print-import.contract.test.js) | 7 | 0 |
+| [结构与 reset](../../packages/office-studio/tests/sheet-print-resources.contract.test.js) | 7 | 0 |
+| [Docs shared print](../../packages/office-studio/tests/document-print-shared.contract.test.js) | 9 | 0 |
 | 本篇新增合计 | 52 | 0 |
 
 此前 root 的 Sheets shared print 7 条和 output-permission 9 条另计；Sheets/Docs 子任务的生产、浏览器与 native 草稿也独立计数。测试数量不等于产品功能数量。

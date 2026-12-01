@@ -36,8 +36,8 @@ table/parser/sort 共用有界本地 A1 范围解析，接受合法绝对引用�
 - [xlsx_table_tests.rs](../../crates/office-writer/src/xlsx_table_tests.rs)：原生身份、删列/新增、公式 null 清除、样式标志、扩展、筛选按钮、移动/纵横排序、空数据表与独立镜像。
 - [formula_calendar_roundtrip_tests.rs](../../crates/office-parser/src/formula_calendar_roundtrip_tests.rs)：作者原生表/列 ID 与计算镜像 ID 分离、原生公式不覆盖镜像单元格、manifest 与实际 part 身份一致。
 - [table_sidecar.rs](../../crates/office-parser/src/table_sidecar.rs)：二进制导出/重解析草稿保留公式/数组、样式、稳定身份，并验证已隐藏汇总行的历史标志不增加实际行。
-- [workbook-table-identity.contract.test.mjs](../../packages/office-studio/tests/workbook-table-identity.contract.test.mjs)：重排、外来 ID 碰撞、来源缺失、旧 manifest、切片器/cache 字段映射与失败原子性。
-- [sheet-filter-command-guard.contract.test.mjs](../../packages/office-studio/tests/sheet-filter-command-guard.contract.test.mjs)：命令观察者失效 owner、嵌套修改保留、一次历史与内部快照重开。
+- [workbook-table-identity.contract.test.js](../../packages/office-studio/tests/workbook-table-identity.contract.test.js)：重排、外来 ID 碰撞、来源缺失、旧 manifest、切片器/cache 字段映射与失败原子性。
+- [sheet-filter-command-guard.contract.test.js](../../packages/office-studio/tests/sheet-filter-command-guard.contract.test.js)：命令观察者失效 owner、嵌套修改保留、一次历史与内部快照重开。
 
 以上均为未运行草稿。TypeScript/JavaScript 语法与本地 import 检查属于只读静态检查；Rust/WASM 检查、类型检查、测试、构建、dev、浏览器、Office 独立重开和性能基准全部后置。本次没有性能测量或零拷贝结论。
 

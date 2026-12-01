@@ -34,8 +34,8 @@
 
 | 文件 | 未运行草稿 | 计划验证 |
 | --- | ---: | --- |
-| [sheet-range-theme-structure.contract.test.mjs](../../packages/office-studio/tests/sheet-range-theme-structure.contract.test.mjs) | 26（21 纯契约 + 5 Facade） | 四方向/真实路径、边界与 malformed 逻辑几何、部分/重叠/跨表 cut、负起点、blocker、后续轴编辑、ID/来源、稀疏空白、fingerprint、权限、历史和内部重开。 |
-| [sheet-range-theme-structure.browser.test.mjs](../../packages/office-studio/tests/sheet-range-theme-structure.browser.test.mjs) + [fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 6 | 真实 Ant 右键下移、Canvas cut/paste、稀疏作者格、历史、跨表 A1/内部重开、重叠、目标保护、暗色/grid 下动态主题与 Ant 输入回焦。 |
+| [sheet-range-theme-structure.contract.test.js](../../packages/office-studio/tests/sheet-range-theme-structure.contract.test.js) | 26（21 纯契约 + 5 Facade） | 四方向/真实路径、边界与 malformed 逻辑几何、部分/重叠/跨表 cut、负起点、blocker、后续轴编辑、ID/来源、稀疏空白、fingerprint、权限、历史和内部重开。 |
+| [sheet-range-theme-structure.browser.test.js](../../packages/office-studio/tests/sheet-range-theme-structure.browser.test.js) + [fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 6 | 真实 Ant 右键下移、Canvas cut/paste、稀疏作者格、历史、跨表 A1/内部重开、重叠、目标保护、暗色/grid 下动态主题与 Ant 输入回焦。 |
 
 本批 **32** 个草稿，基础批次的 **46** 保持独立记录，合计 **78** 个未运行场景。未新增可替换 UI 控件；右键和输入复用现有 `antdv-next` 控件与 ConfigProvider。中文 IME、明暗主题、焦点与两渲染后端尚未实际验证。
 

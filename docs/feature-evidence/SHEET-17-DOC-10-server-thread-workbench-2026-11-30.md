@@ -11,4 +11,4 @@
 
 旧页眉页脚输入使用存储文本偏移，并在带页码等域对象的输入缓冲中还原。区分按实体 ID 授权的节、脚注和尾注。工作表的行列插入、删除、移动及复制复用现有轴变换，使用紧凑来源区间记录空白位置。提交后服务按原行列身份更新评论坐标，删除后撤销可以恢复定位。 [轴结构](../../packages/office-studio/src/features/sheet-workbench/sheet-axis-identities.ts) · [服务端坐标身份](../../services/office-server/src/sheet_axis_identity.rs)
 
-更新空白格和跨运行为例，并增加跨段、带域页眉、结构命令及服务锚点草稿。独立 Canvas 挂签、富文本和提及、局部剪切排序与复杂文档分合段继续实现。运行测试留待统一验证。常规 Ribbon 根增量为 0。 [客户端草稿](../../packages/office-studio/tests/office-server-threads.contract.test.mjs) · [双用户浏览器草稿](../../tests/browser/office-collaboration.spec.ts)
+更新空白格和跨运行为例，并增加跨段、带域页眉、结构命令及服务锚点草稿。独立 Canvas 挂签、富文本和提及、局部剪切排序与复杂文档分合段继续实现。运行测试留待统一验证。常规 Ribbon 根增量为 0。 [客户端草稿](../../packages/office-studio/tests/office-server-threads.contract.test.js) · [双用户浏览器草稿](../../tests/browser/office-collaboration.spec.ts)

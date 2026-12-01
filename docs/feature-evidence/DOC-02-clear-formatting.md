@@ -155,15 +155,15 @@ Vue 尚未把更新模型传给 Canvas 时，旧模型捕获不能重建公共�
 
 | 文件 | 草稿场景与限制 |
 | --- | --- |
-| [document-clear-formatting.contract.test.mjs](../../packages/office-studio/tests/document-clear-formatting.contract.test.mjs) | 正文扩词/半开反向范围/defaults/no-op/链接/空引用/表格/权限/词外锁/非法默认/颜色、DOC-05 缓存编号与评论/控件变换、跨模块原子拒绝、clear 后输入。 |
-| [document-partial-text-formatting.contract.test.mjs](../../packages/office-studio/tests/document-partial-text-formatting.contract.test.mjs) | 局部字体/字号只改请求属性、半开反向/跨段落、坏 patch 原子拒绝、source/链接/空 note 保留及拆分归属、多行输入、权限/锁；field-only 混合值、逐 cache 字体、clear 后 mixed 与可选属性清除、字段首/尾字符继承、导入大字号继承、重复同文/Unicode 原生范围、真实 Facade 一次历史/取消/内部重开。 |
-| [document-input-session.contract.test.mjs](../../packages/office-studio/tests/document-input-session.contract.test.mjs) | 主任务草稿：折叠偏好与内容分离、own undefined/嵌套 metadata getter、连续正文/CJK/索引桥、无效位置/权限/锁、导航/格式/输入取消、clear/undo/redo、Before/提交观察者重入、story 拼接及一次 advance。 |
-| [history-publication.contract.test.mjs](../../packages/office-studio/tests/history-publication.contract.test.mjs) | 主任务草稿：历史应用完成后发布、回调失败保留重试、同 unit 重入拒绝、跨 unit 独立、settled listener 在提交结束后启动下一次编辑；不等于持久版本服务。 |
-| [document-story-formatting.contract.test.mjs](../../packages/office-studio/tests/document-story-formatting.contract.test.mjs) | story UTF-16/字段对象/正文不变、锁与直接 patch/空锁段落边界、DTO cache、逐 run clear 保留链接/空实体、主样式已为默认的 mixed cache、跨行字段命中/尾光标、空段字体、代码局部 clear/输入/Canvas 色。已修正 page 字段，未执行。 |
-| [document-editor-commands.contract.test.mjs](../../packages/office-studio/tests/document-editor-commands.contract.test.mjs) | 公共正文命令/事件、取消/权限/锁、一次历史、undo/redo、save/reopen defaults、no-op 与下一次输入。 |
-| [document-story-api.contract.test.mjs](../../packages/office-studio/tests/document-story-api.contract.test.mjs) | SSR 载入真实 OfficeStudio/FDocument：story/cache clear/edit/history/save/reopen、正文选区不变、取消/权限/代理对/词外锁、直接 patch 锁平移、非活动文档隔离、代码输入重开。内部快照不是 DOCX 验收。 |
-| [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) | 内嵌 HTML 装配真实 TextArea/Workbench：classic/grid 字体/字号连续输入、Canvas 正反拖选/clear/history/内部重开、重开后同范围键入继承清除后的格式；field-only 混合缓存、外部 body/story 选区与清色；DOM composition 单提交、clear 后原范围重建有效会话、Vue 更新前旧 Canvas 模型捕获失败及旧事件阻止；五种宿主取消、公共导航/同位置格式/同 ID 重绑、提交观察者导航/关闭、同文取消恢复重试、canceled undo 保留偏好和来源 unitId。仅验证草稿中的合成事件意图，未运行，不是系统 IME、生产历史接线或 Office 文件验收。 |
-| [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 已有正文 clear、主题/焦点/立即输入/history/reopen、取消保留 pending、权限禁用；含 DOC-05，历史结果不替代本切片。 |
+| [document-clear-formatting.contract.test.js](../../packages/office-studio/tests/document-clear-formatting.contract.test.js) | 正文扩词/半开反向范围/defaults/no-op/链接/空引用/表格/权限/词外锁/非法默认/颜色、DOC-05 缓存编号与评论/控件变换、跨模块原子拒绝、clear 后输入。 |
+| [document-partial-text-formatting.contract.test.js](../../packages/office-studio/tests/document-partial-text-formatting.contract.test.js) | 局部字体/字号只改请求属性、半开反向/跨段落、坏 patch 原子拒绝、source/链接/空 note 保留及拆分归属、多行输入、权限/锁；field-only 混合值、逐 cache 字体、clear 后 mixed 与可选属性清除、字段首/尾字符继承、导入大字号继承、重复同文/Unicode 原生范围、真实 Facade 一次历史/取消/内部重开。 |
+| [document-input-session.contract.test.js](../../packages/office-studio/tests/document-input-session.contract.test.js) | 主任务草稿：折叠偏好与内容分离、own undefined/嵌套 metadata getter、连续正文/CJK/索引桥、无效位置/权限/锁、导航/格式/输入取消、clear/undo/redo、Before/提交观察者重入、story 拼接及一次 advance。 |
+| [history.contract.test.js](../../packages/office-studio/tests/history.contract.test.js) | 主任务草稿：历史应用完成后发布、回调失败保留重试、同 unit 重入拒绝、跨 unit 独立、settled listener 在提交结束后启动下一次编辑；不等于持久版本服务。 |
+| [document-story-formatting.contract.test.js](../../packages/office-studio/tests/document-story-formatting.contract.test.js) | story UTF-16/字段对象/正文不变、锁与直接 patch/空锁段落边界、DTO cache、逐 run clear 保留链接/空实体、主样式已为默认的 mixed cache、跨行字段命中/尾光标、空段字体、代码局部 clear/输入/Canvas 色。已修正 page 字段，未执行。 |
+| [document-editor-commands.contract.test.js](../../packages/office-studio/tests/document-editor-commands.contract.test.js) | 公共正文命令/事件、取消/权限/锁、一次历史、undo/redo、save/reopen defaults、no-op 与下一次输入。 |
+| [document-story-api.contract.test.js](../../packages/office-studio/tests/document-story-api.contract.test.js) | SSR 载入真实 OfficeStudio/FDocument：story/cache clear/edit/history/save/reopen、正文选区不变、取消/权限/代理对/词外锁、直接 patch 锁平移、非活动文档隔离、代码输入重开。内部快照不是 DOCX 验收。 |
+| [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) | 内嵌 HTML 装配真实 TextArea/Workbench：classic/grid 字体/字号连续输入、Canvas 正反拖选/clear/history/内部重开、重开后同范围键入继承清除后的格式；field-only 混合缓存、外部 body/story 选区与清色；DOM composition 单提交、clear 后原范围重建有效会话、Vue 更新前旧 Canvas 模型捕获失败及旧事件阻止；五种宿主取消、公共导航/同位置格式/同 ID 重绑、提交观察者导航/关闭、同文取消恢复重试、canceled undo 保留偏好和来源 unitId。仅验证草稿中的合成事件意图，未运行，不是系统 IME、生产历史接线或 Office 文件验收。 |
+| [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 已有正文 clear、主题/焦点/立即输入/history/reopen、取消保留 pending、权限禁用；含 DOC-05，历史结果不替代本切片。 |
 | [docx_source_story_tests.rs](../../crates/office-writer/src/docx_source_story_tests.rs) | story/编号共享 remap/依赖、strict/alternate prefix/theme、overlay/clear、paragraph mark、同名 extension prefix、tabs/borders 合并、坏 source/resourceErrors、合法缺少 styles、numPr 拒绝。小主题夹具只测 registry，不是完整 Office 样本。 |
 | [document_story_roundtrip_tests.rs](../../crates/office-parser/src/document_story_roundtrip_tests.rs) | 主任务合成真实 ZIP parts：A😀 word + 换行 Tail、offset=3 DATE、Georgia 18 红色和 Aptos 12 蓝色链接 cache、高级 rPr/pPr/主题/Tail 锁；两次其他文字编辑/导出/parser 重读；clear 后两次保存保留缓存链接，拒绝 cache 不一致/声明 styles 丢失。新增 `cleared_field_cache_retains_later_mixed_local_edits_and_links_on_two_docx_saves`：DATE 的 `2026/` + `11/22` cache 清除后再改 17/9pt、bold/italic、yellow 高亮和链接，经过两次本项目 native DOCX 写出/parser 重开。helper 构造领域协议，**未执行、未调用 TS normalizer/WASM 或独立 Office**，不是全浏览器转换链。 |
 | `document_default_style.rs`、`docx_default_style.rs`、`document_format_sidecar.rs` | 默认继承/主题/缺省差异、非法资源/颜色/布尔值、高亮 XML、nil shading Unicode 范围。 |
@@ -173,7 +173,7 @@ Vue 尚未把更新模型传给 Canvas 时，旧模型捕获不能重建公共�
 | [docx_legacy_source_tests.rs](../../crates/office-writer/src/docx_legacy_source_tests.rs) | 当前来源与历史合并及诊断迁移、当前 ODT 不注入 Word 缺省、历史 ODT 不阻止 Word 样式继承/冲突 remap、非法来源在返回 DOCX 字节前拒绝。复用 DOC-05 registry，未重做编号。 |
 | [document_legacy_source_sidecar_tests.rs](../../crates/office-parser/src/document_legacy_source_sidecar_tests.rs) | 专用 part/关系/内容类型、当前 Word defaults 与历史诊断隔离、无 sidecar 的旧 DOCX、声明资源缺失/错误类型/外部或越界路径/重复关系/命名空间属性冒充/多 part/坏或超预算 JSON 的拒绝，以及 URI 解码边界。 |
 | [document_legacy_source_roundtrip_tests.rs](../../crates/office-parser/src/document_legacy_source_roundtrip_tests.rs) | 原 CFB DOC/ODT ZIP 草稿经本项目 native writer 两次 DOCX 导出/parser 重开，核对原 binary hex、含未知 ODF 扩展的 XML、历史去重、当前 Word 来源与默认字号、正文文本。helper 构造领域 DTO，**未调用 TS normalizer，也没有真实 Office 程序或 WASM 链路结果**。 |
-| [document-legacy-source.contract.test.mjs](../../packages/office-studio/tests/document-legacy-source.contract.test.mjs) | DOC/ODT DTO 归一化→真实 OfficeStudio/FDocument 公共 clear→no-op/一次历史/undo/redo→内部 save/reopen→下一次输入，原资源不变；DOCX 原生 defaults 与历史诊断隔离；来源形状、UTF-8/u32 与整体预算拒绝。SSR 与内部快照不能替代 Office 文件或浏览器验收。 |
+| [document-legacy-source.contract.test.js](../../packages/office-studio/tests/document-legacy-source.contract.test.js) | DOC/ODT DTO 归一化→真实 OfficeStudio/FDocument 公共 clear→no-op/一次历史/undo/redo→内部 save/reopen→下一次输入，原资源不变；DOCX 原生 defaults 与历史诊断隔离；来源形状、UTF-8/u32 与整体预算拒绝。SSR 与内部快照不能替代 Office 文件或浏览器验收。 |
 | [document-numbering-roundtrip.spec.ts](../../tests/browser/document-numbering-roundtrip.spec.ts)、[配置](../../tests/browser/document-numbering-roundtrip.playwright.config.ts) | 既有生产预览/真实 writer WASM/上传/clear/history/两次下载/独立 parser Worker 重读/重导入草稿，本轮未执行。本项目另一个 Worker 不等于独立 Office 程序。 |
 
 当前所有结果均为**未运行**。恢复运行验证后须分别完成类型、前端、原生 Rust/WASM、文件、浏览器、系统 IME 和性能检查，记录通过/失败、环境、样本 hash、诊断与未覆盖场景，再更新验收。测试通过也不代表整个功能目录已经覆盖。
@@ -251,8 +251,8 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 | 本批浏览器草稿 | 计划用例及断言意图 | 本批结果 |
 | --- | --- | --- |
-| [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 正文 2 例：classic 明色、grid 暗色；组字时所有字符按钮、字体/字号、两个颜色主按钮及菜单箭头、clear 禁用；用真实 Ribbon 组件事件发送延迟格式/clear，模型、历史及 `CommandExecuted` 不变；中文提交一次，之后下标、clear 各一次且恢复输入焦点 | 未运行 |
-| [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) | flat/rich header × classic 明色/grid 暗色，共 4 例；flat 保留 UTF-16 字段对象并替换文字，rich 检查实际 `{ kind: 'story', sectionId: 'first', story: 'header' }` 宿主；同样检查禁用、延迟回调、单次提交、格式/clear 恢复、正文不变与宿主焦点 | 未运行 |
+| [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 正文 2 例：classic 明色、grid 暗色；组字时所有字符按钮、字体/字号、两个颜色主按钮及菜单箭头、clear 禁用；用真实 Ribbon 组件事件发送延迟格式/clear，模型、历史及 `CommandExecuted` 不变；中文提交一次，之后下标、clear 各一次且恢复输入焦点 | 未运行 |
+| [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) | flat/rich header × classic 明色/grid 暗色，共 4 例；flat 保留 UTF-16 字段对象并替换文字，rich 检查实际 `{ kind: 'story', sectionId: 'first', story: 'header' }` 宿主；同样检查禁用、延迟回调、单次提交、格式/clear 恢复、正文不变与宿主焦点 | 未运行 |
 
 本批共 **6 个计划用例、0 个运行结果**。表格和代码块的输入来源已静态追到同一正文 TextArea，但本批未新增这两类宿主的专用浏览器用例；不能据此声称六种 story、全部容器或代码格式权限已经覆盖。沿用既有 `antdv-next` 控件与统一 ConfigProvider，没有新增 UI；主题、焦点、真实 Windows IME、WebGPU/Canvas2D、保存/重开、独立 Office 样本和性能均未新增运行验收。第一批富 story 导航证据仍见 [DOC-03 的独立记录](DOC-03-header-footer-ribbon-sizing.md#rich-story-navigation)，不能与本批 6 例混计。
 
@@ -278,7 +278,7 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 本批没有新增 UI，继续使用统一 ConfigProvider 与 `antdv-next` TextArea。图片选区排除已静态核对，尚无本批专用 drawing 浏览器用例；真实 Windows/Mac 快捷键、系统 IME、全部容器与六种 story、主题焦点、独立 Office、WebGPU/Canvas2D 及性能仍未验收。本批两份 Vue SFC / TypeScript AST、两个 `.mjs` 及内嵌 module 语法、两个草稿各 11 项本地 import、DOC-02 / DOC-03 本地与固定版源链接及显式锚点、六个归属文件的限定 `git diff --check` 均通过；仅执行静态检查，测试、类型、构建和浏览器继续后置。
 
-本节提示元数据续补：[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的 `verticalFormat` 原先没有 `shortcut`，现按同一固定绑定登记下标 `Ctrl+,`、上标 `Ctrl+.`，无 Shift。[document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) 在既有真实 Ribbon/命令用例增加两条对应断言，未新增用例、未运行。入口 ID、布局、激活/禁用判断、patch、模型和命令均沿用既有实现。
+本节提示元数据续补：[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的 `verticalFormat` 原先没有 `shortcut`，现按同一固定绑定登记下标 `Ctrl+,`、上标 `Ctrl+.`，无 Shift。[document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 在既有真实 Ribbon/命令用例增加两条对应断言，未新增用例、未运行。入口 ID、布局、激活/禁用判断、patch、模型和命令均沿用既有实现。
 
 [ShortcutPanel.vue](../../packages/office-studio/src/platform/ribbon/ShortcutPanel.vue) 从可见 Ribbon 项的 `shortcut` 生成面板列表，并在 Mac 显示时将 `Ctrl+` 替换为 `⌘+`；[ribbon-command-menu.ts](../../packages/office-studio/src/platform/ribbon/ribbon-command-menu.ts) 也读取该元数据绘制菜单项快捷键。后者是通用消费者，本批上下标仍为既有根按钮，不据此声明新增菜单入口。[RibbonItem.vue](../../packages/office-studio/src/platform/ribbon/RibbonItem.vue) 的 Tooltip 只读 `tooltip/title`，不会自动追加 `shortcut`；本次只补既有元数据及面板提示接线，不声称悬浮 Tooltip 已新增快捷键。共享 Ribbon 组件未修改；面板实际显示、Mac 文案与焦点行为仍未运行验收。
 
@@ -315,9 +315,9 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 | 本批草稿 | 新用例数量与断言意图 | 运行结果 |
 | --- | --- | --- |
-| [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 2 例：classic 明色/grid 暗色；两段正文的删除线开关、四种对齐、重复对齐幂等、有序/无序列表开关与共享序列、10 次内容历史及 undo/redo、无 Shift/Alt/失焦阻止、权限变化、内部 JSON 重开和字体正文保留 | 0 |
-| [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) | 4 例：flat/rich header × 两种布局主题；初始 flat/rich 输入守卫、Ctrl/Meta 操作、首次段落命令宿主转换、后续正文桥、单段列表/对齐、10 次历史及 undo/redo、字段与未选段落/正文/footer 保留、权限变化、公共内部 save/reopen | 0 |
-| [document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) | 既有真实 Ribbon/菜单/命令用例内补 7 组快捷键及命令映射断言，新增用例 0 | 0 |
+| [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 2 例：classic 明色/grid 暗色；两段正文的删除线开关、四种对齐、重复对齐幂等、有序/无序列表开关与共享序列、10 次内容历史及 undo/redo、无 Shift/Alt/失焦阻止、权限变化、内部 JSON 重开和字体正文保留 | 0 |
+| [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) | 4 例：flat/rich header × 两种布局主题；初始 flat/rich 输入守卫、Ctrl/Meta 操作、首次段落命令宿主转换、后续正文桥、单段列表/对齐、10 次历史及 undo/redo、字段与未选段落/正文/footer 保留、权限变化、公共内部 save/reopen | 0 |
+| [document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) | 既有真实 Ribbon/菜单/命令用例内补 7 组快捷键及命令映射断言，新增用例 0 | 0 |
 
 前述 **6 个 composition 草稿**追加全部 7 条 Ctrl/Meta+Shift 组合、对齐/列表根控件禁用及真实 Ribbon 组件的延迟段落、列表和 preset 回调阻止，不另增加用例数。本批新增 **6 个浏览器计划用例**；2026-11-27 续核累计 **20 个浏览器计划用例、0 个运行结果**，包括此前 2 个 rich story 导航、6 个组字和 6 个上下标用例。快照重开不等于 Office 文件验收。表格/代码块与其他 story、专用 drawing 排除、真实 Windows/Mac 键盘与系统 IME、主题焦点、WebGPU/Canvas2D、独立 Office 文件和性能仍未验收。
 
@@ -367,7 +367,7 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 | 来源协议：拟新增 `crates/office-io-common/src/document_alignment_source.rs`，在 [lib.rs](../../crates/office-io-common/src/lib.rs) 注册；共享版本化对齐 payload、段落绑定及预算 | 60–100 |
 | 合计 | 23 个生产文件（22 个既有文件，包含 `lib.rs` 注册；1 个新来源 codec），约 345–580 行；新增模型取值、命令参数和 Office 来源协议，属于需确认的较大改动 |
 
-确认后所需草稿至少覆盖：直接/继承/0 的公共 body 往返、命名样式和默认为 center/right 时显式 0 的覆盖、四种同值 toggle 与混合范围、半开/表格/锁原子拒绝、Facade 同值 set 幂等、直接菜单状态、布局定位、撤销重做及 body/flat/rich story 内部保存重开。复用已有 [设置契约](../../packages/office-studio/tests/document-settings.contract.test.mjs)、[段落设置状态契约](../../packages/office-studio/tests/document-paragraph-settings-state.contract.test.mjs)、[工具栏契约](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs)、[布局契约](../../packages/office-studio/tests/document-paragraph-layout.contract.test.mjs)、[Facade 契约](../../packages/office-studio/tests/document-facade.contract.test.mjs)、两份 Home/story 浏览器草稿及 [Rust 文件往返草稿](../../crates/office-parser/src/document_format_roundtrip_tests.rs) / [story 来源草稿](../../crates/office-writer/src/docx_source_story_tests.rs)，预计增改约 220–360 行，不新增空测试。现有重复 justify 幂等断言和 10 次历史预期必须同步修订；该次操作变成真实 mutation 后预计增加一次历史，最终状态和计数仍需实际验证。
+确认后所需草稿至少覆盖：直接/继承/0 的公共 body 往返、命名样式和默认为 center/right 时显式 0 的覆盖、四种同值 toggle 与混合范围、半开/表格/锁原子拒绝、Facade 同值 set 幂等、直接菜单状态、布局定位、撤销重做及 body/flat/rich story 内部保存重开。复用已有 [设置契约](../../packages/office-studio/tests/document-settings.contract.test.js)、[段落设置状态契约](../../packages/office-studio/tests/document-paragraph-settings-state.contract.test.js)、[工具栏契约](../../packages/office-studio/tests/document-toolbar-state.contract.test.js)、[布局契约](../../packages/office-studio/tests/document-paragraph-layout.contract.test.js)、[Facade 契约](../../packages/office-studio/tests/document-facade.contract.test.js)、两份 Home/story 浏览器草稿及 [Rust 文件往返草稿](../../crates/office-parser/src/document_format_roundtrip_tests.rs) / [story 来源草稿](../../crates/office-writer/src/docx_source_story_tests.rs)，预计增改约 220–360 行，不新增空测试。现有重复 justify 幂等断言和 10 次历史预期必须同步修订；该次操作变成真实 mutation 后预计增加一次历史，最终状态和计数仍需实际验证。
 
 本方案使用现有同步模型/命令与段落布局计算域，未涉及新增 Worker/WASM 热路径。实施后的类型、前端/Rust/WASM、浏览器、Office 样本、主题/焦点/IME 和大样本性能验证继续按项目标准执行；本阶段未运行，不据此声明功能覆盖或性能达标。
 
@@ -395,8 +395,8 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 | 既有草稿文件 | 本批新增/续补内容 | 运行结果 |
 | --- | --- | --- |
-| [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) | 新增 4 例：flat/rich header × classic 明色/grid 暗色；正文列表/页眉普通及正文普通/页眉编号两种相反上下文、真实 InputNumber/六卡、重新编号、继续前一编号、一次历史及 undo/redo、宿主与正文/footer 保留、有效编号段落上的延迟 composition 回调、公共内部 save/reopen | 0 |
-| 同一 story 草稿及 [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 原有 6 个 body/flat/rich composition 用例追加两条真实 Ribbon 编号回调，验证没有内容、历史或命令事件变化；不另增加用例数 | 0 |
+| [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) | 新增 4 例：flat/rich header × classic 明色/grid 暗色；正文列表/页眉普通及正文普通/页眉编号两种相反上下文、真实 InputNumber/六卡、重新编号、继续前一编号、一次历史及 undo/redo、宿主与正文/footer 保留、有效编号段落上的延迟 composition 回调、公共内部 save/reopen | 0 |
+| 同一 story 草稿及 [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 原有 6 个 body/flat/rich composition 用例追加两条真实 Ribbon 编号回调，验证没有内容、历史或命令事件变化；不另增加用例数 | 0 |
 
 本批新增 4 个浏览器计划用例；2026-11-27 续核累计 **24 个浏览器计划用例、0 个运行结果**。新 fixture 通过已有 `projectDocumentStoryBlocks` 生成真实 flat/rich 内容及保留的编号来源，复用 OfficeStudio/FDocument，没有 Mock 编号实现。此处保存/重开是内部模型验收草稿，不是 DOCX 或独立 Office 文件验证。其他 story、表格/代码块、全部混合预设及导入列表菜单状态、失活回调、真实系统 IME、主题焦点、WebGPU/Canvas2D 和大样本性能继续保留未验收。
 
@@ -429,8 +429,8 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 | 既有草稿 | 本批内容 | 运行结果 |
 | --- | --- | --- |
-| [document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) | 新增 4 例：flat/rich header × classic 明色/grid 暗色；正文已到缩进上限、页眉仍可增减的相反上下文，真实缩进按钮、fixed 24px 状态转 auto 1.5、段前/后真实菜单、每次内容历史、undo/redo、活动 host、正文/footer/其他段保留、有效目标上的延迟 composition 回调、内部 save/reopen | 0 |
-| 同一 story 草稿及 [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) | 原有 6 个 body/flat/rich composition 用例追加缩进 ±1、行距/段距延迟回调及四根控件禁用断言；不另增用例数。Home 草稿的既有入口查找补齐 grid 与共享溢出选择器 | 0 |
+| [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) | 新增 4 例：flat/rich header × classic 明色/grid 暗色；正文已到缩进上限、页眉仍可增减的相反上下文，真实缩进按钮、fixed 24px 状态转 auto 1.5、段前/后真实菜单、每次内容历史、undo/redo、活动 host、正文/footer/其他段保留、有效目标上的延迟 composition 回调、内部 save/reopen | 0 |
+| 同一 story 草稿及 [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) | 原有 6 个 body/flat/rich composition 用例追加缩进 ±1、行距/段距延迟回调及四根控件禁用断言；不另增用例数。Home 草稿的既有入口查找补齐 grid 与共享溢出选择器 | 0 |
 
 本批新增 4 个浏览器计划用例；2026-11-27 续核累计 **28 个浏览器计划用例、0 个运行结果**。草稿直接复用真实 Workbench、`antdv-next` 的 Button/Select/Menu/TextArea、OfficeStudio/FDocument 和 story 投影，没有 Mock 格式实现。生产未新增可替换控件、原生输入桥或样式；统一主题路径保留。正文/页脚及其他 story 的完整交互、全部锁/权限与范围组合、真实系统 IME、主题与焦点、独立 Office 文件、WebGPU/Canvas2D 及性能/内存继续未验收。
 
@@ -450,7 +450,7 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 生产修改两处表达式，净增 1 行；继续使用原 FDocument/Studio 输入会话、权限、内容命令、一次历史和保存路径。API、命令参数、DTO、模型、Office 写出及 Worker/WASM 协议变更均为 0；没有新增可替换控件或原生输入桥，统一 ConfigProvider 与 antdv-next 的 Button、Select/Input、Canvas TextArea 沿用既有主题路径。
 
-[document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 的既有真实 Workbench/FDocument 夹具增加 KeepAlive 隐藏/恢复；一个 test.each 声明提供 light/classic 和 dark/grid 两例。草稿核对 10 个真实 Ribbon 状态和 12 个 Ant 输入/按钮，失活时检查全部禁用并发送 10 种合法字符回调，要求模型、历史与命令事件不变；恢复后在重新 focus/selection 前检查全部启用，再通过真实字号输入提交一次内容历史，执行 undo/redo 与内部 JSON 模型重开。该重开沿用原夹具 replaceFixtureModel，不将领域快照宣称为公开 FDocument.save 数据或 Office 文件验证。
+[document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) 的既有真实 Workbench/FDocument 夹具增加 KeepAlive 隐藏/恢复；一个 test.each 声明提供 light/classic 和 dark/grid 两例。草稿核对 10 个真实 Ribbon 状态和 12 个 Ant 输入/按钮，失活时检查全部禁用并发送 10 种合法字符回调，要求模型、历史与命令事件不变；恢复后在重新 focus/selection 前检查全部启用，再通过真实字号输入提交一次内容历史，执行 undo/redo 与内部 JSON 模型重开。该重开沿用原夹具 replaceFixtureModel，不将领域快照宣称为公开 FDocument.save 数据或 Office 文件验证。
 
 该 Home 浏览器文件当前有 29 处 test 声明、37 个计划案例：21 个普通案例、4 处 test.each 展开 8 例、4 处数据 for-of 展开 8 例。本批新增 1 处声明、2 例，文件总数与前述跨 Home/story 的续核累计分别记录，运行结果均为 0。限定静态检查通过：三个脚本（Vue、浏览器草稿及解码后的内嵌夹具）、一个模板及三文件 diff；没有执行产品模块或启动 fixture。
 
@@ -468,9 +468,9 @@ sidecar 保存原始样式资源快照；编辑后的当前 DOCX 内容由领域
 
 [document-toolbar-state.ts](../../packages/office-studio/src/components/document/document-toolbar-state.ts) 此前用 undefined 同时表示不同预设和缺少已识别预设；[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 随后回退 blockStyle，导致普通编号/无序段的混合预设被误亮。本批新增可选的 UI 状态字段 listPresetMixed，通过已有 blockListPreset 的实际结果计算，并复用于 listPreset 汇总；仅在明确混合时阻止这两个根的 activated 回退。无列表状态、旧编号默认预设、调用方未传该字段、清单及所有 disabled、弹层 capability 保持原行为。生产仅改这两个文件；公开 API、领域模型、命令参数、保存、Office/Worker/WASM 协议增量均为 0，内部工具栏状态新增一个可选字段。
 
-[document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) 增加三个参数案例（有序、无序、编号标题）和一个旧编号案例。草稿通过真实命令建立不同预设，检查反向选区、结束于下一段 offset 0 的排除、三根状态与无选中卡，并在真实模型副本上确认混合主按钮仍整体移除列表；通过真实 Ribbon adapter / command 统一预设、恢复激活再移除列表，保持标题身份与正文。旧编号无直接 list 记录时仍使用默认 ORDER_LIST。
+[document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 增加三个参数案例（有序、无序、编号标题）和一个旧编号案例。草稿通过真实命令建立不同预设，检查反向选区、结束于下一段 offset 0 的排除、三根状态与无选中卡，并在真实模型副本上确认混合主按钮仍整体移除列表；通过真实 Ribbon adapter / command 统一预设、恢复激活再移除列表，保持标题身份与正文。旧编号无直接 list 记录时仍使用默认 ORDER_LIST。
 
-[document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 增加 light/classic、dark/grid × 有序/无序四例，装配现有 Workbench、OfficeStudio/FDocument 和 antdv-next。草稿检查主按钮 aria-pressed 与六卡状态、菜单打开不修改模型/历史/事件；真实选卡统一预设、一次历史、undo/redo、内部 JSON 模型重开及主按钮移除列表，保留段落/run ID 和文字。没有新建夹具文件、Mock、原生控件或样式，继续使用统一 ConfigProvider；可替换输入仍沿用 Ant Button、Form、InputNumber 和 Canvas TextArea。
+[document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) 增加 light/classic、dark/grid × 有序/无序四例，装配现有 Workbench、OfficeStudio/FDocument 和 antdv-next。草稿检查主按钮 aria-pressed 与六卡状态、菜单打开不修改模型/历史/事件；真实选卡统一预设、一次历史、undo/redo、内部 JSON 模型重开及主按钮移除列表，保留段落/run ID 和文字。没有新建夹具文件、Mock、原生控件或样式，继续使用统一 ConfigProvider；可替换输入仍沿用 Ant Button、Form、InputNumber 和 Canvas TextArea。
 
 第 15 节的 Home 文件 29 声明/37 计划案例及续核累计 30 属上一批快照；本批另增四个浏览器计划案例、四个契约计划案例。Home 文件当前 30 处声明、41 个计划案例（21 普通、5 处 test.each 展开 12 例、4 处 for-of 展开 8 例）；toolbar-state 契约文件当前 19 处声明、21 个计划案例（18 普通、1 处 test.each 展开 3 例）。2026-11-27 浏览器续核累计为 34 例，所有运行结果为 0。静态语法/引用/diff 由主线统一收尾。本次没有补足全部自定义 Office 编号定义之间的状态区分、完整 story/表格、全部锁/权限/范围、原生 IME、主题/焦点、浏览器/Office 文件或性能验收；完整字符 Picker 与段落继承方案仍待确认，本批未实施。
 

@@ -34,8 +34,8 @@
 
 | 文件 | 静态数量 | 计划覆盖 |
 | --- | --- | --- |
-| [sheet-public-axis.contract.test.mjs](../../packages/office-studio/tests/sheet-public-axis.contract.test.mjs) | 14（11 纯契约 + 3 Facade） | 手动/自动/fallback/默认、隐藏与零尺寸、来源隔离、span 合并、本地覆盖、非法输入原子拒绝、结构来源坐标、view/快照重开、命令历史和保护。 |
-| [sheet-public-axis.browser.test.mjs](../../packages/office-studio/tests/sheet-public-axis.browser.test.mjs) | 3 | 实际 Canvas 输入边界/字体、导航跳过隐藏/零宽、尺寸历史/重开/明暗主题/输入提交。 |
+| [sheet-public-axis.contract.test.js](../../packages/office-studio/tests/sheet-public-axis.contract.test.js) | 14（11 纯契约 + 3 Facade） | 手动/自动/fallback/默认、隐藏与零尺寸、来源隔离、span 合并、本地覆盖、非法输入原子拒绝、结构来源坐标、view/快照重开、命令历史和保护。 |
+| [sheet-public-axis.browser.test.js](../../packages/office-studio/tests/sheet-public-axis.browser.test.js) | 3 | 实际 Canvas 输入边界/字体、导航跳过隐藏/零宽、尺寸历史/重开/明暗主题/输入提交。 |
 
 合计 **17 个用例草稿，全部未运行**。复用[默认样式 fixture](../../packages/office-studio/tests/fixtures/sheet-default-style.html)；没有启动 Vite 或浏览器。Facade undo 草稿比较真实 sheets 内容，保存状态标记与轴内容分别处理。
 

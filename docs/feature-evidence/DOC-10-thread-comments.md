@@ -23,7 +23,7 @@ Implementation checkpoint: 2026-11-21
 
 ## Validation
 
-- `node --experimental-strip-types --test packages/office-studio/tests/document-thread-comments.contract.test.mjs` passed.
-- `node --experimental-strip-types --test packages/office-studio/tests/document-thread-comments-import.contract.test.mjs` passed.
+- `node --experimental-strip-types --test packages/office-studio/tests/document-thread-comments.contract.test.js` passed.
+- `node --experimental-strip-types --test packages/office-studio/tests/document-thread-comments-import.contract.test.js` passed.
 - `cargo test --manifest-path crates/office-parser/Cargo.toml docx_comment_threads_and_range_anchors_roundtrip_through_the_writer` passed.
 - `pnpm.cmd --filter @office-studio/office-studio check:types` passed after the parser import adjustments. A later workspace-level run reported unused identifiers in concurrently edited `DocumentWorkbench.vue` and `ExcelWorkbench.vue`.

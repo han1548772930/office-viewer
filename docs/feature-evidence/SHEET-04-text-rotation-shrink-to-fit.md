@@ -19,13 +19,13 @@
 
 ## 当前待统一验证
 
-本批未运行测试、类型检查、前端或 Rust/WASM 构建，未执行浏览器、真实 Office 文件或性能测量。新增 / 更新用例包括 `sheet-cell-text-layout.contract.test.mjs`、`sheet-layout-format.contract.test.mjs`、`sheet-cell-edit-input.contract.test.mjs`、`sheet-cell-layout.browser.test.mjs`、`rendering/spreadsheet-editor-layout.test.mjs` 和 `sheet-rotation-shrink.contract.test.mjs`。用例存在不表示测试通过或行为已验收。
+本批未运行测试、类型检查、前端或 Rust/WASM 构建，未执行浏览器、真实 Office 文件或性能测量。新增 / 更新用例包括 `sheet-cell-text-layout.contract.test.js`、`sheet-layout-format.contract.test.js`、`sheet-cell-edit-session.contract.test.js`、`sheet-cell-layout.browser.test.js`、`rendering/spreadsheet-editor-layout.test.js` 和 `sheet-rotation-shrink.contract.test.js`。用例存在不表示测试通过或行为已验收。
 
 ## 早期实现的历史验证
 
 以下是本次统一文字布局及输入桥改写前留下的记录，仅说明当时的版本。旧 `maxWidth` 和截图用例结果不能作为当前字号缩小、多行旋转、溢出和 TextArea 实现的验证。
 
-- `node --experimental-strip-types --test packages/office-studio/tests/sheet-rotation-shrink.contract.test.mjs`：6/6 通过，覆盖菜单命令、混合旋转状态、wrap/shrink 互斥、scene 文本命令、选区高亮、竖排字素、parser DTO 归一与 model/view 往返、Canvas2D 旋转和宽度约束调用。
+- `node --experimental-strip-types --test packages/office-studio/tests/sheet-rotation-shrink.contract.test.js`：6/6 通过，覆盖菜单命令、混合旋转状态、wrap/shrink 互斥、scene 文本命令、选区高亮、竖排字素、parser DTO 归一与 model/view 往返、Canvas2D 旋转和宽度约束调用。
 - `cargo test --manifest-path crates/office-parser/Cargo.toml maps_the_ooxml_vertical_text_sentinel`：1/1 通过。
 - `cargo test --manifest-path crates/office-writer/Cargo.toml vertical_text_uses_the_ooxml_255_rotation_sentinel`：1/1 通过，检查输出 `styles.xml` 中的 `textRotation="255"`。
 - `pnpm.cmd exec vue-tsc -b`：通过。
@@ -63,7 +63,7 @@
 
 保留差异：显式 API 范围省略 primary / value 时，本地按目标末段起点翻转；固定命令即使带 range 也读取当前选区 primary。本地避免借用其他表的活动主格。固定 API 的分布对齐与全部自动行高 interceptor 不在本次主格和显隐修复中验收。
 
-[sheet-layout-format.contract.test.mjs](../../packages/office-studio/tests/sheet-layout-format.contract.test.mjs) 新增 3 个真实 model / view 契约草稿：实际 primary 与末段缺省值、继承主格和稀疏范围、非法主格的事务原子性；扩展既有 Studio / Facade 用例覆盖实际选区、显式范围、显式 primary、撤销重做及内部保存重开。主线在 [sheet-cell-layout.browser.test.mjs](../../packages/office-studio/tests/sheet-cell-layout.browser.test.mjs) 补真实工作台的 primary / 状态草稿。全部测试、类型、构建、Rust/WASM、浏览器、主题 / 焦点 / IME 与文件样本验证继续后置，本次仍未验收。
+[sheet-layout-format.contract.test.js](../../packages/office-studio/tests/sheet-layout-format.contract.test.js) 新增 3 个真实 model / view 契约草稿：实际 primary 与末段缺省值、继承主格和稀疏范围、非法主格的事务原子性；扩展既有 Studio / Facade 用例覆盖实际选区、显式范围、显式 primary、撤销重做及内部保存重开。主线在 [sheet-cell-layout.browser.test.js](../../packages/office-studio/tests/sheet-cell-layout.browser.test.js) 补真实工作台的 primary / 状态草稿。全部测试、类型、构建、Rust/WASM、浏览器、主题 / 焦点 / IME 与文件样本验证继续后置，本次仍未验收。
 
 <a id="layout-input-session-review"></a>
 
@@ -77,8 +77,8 @@
 
 绘图显隐已由前批实现，本批仅回读：水平、垂直、换行、文字方向和合并根在普通绘图焦点下隐藏，shrink 根保留 Sheets 显隐并由能力禁用，与固定 factory 一致。原主格有效样式读回、wrap/shrink 互斥、角度/竖排、筛选行处理、选区权限、内容历史与内部保存契约保留。本组仍为常驻根 6、子项 19，More 为同一集合的投影；没有新增插件或上下文根。分布对齐、全部自动行高与旧证据中的其他缺口没有据此验收。
 
-[原旋转/缩小合同草稿](../../packages/office-studio/tests/sheet-rotation-shrink.contract.test.mjs) 新增 1 声明/1 计划，当前 7 声明/7 计划；核对可选能力、字体/工作表权限、六根/十九子项的位置与 invocation、禁用期间主格激活态、字体独立性及原绘图显隐。原 shrink 用例的两处 `params: true/false` 预期改为真实 `params: undefined`：固定 `set-style.command.ts:579` 的 `SetShrinkToFitCommand` 在省略 value 时读取实际 primary，本地前批已移除 Ribbon 显式值，仍由共享命令翻转；本批只纠正旧草稿，不更改该实现或早期历史运行记录。
+[原旋转/缩小合同草稿](../../packages/office-studio/tests/sheet-rotation-shrink.contract.test.js) 新增 1 声明/1 计划，当前 7 声明/7 计划；核对可选能力、字体/工作表权限、六根/十九子项的位置与 invocation、禁用期间主格激活态、字体独立性及原绘图显隐。原 shrink 用例的两处 `params: true/false` 预期改为真实 `params: undefined`：固定 `set-style.command.ts:579` 的 `SetShrinkToFitCommand` 在省略 value 时读取实际 primary，本地前批已移除 Ribbon 显式值，仍由共享命令翻转；本批只纠正旧草稿，不更改该实现或早期历史运行记录。
 
-[原单格布局浏览器草稿](../../packages/office-studio/tests/sheet-cell-layout.browser.test.mjs) 新增 1 声明，按 cell/formula × classic/grid 展开 4 个计划用例；原 12 声明/16 计划更新为 13 声明/20 计划。夹具只补真实 revision/成功命令观察，仍使用原 Studio、Facade、Canvas2D 与 ConfigProvider。普通输入、合成 composition 和明转暗期间核对五根禁用、十二个合法参数的迟到 execute 不提交草稿、不改模型/revision/历史/成功命令；组字结束但仍编辑则继续禁用。Escape 后从真实菜单应用竖排，保留原值/公式/字体及邻格，覆盖一次格式历史、撤销重做和内部 JSON 重开。公式样本通过现有 `FRange.setFormula` 创建，未新增产品测试接口。
+[原单格布局浏览器草稿](../../packages/office-studio/tests/sheet-cell-layout.browser.test.js) 新增 1 声明，按 cell/formula × classic/grid 展开 4 个计划用例；原 12 声明/16 计划更新为 13 声明/20 计划。夹具只补真实 revision/成功命令观察，仍使用原 Studio、Facade、Canvas2D 与 ConfigProvider。普通输入、合成 composition 和明转暗期间核对五根禁用、十二个合法参数的迟到 execute 不提交草稿、不改模型/revision/历史/成功命令；组字结束但仍编辑则继续禁用。Escape 后从真实菜单应用竖排，保留原值/公式/字体及邻格，覆盖一次格式历史、撤销重做和内部 JSON 重开。公式样本通过现有 `FRange.setFormula` 创建，未新增产品测试接口。
 
 本批只读实际源码/diff、写原草稿并核对声明数量；测试、类型、构建、dev/浏览器、Rust/WASM、Office 样本和基准均未执行，运行数为 0。所有功能状态继续未验收。绘图显隐仅有 schema 草稿；原生 Windows IME、主题/焦点、独立 view 输入集成、两渲染后端、复杂 Office 样本和真实性能仍需统一验证。

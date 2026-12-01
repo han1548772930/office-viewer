@@ -71,10 +71,10 @@
 
 | 文件 | 场景数 | 验证意图 | 本批运行 |
 | --- | ---: | --- | --- |
-| [chart-object-clipboard.contract.test.mjs](../../packages/office-studio/tests/chart-object-clipboard.contract.test.mjs) | 10 | 作者 / 图片脱离引用、同工作簿跨表绑定、篡改 / 旧源 / ID / 位置拒绝、资源引用、双格式来源、权限 / 主图、目标别名 / session、ticket、IME / 快捷键、DTO 预算 | 未运行 |
-| [chart-image-export.contract.test.mjs](../../packages/office-studio/tests/chart-image-export.contract.test.mjs) | 7 | 实际源身份与一次 snapshot 调用、预算 / preflight、借用所有权、abort / late callback、失败 / 旧作者、超时、anchor / URL 释放 | 未运行；mock 编码不是 PNG 样本验收 |
-| [chart-object-commands.contract.test.mjs](../../packages/office-studio/tests/chart-object-commands.contract.test.mjs) | 9 | Facade / 命令复制粘贴历史与 JSON、跨表 / 跨簿边界、事件 / 权限、veto / 旧目标、同步拒绝、主图、route 转发 / 无效组合（P17 改写原预期）、迟到复制 / 关闭、真实资源引用历史管线 | 未运行；资源 / 数值 fixture 不替代 Worker 或图片验收 |
-| [chart-object-actions.browser.test.mjs](../../packages/office-studio/tests/chart-object-actions.browser.test.mjs) + [真实工作台 fixture](../../packages/office-studio/tests/fixtures/chart-object-actions.html) | 8 | ExcelWorkbench / Ant / ECharts / Canvas2D 的菜单、Drawer 编辑、剪贴板 / grid paste、真实 PNG 下载及解码像素对照、删除历史、主题 / 主图 / 焦点、迟到 callback 与重开会话不夺焦点、IME 与外部文本边界 | 未运行 |
+| [chart-object-clipboard.contract.test.js](../../packages/office-studio/tests/chart-object-clipboard.contract.test.js) | 10 | 作者 / 图片脱离引用、同工作簿跨表绑定、篡改 / 旧源 / ID / 位置拒绝、资源引用、双格式来源、权限 / 主图、目标别名 / session、ticket、IME / 快捷键、DTO 预算 | 未运行 |
+| [chart-image-export.contract.test.js](../../packages/office-studio/tests/chart-image-export.contract.test.js) | 7 | 实际源身份与一次 snapshot 调用、预算 / preflight、借用所有权、abort / late callback、失败 / 旧作者、超时、anchor / URL 释放 | 未运行；mock 编码不是 PNG 样本验收 |
+| [chart-object-commands.contract.test.js](../../packages/office-studio/tests/chart-object-commands.contract.test.js) | 9 | Facade / 命令复制粘贴历史与 JSON、跨表 / 跨簿边界、事件 / 权限、veto / 旧目标、同步拒绝、主图、route 转发 / 无效组合（P17 改写原预期）、迟到复制 / 关闭、真实资源引用历史管线 | 未运行；资源 / 数值 fixture 不替代 Worker 或图片验收 |
+| [chart-object-actions.browser.test.js](../../packages/office-studio/tests/chart-object-actions.browser.test.js) + [真实工作台 fixture](../../packages/office-studio/tests/fixtures/chart-object-actions.html) | 8 | ExcelWorkbench / Ant / ECharts / Canvas2D 的菜单、Drawer 编辑、剪贴板 / grid paste、真实 PNG 下载及解码像素对照、删除历史、主题 / 主图 / 焦点、迟到 callback 与重开会话不夺焦点、IME 与外部文本边界 | 未运行 |
 
 浏览器 fixture 不替换实际编辑器：使用真实 `ExcelWorkbench`、统一 ConfigProvider、Facade / 作者提交、ECharts 和办公 Canvas；仅观察 / 延迟平台完成回调以覆盖取消，PNG 场景记录实际 owned 编码位图并计划与真实下载文件解码结果比较。浏览器草稿选择 Canvas2D，未由此证明 WebGPU 后端。
 

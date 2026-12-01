@@ -94,7 +94,7 @@ getPivotShowDataAsBaseItems(workbook, pivot, fieldId): string[]
 - [pivot-show-data-as.ts](../../packages/office-studio/src/features/pivot/services/pivot-show-data-as.ts)：规则清点、参数归一、成员解析、格式和聚合后变换。
 - [pivot-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-engine.ts)：共享 setter/query、scope 聚合、输出格式、原始下钻及依赖保护。
 - [pivot-chart-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-engine.ts)：owned/linked 编辑和共享目标解析。
-- [pivot-show-data-as-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-show-data-as-fixture.mjs) 与 [pivot-show-data-as.contract.test.mjs](../../packages/office-studio/tests/pivot-show-data-as.contract.test.mjs)：独立真实 source 夹具和契约草稿。
+- [pivot-show-data-as-fixture.js](../../packages/office-studio/tests/fixtures/pivot-show-data-as-fixture.js) 与 [pivot-show-data-as.contract.test.js](../../packages/office-studio/tests/pivot-show-data-as.contract.test.js)：独立真实 source 夹具和契约草稿。
 - 本记录与 [上一批字段引擎记录](SHEET-24-pivot-chart-engine.md) 的后续状态链接。
 
 夹具用 Region→Product、Year→Quarter 两个层级，来源从非零列开始；grand=200、Q1=70、North/Q1=40、North/A 行汇总=30。第一个真实 cell 的六个基础结果分别为 `.05`、`1/3`、`1/7`、`1/4`、`1/3`、`20/21`，通过原始数据而非硬编码显示矩阵表达契约。

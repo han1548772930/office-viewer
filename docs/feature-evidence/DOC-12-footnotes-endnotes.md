@@ -45,12 +45,12 @@ scoped view 与 edit 独立判断。preview、note panel、Canvas 导航与分�
 
 | 草稿文件 | 断言范围 | 状态 |
 | --- | --- | --- |
-| `packages/office-studio/tests/document-note-controls.contract.test.mjs` | 同图复制、block/row/field/picture/SDT map、跨 kind ID、来源隔离、foreign/UTF-16/临时锁拒绝、note/settings 原子回滚、批注外部段、完整替换锁、settings no-op/source/dormant | 未运行。 |
-| `packages/office-studio/tests/document-note-inspection.contract.test.mjs` | 真实 table/image/orphan 检查、body 页保持、活动/默认/原生/公开 dormant 区分、默认首次注册编辑、撤销重做/内部保存重开、settings/mark 草稿能力、scoped view、陈旧会话 | 未运行。 |
-| `packages/office-studio/tests/document-note-pagination.contract.test.mjs` | 默认及公开 FIELD 分隔线宽度/厚度/baseline/缩放、公开 Body 编码重开与来源身份、自定义规则保留；小型 legacy 分隔测量/编辑 ID 与真实 host、separator 恰好占满页不递归、foot/end 完整 notice 与 continuation source、table cell 全部 UTF-16 span、完整 image 比例/clip、连续 table strip、多栏 note/单栏装饰、parity blank、sectEnd 后续正文、模型/引用不变 | 未运行。 |
-| `packages/office-studio/tests/document-notes.contract.test.mjs` | 插入真实 note body、跨段保留文字、两位引用、UTF-16、源定义冲突、nested 删除后重读权威模型 | 修改草稿；未运行。 |
-| `packages/office-studio/tests/document-permissions.contract.test.mjs` 与 `document-permission-rules.contract.test.mjs` | view/edit 独立、deny/default-deny 与多目标、note/decoration 目标清单 | 修改草稿；未运行。 |
-| `packages/office-studio/tests/document-note-workbench.browser.test.mjs` | 真实 Workbench/FDocument/ConfigProvider；纯图片来源空段锚点与实际 Canvas 像素、separator-only/public dormant、首次 notice 编辑/撤销重做/saveModel 重开、scope/mark 草稿、view/edit、动画关闭焦点、正文 scroll/zoom、编辑/返回观察者重入、明暗 classic/grid、合成 composition 的单提交/取消/旧节点 | 新增草稿；未运行。合成 composition 不代表 Windows IME 验收。 |
+| `packages/office-studio/tests/document-note-controls.contract.test.js` | 同图复制、block/row/field/picture/SDT map、跨 kind ID、来源隔离、foreign/UTF-16/临时锁拒绝、note/settings 原子回滚、批注外部段、完整替换锁、settings no-op/source/dormant | 未运行。 |
+| `packages/office-studio/tests/document-note-controls.contract.test.js` | 真实 table/image/orphan 检查、body 页保持、活动/默认/原生/公开 dormant 区分、默认首次注册编辑、撤销重做/内部保存重开、settings/mark 草稿能力、scoped view、陈旧会话 | 未运行。 |
+| `packages/office-studio/tests/document-note-pagination.contract.test.js` | 默认及公开 FIELD 分隔线宽度/厚度/baseline/缩放、公开 Body 编码重开与来源身份、自定义规则保留；小型 legacy 分隔测量/编辑 ID 与真实 host、separator 恰好占满页不递归、foot/end 完整 notice 与 continuation source、table cell 全部 UTF-16 span、完整 image 比例/clip、连续 table strip、多栏 note/单栏装饰、parity blank、sectEnd 后续正文、模型/引用不变 | 未运行。 |
+| `packages/office-studio/tests/document-notes.contract.test.js` | 插入真实 note body、跨段保留文字、两位引用、UTF-16、源定义冲突、nested 删除后重读权威模型 | 修改草稿；未运行。 |
+| `packages/office-studio/tests/document-permissions.contract.test.js` 与 `document-permission-rules.contract.test.js` | view/edit 独立、deny/default-deny 与多目标、note/decoration 目标清单 | 修改草稿；未运行。 |
+| `packages/office-studio/tests/document-note-workbench.browser.test.js` | 真实 Workbench/FDocument/ConfigProvider；纯图片来源空段锚点与实际 Canvas 像素、separator-only/public dormant、首次 notice 编辑/撤销重做/saveModel 重开、scope/mark 草稿、view/edit、动画关闭焦点、正文 scroll/zoom、编辑/返回观察者重入、明暗 classic/grid、合成 composition 的单提交/取消/旧节点 | 新增草稿；未运行。合成 composition 不代表 Windows IME 验收。 |
 
 已补 Notes 设置/管理/独立检查的真实 Workbench 浏览器草稿，但尚未运行浏览器闭环；明暗主题、弹层、焦点归还、滚动/缩放、Windows IME、观察者重入和历史跳转均未验收。公开 Body/native DOCX 包含控件、字段、图片、复杂表格、额外特殊定义的保存重开由根任务继续处理；浏览器草稿里的本地领域模型保存使用 `saveModel()`，不把内部快照重开等同于公开 `save()` / `getSnapshot()` 或 Office 文件往返。纯图片/分隔故事必须由 Body/native 适配保留来源中真实 `w:p` 或公开 paragraph；UI 不生成临时 paragraph 充当保真输入。没有 Office 文件样本就保持未验收。缺少完整 nested table DocumentPoint 路径的引用不可直接导航，需独立检查；性能、大样本内存、首屏/滚动/编辑/缩放/长任务、跨 Worker/WASM 字节与取消均无实测。
 
@@ -64,9 +64,9 @@ scoped view 与 edit 独立判断。preview、note panel、Canvas 导航与分�
 
 [document-note-command-state.ts](../../packages/office-studio/src/features/document/commands/document-note-command-state.ts) 和 [document-note-editing.ts](../../packages/office-studio/src/features/document/notes/document-note-editing.ts) 已按非空选区的逻辑末端判断权限、字段/内容锁并插入引用，保留原选中文字；此前 [document-note-mutations.ts](../../packages/office-studio/src/features/document/notes/document-note-mutations.ts) 的入站权限仍检查整个选区，导致起点段落无编辑权限而末端可编辑时，按钮可用、命令却拒绝。本次生产只改该文件两行：复用 `orderedSelection` 与 `collapsedSelection`，将 insert 权限目标收窄到真实插入点。候选末尾对实际变更的块、注释、编号和设置仍执行原权限判断，若重编号确实修改其他被拒绝区域，仍拒绝整批提交；没有新增守卫、权限服务、API/DTO、历史或 Worker/WASM 协议。
 
-[document-notes.contract.test.mjs](../../packages/office-studio/tests/document-notes.contract.test.mjs) 增加一个声明，内部覆盖脚注/尾注及正反选区四个场景。草稿直接调用原能力、候选规划与 OfficeStudio 注册命令，检查起点 paragraph edit deny 和 richText contentLocked 下的正文/控件不变、末端引用、真实 note 输入 host、一次历史、撤销重做与 saveModel 重开；末端 edit deny 时，按钮能力与命令均拒绝，模型、revision、历史和输入会话不变。模型比较捕获真实快照，不依赖 getModel 返回的活动对象身份。
+[document-notes.contract.test.js](../../packages/office-studio/tests/document-notes.contract.test.js) 增加一个声明，内部覆盖脚注/尾注及正反选区四个场景。草稿直接调用原能力、候选规划与 OfficeStudio 注册命令，检查起点 paragraph edit deny 和 richText contentLocked 下的正文/控件不变、末端引用、真实 note 输入 host、一次历史、撤销重做与 saveModel 重开；末端 edit deny 时，按钮能力与命令均拒绝，模型、revision、历史和输入会话不变。模型比较捕获真实快照，不依赖 getModel 返回的活动对象身份。
 
-[document-note-workbench.browser.test.mjs](../../packages/office-studio/tests/document-note-workbench.browser.test.mjs) 复用原 fixture，仅增加调用既有 `FDocument.setInputSelection` 的选区入口；新增一个声明展开四个计划案例，分别检查两类注释的 classic/light 正向与 grid/dark 反向选区。通过真实 Ribbon 按钮检查取消后模型/历史不变、末端引用与原选中文字保留、单次 CommandExecuted/历史、note host/Canvas 输入焦点、撤销重做/saveModel 重开及末端拒绝时的禁用状态。现有 ConfigProvider、Ant 按钮与 Input.TextArea 输入桥不变，未新建 fixture、测试文件或 UI 控件。
+[document-note-workbench.browser.test.js](../../packages/office-studio/tests/document-note-workbench.browser.test.js) 复用原 fixture，仅增加调用既有 `FDocument.setInputSelection` 的选区入口；新增一个声明展开四个计划案例，分别检查两类注释的 classic/light 正向与 grid/dark 反向选区。通过真实 Ribbon 按钮检查取消后模型/历史不变、末端引用与原选中文字保留、单次 CommandExecuted/历史、note host/Canvas 输入焦点、撤销重做/saveModel 重开及末端拒绝时的禁用状态。现有 ConfigProvider、Ant 按钮与 Input.TextArea 输入桥不变，未新建 fixture、测试文件或 UI 控件。
 
 仅执行源码/diff 回读和 Babel AST 计数：两个草稿文件本次前均为 **11 个声明 / 11 个计划案例**；当前契约为 **12 / 12**，浏览器为 **12 / 15**，运行结果均为 **0**。契约声明内部的 kind/方向循环不额外计注册案例。统一静态检查由主线收尾；测试、类型、构建、dev/服务、浏览器、Rust/WASM、公开 Body/native DOCX 样本和基准均后置。新增 saveModel 草稿只覆盖本地模型重开，不能代替公开 save/getSnapshot 或 Office 文件保真；真实主题、弹层、焦点和 Windows IME 仍未验收。
 
@@ -84,6 +84,6 @@ scoped view 与 edit 独立判断。preview、note panel、Canvas 导航与分�
 
 [document-layout-types.ts](../../packages/office-studio/src/features/document/layout/document-layout-types.ts) 的 `LayoutDivider` 新增可选派生 `noteSeparator` 标记；已有布局平移和裁剪保留该标记。[document-scene.ts](../../packages/office-studio/src/features/document/rendering/document-scene.ts) 对标记分隔线直接使用 `height*scale`，保留缩小后的分数像素宽度；其他 divider 仍按原规则绘制。持久化来源 metadata 增加 `fieldType`，公开 API、命令、历史及 Worker/WASM 协议没有新增接口。本批未改变 Vue 控件或输入桥，未新增原生表单；既有 `antdv-next` 主题、焦点和 IME 仍待浏览器验收。
 
-[document-note-pagination.contract.test.mjs](../../packages/office-studio/tests/document-note-pagination.contract.test.mjs) 新增三个声明草稿：默认两类注释在 200/360/800px 页宽下的首分隔与续页几何、零段后距和真实空段；未标记 1/3、1/2、1 自定义规则的原行为；两种公开 FIELD 通过真实 `decodeDocumentBody → encodeDocumentBody → decodeDocumentBody` 保留单字符范围、range ID、fieldType、空段及 12/18pt 字体，再进入真实 note settings、layout 与 scene 检查宿主、来源和几何。默认及公开草稿都检查 50/100% 缩放与布局不修改模型。这些是公开 Body 往返契约草稿，不代表已验证整文档 `save/getSnapshot`、DOCX 文件往返或浏览器 Canvas 像素。
+[document-note-pagination.contract.test.js](../../packages/office-studio/tests/document-note-pagination.contract.test.js) 新增三个声明草稿：默认两类注释在 200/360/800px 页宽下的首分隔与续页几何、零段后距和真实空段；未标记 1/3、1/2、1 自定义规则的原行为；两种公开 FIELD 通过真实 `decodeDocumentBody → encodeDocumentBody → decodeDocumentBody` 保留单字符范围、range ID、fieldType、空段及 12/18pt 字体，再进入真实 note settings、layout 与 scene 检查宿主、来源和几何。默认及公开草稿都检查 50/100% 缩放与布局不修改模型。这些是公开 Body 往返契约草稿，不代表已验证整文档 `save/getSnapshot`、DOCX 文件往返或浏览器 Canvas 像素。
 
 本批只做源码与限定 diff 回读、空白差异和文档来源链接检查；测试、类型、前端构建、Rust/WASM、dev/服务、浏览器、Office 样本和性能/内存基准均未运行。真实 Office 与浏览器显示、特殊字体/缩放、极端分隔内容以及 Worker/Rust/WASM 排版仍保留未验收状态。

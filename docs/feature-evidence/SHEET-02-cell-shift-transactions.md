@@ -57,11 +57,11 @@ API 在准备及提交前检查 unit/model identity、baseRevision、历史 gene
 
 | 文件 | 草稿数 | 计划验证 |
 | --- | ---: | --- |
-| [sheet-cell-shift.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-shift.contract.test.mjs) | 33（24 纯契约 + 9 API/Facade） | 四方向、范围优先、稀疏作者/公式/规则、容量/Office 边界、资源/筛选确认、权限/stop 验证、历史、内部重开与 observer 重入。 |
-| [sheet-cell-shift-host.contract.test.mjs](../../packages/office-studio/tests/sheet-cell-shift-host.contract.test.mjs) | 16（11 standalone + 5 Studio） | 确认捕获、真实事件中心初始化/解绑、相同 ID/JSON 替换、切表/用户/激活 generation、prepare/apply/selection/observer 重入、过滤尾部及迟到回焦。 |
-| [sheet-cell-shift.browser.test.mjs](../../packages/office-studio/tests/sheet-cell-shift.browser.test.mjs) + [fixture](../../packages/office-studio/tests/fixtures/sheet-cell-shift.html) | 8 | 真右键/活动非最后选区、取消/接受、较新内容/切表、受保护项禁用、筛选确认拒绝、暗色/grid 与 Ant 合成 composition。 |
+| [sheet-cell-shift.contract.test.js](../../packages/office-studio/tests/sheet-cell-shift.contract.test.js) | 33（24 纯契约 + 9 API/Facade） | 四方向、范围优先、稀疏作者/公式/规则、容量/Office 边界、资源/筛选确认、权限/stop 验证、历史、内部重开与 observer 重入。 |
+| [sheet-cell-shift-host.contract.test.js](../../packages/office-studio/tests/sheet-cell-shift-host.contract.test.js) | 16（11 standalone + 5 Studio） | 确认捕获、真实事件中心初始化/解绑、相同 ID/JSON 替换、切表/用户/激活 generation、prepare/apply/selection/observer 重入、过滤尾部及迟到回焦。 |
+| [sheet-cell-shift.browser.test.js](../../packages/office-studio/tests/sheet-cell-shift.browser.test.js) + [fixture](../../packages/office-studio/tests/fixtures/sheet-cell-shift.html) | 8 | 真右键/活动非最后选区、取消/接受、较新内容/切表、受保护项禁用、筛选确认拒绝、暗色/grid 与 Ant 合成 composition。 |
 
-同时静态修正既有 [cell-range move 草稿](../../packages/office-studio/tests/sheet-cell-range-move.contract.test.mjs)、[editor-store 历史草稿](../../packages/office-studio/tests/editor-store.contract.test.mjs) 的来源/公式兼容预期及 [右键草稿](../../packages/office-studio/tests/sheet-context-menu.contract.test.mjs) 的确认 ID/次序与轴 range 参数。这些原有 test 入口不计入新增 57。
+同时静态修正既有 [cell-range move 草稿](../../packages/office-studio/tests/sheet-cell-range-move.contract.test.js)、[editor-store 历史草稿](../../packages/office-studio/tests/editor-store.contract.test.js) 的来源/公式兼容预期及 [右键草稿](../../packages/office-studio/tests/sheet-context-menu.contract.test.js) 的确认 ID/次序与轴 range 参数。这些原有 test 入口不计入新增 57。
 
 已做只读源码/在途文件审阅、入口和声明计数、补实现与文档；**没有运行任何测试或类型/构建/Rust/WASM/浏览器/性能检查**。浏览器草稿强制 Canvas2D；合成 composition 不证明真实系统 IME。草稿里的内部保存重开也不证明 Office 文件保真。
 

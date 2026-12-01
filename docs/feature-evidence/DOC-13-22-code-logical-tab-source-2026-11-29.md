@@ -27,9 +27,9 @@
 | --- | ---: | --- |
 | [document_tab_source_tests.rs](../../crates/office-parser/src/document_tab_source_tests.rs) | 6 / 6 | 实际 start/end/未知 leader、defaults/basedOn/direct/clear、缺省段落样式 bidi、循环/非法值、foreign namespace、Duke table/numbering 来源保持 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件现 18） | 真实 writer ZIP→原生 start/end/bidi 编辑→Duke parser；实际包 styles part 的默认方向/逻辑停站继承 |
-| [document-code-native-direction.contract.test.mjs](../../packages/office-studio/tests/document-code-native-direction.contract.test.mjs) | 6 / 6 | 原始类型优先、LTR 锚点、来源方向/失效、RTL 不生成 LTR 度量、水合不恢复正文、未知类型保持 |
+| [document-code-native-tabs.contract.test.js](../../packages/office-studio/tests/document-code-native-tabs.contract.test.js) | 6 / 6 | 原始类型优先、LTR 锚点、来源方向/失效、RTL 不生成 LTR 度量、水合不恢复正文、未知类型保持 |
 | [docx_code_direction_tests.rs](../../crates/office-writer/src/docx_code_direction_tests.rs) | 4 / 4 | LTR 实际 XML、RTL 保源/诊断、旧 raw RTL 拒绝 LTR 覆盖、未知 enum 不被掩盖 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1 / 1（文件现 47 / 48） | 实际 LTR start/end 的 Canvas 输入/历史、真实 WASM writer/parser 导出重开、原始逻辑类型和锚点保持 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1 / 1（文件现 47 / 48） | 实际 LTR start/end 的 Canvas 输入/历史、真实 WASM writer/parser 导出重开、原始逻辑类型和锚点保持 |
 
 以上均未执行。Rust roundtrip 对 XML 的编辑模拟外部程序修改，不等于独立 Word/LibreOffice 验收；RTL 合同只验证来源/诊断和拒绝错误覆盖，不是 RTL 渲染成功。
 

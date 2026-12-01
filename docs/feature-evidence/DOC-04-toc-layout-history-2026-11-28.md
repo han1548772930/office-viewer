@@ -31,9 +31,9 @@
 
 | 文件 | 覆盖意图 |
 | --- | --- |
-| [document-toc-insertion-runtime.contract.test.mjs](../../packages/office-studio/tests/document-toc-insertion-runtime.contract.test.mjs) | 真实 Studio/FDocument：插入后完整布局与页码、光标、单次 undo/redo、保存重开；flat async/无宿主拒绝、pending/过期布局、三次非收敛上界、保存/改选/撤销/owner/同 ID reopen 取消、hook 内字体失效与监听释放。旧 flat 草稿同步断言已修正为 await/rejects。 |
-| [document-field-cache-history.contract.test.mjs](../../packages/office-studio/tests/document-field-cache-history.contract.test.mjs) | amendment 保留原 undo，字段 cache rebase 使用最终 redo；未发布或发布抛错不污染 retained pair。 |
-| [document-toc-pagination.browser.test.mjs](../../packages/office-studio/tests/document-toc-pagination.browser.test.mjs) | classic/grid、明暗主题、真实 Ant 目录菜单 → Canvas 布局 → 页码 → 单历史 undo/redo；FontFaceSet pending/complete/代次和不写内容历史。合成字体事件不等于真实网络字体、宿主浏览器和 Windows IME 验收。 |
+| [document-toc-insertion-runtime.contract.test.js](../../packages/office-studio/tests/document-toc-insertion-runtime.contract.test.js) | 真实 Studio/FDocument：插入后完整布局与页码、光标、单次 undo/redo、保存重开；flat async/无宿主拒绝、pending/过期布局、三次非收敛上界、保存/改选/撤销/owner/同 ID reopen 取消、hook 内字体失效与监听释放。旧 flat 草稿同步断言已修正为 await/rejects。 |
+| [document-field-cache.contract.test.js](../../packages/office-studio/tests/document-field-cache.contract.test.js) | amendment 保留原 undo，字段 cache rebase 使用最终 redo；未发布或发布抛错不污染 retained pair。 |
+| [document-toc-pagination.browser.test.js](../../packages/office-studio/tests/document-toc-pagination.browser.test.js) | classic/grid、明暗主题、真实 Ant 目录菜单 → Canvas 布局 → 页码 → 单历史 undo/redo；FontFaceSet pending/complete/代次和不写内容历史。合成字体事件不等于真实网络字体、宿主浏览器和 Windows IME 验收。 |
 
 当前阶段仅执行只读语法、引用、来源路径、文档链接与 diff 检查；草稿均未运行。测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 往返及性能基准全部后置。最终静态检查范围与结果交接主任务记录。
 

@@ -112,7 +112,7 @@ chart 服务提供 `getPivotChartAxisState/getPivotChartCollapseItems`；edit �
 - [pivot-axis-state.ts](../../packages/office-studio/src/features/pivot/services/pivot-axis-state.ts)：纯规则、状态归一、能力判断、有序轴投影和分组依赖检查。
 - [pivot-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-engine.ts)：共享 setter/query、原聚合 scope、worksheet metadata、grouping guard 和资源退役。
 - [pivot-chart-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-engine.ts)：owned/linked edits、完整配置、语义 no-op 与候选提交。
-- [pivot-axis-state-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-axis-state-fixture.mjs) 与 [pivot-axis-state.contract.test.mjs](../../packages/office-studio/tests/pivot-axis-state.contract.test.mjs)：两轴三层、非零 source column、独立/关联报告的真实数据草稿。
+- [pivot-axis-state-fixture.js](../../packages/office-studio/tests/fixtures/pivot-axis-state-fixture.js) 与 [pivot-axis-state.contract.test.js](../../packages/office-studio/tests/pivot-axis-state.contract.test.js)：两轴三层、非零 source column、独立/关联报告的真实数据草稿。
 - 本证据文件；不编辑 API/Studio/Facade/index、Panel/field-draft、图表投影或顶层清单。
 
 静态清点 **43 条 test/test.each 声明**。7 组 each 参数分别为 ownership 2、Values 方向 2、汇总 11、Show As/隐藏成员政策 13、类别深度 3、refresh strategy 3、非法 DTO 16；展开为 **86 个草稿用例**（`43 - 7 + 2 + 2 + 11 + 13 + 3 + 3 + 16`）。内部循环与多次断言不另计为运行用例或通过数。

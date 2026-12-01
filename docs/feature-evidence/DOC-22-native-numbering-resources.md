@@ -23,6 +23,6 @@
 - common 草稿覆盖关系路径、规范 Base64、重复媒体和未知字段。
 - writer 草稿覆盖 ID 冲突、条件表样式和 story 共用实例、级别覆盖、合法回链、继承的 numStyleLink 委托、图片关系/直接 src、默认 VML 图片类型、缺失媒体、循环和编号抑制。
 - parser ZIP 草稿覆盖非默认 owner 路径、内部真实字节、外部链接以及缺失资源诊断；[DOCX 草稿](../../crates/office-parser/src/document_numbering_roundtrip_tests.rs) 覆盖表格条件样式与页眉段落共用编号、打包媒体及 Duke 重开。
-- [TypeScript 草稿](../../packages/office-studio/tests/document-numbering-source.contract.test.mjs) 覆盖来源保留、编辑/历史/内部重开、预算与非法输入。
+- [TypeScript 草稿](../../packages/office-studio/tests/document-numbering-model.contract.test.js) 覆盖来源保留、编辑/历史/内部重开、预算与非法输入。
 
 按用户要求以上草稿未运行；测试、类型、前端和 Rust/WASM 构建、浏览器、Office 独立打开及真实性能测量都留待统一验证。资源图不是完整 OOXML schema 验证器，重复必需子节点、复杂 DrawingML/VML/扩展及原生 Office 可观察效果仍待核实。页眉页脚和注释真实块树、表格/控件/字段跨 host 写出继续接线，不能由此次编号适配推断所有列表或所有 story 已完成。

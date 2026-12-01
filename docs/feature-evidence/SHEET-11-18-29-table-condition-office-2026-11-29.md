@@ -47,7 +47,7 @@
 
 ## 草稿与检查
 
-新增[跨语言日期样本](../../tests/fixtures/sheets/table-condition-dates.json)25项，TS和Rust分别引用，覆盖早期阈值、两个日期系统、虚构日、显式时区跨闰日、秒小数舍入边界及错误ISO。新增[共享TS契约](../../packages/office-studio/tests/table-condition-shared-boundary.contract.test.mjs)4个声明，覆盖共同日期合同、parser/clipboard一致性、逻辑树日期重映射和public缺值标志更新。
+新增[跨语言日期样本](../../tests/fixtures/sheets/table-condition-dates.json)25项，TS和Rust分别引用，覆盖早期阈值、两个日期系统、虚构日、显式时区跨闰日、秒小数舍入边界及错误ISO。新增[共享TS契约](../../packages/office-studio/tests/table-condition-shared-boundary.contract.test.js)4个声明，覆盖共同日期合同、parser/clipboard一致性、逻辑树日期重映射和public缺值标志更新。
 
 Rust本批[common DTO](../../crates/office-io-common/src/table_condition.rs)2个、[日期边界](../../crates/office-io-common/src/excel_date.rs)2个，以及[二进制往返](../../crates/office-parser/src/sheet_table_condition_roundtrip_tests.rs)8个新声明；循环子样本不另算执行通过数。二进制草稿覆盖完整表达、34个native dynamic类型、Top N/不支持原生规则保留、外部编辑失效、表汇总行排除、两种日期系统投影及复杂规则诊断。前端14个契约和3个浏览器声明见前端专项，独立计数。
 

@@ -49,7 +49,7 @@
 
 ## 草稿与检查
 
-- 新[契约草稿](../../packages/office-studio/tests/sheet-table-filter.contract.test.mjs)：18个声明，覆盖独立目标、无头/空数据/汇总、候选/颜色、冻结几何、稳定列ID、Facade/历史/内部重开、公开相对索引/record、manual数字/布尔/error/body及显式null/缺值/空文本/后续新值、隐藏按钮保留条件、重应用无历史、单次排序历史、隐藏行原位、取消/旧版本/权限/输入篡改、等待期间owner失效/同ID重开和表头operation。
+- 新[契约草稿](../../packages/office-studio/tests/sheet-table-filter.contract.test.js)：18个声明，覆盖独立目标、无头/空数据/汇总、候选/颜色、冻结几何、稳定列ID、Facade/历史/内部重开、公开相对索引/record、manual数字/布尔/error/body及显式null/缺值/空文本/后续新值、隐藏按钮保留条件、重应用无历史、单次排序历史、隐藏行原位、取消/旧版本/权限/输入篡改、等待期间owner失效/同ID重开和表头operation。
 - 既有[浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)追加4个声明：真实表头筛选/清除/重应用，活动列排序及一次撤销，按钮显隐与取消草稿，无头首行筛选及内部重开。
 - 最终读取13段生产脚本、2份涉及的草稿（共15段脚本）、3份Vue模板、523处本地引用、12处专项本地链接和12条固定源码路径，语法/模板、引用/来源路径与空白检查无错误；diff检查通过。这不是类型检查。首次静态脚本因根目录未直接安装 `@vue/compiler-sfc` 未执行，改从已安装 `vue/compiler-sfc` 读取后完成，未安装依赖。
 - Context7本轮返回配额限制；Vue/组件调用依据项目现有实现与本地组件类型，未因此安装其他组件库。

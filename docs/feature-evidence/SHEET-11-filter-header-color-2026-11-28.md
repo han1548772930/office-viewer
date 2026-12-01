@@ -36,7 +36,7 @@
 
 ## 测试草稿和实际检查
 
-新增 [sheet-filter-color-header.contract.test.mjs](../../packages/office-studio/tests/sheet-filter-color-header.contract.test.mjs) 十一个声明：原颜色/表头/快捷键六项，再补垂直/横向合并、跨 header/ref 边界、组内候选差异和独立权限 footprint 五项。新增 [sheet-filter-panel-commands.contract.test.mjs](../../packages/office-studio/tests/sheet-filter-panel-commands.contract.test.mjs) 四个声明：真实列/无内容副作用、owner/目标校验与销毁、观察事件重入拒绝及受保护合并尾部拒绝打开。现有 [sheet-data-panel.contract.test.mjs](../../packages/office-studio/tests/sheet-data-panel.contract.test.mjs) 加颜色、跨 ref 合并两条历史/重开草稿；[sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 加一条真实表头点击、多色/互斥、历史及原选区草稿。
+新增 [sheet-filter-color-header.contract.test.js](../../packages/office-studio/tests/sheet-filter-color-header.contract.test.js) 十一个声明：原颜色/表头/快捷键六项，再补垂直/横向合并、跨 header/ref 边界、组内候选差异和独立权限 footprint 五项。新增 [sheet-filter-panel-commands.contract.test.js](../../packages/office-studio/tests/sheet-filter-panel-commands.contract.test.js) 四个声明：真实列/无内容副作用、owner/目标校验与销毁、观察事件重入拒绝及受保护合并尾部拒绝打开。现有 [sheet-data-panel.contract.test.js](../../packages/office-studio/tests/sheet-data-panel.contract.test.js) 加颜色、跨 ref 合并两条历史/重开草稿；[sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 加一条真实表头点击、多色/互斥、历史及原选区草稿。
 
 同批公式 UI 接线新增两个浏览器声明，见下节。合计本子任务新增 **20 个 test 声明**（17 个模型/命令/契约、3 个浏览器），并调整既有公式菜单及参数表单草稿；循环展开的计划场景不混作已执行数。
 
@@ -50,7 +50,7 @@
 
 [sheet-function-shortcuts.ts](../../packages/office-studio/src/components/spreadsheet/sheet-function-shortcuts.ts) 按 `QuickSumShortcut` 和 `whenSheetEditorFocused` 实现 Windows Alt+=、Mac Cmd+Alt+=，仅在 Canvas 获焦且单元格编辑器未激活时派发，排除组字和其他修饰键。既有快捷键面板和 SUM 菜单元数据同步。
 
-[sheet-ui-ribbon.contract.test.mjs](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) 核对固定命令/对象 DTO；[sheet-toolbar.spec.ts](../../tests/browser/sheet-toolbar.spec.ts) 保留显式参数 Form 的求值/历史/重开场景，另加分类批量总计的一次历史和 Alt+= 未提交输入/确认草稿。没有新增唯一函数算法或分类根；主线 planner/API 的测试和差异单独记录。
+[sheet-ui-ribbon.contract.test.js](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) 核对固定命令/对象 DTO；[sheet-toolbar.spec.ts](../../tests/browser/sheet-toolbar.spec.ts) 保留显式参数 Form 的求值/历史/重开场景，另加分类批量总计的一次历史和 Alt+= 未提交输入/确认草稿。没有新增唯一函数算法或分类根；主线 planner/API 的测试和差异单独记录。
 
 ## 仍需继续的目标
 

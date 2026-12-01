@@ -45,9 +45,9 @@ Microsoft Word 的[连续分节说明](https://support.microsoft.com/en-us/word/
 
 | 草稿 / 样本 | 本批新增声明 / 展开 | 场景 |
 | --- | ---: | --- |
-| [document-column-balance-objects.contract.test.mjs](../../packages/office-studio/tests/document-column-balance-objects.contract.test.mjs)（新） | 13 / 18 | 首对象是图片、inline atom、浮动 wrap 片段及下一节障碍、表格 / cell 目标、三类完整容器与嵌套图、divider、末页段落后缀不泄漏到子树、更早节障碍、四类缺对象拒绝、物理锚点、note floor、真实脚注 / 光标 |
-| [document-column-balance.contract.test.mjs](../../packages/office-studio/tests/document-column-balance.contract.test.mjs) | 0 / 0（文件 13 / 13） | 原表 / 结构整体跳过断言改为真实重排与来源完整；不重复计算历史声明 |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) | 2 / 3（文件 33 / 38） | classic / grid 的真实 Canvas 图片选择 / 尺寸 / 单历史 / 内部重开；Ant 输入与真实 Office 写出重读 |
+| [document-column-balance-objects.contract.test.js](../../packages/office-studio/tests/document-column-balance-objects.contract.test.js)（新） | 13 / 18 | 首对象是图片、inline atom、浮动 wrap 片段及下一节障碍、表格 / cell 目标、三类完整容器与嵌套图、divider、末页段落后缀不泄漏到子树、更早节障碍、四类缺对象拒绝、物理锚点、note floor、真实脚注 / 光标 |
+| [document-column-balance.contract.test.js](../../packages/office-studio/tests/document-column-balance.contract.test.js) | 0 / 0（文件 13 / 13） | 原表 / 结构整体跳过断言改为真实重排与来源完整；不重复计算历史声明 |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) | 2 / 3（文件 33 / 38） | classic / grid 的真实 Canvas 图片选择 / 尺寸 / 单历史 / 内部重开；Ant 输入与真实 Office 写出重读 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件 27） | 真实 DOCX 节栏、图片、table、editable column source；外部改真实 XML 后读取当前图替代文本 / 栏内容 |
 | [continuous-object-columns.office.json](../../tests/fixtures/docs/continuous-object-columns.office.json)（新） | 样本，非测试 | 浏览器共用可编辑领域快照：100 / 240 两栏、20 间距、两图、一张表、一组独立栏、continuous 单栏后继节 |
 

@@ -58,9 +58,9 @@ Studio 回传只接受执行前 revision + 1、原历史 generation 及实际提
 
 | 新草稿文件 | 静态 test 声明 | 验证意图 |
 | --- | ---: | --- |
-| [sheet-range-theme-editor.contract.test.mjs](../../packages/office-studio/tests/sheet-range-theme-editor.contract.test.mjs) | 26 = 17 纯契约 + 9 API/历史 | 九区段/继承/原始字段/边框、名字/无效输入、完整候选、全工作簿权限、一份历史及内部重开、重入/history reset/no-op。 |
-| [sheet-range-theme-editor-host.contract.test.mjs](../../packages/office-studio/tests/sheet-range-theme-editor-host.contract.test.mjs) | 12 = 7 独立 + 5 Studio | 原子发布、请求目录隔离、同 ID 身份替换、用户/激活变化、跨表保护、observer/revision/history 和父回传保护。 |
-| [sheet-range-theme-editor.browser.test.mjs](../../packages/office-studio/tests/sheet-range-theme-editor.browser.test.mjs)及[fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 7 | 真实工作台九区段/Ant 表单、修改所有引用、保护/版本、名字/合成 composition、grid/暗色/取消回焦、草稿恢复与保存。 |
+| [sheet-range-theme-editor.contract.test.js](../../packages/office-studio/tests/sheet-range-theme-editor.contract.test.js) | 26 = 17 纯契约 + 9 API/历史 | 九区段/继承/原始字段/边框、名字/无效输入、完整候选、全工作簿权限、一份历史及内部重开、重入/history reset/no-op。 |
+| [sheet-range-theme-editor-host.contract.test.js](../../packages/office-studio/tests/sheet-range-theme-editor-host.contract.test.js) | 12 = 7 独立 + 5 Studio | 原子发布、请求目录隔离、同 ID 身份替换、用户/激活变化、跨表保护、observer/revision/history 和父回传保护。 |
+| [sheet-range-theme-editor.browser.test.js](../../packages/office-studio/tests/sheet-range-theme-editor.browser.test.js)及[fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 7 | 真实工作台九区段/Ant 表单、修改所有引用、保护/版本、名字/合成 composition、grid/暗色/取消回焦、草稿恢复与保存。 |
 | 合计 | **45，全部未运行** | 循环内参数不另计声明，也不计作功能完成数。 |
 
 旧基础 46、局部结构 32、共享移位 56 是不同批次，本批不重复计算。只进行了源文件/文档读取、`rg` 检索、手工静态审阅、文本声明计数与文档写入；没有解析或执行本项目测试/组件/算法。

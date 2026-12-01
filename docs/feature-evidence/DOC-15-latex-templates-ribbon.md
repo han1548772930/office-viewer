@@ -189,10 +189,10 @@ Input.TextArea 使用实际 v1.8.3 的 `TextAreaRef.nativeElement` 找到它自�
 
 | 草稿 | 静态 test 声明 | 计划展开用例 | 内容 |
 | --- | ---: | ---: | --- |
-| [document-latex-templates.contract.test.mjs](../../packages/office-studio/tests/document-latex-templates.contract.test.mjs) | 11 | 81 | 一个目录循环声明展开 71 模板，另 10 条目录/source-range/UTF-16/locale 合约 |
-| [document-latex-math-layout.contract.test.mjs](../../packages/office-studio/tests/document-latex-math-layout.contract.test.mjs) | 14 | 14 | 矩阵、定界符、根指数、limits、integral、重音、font、预算、错误与共用绘制协议 |
-| [document-latex-template-facade.contract.test.mjs](../../packages/office-studio/tests/document-latex-template-facade.contract.test.mjs) | 12 | 12 | unit/studio owner、替换与销毁、revision/history guards、取消/no-op、canonical apply、稳定 ID 及 nested/header/note 保存 |
-| [document-latex-templates.browser.test.mjs](../../packages/office-studio/tests/document-latex-templates.browser.test.mjs) | 10 | 10 | 真实 Ant/Canvas、上下文生命周期、Modal 打开时点顶部、source 占位/替换、grid 11 类、unicode、composition/stale、辅助 hosts、standalone 与预览主题 |
+| [document-latex-templates.contract.test.js](../../packages/office-studio/tests/document-latex-templates.contract.test.js) | 11 | 81 | 一个目录循环声明展开 71 模板，另 10 条目录/source-range/UTF-16/locale 合约 |
+| [document-latex-math-layout.contract.test.js](../../packages/office-studio/tests/document-latex-math-layout.contract.test.js) | 14 | 14 | 矩阵、定界符、根指数、limits、integral、重音、font、预算、错误与共用绘制协议 |
+| [document-latex-template-facade.contract.test.js](../../packages/office-studio/tests/document-latex-template-facade.contract.test.js) | 12 | 12 | unit/studio owner、替换与销毁、revision/history guards、取消/no-op、canonical apply、稳定 ID 及 nested/header/note 保存 |
+| [document-latex-templates.browser.test.js](../../packages/office-studio/tests/document-latex-templates.browser.test.js) | 10 | 10 | 真实 Ant/Canvas、上下文生命周期、Modal 打开时点顶部、source 占位/替换、grid 11 类、unicode、composition/stale、辅助 hosts、standalone 与预览主题 |
 | 合计 | **47** | **117** | 全部未运行，计划展开数不是通过数 |
 
 复用 [document-latex.html](../../packages/office-studio/tests/fixtures/document-latex.html)，新增 fixture-only API template 请求与 grid 参数。修正前批 text-group AST 草稿为 styled.value，并把旧未闭合 matrix 用例描述改为当前语义；没有执行这些草稿。前批新增 43 条和原有 7 条不计入本批 117。

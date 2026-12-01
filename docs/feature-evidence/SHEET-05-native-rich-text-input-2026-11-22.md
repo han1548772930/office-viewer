@@ -86,10 +86,10 @@ interface SheetCellTextEditOperation {
 
 | `packages/office-studio/tests/` 下的文件 | 当前声明数 | 本专项新增声明 | 草稿场景 |
 | --- | ---: | ---: | --- |
-| `sheet-cell-input-trace.contract.test.mjs` | 19 | 19 | 重复插删、同文本 replacement、删除方向、多步输入、IME 候选/取消/尾输入/缺 start/reconversion、历史/宿主、Unicode、apostrophe 与程序化操作 |
-| `sheet-cell-input-command.contract.test.mjs` | 19 | 8 | trace/session/runtime 校验、来源快照注入拒绝、权威运行、同文本运行改变、类型/覆盖及兼容 API |
-| `sheet-cell-edit-session.contract.test.mjs` | 10 | 3 | 快照深克隆、同文本运行冲突及旧会话兼容 |
-| `sheet-rich-text-input.browser.test.mjs` | 13 | 13 | 真实 library 控件与共享 planner、原生 input、合成 IME、draft/history、程序化多行/选项、取消重试、旧 DOM 的同任务迟到事件、standalone、主题/焦点及内部 snapshot 重开 |
+| `sheet-cell-input-trace.contract.test.js` | 19 | 19 | 重复插删、同文本 replacement、删除方向、多步输入、IME 候选/取消/尾输入/缺 start/reconversion、历史/宿主、Unicode、apostrophe 与程序化操作 |
+| `sheet-cell-input-command.contract.test.js` | 19 | 8 | trace/session/runtime 校验、来源快照注入拒绝、权威运行、同文本运行改变、类型/覆盖及兼容 API |
+| `sheet-cell-edit-session.contract.test.js` | 10 | 3 | 快照深克隆、同文本运行冲突及旧会话兼容 |
+| `sheet-rich-text-input.browser.test.js` | 13 | 13 | 真实 library 控件与共享 planner、原生 input、合成 IME、draft/history、程序化多行/选项、取消重试、旧 DOM 的同任务迟到事件、standalone、主题/焦点及内部 snapshot 重开 |
 | 合计 | 61 | 43 | 全部未运行 |
 
 新增夹具为 `fixtures/sheet-rich-text-input.html`。浏览器草稿通过 Vite / Vue plugin 与 Playwright Edge 驱动真实组件，强制 Canvas2D；没有运行。这些合成 composition 事件不能证明 Windows 中文输入法、其他系统、其他浏览器或 WebGPU 行为。内部 snapshot 重开也不是真实 XLSX 导出和独立读取器重开。

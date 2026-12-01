@@ -26,7 +26,7 @@
 
 ## 草稿和静态检查
 
-[sheet-quick-validation.contract.test.mjs](../../packages/office-studio/tests/sheet-quick-validation.contract.test.mjs) 新增 4 个参数化真实命令草稿：显式 TRUE/FALSE、显式 1/0、只配置 DONE、只配置 NO。测试调用 `sheet.command.commit-cell-input`，覆盖候选、解析后的布尔值、单次内容历史、拒绝不改快照、自定义文字大小写精确匹配、undo/redo 和原生 WorkbookModel 重开。另补只清除 A1 后保留 A2 复选框及 B1 列表规则的真实命令草稿。全部未运行。
+[sheet-quick-validation.contract.test.js](../../packages/office-studio/tests/sheet-quick-validation.contract.test.js) 新增 4 个参数化真实命令草稿：显式 TRUE/FALSE、显式 1/0、只配置 DONE、只配置 NO。测试调用 `sheet.command.commit-cell-input`，覆盖候选、解析后的布尔值、单次内容历史、拒绝不改快照、自定义文字大小写精确匹配、undo/redo 和原生 WorkbookModel 重开。另补只清除 A1 后保留 A2 复选框及 B1 列表规则的真实命令草稿。全部未运行。
 
 静态检查限定本轮差异、文档文件链接及 `git diff --check`。原生快照重开草稿不代表 XLSX 文件互操作验收；本轮没有测试、类型、构建、Rust/WASM、浏览器或性能运行结果。
 

@@ -78,7 +78,7 @@ P19 的专属 mark 缺口是该历史批次的状态，本批只更新下述 4 �
 | [ChartElementFloatMenu.vue](../../packages/office-studio/src/features/charts/views/ChartElementFloatMenu.vue) | 复用原组件，显示专属作用域说明／测试身份，不显示升系列动作 |
 | [use-chart-element-editing.ts](../../packages/office-studio/src/features/charts/views/use-chart-element-editing.ts) | pending 期间也退休不兼容图型／自动合计 scope |
 | 下表 3 个新测试模块 | 新增 25 个未运行测试声明 |
-| [chart-element-interaction.contract.test.mjs](../../packages/office-studio/tests/chart-element-interaction.contract.test.mjs) | 更新 Pareto 专属 binding 断言，原 8 个声明不变 |
+| [chart-element-interaction.contract.test.js](../../packages/office-studio/tests/chart-element-interaction.contract.test.js) | 更新 Pareto 专属 binding 断言，原 8 个声明不变 |
 | [chart-object-actions.html](../../packages/office-studio/tests/fixtures/chart-object-actions.html) | 测量 selector 支持 markKind／markPart／globalMark 与 directEdit.binding.seriesId |
 | 本证据文件 | 来源、分类、作者／命令闭环、草稿和未验收缺口 |
 
@@ -90,9 +90,9 @@ P19 的专属 mark 缺口是该历史批次的状态，本批只更新下述 4 �
 
 | 草稿 | 新增声明 | 意图 |
 | --- | ---: | --- |
-| [chart-special-mark-edit.contract.test.mjs](../../packages/office-studio/tests/chart-special-mark-edit.contract.test.mjs) | 10 | Pareto 两个作者层与 point 保留／恢复；numeric／name Waterfall 角色隔离、全局合计／关闭自动合计拒绝；Pie 独立 aggregate／connector patch／reset／Delete；no-op／旧图型拒绝；controls 有效样式与 DTO 校验／深克隆 |
-| [chart-special-mark-rendering.contract.test.mjs](../../packages/office-studio/tests/chart-special-mark-rendering.contract.test.mjs) | 8 | 真实 ECharts SVG SSR／ZRender view／contain；native／graphic Pareto；实际 Waterfall 来源／全局合计；两种复合 Pie 真源点／独立合计／连接线；隐藏／零 paint；重分区／explosion 端点；metadata 与既有 More route |
-| [chart-special-mark-direct-editing.browser.test.mjs](../../packages/office-studio/tests/chart-special-mark-direct-editing.browser.test.mjs) | 7 | 完整 ExcelWorkbench／Ant 表单／Canvas2D 的真实测量命中、独立编辑／历史／save-reopen；numeric／name Waterfall 与 dirty More；全局合计；两种 Pie aggregate；connector 样式／More／Delete；只读／模拟 composition／真实提交后晚完成与切图型／切表 |
+| [chart-special-mark-edit.contract.test.js](../../packages/office-studio/tests/chart-special-mark-edit.contract.test.js) | 10 | Pareto 两个作者层与 point 保留／恢复；numeric／name Waterfall 角色隔离、全局合计／关闭自动合计拒绝；Pie 独立 aggregate／connector patch／reset／Delete；no-op／旧图型拒绝；controls 有效样式与 DTO 校验／深克隆 |
+| [chart-special-mark-rendering.contract.test.js](../../packages/office-studio/tests/chart-special-mark-rendering.contract.test.js) | 8 | 真实 ECharts SVG SSR／ZRender view／contain；native／graphic Pareto；实际 Waterfall 来源／全局合计；两种复合 Pie 真源点／独立合计／连接线；隐藏／零 paint；重分区／explosion 端点；metadata 与既有 More route |
+| [chart-special-mark-direct-editing.browser.test.js](../../packages/office-studio/tests/chart-special-mark-direct-editing.browser.test.js) | 7 | 完整 ExcelWorkbench／Ant 表单／Canvas2D 的真实测量命中、独立编辑／历史／save-reopen；numeric／name Waterfall 与 dirty More；全局合计；两种 Pie aggregate；connector 样式／More／Delete；只读／模拟 composition／真实提交后晚完成与切图型／切表 |
 
 渲染草稿为 preparedData 构造对应真实源工作表和单元格，满足 `assertChartSourcePresent`；不以空工作簿绕过源身份。浏览器草稿复用现有 canonical-completion gate：延迟的是已真实执行 `FChart.update` 后的 completion，不替换内容命令。Drawer 的 Escape 关闭使用生产 `keyboard=!busy` 契约。这些只经过静态阅读，实际运行结果仍未知。
 

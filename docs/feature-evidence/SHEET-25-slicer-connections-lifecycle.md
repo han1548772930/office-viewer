@@ -60,7 +60,7 @@ OSS 基线：`E:/rust_test/univer`，v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3
 
 ## 未运行的契约草稿
 
-[slicer-connections-lifecycle.contract.test.mjs](../../packages/office-studio/tests/slicer-connections-lifecycle.contract.test.mjs) 与独立的 [slicer-connections-lifecycle-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-connections-lifecycle-fixture.mjs) 已落盘。与 UI/主任务的 `slicer-connections-fixture.mjs` 已隔离，避免夹具路径覆盖。
+[slicer-connections-lifecycle.contract.test.js](../../packages/office-studio/tests/slicer-connections-lifecycle.contract.test.js) 与独立的 [slicer-connections-lifecycle-fixture.js](../../packages/office-studio/tests/fixtures/slicer-connections-lifecycle-fixture.js) 已落盘。与 UI/主任务的 `slicer-connections-fixture.js` 已隔离，避免夹具路径覆盖。
 
 静态源码包含 **26 条 test 声明、32 个计划场景**（25 个普通声明与一个含 7 项的参数化声明）。这是声明统计，没有执行或通过结果，也不是产品功能计数。
 

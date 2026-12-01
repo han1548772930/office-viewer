@@ -56,10 +56,10 @@ body、实际输出的 header/footer 六类 story、普通 footnote/endnote 及 
 | [docx_structures_tests.rs](../../crates/office-writer/src/docx_structures_tests.rs) | 16 | 四类型真实 native XML、属性不存正文、资源/字段/标题/用户控件、所有输出宿主、锁/字段偏移、样式来源、空块/预算/身份及普通文档契约 |
 | [docx_story_source_guard_tests.rs](../../crates/office-writer/src/docx_story_source_guard_tests.rs) | 4（文件共 11） | 真实当前 SDT/属性保留、宿主隔离、陈旧/重复证明、wrapper 内未映射内容 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 5 | writer→真实 ZIP→Duke parser；native 文字/列宽/alias/扩展属性变更、辅助 story 与用户控件 |
-| [document-structures-office.contract.test.mjs](../../packages/office-studio/tests/document-structures-office.contract.test.mjs) | 16 | 四类水合、实际 normalizer 顺序、当前内容/外观/嵌套/锁/父级、source fallback、共享历史/公开重开 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 2（文件共 38） | 水合后的真实 Canvas Code/Quote 编辑、历史、布局、主题和公开重开 |
+| [document-structures-office.contract.test.js](../../packages/office-studio/tests/document-structures-office.contract.test.js) | 16 | 四类水合、实际 normalizer 顺序、当前内容/外观/嵌套/锁/父级、source fallback、共享历史/公开重开 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 2（文件共 38） | 水合后的真实 Canvas Code/Quote 编辑、历史、布局、主题和公开重开 |
 
-[合成原生夹具](../../packages/office-studio/tests/fixtures/document-native-structures.mjs) 提供当前 table/SDT/DTO，浏览器草稿没有调用 Rust/WASM 或真正 Office。Rust 包编辑模拟外部应用修改真实 XML，同样不替代独立 Word/LibreOffice 重新应用和重开。
+[合成原生夹具](../../packages/office-studio/tests/fixtures/document-native-structures.js) 提供当前 table/SDT/DTO，浏览器草稿没有调用 Rust/WASM 或真正 Office。Rust 包编辑模拟外部应用修改真实 XML，同样不替代独立 Word/LibreOffice 重新应用和重开。
 
 ## 静态结果与仍需完成
 

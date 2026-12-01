@@ -30,6 +30,6 @@
 
 ## 草稿与剩余
 
-本批主线新增[共享行结构](../../packages/office-studio/tests/table-row-shared-structure.contract.test.mjs)6个、[native CSE边界](../../packages/office-studio/tests/native-calculated-formula-boundary.contract.test.mjs)6个TS声明，以及[真实ZIP数组公式](../../crates/office-parser/src/sheet_calculated_array_roundtrip_tests.rs)6个Rust声明和[writer受控重写](../../crates/office-writer/src/xlsx_calculated_columns.rs)1个Rust单元草稿。覆盖首数据行插删/未来append、四种header/totals组合、轴属性/尾部/引用/容量、完整filteredRows、当前单格CSE来源/属性、外部编辑、停止填充、类型清理/陈旧证明、Canvas编辑改走再改回、多格来源保留与重写后仍拒绝损失。Sheets子任务21条契约及4条浏览器声明单列，不重复计数；全部未运行。
+本批主线新增[共享行结构](../../packages/office-studio/tests/table-row-shared-structure.contract.test.js)6个、[native CSE边界](../../packages/office-studio/tests/native-calculated-formula-boundary.contract.test.js)6个TS声明，以及[真实ZIP数组公式](../../crates/office-parser/src/sheet_calculated_array_roundtrip_tests.rs)6个Rust声明和[writer受控重写](../../crates/office-writer/src/xlsx_calculated_columns.rs)1个Rust单元草稿。覆盖首数据行插删/未来append、四种header/totals组合、轴属性/尾部/引用/容量、完整filteredRows、当前单格CSE来源/属性、外部编辑、停止填充、类型清理/陈旧证明、Canvas编辑改走再改回、多格来源保留与重写后仍拒绝损失。Sheets子任务21条契约及4条浏览器声明单列，不重复计数；全部未运行。
 
 静态范围见[续接记录](WORKBENCH-CONTINUATION-2026-11-28.md)。八字段配置与五项设置已由[后续配置批](SHEET-18-table-config-settings-2026-11-29.md)及[共享/原生主题批](SHEET-18-29-table-config-native-style-2026-11-29.md)接通；输入/粘贴/Tab等自动扩表、全数组与未知来源、复杂权限/引用/对象组合、独立Office往返和大样本Worker/性能继续推进；没有以单格CSE或现有纯同步planner声明整套表格/公式引擎已完成。

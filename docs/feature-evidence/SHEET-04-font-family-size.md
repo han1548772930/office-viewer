@@ -33,9 +33,9 @@ family/size 为 null 时仅扫描已有单元格，跳过筛除行，不新增�
 
 ## 用例与验证状态
 
-新增 [sheet-font-properties.contract.test.mjs](../../packages/office-studio/tests/sheet-font-properties.contract.test.mjs) 25 组：固定别名、raw/object/null/false、两种坐标和显式非法范围、字体/字号参数、单侧步进边界、model/view 的值/缓存/metadata/richText 保留、百万行稀疏重置、筛除/手动隐藏行、default/no-op、活动格/多选/重叠、无效 primary 原子拒绝、保护、Facade 与注册事件、取消/非法输入、历史/快照重开、工作表/表格筛除合并和工作簿隔离。
+新增 [sheet-font-properties.contract.test.js](../../packages/office-studio/tests/sheet-font-properties.contract.test.js) 25 组：固定别名、raw/object/null/false、两种坐标和显式非法范围、字体/字号参数、单侧步进边界、model/view 的值/缓存/metadata/richText 保留、百万行稀疏重置、筛除/手动隐藏行、default/no-op、活动格/多选/重叠、无效 primary 原子拒绝、保护、Facade 与注册事件、取消/非法输入、历史/快照重开、工作表/表格筛除合并和工作簿隔离。
 
-新增 [sheet-font-properties.browser.test.mjs](../../packages/office-studio/tests/sheet-font-properties.browser.test.mjs) 13 组：AutoComplete 字体/小数字号提交、Canvas 保留、撤销重做/快照、Escape/失焦/非法草稿、混合选区步进、UI/API 数值范围、外部字体同步、全表 sparse null、取消和控件禁用、工作簿切换、筛除/隐藏行、活动输入草稿、grid overflow、合成 IME 键及 portal 明暗/RTL。仅已编写，未运行；合成 IME 事件不替代真实输入法验收。
+新增 [sheet-font-properties.browser.test.js](../../packages/office-studio/tests/sheet-font-properties.browser.test.js) 13 组：AutoComplete 字体/小数字号提交、Canvas 保留、撤销重做/快照、Escape/失焦/非法草稿、混合选区步进、UI/API 数值范围、外部字体同步、全表 sparse null、取消和控件禁用、工作簿切换、筛除/隐藏行、活动输入草稿、grid overflow、合成 IME 键及 portal 明暗/RTL。仅已编写，未运行；合成 IME 事件不替代真实输入法验收。
 
 本轮静态复核限定在本批文件及已协调的共享接线区段。统一验证时需要执行这些新用例、既有字体/颜色/边框回归、类型与构建、相关 Rust/WASM 和真实文件链路；编写用例及静态审阅不作为通过证据。
 
@@ -55,9 +55,9 @@ family/size 为 null 时仅扫描已有单元格，跳过筛除行，不新增�
 
 现在字体分支先解析动作；字号步进只使用主格的独立副本吸收既有作者样式并读取真实组合字号，空主格按同一继承来源解析。动作有效后才逐目标吸收样式并应用字体；非字体开关、文字色和背景色路径继续沿用原逻辑。没有克隆整片选区、增加校验层或更改公开命令 ID、Facade、快照字段及 WASM 协议。原值、公式/cache、富文本、继承/null 和工作簿历史仍由原有链路处理。
 
-既有 [合同草稿](../../packages/office-studio/tests/sheet-font-properties.contract.test.mjs)的非法动作、无效 primary、实际主格字号和 model/view 断言直接覆盖此顺序。追加 NaN/Infinity 拒绝场景和一个空主格继承字号、model/view 同步应用的回归草稿；全部未运行。该批不新增 Ribbon 根、子菜单或已验收项。没有执行合同、浏览器、类型、构建、Rust/WASM 或基准；运行拒绝原子性、编辑/撤销/保存重开、真实 IME 和 Office 仍保持未验收。
+既有 [合同草稿](../../packages/office-studio/tests/sheet-font-properties.contract.test.js)的非法动作、无效 primary、实际主格字号和 model/view 断言直接覆盖此顺序。追加 NaN/Infinity 拒绝场景和一个空主格继承字号、model/view 同步应用的回归草稿；全部未运行。该批不新增 Ribbon 根、子菜单或已验收项。没有执行合同、浏览器、类型、构建、Rust/WASM 或基准；运行拒绝原子性、编辑/撤销/保存重开、真实 IME 和 Office 仍保持未验收。
 
-主任务同时把共享 `RibbonEditableSelect.vue` 的受控草稿从 `search` 改接 `change`，保留 `select → finish(source)` 和原有 Enter/Escape 组合输入守卫。[本地组件文档](../llm.md)的 AutoComplete FAQ 要求受控输入使用 change；安装的 `antdv-next/dist/auto-complete/index.js` 分开发出 change/search，`@v-c/select/dist/Select.js` 的点选先 triggerChange 再 triggerSelect。现有 [浏览器夹具](../../packages/office-studio/tests/sheet-font-properties.browser.test.mjs)补一条真实 Workbench 草稿：合成 compositionstart/update/input/end 期间保留受控文字且不提交，结束后 Enter 提交一次字号命令，随后字体建议点选只提交一次字体命令并归还画布焦点，数值/公式内容与历史边界保持。此为未运行的合成事件草稿，不能代替真实 Windows 输入法、主题/溢出和 Office 验收。
+主任务同时把共享 `RibbonEditableSelect.vue` 的受控草稿从 `search` 改接 `change`，保留 `select → finish(source)` 和原有 Enter/Escape 组合输入守卫。[本地组件文档](../llm.md)的 AutoComplete FAQ 要求受控输入使用 change；安装的 `antdv-next/dist/auto-complete/index.js` 分开发出 change/search，`@v-c/select/dist/Select.js` 的点选先 triggerChange 再 triggerSelect。现有 [浏览器夹具](../../packages/office-studio/tests/sheet-font-properties.browser.test.js)补一条真实 Workbench 草稿：合成 compositionstart/update/input/end 期间保留受控文字且不提交，结束后 Enter 提交一次字号命令，随后字体建议点选只提交一次字体命令并归还画布焦点，数值/公式内容与历史边界保持。此为未运行的合成事件草稿，不能代替真实 Windows 输入法、主题/溢出和 Office 验收。
 
 本次限定静态审查通过：生产 TS、两份既有测试 JS 与内嵌夹具脚本共 4 段语法、11 处相对导入、专项文档 11 条本地链接，以及 4 份文件的冲突标记和 diff 空白。合同声明由 25 条增至 26 条、浏览器声明由 13 条增至 14 条；这些为草稿数量，实际执行用例为 0，不提升功能验收状态。
 
@@ -69,6 +69,6 @@ family/size 为 null 时仅扫描已有单元格，跳过筛除行，不新增�
 
 [ExcelWorkbench](../../packages/office-studio/src/components/ExcelWorkbench.vue)已有画布/输入桥焦点限制，匹配后仍走 `executeRibbon → runInlineFontFormatCommand / runFontFormatCommand`。非编辑态复用活动格字号、多选/筛除/保护、统一命令和工作簿历史；文本编辑态复用 `sheet.operation.format-cell-input`、原生选区和草稿，仅 Enter 提交内容历史。未新增公开 API、事件字段、模型字段、UI 控件或 Worker/WASM 协议；四个字体根及字体组 11 根保持，本批根入口增量为 0。
 
-[字体合同草稿](../../packages/office-studio/tests/sheet-font-properties.contract.test.mjs)追加一条真实 helper 与命令动作断言，涵盖 Ctrl/Cmd、shifted/unshifted 字符、固定键码优先、Alt/IME/229/已处理事件和原删除线；声明由 26 条增至 27 条。[UI Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)追加提示、位置、派发及无工作表/无编辑权限断言，保留主任务的 LEFT/MID/RIGHT/VALUE/WEEKDAY 函数派发断言。[字体浏览器草稿](../../packages/office-studio/tests/sheet-font-properties.browser.test.mjs)追加混合选区键盘步进、内容保留/焦点/撤销重做/快照重开，以及局部文字选区和一次 Enter 内容事务；声明由 14 条增至 16 条。
+[字体合同草稿](../../packages/office-studio/tests/sheet-font-properties.contract.test.js)追加一条真实 helper 与命令动作断言，涵盖 Ctrl/Cmd、shifted/unshifted 字符、固定键码优先、Alt/IME/229/已处理事件和原删除线；声明由 26 条增至 27 条。[UI Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)追加提示、位置、派发及无工作表/无编辑权限断言，保留主任务的 LEFT/MID/RIGHT/VALUE/WEEKDAY 函数派发断言。[字体浏览器草稿](../../packages/office-studio/tests/sheet-font-properties.browser.test.js)追加混合选区键盘步进、内容保留/焦点/撤销重做/快照重开，以及局部文字选区和一次 Enter 内容事务；声明由 14 条增至 16 条。
 
 本批限定静态核对通过：两份生产 TS、三份既有测试 JS 与内嵌夹具脚本共 6 段语法，47 处本地导入、17 条文档本地链接，以及 6 份文件的冲突标记和 diff 空白。全部仍为未运行草稿，实际执行用例为 0；未执行测试、类型检查、构建、Rust/WASM、开发服务、浏览器或基准。真实键盘、Windows IME、主题/溢出、文件导出/Office 重开与性能继续保持未验收。

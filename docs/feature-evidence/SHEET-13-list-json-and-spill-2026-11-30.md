@@ -20,10 +20,10 @@ XLSX 将 JSON 内联候选投影为 Excel 引号字符串，现有验证 sidecar
 
 ## 验证草稿
 
-- [选择命令、CSV 撤销与内部重开](../../packages/office-studio/tests/sheet-validation-input.contract.test.mjs)。
-- [动态范围、无缓存溢出、缩小、整列稀疏来源与 View](../../packages/office-studio/tests/sheet-validation-source.contract.test.mjs)。
-- [解析归一化、选择和空值语义](../../packages/office-studio/tests/sheet-validation-office.contract.test.mjs)及[XLSX 字面量和诊断](../../crates/office-parser/src/sheet_validation_roundtrip_tests.rs)。
-- [Canvas 弹层、键盘、IME、搜索和 JSON 选择保存](../../packages/office-studio/tests/sheet-validation-cell.browser.test.mjs)。
+- [选择命令、CSV 撤销与内部重开](../../packages/office-studio/tests/sheet-validation-input.contract.test.js)。
+- [动态范围、无缓存溢出、缩小、整列稀疏来源与 View](../../packages/office-studio/tests/sheet-validation-source.contract.test.js)。
+- [解析归一化、选择和空值语义](../../packages/office-studio/tests/sheet-validation-office.contract.test.js)及[XLSX 字面量和诊断](../../crates/office-parser/src/sheet_validation_roundtrip_tests.rs)。
+- [Canvas 弹层、键盘、IME、搜索和 JSON 选择保存](../../packages/office-studio/tests/sheet-validation-cell.browser.test.js)。
 
 已核对 22 个文件、8 段 TypeScript 语法、10 份 Node 脚本语法、1 个 Vue 模板及 10 个证据与固定源码链接，范围内的 `git diff --check` 通过。行为用例执行数为 0。
 

@@ -78,8 +78,8 @@
 | Canvas 适配 | [echarts-option.ts](../../packages/office-studio/src/features/charts/echarts-option.ts)、[echarts-legend.ts](../../packages/office-studio/src/features/charts/echarts-legend.ts)、[echarts-renderer.ts](../../packages/office-studio/src/features/charts/echarts-renderer.ts) |
 | Ant 浮栏与宿主 | [ChartPlotAreaFloatMenu.vue](../../packages/office-studio/src/features/charts/views/ChartPlotAreaFloatMenu.vue)（新增）、[ChartOverlay.vue](../../packages/office-studio/src/components/ChartOverlay.vue) |
 | 图表类型导出 | [index.ts](../../packages/office-studio/src/index.ts) |
-| 新测试草稿 | [chart-plot-area-interaction.contract.test.mjs](../../packages/office-studio/tests/chart-plot-area-interaction.contract.test.mjs)、[chart-plot-area-interaction.browser.test.mjs](../../packages/office-studio/tests/chart-plot-area-interaction.browser.test.mjs) |
-| 扩展测试/fixture | [chart-gradient-layout-facade.contract.test.mjs](../../packages/office-studio/tests/chart-gradient-layout-facade.contract.test.mjs)、[chart-title-interaction.html](../../packages/office-studio/tests/fixtures/chart-title-interaction.html) |
+| 新测试草稿 | [chart-plot-area-interaction.contract.test.js](../../packages/office-studio/tests/chart-plot-area-interaction.contract.test.js)、[chart-plot-area-interaction.browser.test.js](../../packages/office-studio/tests/chart-plot-area-interaction.browser.test.js) |
+| 扩展测试/fixture | [chart-gradient-layout-facade.contract.test.js](../../packages/office-studio/tests/chart-gradient-layout-facade.contract.test.js)、[chart-title-interaction.html](../../packages/office-studio/tests/fixtures/chart-title-interaction.html) |
 | 独立证据 | 本文 |
 
 `chart-plot-area.ts` 本批未改；Workspace/OfficeStudio/Facade 非图表段、后端及中央清单由主任务持有。工作区还有标题等既有批次改动，本表只统计本批文件，不把整个工作区计为本批成果。
@@ -90,9 +90,9 @@
 
 | 文件 | 新增数量 | 计划验证 |
 | --- | ---: | --- |
-| [chart-plot-area-interaction.contract.test.mjs](../../packages/office-studio/tests/chart-plot-area-interaction.contract.test.mjs) | 8 | target/31 项能力映射与解除引用；裁剪/边缘/正文/不可见；八 handles/Canvas 轮廓；移动与整矩形边界；八向固定对边及小 manual 保留；独立恢复/无效草稿/整组恢复；native/shared metadata 与 legend rebuild；标题作者与其他选项保留。 |
-| [chart-gradient-layout-facade.contract.test.mjs](../../packages/office-studio/tests/chart-gradient-layout-facade.contract.test.mjs) | 1（文件共 4） | helper 生成 resize 矩形后调用既有 live setOptions；一次 command/revision；Undo/Redo；position/size/source/title 保留。 |
-| [chart-plot-area-interaction.browser.test.mjs](../../packages/office-studio/tests/chart-plot-area-interaction.browser.test.mjs) | 6 | 真实 plot 边缘/上下文按钮与四字段单次提交；正文 preview/旧输入/Undo/Redo/JSON；八 handles；无效草稿及全部恢复；只读/权限/public veto/视图/宿主；键盘/Delete、标题优先、native/shared legend rebuild 和 metadata 拆除。 |
+| [chart-plot-area-interaction.contract.test.js](../../packages/office-studio/tests/chart-plot-area-interaction.contract.test.js) | 8 | target/31 项能力映射与解除引用；裁剪/边缘/正文/不可见；八 handles/Canvas 轮廓；移动与整矩形边界；八向固定对边及小 manual 保留；独立恢复/无效草稿/整组恢复；native/shared metadata 与 legend rebuild；标题作者与其他选项保留。 |
+| [chart-gradient-layout-facade.contract.test.js](../../packages/office-studio/tests/chart-gradient-layout-facade.contract.test.js) | 1（文件共 4） | helper 生成 resize 矩形后调用既有 live setOptions；一次 command/revision；Undo/Redo；position/size/source/title 保留。 |
+| [chart-plot-area-interaction.browser.test.js](../../packages/office-studio/tests/chart-plot-area-interaction.browser.test.js) | 6 | 真实 plot 边缘/上下文按钮与四字段单次提交；正文 preview/旧输入/Undo/Redo/JSON；八 handles；无效草稿及全部恢复；只读/权限/public veto/视图/宿主；键盘/Delete、标题优先、native/shared legend rebuild 和 metadata 拆除。 |
 
 复用真实标题 fixture，并扩展 plot target/point/driver。使用 OfficeStudio、Facade、ChartOverlay、Ant、ECharts 和 Canvas2D；`preparedData` 仅隔离 paint 准备，作者提交仍需要统一验证阶段生成匹配的真实 Worker/WASM。浏览器草稿等待 target.manual/area 与作者一致，避免只见 busy 结束而误认为 Canvas 已重绘；拖动 preview 另等几何变化。旧宿主迟到数值使用合法矩形候选，标题切换也先创建合法未提交 plot draft，不依赖无效范围偶然阻断旧输入。
 

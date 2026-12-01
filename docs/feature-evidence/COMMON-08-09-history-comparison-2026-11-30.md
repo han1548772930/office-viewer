@@ -9,4 +9,4 @@
 
 本批没有新增 Ribbon 根。新增 Rust 比较器、服务权限、TypeScript 契约和双浏览器连接的恢复草稿。该批仍需验证实际 Canvas 交互、Office 样本、权限组合和大文件耗时。已确认版本的查询已公开，通用快照和 changeset 输入的 Univer Facade、完整区域与作者分类和 Docs 跨段对齐仍待实现。
 
-[比较器草稿](../../services/office-server/src/history_comparison/tests.rs) · [TypeScript 契约](../../packages/office-studio/tests/office-history-comparison.contract.test.mjs) · [多人浏览器草稿](../../tests/browser/office-collaboration.spec.ts)
+[比较器草稿](../../services/office-server/src/history_comparison/tests.rs) · [TypeScript 契约](../../packages/office-studio/tests/office-history-comparison.contract.test.js) · [多人浏览器草稿](../../tests/browser/office-collaboration.spec.ts)

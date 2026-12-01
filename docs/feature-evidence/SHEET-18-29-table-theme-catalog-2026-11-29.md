@@ -47,8 +47,8 @@
 | [catalog二进制契约](../../crates/office-parser/src/sheet_table_theme_catalog_roundtrip_tests.rs) | 15 | 无table未使用目录、两表共享、相等inline独立、derived绑定校验、外部DXF/删除/flag/Strict、native theme/palette、同名alias、不完整无关来源/未知版本、独立选项变体和外部改变体 |
 | [common](../../crates/office-io-common/src/table_theme.rs) | 3 | native大小写身份、作者定义/未知字段、DXF重排/Strict/当前资源指纹、raw保留与预算拒绝 |
 | [writer](../../crates/office-writer/src/xlsx_table_theme.rs) | 2 | 明确false字体/边框、作者不改、column区段缺省与null区别 |
-| [TS/API契约](../../packages/office-studio/tests/table-theme-catalog-office.contract.test.mjs) | 8 | detached定义、显式顺序/unused、live resolver、native副本与累计预算、非法目录/API一次undo/redo及内部重开 |
-| [浏览器二进制往返](../../tests/browser/sheet-table-theme-catalog-office.spec.ts)与[实际IO夹具](../../packages/office-studio/tests/fixtures/sheet-table-theme-catalog-office.mjs) | 2 | 真Facade→writer Worker/WASM→XLSX→parser→重开→共享编辑/undo/redo→再次二进制重开，含独立inline/native、不同首列选项、未使用目录与复制/transfer计量 |
+| [TS/API契约](../../packages/office-studio/tests/table-theme-catalog-office.contract.test.js) | 8 | detached定义、显式顺序/unused、live resolver、native副本与累计预算、非法目录/API一次undo/redo及内部重开 |
+| [浏览器二进制往返](../../tests/browser/sheet-table-theme-catalog-office.spec.ts)与[实际IO夹具](../../packages/office-studio/tests/fixtures/sheet-table-theme-catalog-office.js) | 2 | 真Facade→writer Worker/WASM→XLSX→parser→重开→共享编辑/undo/redo→再次二进制重开，含独立inline/native、不同首列选项、未使用目录与复制/transfer计量 |
 
 合计30个新增声明，全部运行0。独立浏览器配置已写入，未启动Vite/浏览器。现阶段只读语法、引用、Rust模块路径、来源/文档链接与diff结果见[续接记录](WORKBENCH-CONTINUATION-2026-11-28.md)，不代替类型/借用/编译和实际Office重开。
 

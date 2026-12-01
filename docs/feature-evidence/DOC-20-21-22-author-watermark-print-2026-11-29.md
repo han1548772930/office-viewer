@@ -61,13 +61,13 @@
 
 | 文件 | 声明 / 展开 | 覆盖意图 |
 | --- | --- | --- |
-| [document-author-watermark.contract.test.mjs](../../packages/office-studio/tests/document-author-watermark.contract.test.mjs) | 17 / 29 | 严格JSON、预算、范围、权限、顺序、节迁移、图层、Facade / single history / snapshot、Before取消 / 输入陈旧、OPC索引。 |
-| [document-print-layout.contract.test.mjs](../../packages/office-studio/tests/document-print-layout.contract.test.mjs) | 10 / 17 | 设置、物理页 / 逻辑页重置、纸张、实际来源view、print / export独立、同场景、段落锚与续页gap、取消、story链接。 |
-| [document-author-watermark.browser.test.mjs](../../packages/office-studio/tests/document-author-watermark.browser.test.mjs) | 7 / 9 | Ant完整编辑、真实图片上传、物理scope / 层级、单历史、公有重开、IME / readonly / owner / KeepAlive、真实2D / GPU打印场景、隔离print输出与实际writer / parser Worker/WASM。无真实adapter时GPU场景单列skip。 |
+| [document-author-watermark.contract.test.js](../../packages/office-studio/tests/document-author-watermark.contract.test.js) | 17 / 29 | 严格JSON、预算、范围、权限、顺序、节迁移、图层、Facade / single history / snapshot、Before取消 / 输入陈旧、OPC索引。 |
+| [document-print-layout.contract.test.js](../../packages/office-studio/tests/document-print-layout.contract.test.js) | 10 / 17 | 设置、物理页 / 逻辑页重置、纸张、实际来源view、print / export独立、同场景、段落锚与续页gap、取消、story链接。 |
+| [document-author-watermark.browser.test.js](../../packages/office-studio/tests/document-author-watermark.browser.test.js) | 7 / 9 | Ant完整编辑、真实图片上传、物理scope / 层级、单历史、公有重开、IME / readonly / owner / KeepAlive、真实2D / GPU打印场景、隔离print输出与实际writer / parser Worker/WASM。无真实adapter时GPU场景单列skip。 |
 | [document_watermark_tests.rs](../../crates/office-parser/src/document_watermark_tests.rs) | 8 / 8 | 真实ZIP / 原生图、当前图 / 媒体 / 删除优先、relocate、正文页图、UTF16 / 未知owner拒绝、空白页gap、正文 / 几何陈旧、继承rich header字段事件不被二次消费。 |
 | [document-watermark.html](../../packages/office-studio/tests/fixtures/document-watermark.html) | 夹具，0声明 | 复用真实Workbench、记录真实作者缓存与render surface、只在测试夹具拦浏览器print以检查页结果；支持实际Office Worker重开。原第十一批声明数不回写。 |
 
-本批Docs自有 **42 / 63**，累计前十一批184 / 224后为 **226 / 287**，执行0。主线独立 [document-print-shared.contract.test.mjs](../../packages/office-studio/tests/document-print-shared.contract.test.mjs) 当前9 / 9不重复算入此42 / 63；主线其他共享草稿也分别登记。
+本批Docs自有 **42 / 63**，累计前十一批184 / 224后为 **226 / 287**，执行0。主线独立 [document-print-shared.contract.test.js](../../packages/office-studio/tests/document-print-shared.contract.test.js) 当前9 / 9不重复算入此42 / 63；主线其他共享草稿也分别登记。
 
 主线已对本批途中文件做只读TS / SFC / template / CSS AST、相对引用、文档链接、Rust语法和diff检查；之后新增的native freshness、继承header快照与本证据仍交主线做最后统一只读检查。Docs已单独对4个watermark Rust模块及`docx.rs / opc.rs`执行 `rustfmt --edition 2024 --emit stdout --config skip_children=true`语法读取，对4份mjs草稿做TS AST计数：未调用测试入口、类型检查、构建、Cargo、WASM、dev或浏览器。
 

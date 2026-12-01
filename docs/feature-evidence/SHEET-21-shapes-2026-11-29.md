@@ -100,10 +100,10 @@
 
 | 文件 | 声明 / 计划用例 | 覆盖 |
 | --- | ---: | --- |
-| `sheet-shape-geometry-authoring.contract.test.mjs` | 15 / 15 | 仿射/反射/缩放hint、范围clamp、极坐标柄、guide、SVG、native路径extent、连接解绑、placement、grapheme/富文本、frame外命中 |
-| `sheet-shape-public-projection.contract.test.mjs` | 10 / 10 | exact proof、属性顺序、内容/transform/两marker冲突、扩展单改、资源替换/authority、unresolved、错误owner |
-| `sheet-shape-facade-history.contract.test.mjs` | 12 / 12 | 无sheetId宿主、同一patch、world endpoints/route/arrows、ITextStyle、textbox枚举、live移除、单历史、删除解绑、保护route、stale/getter |
-| `sheet-shape-workbench.browser.test.mjs` | 3 / 3 | 不同目标双击、Ant真实marker、synthetic composition、历史与重开；不声称原生IME/WebGPU/Office验收 |
+| `sheet-shape-geometry-authoring.contract.test.js` | 15 / 15 | 仿射/反射/缩放hint、范围clamp、极坐标柄、guide、SVG、native路径extent、连接解绑、placement、grapheme/富文本、frame外命中 |
+| `sheet-shape-public-projection.contract.test.js` | 10 / 10 | exact proof、属性顺序、内容/transform/两marker冲突、扩展单改、资源替换/authority、unresolved、错误owner |
+| `sheet-shape-facade-history.contract.test.js` | 12 / 12 | 无sheetId宿主、同一patch、world endpoints/route/arrows、ITextStyle、textbox枚举、live移除、单历史、删除解绑、保护route、stale/getter |
+| `sheet-shape-workbench.browser.test.js` | 3 / 3 | 不同目标双击、Ant真实marker、synthetic composition、历史与重开；不声称原生IME/WebGPU/Office验收 |
 | 合计 | 40 / 40 | 执行0 |
 
 ## 当前未完成及验收边界

@@ -158,9 +158,9 @@ TypeScript JSON helper 面向领域 JSON：循环、BigInt、过深嵌套及无 
 | [xlsx_conditional_formula.rs](../../crates/office-writer/src/xlsx_conditional_formula.rs) | 7 | 未运行 |
 | [conditional_format_sidecar.rs](../../crates/office-parser/src/conditional_format_sidecar.rs) | 17 | 未运行 |
 | [conditional_format_sidecar_stream_tests.rs](../../crates/office-parser/src/conditional_format_sidecar_stream_tests.rs) | 15 | 未运行 |
-| [conditional-format-office-source.contract.test.mjs](../../packages/office-studio/tests/conditional-format-office-source.contract.test.mjs) | 13 | 未运行 |
-| [conditional-format-source-budget.contract.test.mjs](../../packages/office-studio/tests/conditional-format-source-budget.contract.test.mjs) | 11 | 未运行 |
-| [conditional-format-workbook-budget.contract.test.mjs](../../packages/office-studio/tests/conditional-format-workbook-budget.contract.test.mjs) | 8 | 未运行 |
+| [conditional-format-office-source.contract.test.js](../../packages/office-studio/tests/conditional-format-office-source.contract.test.js) | 13 | 未运行 |
+| [conditional-format-source-budget.contract.test.js](../../packages/office-studio/tests/conditional-format-source-budget.contract.test.js) | 11 | 未运行 |
+| [conditional-format-workbook-budget.contract.test.js](../../packages/office-studio/tests/conditional-format-workbook-budget.contract.test.js) | 8 | 未运行 |
 | 合计 | 112 | 仅声明数量 |
 
 草稿覆盖：合法/无效私有投影、baseline 过滤与深克隆；重复 native writer→parser→writer 的 ID、稀疏/相同 priority、未知 JSON 与来源大小；外部标准公式修改优先于陈旧私有条件；rich dxf/theme；linked bar GUID/revision UID 复制；standalone x14 custom icons、NoIcons、严格 gte 与 inline dxf；未知条件计算隔离和原子编辑拒绝；文本 predicate/literal；高级 bar 字段；六种平均值编辑比较；未解析 dxf 在样式编辑后仍拒绝；额外标准公式以未知条件保留并参与受支持的原点投影；自动数据条在导入归一化后的样式命令中保留端点、正数/负数/混合/全零及区域外值隔离、普通 min/max 与自动边界的区别、错误用途与互换的原子拒绝，以及 Rust 本地投影的自动用途限制。上述均为预期与断言草稿，没有运行结果。

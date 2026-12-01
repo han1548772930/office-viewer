@@ -69,11 +69,11 @@ WASM 适配复用 office-wasm-bridge 的 serde-wasm-bindgen 控制 DTO、js-sys 
 
 | 草稿 | 声明 / 计划 | 目标场景 |
 | --- | ---: | --- |
-| [列表缓存](../../packages/office-studio/tests/sheet-validation-list-cache.contract.test.mjs) | 9 / 20 | 内联身份/签名、LRU/预算、scope/权限与 clear/提取重入；引用不伪造持续缓存 |
-| [查询协议/服务](../../packages/office-studio/tests/sheet-validation-list-query.contract.test.mjs) | 14 / 49 | UTF-16/locale、字节/窗口、独立 buffer、预算、实际 client ownership/计量、取消与所有索引边界/顺序 |
-| [查询宿主/导航](../../packages/office-studio/tests/sheet-validation-list-query-host.contract.test.mjs) | 17 / 39 | source 重用、权限/卸载/惰性 client、成功/失败/finally 重入、虚拟索引/动态测量 |
-| [Popup 宿主](../../packages/office-studio/tests/sheet-validation-cell-host.contract.test.mjs) | 20 / 31 | 原输入；内联身份/revision、View/region、关闭后投影视图替换再恢复的旧入口/延迟焦点；Studio/standalone×assignment/receiveView |
-| [真实浏览器](../../packages/office-studio/tests/sheet-validation-cell.browser.test.mjs) | 23 / 45 | 原日期/列表；classic/grid 明暗、真实 Rust 长列表 End/Home/颜色/历史/内部重开、IME 稳定搜索和 Worker progress 切表取消 |
+| [列表缓存](../../packages/office-studio/tests/sheet-validation-list-query.contract.test.js) | 9 / 20 | 内联身份/签名、LRU/预算、scope/权限与 clear/提取重入；引用不伪造持续缓存 |
+| [查询协议/服务](../../packages/office-studio/tests/sheet-validation-list-query.contract.test.js) | 14 / 49 | UTF-16/locale、字节/窗口、独立 buffer、预算、实际 client ownership/计量、取消与所有索引边界/顺序 |
+| [查询宿主/导航](../../packages/office-studio/tests/sheet-validation-list-query-host.contract.test.js) | 17 / 39 | source 重用、权限/卸载/惰性 client、成功/失败/finally 重入、虚拟索引/动态测量 |
+| [Popup 宿主](../../packages/office-studio/tests/sheet-validation-cell-host.contract.test.js) | 20 / 31 | 原输入；内联身份/revision、View/region、关闭后投影视图替换再恢复的旧入口/延迟焦点；Studio/standalone×assignment/receiveView |
+| [真实浏览器](../../packages/office-studio/tests/sheet-validation-cell.browser.test.js) | 23 / 45 | 原日期/列表；classic/grid 明暗、真实 Rust 长列表 End/Home/颜色/历史/内部重开、IME 稳定搜索和 Worker progress 切表取消 |
 | [Rust 纯内核](../../crates/office-compute/src/validation_list_query/tests.rs) | 6 声明，运行 0 | 独立小窗口 oracle、KMP/步进、surrogate/不跨行、offset/形状/预算和消费状态 |
 | [真实 WASM 绑定](../../crates/office-compute/tests/wasm_validation_list_query.rs) | 3 声明，运行 0 | Worker DTO、linear-memory 别名拒绝、复制/变更/grow/release、宏任务让出/重新创建 |
 
@@ -101,7 +101,7 @@ JS oracle/异步 adapter 仅在草稿中控制比较/时机，不是生产第二
 
 仅可见 itemRender 创建强调 span，颜色仍由原 Ant Tag 管理，字重使用统一主题 fontWeightStrong；没有新交互控件、候选/命令/历史或协议变化。助手只遍历命中前缀，不建立全量索引映射数组；整串折叠仍同步，未测性能，不称优化达标。query 草稿在 IME 中变化不改稳定搜索的强调片段，compositionEnd 后同步新结果。
 
-新增[Unicode 强调合同](../../packages/office-studio/tests/sheet-validation-list-highlight.contract.test.mjs)包含固定边界与原文字重组、空/无匹配、土耳其/立陶宛及无 Segmenter 场景；既有真实浏览器草稿追加 IME 前后文字与主题字重检查。草稿未运行，上述 86 文件/366 声明/663 计划等为查询批静态快照，不覆盖此续接。
+新增[Unicode 强调合同](../../packages/office-studio/tests/sheet-validation-list-query.contract.test.js)包含固定边界与原文字重组、空/无匹配、土耳其/立陶宛及无 Segmenter 场景；既有真实浏览器草稿追加 IME 前后文字与主题字重检查。草稿未运行，上述 86 文件/366 声明/663 计划等为查询批静态快照，不覆盖此续接。
 
 [list-ui]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-ui/src/views/dropdown/ListDropDown.tsx
 [list-cache]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-data-validation/src/services/dv-list-cache.service.ts

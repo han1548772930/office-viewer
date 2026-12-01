@@ -48,11 +48,11 @@ TS/Rust admission 估算包括 typed 输入、WASM 入站副本、稀疏索引�
 
 | 草稿 | 声明 / 计划场景 | 覆盖 |
 | --- | --- | --- |
-| [sheet-checkbox-rule-cells.contract.test.mjs](../../packages/office-studio/tests/sheet-checkbox-rule-cells.contract.test.mjs) | 18 / 29 | 初始化/值迁移/合并/公式源/权限/取消/单历史/重开/非活动工作簿 |
-| [sheet-checkbox-bulk-protocol.contract.test.mjs](../../packages/office-studio/tests/sheet-checkbox-bulk-protocol.contract.test.mjs) | 6 / 24 | typed 形状/ownership/detached/budget/复制计量/actual client/取消与旧结果 |
-| [sheet-checkbox-bulk-rule-cells.contract.test.mjs](../../packages/office-studio/tests/sheet-checkbox-bulk-rule-cells.contract.test.mjs) | 8 / 12 | 固定结果 transport、共享分类、分块物化、源 View、资源拒绝、真实 async command/history/重开 |
-| [sheet-checkbox-feedback.browser.test.mjs](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.mjs) | 19 / 42 | 已有 Canvas/Ant/feedback/dropdown 加真实 Worker/WASM 4,800 格初始化、computing/materializing 取消、classic/grid 历史与重开，以及 INDEX/numfmt 的单选/多选文字 |
-| [sheet-checkbox-bulk-workbench.contract.test.mjs](../../packages/office-studio/tests/sheet-checkbox-bulk-workbench.contract.test.mjs) | 7 / 14 | 真实 Studio/Vue effectScope、panel/quick pending/进度/双提交/取消重试、owner 更换、失活及 scope disposal |
+| [sheet-checkbox-rule-cells.contract.test.js](../../packages/office-studio/tests/sheet-checkbox-rule-cells.contract.test.js) | 18 / 29 | 初始化/值迁移/合并/公式源/权限/取消/单历史/重开/非活动工作簿 |
+| [sheet-checkbox-bulk-protocol.contract.test.js](../../packages/office-studio/tests/sheet-checkbox-bulk-protocol.contract.test.js) | 6 / 24 | typed 形状/ownership/detached/budget/复制计量/actual client/取消与旧结果 |
+| [sheet-checkbox-bulk-rule-cells.contract.test.js](../../packages/office-studio/tests/sheet-checkbox-bulk-rule-cells.contract.test.js) | 8 / 12 | 固定结果 transport、共享分类、分块物化、源 View、资源拒绝、真实 async command/history/重开 |
+| [sheet-checkbox-feedback.browser.test.js](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.js) | 19 / 42 | 已有 Canvas/Ant/feedback/dropdown 加真实 Worker/WASM 4,800 格初始化、computing/materializing 取消、classic/grid 历史与重开，以及 INDEX/numfmt 的单选/多选文字 |
+| [sheet-checkbox-bulk-workbench.contract.test.js](../../packages/office-studio/tests/sheet-checkbox-bulk-workbench.contract.test.js) | 7 / 14 | 真实 Studio/Vue effectScope、panel/quick pending/进度/双提交/取消重试、owner 更换、失活及 scope disposal |
 | [Rust 算法草稿](../../crates/office-compute/src/checkbox/tests.rs) | 8 `#[test]` | 独立小网格 oracle 的 81 个 action pattern、步长、合并/并集、预算、非法输入、部分 owner 释放 |
 | [真实 Worker binding 草稿](../../crates/office-compute/tests/wasm_checkbox.rs) | 3 wasm-bindgen-test | typed DTO、实际 copy/lease、memory.grow/release、别名/预算/未知字段及 Future 宏任务让出 |
 

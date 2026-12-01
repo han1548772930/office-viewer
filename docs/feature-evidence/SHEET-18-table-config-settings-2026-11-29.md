@@ -49,7 +49,7 @@
 
 [配置组件](../../packages/office-studio/src/components/spreadsheet/SheetTableConfigFields.vue)使用antdv-next的Button、Modal、Form/FormItem、Input/Input.TextArea、Select、Checkbox、Alert，嵌入[SheetDataPanel](../../packages/office-studio/src/components/spreadsheet/SheetDataPanel.vue)；上下文入口由[菜单模型](../../packages/office-studio/src/components/spreadsheet/sheet-context-menu.ts)和[Workbench](../../packages/office-studio/src/components/ExcelWorkbench.vue)装配。弹窗有独立composition事件，避免Teleport脱离父Form后误提交；composition期间可继续文字输入，提交/取消禁用。捕获模型、revision、history、user、generation和选区，旧弹窗提交拒绝；成功后按过滤隐藏原因规范化selection再发布。取消恢复焦点使用Ant Modal及现有面板owner机制；主题、焦点和真实Windows IME尚未运行。
 
-配置[契约草稿](../../packages/office-studio/tests/sheet-table-config.contract.test.mjs)新增28个声明，涵盖8分支、组合/拒绝、严格DTO、名字冲突、绝对交集/XFD/native IDs、新标题富文本、容量/重叠、metadata与物理区分、公开列JSON、filter/sort/header边界、6主题/native同名保护/direct优先、rename+shrink、一次历史、保存重开、固定Facade、混合计算/CSE、单列权限、跨sheet保护、陈旧与hook undefined篡改、STOP、delete恢复及提交后值事件。主线另有[共享边界草稿](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.mjs)，不重复把它统计为本批新增声明。
+配置[契约草稿](../../packages/office-studio/tests/sheet-table-config.contract.test.js)新增28个声明，涵盖8分支、组合/拒绝、严格DTO、名字冲突、绝对交集/XFD/native IDs、新标题富文本、容量/重叠、metadata与物理区分、公开列JSON、filter/sort/header边界、6主题/native同名保护/direct优先、rename+shrink、一次历史、保存重开、固定Facade、混合计算/CSE、单列权限、跨sheet保护、陈旧与hook undefined篡改、STOP、delete恢复及提交后值事件。主线另有[共享边界草稿](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.js)，不重复把它统计为本批新增声明。
 
 [浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)本批追加6个声明：5入口顺序/rename和保存重开；resize真实标题与不移动正文；theme实际Canvas view样式；header/filter/calculated混合一次提交；delete取消/确认/undo；组合输入阻断及陈旧owner拒绝。所有草稿未运行，不构成实际交互、Office或性能证明。
 

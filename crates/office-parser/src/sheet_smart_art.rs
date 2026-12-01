@@ -7,9 +7,8 @@ use office_io_common::{sheet_shape as shape,smart_art_instructions as program,
     conditional_format_xml::{self as xml,Element,XmlSelectionLimits}};
 use crate::{model::WorkbookPayload,xlsx_parts,sheet_shapes};
 
-pub(crate) struct ReadSmartArt {pub(crate) shape:shape::Shape,pub(crate) resources:Vec<shape::Resource>,pub(crate) fingerprint:String,pub(crate) native_id:u32,pub(crate) fresh:bool,pub(crate) warnings:Vec<String>}
+pub(crate) struct ReadSmartArt {pub(crate) shape:shape::Shape,pub(crate) native_id:u32,pub(crate) warnings:Vec<String>}
 pub(crate) fn graphic_data(frame:&Element)->Option<&Element>{if !shape::native::drawing(frame,"graphicFrame"){return None;}frame.children.iter().find(|n|shape::native::main(n,"graphic"))?.children.iter().find(|n|shape::native::main(n,"graphicData")&&n.attribute_ns("","uri").is_some_and(|uri|matches!(uri,program::DIAGRAM_NS|program::STRICT_DIAGRAM_NS)))}
-pub(crate) fn is_anchor(anchor:&Element)->bool{anchor.children.iter().any(|frame|graphic_data(frame).is_some())}
 pub(crate) fn resources_for_anchor<R:Read+Seek>(archive:&mut ZipArchive<R>,owner:&str,anchor:&Element)->Result<Vec<shape::Resource>,String>{
     fn collect<'a>(node:&'a Element,out:&mut Vec<&'a Element>){if let Some(data)=graphic_data(node){out.push(data);return;}for child in &node.children{collect(child,out);}}
     let mut owners=Vec::new();collect(anchor,&mut owners);let mut result=Vec::new();for data in owners{let Some((parts,ids))=crate::smart_art_package::parts(archive,owner,data)?else{return Err(program::invalid("SmartArt dependency lost its DiagramML owner"));};result.extend(parts.proof_resources(&ids)?);}Ok(result)
@@ -40,7 +39,7 @@ pub(crate) fn read_anchor<R:Read+Seek>(archive:&mut ZipArchive<R>,owner:&str,anc
     let fresh=prior.is_some_and(|prior|prior.fingerprint==fingerprint&&prior.theme_fingerprint.as_ref().is_none_or(|expected|Some(expected)==theme_fingerprint.as_ref()));
     current.shape_data=Some(json!({"version":1,"smartArt":parsed.smart_art}));current.metadata=Some(json!({"officeSmartArtSource":parsed.source,"officeSmartArtHost":{"version":1,"anchorXml":anchor.render(),"nativeId":native_id}}));
     let mut warnings=parsed.unmapped;if fresh{let mut restored=prior.unwrap().author.clone();restored.sheet_id=Some(sheet_id.into());current=restored;}else if let Some(prior)=prior{current.metadata.as_mut().unwrap()["retainedShapeAuthors"]=json!([prior.author]);warnings.push("SMART_ART_NATIVE_EDITS: current DiagramML data/layout/style/colors/cache/resources take precedence over retained author".into());}
-    current.validate()?;Ok(Some(ReadSmartArt{shape:current,resources:parsed.resources,fingerprint,native_id,fresh,warnings}))
+    current.validate()?;Ok(Some(ReadSmartArt{shape:current,native_id,warnings}))
 }
 /// Optional whole-workbook hook matching the existing worksheet shape adapter.
 /// Hosts already scanning drawings may instead call read_anchor in that pass.

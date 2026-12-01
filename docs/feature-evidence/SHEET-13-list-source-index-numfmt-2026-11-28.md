@@ -26,12 +26,12 @@ Canvas 仍绘制内容，Vue/`antdv-next` 的 Form/Input/Checkbox/Tag/Popover �
 
 ## 未运行草稿
 
-- [sheet-validation-source.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-source.contract.test.mjs)：纯 INDEX 面板创建/再读、单/多选 source、regional decimal/percent、字符串不数值化、当前公式/旧 cache、去重颜色、1900 特殊日/1904 epoch、继承格式以及源 value/style getter 权限顺序。
-- [sheet-data-validation-commands.contract.test.mjs](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.mjs)：真实 INDEX set、候选/颜色、选择命令、源编辑、文档隔离历史、内部保存重开与 hidden-source no-op 拒绝。
-- [sheet-validation-input.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-input.contract.test.mjs)：真实 regional typed 选择、一次值事件、no-op、undo/redo、源数字不变与独立内部重开。
-- [sheet-checkbox-feedback.browser.test.mjs](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.mjs) 和 [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html)：classic/grid × single/multiple，Ant Checkbox/Tag、深色主题、含逗号数字文字、历史与内部重开；该草稿强制 Canvas2D，尚未运行，不覆盖 WebGPU 或真实 Windows IME。
+- [sheet-validation-source.contract.test.js](../../packages/office-studio/tests/sheet-validation-source.contract.test.js)：纯 INDEX 面板创建/再读、单/多选 source、regional decimal/percent、字符串不数值化、当前公式/旧 cache、去重颜色、1900 特殊日/1904 epoch、继承格式以及源 value/style getter 权限顺序。
+- [sheet-data-validation-commands.contract.test.js](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.js)：真实 INDEX set、候选/颜色、选择命令、源编辑、文档隔离历史、内部保存重开与 hidden-source no-op 拒绝。
+- [sheet-validation-input.contract.test.js](../../packages/office-studio/tests/sheet-validation-input.contract.test.js)：真实 regional typed 选择、一次值事件、no-op、undo/redo、源数字不变与独立内部重开。
+- [sheet-checkbox-feedback.browser.test.js](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.js) 和 [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html)：classic/grid × single/multiple，Ant Checkbox/Tag、深色主题、含逗号数字文字、历史与内部重开；该草稿强制 Canvas2D，尚未运行，不覆盖 WebGPU 或真实 Windows IME。
 
-新增 [sheet-checkbox-bulk-workbench.contract.test.mjs](../../packages/office-studio/tests/sheet-checkbox-bulk-workbench.contract.test.mjs) 复用真实 Studio 与 Vue effectScope，固定结果 transport 仅控制异步时机，覆盖 pending/进度/双提交/取消重试、panel/quick 失活、sheet/workbook/user/input 更换和 dispose。草稿编写中发现并修正旧取消任务晚到 progress 覆盖同 owner retry，以及 quick 离开再返回恢复资格的问题；取消绑定提交时的 panel owner，不能取消后出现的另一 owner。没有执行 runner 或接受草稿数量作为运行证据。
+新增 [sheet-checkbox-bulk-workbench.contract.test.js](../../packages/office-studio/tests/sheet-checkbox-bulk-workbench.contract.test.js) 复用真实 Studio 与 Vue effectScope，固定结果 transport 仅控制异步时机，覆盖 pending/进度/双提交/取消重试、panel/quick 失活、sheet/workbook/user/input 更换和 dispose。草稿编写中发现并修正旧取消任务晚到 progress 覆盖同 owner retry，以及 quick 离开再返回恢复资格的问题；取消绑定提交时的 panel owner，不能取消后出现的另一 owner。没有执行 runner 或接受草稿数量作为运行证据。
 
 ## 实际静态检查
 

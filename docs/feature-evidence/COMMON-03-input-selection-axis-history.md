@@ -74,16 +74,16 @@ OfficeStudio 立即让过期 Docs 会话失效，但在 history 应用期间推�
 
 | 草稿文件 | 主要场景 |
 | --- | --- |
-| `sheet-selection.contract.test.mjs` | 范围/重叠/primary、稀疏可见轴、四方向 oracle、百万行合并、多选区与 Tab 起点 |
-| `sheet-selection-api.contract.test.mjs` | A1 与 unit/sheet 身份、多选区 getter/events、取消、跨表历史、观察者重入与发布顺序 |
-| `sheet-cell-input-command.contract.test.mjs` | 运行时边界、日期/类型/格式、源冲突、合并 owner、验证与富文本保留/覆盖 |
-| `sheet-cell-input-api.contract.test.mjs` | 共享注册命令、dirty/savepoint、无变化、取消/冲突、prepareView 失败、BeforeUndo/Redo 切换及新编辑、观察者隔离 |
-| `sheet-axis-edit.contract.test.mjs` | 紧凑隐藏、零尺寸/过滤/折叠、结构引用与样式、边界/权限、API 和三个 controller 的宿主/发布保护 |
-| `history-publication.contract.test.mjs` | 栈/revision 结束后观察、失败重试、同 unit 重入拒绝、跨 unit 独立、settled listener 的下一次编辑 |
-| `content-history-command.contract.test.mjs` | 注册别名、全局异步返回/取消、同步 unit 兼容、非法/歧义目标、专属事件、生产适配器的取消与过期宿主拒绝 |
-| `document-input-session.contract.test.mjs` | 临时 marks 与实际 runs、权限/锁/UTF-16、索引桥、取消与 undo/redo、Before/after 重入、story 拼接及一次授权 |
-| `sheet-selection-input.browser.test.mjs` 与 `fixtures/sheet-selection-input.html` | 真实 ExcelWorkbench/Facade、Canvas/公式栏、多选区、确认/取消、合成 composition、隐藏合并、宿主切换、主题/布局与内部重开 |
-| `document-story-input.browser.test.mjs` | 真实 Docs Canvas 输入/工具栏、body/story 会话、混合缓存格式、合成 IME、导航/重绑/关闭与 canceled undo；详见 Docs 专项 |
+| `sheet-selection.contract.test.js` | 范围/重叠/primary、稀疏可见轴、四方向 oracle、百万行合并、多选区与 Tab 起点 |
+| `sheet-selection-api.contract.test.js` | A1 与 unit/sheet 身份、多选区 getter/events、取消、跨表历史、观察者重入与发布顺序 |
+| `sheet-cell-input-command.contract.test.js` | 运行时边界、日期/类型/格式、源冲突、合并 owner、验证与富文本保留/覆盖 |
+| `sheet-cell-input-api.contract.test.js` | 共享注册命令、dirty/savepoint、无变化、取消/冲突、prepareView 失败、BeforeUndo/Redo 切换及新编辑、观察者隔离 |
+| `sheet-axis-edit.contract.test.js` | 紧凑隐藏、零尺寸/过滤/折叠、结构引用与样式、边界/权限、API 和三个 controller 的宿主/发布保护 |
+| `history.contract.test.js` | 栈/revision 结束后观察、失败重试、同 unit 重入拒绝、跨 unit 独立、settled listener 的下一次编辑 |
+| `content-history-command.contract.test.js` | 注册别名、全局异步返回/取消、同步 unit 兼容、非法/歧义目标、专属事件、生产适配器的取消与过期宿主拒绝 |
+| `document-input-session.contract.test.js` | 临时 marks 与实际 runs、权限/锁/UTF-16、索引桥、取消与 undo/redo、Before/after 重入、story 拼接及一次授权 |
+| `sheet-selection-input.browser.test.js` 与 `fixtures/sheet-selection-input.html` | 真实 ExcelWorkbench/Facade、Canvas/公式栏、多选区、确认/取消、合成 composition、隐藏合并、宿主切换、主题/布局与内部重开 |
+| `document-story-input.browser.test.js` | 真实 Docs Canvas 输入/工具栏、body/story 会话、混合缓存格式、合成 IME、导航/重绑/关闭与 canceled undo；详见 Docs 专项 |
 | 根 `tests/browser/office-workbench.spec.ts` 的本批追加草稿 | 生产 App 的 Sheets/Docs × undo/redo × Ribbon/全局键盘：取消后模型/savepoint/输入状态不变；Before 导航后旧请求停止；恢复原宿主后一次成功重放 |
 
 既有 `api-session-history`、`history-savepoint`、轴尺寸和 Office parser/writer 草稿仍须一起执行。还需真实系统 IME、暗/亮弹层/焦点、WebGPU/Canvas2D/设备丢失、导出独立重开、跨模块与权限组合。百万行合成对象草稿只核对模型算法，未执行，更不构成浏览器大文件测量。

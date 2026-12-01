@@ -53,7 +53,7 @@ horizontal-line 复用既有 `insertBlocks`，分隔线置于拆分后的 head �
 
 ## 契约草稿与剩余验收
 
-[document-horizontal-line.contract.test.mjs](../../packages/office-studio/tests/document-horizontal-line.contract.test.mjs) 新增 **9 个 test 声明，全部未运行**。草稿调用真实 OfficeStudio/FDocument、codec、content controls、story host、布局与场景；覆盖两个插入模式及旧别名、作者文字和样式、单次历史/undo/redo/save、默认边框、非默认边框和未知字段、标题/列表继承、非空段落来源恢复、边界拒绝、正文/单元格线型与厚度、内容锁/权限拒绝和 header story 隔离。主任务在 [document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) 另补真实 Ribbon → 适配 → 领域插入、旧别名/bellow 和禁用态草稿，也未运行。
+[document-horizontal-line.contract.test.js](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 新增 **9 个 test 声明，全部未运行**。草稿调用真实 OfficeStudio/FDocument、codec、content controls、story host、布局与场景；覆盖两个插入模式及旧别名、作者文字和样式、单次历史/undo/redo/save、默认边框、非默认边框和未知字段、标题/列表继承、非空段落来源恢复、边界拒绝、正文/单元格线型与厚度、内容锁/权限拒绝和 header story 隔离。主任务在 [document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 另补真实 Ribbon → 适配 → 领域插入、旧别名/bellow 和禁用态草稿，也未运行。
 
 以下保留为缺口和未验收项：
 
@@ -77,8 +77,8 @@ horizontal-line 复用既有 `insertBlocks`，分隔线置于拆分后的 head �
 
 Workbench 的原 inactive/composition 守卫增加 `doc.command.horizontal-line`、`doc.command.insert-divider` 和 `doc.command.insert-horizontal-line-bellow`，在迟到 Ribbon 回调进入 mutation 前返回。正常插入、别名、内容权限、Facade 命令、文档历史和保存路径继续复用既有实现；公共 API、领域模型、Worker/WASM 及跨边界协议未变。
 
-既有 [toolbar-state 契约草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) 增加两处 each 声明、十个计划案例，使用真实 wrap-structured-block 创建 CODE / quote 和真实表格范围，覆盖七种正文/嵌套/边界方向及三个表格范围；原七场景另核对旧上下文禁用判定。[Home 浏览器草稿](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 增加两个正反向范围案例，使用真实 FDocument 生成 CODE，实际 Ribbon 禁用分隔线，移出 CODE 后实际插入并撤销，核对代码内容、历史与焦点。原 Home/Story 的六个合成 composition 案例和 Home 两个 KeepAlive 失活案例追加三个迟到命令，核对模型、命令事件和历史保持；没有新增这些案例的数量。[Story 草稿](../../packages/office-studio/tests/document-story-input.browser.test.mjs) 的四个场景覆盖 flat/rich 及 classic/grid 和初始主题。合成 DOM composition 不作为真实 Windows IME 证据。
+既有 [toolbar-state 契约草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 增加两处 each 声明、十个计划案例，使用真实 wrap-structured-block 创建 CODE / quote 和真实表格范围，覆盖七种正文/嵌套/边界方向及三个表格范围；原七场景另核对旧上下文禁用判定。[Home 浏览器草稿](../../packages/office-studio/tests/document-home-colors.browser.test.js) 增加两个正反向范围案例，使用真实 FDocument 生成 CODE，实际 Ribbon 禁用分隔线，移出 CODE 后实际插入并撤销，核对代码内容、历史与焦点。原 Home/Story 的六个合成 composition 案例和 Home 两个 KeepAlive 失活案例追加三个迟到命令，核对模型、命令事件和历史保持；没有新增这些案例的数量。[Story 草稿](../../packages/office-studio/tests/document-story-input.browser.test.js) 的四个场景覆盖 flat/rich 及 classic/grid 和初始主题。合成 DOM composition 不作为真实 Windows IME 证据。
 
-按 AST 读取全部 test 声明并展开 each 与显式外层 for，当前 toolbar-state 为 **22 声明 / 36 计划**，Home 为 **31 / 43**，Story 为 **27 / 57**。本批增量分别为 2/10、1/2、0/0；此前 20/26 与 30/41 属上一批快照。未修改的 [horizontal-line 契约](../../packages/office-studio/tests/document-horizontal-line.contract.test.mjs) 保持 9/9，[toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 保持 24/29。AST 只作计数；本批测试、类型检查、构建、dev、浏览器、Rust/WASM、服务及基准执行均为 **0**，统一生产语法、引用、链接和 diff 收尾由主线完成。
+按 AST 读取全部 test 声明并展开 each 与显式外层 for，当前 toolbar-state 为 **22 声明 / 36 计划**，Home 为 **31 / 43**，Story 为 **27 / 57**。本批增量分别为 2/10、1/2、0/0；此前 20/26 与 30/41 属上一批快照。未修改的 [horizontal-line 契约](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 保持 9/9，[toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.js) 保持 24/29。AST 只作计数；本批测试、类型检查、构建、dev、浏览器、Rust/WASM、服务及基准执行均为 **0**，统一生产语法、引用、链接和 diff 收尾由主线完成。
 
 本批没有新增产品 UI；既有 Ribbon、输入桥与主题继续沿 Vue / `antdv-next` / ConfigProvider。完整浏览器运行、主题/RTL、焦点与原生 IME、性能/内存均未验收。前述六处上下文/gap、非空段落下边框绘制、完整继承及 Office 文件往返缺口保持原范围，未以本批禁用与输入守卫标为完成。

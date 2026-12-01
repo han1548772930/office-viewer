@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   plugins: [vue()],
   test: {
-    include: ['packages/office-studio/tests/**/*.browser.test.mjs'],
+    include: ['packages/office-studio/tests/**/*.browser.test.{js,ts}'],
     fileParallelism: false,
     maxWorkers: 1,
     pool: 'forks',

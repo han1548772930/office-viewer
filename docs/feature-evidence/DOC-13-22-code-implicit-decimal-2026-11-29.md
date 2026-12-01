@@ -22,10 +22,10 @@ Microsoft [MS-OI29500 ST_TabJc](https://learn.microsoft.com/en-us/openspecs/offi
 
 | 文件 | 新增声明 / 展开 | 范围 |
 | --- | ---: | --- |
-| [document-code-implicit-decimal.contract.test.mjs](../../packages/office-studio/tests/document-code-implicit-decimal.contract.test.mjs) | 9 / 9 | 无逻辑字符的实际锚点、字体/字号/tabSize、普通/未证明/多停站隔离、实际 Tab/多行、源后缀、混合字体/bar、嵌套表/relative、首光标和源导出、实际 cell 中 legacy code |
+| [document-code-implicit-lines.contract.test.js](../../packages/office-studio/tests/document-code-implicit-lines.contract.test.js) | 9 / 9 | 无逻辑字符的实际锚点、字体/字号/tabSize、普通/未证明/多停站隔离、实际 Tab/多行、源后缀、混合字体/bar、嵌套表/relative、首光标和源导出、实际 cell 中 legacy code |
 | [docx_code_implicit_decimal_tests.rs](../../crates/office-writer/src/docx_code_implicit_decimal_tests.rs) | 3 / 3 | 实际单行原生 XML、不制造 Tab、字体/配置变更后保停站、未证明/多行/空段落的准确诊断 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 1 / 1（文件现 19） | 当前单一 decimal 原生 cell 经真实 parser 重开仍没有逻辑 Tab，停站和当前正文保持 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1 / 1（文件现 48 / 49） | 实际 Canvas 数字锚点、Ant 输入/首光标、单历史/撤销重做、真实 WASM writer/parser DOCX 重开和无 Tab 保持 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1 / 1（文件现 48 / 49） | 实际 Canvas 数字锚点、Ant 输入/首光标、单历史/撤销重做、真实 WASM writer/parser DOCX 重开和无 Tab 保持 |
 
 另修改旧 [docx_code_decimal_bars_tests.rs](../../crates/office-writer/src/docx_code_decimal_bars_tests.rs) 的既有诊断场景为尚未映射的多行，文件仍为 5 声明；前批历史记录由本专项中的新生产路径续接，不把该旧草稿再算新增。全部运行次数为 0。
 

@@ -69,11 +69,11 @@ render cache 持有解码、tile 与 viewport，配置变化取消并释放旧�
 
 | 草稿 | 声明数 | 待验证的行为 |
 | --- | ---: | --- |
-| [model / DTO / IO](../../packages/office-studio/tests/sheet-watermark-model.contract.test.mjs) | 19 | 默认值、schema/UTF-16/JSON/媒体预算、无变化草稿、host DTO、active-only 下载、metadata 与 stale |
-| [raster / lifecycle](../../packages/office-studio/tests/sheet-watermark-raster.contract.test.mjs) | 21 | baseline、RTL、浮点周期、rotation/alpha/ratio、DPR、wrap、取消/释放/预算、缓存与 resize 恢复 |
-| [author command / editor](../../packages/office-studio/tests/sheet-watermark-editor.contract.test.mjs) | 16 | set/edit/delete、undo/redo、事件、权限/host、BeforeCommand、owner替换、standalone/no-op、较新观察者与回焦 |
-| [scene](../../packages/office-studio/tests/rendering/sheet-watermark-scene.contract.test.mjs) | 3 | 顶层 image、冻结/滚动/zoom 的固定 viewport 原点、无水印时原场景保持 |
-| [实际工作台浏览器](../../packages/office-studio/tests/sheet-watermark-workbench.browser.test.mjs)及[夹具](../../packages/office-studio/tests/fixtures/sheet-watermark.html) | 9 | Ant 上传/配置/用户资料、历史与重开、主题/焦点、合成 composition、实例 reset、切表、实际两后端；没有 GPU 时只跳过 GPU 场景 |
+| [model / DTO / IO](../../packages/office-studio/tests/sheet-watermark-model.contract.test.js) | 19 | 默认值、schema/UTF-16/JSON/媒体预算、无变化草稿、host DTO、active-only 下载、metadata 与 stale |
+| [raster / lifecycle](../../packages/office-studio/tests/sheet-watermark-raster.contract.test.js) | 21 | baseline、RTL、浮点周期、rotation/alpha/ratio、DPR、wrap、取消/释放/预算、缓存与 resize 恢复 |
+| [author command / editor](../../packages/office-studio/tests/sheet-watermark-editor.contract.test.js) | 16 | set/edit/delete、undo/redo、事件、权限/host、BeforeCommand、owner替换、standalone/no-op、较新观察者与回焦 |
+| [scene](../../packages/office-studio/tests/rendering/sheet-watermark-scene.contract.test.js) | 3 | 顶层 image、冻结/滚动/zoom 的固定 viewport 原点、无水印时原场景保持 |
+| [实际工作台浏览器](../../packages/office-studio/tests/sheet-watermark-workbench.browser.test.js)及[夹具](../../packages/office-studio/tests/fixtures/sheet-watermark.html) | 9 | Ant 上传/配置/用户资料、历史与重开、主题/焦点、合成 composition、实例 reset、切表、实际两后端；没有 GPU 时只跳过 GPU 场景 |
 
 共 **68 条声明**，全部未运行；共享实例/Facade/Rust/native 草稿不计入此数。模型 mock 与 Canvas context mock 只用于待运行契约，不能证明浏览器像素、真实字体 shaping 或 Office 显示效果。合成 composition 不替代 Windows IME。
 

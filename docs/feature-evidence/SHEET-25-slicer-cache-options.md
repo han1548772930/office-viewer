@@ -39,11 +39,11 @@ Facade、command、normalizer、Canvas legacy/display items 与 root exports 接
 
 ## 未运行草稿与来源样本
 
-[slicer-cache-options.contract.test.mjs](../../packages/office-studio/tests/slicer-cache-options.contract.test.mjs) 静态清点 **14 条 test 声明、48 个计划用例**。复用[真实筛选样本](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.mjs)，typed raw 成员含 number/text、boolean/text、blank/empty，普通/owned 多报告及 shared views，Table 原生 filter 使用同一数据。
+[slicer-cache-options.contract.test.js](../../packages/office-studio/tests/slicer-cache-options.contract.test.js) 静态清点 **14 条 test 声明、48 个计划用例**。复用[真实筛选样本](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.js)，typed raw 成员含 number/text、boolean/text、blank/empty，普通/owned 多报告及 shared views，Table 原生 filter 使用同一数据。
 
 模型/查询草稿覆盖共享 revision、防御性作者 snapshot、explicit default/own undefined/no-op、非法 patch 原子性、typed kind 排序、calendar aliases、6 种 crossFilter/hide 组合、12 种真实 Pivot/Table availability 与 bounded slicing、own selection 排除、JSON 重开、零连接、不同 canonical cache 隔离、Timeline 拒绝与投影防御性。North 上下文样本的三个有数据 raw 值为 numeric `1`、empty string 和 text `"1"`；typed member 自身选择不使其余可用成员消失。
 
-[slicer-cache-options-facade.contract.test.mjs](../../packages/office-studio/tests/slicer-cache-options-facade.contract.test.mjs) 静态清点 **5 条声明、14 个计划用例**：普通 Pivot/Table 的 author/clear/mixed 取消全部 cache/view revisions 与通知；接受后单次 history、所有 shared views 通知、报告/native filter 保留、no-op、undo/redo/save/reopen；own undefined 参数 presence；取消 options edit 不失效在途 typed window；Before listener 抛错不发布内容。
+[slicer-cache-options-facade.contract.test.js](../../packages/office-studio/tests/slicer-cache-options-facade.contract.test.js) 静态清点 **5 条声明、14 个计划用例**：普通 Pivot/Table 的 author/clear/mixed 取消全部 cache/view revisions 与通知；接受后单次 history、所有 shared views 通知、报告/native filter 保留、no-op、undo/redo/save/reopen；own undefined 参数 presence；取消 options edit 不失效在途 typed window；Before listener 抛错不发布内容。
 
 本批合计 **19 条声明、62 个计划用例，全部未运行**。不与前批 typed selection 或 Values position 合同重复计数。测试尚未执行，不能以这些计划证明功能通过或浏览器可用。
 

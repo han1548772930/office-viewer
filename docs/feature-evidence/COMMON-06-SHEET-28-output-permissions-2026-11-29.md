@@ -12,6 +12,6 @@ Studio 接口：`getWorkbookOutputPermissions`、`getWorkbookOutputPermissionGen
 
 [useWorkspaceController.ts](../../examples/workbench/src/useWorkspaceController.ts) 在捕获 workbook 文件前与下载边界检查 export 能力，并把 permission generation 纳入准备/写出/下载的 current 判断。输出权限变化后丢弃旧文件；不会通过保存副本把权限缓存塞进文档。
 
-[九条未运行契约](../../packages/office-studio/tests/workbook-output-permissions.contract.test.mjs) 覆盖只读与打印分离、host deny / 管理员、独立可读范围、隐藏内容、事件/历史隔离、参数/重入、getter/洞/越界、same-ID owner 和取消。草稿运行 0，未验证浏览器打印、原生 PDF 或跨用户服务端行为。
+[九条未运行契约](../../packages/office-studio/tests/workbook-output-permissions.contract.test.js) 覆盖只读与打印分离、host deny / 管理员、独立可读范围、隐藏内容、事件/历史隔离、参数/重入、getter/洞/越界、same-ID owner 和取消。草稿运行 0，未验证浏览器打印、原生 PDF 或跨用户服务端行为。
 
 后续 [Sheets 打印 controller](SHEET-28-print-2026-11-29.md) 已按以上 capability / target / generation 接入；[原生 XLSX 页设置、打印区域/重复标题/页眉页脚/分页、printerSettings 与 ID 重绑](SHEET-28-29-COMMON-05-native-print-2026-11-29.md) 已从 None 占位推进到真实读写。Docs 共享打印与 export 则复用其现有 document permissionRules 的 print/export action，不建立第二套权限源。全部仍未验收，真实浏览器/文件/后端边界及本批明确的 native 缺口见专项记录。测试、类型、前端构建、Cargo/WASM、OXC、dev、浏览器、Office 和性能全部后置。

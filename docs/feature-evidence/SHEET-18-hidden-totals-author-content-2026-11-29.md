@@ -34,9 +34,9 @@ Office最后一行需要有界中间态：capture先在“最终隐藏几何”�
 
 主线已将来源接入内部/public归一、当前表/列identity映射、真实Office TableView sidecar、当前来源证明和依赖style hydration；主线草稿计数单列于[共享专项](SHEET-18-29-hidden-totals-source-2026-11-29.md)，本批没有运行Office文件。来源snapshot中的rich metadata/media/typed value经本项目原生文件链保存，不用Univer Server或商业SDK。
 
-[17条新契约草稿](../../packages/office-studio/tests/sheet-table-totals-source.contract.test.mjs)覆盖数字/布尔/null/等号文本类型，富文本/链接/直接样式引用/clear/作者meta，单格CSE attrs+日历来源，builtin CSE显式custom保存，hidden table/sheet rename、link/sparkline与implicit owner，hidden明确新formula释放旧来源，列删除/新增稳定身份，内部重开与一次history，worksheet复制身份，Office末行中间态、预算保原、live Named定义及缺目录水合、内联cell image完整恢复，以及外部hidden来源不能绕过show侧multi-cell guard。
+[17条新契约草稿](../../packages/office-studio/tests/sheet-table-totals-source.contract.test.js)覆盖数字/布尔/null/等号文本类型，富文本/链接/直接样式引用/clear/作者meta，单格CSE attrs+日历来源，builtin CSE显式custom保存，hidden table/sheet rename、link/sparkline与implicit owner，hidden明确新formula释放旧来源，列删除/新增稳定身份，内部重开与一次history，worksheet复制身份，Office末行中间态、预算保原、live Named定义及缺目录水合、内联cell image完整恢复，以及外部hidden来源不能绕过show侧multi-cell guard。
 
-原[23条设计草稿](../../packages/office-studio/tests/sheet-table-design.contract.test.mjs)保留声明数，其中2条来源限制断言随新生产能力更新：typed/rich/direct等改为关开恢复，继续保留multi/ref数组原子拒绝，不把旧冻结点描述当成永久缺口。[浏览器](../../tests/browser/sheet-data-toolbar.spec.ts)本批追加2条，使用原settings界面验证手工number来源和rich/direct/link/metadata的hide/show。未新增原生或自绘交互控件。
+原[23条设计草稿](../../packages/office-studio/tests/sheet-table-design.contract.test.js)保留声明数，其中2条来源限制断言随新生产能力更新：typed/rich/direct等改为关开恢复，继续保留multi/ref数组原子拒绝，不把旧冻结点描述当成永久缺口。[浏览器](../../tests/browser/sheet-data-toolbar.spec.ts)本批追加2条，使用原settings界面验证手工number来源和rich/direct/link/metadata的hide/show。未新增原生或自绘交互控件。
 
 本批只读静态6段脚本、375处相对引用、11条本地文档链接和3个固定来源，语法/路径错误0、行尾空白0；17条新契约、原设计23条声明及2条本批浏览器声明计数，node --check与相关diff空白检查通过。全部测试草稿未运行，类型/构建/Rust/WASM/dev/浏览器/Office/基准后置。没有声称主线程clone、16MiB准入估算或来源遍历已经优化或达到性能目标；大表/all-owner、媒体和Office来源的实际时延/峰值/拷贝仍需统一测量。
 

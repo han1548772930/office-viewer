@@ -32,12 +32,12 @@ Microsoft [MS-OI29500 ST_TabJc](https://learn.microsoft.com/en-us/openspecs/offi
 
 | 文件 | 新增声明 / 展开 | 范围 |
 | --- | ---: | --- |
-| [document-code-implicit-lines.contract.test.mjs](../../packages/office-studio/tests/document-code-implicit-lines.contract.test.mjs) | 12 / 13 | 两种手动换行、软换行/满行、长后缀、nowrap、首行/续行缩进、源后缀、空行、混合字体/bar、原始光标、相对平移/代码滚动、header/note、失效来源与隐含 leader 隔离 |
+| [document-code-implicit-lines.contract.test.js](../../packages/office-studio/tests/document-code-implicit-lines.contract.test.js) | 12 / 13 | 两种手动换行、软换行/满行、长后缀、nowrap、首行/续行缩进、源后缀、空行、混合字体/bar、原始光标、相对平移/代码滚动、header/note、失效来源与隐含 leader 隔离 |
 | [docx_code_implicit_decimal_tests.rs](../../crates/office-writer/src/docx_code_implicit_decimal_tests.rs) | 3 / 3（文件现 6） | 两种真实手动换行、wrap/字号/tabSize 后的原生停站、保留隐含 fill 及其未映射诊断 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件现 21） | 原生多行与单一 decimal 的真实 writer/parser 重开、实际 ZIP 外部文本/停站修改后当前来源 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 2 / 3（文件现 50 / 52） | 实际 Ant 输入、两种换行的第二行编辑、撤销/重做、内部保存与 Office 重开；软换行与真实字体命令/单历史/源字符无重复 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 2 / 3（文件现 50 / 52） | 实际 Ant 输入、两种换行的第二行编辑、撤销/重做、内部保存与 Office 重开；软换行与真实字体命令/单历史/源字符无重复 |
 
-另修正既有[单行合同](../../packages/office-studio/tests/document-code-implicit-decimal.contract.test.mjs)和[decimal/bar 写出](../../crates/office-writer/src/docx_code_decimal_bars_tests.rs)中“多行仍未映射/续排无定位”的旧预期；剩余失败用例改为真实未证明来源、原始 CR、空源和隐含 leader，未重复计算为新增。
+另修正既有[单行合同](../../packages/office-studio/tests/document-code-implicit-lines.contract.test.js)和[decimal/bar 写出](../../crates/office-writer/src/docx_code_decimal_bars_tests.rs)中“多行仍未映射/续排无定位”的旧预期；剩余失败用例改为真实未证明来源、原始 CR、空源和隐含 leader，未重复计算为新增。
 
 只读静态收尾覆盖本批 12 个修改文件：6 份 TS/mjs、4 份 Rust、2 份证据；6 段脚本与 1 段浏览器内嵌模块语法、65 处本地 import/export、Rust 解析、4 处相关 Rust 模块路径、27 个相对文档链接、空白/diff 核对均无错误，仅既有 LF/CRLF 提示。固定 Univer HEAD 仍为 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。以上仅为语法/路径核对，不是类型检查或测试通过。未执行测试、类型、前端/Rust/WASM 构建、dev、浏览器、Office 或性能；新增及修正草稿运行 0。
 

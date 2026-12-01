@@ -100,12 +100,12 @@ API 在提交前检查版本、查看权限、工作表编辑权限和旧/新范
 
 | 测试文件 | 声明数 | 本次状态 |
 | --- | ---: | --- |
-| `sheet-format-painter.contract.test.mjs` | 56 | 未运行 |
-| `sheet-format-painter-conditional.contract.test.mjs` | 44 | 未运行 |
-| `conditional-format-formulas.contract.test.mjs` | 13 | 未运行 |
-| `conditional-formatting.contract.test.mjs` | 25 | 未运行 |
-| `sheet-conditional-formatting-commands.contract.test.mjs` | 21 | 未运行 |
-| `sheet-format-painter.browser.test.mjs` | 51 | 未运行；本轮追加 16 个声明 |
+| `sheet-format-painter.contract.test.js` | 56 | 未运行 |
+| `sheet-format-painter-conditional.contract.test.js` | 44 | 未运行 |
+| `conditional-format-formulas.contract.test.js` | 13 | 未运行 |
+| `conditional-formatting.contract.test.js` | 25 | 未运行 |
+| `sheet-conditional-formatting-commands.contract.test.js` | 21 | 未运行 |
+| `sheet-format-painter.browser.test.js` | 51 | 未运行；本轮追加 16 个声明 |
 | `crates/office-writer/src/xlsx_conditional_formula.rs` | 5 | 未运行 |
 | `crates/office-parser/src/conditional_format_sidecar.rs` | 9 | 未运行 |
 
@@ -142,7 +142,7 @@ OfficeStudio 根注册、公共 index 导出及功能总清单由主任务维护
 
 内部保存链路已读到 [FWorkbook.save](../../packages/office-studio/src/api/facade.ts) 深克隆当前 WorkbookModel 并标记 savepoint，重开经 `createWorkbook` / `workbookFromInput` 恢复领域数据。刷取会话和选择历史属于临时应用状态，不据此宣称 Office 文件往返或历史持久化已完成。
 
-[合同草稿](../../packages/office-studio/tests/sheet-format-painter.contract.test.mjs) 该批新增 4 个声明，覆盖完整多选 undo / redo、冗余扩大不入历史、model / view 的 run-only 字体覆盖，以及 API 的历史、值验证隔离与内部重开；强化既有无关显式目标和单格扩展用例。[浏览器草稿](../../packages/office-studio/tests/sheet-format-painter.browser.test.mjs) 新增 1 个 Canvas 字体 / 历史用例，并强化既有名称框 `D4` ↔ `D4:E5`。该批完成时两文件分别为 60 / 56 个 `test` 声明，仅为静态数量，实际运行 0。
+[合同草稿](../../packages/office-studio/tests/sheet-format-painter.contract.test.js) 该批新增 4 个声明，覆盖完整多选 undo / redo、冗余扩大不入历史、model / view 的 run-only 字体覆盖，以及 API 的历史、值验证隔离与内部重开；强化既有无关显式目标和单格扩展用例。[浏览器草稿](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) 新增 1 个 Canvas 字体 / 历史用例，并强化既有名称框 `D4` ↔ `D4:E5`。该批完成时两文件分别为 60 / 56 个 `test` 声明，仅为静态数量，实际运行 0。
 
 生产增量为 API `+11/-6`、model / view `+8/-3`；没有公共接口新增。语法、引用、链接与 diff 收尾由主线统一记录。测试、类型检查、构建、Rust/WASM、浏览器、Office 样本、真实 IME、主题 / 焦点和性能均未运行，状态继续 **未验收**。
 
@@ -164,9 +164,9 @@ OfficeStudio 根注册、公共 index 导出及功能总清单由主任务维护
 
 本批生产增量为 UI hook `+9/-3`、ExcelWorkbench 接线 `+6/-3`、API `+4/-1`、共享确认组件 `+2/-2`，共 `+21/-9`；另修改两份原草稿和本页，共七文件。内部 UI context 新增 `editing()`，共享 UI 组件新增可选 `disabled`；`sheet-format-painter.ts`、共享 rich-text helper、先前四个 Clipboard 文件、公式文件、DTO / 公开 API / 公共命令 ID / 事件字段 / 保存 / Worker/WASM 协议均无本批改动。
 
-[合同草稿](../../packages/office-studio/tests/sheet-format-painter.contract.test.mjs) 新增 1 个声明，直接调用真实 UI hook、Pinia 会话、领域应用与 OfficeStudio：production / standalone 分别检查编辑与组字时各激活 alias/status 的拒绝、pointer/apply/confirm 不改变候选/版本/历史、错误工作簿取消确认、连续升级、正确取消、输入结束后合并确认与生产 undo/redo/save/内部重开；standalone 检查原 view 发布与 JSON 保存读回，不伪造 OfficeStudio 历史。既有 API 取消确认用例补错 unitId、错 requestId 与内容/版本/历史不变。
+[合同草稿](../../packages/office-studio/tests/sheet-format-painter.contract.test.js) 新增 1 个声明，直接调用真实 UI hook、Pinia 会话、领域应用与 OfficeStudio：production / standalone 分别检查编辑与组字时各激活 alias/status 的拒绝、pointer/apply/confirm 不改变候选/版本/历史、错误工作簿取消确认、连续升级、正确取消、输入结束后合并确认与生产 undo/redo/save/内部重开；standalone 检查原 view 发布与 JSON 保存读回，不伪造 OfficeStudio 历史。既有 API 取消确认用例补错 unitId、错 requestId 与内容/版本/历史不变。
 
-[浏览器草稿](../../packages/office-studio/tests/sheet-format-painter.browser.test.mjs) 新增 1 个声明，循环 production / standalone × 单元格 / 公式栏，通过原 `antdv-next` Input / TextArea 和格式刷按钮检查 OFF 禁用、编辑草稿、合成 composition、明转暗、取消活动刷子不提交草稿/不新增值事件或历史、不强制 Canvas 焦点，取消输入后恢复网格焦点；四个循环样本仍只计 1 个声明。既有合并取消用例补错误工作簿调用后对话框、源、revision、内容与历史保留。fixture 沿原接口，没有新增产品 UI 控件或原生桥，统一 ConfigProvider / 主题 token 保留。
+[浏览器草稿](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) 新增 1 个声明，循环 production / standalone × 单元格 / 公式栏，通过原 `antdv-next` Input / TextArea 和格式刷按钮检查 OFF 禁用、编辑草稿、合成 composition、明转暗、取消活动刷子不提交草稿/不新增值事件或历史、不强制 Canvas 焦点，取消输入后恢复网格焦点；四个循环样本仍只计 1 个声明。既有合并取消用例补错误工作簿调用后对话框、源、revision、内容与历史保留。fixture 沿原接口，没有新增产品 UI 控件或原生桥，统一 ConfigProvider / 主题 token 保留。
 
 同一浏览器声明另循环 production / standalone：打开合并确认后，向未聚焦的真实公式 TextArea 派发合成 composition，检查“继续合并”禁用、取消仍可用、明转暗仍禁用、迟到的原生 `click()` 不改变内容/版本/源/历史；composition 结束后恢复按钮并确认，生产只新增一项内容历史，standalone 只发布一次 view。重新打开确认后在合成 composition 期间取消，等待两帧检查 `after-close` 未强制网格焦点、源和内容历史保留。现有 hook 合同继续覆盖 editing/composing 时直接确认被拦截；这里的禁用按钮 `click()` 不证明 hook 收到迟到的 `@ok`，也未覆盖真实输入焦点与已开 Modal 同时编辑或 Windows IME，不能据合成事件宣称这些场景已通过。
 

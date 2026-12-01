@@ -1,3 +1,4 @@
+import type { Ref } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
 import type { OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
@@ -13,6 +14,7 @@ import { drawingAffineBounds } from '../../domain/drawing-affine'
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host'
 
 export interface SheetEmbeddingPreview {
+  active: Readonly<Ref<boolean>>
   studio?: OfficeStudio
   unitId: string
   model?: DocumentModel | WorkbookModel
@@ -27,7 +29,7 @@ export function sheetEmbeddingViewModel(view?: OfficeEmbeddedView): DocumentMode
     ? view.studio.getWorkbookModel(view.embedding.childId) : view.studio.getDocumentModel(view.embedding.childId)
 }
 export function sheetEmbeddingPreviewModel(preview?: SheetEmbeddingPreview): DocumentModel | WorkbookModel | undefined {
-  if (!preview) return
+  if (!preview?.active.value) return
   return preview.view ? sheetEmbeddingViewModel(preview.view) : preview.studio
     ? preview.studio.getWorkbookModel(preview.unitId) ?? preview.studio.getDocumentModel(preview.unitId) : preview.model
 }
@@ -62,16 +64,18 @@ export async function loadSheetEmbeddingPreview(studio: OfficeStudio, hostUnitId
   let result: SheetEmbeddingPreview
   if (anchor.snapshot) {
     const view = await openStoredOfficeEmbedding(studio, hostUnitId, anchor, signal)
-    result = { unitId: anchor.childId, view, revision: anchor.snapshot.revision, dispose: () => view.dispose() }
+    result = { unitId: anchor.childId, active: view.active, view, revision: anchor.snapshot.revision, dispose: () => view.dispose() }
   }
   else if (anchor.source) {
-    const loaded = await officeEmbedRuntimeFor(studio).loadEmbed(hostUnitId, anchor.embeddingId, { signal })
-    result = { unitId: loaded.unitId, studio: studio.authority, dispose() {} }
+    // A preview is a reader too. Keep its lease so permission changes, provider
+    // removal and host deletion revoke the Canvas even while the unit stays open.
+    const lease = await officeEmbedRuntimeFor(studio).acquireView(hostUnitId, anchor.embeddingId, signal)
+    result = { unitId: lease.unitId, active: lease.active, studio: studio.authority, dispose: () => lease.dispose() }
   } else {
     const plugin = officeServerPluginForUnit(studio, hostUnitId)
     if (!plugin) throw new Error('请连接宿主文档以加载嵌入预览。')
     const view = await plugin.openEmbedding(hostUnitId, anchor.embeddingId, signal, anchor.parentUnitId ?? hostUnitId, anchor.displayTarget)
-    result = { unitId: view.embedding.childId, view, dispose: () => view.dispose() }
+    result = { unitId: view.embedding.childId, active: view.active, view, dispose: () => view.dispose() }
   }
   const model = sheetEmbeddingPreviewModel(result)
   if (signal.aborted || !model || !canViewStoredOfficeEmbedding(studio, hostUnitId)

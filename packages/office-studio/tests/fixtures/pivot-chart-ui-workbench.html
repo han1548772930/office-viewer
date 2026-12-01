@@ -9,7 +9,7 @@ import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelV
 import { getSheetDrawingSelection, setSheetDrawingSelection } from '/packages/office-studio/src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIWorkbook } from './pivot-chart-ui-fixture.mjs'
+import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIWorkbook } from './pivot-chart-ui-fixture.js'
 
 // Deferred real Ant/Canvas/Facade/history fixture. Delays always release into the real API.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })

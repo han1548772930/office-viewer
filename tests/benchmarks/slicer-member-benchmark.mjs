@@ -3,8 +3,8 @@ import { getSlicerSourceCellRange } from '../../packages/office-studio/src/featu
 import { sheetCellRecordValue } from '../../packages/office-studio/src/features/sheet-workbench/sheet-record-value.ts'
 import { readSlicerItemState } from '../../packages/office-studio/src/features/slicer/slicer-engine.ts'
 import { generateSlicerWorkerRows, fingerprintSlicerWorkerRows, SLICER_WORKER_SEED, SLICER_WORKER_DATASET_VERSION,
-  slicerWorkerTableWorkbook } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-data.mjs'
-import { observedSlicerWorkerClient, createSlicerMemberWorkerRuntime } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-runtime.mjs'
+  slicerWorkerTableWorkbook } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-data.js'
+import { observedSlicerWorkerClient, createSlicerMemberWorkerRuntime } from '../../packages/office-studio/tests/fixtures/slicer-member-worker-runtime.js'
 
 // The JS baseline is explicit and never injected into the production service.
 const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0))

@@ -32,7 +32,7 @@
 | 页脚隐藏、显示、撤销、重做真实浏览器场景 | 1/1 | `test-results/sheets-rename-browser-fixed.log` |
 | Rust 矩阵计算与预算合同 | 6/6 | `test-results/sheets-formula-numeric-native-fixed.log` |
 
-`fixtures/node-compute-worker.mjs` 使用 Node 独立线程执行生产 `compute.worker.ts` 的打包结果及实际 `public/compute` WASM。只适配消息、文件读取和宿主计时 API，不提供公式或数值结果；该合同不替代真实浏览器 Worker 绑定、取消和性能测试。所有创建的 Studio 在异步测试完成后释放。
+`fixtures/node-compute-worker.js` 使用 Node 独立线程执行生产 `compute.worker.ts` 的打包结果及实际 `public/compute` WASM。只适配消息、文件读取和宿主计时 API，不提供公式或数值结果；该合同不替代真实浏览器 Worker 绑定、取消和性能测试。所有创建的 Studio 在异步测试完成后释放。
 
 HTML 剪贴板测试使用 `happy-dom` 提供 `DOMParser` 与 `Node`；生产解析仍走原路径。独立宿主的过滤样本补齐可见源值；stop 验证使用保留目标规则的值粘贴，而完整粘贴按规则复制合同替换验证。
 
@@ -44,7 +44,7 @@ HTML 剪贴板测试使用 `happy-dom` 提供 `DOMParser` 与 `Node`；生产解
 
 - 格式刷的最终导航合同保留键盘、名称框与右键导航时的采样状态，导航本身不应用格式；合法完成的指针选区或显式命令才提交，连续应用、Escape 结束与撤销复用内容命令。固定 `packages/sheets-ui/src/controllers/render-controllers/format-painter.render-controller.ts` 区分活动 canvas session 与旧 selectionMoveEnd 订阅，不能仅从键盘发出 selectionMoveEnd 推断应当应用。最终完整 105 条浏览器证据见本记录末节。
 - 十个 Sheets Modal 关闭回调用 `:after-close` prop，覆盖计算选项、移位、合并、轴尺寸、图片、页签颜色和表格流程。依据实际安装的 `antdv-next/dist/modal/interface.d.ts` 与 `Modal.js` 的 afterClose 契约；此前 Vue `@after-close` 不执行该回调。计算选项关闭后 Canvas 焦点已由浏览器验证。
-- 函数类别用语义键关联所有 19 个 locale，并修正旧数字索引把财务、逻辑、文本、统计错位的翻译。兼容菜单 ID 保留；分类数、无重名与缺译合同由 `office-i18n.contract.test.mjs` 验证。函数参数表单补 FormItem name/label，使真实 Select 输入具备可操作名称；搜索优先精确名称与前缀，避免单字母函数在虚拟列表中被大量子串结果挤出可见区。
+- 函数类别用语义键关联所有 19 个 locale，并修正旧数字索引把财务、逻辑、文本、统计错位的翻译。兼容菜单 ID 保留；分类数、无重名与缺译合同由 `office-i18n.contract.test.js` 验证。函数参数表单补 FormItem name/label，使真实 Select 输入具备可操作名称；搜索优先精确名称与前缀，避免单字母函数在虚拟列表中被大量子串结果挤出可见区。
 - 新单元格写值标明样式已物化；继承采集不再把主题/表格计算样式写成直接作者样式。剪切粘贴保留同一继承标记。真实 set、cut、paste、undo、redo 后重新注册范围主题，目标颜色会随主题更新；`registerRangeTheme` 在可覆写的序列化前捕获 revision/history，并在提交前复核，拒绝回调重入留下的旧草稿。
 - Excel view 回投识别公式缓存的来源：未改的旧视图不覆盖领域模型刚完成的新计算；真正计算更新仍可回投。数字格式同时更新作者样式和重置状态，修复第二次 view 往返恢复旧格式的问题。
 - 透视 drillDownMap 接受生产生成的相对输出坐标，并继续读取旧绝对坐标；复制只平移绝对键。切片器在隐藏轴上复用图片锚点投影，去掉隐藏后残留的偏移命中区；相同 geometry 不重新捕获锚点，不产生假历史。BeforeSlicerChange 原地改变作者状态也会使旧变换失效。切片器显示命令合法 no-op 返回接受，权限和取消仍拒绝。
@@ -113,7 +113,7 @@ Ribbon / View 的函数矩阵逐个执行九十余个带参例子和八个零参
 
 本任务的晚透视图复核见 `test-results/sheets-pivot-chart-late-recheck.json`。真实修复包括：setControls 的部分更新写入同一个 source-aware 作者计划，避免后续图表准备恢复旧开关；配对透视表放在另一工作表时，预览数据/统计在该目标表读取，保留原面板 owner、版本与取消检查。显式 cache ID 的样本使用对应限定源；另新增 FRange 实际读取新 cache 字段身份后配置报告的合同，结果为真实 40/20/40 且源单元格不变。分组字段筛选使用公开的分组标签；新增支持的 partial/category 操作不再留在“尚未支持”拒绝样本中。
 
-`pivot-chart-ui-panel.contract.test.mjs` 的 42 条合同已由 `test-results/sheets-pivot-chart-ui-owner-final.json` 全部通过。发现并修复 `pivotChartPanelOwnerCurrent` 在 Studio 销毁/工作簿关闭后读取 revision 而抛错；现在先检查生命周期与目标存在，返回 false。原 SSR 草稿用 `ssrLoadModule('vue')` 把 Vue 的 CommonJS 入口当作 ESM 内联，已改为原生 `import('vue')`，42 条均实际执行，没有用跳过代替修复。
+`pivot-chart-ui-panel.contract.test.js` 的 42 条合同已由 `test-results/sheets-pivot-chart-ui-owner-final.json` 全部通过。发现并修复 `pivotChartPanelOwnerCurrent` 在 Studio 销毁/工作簿关闭后读取 revision 而抛错；现在先检查生命周期与目标存在，返回 false。原 SSR 草稿用 `ssrLoadModule('vue')` 把 Vue 的 CommonJS 入口当作 ESM 内联，已改为原生 `import('vue')`，42 条均实际执行，没有用跳过代替修复。
 
 公共快照重开后的 linked 生成格归属问题曾只读定位并移交主任务：63 个 generatedCellKeys 被保存，但单元格的 pivotTableId/pivotGenerated 元数据丢失；收缩到 56 格时旧格未释放，再展开触发 28:2 内容冲突。定位证据为 `test-results/probe-pivot-linked-axis.log`；共享修复保持冲突检查，由 `test-results/unified-pivot-public-ownership-final.json` 覆盖该文件全部 16 条合同并通过，替代晚透视图报告中的同一条失败。
 
@@ -135,11 +135,11 @@ Worker 使用当前产物的 35 条计算合同已在续批完成；最后统一
 
 | 家族 | 实际结果 | 完整报告 |
 | --- | --- | --- |
-| 透视图字段按钮、成员/条件/排序/溢出及异步宿主 | 85/85 | `test-results/sheets-pivot-browser-final-A.json` 中 `pivot-chart-field-buttons.browser.test.mjs` |
-| 透视图主面板 | 28/28 | 同一报告中 `pivot-chart-ui.browser.test.mjs` |
+| 透视图字段按钮、成员/条件/排序/溢出及异步宿主 | 85/85 | `test-results/sheets-pivot-browser-final-A.json` 中 `pivot-chart-field-buttons.browser.test.js` |
+| 透视图主面板 | 28/28 | 同一报告中 `pivot-chart-ui.browser.test.js` |
 | 值显示方式 | 115/115 | `test-results/sheets-show-as-browser-final.json` |
 | 普通透视表字段、分组和筛选 | 88/88 | `test-results/sheets-ordinary-browser-final.json` |
-| Values 位置、主题和上下文入口 | 78/78 | `test-results/sheets-pivot-values-pair-final.json` 中 `pivot-values-position-ui.browser.test.mjs` |
+| Values 位置、主题和上下文入口 | 78/78 | `test-results/sheets-pivot-values-pair-final.json` 中 `pivot-values-position-ui.browser.test.js` |
 | 配对透视表/图、选项、历史及导航守卫 | 31/31 | `test-results/sheets-pair-browser-final.json` |
 
 真实 UI 修复还包括嵌套无蒙层 Modal 的焦点约束：普通字段分组对话框被父 Modal 抢走焦点，输入事件触发前原值已恢复，现用 Ant `focusable` 保持子面板输入。新增强断言验证输入 Mix、选择数值/文本同名源项后仍保留 Mix，提交模型也保存该名称。字段面板的合成输入捕获仅负责库输入值同步，未以 DOM 替代 Ant 控件。
@@ -152,15 +152,15 @@ Worker 使用当前产物的 35 条计算合同已在续批完成；最后统一
 
 | 家族 | 实际结果 | 完整报告 |
 | --- | --- | --- |
-| 时间线设置、所有日期条件、异步清除与权限 | 59/59 | `test-results/sheets-controls-complete-final.json`：`timeline-settings-ui.browser.test.mjs` |
-| 切片器设置、无数据项、共享缓存与过期宿主 | 43/43 | 同报告：`slicer-settings-ui.browser.test.mjs` |
-| 切片器报表连接、快速样式与连接异步所有者 | 18/18 | 同报告：`slicer-connections-ui.browser.test.mjs` |
+| 时间线设置、所有日期条件、异步清除与权限 | 59/59 | `test-results/sheets-controls-complete-final.json`：`timeline-settings-ui.browser.test.js` |
+| 切片器设置、无数据项、共享缓存与过期宿主 | 43/43 | 同报告：`slicer-settings-ui.browser.test.js` |
+| 切片器报表连接、快速样式与连接异步所有者 | 18/18 | 同报告：`slicer-connections-ui.browser.test.js` |
 | 迷你图四类型、整组/单项、来源、所有者与历史 | 37/37 | `test-results/sheets-sparkline-context-complete-verified.json` |
-| 右键菜单与上下文搜索能力 | 6/6 | 同报告：`sheet-context-menu.browser.test.mjs` |
-| 单元格布局、换行、缩小、旋转与编辑桥 | 20/20 | `test-results/sheets-editing-complete-verified.json`：`sheet-cell-layout.browser.test.mjs` |
-| 剪贴板六模式、异步读、权限、冻结缩放与独立宿主 | 27/27 | 同报告：`sheet-clipboard.browser.test.mjs` |
-| 单元格移位、合并确认、引用及筛选尾行 | 8/8 | `test-results/sheets-axis-shift-complete-final.json`：`sheet-cell-shift.browser.test.mjs` |
-| 复选框验证、提示、Worker 初始化及输入所有者 | 46/46 | `test-results/sheets-validation-complete-final.json`：`sheet-checkbox-feedback.browser.test.mjs` |
+| 右键菜单与上下文搜索能力 | 6/6 | 同报告：`sheet-context-menu.browser.test.js` |
+| 单元格布局、换行、缩小、旋转与编辑桥 | 20/20 | `test-results/sheets-editing-complete-verified.json`：`sheet-cell-layout.browser.test.js` |
+| 剪贴板六模式、异步读、权限、冻结缩放与独立宿主 | 27/27 | 同报告：`sheet-clipboard.browser.test.js` |
+| 单元格移位、合并确认、引用及筛选尾行 | 8/8 | `test-results/sheets-axis-shift-complete-final.json`：`sheet-cell-shift.browser.test.js` |
+| 复选框验证、提示、Worker 初始化及输入所有者 | 46/46 | `test-results/sheets-validation-complete-final.json`：`sheet-checkbox-feedback.browser.test.js` |
 | 选区、富文本输入与同一指针填充 | 24/24 | `test-results/sheets-selection-input-complete-verified.json` |
 | 范围主题作者编辑、局部草稿和保存应用 | 7/7 | `test-results/sheets-complete-sheet-range-theme-editor.json` |
 | 范围主题应用、清除与保留内容 | 7/7 | `test-results/sheets-complete-sheet-range-theme.json` |
@@ -181,19 +181,19 @@ Worker 使用当前产物的 35 条计算合同已在续批完成；最后统一
 
 | 家族 | 实际结果 | 完整报告 |
 | --- | --- | --- |
-| 格式刷、规则复制、确认取消、输入会话与内容历史 | 105/105 | `test-results/sheets-resume-painter-2026-12-01.json`：`sheet-format-painter.browser.test.mjs`，370.54 秒 |
-| 表格选择器、可用范围、属性及异步所有者 | 15/15 | `test-results/sheets-resume-range-table-validation-2026-12-01.json`：`sheet-table-selector.browser.test.mjs` |
-| 验证列表、日期、输入、规则变更、权限与保存重开 | 53/53 | 同报告：`sheet-validation-cell.browser.test.mjs` |
+| 格式刷、规则复制、确认取消、输入会话与内容历史 | 105/105 | `test-results/sheets-resume-painter-2026-12-01.json`：`sheet-format-painter.browser.test.js`，370.54 秒 |
+| 表格选择器、可用范围、属性及异步所有者 | 15/15 | `test-results/sheets-resume-range-table-validation-2026-12-01.json`：`sheet-table-selector.browser.test.js` |
+| 验证列表、日期、输入、规则变更、权限与保存重开 | 53/53 | 同报告：`sheet-validation-cell.browser.test.js` |
 | 范围编辑、四项查找保真、合并/清除/保护、链接及内部重开 | 25/25 | `test-results/sheets-resume-range-editor-fixed.json`，140.79 秒 |
 
-同报告的 `sheet-range-editor.browser.test.mjs` 首次续验为 21 条通过、4 条失败。失败为 classic/grid 两种布局下从未命中单元格和工作表进行单次替换的保真断言；替换内容与顺序正确，但无关格被回投增加 `dataType: 'text'`、`cachedDataType: null` 和 `hyperlink: null`。原来的非目标内容、撤销与重开严格比较保持原样，不通过删字段或放宽断言消除失败。
+同报告的 `sheet-range-editor.browser.test.js` 首次续验为 21 条通过、4 条失败。失败为 classic/grid 两种布局下从未命中单元格和工作表进行单次替换的保真断言；替换内容与顺序正确，但无关格被回投增加 `dataType: 'text'`、`cachedDataType: null` 和 `hyperlink: null`。原来的非目标内容、撤销与重开严格比较保持原样，不通过删字段或放宽断言消除失败。
 
 `ExcelWorkbench.prepareObjectWorkbookView` 为绘图重绑构建空模型后回投，会将只用于解释值的推断类型写成作者字段。新增 [sheet-drawing-view-projection.ts](../../packages/office-studio/src/features/sheet-workbench/sheet-drawing-view-projection.ts) 在绘图重绑后按工作表 ID 和单元格坐标对照来源；值、原始值、公式和缓存未变且两份作者来源都未设置的可选类型/链接字段不再补写。真正改值、公式计算更新和新工作表仍保留其类型；图片和绘图重绑结果保持。显式 `hyperlink: null` 在所有来源中单独恢复，避免显示视图将 null 省略后再次映射恢复旧链接。
 
 | 合同 | 实际结果 | 完整报告 |
 | --- | --- | --- |
-| 绘图回投、未修改格字段、显式链接清除、公式缓存和工作表身份 | 4/4 | `test-results/sheets-resume-value-projection-contracts.json`：`sheet-drawing-view-projection.contract.test.mjs` |
-| 查找模式、方向、替换、Worker 查询和取消/过期合同 | 12/12 | 同报告：`sheet-find-replace.contract.test.mjs` |
+| 绘图回投、未修改格字段、显式链接清除、公式缓存和工作表身份 | 4/4 | `test-results/sheets-resume-value-projection-contracts.json`：`sheet-drawing-view-projection.contract.test.js` |
+| 查找模式、方向、替换、Worker 查询和取消/过期合同 | 12/12 | 同报告：`sheet-find-replace.contract.test.js` |
 | 响应式导入与回投的富文本、元数据和独立所有权 | 2/2 | `test-results/sheets-resume-reactive-view-contracts.json` |
 
 显式链接清除合同从真实的旧 URL 开始，检查投影视图保留 null，再经 `applyExcelWorkbookView` 恢复领域模型后仍为 null；新工作表和计算缓存分别验证，未把显示上的 undefined 当作链接清除成功。共享 `applyExcelCellView` 的缺省链接分支同步改为保留已有格的 `previous.hyperlink`，只有新格才使用 null 缺省，显式 null 清除路径保持。完整范围编辑回归 25 条全部通过，原来的四项非目标内容、撤销/重做和内部重开严格断言未修改。此修复未增加公开命令、Facade、持久 schema 或 Worker/WASM 协议；类型/构建、原生 IME、WebGPU 和大样本性能仍须使用各自真实结果。

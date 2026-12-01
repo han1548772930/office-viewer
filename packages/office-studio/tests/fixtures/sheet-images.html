@@ -15,7 +15,7 @@ import { sheetClipboardObjectAxes } from '/packages/office-studio/src/features/s
 import { sheetImageFrame } from '/packages/office-studio/src/features/sheet-images/sheet-image-placement.ts'
 import { SHEET_IMAGE_COMMANDS } from '/packages/office-studio/src/features/sheet-images/sheet-image-commands.ts'
 import { SHEET_IMAGE_OBJECT_COMMANDS } from '/packages/office-studio/src/features/sheet-images/sheet-image-object-clipboard.ts'
-import { sheetImageAffine, sheetImageAt, sheetImageFixture, sheetImagePng } from '/packages/office-studio/tests/fixtures/sheet-image-fixture.mjs'
+import { sheetImageAffine, sheetImageAt, sheetImageFixture, sheetImagePng } from '/packages/office-studio/tests/fixtures/sheet-image-fixture.js'
 
 const copy = value => JSON.parse(JSON.stringify(value)), fixture = sheetImageFixture(), original = fixture.workbook
 original.calculationMode = 'manual'; original.name = '图片工作台'

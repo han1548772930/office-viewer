@@ -48,13 +48,13 @@ typed Table getter 从原生 values 读取，忽略 stale caption/cache；setter
 
 ## 未运行的合同草稿
 
-[pivot-filter-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.mjs) 包含总金额 280 的 7 条真实稀疏 records、两份普通报告、一个 linked、一个 owned、两个共享 views；Table fixture 使用同一原始数据和 native autoFilter。numeric `1`、boolean `true`、null 合计 90，另选 beta 合计 160；caption `"1"` 全选为 30，caption `"true"` 全选为 70。
+[pivot-filter-fixture.js](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.js) 包含总金额 280 的 7 条真实稀疏 records、两份普通报告、一个 linked、一个 owned、两个共享 views；Table fixture 使用同一原始数据和 native autoFilter。numeric `1`、boolean `true`、null 合计 90，另选 beta 合计 160；caption `"1"` 全选为 30，caption `"true"` 全选为 70。
 
 | 草稿 | test 声明 | 展开计划用例 | 状态 |
 | --- | ---: | ---: | --- |
-| [slicer-record-selection.contract.test.mjs](../../packages/office-studio/tests/slicer-record-selection.contract.test.mjs) | 20 | 28 | 未运行 |
-| [slicer-table-record-selection.contract.test.mjs](../../packages/office-studio/tests/slicer-table-record-selection.contract.test.mjs) | 11 | 13 | 未运行 |
-| [slicer-record-selection-facade.contract.test.mjs](../../packages/office-studio/tests/slicer-record-selection-facade.contract.test.mjs) | 6 | 13 | 未运行 |
+| [slicer-record-selection.contract.test.js](../../packages/office-studio/tests/slicer-record-selection.contract.test.js) | 20 | 28 | 未运行 |
+| [slicer-table-record-selection.contract.test.js](../../packages/office-studio/tests/slicer-table-record-selection.contract.test.js) | 11 | 13 | 未运行 |
+| [slicer-record-selection-facade.contract.test.js](../../packages/office-studio/tests/slicer-record-selection-facade.contract.test.js) | 6 | 13 | 未运行 |
 | 本记录合计 | 37 | 54 | 全部未运行 |
 
 模型草稿含 collision identities、partial/exclude、checked-all、连接、来源 prune/new members、legacy、no-op、conflicting raw edits、worksheet output 冲突原子性与 JSON 重开。Table 草稿含 native authority、own-column replacement、condition partial UI、其他列保留、exclude parser fidelity。Facade 草稿经现有命令验证计划包括单次 history、undo/redo、cancel、linked/owned chart 与 shared view 通知、零连接 save/reopen；没有执行这些流程。

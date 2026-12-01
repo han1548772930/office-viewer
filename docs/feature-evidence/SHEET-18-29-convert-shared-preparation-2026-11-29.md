@@ -20,4 +20,4 @@ Microsoft 的[转换表格为区域](https://support.microsoft.com/en-us/excel/c
 
 仍需接完整命令/UI/保存重开；未投影的 native named/pattern/gradient 样式不能仅凭 Canvas 默认色固化后丢来源。已通知 Sheets 子任务使用现有样式适配或保留来源，无适配先原子拒绝。筛选隐藏原因、复杂多区域/调用者上下文、全部 Office 样本、Worker 大范围固化、传输/内存与运行验证继续推进。
 
-[共享草稿](../../packages/office-studio/tests/table-convert-shared-boundary.contract.test.mjs) 新增 8 个测试声明，均未运行：词法/rename兼容、absolute A1、真实范围/非法行、动态 this-row、作用域遮蔽、所有 owner/来源 marker、table-bound 资源与未支持情况的保真拒绝。只读语法/路径/diff另记；不执行测试、类型、构建、WASM、dev、浏览器或性能，65 组继续未验收。
+[共享草稿](../../packages/office-studio/tests/table-convert-shared-boundary.contract.test.js) 新增 8 个测试声明，均未运行：词法/rename兼容、absolute A1、真实范围/非法行、动态 this-row、作用域遮蔽、所有 owner/来源 marker、table-bound 资源与未支持情况的保真拒绝。只读语法/路径/diff另记；不执行测试、类型、构建、WASM、dev、浏览器或性能，65 组继续未验收。

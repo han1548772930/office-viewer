@@ -18,8 +18,8 @@ The later Office provenance, dxf/theme, automatic data-bar boundaries and base/x
 
 - `cargo test --manifest-path crates/office-writer/Cargo.toml`: 48 passed.
 - `cargo test --manifest-path crates/office-parser/Cargo.toml`: 19 passed, including writer-to-parser conditional-format roundtrip.
-- `node --experimental-strip-types --test packages/office-studio/tests/conditional-formatting.contract.test.mjs`: 4 passed.
-- `pnpm.cmd --filter @office-studio/office-studio exec node --experimental-strip-types --test tests/office-i18n.contract.test.mjs`: 4 passed.
+- `node --experimental-strip-types --test packages/office-studio/tests/conditional-formatting.contract.test.js`: 4 passed.
+- `pnpm.cmd --filter @office-studio/office-studio exec node --experimental-strip-types --test tests/office-i18n.contract.test.js`: 4 passed.
 - `pnpm.cmd --filter @office-studio/office-studio check:types`: passed.
 
 ## Remaining validation and behavior

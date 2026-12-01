@@ -59,11 +59,11 @@
 
 | 未运行草稿 | 声明 / 展开场景 | 对应行为 |
 | --- | --- | --- |
-| [sparkline-settings-and-groups.contract.test.mjs](../../packages/office-studio/tests/sparkline-settings-and-groups.contract.test.mjs) | 22 / 62 | 源维度配对、square 行优先、引号/绝对/边界、嵌套配置、全组设置、选中子集合拆并、删除、整组增减成员、移动+设置、冲突/失源/no-op/一致性 |
-| [sparkline-render-settings.contract.test.mjs](../../packages/office-studio/tests/sparkline-render-settings.contract.test.mjs) | 18 / 30 | 空白/typed text、公式缓存/布尔、数组与 spans 隐藏、跨表/权限缓存、组极值权限变化、六标记/ties/反向、轴/正负柱/胜负/Pie/gradient/radius/finite geometry |
-| [sparkline-panel-state.contract.test.mjs](../../packages/office-studio/tests/sparkline-panel-state.contract.test.mjs) | 15 / 22 | partial dirty patch、混合 mode、inactive value、空 custom、owner revision/history/user/host/dispose、完整成员/源/目标权限、一个历史事务与 false |
-| [sheet-sparkline-settings.browser.test.mjs](../../packages/office-studio/tests/sheet-sparkline-settings.browser.test.mjs) | 21 / 35 | 真实 classic/grid Ribbon、三处 Canvas 右键、Ant 基本/高级、拆并/改源/删除/undo/native save-reopen、false/stale/reload/旧回调、合成 IME、主题/焦点及 Canvas2D 像素 |
-| [sparkline-workbench-fixture.mjs](../../packages/office-studio/tests/fixtures/sparkline-workbench-fixture.mjs)、[sheet-sparkline-workbench.html](../../packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html) | 夹具，不另计测试 | 独立原生模型；真实 Workbench/Pinia/Ant/Canvas 与受控生产 Panel；不修改共用 drawing 夹具，不启动浏览器 |
+| [sparkline-settings-and-groups.contract.test.js](../../packages/office-studio/tests/sparkline-settings-and-groups.contract.test.js) | 22 / 62 | 源维度配对、square 行优先、引号/绝对/边界、嵌套配置、全组设置、选中子集合拆并、删除、整组增减成员、移动+设置、冲突/失源/no-op/一致性 |
+| [sparkline-render-settings.contract.test.js](../../packages/office-studio/tests/sparkline-render-settings.contract.test.js) | 18 / 30 | 空白/typed text、公式缓存/布尔、数组与 spans 隐藏、跨表/权限缓存、组极值权限变化、六标记/ties/反向、轴/正负柱/胜负/Pie/gradient/radius/finite geometry |
+| [sparkline-panel-state.contract.test.js](../../packages/office-studio/tests/sparkline-panel-state.contract.test.js) | 15 / 22 | partial dirty patch、混合 mode、inactive value、空 custom、owner revision/history/user/host/dispose、完整成员/源/目标权限、一个历史事务与 false |
+| [sheet-sparkline-settings.browser.test.js](../../packages/office-studio/tests/sheet-sparkline-settings.browser.test.js) | 21 / 35 | 真实 classic/grid Ribbon、三处 Canvas 右键、Ant 基本/高级、拆并/改源/删除/undo/native save-reopen、false/stale/reload/旧回调、合成 IME、主题/焦点及 Canvas2D 像素 |
+| [sparkline-workbench-fixture.js](../../packages/office-studio/tests/fixtures/sparkline-workbench-fixture.js)、[sheet-sparkline-workbench.html](../../packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html) | 夹具，不另计测试 | 独立原生模型；真实 Workbench/Pinia/Ant/Canvas 与受控生产 Panel；不修改共用 drawing 夹具，不启动浏览器 |
 
 合同合计 55 个声明 / 114 个展开场景；浏览器 21 / 35；总计 76 / 149，全部未运行。旧 sparkline/API/parser 合同的迁移由 Root 负责，不重复计入。
 
@@ -96,9 +96,9 @@ SHEET-26 保持“未验收”；本批是实现与草稿落盘，不缩减完�
 
 确定修复：[sparkline-public-commands.ts](../../packages/office-studio/src/api/sparkline-public-commands.ts) 原来将省略 `isSingle` 映射为 `scope: 'group'`，会删除选区外同组成员；现在仅显式 false 映射整组，其余映射 `scope: 'item'`。复用 [sparkline-model.ts](../../packages/office-studio/src/features/sparkline/sparkline-model.ts) 的真实 clear planner 和同一内容命令，不新增算法、模型或校验。面板与 [FSparklineGroup](../../packages/office-studio/src/api/sparklines.ts) 的显式整组删除保持原契约。
 
-根任务已同步 UI 接线：已静态复读 [sheet-context-menu.ts](../../packages/office-studio/src/components/spreadsheet/sheet-context-menu.ts) 的删除项显式传 true，以及 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的 `removeContextSparklines` 将省略值补为 true；显式 false 的整组路径继续保留。[sheet-context-menu.contract.test.mjs](../../packages/office-studio/tests/sheet-context-menu.contract.test.mjs) 同步参数预期；[sheet-sparkline-settings.browser.test.mjs](../../packages/office-studio/tests/sheet-sparkline-settings.browser.test.mjs) 新增一个 cell/row 参数化声明，展开两个真实 Canvas 右键删除场景，检查未选同组成员、其他组、源内容和撤销/重做/原生快照重开。两个共享生产文件及对应草稿由根任务修改，没有新增 UI 控件；草稿均未运行。
+根任务已同步 UI 接线：已静态复读 [sheet-context-menu.ts](../../packages/office-studio/src/components/spreadsheet/sheet-context-menu.ts) 的删除项显式传 true，以及 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的 `removeContextSparklines` 将省略值补为 true；显式 false 的整组路径继续保留。[sheet-context-menu.contract.test.js](../../packages/office-studio/tests/sheet-context-menu.contract.test.js) 同步参数预期；[sheet-sparkline-settings.browser.test.js](../../packages/office-studio/tests/sheet-sparkline-settings.browser.test.js) 新增一个 cell/row 参数化声明，展开两个真实 Canvas 右键删除场景，检查未选同组成员、其他组、源内容和撤销/重做/原生快照重开。两个共享生产文件及对应草稿由根任务修改，没有新增 UI 控件；草稿均未运行。
 
-[sparkline-public-facade.contract.test.mjs](../../packages/office-studio/tests/sparkline-public-facade.contract.test.mjs) 新增一个参数化声明，展开省略、显式 true、显式 false 三种真实命令场景：选中 G1、选区外同组成员 G2 保留或删除、独立 south 组保留、单次历史、撤销/重做、原生快照重开。草稿尚未运行；不据此声明 Office 文件、浏览器/真实 IME、移动浮层或多人协作通过。
+[sparkline-public-facade.contract.test.js](../../packages/office-studio/tests/sparkline-public-facade.contract.test.js) 新增一个参数化声明，展开省略、显式 true、显式 false 三种真实命令场景：选中 G1、选区外同组成员 G2 保留或删除、独立 south 组保留、单次历史、撤销/重做、原生快照重开。草稿尚未运行；不据此声明 Office 文件、浏览器/真实 IME、移动浮层或多人协作通过。
 
 本轮保留差异：桌面侧栏由上游 330 宽侧栏改写为本地 Ant Modal 设置会话；本地编辑入口额外要求数据源可读；不冒充固定 UI 布局或完整 Pro 验收。Worker/Rust/WASM 大样本计算、外部/命名/3D 源、日期轴 Canvas、实际 Office 样本和真实多人仍按已有证据保留缺口。
 

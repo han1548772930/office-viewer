@@ -31,7 +31,7 @@
 
 ## 草稿与检查
 
-- [7条TS/API契约](../../packages/office-studio/tests/sheet-table-meta.contract.test.mjs)：独立副本、非法值/预算、parser归一化、真实创建单历史、undo/redo、internal/public重开、输入克隆前拒绝及BeforeCommand篡改原子失败。
+- [7条TS/API契约](../../packages/office-studio/tests/sheet-table-meta.contract.test.js)：独立副本、非法值/预算、parser归一化、真实创建单历史、undo/redo、internal/public重开、输入克隆前拒绝及BeforeCommand篡改原子失败。
 - [common新增1条](../../crates/office-io-common/src/table_view.rs)：表级JSON与列元数据的相同预算、序列化/恢复及超限拒绝。
 - [XML JSON新增1条](../../crates/office-io-common/src/xml_json.rs)：noncharacter、控制字符、字面转义和Unicode经过真实XML解析后恢复原JSON；不是只比较序列化字符串。
 - [真实ZIP文件新增2条](../../crates/office-parser/src/sheet_table_theme_catalog_roundtrip_tests.rs)：嵌套/零/false/Unicode/noncharacter与列meta分离、外部rename保身份、再次写出重开、超预算无二进制结果。该文件此前catalog15条，本次后17条；另2条styles错误边界续补属于目录批（文件现19），不重复计新增。

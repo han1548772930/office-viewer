@@ -61,9 +61,9 @@ Progress delivery stops if an observer invalidates the entry and skips consumers
 | `crates/office-compute/src/chart/tests.rs` | Native statistical arithmetic, edge values and model/parameter contracts |
 | `crates/office-compute/tests/wasm_chart.rs` | Real structured controls, typed input ownership, authored slots, result consumption and memory.grow independence |
 | `crates/office-wasm-bridge/tests/worker_platform.rs` | Subviews, precision, copy budgets, empty/detached buffers and linear-memory aliases |
-| `packages/office-studio/tests/wasm-protocol-v2.contract.test.mjs` | Required interfaces, nested contexts, chart input/output transfers, malformed descriptors/metrics, cancellation and stale results |
-| `packages/office-studio/tests/chart-statistics-compute.contract.test.mjs` | Shared preparation/planning/decoding and TypeScript/native-compatible data contracts |
-| `packages/office-studio/tests/chart-statistics-service.contract.test.mjs` | Shared consumers, independent deadlines, queue cancellation/priority, permissions, cache and observer reentry |
+| `packages/office-studio/tests/wasm-protocol-v2.contract.test.js` | Required interfaces, nested contexts, chart input/output transfers, malformed descriptors/metrics, cancellation and stale results |
+| `packages/office-studio/tests/chart-statistics-compute.contract.test.js` | Shared preparation/planning/decoding and TypeScript/native-compatible data contracts |
+| `packages/office-studio/tests/chart-statistics-service.contract.test.js` | Shared consumers, independent deadlines, queue cancellation/priority, permissions, cache and observer reentry |
 | `tests/browser/compute-runtime.ts` and `compute-runtime.spec.ts` | Production client/Worker/WASM chart fixture, actual workbook source preparation/cache/recompute and 800,000-row cancellation/revision fixtures |
 
 The deterministic three-sample binding fixture `[4, 7, 9]` declares 39 input bytes, three inbound copies/transfers, and 88 output bytes for histogram plus boxplot, with two outbound copies/transfers. These numbers are expected contracts in unexecuted drafts, **not new measured evidence**. Empty outputs still own separate transferable buffers and record zero payload copies. The large fixture is a cancellation/validity scenario, not a performance acceptance run.

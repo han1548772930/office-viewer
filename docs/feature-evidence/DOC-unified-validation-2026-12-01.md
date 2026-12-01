@@ -90,7 +90,7 @@
 | 嵌入布局及关联合同 | 7 文件 69/69，无失败/跳过，含新增嵌入布局 14、段落 5、Office embedding 9 及既有表格/栏宽/note/story 回归。`test-results/docs-embedded-layout-regressions-2026-12-01.json`。与前述 143 文件基线有重叠，不直接相加。 |
 | Docs 嵌入完整浏览器家族 | 22/22，无跳过，Edge、1440×1200、deviceScaleFactor 1.25、真实 Ant/Canvas 与独立 ntex 服务；52.43 秒。覆盖表格、重复页眉、脚注、来源切换、快照离线重开、缩放裁剪、变换命中、子快捷键/历史/保存、权限恢复、重排和会话释放、主题回焦及父组合输入防穿透。`test-results/docs-embedding-browser-complete-new-2026-12-01.json`。早期 17/18 的布局等待失败由当前完整结果覆盖；前置定向报告有跳过，不计为整组结果。 |
 
-完整命令使用 `pnpm.cmd exec vitest run --config vitest.components.config.ts packages/office-studio/tests/document-embedding.browser.test.mjs --maxWorkers 1 --reporter verbose --reporter json --outputFile.json test-results/docs-embedding-browser-complete-new-2026-12-01.json`，`NODE_OPTIONS=--max-old-space-size=2048`。夹具与测试见[实际浏览器用例](../../packages/office-studio/tests/document-embedding.browser.test.mjs)和[嵌入夹具](../../packages/office-studio/tests/fixtures/document-embedding.html)。本次子 workbench 坐标、快捷键与只读 UI 修改之后尚未由主任务刷新最终类型/正式构建；真实 Windows IME、嵌套 Office 包、完整 Pro 宿主交叉组合与大样本仍未验收。
+完整命令使用 `pnpm.cmd exec vitest run --config vitest.components.config.ts packages/office-studio/tests/document-embedding.browser.test.js --maxWorkers 1 --reporter verbose --reporter json --outputFile.json test-results/docs-embedding-browser-complete-new-2026-12-01.json`，`NODE_OPTIONS=--max-old-space-size=2048`。夹具与测试见[实际浏览器用例](../../packages/office-studio/tests/document-embedding.browser.test.js)和[嵌入夹具](../../packages/office-studio/tests/fixtures/document-embedding.html)。本次子 workbench 坐标、快捷键与只读 UI 修改之后尚未由主任务刷新最终类型/正式构建；真实 Windows IME、嵌套 Office 包、完整 Pro 宿主交叉组合与大样本仍未验收。
 
 ## 当前缺口分类（Docs 合同与嵌入续接后）
 

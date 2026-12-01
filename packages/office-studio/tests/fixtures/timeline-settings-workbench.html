@@ -9,8 +9,8 @@ import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelV
 import { setSheetDrawingSelection, getSheetDrawingSelection } from '/packages/office-studio/src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { timelineSettingsUiWorkbook, timelineUiIds as ids } from './timeline-settings-ui-fixture.mjs'
-import { timelineReportTotals } from './timeline-filter-fixture.mjs'
+import { timelineSettingsUiWorkbook, timelineUiIds as ids } from './timeline-settings-ui-fixture.js'
+import { timelineReportTotals } from './timeline-filter-fixture.js'
 
 // Real Ant/Canvas/Facade/date-source/history fixture; deferred and never started for this draft.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })

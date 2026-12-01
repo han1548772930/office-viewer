@@ -60,7 +60,7 @@
 | --- | --- |
 | [document_heading_source_tests.rs](../../crates/office-parser/src/document_heading_source_tests.rs) | **5 条**：隐式真/显式真假与缺失、strict/别名前缀/foreign val、样式继承覆盖、历史/run/同名扩展排除及错误；真实 writer→DOCX ZIP→Duke-backed parser 的正文/表格/续格/header/legacy-footer 值；import true→作者 false→重开与未知属性保留 |
 | [docx_heading_tests.rs](../../crates/office-writer/src/docx_heading_tests.rs) | **4 条**：原生 val/本地 Ignorable、未知属性/foreign同名节点/历史pPr保留、前缀冲突、非法作者值及重复源拒绝 |
-| [document-heading-office-source.contract.test.mjs](../../packages/office-studio/tests/document-heading-office-source.contract.test.mjs) | **5 条**：DTO 布尔映射、不重读 stale XML、表格内独立值、传统/现代显示差异、统一历史/公开快照重开与源保留、非法类型拒绝 |
+| [document-heading-office-source.contract.test.js](../../packages/office-studio/tests/document-heading-office-source.contract.test.js) | **5 条**：DTO 布尔映射、不重读 stale XML、表格内独立值、传统/现代显示差异、统一历史/公开快照重开与源保留、非法类型拒绝 |
 
 合计新 **14 条声明，全部未运行**；循环覆盖未冒充已经执行的独立用例数。静态范围：两份 TS/mjs 脚本的 parser 语法、重复 import 绑定及 26 处本地引用错误 0；mjs `node --check` 通过。读取七份 Rust 文件并核对 21 条 `#[path]` 模块路径存在；这不是 Rust 语法、类型或编译检查。限定 tracked diff 空白检查通过。
 

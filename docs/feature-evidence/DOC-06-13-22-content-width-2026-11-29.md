@@ -26,8 +26,8 @@
 
 | 新增草稿 | 声明 | 展开 | 计划行为 |
 | --- | ---: | ---: | --- |
-| [document-table-content-geometry.contract.test.mjs](../../packages/office-studio/tests/document-table-content-geometry.contract.test.mjs) | 9 | 25 | 共用11案例，经 host/Facade/command 查询；真实 measurement/physical layout 的混合祖先；responsive 最小宽；单次 resize/history；结构引用编号；派生几何不持久化；实际 note 插表片段；legacy nested note 来源；非法结构内 note 内容拒绝 |
-| [document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 本批增量 | 1 | 4 | 脚注3栏、尾注目标2栏 × light/classic、dark/grid；真实 Ant 插表对话框在单元格内插入，source/Canvas fragment 宽度、正文隔离、一次历史、undo/redo、焦点 |
+| [document-table-content-geometry.contract.test.js](../../packages/office-studio/tests/document-table-content-geometry.contract.test.js) | 9 | 25 | 共用11案例，经 host/Facade/command 查询；真实 measurement/physical layout 的混合祖先；responsive 最小宽；单次 resize/history；结构引用编号；派生几何不持久化；实际 note 插表片段；legacy nested note 来源；非法结构内 note 内容拒绝 |
+| [document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 本批增量 | 1 | 4 | 脚注3栏、尾注目标2栏 × light/classic、dark/grid；真实 Ant 插表对话框在单元格内插入，source/Canvas fragment 宽度、正文隔离、一次历史、undo/redo、焦点 |
 | [docx_section_columns_tests.rs](../../crates/office-writer/src/docx_section_columns_tests.rs) 本批增量 | 2 | 2 | 同一11数据案例的真实 native Plan；已有 nested note 来源向其真实引用节传播 |
 | [docx_structure_width_tests.rs](../../crates/office-writer/src/docx_structure_width_tests.rs) 本批增量 | 1 | 1 | 尾注结构在实际目标栏的原生投影，真实 DOCX 写出检查 endnotes 表 grid 与 document 栏定义 |
 | 合计 | **13** | **32** | **运行 0** |

@@ -60,11 +60,11 @@
 | [pivot-chart-field-button-state.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-field-button-state.ts) | values snapshot 与真实字段分离 |
 | [use-pivot-chart-field-buttons.ts](../../packages/office-studio/src/features/pivot/views/use-pivot-chart-field-buttons.ts) | guarded Values 会话/命令/焦点 |
 | [PivotChartFieldButtons.vue](../../packages/office-studio/src/features/pivot/views/PivotChartFieldButtons.vue) | direct/overflow marker、原生 drag、Ant 错误反馈 |
-| [pivot-values-ui-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-values-ui-fixture.mjs) | 真实 sparse source 的双 measures、两行/两列维度配置 |
+| [pivot-values-ui-fixture.js](../../packages/office-studio/tests/fixtures/pivot-values-ui-fixture.js) | 真实 sparse source 的双 measures、两行/两列维度配置 |
 | [pivot-table-field-filter-workbench.html](../../packages/office-studio/tests/fixtures/pivot-table-field-filter-workbench.html) | 真 Ribbon→工作台→面板，valuesUi 配置/状态/编辑 gate |
 | [pivot-chart-field-buttons-workbench.html](../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-workbench.html) | 真 ChartOverlay、values getter 与真实计算 matrix |
-| [pivot-values-position-ui.contract.test.mjs](../../packages/office-studio/tests/pivot-values-position-ui.contract.test.mjs) | 20 条声明、85 个计划场景，未运行 |
-| [pivot-values-position-ui.browser.test.mjs](../../packages/office-studio/tests/pivot-values-position-ui.browser.test.mjs) | 20 条声明、78 个计划场景，未运行 |
+| [pivot-values-position-ui.contract.test.js](../../packages/office-studio/tests/pivot-values-position-ui.contract.test.js) | 20 条声明、85 个计划场景，未运行 |
+| [pivot-values-position-ui.browser.test.js](../../packages/office-studio/tests/pivot-values-position-ui.browser.test.js) | 20 条声明、78 个计划场景，未运行 |
 | 本文、[图表字段按钮旧证据](SHEET-24-pivot-chart-field-buttons-ui.md)、[普通字段筛选旧证据](SHEET-23-pivot-table-field-filter-ui.md) | 本独立批与旧批的进度链接；不增加旧批计数 |
 
 合计 **40 条测试声明、163 个计划场景，全部未运行**。共享核心的 15/83 属于独立核心证据；前批图表字段按钮 62/178、普通字段筛选 59/175 仍为原批计数。

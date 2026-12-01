@@ -9,8 +9,8 @@ import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelV
 import { setSheetDrawingSelection, getSheetDrawingSelection } from '/packages/office-studio/src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { slicerConnectionsWorkbook, connectionFixtureIds as ids } from './slicer-connections-fixture.mjs'
-import { slicerSettingsUiWorkbook } from './slicer-settings-ui-fixture.mjs'
+import { slicerConnectionsWorkbook, connectionFixtureIds as ids } from './slicer-connections-fixture.js'
+import { slicerSettingsUiWorkbook } from './slicer-settings-ui-fixture.js'
 
 // Deferred real Ant/Canvas/Facade/history fixture; no app/browser/server has been started for this draft.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })

@@ -29,6 +29,6 @@ Vue/Ant面板、Facade、命令候选、一次内容历史、成功发布和合�
 
 ## 草稿和剩余
 
-新增[共享结构契约](../../packages/office-studio/tests/table-column-shared-structure.contract.test.mjs)7个声明，覆盖三处插入、普通移位边界保持、main/strict原生已删除ID保留与同名扩展排除、实际表头、带外内容/轴属性不变、条件与排序/隐藏缓存、全部公式所有者、转义/外部源（含[B]!Table前缀）、画布容量/Office边界与原子拒绝。均未运行；前端子任务的12个命令/权限/历史契约及3个浏览器声明单列，不重复计数。
+新增[共享结构契约](../../packages/office-studio/tests/table-column-shared-structure.contract.test.js)7个声明，覆盖三处插入、普通移位边界保持、main/strict原生已删除ID保留与同名扩展排除、实际表头、带外内容/轴属性不变、条件与排序/隐藏缓存、全部公式所有者、转义/外部源（含[B]!Table前缀）、画布容量/Office边界与原子拒绝。均未运行；前端子任务的12个命令/权限/历史契约及3个浏览器声明单列，不重复计数。
 
 本批只读语法、引用、来源、链接和diff检查的累计范围见[续接记录](WORKBENCH-CONTINUATION-2026-11-28.md)。仍需完整表格行操作、自动扩展/计算列、公开资源、原生按表名绑定和复杂引用/Office样本、大型Worker及真实权限/历史/IME/主题/文件往返验收。没有以静态检查代替功能验收。

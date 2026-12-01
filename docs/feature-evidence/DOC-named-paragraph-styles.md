@@ -43,11 +43,11 @@
 
 ## 草稿、验证与剩余项
 
-本轮脚本声明数为：`document-named-paragraph-style.contract.test.mjs` 16 条、`document-toolbar-state.contract.test.mjs` 15 条、`document-toolbar.browser.test.mjs` 14 条。新增内容覆盖八种样式、列表身份和层级、清单状态、整段锁/权限原子性、半开范围、表格选区、反向混合选区、撤销重做、JSON 重载及 Canvas 清单切换。legacy story 新增三个合同草稿，覆盖六种 story 的反向选区/PAGE 对象偏移和第二段 caret 回读、八种样式的既有 host 命令复用及字段/正文/其他 story/末段保留，以及整段内容锁、段落权限和真实分节链接的原子拒绝。列表反向操作另新增三个合同草稿，覆盖八种命名样式在三种列表按钮下的启用/取消、共享相邻标题列表而新段从深度 0 开始、半开末段保留、十二种预设的独立深度、导入/无命名键标题取消，以及 story host 命名标题/字段缓存/正文/其他 story 保留。
+本轮脚本声明数为：`document-named-paragraph-style.contract.test.js` 16 条、`document-toolbar-state.contract.test.js` 15 条、`document-toolbar.browser.test.js` 14 条。新增内容覆盖八种样式、列表身份和层级、清单状态、整段锁/权限原子性、半开范围、表格选区、反向混合选区、撤销重做、JSON 重载及 Canvas 清单切换。legacy story 新增三个合同草稿，覆盖六种 story 的反向选区/PAGE 对象偏移和第二段 caret 回读、八种样式的既有 host 命令复用及字段/正文/其他 story/末段保留，以及整段内容锁、段落权限和真实分节链接的原子拒绝。列表反向操作另新增三个合同草稿，覆盖八种命名样式在三种列表按钮下的启用/取消、共享相邻标题列表而新段从深度 0 开始、半开末段保留、十二种预设的独立深度、导入/无命名键标题取消，以及 story host 命名标题/字段缓存/正文/其他 story 保留。
 
-`document-toolbar.browser.test.mjs` 夹具沿用已有的外部 history 数组；它只为组件交互编写草稿，不作为生产统一历史、持久保存或 Office 互操作已通过的证据。所有测试、类型检查、构建、Rust/WASM、浏览器和性能基准本轮均未运行，未启动 dev。
+`document-toolbar.browser.test.js` 夹具沿用已有的外部 history 数组；它只为组件交互编写草稿，不作为生产统一历史、持久保存或 Office 互操作已通过的证据。所有测试、类型检查、构建、Rust/WASM、浏览器和性能基准本轮均未运行，未启动 dev。
 
-`document-story-input.browser.test.mjs` 补充三个命名样式计划用例：classic/grid 各一个真实 Studio 场景，覆盖选区值回读、命令迁移、正文/字段保留、生产历史撤销重做、`FDocument.save()` 后新 Studio 重开；另一个 synthetic composition 场景检查选择器禁用且不增加历史。草稿均未运行，真实 Windows IME、列表按钮与命名样式交互、生产保存闭环和 Office 独立重开仍未验收；合同中的 JSON 重载不作为保存或 Office 独立重开的验收证据。
+`document-story-input.browser.test.js` 补充三个命名样式计划用例：classic/grid 各一个真实 Studio 场景，覆盖选区值回读、命令迁移、正文/字段保留、生产历史撤销重做、`FDocument.save()` 后新 Studio 重开；另一个 synthetic composition 场景检查选择器禁用且不增加历史。草稿均未运行，真实 Windows IME、列表按钮与命名样式交互、生产保存闭环和 Office 独立重开仍未验收；合同中的 JSON 重载不作为保存或 Office 独立重开的验收证据。
 
 本轮已阅读限定实现与测试 diff、复核真实 Table 构造函数和 Select/选项文案；legacy 补充复核真实分节构造、story 块迁移、字段投影和既有工作台执行路径。上述七个实现/测试文件及本记录已有 `git diff --check` 退出码 0；legacy 补充的 story formatting、toolbar state、named-style 合同和本记录四个文件的限定 `git diff --check` 及本地文档链接检查均通过。测试声明数仅作草稿统计。
 

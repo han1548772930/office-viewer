@@ -34,6 +34,6 @@
 
 ## 草稿及未完成
 
-主线新增[共享输入/导航/粘贴/API](../../packages/office-studio/tests/table-input-shared-transaction.contract.test.mjs) 15 个测试声明，追加[TS 来源边界](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.mjs) 2 个、[common 主题/调色板](../../crates/office-io-common/src/table_theme.rs) 2 个、[真实 ZIP 依赖](../../crates/office-parser/src/sheet_table_theme_roundtrip_tests.rs) 3 个；均未运行。覆盖生成格 STOP、明确空值、Tab 原子确认、before/after 历史、optional-paste 恢复、hook/observer、筛选后真实导航点和保留颜色依赖。Sheets UI/helper 与 Docs 草稿另计，不能合并成运行通过数量。
+主线新增[共享输入/导航/粘贴/API](../../packages/office-studio/tests/table-input-shared-transaction.contract.test.js) 15 个测试声明，追加[TS 来源边界](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.js) 2 个、[common 主题/调色板](../../crates/office-io-common/src/table_theme.rs) 2 个、[真实 ZIP 依赖](../../crates/office-parser/src/sheet_table_theme_roundtrip_tests.rs) 3 个；均未运行。覆盖生成格 STOP、明确空值、Tab 原子确认、before/after 历史、optional-paste 恢复、hook/observer、筛选后真实导航点和保留颜色依赖。Sheets UI/helper 与 Docs 草稿另计，不能合并成运行通过数量。
 
 剩余：全部运行与 Office 独立重开，Windows IME/焦点/Ant 明暗、其它输入宿主、大表 Worker/复制/内存实测，完整设计/转换回范围、多格数组、公式标题的 Office 语义、复杂 named style/多主题与 palette 合并、几何变化后的旧末行直接样式。保持完整目标，所有 65 组仍未验收；本批新增下级行为不改变 Sheets72 / Docs54 常规根或 215 函数/8 类基线。

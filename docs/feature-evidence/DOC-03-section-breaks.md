@@ -39,7 +39,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 ### 本轮验证与仍未完成
 
-静态回读涉及菜单、上游 operation/control/link command、本项目命令、设置服务、Canvas layout、story 输入以及现有草稿；没有执行任何验证命令。`document-header-footer-ribbon.contract.test.mjs`、`document-section-breaks.contract.test.mjs`、`document-section-header-footer.contract.test.mjs` 覆盖 schema/归一化、内容关联、首/偶页选择和位置/字段场景；`document-story-formatting.contract.test.mjs`、`document-story-api.contract.test.mjs`、`document-story-input.browser.test.mjs` 有富运行/cache、锁、clear、输入会话、history 与内部重开草稿，均不能当作本轮通过证明。story 浏览器 fixture 直接使用 FDocument，生产应用 history adapter 的接线/草稿另见 COMMON-03，不冒称 fixture 已验证生产宿主。
+静态回读涉及菜单、上游 operation/control/link command、本项目命令、设置服务、Canvas layout、story 输入以及现有草稿；没有执行任何验证命令。`document-header-footer-ribbon.contract.test.js`、`document-section-breaks.contract.test.js`、`document-section-header-footer.contract.test.js` 覆盖 schema/归一化、内容关联、首/偶页选择和位置/字段场景；`document-story-formatting.contract.test.js`、`document-story-api.contract.test.js`、`document-story-input.browser.test.js` 有富运行/cache、锁、clear、输入会话、history 与内部重开草稿，均不能当作本轮通过证明。story 浏览器 fixture 直接使用 FDocument，生产应用 history adapter 的接线/草稿另见 COMMON-03，不冒称 fixture 已验证生产宿主。
 
 剩余目标：节多栏与下一栏、连续节边界/节几何、节页码重启/继续与格式；六类 story 独立关联和混合 cache 自动刷新；复杂/nested/未知字段、未知 story XML、正文中嵌入的分页/分栏符；脚注/尾注和线程评论的富内容/Canvas 编辑；classic/grid/More、权限、主题、焦点、真实 IME、独立 Office、Canvas2D/WebGPU 与大样本性能。上述仍为待开发/待修复或待验证，全部 Pro 目标保留。本轮只修改本证据，未新增公共接口或产品实现。
 
@@ -65,7 +65,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 表格语义单独处理。固定 [update-document-section.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs/src/commands/commands/update-document-section.command.ts) 的 `isValidTopLevelInsertionOffset`（288–294）排除 table、columnGroup 和 blockRange 内部；分栏命令（223）及分节命令（174）都调用它。因此本地用真实 `state.table` 禁用分栏叶项、分节容器和五个分节叶项，保留根菜单及普通分页符叶项。固定 schema 没有普通分页符入口；本地现有 page-break 表格分支只执行文本换行，没有建立页内 PAGE_BREAK 标记。该行为不等同于完整分页符，不从上游菜单缺项推断 Office/原始数据不支持表格分页符；其公开行为与文件模型保真仍待实现/验收。此次没有删掉这条既有路径。
 
-[document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) 新增一个计划用例、七个范围场景，直接调用真实 Ribbon 和命令/工具栏状态；表格场景使用真实 create-table 返回的首单元格选区，区分仍可打开的根/普通分页符与禁用的分栏/分节，并核对隐藏、原分隔符参数和仍可用的缩放/全屏。[document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 纠正已有两个视图草稿：大纲/专注沿实际“开始”扩展入口及必要的 More，全屏沿“视图”；页面设置后重开对话框检查宽度/上边距，移除已不存在的 doc-paper-size 断言。该浏览器夹具只使用外部 snapshot 历史，不覆盖 DocumentApi 页面设置事务。
+[document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 新增一个计划用例、七个范围场景，直接调用真实 Ribbon 和命令/工具栏状态；表格场景使用真实 create-table 返回的首单元格选区，区分仍可打开的根/普通分页符与禁用的分栏/分节，并核对隐藏、原分隔符参数和仍可用的缩放/全屏。[document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 纠正已有两个视图草稿：大纲/专注沿实际“开始”扩展入口及必要的 More，全屏沿“视图”；页面设置后重开对话框检查宽度/上边距，移除已不存在的 doc-paper-size 断言。该浏览器夹具只使用外部 snapshot 历史，不覆盖 DocumentApi 页面设置事务。
 
 本批改动限于 Ribbon 能力与既有草稿/证据；`document-toolbar-state.ts` 未确认新错态。没有新增组件、原生输入桥、命令、模型字段、Worker/WASM 或计算引擎。静态检查通过四段脚本（含一段夹具）、42 处本地导入/模块引用、本文 21 条本地链接与一处锚点，以及四个文件尾空白/冲突标记和限定 diff。测试、类型、构建、dev、浏览器、Rust/WASM、服务和基准均未运行；真实菜单禁用、Code 相交范围、跨表格的正文范围、辅助宿主保护、主题/箭头/hover、焦点和 IME、撤销重做与文件重开仍未验收；正文中嵌入 break 的模型保真和完整表格分页符继续保留缺口。
 
@@ -87,7 +87,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 所有涉及的可替换控件均使用 `antdv-next`；沿用宿主 ConfigProvider，不增加组件库、原生表单输入、Worker/WASM、计算域或跨边界协议。组件 API 根据本地 [docs/llm.md](../llm.md) 的 Form.disabled、Modal.okButtonProps、Alert.title 和 Design Token 章节核对，并用 context7 技能查阅同名官方仓库的 Form / Modal 文档。实际主题、禁用、取消、焦点恢复和 Windows IME 效果仍待浏览器验证。
 
-本批给既有 [document-toolbar-state 契约草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs)增加五个计划案例，直接使用真实权限服务与 Ribbon：文档拒绝、显式允许覆盖默认拒绝、默认拒绝、默认允许、段落单独锁定；同时检查旧调用方、根命令/位置和缩放/全屏保持。该文件当前 **20 处 test 声明 / 26 个计划案例**。[document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.mjs)增加四个计划案例：两种初始主题下的权限撤销/恢复、失败保留、主题切换、成功一次历史、undo/redo、内部 JSON 重开和允许取消；无内容区的左右边距校验；切换模型 ID 后的草稿关闭、重开新尺寸及新文档历史。统一 AST 按全部声明及显式外层 for 展开后，该文件当前为 **20 处 test 声明 / 24 个计划案例**：17普通、2处 each 展开5例、1处外层 for 展开2例；先前19/22的文本计数漏了外层 for。夹具使用真实 Workbench 和 ConfigProvider，历史由外部 snapshot 适配提供；一次直接调用真实父层提交函数核对权限拒绝。它没有覆盖 FDocument 命令事务或 Office 文件往返，声明和计划案例数不代表执行结果。
+本批给既有 [document-toolbar-state 契约草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.js)增加五个计划案例，直接使用真实权限服务与 Ribbon：文档拒绝、显式允许覆盖默认拒绝、默认拒绝、默认允许、段落单独锁定；同时检查旧调用方、根命令/位置和缩放/全屏保持。该文件当前 **20 处 test 声明 / 26 个计划案例**。[document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.js)增加四个计划案例：两种初始主题下的权限撤销/恢复、失败保留、主题切换、成功一次历史、undo/redo、内部 JSON 重开和允许取消；无内容区的左右边距校验；切换模型 ID 后的草稿关闭、重开新尺寸及新文档历史。统一 AST 按全部声明及显式外层 for 展开后，该文件当前为 **20 处 test 声明 / 24 个计划案例**：17普通、2处 each 展开5例、1处外层 for 展开2例；先前19/22的文本计数漏了外层 for。夹具使用真实 Workbench 和 ConfigProvider，历史由外部 snapshot 适配提供；一次直接调用真实父层提交函数核对权限拒绝。它没有覆盖 FDocument 命令事务或 Office 文件往返，声明和计划案例数不代表执行结果。
 
 <a id="doc-page-settings-command-transaction"></a>
 
@@ -104,7 +104,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 | 平铺 API 的坐标契约 | `host?: DocumentAuxiliaryBlockHost` 指定选区所属空间。显式 selection 未带 host 时生成 `selectionHost:null`，不会继承当前脚注/页眉；省略 selection 可复用有效 body-kind 会话及其辅助 host，显式 host 可在该空间寻找首个合法目标。有效 legacy story 的默认调用省略 selectionHost 以保持原 story 输入；显式正文或 host 会覆盖它。所有传入选区与 host 都先分离复制 |
 | Workbench / [DocumentPageSettings.vue](../../packages/office-studio/src/components/document/DocumentPageSettings.vue) | 页面提交保留模型、会话及历史代数 guards；观察者重入后的旧选区/焦点结果不再归还。Ant Modal/Form/InputNumber/Select/Button/Alert 沿统一主题，弹窗绑定文档 ID 与历史 generation，包含同 ID 重开失效检查，取消仍可用；失活、权限撤销及组字期间拒绝作者提交 |
 
-[document-section-layout-api.contract.test.mjs](../../packages/office-studio/tests/document-section-layout-api.contract.test.mjs) 已补真实页设置候选、显式多节、现代模式、页面填满/固定宽表格、只读、字段和资源保留、历史/内部快照、BeforeCommandExecute 重入，以及平铺参数的正文/脚注/显式 host/legacy story/空辅助块合同草稿。前述外部 snapshot Workbench 草稿继续保留；它与 Facade 合同以及新增字符选择器浏览器草稿的覆盖空间分开，均未运行。
+[document-section-layout-api.contract.test.js](../../packages/office-studio/tests/document-section-layout-api.contract.test.js) 已补真实页设置候选、显式多节、现代模式、页面填满/固定宽表格、只读、字段和资源保留、历史/内部快照、BeforeCommandExecute 重入，以及平铺参数的正文/脚注/显式 host/legacy story/空辅助块合同草稿。前述外部 snapshot Workbench 草稿继续保留；它与 Facade 合同以及新增字符选择器浏览器草稿的覆盖空间分开，均未运行。
 
 本批未新增常驻、扩展、上下文或溢出根；页设置 DTO、公开注册及共享 selectionHost 属实际接口变化。计算位于主线程可测试的领域服务，未新建 Worker/WASM 或第二套内容历史，不宣称性能已优化。静态检查结果在本批收尾单独登记；测试、类型、构建、dev、浏览器、Rust/WASM、Office 重开和基准仍后置。多节/辅助布局、空宿主的真实焦点、同 ID 重开、命令观察者重入、原生 IME、独立 Office 表格/节几何与大样本性能继续 **未验收**。
 
@@ -124,7 +124,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 生产仅修改 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue)，约 17 行 diff。原页面设置、纸张/方向、输入会话、Ant 主题、Ribbon 声明和 footer 行为保留。代码仍属于主线程工作台视图状态和浏览器全屏 API；没有引入新的计算内核、Worker/WASM 或跨边界协议。
 
-既有 [document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.mjs)增加两处声明、三个计划案例。两个案例在普通/只读文档中，用 ConfigProvider 内的 Ant Button 触发真实 HTML 根全屏，再从实际 Ribbon 退出该根、进入工作台，并用真实 exitFullscreen 事件恢复菜单状态；核对模型、dirty 和外部历史保持。一个案例执行真实缩放 operation 后在同一轮替换文档，核对旧焦点请求取消、外部 Ant Button 继续持有焦点、新内容和历史保持。夹具按钮默认不挂载，不改变既有布局；没有模拟 Fullscreen API 或用消息代替交互。该草稿采用外部 snapshot 历史，未覆盖公共 FDocument 命令或 Office 文件。
+既有 [document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.js)增加两处声明、三个计划案例。两个案例在普通/只读文档中，用 ConfigProvider 内的 Ant Button 触发真实 HTML 根全屏，再从实际 Ribbon 退出该根、进入工作台，并用真实 exitFullscreen 事件恢复菜单状态；核对模型、dirty 和外部历史保持。一个案例执行真实缩放 operation 后在同一轮替换文档，核对旧焦点请求取消、外部 Ant Button 继续持有焦点、新内容和历史保持。夹具按钮默认不挂载，不改变既有布局；没有模拟 Fullscreen API 或用消息代替交互。该草稿采用外部 snapshot 历史，未覆盖公共 FDocument 命令或 Office 文件。
 
 按 AST 读取所有声明并展开显式外层循环，该批结束时浏览器文件为 **22 处 test 声明 / 27 个计划案例**：18 个普通案例、三处 each 展开七例、一处外层 for 展开两例。本批新增的三例与此前页面设置批次 **20 声明 / 24 计划** 分开记录，不恢复旧漏计数。契约文件本批未改，继续为 20 声明 / 26 计划。此次 AST 只作计数；测试、类型检查、构建、dev、浏览器、Rust/WASM、服务和基准执行结果均为 **0**，统一生产语法、引用、链接和 diff 收尾仍由主线完成。
 
@@ -142,7 +142,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 [FDocument](../../packages/office-studio/src/api/facade.ts) 暴露 `getZoomRatio / setZoomRatio / onZoomRatioChanged`；[DocumentZoomRatioChanged](../../packages/office-studio/src/api/events.ts) 带文档 ID、旧比例和新比例，订阅按文档过滤。Workbench 读取模型/事件后投影为百分比，Ribbon、Canvas、输入覆盖层和 Footer 使用同一值，文档切换重读该文档设置；Footer 真实缩放输入同步禁用态。焦点仍经过当前文档/会话守卫。来源快照和作者设置的实际重开行为已补草稿，未运行。
 
-本地将缩放作为可随文档保存的视图设置：不推进内容 revision、dirty 或 typing marks，不加入内容撤销；内容 undo/redo 保留用户当前缩放。固定上游另有公共 Command 与撤销注册，本地保留命令入口并选择视图语义，差异明确登记，不能据此宣称内部实现相同。权限、BeforeCommandExecute 重入及宿主生命周期继续走根任务共享入口。[document-zoom.contract.test.mjs](../../packages/office-studio/tests/document-zoom.contract.test.mjs) 和 [document-zoom.browser.test.mjs](../../packages/office-studio/tests/document-zoom.browser.test.mjs) 有公共/内部快照、文档隔离、命令/事件、取消重入、内容历史和实际 Canvas/输入缩放草稿；它们属于根任务验证范围，执行结果仍为零。
+本地将缩放作为可随文档保存的视图设置：不推进内容 revision、dirty 或 typing marks，不加入内容撤销；内容 undo/redo 保留用户当前缩放。固定上游另有公共 Command 与撤销注册，本地保留命令入口并选择视图语义，差异明确登记，不能据此宣称内部实现相同。权限、BeforeCommandExecute 重入及宿主生命周期继续走根任务共享入口。[document-zoom.contract.test.js](../../packages/office-studio/tests/document-zoom.contract.test.js) 和 [document-zoom.browser.test.js](../../packages/office-studio/tests/document-zoom.browser.test.js) 有公共/内部快照、文档隔离、命令/事件、取消重入、内容历史和实际 Canvas/输入缩放草稿；它们属于根任务验证范围，执行结果仍为零。
 
 这次只更新 Docs 证据，共享实现和根导出由根任务负责。实际跨 document/iframe、主题/RTL、放大后的坐标命中、全屏、原生 IME、保存重开及普通/大样本缩放性能均 **未验收**，未宣称 WASM 或端到端性能优化。完整 DOC-03 / DOC-23 与全部 Pro 目标不变。
 
@@ -154,7 +154,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 
 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 增加内部 `fullscreenDocument` 资源，挂载在实际 ownerDocument 注册；卸载从原注册 Document 移除同一监听，即使根已被移到其他 Document。重新激活时比较当前宿主，变化后解绑旧宿主、绑定新宿主并同步全屏状态。失活只在工作台确为当前宿主全屏元素时退出，保留 Promise 失败反馈。生产改动沿现有 Vue 生命周期；上批缩放焦点路径保留，公共 API、命令、模型、内容历史、保存和 Worker/WASM 协议没有变化。
 
-既有 [document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 增加两个普通计划案例。父页面创建 Vue 应用后挂到同源 iframe，构成模块全局 document 与根 ownerDocument 不同的真实条件。第一例使用 iframe 中的实际 Ribbon 进入全屏、调用原生退出，随后将根移到父 Document 再卸载，核对事件状态与原宿主监听清理。第二例在根仍挂载于 iframe 时直接调用真实 Vue 失活回调，核对原生退出发生在 iframe；随后通过真实 KeepAlive 失活、移动宿主容器和重新激活，核对旧订阅移除、新宿主订阅、全屏状态和最终清理。直接调用回调这一段用于隔离宿主退出契约，不替代真实缓存失活或输入法验收。
+既有 [document-toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.js) 增加两个普通计划案例。父页面创建 Vue 应用后挂到同源 iframe，构成模块全局 document 与根 ownerDocument 不同的真实条件。第一例使用 iframe 中的实际 Ribbon 进入全屏、调用原生退出，随后将根移到父 Document 再卸载，核对事件状态与原宿主监听清理。第二例在根仍挂载于 iframe 时直接调用真实 Vue 失活回调，核对原生退出发生在 iframe；随后通过真实 KeepAlive 失活、移动宿主容器和重新激活，核对旧订阅移除、新宿主订阅、全屏状态和最终清理。直接调用回调这一段用于隔离宿主退出契约，不替代真实缓存失活或输入法验收。
 
 夹具仅包装 addEventListener、removeEventListener 和 exitFullscreen 来记录宿主及监听集合，全部转发原生调用；没有伪造 fullscreenElement 或替换 Fullscreen API 的结果。两例继续核对文档快照和外部历史保持。已有及新增工作台和主题宿主使用真实 `antdv-next` / ConfigProvider；本批新增 iframe 和挂载容器为测试宿主，没有新增产品 UI 控件。
 
@@ -186,7 +186,7 @@ Status: **Not accepted**. This evidence covers editable page, column, and sectio
 | `features/document/layout/document-table-layout.ts` | 65–100 行 | 在自动切片前消费手工分页，使用已有物理页切换；处理多栏、连续/首尾标记、重复表头和跨行对象，保证分页持续推进 |
 | `crates/office-parser/src/parser.rs` | 100–160 行 | 复用 story/source 地址遍历 cell 和嵌套段落，恢复 standalone/混合分页符并保留运行、字段、对象和来源；不能把混合段落整体替换为空 marker |
 
-上表前端路径均相对于 `packages/office-studio/src`；生产预计 250–410 行，writer 和领域枚举直接复用。验证草稿预计另需 260–405 行，追加到既有 [section-breaks 契约](../../packages/office-studio/tests/document-section-breaks.contract.test.mjs)、[table-layout 契约](../../packages/office-studio/tests/document-table-layout.contract.test.mjs)、[table-workbench 浏览器夹具](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 和 [Rust 表格往返草稿](../../crates/office-parser/src/document_table_roundtrip_tests.rs)。覆盖真实 cell/续格/嵌套选择、普通与不可拆行、多栏中的物理分页、重复表头、首尾/连续分页、撤销重做、内部保存及 DOCX 导出重开；主线测试未在本轮修改或执行。
+上表前端路径均相对于 `packages/office-studio/src`；生产预计 250–410 行，writer 和领域枚举直接复用。验证草稿预计另需 260–405 行，追加到既有 [section-breaks 契约](../../packages/office-studio/tests/document-section-breaks.contract.test.js)、[table-layout 契约](../../packages/office-studio/tests/document-table-layout.contract.test.js)、[table-workbench 浏览器夹具](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 和 [Rust 表格往返草稿](../../crates/office-parser/src/document_table_roundtrip_tests.rs)。覆盖真实 cell/续格/嵌套选择、普通与不可拆行、多栏中的物理分页、重复表头、首尾/连续分页、撤销重做、内部保存及 DOCX 导出重开；主线测试未在本轮修改或执行。
 
 本轮实际小修仅为 [DocumentHeaderFooterRibbonControl.vue](../../packages/office-studio/src/components/document/DocumentHeaderFooterRibbonControl.vue) 的两处既有模板行：页码按钮以真实 `pageOpen` 声明 `aria-expanded`；日期和时间 Modal 显式使用 360px 宽度，来源为固定 [DocHeaderFooterFields.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/header-footer/panel/DocHeaderFooterFields.tsx) 的 `Dialog width={360}`。页码与紧凑组仍共用 caption，SVG 不收缩；text 按钮保持零边框、实际 hover 边界和主题 token，按下仍保留输入焦点。没有新增 UI，既有 Modal/Form/Select/Checkbox/Button 继续使用 `antdv-next`。
 

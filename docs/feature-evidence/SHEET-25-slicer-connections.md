@@ -47,11 +47,11 @@ OSS 参考为 `E:/rust_test/univer` 的 v1.6.0，commit `eaf4cfa04fabdbcfc922c69
 
 | 主任务新增草稿 | 静态声明 | 计划场景 | 断言意图 |
 | --- | ---: | ---: | --- |
-| [slicer-connections.contract.test.mjs](../../packages/office-studio/tests/slicer-connections.contract.test.mjs) | 13 | 18 | 候选/防御性快照、6 类非法目标、linked 去重、owned local ID、替换、共享联动、timeline、零连接恢复、detach、冲突原子性、owned 无输出 cells、空图表与稳定字段 |
-| [slicer-connections-facade.contract.test.mjs](../../packages/office-studio/tests/slicer-connections-facade.contract.test.mjs) | 12 | 13 | 一次历史/undo/redo/内部保存重开、no-op/false、权限/冲突、2 类监听器异常、取消、observer、过期/宿主、外部筛选与 primary 删除 |
+| [slicer-connections.contract.test.js](../../packages/office-studio/tests/slicer-connections.contract.test.js) | 13 | 18 | 候选/防御性快照、6 类非法目标、linked 去重、owned local ID、替换、共享联动、timeline、零连接恢复、detach、冲突原子性、owned 无输出 cells、空图表与稳定字段 |
+| [slicer-connections-facade.contract.test.js](../../packages/office-studio/tests/slicer-connections-facade.contract.test.js) | 12 | 13 | 一次历史/undo/redo/内部保存重开、no-op/false、权限/冲突、2 类监听器异常、取消、observer、过期/宿主、外部筛选与 primary 删除 |
 | 合计 | **25** | **31** | **全部未运行，没有通过数** |
 
-共享 [slicer-connections-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.mjs) 只用 North/South 与日期/金额的合成稀疏数据，包含两个兼容 report、同 range 不同 authored cache、linked/owned chart、共享 region views、独立 timeline 和 Table slicer。UI 与 lifecycle 的草稿分别在其证据中统计，旧 affine 98/182、绘图 82/98、Sheets 图片 66、Docs 图片 57 保持独立，不能合并成已覆盖功能数。
+共享 [slicer-connections-fixture.js](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.js) 只用 North/South 与日期/金额的合成稀疏数据，包含两个兼容 report、同 range 不同 authored cache、linked/owned chart、共享 region views、独立 timeline 和 Table slicer。UI 与 lifecycle 的草稿分别在其证据中统计，旧 affine 98/182、绘图 82/98、Sheets 图片 66、Docs 图片 57 保持独立，不能合并成已覆盖功能数。
 
 本批可替换交互控件使用 `antdv-next` 的 Form、Modal、Checkbox、Button、Select 等，受统一 ConfigProvider/theme token 管理；Canvas 内核仍管理绘制/选区/拖拽。没有新增原生文本/IME 桥。真实明暗主题、焦点恢复、弹层键盘、输入法和两种渲染后端仍待统一浏览器验收。
 

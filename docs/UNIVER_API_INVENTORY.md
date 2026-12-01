@@ -53,7 +53,7 @@ root facade used by `examples/workbench/src/runtime.ts`; the Vue and Pinia
 stores remain implementation details behind that boundary.
 
 The public contract is covered by
-`packages/office-studio/tests/office-api.contract.test.mjs`, which is run by
+`packages/office-studio/tests/office-api.contract.test.js`, which is run by
 `pnpm test:api`.
 
 ## Core facade mapping
@@ -164,9 +164,9 @@ editing path. The remaining contract gaps are:
 
 These gaps align with the still-unaccepted COMMON, SHEET, and DOC rows in
 `docs/UNIVER_FEATURE_PARITY.md`. The Docs text/style subset is covered by
-`packages/office-studio/tests/document-facade.contract.test.mjs` (10 tests),
+`packages/office-studio/tests/document-facade.contract.test.js` (10 tests),
 and the public unit wiring is covered by
-`packages/office-studio/tests/office-api.contract.test.mjs` (3 tests). These
+`packages/office-studio/tests/office-api.contract.test.js` (3 tests). These
 tests support the **partial** rows above; they do not replace the browser and
 file-sample acceptance evidence required before any DOC row is marked
 **implemented**. Pro and plugin rows remain unaccepted until their required

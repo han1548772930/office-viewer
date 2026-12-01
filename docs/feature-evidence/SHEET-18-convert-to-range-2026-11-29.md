@@ -36,7 +36,7 @@
 
 ## 草稿、静态与剩余
 
-[20条契约草稿](../../packages/office-studio/tests/sheet-table-convert.contract.test.mjs)覆盖独立DTO/私有任务、完整物理样式/稀疏null、标题/条纹变体、默认及named/reference源不丢、A1与array/计算标记、动态CF/DV、native/未知样式保原、内存/取消/超时、宏任务与任务identity、Facade一次undo/save/reopen、同步提前拒绝、observer无信号泄漏、其它sheet权限、准备中改版/取消、私有上下文替换、BeforeCommand篡改和重绑、queued取消在最终发布前运行、联合引用原子失败和observer选区保留。
+[20条契约草稿](../../packages/office-studio/tests/sheet-table-convert.contract.test.js)覆盖独立DTO/私有任务、完整物理样式/稀疏null、标题/条纹变体、默认及named/reference源不丢、A1与array/计算标记、动态CF/DV、native/未知样式保原、内存/取消/超时、宏任务与任务identity、Facade一次undo/save/reopen、同步提前拒绝、observer无信号泄漏、其它sheet权限、准备中改版/取消、私有上下文替换、BeforeCommand篡改和重绑、queued取消在最终发布前运行、联合引用原子失败和observer选区保留。
 
 [浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)新增3条：取消无改动及真实转换/筛选箭头移除/一次undo、未投影native样式错误保原、受保护公式依赖原子拒绝。没有执行浏览器或Office应用。
 

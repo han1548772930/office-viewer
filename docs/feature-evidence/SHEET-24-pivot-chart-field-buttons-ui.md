@@ -62,10 +62,10 @@ UI 均为 `antdv-next` 的 Dropdown、Button、Tooltip、Alert、Form/FormItem�
 | [PivotChartFieldFilterPopup.vue](../../packages/office-studio/src/features/pivot/views/PivotChartFieldFilterPopup.vue) | 全 Ant 成员/日期/caption 模式、排序/clear/分页与 readonly 浏览 |
 | [PivotChartFieldConditionEditor.vue](../../packages/office-studio/src/features/pivot/views/PivotChartFieldConditionEditor.vue) | 全 Ant calendar/caption 编辑与已有 day60 Input 桥，无嵌套 Form |
 | [PivotChartPanel.vue](../../packages/office-studio/src/components/spreadsheet/PivotChartPanel.vue) | initialFieldId、既有字段卡片定位与焦点，不重计前批面板功能 |
-| [数值 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-fixture.mjs) | 真实稀疏源、owned/linked、重复值、130 成员、typed/date partial、epoch/day60、权限 |
+| [数值 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-fixture.js) | 真实稀疏源、owned/linked、重复值、130 成员、typed/date partial、epoch/day60、权限 |
 | [工作台 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-workbench.html) | 真 ExcelWorkbench/ChartOverlay，真实命令/data/history、可释放的原 Facade gates |
-| [合同草稿](../../packages/office-studio/tests/pivot-chart-field-buttons.contract.test.mjs) | 真实算法/Facade/controller 的字段身份、过滤条件、历史/重开、权限/异步/IME/focus |
-| [浏览器草稿](../../packages/office-studio/tests/pivot-chart-field-buttons.browser.test.mjs) | 真 workbench classic/grid、Ant 控件、四区/溢出、过滤条件、历史/重开、pending、主题/合成 IME/焦点 |
+| [合同草稿](../../packages/office-studio/tests/pivot-chart-field-buttons.contract.test.js) | 真实算法/Facade/controller 的字段身份、过滤条件、历史/重开、权限/异步/IME/focus |
+| [浏览器草稿](../../packages/office-studio/tests/pivot-chart-field-buttons.browser.test.js) | 真 workbench classic/grid、Ant 控件、四区/溢出、过滤条件、历史/重开、pending、主题/合成 IME/焦点 |
 | 本证据 | 来源、分类、真实接线、计数、差异与未验收项 |
 
 下列为人工源码清点，未执行计数脚本；内部断言循环不额外计场景。

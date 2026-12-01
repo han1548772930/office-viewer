@@ -42,8 +42,8 @@
 
 ## 测试草稿与验证状态
 
-- [chart-legend.contract.test.mjs](../../packages/office-studio/tests/chart-legend.contract.test.mjs)：10 个草稿，覆盖配置原子校验/字体解除引用/扁平归一化/clear、名称选择、类型显隐、wrap 预留、native hit 索引、日期/Radar 指示线范围、真实共享 marks、分类/Candle、graph 过滤和 Waterfall 累计保留。
-- [chart-legend-facade.contract.test.mjs](../../packages/office-studio/tests/chart-legend-facade.contract.test.mjs)：2 个草稿，覆盖上游 Enum 名、Builder boolean/object/Hide/flat font/clear、live 内容历史与内部 JSON 保存重开、view state 不持久化。后续需要正常 OfficeStudio/WASM/platform 环境，未执行。
-- [chart-legend.browser.test.mjs](../../packages/office-studio/tests/chart-legend.browser.test.mjs) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-legend.html)：4 个草稿，计划覆盖真实 ECharts Canvas hit、native/shared filtering、分页/缓存、只读 Overlay 的缩放/滚动点击与拖动取消、主题/DPR 后新位图尺寸、部分 action 故障后的旧视图重绘。fixture 明确将图表放入工作簿，并供应 preparedData 隔离 WASM 就绪；它不是完整 Workbench、WebGPU 或真实 Worker 求解验收。
+- [chart-legend.contract.test.js](../../packages/office-studio/tests/chart-legend.contract.test.js)：10 个草稿，覆盖配置原子校验/字体解除引用/扁平归一化/clear、名称选择、类型显隐、wrap 预留、native hit 索引、日期/Radar 指示线范围、真实共享 marks、分类/Candle、graph 过滤和 Waterfall 累计保留。
+- [chart-legend.contract.test.js](../../packages/office-studio/tests/chart-legend.contract.test.js)：2 个草稿，覆盖上游 Enum 名、Builder boolean/object/Hide/flat font/clear、live 内容历史与内部 JSON 保存重开、view state 不持久化。后续需要正常 OfficeStudio/WASM/platform 环境，未执行。
+- [chart-legend.browser.test.js](../../packages/office-studio/tests/chart-legend.browser.test.js) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-legend.html)：4 个草稿，计划覆盖真实 ECharts Canvas hit、native/shared filtering、分页/缓存、只读 Overlay 的缩放/滚动点击与拖动取消、主题/DPR 后新位图尺寸、部分 action 故障后的旧视图重绘。fixture 明确将图表放入工作簿，并供应 preparedData 隔离 WASM 就绪；它不是完整 Workbench、WebGPU 或真实 Worker 求解验收。
 - 已完成源码/diff 静态审阅、相关 tracked 改动的 `git diff --check` 和本记录 26 个本地链接的存在性检查，未报告空白错误或缺失链接；新增文件另外静态阅读。所有草稿、类型/前端/Rust/WASM、浏览器/焦点/IME、XLSX/DOCX/native Office 文件样本和大样本基准均未运行，继续标记 **未验收**。
 - Sheets、Docs、Pro 完整工作台目标持续有效；本轮局部前端补充和后端后置均不构成范围缩减。

@@ -28,7 +28,7 @@
 
 ## 草稿与未验收项
 
-[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) 新增 1 声明，检查真实新建 invocation、原位置及缺表行为；保留主线新追加的 ARABIC/ROMAN/BASE/DECIMAL 名称派发。[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.mjs) 新增 1 声明，内部覆盖 classic/grid 两个样本：存在另一用户的旧 A1:C1 规则时，顶部入口直接为 D3 新建；打开不写历史，保存保留旧规则及内容，一次生产历史、undo/redo、内部 JSON 重开及真实右键查看旧规则均有断言。明转暗发生在面板打开期间，但未据此声称主题已验收。
+[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) 新增 1 声明，检查真实新建 invocation、原位置及缺表行为；保留主线新追加的 ARABIC/ROMAN/BASE/DECIMAL 名称派发。[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 新增 1 声明，内部覆盖 classic/grid 两个样本：存在另一用户的旧 A1:C1 规则时，顶部入口直接为 D3 新建；打开不写历史，保存保留旧规则及内容，一次生产历史、undo/redo、内部 JSON 重开及真实右键查看旧规则均有断言。明转暗发生在面板打开期间，但未据此声称主题已验收。
 
 本批共五文件：ExcelWorkbench.vue、sheet-ribbon.ts、上述两份原草稿和本页。rg 当前计数为 Ribbon 30 声明/30 计划；范围编辑浏览器 15 声明/16 计划（其中 1 个外层 for 注册 classic/grid 两例）。本批两个布局样本在同一声明内，不另计独立声明；全部运行 0。只完成源码/diff 阅读和 rg 计数，语法/引用/AST 与全局清单由主线统一收尾。
 

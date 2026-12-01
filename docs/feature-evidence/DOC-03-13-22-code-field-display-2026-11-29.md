@@ -33,8 +33,8 @@ Microsoft [Format field results](https://support.microsoft.com/en-us/word/format
 
 | 文件 | 新增声明 / 展开 | 具体覆盖 |
 | --- | ---: | --- |
-| [document-code-field-layout.contract.test.mjs](../../packages/office-studio/tests/document-code-field-layout.contract.test.mjs) | 10 / 18 | 六种格式/页面结果和实际 decimal 宽度、center/right 的字段宽度、无变化和未知指令的原始偏移、三种 native 阻止来源、实际嵌套拓扑/同段 endBlockId、混合字体、跨物理行字段/首尾光标、PAGE ArabicDash 的有序与回退 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 2 / 2（文件现 52 / 54） | 实际 header Code 的 Roman PAGE、公共字体命令/单历史/撤销重做、内部保存与 WASM Office 重开；未知格式保当前结果与偏移，实际 writer 修正陈旧缓存来源 |
+| [document-code-field-layout.contract.test.js](../../packages/office-studio/tests/document-code-field-layout.contract.test.js) | 10 / 18 | 六种格式/页面结果和实际 decimal 宽度、center/right 的字段宽度、无变化和未知指令的原始偏移、三种 native 阻止来源、实际嵌套拓扑/同段 endBlockId、混合字体、跨物理行字段/首尾光标、PAGE ArabicDash 的有序与回退 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 2 / 2（文件现 52 / 54） | 实际 header Code 的 Roman PAGE、公共字体命令/单历史/撤销重做、内部保存与 WASM Office 重开；未知格式保当前结果与偏移，实际 writer 修正陈旧缓存来源 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 2 / 2（文件现 23） | header Code 的 Roman/ArabicDash/未知指令与真实 cached runs/decimal pPr；外部编辑真实 header XML 的指令/缓存/停站后，重开使用当前来源 |
 
 上述声明/展开与实际运行分开统计，均未运行。只读静态收尾覆盖本批 7 个修改文件：4 份 TS/mjs、1 份 Rust、2 份证据；4 段脚本与 1 段浏览器内嵌模块语法、49 处本地 import/export、Rust 解析、1 处测试模块注册、21 个相对文档链接及空白/diff 均无错误，仅既有 LF/CRLF 提示。字段 fixture 两处指令解码后各保留一个真实反斜杠，4 个固定 Univer 源路径与目标提交无差异。没有执行测试、类型、构建、dev、浏览器、Office 或性能。

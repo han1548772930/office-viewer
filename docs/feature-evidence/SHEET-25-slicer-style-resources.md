@@ -39,9 +39,9 @@ Slicer 完整 projection 分开 wholeStyle/headerRowStyle/items，Timeline 分�
 
 ## 未运行草稿
 
-新 [slicer-style-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-style-fixture.mjs) 复用[七条真实稀疏 native/report 记录](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.mjs)，包含原生 Table、普通/owned 多报告、shared cache views 与 Timeline；样式是依据公开 DTO 的合成样本。primary 自定义定义覆盖全部成员/时间状态、颜色/theme、上划线、十种边框方向和 null 重置。
+新 [slicer-style-fixture.js](../../packages/office-studio/tests/fixtures/slicer-style-fixture.js) 复用[七条真实稀疏 native/report 记录](../../packages/office-studio/tests/fixtures/pivot-filter-fixture.js)，包含原生 Table、普通/owned 多报告、shared cache views 与 Timeline；样式是依据公开 DTO 的合成样本。primary 自定义定义覆盖全部成员/时间状态、颜色/theme、上划线、十种边框方向和 null 重置。
 
-[slicer-style-resources.contract.test.mjs](../../packages/office-studio/tests/slicer-style-resources.contract.test.mjs) 静态清点 **17 条 test 声明、76 个计划用例，全部未运行**：
+[slicer-style-resources.contract.test.js](../../packages/office-studio/tests/slicer-style-resources.contract.test.js) 静态清点 **17 条 test 声明、76 个计划用例，全部未运行**：
 
 | 草稿范围 | 计划用例 |
 | --- | ---: |

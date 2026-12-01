@@ -18,7 +18,7 @@ Status: **Not accepted**. This evidence covers superscript and subscript only. I
 ## Verification
 
 - Vertical-alignment, document-command, toolbar-state, Canvas, and Facade contract tests passed, 39/39.
-- `document-toolbar.browser.test.mjs` passed, 9/9. It covers selected-range formatting, toggling back to baseline, undo/redo, collapsed-caret pending formatting, and browser DOM HTML roundtrip.
+- `document-toolbar.browser.test.js` passed, 9/9. It covers selected-range formatting, toggling back to baseline, undo/redo, collapsed-caret pending formatting, and browser DOM HTML roundtrip.
 - `pnpm.cmd exec vue-tsc -b` passed.
 - `pnpm.cmd build` passed.
 - `cargo fmt --check --manifest-path crates/office-writer/Cargo.toml` passed.

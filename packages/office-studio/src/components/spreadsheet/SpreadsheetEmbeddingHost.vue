@@ -5,11 +5,13 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, p
 import type { OfficeStudio } from '../../api/office-studio'
 import { drawingAffinePoint, multiplyDrawingAffine } from '../../domain/drawing-affine'
 import { officeEmbedCanvasLocalFrame } from '../../features/embedding/office-embed-client-point'
-import { sheetEmbeddingLivePane, type SheetEmbeddingLayout, type SheetEmbeddingPaneLayout } from '../../features/sheet-workbench/sheet-embedding-layout'
+import { sheetEmbeddingLivePane, sheetEmbeddingToolbarPane, type SheetEmbeddingLayout, type SheetEmbeddingPaneLayout,
+  type SheetEmbeddingToolbarPane } from '../../features/sheet-workbench/sheet-embedding-layout'
 import { historyDefaultWorksheetId } from '../../features/history/office-history-access'
 import type { OfficeHistoryLocation } from '../../features/history/office-history-diff'
 import type { OfficeEmbeddedView } from '../../features/collaboration/office-server-plugin'
 import { WorkbenchDisplayKey, type WorkbenchDisplay } from '../../platform/workbench-display'
+import { equivalentModelData } from '../../platform/commands/model-equivalence'
 import { loadSheetEmbeddingPreview, sheetEmbeddingModelReadable, sheetEmbeddingPreviewModel, sheetEmbeddingViewModel,
   sheetEmbeddingWorksheetContentHeight, type SheetEmbeddingPreview } from '../../features/sheet-workbench/sheet-embedding-preview'
 
@@ -46,10 +48,16 @@ const previewRevision = computed(() => {
   ?? (previewModel.value?.kind === 'workbook' ? (view.value?.mode === 'reference' ? view.value.studio : preview.value?.studio)?.getWorkbookRevision(previewModel.value.id!)
     : (view.value?.mode === 'reference' ? view.value.studio : preview.value?.studio)?.getDocumentRevision(previewModel.value?.id ?? '')) ?? 0
 })
-const passiveError = computed(() => previewError.value || (runtimeMounted.value ? childTab.value?.error : '') || '')
+const passiveError = computed(() => previewError.value || (runtimeMounted.value ? childTab.value?.error
+  : preview.value && !preview.value.active.value ? '嵌入关系或查看权限已失效。' : '') || '')
 const passiveLoading = computed(() => previewLoading.value || runtimeMounted.value && !view.value && !passiveError.value)
 const livePane = computed(() => sheetEmbeddingLivePane(props.layout.panes, preferredPaneKey.value))
 const passivePanes = computed(() => props.layout.panes.filter(pane => props.expanded || pane.key !== livePane.value?.key))
+// Mirrors copy only canvases. The toolbar therefore leaves the clipped live frame
+// for its own chrome layer; the frame keeps an equal band so child layout is stable.
+const toolbarPane = computed(() => props.expanded ? undefined : sheetEmbeddingToolbarPane(props.layout.panes, livePane.value?.key))
+const toolbarTarget = ref<HTMLElement | null>(null)
+const toolbarDetached = computed(() => !!toolbarPane.value && !!toolbarTarget.value)
 const blocked = computed(() => props.disabled || !props.layout.selectable)
 const mirrorError = ref('')
 const mirrorCanvases = new Map<string, HTMLCanvasElement>()
@@ -57,12 +65,20 @@ const mirrorStats = { copies: 0, sourcePixelBytes: 0, backingBytes: 0, paints: 0
 defineExpose({ mirrorStats, view, runtimeMounted, runtimeStage })
 let pendingFrame = 0, disposed = false, observer: MutationObserver | undefined, resizeObserver: ResizeObserver | undefined
 let previewRequest: AbortController | undefined, heightModel: unknown, worksheetHeight = 0
+// DocumentCanvasViewport shows emptyLayout()'s default-page placeholder until the
+// model layout is prepared, and dispatches office-canvas-rendered only after it
+// paints that prepared layout. Only such viewports report Docs content height.
+let paintedDocumentViewports = new WeakSet<Element>()
 const hostStyle = computed(() => ({ zIndex: props.layout.order + 1, '--sheet-embed-background': token.value.colorBgContainer,
   '--sheet-embed-border': token.value.colorBorder, '--sheet-embed-text': token.value.colorText,
   '--sheet-embed-focus': token.value.colorPrimary }))
 
-function clipStyle(pane: SheetEmbeddingPaneLayout) {
+function clipStyle(pane: Pick<SheetEmbeddingPaneLayout, 'clip'>) {
   return { left: `${pane.clip.x}px`, top: `${pane.clip.y}px`, width: `${pane.clip.width}px`, height: `${pane.clip.height}px` }
+}
+function toolbarStyle(pane: SheetEmbeddingToolbarPane) {
+  const { a, b, c, d, e, f } = pane.frame.matrix
+  return { width: `${pane.frame.width}px`, transform: `matrix(${a}, ${b}, ${c}, ${d}, ${e - pane.clip.x}, ${f - pane.clip.y})` }
 }
 function frameStyle(pane: SheetEmbeddingPaneLayout) {
   if (props.expanded) return { width: '100%', height: '100%', transform: 'none' }
@@ -137,6 +153,7 @@ function paintMirrors(): void {
 }
 function childPainted(event: Event): void {
   if (!(event.target instanceof Node) || !frameElement.value?.contains(event.target)) return
+  if (event.target instanceof Element && event.target.classList.contains('document-canvas-viewport')) paintedDocumentViewports.add(event.target)
   // Snapshot during the actual render notification. GPU canvas presentation
   // may recycle its contents before a later animation-frame callback.
   if (pendingFrame) cancelAnimationFrame(pendingFrame)
@@ -204,6 +221,7 @@ function measureContentHeight(): void {
   if (!(viewport instanceof HTMLElement) || viewport.clientHeight <= 0) return
   let height = 0
   if (model.kind === 'document') {
+    if (!paintedDocumentViewports.has(viewport)) return
     const spacer = viewport.querySelector('.document-scroll-spacer')
     if (spacer instanceof HTMLElement) height = Number.parseFloat(spacer.style.height)
   } else {
@@ -230,7 +248,13 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
 }, { immediate: true })
 watch([() => props.studio, () => props.unitId, () => props.layout.anchor, () => props.active, () => props.studio.currentUserId, runtimeMounted], () => { void openPreview() }, { immediate: true })
 watch(() => props.selected, selected => { if (!selected && !props.expanded) editing.value = false })
-watch(() => props.layout.anchor, () => { entered.value = false; editing.value = false; heightModel = undefined; emit('content-height', props.layout.shapeId, undefined) })
+watch(() => previewModel.value?.kind === 'document' ? previewModel.value.id : undefined, () => { paintedDocumentViewports = new WeakSet() })
+watch(() => props.layout.anchor, (anchor, previous) => {
+  // OfficeEmbeddedSheetTab keeps the same live child for these fields, so the
+  // edit stage stays too; only a different locator/snapshot leaves stage 2.
+  if (!previous || !equivalentModelData(previous, anchor, ['displayTarget', 'interaction', 'sourceMeta'])) { entered.value = false; editing.value = false }
+  heightModel = undefined; emit('content-height', props.layout.shapeId, undefined)
+})
 watch(() => props.expanded, expanded => { void nextTick(() => { if (expanded) focusChild(); scheduleMirrors() }) })
 watch([() => props.layout.panes, () => props.layout.worldFrame, () => props.active, runtimeStage, previewModel, previewRevision, () => token.value], scheduleMirrors, { flush: 'post' })
 onMounted(() => {
@@ -251,6 +275,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="sheet-embedding-host" :style="hostStyle" :data-sheet-embedding-host="layout.shapeId" :data-embed-runtime-stage="runtimeStage">
+    <div v-if="toolbarPane" class="sheet-embedding-clip sheet-embedding-chrome" :style="clipStyle(toolbarPane)" :inert="blocked"
+      data-office-embedding-boundary @pointerdown.capture="enter" @focusin="enter"
+      @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @click.stop @dblclick.stop
+      @keydown.stop @keyup.stop @copy.stop @cut.stop @paste.stop @contextmenu.stop @wheel.capture="hostWheel" @wheel.stop>
+      <div ref="toolbarTarget" class="sheet-embedding-chrome-frame" :style="toolbarStyle(toolbarPane)" />
+    </div>
     <section v-for="pane in passivePanes" :key="pane.key" class="sheet-embedding-clip sheet-embedding-passive"
       :style="passiveClipStyle(pane)" data-office-embedding-boundary :data-sheet-embedding-pane="pane.key" aria-label="嵌入文档预览"
       @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @click.stop @dblclick.stop="activatePane($event, pane)"
@@ -267,6 +297,8 @@ onBeforeUnmount(() => {
       <Teleport :to="drawerTarget ?? 'body'" :disabled="!expanded || !drawerTarget">
       <div ref="frameElement" class="sheet-embedding-child" :style="frameStyle(livePane)" :inert="blocked" data-office-embedding-boundary
         @office-canvas-rendered="childPainted" @scroll.capture="scheduleMirrors">
+        <div v-if="toolbarDetached" class="sheet-embedding-toolbar-band" aria-hidden="true" />
+        <Teleport :to="toolbarTarget ?? 'body'" :disabled="!toolbarDetached">
         <Space class="sheet-embedding-toolbar" size="small">
           <span>{{ layout.anchor.snapshot ? '嵌入快照' : '嵌入文档' }}</span>
           <Tooltip v-if="layout.policy.allowTransform && !expanded" title="拖动宿主对象，内容保持独立"><Button size="small" type="text" :disabled="blocked" aria-label="移动嵌入宿主" @pointerdown="moveHost">移动</Button></Tooltip>
@@ -276,6 +308,7 @@ onBeforeUnmount(() => {
           <Button v-else size="small" type="text" :disabled="blocked" @click="emit('collapse')">返回原位</Button>
           <Button size="small" type="text" :disabled="blocked" @click="returnHost">返回表格</Button>
         </Space>
+        </Teleport>
         <OfficeEmbeddedSheetTab v-if="runtimeMounted" v-show="runtimeStage === 'stage2'" ref="childTab" :studio="studio" :unit-id="unitId" :tab="layout.anchor" :active="active"
           class="sheet-embedding-workbench sheet-embedding-runtime" :inert="runtimeStage !== 'stage2'" />
         <section v-if="runtimeStage !== 'stage2'" class="sheet-embedding-preview" data-office-embedding-boundary>
@@ -305,6 +338,10 @@ onBeforeUnmount(() => {
   transform-origin: top left; background: var(--sheet-embed-background); color: var(--sheet-embed-text); pointer-events: auto; touch-action: auto; }
 .sheet-embedding-child:focus-within { outline: 1px solid var(--sheet-embed-focus); outline-offset: -1px; }
 .sheet-embedding-toolbar { flex: none; height: 32px; padding-inline: 8px; border-bottom: 1px solid var(--sheet-embed-border); }
+.sheet-embedding-toolbar-band { flex: none; height: 32px; border-bottom: 1px solid transparent; }
+.sheet-embedding-chrome { z-index: 1; }
+.sheet-embedding-chrome-frame { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; transform-origin: top left;
+  background: var(--sheet-embed-background); color: var(--sheet-embed-text); pointer-events: auto; }
 .sheet-embedding-workbench { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .sheet-embedding-preview { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .sheet-embedding-select-preview { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0; }

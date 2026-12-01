@@ -107,8 +107,8 @@ field items 从实际 source 列读取 source 顺序的原始去重值，再按�
 
 - [pivot-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-engine.ts)：detached report、共享 refresh modes、no-op、实例定位、local ID 聚合/drill-down、依赖保护与来源边界校验。
 - [pivot-chart-engine.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-engine.ts)：owned/linked 报告编辑驱动、成员读取和 atomic staging。
-- [pivot-chart-engine-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-chart-engine-fixture.mjs)：真实非零 source offset、retained cache、owned/linked 报告及连接样本。
-- [pivot-chart-engine.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-engine.contract.test.mjs)：独立契约草稿。
+- [pivot-chart-engine-fixture.js](../../packages/office-studio/tests/fixtures/pivot-chart-engine-fixture.js)：真实非零 source offset、retained cache、owned/linked 报告及连接样本。
+- [pivot-chart-engine.contract.test.js](../../packages/office-studio/tests/pivot-chart-engine.contract.test.js)：独立契约草稿。
 - 本证据文件；不编辑 model、Facade、Studio、index、Panel 或主功能清单。
 
 草稿计划涵盖：创建前后 cells/sheets/pivotTables 身份、未配置来源查询、一次完整配置、11 类汇总、worksheet/data-only 等价、多个 value instance、canonical/local ID collision、真实 drill-down、numeric/date/manual groups、label/value filter、sort/value position、no-op、explicit refresh、linked mirrors、output conflict、连接及 valueFilter 依赖拒绝、非法/未实现参数、来源/宿主/报告缺失、快照重开。

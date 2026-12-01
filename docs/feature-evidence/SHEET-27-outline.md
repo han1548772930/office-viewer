@@ -92,20 +92,20 @@ Root 已协调 Data / ORGANIZATION 中“大纲设置”及完整分组菜单接
 
 | 草稿 | 条数 | 行为 |
 | --- | --- | --- |
-| [模型生命周期](../../packages/office-studio/tests/sheet-outline-model-lifecycle.contract.test.mjs) | 14 | 稳定相邻 ID、同范围层、八/九层与独立轴、错误、level、百万行压缩 span、summary/boundary、祖先隐藏、原子权限和 no-op |
-| [结构与资源](../../packages/office-studio/tests/sheet-outline-structure-resources.contract.test.mjs) | 17 | 插删/完整移动/分裂拒绝、OR 去重、copy/ID/深拷贝、Office 上限、数量/inclusive、owner/legacy、空插件/错误/未知 sheet/原型式 ID、summary schema |
-| [命令与菜单](../../packages/office-studio/tests/sheet-outline-command-menu.contract.test.mjs) | 12 | 4 core/8 UI 语义、prompt/整行列/多选、交叉/保护/clear capability、快捷键路由、owner 字段、原子本地命令和标签 |
-| [owner 与弹窗控制器](../../packages/office-studio/tests/sheet-outline-panel-owner.contract.test.mjs) | 12 | revision/history/user/host、准备/提交同 ID、发布后重入、取消、权限复查、重开替换、不自动覆盖陈旧草稿、scope 释放；使用确定性 host fixture |
-| [真实 Facade/Studio 集成](../../packages/office-studio/tests/sheet-outline-facade-lifecycle.contract.test.mjs) | 8 | 六 API、ignored invalid add、八层、保护、内容历史、native/public 重开、结构原子拒绝、owner 与 BeforeCommandExecute 重入；待执行时才创建 SSR harness |
+| [模型生命周期](../../packages/office-studio/tests/sheet-outline-model-lifecycle.contract.test.js) | 14 | 稳定相邻 ID、同范围层、八/九层与独立轴、错误、level、百万行压缩 span、summary/boundary、祖先隐藏、原子权限和 no-op |
+| [结构与资源](../../packages/office-studio/tests/sheet-outline-structure-resources.contract.test.js) | 17 | 插删/完整移动/分裂拒绝、OR 去重、copy/ID/深拷贝、Office 上限、数量/inclusive、owner/legacy、空插件/错误/未知 sheet/原型式 ID、summary schema |
+| [命令与菜单](../../packages/office-studio/tests/sheet-outline-command-menu.contract.test.js) | 12 | 4 core/8 UI 语义、prompt/整行列/多选、交叉/保护/clear capability、快捷键路由、owner 字段、原子本地命令和标签 |
+| [owner 与弹窗控制器](../../packages/office-studio/tests/sheet-outline-panel-owner.contract.test.js) | 12 | revision/history/user/host、准备/提交同 ID、发布后重入、取消、权限复查、重开替换、不自动覆盖陈旧草稿、scope 释放；使用确定性 host fixture |
+| [真实 Facade/Studio 集成](../../packages/office-studio/tests/sheet-outline-facade-lifecycle.contract.test.js) | 8 | 六 API、ignored invalid add、八层、保护、内容历史、native/public 重开、结构原子拒绝、owner 与 BeforeCommandExecute 重入；待执行时才创建 SSR harness |
 | [真实工作台弹窗](../../tests/browser/sheet-outline-dialogs.spec.ts) | 5 | 快捷键 prompt/选轴、取消与焦点、陈旧/reread、两轴 summary 一次提交/Undo/Redo/资源、切 sheet 后取消；[独立配置](../../tests/browser/sheet-outline-dialogs.playwright.config.ts) 未启动 |
 
-已有 11 条 `sheet-outline.contract.test.mjs` 和 1 条 `sheet-outline-workbench.spec.ts` 未在本子任务修改/运行；部分旧断言依赖 arrays 和旧 Ribbon，Root 保留兼容并在接线后复查。声明条数仅说明草稿覆盖设计，不证明功能或 UI 验收。
+已有 11 条 `sheet-outline.contract.test.js` 和 1 条 `sheet-outline-workbench.spec.ts` 未在本子任务修改/运行；部分旧断言依赖 arrays 和旧 Ribbon，Root 保留兼容并在接线后复查。声明条数仅说明草稿覆盖设计，不证明功能或 UI 验收。
 
 实际执行仅为静态读取、文本编辑、文件状态和声明数复查。没有执行测试、类型检查、构建、Rust/WASM/Cargo、dev/服务、浏览器、基准或 `git diff --check`。新增可替换控件均为 `antdv-next` Form/FormItem/Select/Button/Alert/Modal，样式引用统一主题 token；没有新增原生表单、文本/IME 桥或替代 Canvas 内核。主题切换、弹层/焦点、Canvas 输入法、两种渲染后端、Mac 快捷键、真实文件往返和性能仍为 **未验收**。最终产品能力由 Root 汇总共享接线和统一验证，不以这份证据标记全部 SHEET-27 完成。
 
 ## 2026-11-27 Organization 续核
 
-固定 Pro 缓存 [outline UI ES](../../.research.local/univer-1.6.0/packages/sheets-outline-ui/lib/es/index.js) 的 `On/kn` 要求 Windows Alt+Shift+Right/Left，Mac Ctrl/Cmd+Shift+K/J。[use-sheet-outline-workbench.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-outline-workbench.ts) 原 Mac 分支错误要求不按 Shift，本轮已改为要求 Shift；现有 IME guard 和 Windows 分支保留。[命令菜单契约草稿](../../packages/office-studio/tests/sheet-outline-command-menu.contract.test.mjs) 的既有快捷键用例现直接调用真实 helper，覆盖 Windows 两键、Mac Ctrl/Meta 两种修饰键、Shift 大写 K/J，以及缺 Shift、非 Mac 和 composition 拒绝。用例数量仍为 12，本轮未运行。
+固定 Pro 缓存 [outline UI ES](../../.research.local/univer-1.6.0/packages/sheets-outline-ui/lib/es/index.js) 的 `On/kn` 要求 Windows Alt+Shift+Right/Left，Mac Ctrl/Cmd+Shift+K/J。[use-sheet-outline-workbench.ts](../../packages/office-studio/src/components/spreadsheet/use-sheet-outline-workbench.ts) 原 Mac 分支错误要求不按 Shift，本轮已改为要求 Shift；现有 IME guard 和 Windows 分支保留。[命令菜单契约草稿](../../packages/office-studio/tests/sheet-outline-command-menu.contract.test.js) 的既有快捷键用例现直接调用真实 helper，覆盖 Windows 两键、Mac Ctrl/Meta 两种修饰键、Shift 大写 K/J，以及缺 Shift、非 Mac 和 composition 拒绝。用例数量仍为 12，本轮未运行。
 
 同一固定 UI 的 `H/Vt` 和 [outline core ES](../../.research.local/univer-1.6.0/packages/sheets-outline/lib/es/index.js) 的 `sheet.command.clear-dimension-outlines` 均只取消完全包含在选区中的组。部分相交外层组保留是已核实契约；没有可删组时上游返回 false 并反馈错误。本地 [sheet-outline.ts](../../packages/office-studio/src/features/sheet-outline/sheet-outline.ts) 的 inclusive containment 与既有 partial-clear no-op 草稿符合该删除边界，本轮未修改。
 
@@ -122,7 +122,7 @@ Root 已协调 Data / ORGANIZATION 中“大纲设置”及完整分组菜单接
 
 | 续批既有草稿文件 | 新增声明 | 覆盖设计与实际执行 |
 | --- | --- | --- |
-| [Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs) | 2 | 无上下文/无组、部分包含取消、真实行命令参数、折叠/展开 no-op、多选与整轴汇总；完整外层保护范围、另一轴可编辑、可编辑内层组、工作表保护。全部未运行 |
+| [Ribbon 契约](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js) | 2 | 无上下文/无组、部分包含取消、真实行命令参数、折叠/展开 no-op、多选与整轴汇总；完整外层保护范围、另一轴可编辑、可编辑内层组、工作表保护。全部未运行 |
 | [工作台浏览器](../../tests/browser/sheet-outline-dialogs.spec.ts) | 2 | 通过原生 WorkbookModel 快照重开真实 fixture；行组受保护时禁用、列组允许折叠，仅开菜单不改内容或历史，列折叠仅增加一次 revision/history；工作表保护禁用独立设置和分组显示根。文件当前共 7 条，全部未运行 |
 
 浏览器草稿改用真实独立根或通用“更多”对话框查找设置入口，并读取 aria-expanded 避免重复打开时关闭弹层；保护 fixture 使用领域类型要求的 onlyMe / othersCanView 及完整必填字段。快捷键契约仍为 12 条，没有新增测试文件。

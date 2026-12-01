@@ -135,13 +135,13 @@ API/UI HTML reader、系统 PNG 的 current/signal、最终 geometry-change 的�
 
 | 文件（相对 `packages/office-studio/tests`） | 声明数 | 验证设计 |
 | --- | ---: | --- |
-| `sheet-image-affine-clipboard.contract.test.mjs` | 23 | 完整 affine、跨表平移、geometry 改变后的 Both 作者基准、HTML 恢复/实体/身份/预算、range copy/paste/cut、特殊粘贴 |
-| `sheet-image-affine-structure-crop.contract.test.mjs` | 17 | 插删移动复制、cell shift、尺寸/隐藏恢复、共用 host 纯平移与真实 geometry resize、shear/reflection 裁剪、属性 resize/连续比例、对边固定、旋转、对齐、多图平移 |
-| `sheet-image-system-png.contract.test.mjs` | 8 | 真实 1×1 PNG bytes、MIME/尺寸拒绝、取消/陈旧、Offscreen/DOM Canvas 释放、HTTP 实际媒体；编码结果使用平台 mock |
-| `sheet-image-facade-history.contract.test.mjs` | 11 | 真实 Studio/Facade setter、整批原子拒绝、陈旧目标、即时 cut、broker 释放、footprint 权限、历史重入、内部/public snapshot 重开 |
-| `sheet-image-workbench.browser.test.mjs` | 7 | 真实 ExcelWorkbench/Canvas、Ant 属性/Upload、reflected handle、HTML 跨 Studio paste、明暗主题/焦点、换表取消、文本剪切作用域 |
+| `sheet-image-affine-clipboard.contract.test.js` | 23 | 完整 affine、跨表平移、geometry 改变后的 Both 作者基准、HTML 恢复/实体/身份/预算、range copy/paste/cut、特殊粘贴 |
+| `sheet-image-affine-structure-crop.contract.test.js` | 17 | 插删移动复制、cell shift、尺寸/隐藏恢复、共用 host 纯平移与真实 geometry resize、shear/reflection 裁剪、属性 resize/连续比例、对边固定、旋转、对齐、多图平移 |
+| `sheet-image-system-png.contract.test.js` | 8 | 真实 1×1 PNG bytes、MIME/尺寸拒绝、取消/陈旧、Offscreen/DOM Canvas 释放、HTTP 实际媒体；编码结果使用平台 mock |
+| `sheet-image-facade-history.contract.test.js` | 11 | 真实 Studio/Facade setter、整批原子拒绝、陈旧目标、即时 cut、broker 释放、footprint 权限、历史重入、内部/public snapshot 重开 |
+| `sheet-image-workbench.browser.test.js` | 7 | 真实 ExcelWorkbench/Canvas、Ant 属性/Upload、reflected handle、HTML 跨 Studio paste、明暗主题/焦点、换表取消、文本剪切作用域 |
 
-夹具：`fixtures/sheet-image-fixture.mjs`、`fixtures/sheet-images.html`。浏览器草稿等待 Canvas 实际 viewport 建立后再交互，主题断言等待弹层样式变化；没有截图或像素比较。
+夹具：`fixtures/sheet-image-fixture.js`、`fixtures/sheet-images.html`。浏览器草稿等待 Canvas 实际 viewport 建立后再交互，主题断言等待弹层样式变化；没有截图或像素比较。
 
 本次新增 UI 仅是浏览器夹具，使用统一 `ConfigProvider`、`Form`/`FormItem` 与 `Input`；真实图片属性/上传控件静态回读确认使用 `antdv-next` 的 Modal、Form、Input/TextArea、InputNumber、Select、Checkbox、Slider、Upload 和 Button。Canvas 的命中、选区与拖拽仍由编辑器内核处理。没有新增原生文本/IME 桥；尚未执行主题切换、焦点恢复或真实 Windows IME。
 

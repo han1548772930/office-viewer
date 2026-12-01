@@ -43,8 +43,8 @@ API 模型输入同步 JSON 编码为独立 UTF-8 buffer，捕获完整源数据
 | --- | ---: | --- |
 | [document_snapshot_tests.rs](../../crates/office-parser/src/document_snapshot_tests.rs) | 8 | 当前正文/资源、gap 缺省、baseline、当前作者意图、Strict/foreign、拒绝/无迁移、真实 DOCX 重开、同一共享夹具 |
 | [document_snapshot_worker.rs](../../crates/office-parser/tests/document_snapshot_worker.rs) | 4 | 实际 Worker Promise/DTO、复制统计、协议/task kind、WASM 自身 memory view 拒绝、入站预算 |
-| [document-snapshot-open.contract.test.mjs](../../packages/office-studio/tests/document-snapshot-open.contract.test.mjs) | 8 | 同步/异步分派、创建发布与 history、factory/重开、cancel/dispose、stale/unit/copy、读文件 deadline、预算/旧产物、superseded/晚结果 |
-| [document-section-layout.browser.test.mjs](../../packages/office-studio/tests/document-section-layout.browser.test.mjs) | 1（文件共 31） | 真 WASM 恢复、Ant Upload→生产 import、Canvas 实际栏位/输入、历史、公开重开 |
+| [document-snapshot-open.contract.test.js](../../packages/office-studio/tests/document-snapshot-open.contract.test.js) | 8 | 同步/异步分派、创建发布与 history、factory/重开、cancel/dispose、stale/unit/copy、读文件 deadline、预算/旧产物、superseded/晚结果 |
+| [document-section-layout.browser.test.js](../../packages/office-studio/tests/document-section-layout.browser.test.js) | 1（文件共 31） | 真 WASM 恢复、Ant Upload→生产 import、Canvas 实际栏位/输入、历史、公开重开 |
 
 [共享旧快照](../../tests/fixtures/docs/legacy-section-snapshot.json) 同时用于 Rust、TS 和浏览器，原 body 保留，目标逐栏为 100/240 px，第一栏后间距 20 px；mock Worker 契约只验证前端编排，不伪装成 Rust 或 Office 验收。既有协议草稿的 parser mock 增加新必需端点，原错误版本预期保持。
 

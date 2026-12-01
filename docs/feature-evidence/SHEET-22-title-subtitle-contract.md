@@ -41,8 +41,8 @@
 
 ## 草稿与静态检查
 
-- [chart-titles.contract.test.mjs](../../packages/office-studio/tests/chart-titles.contract.test.mjs)：7 个草稿，覆盖 spec 原子校验/解除引用、旧字符串局部更新/清除、四边与 Hide、继承/独立恢复、native/shared 标题一致与 Heatmap graphic 保留、文本边界/code point/手动 PlotArea、两种色阶的矩形/命中避让。
-- [chart-titles-facade.contract.test.mjs](../../packages/office-studio/tests/chart-titles-facade.contract.test.mjs)：本批原有 3 个草稿，覆盖固定 Enum、Builder 对象/字符串/独立清除，live 一次内容操作的 Undo/Redo/内部保存重开和非法/空配置的原子边界；[交互续作](SHEET-22-title-direct-editing.md)另增 2 个，总计 5 个，均未运行。后续运行需要正常 OfficeStudio/WASM 平台。
-- [chart-titles.browser.test.mjs](../../packages/office-studio/tests/chart-titles.browser.test.mjs) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-titles.html)：3 个草稿，计划覆盖真实 ECharts Canvas 文本、实际 ChartSettingsFields 的 Ant 控件→Apply→内容历史→JSON 重开、主题/DPR 后新位图与 Input 焦点。preview 使用 preparedData 隔离统计准备，Apply 使用真实 public chart update；不是完整 Workbench/WebGPU、真实 Office 文件或性能验收。
+- [chart-titles.contract.test.js](../../packages/office-studio/tests/chart-titles.contract.test.js)：7 个草稿，覆盖 spec 原子校验/解除引用、旧字符串局部更新/清除、四边与 Hide、继承/独立恢复、native/shared 标题一致与 Heatmap graphic 保留、文本边界/code point/手动 PlotArea、两种色阶的矩形/命中避让。
+- [chart-titles.contract.test.js](../../packages/office-studio/tests/chart-titles.contract.test.js)：本批原有 3 个草稿，覆盖固定 Enum、Builder 对象/字符串/独立清除，live 一次内容操作的 Undo/Redo/内部保存重开和非法/空配置的原子边界；[交互续作](SHEET-22-title-direct-editing.md)另增 2 个，总计 5 个，均未运行。后续运行需要正常 OfficeStudio/WASM 平台。
+- [chart-titles.browser.test.js](../../packages/office-studio/tests/chart-titles.browser.test.js) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-titles.html)：3 个草稿，计划覆盖真实 ECharts Canvas 文本、实际 ChartSettingsFields 的 Ant 控件→Apply→内容历史→JSON 重开、主题/DPR 后新位图与 Input 焦点。preview 使用 preparedData 隔离统计准备，Apply 使用真实 public chart update；不是完整 Workbench/WebGPU、真实 Office 文件或性能验收。
 - 上批执行时，tracked 改动的 `git diff --check` 未报告空白错误，当时 27 个本地链接检查找到目标；本次交互续作没有重跑，结果不覆盖新增文件或链接。草稿、类型、前端、Rust/WASM、浏览器/焦点/真实 IME、文件样本与性能均未运行，全部继续 **未验收**。
 - 完整 Sheets/Docs/Pro 工作台目标仍有效；本轮标题局部前端实现、已知差异和后端后置不构成最终范围缩减。

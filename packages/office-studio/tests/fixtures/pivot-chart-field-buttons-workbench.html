@@ -9,8 +9,8 @@ import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelV
 import { getSheetDrawingSelection, setSheetDrawingSelection } from '/packages/office-studio/src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook, pivotChartFieldButtonField } from './pivot-chart-field-buttons-fixture.mjs'
-import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.mjs'
+import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook, pivotChartFieldButtonField } from './pivot-chart-field-buttons-fixture.js'
+import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.js'
 import { calculatePivotReport } from '/packages/office-studio/src/features/pivot/services/pivot-engine.ts'
 import { getPivotChartReport } from '/packages/office-studio/src/features/pivot/services/pivot-chart-engine.ts'
 

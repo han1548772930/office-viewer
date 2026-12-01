@@ -80,16 +80,16 @@ source 使用 Ant Form / Form.Item / Select / Input.TextArea，preview 仍为 Ca
 
 | 本批新增草稿 | 静态 test 声明 | 计划展开用例 | 覆盖意图 |
 | --- | ---: | ---: | --- |
-| [document-latex-popup.contract.test.mjs](../../packages/office-studio/tests/document-latex-popup.contract.test.mjs) | 12 | 42 | 五挂载 / 同命令、真实 source 与 atom、Unicode / 越界 / 跨段 / 预算、完整范围参数及错误 |
-| [document-latex-popup-facade.contract.test.mjs](../../packages/office-studio/tests/document-latex-popup-facade.contract.test.mjs) | 16 | 20 | public / local / Facade、方向与 source offsets、owner 隔离 / 替换 / 销毁、revision / history / input guards、锁 / 取消、header / note、真实 apply / undo / redo / save |
-| [document-latex-popmenus.browser.test.mjs](../../packages/office-studio/tests/document-latex-popmenus.browser.test.mjs) | 14 | 18 | 五实际入口与保存闭环、同屏重开、关闭失败保留 draft、queued open 停用、observer / IME、移动双动作 / 短屏尺寸 / 主题、host 与内容锁 |
+| [document-latex-popup.contract.test.js](../../packages/office-studio/tests/document-latex-popup.contract.test.js) | 12 | 42 | 五挂载 / 同命令、真实 source 与 atom、Unicode / 越界 / 跨段 / 预算、完整范围参数及错误 |
+| [document-latex-popup-facade.contract.test.js](../../packages/office-studio/tests/document-latex-popup-facade.contract.test.js) | 16 | 20 | public / local / Facade、方向与 source offsets、owner 隔离 / 替换 / 销毁、revision / history / input guards、锁 / 取消、header / note、真实 apply / undo / redo / save |
+| [document-latex-popmenus.browser.test.js](../../packages/office-studio/tests/document-latex-popmenus.browser.test.js) | 14 | 18 | 五实际入口与保存闭环、同屏重开、关闭失败保留 draft、queued open 停用、observer / IME、移动双动作 / 短屏尺寸 / 主题、host 与内容锁 |
 | 合计 | **42** | **80** | 全部未运行；计划展开不是收集 / 通过结果 |
 
 source / menu 的参数声明分别展开 5 / 3 / 2 / 5 / 4 / 17 用例，加 6 个单项，共 42；Facade 两处三项参数声明使 16 条展开为 20；浏览器五入口参数声明使 14 条展开为 18。单个 test 内的场景循环不额外算用例。
 
 复用 [document-latex.html](../../packages/office-studio/tests/fixtures/document-latex.html)，新增 `?entrances` 空段 / 普通文字 / quote / table 文字样本，以及 fixture-only open / close / range、queued bounce、observer 导航与 close 取消 hooks；用 KeepAlive 提供真实停用 / 激活路径。默认公式、invalid / locked / auxiliary / standalone / grid 场景保留，但整个夹具尚未重新运行。
 
-更新旧 [document-latex-editing.contract.test.mjs](../../packages/office-studio/tests/document-latex-editing.contract.test.mjs) 的 context edit 预期为已核实 public open operation；这是旧声明的假设更新，不计入本批 42 条。前批 43 条、模板批 47 条 / 117 计划用例与本批分开统计，原有 7 条也不合并成本批新增。
+更新旧 [document-latex-editing.contract.test.js](../../packages/office-studio/tests/document-latex-editing.contract.test.js) 的 context edit 预期为已核实 public open operation；这是旧声明的假设更新，不计入本批 42 条。前批 43 条、模板批 47 条 / 117 计划用例与本批分开统计，原有 7 条也不合并成本批新增。
 
 本批只做源码 / 实现文本阅读、声明计数、已知来源与路径整理；没有运行 Vue / TypeScript 解析器、test runner、构建器、dev、浏览器、Rust/WASM 或基准，也没有执行 `git diff --check`。草稿中的合成 composition 仅准备 guard 回归，不证明 Windows 原生 IME。实际菜单装配、Office 文件重开、明暗主题 / 焦点 / 输入法和真实性能都保持未验收。
 

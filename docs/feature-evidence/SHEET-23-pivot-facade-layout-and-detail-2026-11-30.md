@@ -14,4 +14,4 @@
 
 固定版的工作表下钻方法名和返回值为 `drillDown(row, col): Promise<boolean>`。项目保留同步调用者并另外提供上面的建表方法。通用透视逐单元格的本地化标签和稀疏数组形态仍有差异。直接调用 Rust XLSX 写出入口的用户若提供未准备的独立透视模型，目前收到 `CHART_NATIVE_OWNED_PIVOT_PROJECTION` 诊断。独立 Excel 打开、重存及验证刷新联动、全套原生透视字段状态和大数据性能均待验收。
 
-测试草稿覆盖 11 条 Facade／通用引擎契约、2 条透视图的导出投影和导入证明、1 条浏览器布局／历史及 3 条 Rust 原生读写契约。运行测试数为 0，统一验收后更新功能状态。[Facade 草稿](../../packages/office-studio/tests/pivot-facade.contract.test.mjs) [透视图草稿](../../packages/office-studio/tests/pivot-chart-facade.contract.test.mjs) [浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.mjs) [原生草稿](../../crates/office-parser/src/pivot_sidecar.rs)
+测试草稿覆盖 11 条 Facade／通用引擎契约、2 条透视图的导出投影和导入证明、1 条浏览器布局／历史及 3 条 Rust 原生读写契约。运行测试数为 0，统一验收后更新功能状态。[Facade 草稿](../../packages/office-studio/tests/pivot-facade.contract.test.js) [透视图草稿](../../packages/office-studio/tests/pivot-chart-facade.contract.test.js) [浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.js) [原生草稿](../../crates/office-parser/src/pivot_sidecar.rs)

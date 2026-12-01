@@ -41,8 +41,8 @@
 
 ## 契约草稿与剩余验收
 
-- [chart-relation-word-cloud.contract.test.mjs](../../packages/office-studio/tests/chart-relation-word-cloud.contract.test.mjs)：矩阵/edge 优先级、原始名称/零值/重复边、hidden primary columns、资源预算/冲突/JSON 重开、流式 MIME/字节拒绝、取消/过期 bitmap 与 FileReader 回调释放、词云 all-zero/repeat/font mapping。
-- [chart-relation-word-cloud-facade.contract.test.mjs](../../packages/office-studio/tests/chart-relation-word-cloud-facade.contract.test.mjs)：同一 Apply 的引用/注册表、undo/redo、保存重开、冲突/缺失原子拒绝、源版本变化期间的迟到资源、Relation 矩阵 live commands。使用独立物化 tuple transport；[平台 fixture](../../packages/office-studio/tests/fixtures/chart-resource-platform-fixture.mjs) 的签名占位字节和 Canvas mock 仅用于隔离宿主，不能作为真实图片/求解器验收。
-- [chart-word-cloud-settings.browser.test.mjs](../../packages/office-studio/tests/chart-word-cloud-settings.browser.test.mjs)：草稿计划覆盖真实 antdv-next Upload、真实 Canvas PNG/bitmap 解码、关闭/替换取消、统一主题和输入焦点。文件仅写入，没有启动测试或浏览器。
+- [chart-relation-word-cloud.contract.test.js](../../packages/office-studio/tests/chart-relation-word-cloud.contract.test.js)：矩阵/edge 优先级、原始名称/零值/重复边、hidden primary columns、资源预算/冲突/JSON 重开、流式 MIME/字节拒绝、取消/过期 bitmap 与 FileReader 回调释放、词云 all-zero/repeat/font mapping。
+- [chart-relation-word-cloud-facade.contract.test.js](../../packages/office-studio/tests/chart-relation-word-cloud-facade.contract.test.js)：同一 Apply 的引用/注册表、undo/redo、保存重开、冲突/缺失原子拒绝、源版本变化期间的迟到资源、Relation 矩阵 live commands。使用独立物化 tuple transport；[平台 fixture](../../packages/office-studio/tests/fixtures/chart-resource-platform-fixture.js) 的签名占位字节和 Canvas mock 仅用于隔离宿主，不能作为真实图片/求解器验收。
+- [chart-word-cloud-settings.browser.test.js](../../packages/office-studio/tests/chart-word-cloud-settings.browser.test.js)：草稿计划覆盖真实 antdv-next Upload、真实 Canvas PNG/bitmap 解码、关闭/替换取消、统一主题和输入焦点。文件仅写入，没有启动测试或浏览器。
 - 全部草稿未运行。仍缺真实 Worker/Rust 结果对照、上游运行/商业遮罩效果、完整侧栏入口清点、跨宿主 Docs 图表资源适配、ACL/协作/共享/异步取消全场景，以及 XLSX/DOCX/native Office 保存重开与视觉样本；不将 JSON 保留称为原生 Office 渲染等价。
 - Sheets / Docs / Pro 完整工作台范围持续有效；后端后置、未验收项和本轮局部前端工作均不构成最终范围缩减。

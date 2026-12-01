@@ -53,7 +53,7 @@ Docs同日续批将[多栏/引用/Callout/Code映射为真实DOCX表格/段落�
 - 固定版 `examples/src/{workbench-settings.ts,main.ts,mount-example.ts}` 的语言菜单采用该语言默认方向，地区可独立保持；`core/src/facade/f-univer.ts::setDirection` 只更新界面方向。当地语言菜单、方向菜单和 `FOffice.setDirection` 已连到同一个实例状态及现有偏好，偏好在重载后恢复。顶栏及两个产品的 ConfigProvider 使用 19 个 Ant 语言包，日期组件同时注册 Day.js 语言数据，依据项目 [ConfigProvider](llm.md#configprovider) 与日期组件说明。窗口方向与 Canvas 的坐标增量独立，画布滚动容器继续使用左起的物理坐标。设备切换会涉及固定版 MobileWorkbench、产品移动工具和触摸输入，仍待实现。此批未增加顶栏设置项。
 - 固定版共享 `packages/ui/src/menu/schema.ts` 在 START/OTHERS 注册 `ui.operation.open-feature-search`，classic order 2，两产品静态 grid 均为第二行第二列，同组快捷键面板在第一行第二列。`feature-search.controller.ts` 注册 Ctrl/Cmd+Shift+P，`FeatureSearch.tsx` 读取当前 Ribbon 及上下文菜单、过滤禁用/隐藏、对命令与参数去重。Sheets、Docs 各接入 1 个常驻搜索根和 1 个快捷键面板根，按钮、编辑区快捷键与既有实例 workbenchUiHost 共用打开入口。搜索使用 Ant Modal/Select，读取当前 Ribbon、上下文标签和现有右键动作，按名称、分组路径和命令 ID 搜索。`contextCommand` 转发 key、commandId 和完整 params；选择器子项保留上下文 ID，Sheets 复用 Canvas/右键目标，Docs 复用结构与字段目标及原可用性判断。更多菜单沿用同一根；专属弹窗中仅由组件承载的操作仍待逐项接入。来源与未运行草稿见[Sheets 上下文搜索](feature-evidence/COMMON-02-sheet-context-feature-search.md)。
 - 快捷键面板使用 Ant Drawer，读取当前 Ribbon 的 shortcut 元数据和工作台传入的真实编辑器快捷键。Sheets 补编辑/确认/取消、复制剪切、仅值粘贴、填充、分组、换表、替换和保存；Mac 的 Ctrl/Cmd+K 按现有大纲处理器优先级显示组合选区，Windows 显示插入超链接，换表保留字面 `Control+PageDown`。Docs 补复制剪切、纯文本粘贴、全选/保存/F9、正文导航，以及当前表格和代码块的快捷键；代码块与分页/表格导航按实际上下文分开显示。仅添加当前已读处理器支持的元数据，没有新增键盘引擎。面板、焦点恢复、输入法和全部上下文仍待统一验证。
-- [生产工作台草稿](../tests/browser/office-workbench.spec.ts) 覆盖 RTL、地区与内容保持、偏好重载，以及搜索执行、焦点和撤销。[组件语言草稿](../packages/office-studio/tests/document-content-control-workbench.browser.test.mjs) 覆盖法语日期控件及日期保真。代码、文档和静态清点已核对，运行验证后置。
+- [生产工作台草稿](../tests/browser/office-workbench.spec.ts) 覆盖 RTL、地区与内容保持、偏好重载，以及搜索执行、焦点和撤销。[组件语言草稿](../packages/office-studio/tests/document-content-control-workbench.browser.test.js) 覆盖法语日期控件及日期保真。代码、文档和静态清点已核对，运行验证后置。
 
 ### 2026-11-22 入口位置修正（待统一测试）
 
@@ -196,7 +196,7 @@ Sheets 开始/格式的边框面板已接入，15 个位置项和 12 个线型�
 ## 5. 既有共享 Ribbon 检查（历史结果）
 
 ```powershell
-node --experimental-strip-types --test packages/office-studio/tests/ribbon-component.browser.test.mjs packages/office-studio/tests/ribbon-schema.contract.test.mjs
+node --experimental-strip-types --test packages/office-studio/tests/ribbon-component.browser.test.js packages/office-studio/tests/ribbon-schema.contract.test.js
 pnpm --filter @office-studio/office-studio check:types
 ```
 
@@ -265,7 +265,7 @@ Docs 表格覆盖层的 handle hover 与 resize hover/focus-visible 同样排除
 
 2026-11-27 专有控件最终静态收尾：86 个 TS/JS 脚本、27 个 Vue 文件、28 个 CSS 文件/样式块、15 段夹具脚本与 1420 处本地引用全部通过语法/存在性检查；30 份变更 Markdown 的 926 条本地链接、71 处锚点可解析。diff 空白检查及 23 个新增文本文件尾空白检查通过，未发现冲突标记。该快照覆盖两子任务稳定后的全部本批小修、主线颜色 Tooltip 与共享草稿补充；未运行产品、测试、类型检查、构建、Rust/WASM、dev、浏览器或基准，实际交互仍未验收。
 
-`ribbon-component.browser.test.mjs` 补充计划用例，覆盖 classic/grid 和 LTR/RTL、大小图标与 toolbar/More 中的 split 箭头、520px 压缩布局、200px 的真实 More、长标题、颜色/字体/数字格式、明暗 hover、禁用编辑与普通 Select 的背景、命中矩形、搜索完整上下文参数和面板快捷键；续批增加 Data 单行 split 两个用例和颜色预设四个用例。`ribbon-schema.contract.test.mjs` 补上下文选择器参数与禁用祖先契约；页眉页脚新增 7 个计划用例，Sheets 弹层新增 4 个参数化声明。普通命令菜单仍按 menu 断言，自定义组件弹层按 dialog 断言。全部草稿未运行；顶部实际布局、焦点归还、Windows IME、所有上下文、Office 重开和性能仍未验收。
+`ribbon-component.browser.test.js` 补充计划用例，覆盖 classic/grid 和 LTR/RTL、大小图标与 toolbar/More 中的 split 箭头、520px 压缩布局、200px 的真实 More、长标题、颜色/字体/数字格式、明暗 hover、禁用编辑与普通 Select 的背景、命中矩形、搜索完整上下文参数和面板快捷键；续批增加 Data 单行 split 两个用例和颜色预设四个用例。`ribbon-schema.contract.test.js` 补上下文选择器参数与禁用祖先契约；页眉页脚新增 7 个计划用例，Sheets 弹层新增 4 个参数化声明。普通命令菜单仍按 menu 断言，自定义组件弹层按 dialog 断言。全部草稿未运行；顶部实际布局、焦点归还、Windows IME、所有上下文、Office 重开和性能仍未验收。
 
 当前静态根数为 Sheets 71（32/9/12/12/6）、Docs 54（35/16/3）；同口径 HEAD 为 69 / 53，累计新增 Sheets 2 根（快捷键面板、信息）及 Docs 1 根（快捷键面板）。NA 批前 Sheets 为 70；当前 FORMULAS 的 12 根是 8 个真实类别加常用投影共 9 个函数根 + 3 计算入口，固定版的 12 根是 11 个函数菜单 + 1 计算选项，工程、数据库和迭代计算仍有缺口。旧 Sheets 71 项错误合计保留在历史纠正记录中，规则子项、搜索结果与 More 副本不另算根；完整功能组仍为 65，所有状态保持未验收。入口、命令与未核实项见[顶部清单](feature-evidence/TOP-RIBBON-PARITY-CHECKLIST-2026-11-21.md)。
 
@@ -550,7 +550,7 @@ AST 展开了 range-editor 的行内循环及格式刷的两个 flatMap，全部
 | `api/office-studio.ts` | 注册公式插入命令并通过现有 commitWorkbook 一次发布历史与模型 |
 | `components/ExcelWorkbench.vue` | 将分类入口接到插入计划，复用现有编辑会话、输入法和提交/取消路径 |
 
-以上路径均相对 `packages/office-studio/src/`。实施时草稿拆为 `sheet-function-insertion-model.contract.test.mjs` 和 `sheet-function-insertion-api.contract.test.mjs`，并补 `tests/browser/sheet-toolbar.spec.ts`，覆盖自动引用、批量目标、相对引用、权限拒绝、一次撤销重做和保存重开。纯计划保持同步，当前 TS 引擎仍为唯一公式权威；Worker/WASM 迁移与性能保持后续完整目标。该方案已落盘，所有草稿未运行，根数与验收完成数量均不增加。
+以上路径均相对 `packages/office-studio/src/`。实施时草稿拆为 `sheet-function-insertion-model.contract.test.js` 和 `sheet-function-insertion-api.contract.test.js`，并补 `tests/browser/sheet-toolbar.spec.ts`，覆盖自动引用、批量目标、相对引用、权限拒绝、一次撤销重做和保存重开。纯计划保持同步，当前 TS 引擎仍为唯一公式权威；Worker/WASM 迁移与性能保持后续完整目标。该方案已落盘，所有草稿未运行，根数与验收完成数量均不增加。
 
 2026-11-27 前批静态收尾：修改与新增文件无冲突标记，`git -c core.autocrlf=false -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check` 通过；新增文件另查尾部空白。本地文档链接/锚点和固定上游路径可解析。34 个 TS/JS 脚本、17 个 Vue 文件及其 script、18 个 CSS 文件/样式块、7 个可静态提取的浏览器夹具 script 通过语法读取；没有执行业务模块、类型检查或测试。函数 catalog 沿用上一批静态复核的 117 项、8 类，未执行求值器。表中命名样式、分节、页眉页脚和目录的过时“未接入口”描述已按现有专项证据修正，不提升验收状态。
 
@@ -565,7 +565,7 @@ AST 展开了 range-editor 的行内循环及格式刷的两个 flatMap，全部
 | Docs r1c7–8 / Sheets r1c5 字号 | `ui/src/views/font-size/{interface.ts,FontSize.tsx}`、`sheets-ui/src/menu/font.menu.ts` | 共用 15 个预设，输入草稿与选区分离。Docs 确认范围 1–400，Sheets 为 6–400；Escape、失焦放弃。 |
 | Sheets r1c6、c7 增大、减小字号 | `sheets-ui/src/commands/commands/inline-format.command.ts` | 整格以活动单元格字号 ±1 后应用于范围；编辑态单 run/caret 沿既有运行或 typing 字号 ±1，跨 run 选择的增大和减小均按上游回到默认 11，同字号的多个 run 也不合并判断。权限、输入会话和提交历史沿用既有链路；[字号证据与草稿](feature-evidence/SHEET-04-05-rich-text-font-editing.md#2026-11-27-增大减小字号续核)均未运行。 |
 
-上述入口在产品包，示例无覆盖。`docs-ui/src/utils/east-asian-text.ts` 与 `commands/commands/inline-format.command.ts` 是中西文分槽的行为依据：文档归一化读取 `fontFamilyAscii/fontFamilyEastAsia`，Canvas 按字形选字体，光标前为 CJK 字母时显示东亚字体；包含 CJK 的选区指定字体会同时更新两个槽。写出层独立写 `w:rFonts/@w:eastAsia`，标题和副标题写入 Word 命名样式。复杂脚本、主题字体、标点分类与 Office 独立样本仍待核查。`ribbon-fonts.contract.test.mjs`、`document-toolbar.browser.test.mjs`、Rust 写出再解析用例等已补，按统一测试安排未运行。各布局的视觉、IME、主题与保存重开均不据此标为通过。
+上述入口在产品包，示例无覆盖。`docs-ui/src/utils/east-asian-text.ts` 与 `commands/commands/inline-format.command.ts` 是中西文分槽的行为依据：文档归一化读取 `fontFamilyAscii/fontFamilyEastAsia`，Canvas 按字形选字体，光标前为 CJK 字母时显示东亚字体；包含 CJK 的选区指定字体会同时更新两个槽。写出层独立写 `w:rFonts/@w:eastAsia`，标题和副标题写入 Word 命名样式。复杂脚本、主题字体、标点分类与 Office 独立样本仍待核查。`ribbon-fonts.contract.test.js`、`document-toolbar.browser.test.js`、Rust 写出再解析用例等已补，按统一测试安排未运行。各布局的视觉、IME、主题与保存重开均不据此标为通过。
 
 Docs 同行向右，段落组 r1c1 对照 `docs-ui/src/menu/menu.ts:AlignMenuItemFactory`：左、中、右、两端对齐的顺序、按钮图标、受保护选区禁用与选中态走真实段落状态，不由菜单记忆上次点击。r1c2 无序列表及 r2c1 有序列表已使用拆分按钮、各六种四行预览与九级列表定义；连续/重启命令与 DOCX 编号往返继续按[列表证据](feature-evidence/DOC-05-checklist.md)补齐。增强列表的全部模式、混合上下文、富剪贴板与真实 Office 应用重开仍未验收。
 
@@ -593,7 +593,7 @@ Sheets Insert/CELL 的下拉和日期按固定 order 1/2 续核，两根均无�
 
 日期格式显示完整可编辑日期，时间补齐秒及所需秒小数；日期编辑保留原隐藏时间，时间编辑保留原隐藏日期。上游 date 分支对显式 datetime 输入同样保留原隐藏时间，datetime 分支使用新时间；本地维持此已知契约，Microsoft Office 在同类输入下的效果尚未独立核实。持续时间本地按实际 `[h]` / `[m]` / `[s]` 单位解释，秒小数最多 10 位；这比上游固定小时序列和毫秒编辑文本更精细，但尚无真实 Office 样本验收。普通数字不通过裸小时持续时间推断。规范整秒只在原 serial 等于其规范编码时修正浮点误差，真实小秒小数保留；显示舍入可以跨日，零日历值按选定日期系统解码。
 
-所有可替换编辑控件仍由 `antdv-next` 承载。其 AutoComplete 的公开 `focus()` 没有文本选区参数或 `nativeElement`，因此 F2 在既有 Canvas 宿主内查找库内 input 后调用 `setSelectionRange`；没有另建原生输入控件。主题、输入法、焦点归还和保护拒绝需最后统一浏览器验证。`number-format-input.contract.test.mjs`、`sheet-cell-input.contract.test.mjs`、`sheet-cell-edit-session.contract.test.mjs` 与 `sheet-number-format.browser.test.mjs` 已补地区、百分比、两日期系统、elapsed 单位、精度/舍入、外部更新冲突、缓存刷新、历史及重开用例，**本轮均未运行**；Rust/WASM、Office 独立重开和全部地区样本也未运行。格式仍有枚举坐标和 100,000 格上限，稀疏范围样式、Worker 及真实大样本性能未验收，没有优化达标结论。
+所有可替换编辑控件仍由 `antdv-next` 承载。其 AutoComplete 的公开 `focus()` 没有文本选区参数或 `nativeElement`，因此 F2 在既有 Canvas 宿主内查找库内 input 后调用 `setSelectionRange`；没有另建原生输入控件。主题、输入法、焦点归还和保护拒绝需最后统一浏览器验证。`number-format-input.contract.test.js`、`sheet-cell-input.contract.test.js`、`sheet-cell-edit-session.contract.test.js` 与 `sheet-number-format.browser.test.js` 已补地区、百分比、两日期系统、elapsed 单位、精度/舍入、外部更新冲突、缓存刷新、历史及重开用例，**本轮均未运行**；Rust/WASM、Office 独立重开和全部地区样本也未运行。格式仍有枚举坐标和 100,000 格上限，稀疏范围样式、Worker 及真实大样本性能未验收，没有优化达标结论。
 
 ## 6. 更新方法
 

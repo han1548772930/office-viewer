@@ -36,7 +36,7 @@ Office 依据为 Microsoft 的 [TableStyle](https://learn.microsoft.com/en-us/do
 
 ## 草稿、静态与剩余
 
-本批主线新增 [共享边界](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.mjs) 12 个 TS 声明、[真实 ZIP 主题/XF](../../crates/office-parser/src/sheet_table_theme_roundtrip_tests.rs) 8 个 Rust 声明、[共享来源](../../crates/office-io-common/src/table_theme.rs) 2 个与 [writer DXF](../../crates/office-writer/src/xlsx_table_theme.rs) 2 个 Rust 单元草稿。覆盖 rename/delete/shrink、作用域遮蔽、literal/external、alias/array、XFD/stable/native ID、六主题/空格/direct、导出分层/默认字体、列 JSON 与 own undefined、原生样式/当前外部修改/末行格式证明及逐层关闭换行。Sheets 子任务 28 条契约及 6 条浏览器声明另计。所有草稿未运行。
+本批主线新增 [共享边界](../../packages/office-studio/tests/table-config-shared-boundary.contract.test.js) 12 个 TS 声明、[真实 ZIP 主题/XF](../../crates/office-parser/src/sheet_table_theme_roundtrip_tests.rs) 8 个 Rust 声明、[共享来源](../../crates/office-io-common/src/table_theme.rs) 2 个与 [writer DXF](../../crates/office-writer/src/xlsx_table_theme.rs) 2 个 Rust 单元草稿。覆盖 rename/delete/shrink、作用域遮蔽、literal/external、alias/array、XFD/stable/native ID、六主题/空格/direct、导出分层/默认字体、列 JSON 与 own undefined、原生样式/当前外部修改/末行格式证明及逐层关闭换行。Sheets 子任务 28 条契约及 6 条浏览器声明另计。所有草稿未运行。
 
 累计只读静态快照见[续接记录](WORKBENCH-CONTINUATION-2026-11-28.md)，不能作为 Rust 类型/借用、运行行为或 Office 验收。该适配新增 styles/theme 读取、原生 cell XF 扫描、末行属性证明及 detached 样式格，尚无内存/复制/耗时实测，不声称优化或达标。
 

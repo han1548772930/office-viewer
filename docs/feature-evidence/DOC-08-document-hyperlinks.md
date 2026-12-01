@@ -78,9 +78,9 @@ segmentId 复用现有公开 header/footer ID、story alias 和 note 宿主映�
 
 ## 草稿与未验收项
 
-[document-hyperlinks.contract.test.mjs](../../packages/office-studio/tests/document-hyperlinks.contract.test.mjs) 的 23 个契约声明覆盖：唯一 URL 归一边界、半开选区与 UTF-16、新建/修改/移除的真实 OfficeStudio 注册与内容历史、混合 runs 和嵌套字段、内部目标排他写出、保存重开不回生、重叠链接与普通文字间隙、实体完整范围权限与内容锁、标签替换和绑定控件同行更新、story 到正文导航、公开段落/范围标记及书签优先、Canvas 两个 text mode 和删除后的作者外观。公开 operation 与原生 href 的 7 个声明覆盖光标分离、错误身份/未知或歧义 segment/陈旧范围拒绝、UTF-16 与末段落标记边界、公开 story ID/alias 与页面提示、完整实体 Edit/锁和点击 View 区别、原生 href 完整 ID/作者样式/公开 body 重开，以及空 run/普通文字间隙/显式不同 ID 的写出边界。另新增 4 个声明覆盖八类生成引用字段的真实命令拒绝、当前/来源生成标志与 false 覆盖、当前跨段落字段范围及 AUTHOR/部分重叠 REF 可编辑、共享查询与 Edit 能力分离；拒绝路径断言模型与内容历史不变。
+[document-hyperlinks.contract.test.js](../../packages/office-studio/tests/document-hyperlinks.contract.test.js) 的 23 个契约声明覆盖：唯一 URL 归一边界、半开选区与 UTF-16、新建/修改/移除的真实 OfficeStudio 注册与内容历史、混合 runs 和嵌套字段、内部目标排他写出、保存重开不回生、重叠链接与普通文字间隙、实体完整范围权限与内容锁、标签替换和绑定控件同行更新、story 到正文导航、公开段落/范围标记及书签优先、Canvas 两个 text mode 和删除后的作者外观。公开 operation 与原生 href 的 7 个声明覆盖光标分离、错误身份/未知或歧义 segment/陈旧范围拒绝、UTF-16 与末段落标记边界、公开 story ID/alias 与页面提示、完整实体 Edit/锁和点击 View 区别、原生 href 完整 ID/作者样式/公开 body 重开，以及空 run/普通文字间隙/显式不同 ID 的写出边界。另新增 4 个声明覆盖八类生成引用字段的真实命令拒绝、当前/来源生成标志与 false 覆盖、当前跨段落字段范围及 AUTHOR/部分重叠 REF 可编辑、共享查询与 Edit 能力分离；拒绝路径断言模型与内容历史不变。
 
-[document-hyperlinks.browser.test.mjs](../../packages/office-studio/tests/document-hyperlinks.browser.test.mjs) 使用真实 OfficeStudio/FDocument，草稿覆盖 classic/grid 顶部插入、Ctrl+K 更新/整条重命名/移除、作者样式、历史与内部快照重开；空值/unsafe 地址/缺失内部目标、书签/标题 Canvas 跳转、真实外部浏览器页面、选区/文档替换/API 重绑/deactivate、保护链接、legacy header、主题与合成 composition。新增草稿覆盖显式编辑参数、错误身份与陈旧范围、按 ID 内部跳转、header segment 切换、Canvas 来源 View 拒绝，以及真实 HTML 样式拆分的多个 href runs 经公开 body 重开保持完整实体。草稿未运行，合成事件不代表真实 Windows IME；内部快照重开不代表 DOCX 验收。
+[document-hyperlinks.browser.test.js](../../packages/office-studio/tests/document-hyperlinks.browser.test.js) 使用真实 OfficeStudio/FDocument，草稿覆盖 classic/grid 顶部插入、Ctrl+K 更新/整条重命名/移除、作者样式、历史与内部快照重开；空值/unsafe 地址/缺失内部目标、书签/标题 Canvas 跳转、真实外部浏览器页面、选区/文档替换/API 重绑/deactivate、保护链接、legacy header、主题与合成 composition。新增草稿覆盖显式编辑参数、错误身份与陈旧范围、按 ID 内部跳转、header segment 切换、Canvas 来源 View 拒绝，以及真实 HTML 样式拆分的多个 href runs 经公开 body 重开保持完整实体。草稿未运行，合成事件不代表真实 Windows IME；内部快照重开不代表 DOCX 验收。
 
 本阶段只做代码、限定 diff 与来源路径的静态阅读，未运行测试或工程检查。上述草稿没有运行；不能据此声称命令、浏览器行为、Office 导出重开或性能验收通过。
 
@@ -105,6 +105,6 @@ segmentId 复用现有公开 header/footer ID、story alias 和 note 宿主映�
 
 本批没有新增领域规则或跨边界 DTO。链接内容仍由 [document-hyperlinks.ts](../../packages/office-studio/src/features/document/services/document-hyperlinks.ts) 的真实 Add/Update/Delete 命令处理，内容历史按文档隔离；保存和公开 body 写出仍沿用 [document-output.ts](../../packages/office-studio/src/api/document-output.ts) 与既有链接范围编码。表格和图片的本地嵌套/表格内插图能力保持原实现，来源限制及未验收范围继续见 [DOC-06](DOC-06-enhanced-tables.md)、[DOC-07](DOC-07-image-editing.md) 和 [DOC-22](DOC-22-native-tables.md)。
 
-[document-hyperlinks.browser.test.mjs](../../packages/office-studio/tests/document-hyperlinks.browser.test.mjs) 新增 1 个 test 声明、2 个计划案例，分别在 light/classic 的地址输入及 dark/grid 的显示文字输入中，使用真实正文和页眉链接逐一发送四类迟到 operation。草稿断言两个输入值、焦点、可输入状态、确认/取消禁用、完整模型、输入会话、命令事件及历史；组合输入结束后真实更新正文链接，检查页眉实体保持、一次内容历史、撤销/重做、公开保存后的内部重开与链接 ID。四类 operation 的循环属于各自案例内的检查，不另计为运行案例。
+[document-hyperlinks.browser.test.js](../../packages/office-studio/tests/document-hyperlinks.browser.test.js) 新增 1 个 test 声明、2 个计划案例，分别在 light/classic 的地址输入及 dark/grid 的显示文字输入中，使用真实正文和页眉链接逐一发送四类迟到 operation。草稿断言两个输入值、焦点、可输入状态、确认/取消禁用、完整模型、输入会话、命令事件及历史；组合输入结束后真实更新正文链接，检查页眉实体保持、一次内容历史、撤销/重做、公开保存后的内部重开与链接 ID。四类 operation 的循环属于各自案例内的检查，不另计为运行案例。
 
 仅读取并解析 AST 计数后，该浏览器文件共 16 个 test 声明、24 个计划案例；运行结果为 0。测试、类型检查、构建、dev/服务、浏览器、Rust/WASM、Office 文件样本和基准均留待统一验证。真实 Windows IME、主题弹层及焦点恢复仍未验收；合成 composition 与内部快照重开不代表原生 IME 或 DOCX 验收。DOC-08 整组状态保持未验收，前节未实现的入口和书签闭环继续保留。

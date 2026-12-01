@@ -22,8 +22,8 @@
 
 ## 草稿和边界
 
-- [sheet-data-range.contract.test.mjs](../../packages/office-studio/tests/sheet-data-range.contract.test.mjs)：6 个声明，覆盖内容身份、空种子/斜角、smart 方向、合并、方向/范围错误和保持/扩展的不可变模型。
-- [sheet-data-panel.contract.test.mjs](../../packages/office-studio/tests/sheet-data-panel.contract.test.mjs)：新增公开空正文快照/清除/写入/内部重开、计算取消后禁止同步回退、计算与 before-command 守卫，以及筛选命令观察者切换工作簿的真实合同草稿。
+- [sheet-data-range.contract.test.js](../../packages/office-studio/tests/sheet-data-range.contract.test.js)：6 个声明，覆盖内容身份、空种子/斜角、smart 方向、合并、方向/范围错误和保持/扩展的不可变模型。
+- [sheet-data-panel.contract.test.js](../../packages/office-studio/tests/sheet-data-panel.contract.test.js)：新增公开空正文快照/清除/写入/内部重开、计算取消后禁止同步回退、计算与 before-command 守卫，以及筛选命令观察者切换工作簿的真实合同草稿。
 - [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts)：原自定义排序草稿经过实际范围确认；新增取消零内容/历史变更、扩展后原活动列、多关键字关联行和单行 smart filter 的浏览器草稿。
 
 所有草稿未运行。SFC、模板、TypeScript 和 mjs 只做语法读取，不执行测试、类型检查、构建、dev、浏览器、Rust/WASM 或基准。新增控件使用现有 ConfigProvider/主题，实际焦点、IME、两渲染后端、Office 文件、大样本、完整比较/日期/颜色条件、列头筛选、全部关联资源重排和协作仍未验收；本批不能作为 SHEET-11/12 全量完成证明。

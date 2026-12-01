@@ -34,9 +34,9 @@
 
 本批在原source草稿上新增23声明：复制12、共享calendar/样式4、图表4、common总预算1、parser镜像ZIP1和实际IO浏览器1；原source批13声明单列，累计root来源专项36声明，运行0。具体文件：
 
-- [复制与主题12条](../../packages/office-studio/tests/table-hidden-totals-copy.contract.test.mjs)。
-- [共享来源现10条](../../packages/office-studio/tests/table-hidden-totals-shared.contract.test.mjs)，原6条加本批4条。
-- [图表来源](../../packages/office-studio/tests/chart-source-import.contract.test.mjs)追加4条。
+- [复制与主题12条](../../packages/office-studio/tests/table-hidden-totals-copy.contract.test.js)。
+- [共享来源现10条](../../packages/office-studio/tests/table-hidden-totals-shared.contract.test.js)，原6条加本批4条。
+- [图表来源](../../packages/office-studio/tests/chart-source-import.contract.test.js)追加4条。
 - common来源模块现3条；[原生ZIP现5条](../../crates/office-parser/src/sheet_table_totals_source_roundtrip_tests.rs)。
 - [真实Office浏览器](../../tests/browser/sheet-table-theme-catalog-office.spec.ts)追加1条，文件现5条。实际命令copy/paste/optional-paste、单历史/撤销、真实Worker XLSX、重开和footer恢复均为待运行场景，不以fixture存在冒称通过。
 

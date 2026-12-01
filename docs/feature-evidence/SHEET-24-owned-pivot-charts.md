@@ -40,8 +40,8 @@
 | [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts)、[events.ts](../../packages/office-studio/src/api/events.ts)、[facade.ts](../../packages/office-studio/src/api/facade.ts)、[index.ts](../../packages/office-studio/src/index.ts) | 注册、公开 API/事件与统一提交 |
 | [chart-statistics-service.ts](../../packages/office-studio/src/features/charts/services/chart-statistics-service.ts) | source-aware 二次准备保留新报告和 revision |
 | [chart-pivot-data.ts](../../packages/office-studio/src/features/charts/chart-pivot-data.ts)、[chart-record-projection.ts](../../packages/office-studio/src/features/charts/chart-record-projection.ts) | 独立/关联同源读取与空报告绑定 |
-| [pivot-chart-facade.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-facade.contract.test.mjs) | 24 条声明 / 36 个计划场景 |
-| [pivot-chart-empty-projection.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-empty-projection.contract.test.mjs) | 5 条声明 / 9 个计划场景 |
+| [pivot-chart-facade.contract.test.js](../../packages/office-studio/tests/pivot-chart-facade.contract.test.js) | 24 条声明 / 36 个计划场景 |
+| [pivot-chart-empty-projection.contract.test.js](../../packages/office-studio/tests/pivot-chart-empty-projection.contract.test.js) | 5 条声明 / 9 个计划场景 |
 
 主 API/投影草稿合计 **29 条声明 / 45 个计划场景**，使用真实 OfficeStudio/Facade 与非零偏移 source fixture，覆盖创建/配置/历史/重开、跨 sheet、旧 linked、取消/重入、source-aware、权限/过期、refresh/remove、切片器联动与空数据合法性。参数展开数只表示计划用例。
 

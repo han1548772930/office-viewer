@@ -44,9 +44,9 @@ API、Facade、Builder、命令、UI drag/menu 与 root barrel 接线由主任�
 
 ## 未运行草稿
 
-新 [pivot-values-position.contract.test.mjs](../../packages/office-studio/tests/pivot-values-position.contract.test.mjs) 静态清点 **15 条 test 声明、83 个计划用例，全部未运行**。复用 [pivot-axis-state-fixture.mjs](../../packages/office-studio/tests/fixtures/pivot-axis-state-fixture.mjs) 的 32 条真实 source records：行与列各 3 层、SUM/AVG 两种 local measure、普通 linked 与 owned、总金额 1000。预期合计直接由原始 records 的 scope 计算，未以渲染快照代替业务断言。
+新 [pivot-values-position.contract.test.js](../../packages/office-studio/tests/pivot-values-position.contract.test.js) 静态清点 **15 条 test 声明、83 个计划用例，全部未运行**。复用 [pivot-axis-state-fixture.js](../../packages/office-studio/tests/fixtures/pivot-axis-state-fixture.js) 的 32 条真实 source records：行与列各 3 层、SUM/AVG 两种 local measure、普通 linked 与 owned、总金额 1000。预期合计直接由原始 records 的 scope 计算，未以渲染快照代替业务断言。
 
-计划覆盖两种所有权 × 两条轴 × 四个位置的真实顺序/header/聚合，自动末尾/越界 clamp、None fallback、单 measure legacy、字段 gap 移动/增删、来源字段退役、完整配置/冲突、非法参数原子性、subtotal/grand-total/collapse/drill-down、linked output 扩展冲突、JSON 重开及 no-op。为新增合法 index，既有 [pivot-chart-engine.contract.test.mjs](../../packages/office-studio/tests/pivot-chart-engine.contract.test.mjs) 的非法参数草稿从 index=1 改为 index=-2；未运行该文件。
+计划覆盖两种所有权 × 两条轴 × 四个位置的真实顺序/header/聚合，自动末尾/越界 clamp、None fallback、单 measure legacy、字段 gap 移动/增删、来源字段退役、完整配置/冲突、非法参数原子性、subtotal/grand-total/collapse/drill-down、linked output 扩展冲突、JSON 重开及 no-op。为新增合法 index，既有 [pivot-chart-engine.contract.test.js](../../packages/office-studio/tests/pivot-chart-engine.contract.test.js) 的非法参数草稿从 index=1 改为 index=-2；未运行该文件。
 
 ## 差异、缺口与未验收
 

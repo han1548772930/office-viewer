@@ -32,8 +32,8 @@
 
 | 文件 | 本批新增声明 / 计划 | 当前声明 / 计划 | 场景 |
 | --- | ---: | ---: | --- |
-| [sheet-validation-dropdown.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-dropdown.contract.test.mjs) | 3 / 3 | 18 / 20 | 默认/非法配置、组合输入宿主 detach 保留内容和输入会话、旧 detach 不影响新目标 |
-| [sheet-validation-cell.browser.test.mjs](../../packages/office-studio/tests/sheet-validation-cell.browser.test.mjs) | 4 / 8 | 27 / 53 | classic/grid 的真实 Rust 大列表初次焦点/End/Home/Enter、显隐配置与 composition、单选历史与重开、scroll 裁切旧宿主和程序化重开 |
+| [sheet-validation-dropdown.contract.test.js](../../packages/office-studio/tests/sheet-validation-dropdown.contract.test.js) | 3 / 3 | 18 / 20 | 默认/非法配置、组合输入宿主 detach 保留内容和输入会话、旧 detach 不影响新目标 |
+| [sheet-validation-cell.browser.test.js](../../packages/office-studio/tests/sheet-validation-cell.browser.test.js) | 4 / 8 | 27 / 53 | classic/grid 的真实 Rust 大列表初次焦点/End/Home/Enter、显隐配置与 composition、单选历史与重开、scroll 裁切旧宿主和程序化重开 |
 | [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html) | — | — | UI ref 配置传入真实工作台；不替换 query、命令、历史或 Worker 算法 |
 
 本批实际只读静态快照：8 个文件、8 段 TS/JS/夹具脚本、3 个 Vue 模板、3 个样式块、241 处本地引用通过；两份 `.mjs` 的 `node --check` 通过，限定 diff 空白检查通过。仅使用 TypeScript parseDiagnostics、Vue 模板解析、PostCSS 语法解析、来源/引用及 AST 草稿计数，没有运行测试 runner、类型检查、构建、dev 或浏览器。

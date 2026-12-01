@@ -33,7 +33,7 @@
 
 ## 浏览器测试草稿
 
-新增 [document-header-footer-ribbon.browser.test.mjs](../../packages/office-studio/tests/document-header-footer-ribbon.browser.test.mjs)，使用真实 `WorkbenchRibbon`、`createDocumentRibbon` 与 `ConfigProvider`，续修后共九个计划用例，均未运行：
+新增 [document-header-footer-ribbon.browser.test.js](../../packages/office-studio/tests/document-header-footer-ribbon.browser.test.js)，使用真实 `WorkbenchRibbon`、`createDocumentRibbon` 与 `ConfigProvider`，续修后共九个计划用例，均未运行：
 
 | 用例 | 计划验证 |
 | --- | --- |
@@ -95,9 +95,9 @@
 
 | 现有草稿 | 本批新增覆盖意图 |
 | --- | --- |
-| [document-toolbar-state.contract.test.mjs](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs) | 1 项：两个根的固定 ID / 布局、整值 adapter、旧字符串兼容、空值 / 参数拒绝、空格 / NBSP 与禁用 |
-| [document-editor-commands.contract.test.mjs](../../packages/office-studio/tests/document-editor-commands.contract.test.mjs) | 3 项：真实 Studio / Facade 的固定事件、输入偏好、UTF-16 光标、一次历史与保存重开；flat 当前选区、empty envelope、不匹配命令、取消、输入代数失效与内容锁；表格单元格坐标、撤销重做和保存重开 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 1 项、八个组合场景：classic / light 正文 Code 与 grid / dark 页眉 Code，各插入家庭 Emoji、多字符符号 / 组合字、纯空格及纯 NBSP；从真实 popup 检查固定事件、classic 28px / grid 24px 菜单按钮与箭头中心、hover 背景、字符按钮及 Ant Tooltip（2026-11-28 已改为 32px 草稿）、焦点恢复、一次历史、宿主光标及保存重开 |
+| [document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) | 1 项：两个根的固定 ID / 布局、整值 adapter、旧字符串兼容、空值 / 参数拒绝、空格 / NBSP 与禁用 |
+| [document-editor-commands.contract.test.js](../../packages/office-studio/tests/document-editor-commands.contract.test.js) | 3 项：真实 Studio / Facade 的固定事件、输入偏好、UTF-16 光标、一次历史与保存重开；flat 当前选区、empty envelope、不匹配命令、取消、输入代数失效与内容锁；表格单元格坐标、撤销重做和保存重开 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 1 项、八个组合场景：classic / light 正文 Code 与 grid / dark 页眉 Code，各插入家庭 Emoji、多字符符号 / 组合字、纯空格及纯 NBSP；从真实 popup 检查固定事件、classic 28px / grid 24px 菜单按钮与箭头中心、hover 背景、字符按钮及 Ant Tooltip（2026-11-28 已改为 32px 草稿）、焦点恢复、一次历史、宿主光标及保存重开 |
 
 字符接线子任务收尾时只静态重读共享注册与相关修改，当时未执行语法检查。随后主线已完成 84 个 TS/JS、25 个 Vue、26 个 CSS/样式块、13 段夹具脚本及 1378 处本地引用的静态检查，并核对 30 份 Markdown、907 条本地链接、66 处锚点及空白，见[顶部控件静态收尾](../UNIVER_TOOLBAR_PARITY.md#top-ribbon-control-sizing)。这些数字覆盖此前字符与尺寸批次，不覆盖下节的新改动。测试、类型、构建、浏览器/dev、Rust/WASM、服务和基准仍未运行；实际 hover、Tooltip、主题、布局、Code / story / 表格输入、IME、历史和保存重开继续保留未验收。
 
@@ -116,9 +116,9 @@
 
 续读了 Image / Table / ContentControl 覆盖层的真实 template、状态及样式，和 CodeControls / StructuredPopMenus 的现有表单。Image 的按钮/菜单受 disabled 与图片几何能力约束；Code 的 Form 与应用按钮遵守现有能力状态；内容控件禁用或权限变化会取消值弹层。未确认这些组件的新箭头或尺寸问题，没有据猜测修改。所有本次可替换控件仍为 `antdv-next`，主题由 ConfigProvider 和现有 token 承载；没有新增输入桥、Worker/WASM 或性能优化结论。
 
-[document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 复用真实 Workbench / Studio / ConfigProvider，新增 classic/grid 箭头用例（明色 LTR 与暗色 RTL，两个颜色根，中心容差 0.05px）和权限切换后的列表禁用用例；扩展原颜色权限、Tooltip/色块边界及 More 箭头断言。列表草稿验证六个 72×80px 卡片、关闭后保留的禁用 DOM、零历史与零命令。测试不把隐藏弹层的 DOM 断言当成禁用 hover 的实测。
+[document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) 复用真实 Workbench / Studio / ConfigProvider，新增 classic/grid 箭头用例（明色 LTR 与暗色 RTL，两个颜色根，中心容差 0.05px）和权限切换后的列表禁用用例；扩展原颜色权限、Tooltip/色块边界及 More 箭头断言。列表草稿验证六个 72×80px 卡片、关闭后保留的禁用 DOM、零历史与零命令。测试不把隐藏弹层的 DOM 断言当成禁用 hover 的实测。
 
-[document-table-workbench.browser.test.mjs](../../packages/office-studio/tests/document-table-workbench.browser.test.mjs) 新增组合输入期间的明暗主题禁用 handle/resize hover 用例，检查 idle 色和透明背景、模型/历史/命令不变；使用合成 composition，不替代 Windows IME 验收。本小批三个 Vue、两个 JS 草稿、三个 CSS/样式块、两段夹具脚本、44 处本地引用静态解析通过；本文 25 条本地链接及两处引用锚点可解析，限定 diff 空白、六个文本文件尾空白及冲突标记检查通过。没有执行产品模块或运行浏览器草稿；最终文档与草稿的后续小修仍需主线统一收尾。
+[document-table-workbench.browser.test.js](../../packages/office-studio/tests/document-table-workbench.browser.test.js) 新增组合输入期间的明暗主题禁用 handle/resize hover 用例，检查 idle 色和透明背景、模型/历史/命令不变；使用合成 composition，不替代 Windows IME 验收。本小批三个 Vue、两个 JS 草稿、三个 CSS/样式块、两段夹具脚本、44 处本地引用静态解析通过；本文 25 条本地链接及两处引用锚点可解析，限定 diff 空白、六个文本文件尾空白及冲突标记检查通过。没有执行产品模块或运行浏览器草稿；最终文档与草稿的后续小修仍需主线统一收尾。
 
 主线已在两子任务文件稳定后完成最终统一静态收尾，覆盖上述三个控件、两份草稿及主线颜色 Tooltip 补充：86 个 TS/JS、27 个 Vue、28 个 CSS/样式块、15 段夹具脚本、1420 处本地引用，及 30 份 Markdown 的 926 条本地链接、71 处锚点通过；diff 与新增文本尾空白检查通过。所有测试、类型、构建、Rust/WASM、dev、浏览器和基准继续后置，真实 hover、主题、焦点、IME 与编辑闭环仍未验收。
 
@@ -132,7 +132,7 @@
 - Group 同步监视 `requestScope`、`visible`、对应控件能力与 `compact`，目标或呈现失效时关闭外层弹层。原先 open 只在转发时清空，权限变化不会让受控 Popover 自动关闭，目标切换会让旧位置弹层读取新 state，紧凑/完整切换还会保留 open。复用 `headerFooterControlDisabled`，导航继续按读取操作允许只读使用。
 - [DocumentListPicker.vue](../../packages/office-studio/src/components/document/DocumentListPicker.vue) 与 [DocumentCharacterPicker.vue](../../packages/office-studio/src/components/document/DocumentCharacterPicker.vue) 保留正常库边框，未确认新的尺寸或居中冲突。本批不改变列表预设、编号、自定义整值输入或字符目录；没有据合成事件假设增加禁用守卫。
 
-既有页眉页脚草稿新增两个紧凑状态用例，并扩展完整控件及主题用例的真实 CSS 边框断言。[document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 复用两个颜色根的 classic/grid、明色 LTR/暗色 RTL 用例，检查主按钮与箭头 idle/hover/active 零边框；权限禁用及 More 箭头也检查零边框。按下/抬起在真实按钮上完成，未提交的状态检查在移出按钮后抬起，保留零模型变化和零历史断言。
+既有页眉页脚草稿新增两个紧凑状态用例，并扩展完整控件及主题用例的真实 CSS 边框断言。[document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) 复用两个颜色根的 classic/grid、明色 LTR/暗色 RTL 用例，检查主按钮与箭头 idle/hover/active 零边框；权限禁用及 More 箭头也检查零边框。按下/抬起在真实按钮上完成，未提交的状态检查在移出按钮后抬起，保留零模型变化和零历史断言。
 
 本批仍属于 Vue 交互与主题适配，根入口增量为零；命令 ID、模型、内容历史、保存与 Worker/WASM 协议不变。所有可替换控件仍使用 `antdv-next`。静态检查通过：七段脚本（含两段夹具）、三个 Vue 模板、三个样式块、22 处本地导入引用、本文 32 条本地链接及两处锚点；六个文本文件尾空白/冲突标记与限定 diff 检查通过。未运行测试、类型检查、构建、dev、浏览器、Rust/WASM、服务或基准；真实 hover/active、弹层关闭、主题、焦点恢复、IME、编辑及保存重开继续未验收。该批尚未实施完整 Picker；2026-11-28 的已授权实现见[当前实现](#doc-character-picker-plan)。
 
@@ -142,7 +142,7 @@
 
 [DocumentListPicker.vue](../../packages/office-studio/src/components/document/DocumentListPicker.vue) 仅将标记列固定为 12px，使用 `flex: 0 0 12px` 并裁切溢出文字。`ORDER_LIST_2` 的完整 `1.1.1.` 值继续由既有模型生成并保留在卡片可访问名称中；裁切只作用于预览。六个有序预设、六个无序预设、72×80px 卡片、四行预览及 8px 级别缩进保持现有契约，根入口增量为零。
 
-已读取 [document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs)，其中没有列表弹层检查。主线复用 [document-home-colors.browser.test.mjs](../../packages/office-studio/tests/document-home-colors.browser.test.mjs) 的 `an open numbering popup disables every preset and numbering action when edit permission changes`：它在真实 Workbench 中打开编号弹层，已有六张卡片和 72×80px 边界检查。追加 ORDER_LIST_2 的完整多级标记/可访问名称、实际裁切与非收缩、正文预览线边界及 hover 前后矩形不变断言；没有增加用例声明，所有浏览器用例均未执行。
+已读取 [document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js)，其中没有列表弹层检查。主线复用 [document-home-colors.browser.test.js](../../packages/office-studio/tests/document-home-colors.browser.test.js) 的 `an open numbering popup disables every preset and numbering action when edit permission changes`：它在真实 Workbench 中打开编号弹层，已有六张卡片和 72×80px 边界检查。追加 ORDER_LIST_2 的完整多级标记/可访问名称、实际裁切与非收缩、正文预览线边界及 hover 前后矩形不变断言；没有增加用例声明，所有浏览器用例均未执行。
 
 本轮只改上述预览 CSS 和本节证据。控件仍使用 `antdv-next Button`，沿用 ConfigProvider 主题及原有焦点/命令/历史/保存链路；没有接口或 Worker/WASM 协议变化。标记列的真实布局、主题、hover、焦点、IME 及编辑重开未验收。该轮未实施完整选择器；2026-11-28 的已授权实现见[当前实现](#doc-character-picker-plan)。
 
@@ -156,7 +156,7 @@
 
 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 中 `headerFooterPanelOpen` 仅声明为 false、读取并绑定到面板，当前没有设为 true 的路径；顶部 `doc.operation.open-header-footer` 打开的是既有 story 编辑区。本次面板布局修正不代表顶部面板入口完成，未新增入口、命令或页面设置事务。真实面板打开路径尚未接入，对应浏览器布局验证尚未编写。
 
-插表依据为固定版 [TableCreate.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/table/create/TableCreate.tsx)：默认 3×5、行列数字输入最小 1、精度整数，上游最大 20。本地对话框按已有模型允许更多行列，并提供宽度、行高、表头、标题及 TSV 初值。本轮确认 Form 的 disabled、确定按钮和 insert 边界守卫均使用现有状态，未修改其尺寸或业务逻辑。[document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 的既有 `the table Ribbon operation opens the size dialog and retains an undoable table after snapshot reopening` 仍用于该闭环；本轮未追加插表用例，全部运行验证后置。
+插表依据为固定版 [TableCreate.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/table/create/TableCreate.tsx)：默认 3×5、行列数字输入最小 1、精度整数，上游最大 20。本地对话框按已有模型允许更多行列，并提供宽度、行高、表头、标题及 TSV 初值。本轮确认 Form 的 disabled、确定按钮和 insert 边界守卫均使用现有状态，未修改其尺寸或业务逻辑。[document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 的既有 `the table Ribbon operation opens the size dialog and retains an undoable table after snapshot reopening` 仍用于该闭环；本轮未追加插表用例，全部运行验证后置。
 
 <a id="rich-story-navigation"></a>
 
@@ -168,7 +168,7 @@
 
 本批仅在 block 处理器增加 `navigate` 早返回，复用同一个 `openStory({ page, area })`。模式、补页、正文选区保存、目标 story block 宿主、输入会话及 Canvas reveal/focus 继续由该入口处理；内容编辑仍沿用既有 story/section 能力判断，导航按现有本地读取操作语义执行。该读取选择与上游按 Edit 禁用导航的差异继续保留，不因本修正消除。没有新增菜单、持久字段、内容 mutation、历史来源或 Worker/WASM 协议。
 
-[document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) 复用真实 Studio / FDocument / Workbench / ConfigProvider 夹具，通过既有 `projectDocumentStoryBlocks` 构造两个富内容 story。新增 classic 明色与 grid 暗色两个计划用例，检查页眉→页脚→页眉实际 input host、当前区域按钮禁用、输入焦点、模型与内容历史不变、关闭后恢复正文 2–6 范围，以及内部保存重开后继续导航。新增草稿未运行；这些断言不是已通过证据。
+[document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) 复用真实 Studio / FDocument / Workbench / ConfigProvider 夹具，通过既有 `projectDocumentStoryBlocks` 构造两个富内容 story。新增 classic 明色与 grid 暗色两个计划用例，检查页眉→页脚→页眉实际 input host、当前区域按钮禁用、输入焦点、模型与内容历史不变、关闭后恢复正文 2–6 范围，以及内部保存重开后继续导航。新增草稿未运行；这些断言不是已通过证据。
 
 所有可替换控件继续使用既有 `antdv-next Button`，主题使用既有 ConfigProvider/token；未改样式或输入桥。真实导航、焦点、主题、Windows IME、文件互操作及性能仍未验收。页眉页脚 Modal 的生产打开路径和表格分页符较大方案继续保留缺口。
 
@@ -216,7 +216,7 @@
 
 目录、随机和变体选值明确 keepOpen，连续插入沿当前真实选区/宿主推进；自定义整值插入关闭 popup 并由工作台恢复输入。只有工作台确认接受命令才提升 recent/active。空值、权限、取消及失效输入不提升偏好；UI 回调和 keepOpen 不进入公开 `{ value }` 或领域/历史数据。嵌套 tone/family Escape 恢复自己的触发器；外层持久挂载 popup 的 `open=false` 关闭内层弹窗并取消焦点重试。键盘跨虚拟区的焦点最多延后两帧，按 owner、generation、当前焦点及禁用状态复查，卸载取消；Canvas 焦点与输入会话仍由原工作台处理。
 
-新增及更新的[目录/生成器/偏好/API 契约草稿](../../packages/office-studio/tests/document-character-catalog.contract.test.mjs)、[Ribbon 草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.mjs)、[真实 Canvas 工作台浏览器草稿](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs)覆盖来源数组、全部序列、统一/混合肤色、19 locale、短行/RTL、存储预算/失败、偏好与文档隔离、连续插入、取消、懒加载重试/语言切换、virtual tail、主题、More、组合文字、Code / header Code / table cell、历史及公开保存重开。原 42px 草稿已改为实际 32px，目录点击保留 popup，自定义插入才关闭。草稿均未执行，合成 composition 事件不替代真实 Windows IME。
+新增及更新的[目录/生成器/偏好/API 契约草稿](../../packages/office-studio/tests/document-character-catalog.contract.test.js)、[Ribbon 草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.js)、[真实 Canvas 工作台浏览器草稿](../../packages/office-studio/tests/document-structured-workbench.browser.test.js)覆盖来源数组、全部序列、统一/混合肤色、19 locale、短行/RTL、存储预算/失败、偏好与文档隔离、连续插入、取消、懒加载重试/语言切换、virtual tail、主题、More、组合文字、Code / header Code / table cell、历史及公开保存重开。原 42px 草稿已改为实际 32px，目录点击保留 popup，自定义插入才关闭。草稿均未执行，合成 composition 事件不替代真实 Windows IME。
 
 本批属于目录模型、应用偏好、Vue 交互与命令边界，没有新增计算引擎、Worker/WASM 协议或内存 lease。目录加载/搜索/虚拟行计算使用同一权威 TypeScript 服务；统一验证阶段须以同一完整数据记录加载、搜索、滚动、长任务与内存，再据实测判断路径和阈值。没有前后基准，不声称已优化。完整 Docs / Sheets / Pro 范围与全部 65 功能组“未验收”状态保持。
 

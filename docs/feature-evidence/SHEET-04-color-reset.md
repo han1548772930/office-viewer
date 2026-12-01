@@ -4,7 +4,7 @@
 
 项目使用相同 command ID。工作台与 `FRange.setFontColor(null)`、`FRange.setBackground(null)` 在带 Studio 的情况下共用按工作簿隔离的命令、权限及历史。只修改选区内已有单元格，不因重置而新增空单元格。`CellStyle.fill` 和 `FontStyle.color` 可为 null；视图的 undefined 表示未覆盖，null 表示清除。显示层仍提供回退颜色；Facade 的 getBackground 保持返回显示色。旧快照中已有的白色保留为显式白色，不猜测它原先是用户指定还是旧默认值。
 
-`crates/office-writer/src/xlsx.rs` 的单元格样式将无填充映射到 none，显式白色保留为 solid；未指定字体色不写固定 RGB。未重建 WASM。待统一执行 `sheet-color-reset.contract.test.mjs`、writer 专项、浏览器操作及 XLSX 导出/重导入测试；真实 Excel 重开、主题色/tint 与局部富文本颜色仍未验收。
+`crates/office-writer/src/xlsx.rs` 的单元格样式将无填充映射到 none，显式白色保留为 solid；未指定字体色不写固定 RGB。未重建 WASM。待统一执行 `sheet-color-reset.contract.test.js`、writer 专项、浏览器操作及 XLSX 导出/重导入测试；真实 Excel 重开、主题色/tint 与局部富文本颜色仍未验收。
 
 2026-11-23：继续清点 Sheets Home 字体组第二行。以下来源均是上面的固定提交，参考根为 `E:\rust_test\univer`。本次只读复核、实现与测试编写分开记录，集中验证之前不标记产品能力已验收。
 
@@ -38,7 +38,7 @@
 
 快捷键来源：`packages/sheets-ui/src/controllers/shortcuts/style.shortcut.ts` 将粗体、斜体、下划线绑定为 Ctrl/Cmd+B、I、U，删除线是 Ctrl/Cmd+Shift+X；`utils.ts` 的 `whenSheetFocusedInlineFormat` 也允许上游行内编辑。本项目四个非编辑 Canvas 选区快捷键接入相同命令，并忽略 IME、Alt 和已处理事件。2026-11-25 编辑中的同组命令已按实际文字范围/typing 草稿分派，最终提交共享输入事务，见[富文本证据](SHEET-04-05-rich-text-font-editing.md)；真实键盘、焦点、输入法与全部上下文仍未验收。
 
-新增验证用例：`packages/office-studio/tests/sheet-font-color.contract.test.mjs` 共 24 组，覆盖 45 色、主题色、严格通道输入、颜色记忆、边框混合态、19 语言键、命令别名/参数、快捷键、范围转换、混合/重叠选区、筛除行、稀疏重置、model/view 保真、no-op、权限原子拒绝、Ribbon 布局、Facade/注册命令、撤销重做和快照重开。`sheet-font-color.browser.test.mjs` 共 19 组，覆盖 Canvas 保留、两阶段颜色、焦点、Enter/Escape、合成输入事件、滑块键盘/RGB/HSB、最近色/选区/重置、API 同步、历史和工作簿隔离、取消、保护、主题/RTL、grid overflow、嵌套边框及外部颜色命令期间的编辑草稿。全部仅已编写，尚未执行；合成 composition 事件不能代替真实输入法验收，快照重开不能代替 XLSX 导出和独立 Office 重开。
+新增验证用例：`packages/office-studio/tests/sheet-font-color.contract.test.js` 共 24 组，覆盖 45 色、主题色、严格通道输入、颜色记忆、边框混合态、19 语言键、命令别名/参数、快捷键、范围转换、混合/重叠选区、筛除行、稀疏重置、model/view 保真、no-op、权限原子拒绝、Ribbon 布局、Facade/注册命令、撤销重做和快照重开。`sheet-font-color.browser.test.js` 共 19 组，覆盖 Canvas 保留、两阶段颜色、焦点、Enter/Escape、合成输入事件、滑块键盘/RGB/HSB、最近色/选区/重置、API 同步、历史和工作簿隔离、取消、保护、主题/RTL、grid overflow、嵌套边框及外部颜色命令期间的编辑草稿。全部仅已编写，尚未执行；合成 composition 事件不能代替真实输入法验收，快照重开不能代替 XLSX 导出和独立 Office 重开。
 
 检查状态：2026-11-23 历史批仅做源码静态审阅及当时所改 tracked 文件的 `git diff --check`（退出码 0）；2026-11-25 续作没有复跑该检查或运行测试、类型检查、前端构建、Rust/WASM、浏览器。统一验证之前维持“待统一验证”；没有真实文件/浏览器结果和同数据集前后性能记录，不标记完整支持或性能达标。非重置大范围操作仍需落实 Worker/批量模型路径并完成基准，现有 UI 的直接选区门槛不能充当大范围功能完成证明。无 ID 的 standalone 工作簿沿用现有按名称判定的会话边界；重名匿名工作簿的身份隔离仍须由统一模型身份解决。
 
@@ -68,7 +68,7 @@
 
 重置不新增空白格；多选重叠去重、筛除行跳过、手动隐藏行保留、保护检查及内容历史仍走原入口。普通选区、Studio、Facade 和 standalone view 复用修正后的实现；编辑中的局部文字重置仍走原输入会话与运行格式路径。本批没有新增接口、UI、Worker/WASM 协议或根入口，这一行仍为 **7 个常驻根**，扩展、独立 overflow 和上下文根增量均为 **0**。
 
-[sheet-font-color.contract.test.mjs](../../packages/office-studio/tests/sheet-font-color.contract.test.mjs) 新增 2 条声明：默认/行列/目录引用颜色的 model/view 重置、重叠与稀疏目标、筛除及手动隐藏、no-op、原始值/公式缓存/运行扩展保留；以及 Facade 的两条历史、撤销重做、改变来源颜色后的快照重开。文件声明从 24 增为 **26**。[sheet-font-color.browser.test.mjs](../../packages/office-studio/tests/sheet-font-color.browser.test.mjs) 新增 1 条真实 Workbench 夹具草稿，从 19 增为 **20**，覆盖两种 Ribbon 重置、空白邻格、显式作者 null、运行/链接保留、历史、重开后的自动色状态、最近色与 Canvas 焦点。全部未运行。
+[sheet-font-color.contract.test.js](../../packages/office-studio/tests/sheet-font-color.contract.test.js) 新增 2 条声明：默认/行列/目录引用颜色的 model/view 重置、重叠与稀疏目标、筛除及手动隐藏、no-op、原始值/公式缓存/运行扩展保留；以及 Facade 的两条历史、撤销重做、改变来源颜色后的快照重开。文件声明从 24 增为 **26**。[sheet-font-color.browser.test.js](../../packages/office-studio/tests/sheet-font-color.browser.test.js) 新增 1 条真实 Workbench 夹具草稿，从 19 增为 **20**，覆盖两种 Ribbon 重置、空白邻格、显式作者 null、运行/链接保留、历史、重开后的自动色状态、最近色与 Canvas 焦点。全部未运行。
 
 本批沿用共享 Ribbon 与 `antdv-next` 颜色控件、Form 和主题 token，没有新增可替换控件。实际明暗主题、hover/focus、焦点恢复、Windows IME、Office 文件重开和大样本性能继续未验收；快照草稿不代替 XLSX/独立 Office 验证。静态检查结果另行记录，不提升功能验收状态。
 

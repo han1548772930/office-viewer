@@ -51,9 +51,9 @@ API 与工作台继续使用 `planSheetConditionalFormatsCommand`、`commitWorkb
 
 | 文件 | 本批新增 | 场景 |
 | --- | ---: | --- |
-| `sheet-conditional-formatting-commands.contract.test.mjs` | 4 | 无选区整表清除、非可视规则/旧范围权限状态、真实 API 历史与重开、受保护/非活动目标隔离 |
-| `sheet-ui-ribbon.contract.test.mjs` | 1 | 十项顺序、参数、grid 位置和清除状态 |
-| `sheet-format-painter.browser.test.mjs` | 2 | 七种新建意图取消不修改内容、部分清除/整表清除和两次撤销 |
+| `sheet-conditional-formatting-commands.contract.test.js` | 4 | 无选区整表清除、非可视规则/旧范围权限状态、真实 API 历史与重开、受保护/非活动目标隔离 |
+| `sheet-ui-ribbon.contract.test.js` | 1 | 十项顺序、参数、grid 位置和清除状态 |
+| `sheet-format-painter.browser.test.js` | 2 | 七种新建意图取消不修改内容、部分清除/整表清除和两次撤销 |
 
 既有快捷规则草稿已更新新增状态字段；既有管理面板浏览器入口改为先打开菜单，再选择管理。没有执行这些草稿，不以断言数量作为功能验收。
 
@@ -88,9 +88,9 @@ API 与工作台继续使用 `planSheetConditionalFormatsCommand`、`commitWorkb
 
 权限由既有 `planSheetConditionalFormatsCommand` / `assertSheetRangesEditable` 原子检查变化规则的旧/新全部范围：未变化的隐藏受保护规则允许保留，匹配规则的其他受保护范围会阻止整条清除，跨隐藏受保护规则改变优先级或同优先级次序会拒绝整个提交。2026-11-27 的基线保留先编辑草稿、应用时拒绝；2026-11-28 已补固定 `RuleList` 的权限展示策略：不可编辑规则隐藏，列表清除按全部匹配规则判断，保存、删除及排序在暂存前检查完整候选。该接线仍未运行验收，不能标记为完全等价。
 
-[conditional-formatting.contract.test.mjs](../../packages/office-studio/tests/conditional-formatting.contract.test.mjs) 新增四个未运行声明，覆盖末选区输入、交叠边界、多范围规则、空选区、共享翻译、整条批量清除、全局槽位及相等优先级/来源隔离。[sheet-conditional-formatting-commands.contract.test.mjs](../../packages/office-studio/tests/sheet-conditional-formatting-commands.contract.test.mjs) 新增三个未运行声明，使用真实 standalone 规划与 OfficeStudio 命令，覆盖隐藏规则保留、匹配规则全部旧范围权限、跨隐藏保护排序、一次历史、撤销/重做、值与缓存不变及内部快照重开。
+[conditional-formatting.contract.test.js](../../packages/office-studio/tests/conditional-formatting.contract.test.js) 新增四个未运行声明，覆盖末选区输入、交叠边界、多范围规则、空选区、共享翻译、整条批量清除、全局槽位及相等优先级/来源隔离。[sheet-conditional-formatting-commands.contract.test.js](../../packages/office-studio/tests/sheet-conditional-formatting-commands.contract.test.js) 新增三个未运行声明，使用真实 standalone 规划与 OfficeStudio 命令，覆盖隐藏规则保留、匹配规则全部旧范围权限、跨隐藏保护排序、一次历史、撤销/重做、值与缓存不变及内部快照重开。
 
-[sheet-format-painter.browser.test.mjs](../../packages/office-studio/tests/sheet-format-painter.browser.test.mjs) 扩展现有真实 fixture，新增范围样本和真实 `studio.setSelections` 接口；三个参数化声明展开为 10 个未运行场景，覆盖 classic/grid、实时选择与多选末项、空选区、明暗主题、取消焦点、完整列表编辑/清除、隐藏保护、可见邻项排序及撤销/重做/内部重开。该 fixture 选择 Canvas2D，不能作为 WebGPU 验证证据。
+[sheet-format-painter.browser.test.js](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) 扩展现有真实 fixture，新增范围样本和真实 `studio.setSelections` 接口；三个参数化声明展开为 10 个未运行场景，覆盖 classic/grid、实时选择与多选末项、空选区、明暗主题、取消焦点、完整列表编辑/清除、隐藏保护、可见邻项排序及撤销/重做/内部重开。该 fixture 选择 Canvas2D，不能作为 WebGPU 验证证据。
 
 本批只增加轻量规则列表状态及既有事务的调用，不新增领域模型、公开 Facade、内容历史或 Worker/WASM 协议。新增可替换控件均使用 `antdv-next`，样式使用既有主题 token；没有运行主题、焦点、输入法或文件样本。2026-11-28 拖动排序、范围预览、权限展示及外部草稿失效政策已继续落盘，详见下一节；完整 Office 往返、Windows IME、WebGPU 与大样本性能仍未验收。所有运行验证继续后置，静态检查不代表这些行为已经验收。
 
@@ -120,10 +120,10 @@ standalone 继续使用同一 planner、View/Edit 权限和原模型更新事件
 
 | 草稿 | 本批新增声明 / 顶层计划 | 覆盖内容 |
 | --- | ---: | --- |
-| [host contract](../../packages/office-studio/tests/sheet-conditional-formatting-host.contract.test.mjs) | 13 / 13 | 权威规则、一次事务/no-op、失活/内容/历史/同 ID 替换、取消重试、事件重入、权限/预览、旧回调隔离及精确 standalone 回传 |
-| [commands contract](../../packages/office-studio/tests/sheet-conditional-formatting-commands.contract.test.mjs) | 6 / 6 | 新上下文参数、旧/新全部 View/Edit、阶段性权限撤销、候选/mutator/prepareView 身份与用户/历史变化、非活动目标隔离；另扩展既有参数合法性声明 |
-| [Canvas preview contract](../../packages/office-studio/tests/rendering/spreadsheet-conditional-preview.contract.test.mjs) | 5 / 5 | 多范围、真实选择/填充柄不变、冻结无内部接缝、缩放/主题、隐藏/离屏/取消及有界可视轮廓 |
-| [browser](../../packages/office-studio/tests/sheet-format-painter.browser.test.mjs) | 7 / 22 | classic/grid 的远端受保护范围、拖动/外部 drop、组合输入、hover/focus/编辑与初始预览、历史/同 ID 重开、事件重入及回焦；纠正旧隐藏行、禁用排序和外部失效预期 |
+| [host contract](../../packages/office-studio/tests/sheet-conditional-formatting-host.contract.test.js) | 13 / 13 | 权威规则、一次事务/no-op、失活/内容/历史/同 ID 替换、取消重试、事件重入、权限/预览、旧回调隔离及精确 standalone 回传 |
+| [commands contract](../../packages/office-studio/tests/sheet-conditional-formatting-commands.contract.test.js) | 6 / 6 | 新上下文参数、旧/新全部 View/Edit、阶段性权限撤销、候选/mutator/prepareView 身份与用户/历史变化、非活动目标隔离；另扩展既有参数合法性声明 |
+| [Canvas preview contract](../../packages/office-studio/tests/rendering/spreadsheet-conditional-preview.contract.test.js) | 5 / 5 | 多范围、真实选择/填充柄不变、冻结无内部接缝、缩放/主题、隐藏/离屏/取消及有界可视轮廓 |
+| [browser](../../packages/office-studio/tests/sheet-format-painter.browser.test.js) | 7 / 22 | classic/grid 的远端受保护范围、拖动/外部 drop、组合输入、hover/focus/编辑与初始预览、历史/同 ID 重开、事件重入及回焦；纠正旧隐藏行、禁用排序和外部失效预期 |
 
 本批新增合计 31 个声明、46 个顶层计划，内部参数循环不冒充独立注册测试；所有草稿均未运行。浏览器 fixture 观察真实组件 props 接线，未增加产品测试专用 API；该 fixture 默认 Canvas2D。合成 composition 事件不能验收 Windows 原生输入法，场景合同也不能验收 WebGPU、Office 或性能。完整条件计算/优先级/复杂来源、Office 导出独立重开、两后端、真实大样本及输入/主题/动画回焦仍保留未验收。
 

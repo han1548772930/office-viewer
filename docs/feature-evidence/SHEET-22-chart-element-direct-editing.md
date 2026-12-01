@@ -122,11 +122,11 @@ Microsoft Office 的公开元素选择／格式编辑行为是产品语义参照
 
 | 文件 | 声明数 | 意图 |
 | --- | ---: | --- |
-| [chart-element-interaction.contract.test.mjs](../../packages/office-studio/tests/chart-element-interaction.contract.test.mjs) | 8 | field／name／rename／最高 named layer、歧义拒绝、日期空槽、Scatter／Bubble 过滤、metadata 校验、旋转 clip、横向／次轴、Radar／Pareto 边界、legend mask／route |
-| [chart-element-edit.contract.test.mjs](../../packages/office-studio/tests/chart-element-edit.contract.test.mjs) | 7 | scope controls／不泄漏其他 draft、point reset／siblings、name selector、普通／Pie label、series reset 保数据／身份、Delete |
-| [chart-element-editing.contract.test.mjs](../../packages/office-studio/tests/chart-element-editing.contract.test.mjs) | 7 | 真实 FChart 命令／history／save／reopen／no-op、外部 revision、同 ID 新 owner、busy／权限、Delete／focus、promote／canonical More、真实提交后 late completion |
-| [echarts-element-interaction.contract.test.mjs](../../packages/office-studio/tests/echarts-element-interaction.contract.test.mjs) | 4 | 真实 ECharts SVG SSR model／view／ZRender：轴／标题、native raw point／attached label、graphic group clip／隐藏、scroll legend 重测量；不代替 Canvas 浏览器验收 |
-| [chart-element-direct-editing.browser.test.mjs](../../packages/office-studio/tests/chart-element-direct-editing.browser.test.mjs) | 8 | 完整 ExcelWorkbench＋Canvas2D：实际命中／Ant输入、轴／点／Shift／reset／labels／Pie、view legend／dblclick、canonical Drawer More、IME／只读、zoom／theme／font event／scroll／busy／切表／新 owner |
+| [chart-element-interaction.contract.test.js](../../packages/office-studio/tests/chart-element-interaction.contract.test.js) | 8 | field／name／rename／最高 named layer、歧义拒绝、日期空槽、Scatter／Bubble 过滤、metadata 校验、旋转 clip、横向／次轴、Radar／Pareto 边界、legend mask／route |
+| [chart-element-edit.contract.test.js](../../packages/office-studio/tests/chart-element-edit.contract.test.js) | 7 | scope controls／不泄漏其他 draft、point reset／siblings、name selector、普通／Pie label、series reset 保数据／身份、Delete |
+| [chart-element-editing.contract.test.js](../../packages/office-studio/tests/chart-element-editing.contract.test.js) | 7 | 真实 FChart 命令／history／save／reopen／no-op、外部 revision、同 ID 新 owner、busy／权限、Delete／focus、promote／canonical More、真实提交后 late completion |
+| [echarts-element-interaction.contract.test.js](../../packages/office-studio/tests/echarts-element-interaction.contract.test.js) | 4 | 真实 ECharts SVG SSR model／view／ZRender：轴／标题、native raw point／attached label、graphic group clip／隐藏、scroll legend 重测量；不代替 Canvas 浏览器验收 |
+| [chart-element-direct-editing.browser.test.js](../../packages/office-studio/tests/chart-element-direct-editing.browser.test.js) | 8 | 完整 ExcelWorkbench＋Canvas2D：实际命中／Ant输入、轴／点／Shift／reset／labels／Pie、view legend／dblclick、canonical Drawer More、IME／只读、zoom／theme／font event／scroll／busy／切表／新 owner |
 
 浏览器草稿字体失效场景派发实际订阅的 FontFaceSet `loadingdone` 事件，仅验证退休机制，不证明真实字体加载、CJK／RTL shaping 或字形几何已验收。内部 JSON save／reopen 草稿不代替 XLSX／DOCX／Office 样本重开。本文没有浏览器截图、真实文件或性能测量结果。
 

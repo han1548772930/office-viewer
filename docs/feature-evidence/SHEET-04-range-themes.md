@@ -68,9 +68,9 @@
 
 | 文件 | 静态场景数 | 计划覆盖 |
 | --- | ---: | --- |
-| [sheet-range-theme.contract.test.mjs](../../packages/office-studio/tests/sheet-range-theme.contract.test.mjs) | 33（25 纯契约 + 8 Facade） | 目录/九区段/空 mask、稀疏继承、隐藏条纹/footer、重叠、blocker、原子导入、轴/工作表复制、权限、重入、历史和内部重开。 |
-| [sheet-range-theme-host.contract.test.mjs](../../packages/office-studio/tests/sheet-range-theme-host.contract.test.mjs) | 7 | 独立工作台一次发布、陈旧内容、切宿主/迟到关闭、不完整规则权限、dangling 移除与准备/发布重入。 |
-| [sheet-range-theme.browser.test.mjs](../../packages/office-studio/tests/sheet-range-theme.browser.test.mjs) + [fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 6 | 真实 Ribbon/Ant Modal/Canvas、内置/自定义、历史和内部重开、子范围移除、保护/陈旧目标、grid/暗色/Input 与 Escape。 |
+| [sheet-range-theme.contract.test.js](../../packages/office-studio/tests/sheet-range-theme.contract.test.js) | 33（25 纯契约 + 8 Facade） | 目录/九区段/空 mask、稀疏继承、隐藏条纹/footer、重叠、blocker、原子导入、轴/工作表复制、权限、重入、历史和内部重开。 |
+| [sheet-range-theme-host.contract.test.js](../../packages/office-studio/tests/sheet-range-theme-host.contract.test.js) | 7 | 独立工作台一次发布、陈旧内容、切宿主/迟到关闭、不完整规则权限、dangling 移除与准备/发布重入。 |
+| [sheet-range-theme.browser.test.js](../../packages/office-studio/tests/sheet-range-theme.browser.test.js) + [fixture](../../packages/office-studio/tests/fixtures/sheet-range-theme.html) | 6 | 真实 Ribbon/Ant Modal/Canvas、内置/自定义、历史和内部重开、子范围移除、保护/陈旧目标、grid/暗色/Input 与 Escape。 |
 
 基础批合计 **46 个未运行草稿**。静态阅读和链接/计数核对不提供测试通过结论；浏览器/真实中文 IME、两渲染后端、Office 样本、权限组合、完整保存及性能均保持未验收。全部 Sheets / Docs / Pro 范围保留，服务与文件协议增量见[后端需求](../BACKEND_REQUIREMENTS.md)。
 
@@ -95,7 +95,7 @@
 
 [SheetRangeThemeDialog.vue](../../packages/office-studio/src/components/spreadsheet/SheetRangeThemeDialog.vue) 改为 `:after-close="() => emit('closed')"`。关闭链为 Modal 真实回调 → Dialog closed → ExcelWorkbench afterRangeThemeClose → 原 hook 当前宿主检查 → Canvas focus；本批没有重写焦点或生命周期实现。
 
-本次五文件为 ExcelWorkbench.vue、SheetRangeThemeDialog.vue、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)、[原范围主题浏览器草稿](../../packages/office-studio/tests/sheet-range-theme.browser.test.mjs)和本页。生产增量 +6/-2，未新增模型、公共 API、命令 ID、内容历史源或 Worker/WASM 协议。该变更属于 Vue 主线程 UI 能力与回调适配；领域计算及原同步事务沿用原实现。
+本次五文件为 ExcelWorkbench.vue、SheetRangeThemeDialog.vue、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原范围主题浏览器草稿](../../packages/office-studio/tests/sheet-range-theme.browser.test.js)和本页。生产增量 +6/-2，未新增模型、公共 API、命令 ID、内容历史源或 Worker/WASM 协议。该变更属于 Vue 主线程 UI 能力与回调适配；领域计算及原同步事务沿用原实现。
 
 合同新增 1 声明，检查可选范围主题能力、禁用 invocation、原位置与保护根状态独立。浏览器新增 1 声明，在原 fixture 内覆盖 cell/formula × classic/grid 四个输入样本：普通输入和合成组字、明转暗时禁用真实控件并拒绝三个迟到 execute；Esc 后可正常打开，等待期间拒绝 set 重入，取消后检查 Canvas focus、A1 选区、模型与历史不变。循环样本不另计声明。当前 Ribbon **32 声明/32 计划**；范围主题浏览器 **7/7**，加基础纯契约/Facade 33 和宿主 7，本页范围主题草稿合计 **47**；全部运行 0。
 

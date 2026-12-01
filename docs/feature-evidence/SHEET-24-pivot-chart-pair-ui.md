@@ -56,11 +56,11 @@
 | --- | --- |
 | [pivot-chart-panel-state.ts](../../packages/office-studio/src/features/pivot/services/pivot-chart-panel-state.ts) | 创建 mode/目标草稿、默认位置、reread 保留、options/error helper、controls 单一存储与 prospective preview anchor |
 | [PivotChartPanel.vue](../../packages/office-studio/src/components/spreadsheet/PivotChartPanel.vue) | 全 Ant 创建选项、目标输入、advisory 错误、两个显示 Switch、一次创建/配置与 owner/IME guard |
-| [配对 UI 合同草稿](../../packages/office-studio/tests/pivot-chart-pair-ui.contract.test.mjs) | 默认/metadata、真实单次创建与 linked 身份、权限/占用/完整输出回滚、预览不写入、controls/no-op/history/JSON |
-| [配对 UI 浏览器草稿](../../packages/office-studio/tests/pivot-chart-pair-ui.browser.test.mjs) | classic/grid 真 Ribbon、mode 切换、目标错误/权限、pending 拒绝、两种所有权 controls、真实内容/history/JSON、theme/composition/focus |
+| [配对 UI 合同草稿](../../packages/office-studio/tests/pivot-chart-pair-ui.contract.test.js) | 默认/metadata、真实单次创建与 linked 身份、权限/占用/完整输出回滚、预览不写入、controls/no-op/history/JSON |
+| [配对 UI 浏览器草稿](../../packages/office-studio/tests/pivot-chart-pair-ui.browser.test.js) | classic/grid 真 Ribbon、mode 切换、目标错误/权限、pending 拒绝、两种所有权 controls、真实内容/history/JSON、theme/composition/focus |
 | 本证据 | 来源、入口分类、接口、计数、差异与未验收项 |
 
-复用既有 [数值 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-ui-fixture.mjs) 与 [真实工作台 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html)，未新增或改动这两个 fixture，不重计为本批文件或草稿。gate 释放后调用原真实 Facade；新的第三参数由已有 `...args` 透传。
+复用既有 [数值 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-ui-fixture.js) 与 [真实工作台 fixture](../../packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html)，未新增或改动这两个 fixture，不重计为本批文件或草稿。gate 释放后调用原真实 Facade；新的第三参数由已有 `...args` 透传。
 
 本批内部接口新增 `PivotChartCreationMode` / `PIVOT_CHART_CREATION_MODES` / `PivotChartCreationDraft`；`PivotChartDraft` 与 open input 新 createMode/pivotTableSheetId/pivotTableAddress，draft 新 controls accessor；新增 `pivotChartCreateOptions` / `pivotChartCreateOptionsError` / `setPivotChartDraftControls`；`pivotChartPreviewConfig` 新第五参数 `pairedTable`。底层 insert options 与 controls domain/Facade 由主任务实现，此处仅消费。
 

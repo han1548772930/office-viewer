@@ -14,8 +14,8 @@
 
 - [document-settings.ts](../../packages/office-studio/src/features/document/services/document-settings.ts) 增加纯函数 `documentPageOrientation`：显式且合法的 `portrait` / `landscape` 优先；否则按实际纸张宽高确定，正方形默认纵向。它不修改模型，不生成作者元数据。页面设置候选、旧内容宽和有效节几何明确允许缺省元数据，沿用传统模式默认和现代节方向的既有默认。
 - [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 在任何候选发布及标题、纸张、缩放、方向读回前归一化输入；初挂载、同文档模型替换和 API 输入状态同步使用同一个方向解析函数。没有用空方向或固定方向掩盖真实几何，也不改变元数据的可选契约。
-- [document-settings.contract.test.mjs](../../packages/office-studio/tests/document-settings.contract.test.mjs) 新增七组方向场景和一个缺省元数据的有效布局／页面设置场景，检查横向、纵向、正方形、显式覆盖、未知值、源模型不变及未主动添加 `documentFlavor`。
-- [document-toolbar.browser.test.mjs](../../packages/office-studio/tests/document-toolbar.browser.test.mjs) 新增两个真实 Workbench 草稿：缺省元数据的首次挂载、同 ID 更新和显式方向读回；页面设置成功后继续编辑、撤销和重做。使用既有 Canvas、Ant 配置及父层历史夹具，不代表已经覆盖生产 Facade 历史或真实 Office 文件。
+- [document-settings.contract.test.js](../../packages/office-studio/tests/document-settings.contract.test.js) 新增七组方向场景和一个缺省元数据的有效布局／页面设置场景，检查横向、纵向、正方形、显式覆盖、未知值、源模型不变及未主动添加 `documentFlavor`。
+- [document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 新增两个真实 Workbench 草稿：缺省元数据的首次挂载、同 ID 更新和显式方向读回；页面设置成功后继续编辑、撤销和重做。使用既有 Canvas、Ant 配置及父层历史夹具，不代表已经覆盖生产 Facade 历史或真实 Office 文件。
 
 ## 页眉页脚 desktop / mobile 来源续核
 
@@ -29,7 +29,7 @@
 
 [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 现将 owner 绑定到存在的 Facade 和当前历史 generation，不要求预先存在输入会话；打开 story 可正常建立首个会话。执行时原有 source、revision、history、input generation、已存在输入会话的 valid 检查、权限及文档模式判断全部保留；这不是放开陈旧／无效会话写入。
 
-[document-story-input.browser.test.mjs](../../packages/office-studio/tests/document-story-input.browser.test.mjs) 新增一处 `test.each`，展开 classic / grid **2 个计划案例**：明确初始输入会话不存在，执行真实 Studio 打开命令创建 story 会话；通过固定 desktop operation 隐藏再显示上下文 Ribbon 时保留 story 和输入，最终关闭恢复正文且无内容／历史变化。[document-header-footer-ribbon.contract.test.mjs](../../packages/office-studio/tests/document-header-footer-ribbon.contract.test.mjs) 同步既有断言到已在 HEAD 接入的公开关闭命令 `doc.command.close-header-footer`，不是新增功能或测试案例。
+[document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) 新增一处 `test.each`，展开 classic / grid **2 个计划案例**：明确初始输入会话不存在，执行真实 Studio 打开命令创建 story 会话；通过固定 desktop operation 隐藏再显示上下文 Ribbon 时保留 story 和输入，最终关闭恢复正文且无内容／历史变化。[document-header-footer-ribbon.contract.test.js](../../packages/office-studio/tests/document-header-footer-ribbon.contract.test.js) 同步既有断言到已在 HEAD 接入的公开关闭命令 `doc.command.close-header-footer`，不是新增功能或测试案例。
 
 ## 验证边界
 

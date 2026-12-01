@@ -38,9 +38,9 @@ Microsoft [Format an Excel table](https://support.microsoft.com/en-us/excel/form
 
 遇到跨列带merge，[确认owner](../../packages/office-studio/src/components/spreadsheet/use-sheet-table-design-confirmation.ts)保留同一设计input、owner与草稿签名，Ant既有确认Modal要求真实拆分；取消只关确认保留设置草稿，确认同一命令重试dismantlePartialMerges=true。确认期间设置控件禁用，结束组合输入前不提交；hostOpen/内容/选区/用户/历史或草稿变化使旧请求拒绝。Modal关闭沿antdv-next默认焦点恢复，实际IME/焦点/主题交互尚未跑浏览器。
 
-[23条设计契约草稿](../../packages/office-studio/tests/sheet-table-design.contract.test.mjs)覆盖严格组合DTO、首次空totals、真实列带插删/tail/外列、关开记住聚合、headerless最小物理行、最终header/filter/calculated边界、8种SUBTOTAL/custom/标签、column缺省/null与首末列主题语义、单格CSE cache/隐藏恢复/显式false/undo、数组扩展与typed/rich/direct作者源拒绝保原、中间计算列改最终totals后才验证、native样式保护、partial merge确认、dirty列/转义、选区clamp、Facade一次history/保存重开、尾部权限/STOP、BeforeCommand冻结及真实structure事件。
+[23条设计契约草稿](../../packages/office-studio/tests/sheet-table-design.contract.test.js)覆盖严格组合DTO、首次空totals、真实列带插删/tail/外列、关开记住聚合、headerless最小物理行、最终header/filter/calculated边界、8种SUBTOTAL/custom/标签、column缺省/null与首末列主题语义、单格CSE cache/隐藏恢复/显式false/undo、数组扩展与typed/rich/direct作者源拒绝保原、中间计算列改最终totals后才验证、native样式保护、partial merge确认、dirty列/转义、选区clamp、Facade一次history/保存重开、尾部权限/STOP、BeforeCommand冻结及真实structure事件。
 
-[浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)新增3条：totals+聚合+样式开关真实尾部移动与一次undo，merge取消保草稿/确认一次提交，实际单格CSE及hide/show恢复。另主线[共享行契约](../../packages/office-studio/tests/table-row-shared-structure.contract.test.mjs)的2条owned-finalizer草稿及[3条Rust真实ZIP声明](../../crates/office-parser/src/sheet_calculated_array_roundtrip_tests.rs)分别核对最终DV/引用顺序/throw保原和双原生CSE来源，不能与本地23条混为已运行证据。
+[浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)新增3条：totals+聚合+样式开关真实尾部移动与一次undo，merge取消保草稿/确认一次提交，实际单格CSE及hide/show恢复。另主线[共享行契约](../../packages/office-studio/tests/table-row-shared-structure.contract.test.js)的2条owned-finalizer草稿及[3条Rust真实ZIP声明](../../crates/office-parser/src/sheet_calculated_array_roundtrip_tests.rs)分别核对最终DV/引用顺序/throw保原和双原生CSE来源，不能与本地23条混为已运行证据。
 
 静态检查14段脚本、3份Vue模板、815处相对引用，语法/路径错误0、行尾空白0；23设计契约/3浏览器声明计数，node --check及相关diff空白检查通过。测试、类型、前端构建、Rust/WASM、dev、浏览器、Office与基准均未运行，全部能力仍未验收。
 

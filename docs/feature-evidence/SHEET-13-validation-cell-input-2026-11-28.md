@@ -53,13 +53,13 @@
 
 | 草稿 | 可审阅的真实断言 | 状态 |
 | --- | --- | --- |
-| [sheet-validation-input.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-input.contract.test.mjs) | serial 0/59/60/61、1904、隐藏时间/小数秒、数值纠正/duration、完整标签/CSV、STOP、merge/源权限、reader、一次历史/内部重开及准备阶段撤权 | 未运行 |
-| [sheet-validation-cell-host.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-cell-host.contract.test.mjs) | authority、原输入取消/结束、多选重建会话、旧回调、冲突/失活、观察者重入、standalone 精确 echo | 未运行 |
-| [spreadsheet-validation-cells.contract.test.mjs](../../packages/office-studio/tests/rendering/spreadsheet-validation-cells.contract.test.mjs) | CSV/颜色/主题/装饰、有界可见命令、合并冻结/缩放/隐藏、内容 View 掩码、选区/fill handle | 未运行 |
-| [sheet-data-validation-commands.contract.test.mjs](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.mjs) | 新规则/替换/移除/局部分类清除、原/新范围 View/Edit、冻结 DTO/getter、陈旧 guard、未改导入公式、取消/撤权、隔离历史/内部重开 | 未运行 |
-| [sheet-data-validation-host.contract.test.mjs](../../packages/office-studio/tests/sheet-data-validation-host.contract.test.mjs) | 可见列表、完整范围权限、清除全部条件、同 owner 连续编辑、取消、Canvas 取区、失活/外部替换/观察者重入及引用预览权限 | 未运行 |
-| [sheet-validation-panel-state.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-panel-state.contract.test.mjs)、[sheet-validation-panel-ui.contract.test.mjs](../../packages/office-studio/tests/sheet-validation-panel-ui.contract.test.mjs) | 区域/类型规则、CSV item 身份与颜色重排、保留原字节/空位、showTime/锚点和拒绝空列表；旧源字符串 UI 断言改为规则行为 | 未运行 |
-| [sheet-validation-cell.browser.test.mjs](../../packages/office-studio/tests/sheet-validation-cell.browser.test.mjs) / [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html) | classic/grid 的真实 Studio/Canvas/Ant 日期、时间、列表及面板输入；搜索/顺序/颜色、STOP/取消、权限、历史/重入、合成 composition、冻结缩放/主题/回焦 | 未运行 |
+| [sheet-validation-input.contract.test.js](../../packages/office-studio/tests/sheet-validation-input.contract.test.js) | serial 0/59/60/61、1904、隐藏时间/小数秒、数值纠正/duration、完整标签/CSV、STOP、merge/源权限、reader、一次历史/内部重开及准备阶段撤权 | 未运行 |
+| [sheet-validation-cell-host.contract.test.js](../../packages/office-studio/tests/sheet-validation-cell-host.contract.test.js) | authority、原输入取消/结束、多选重建会话、旧回调、冲突/失活、观察者重入、standalone 精确 echo | 未运行 |
+| [spreadsheet-validation-cells.contract.test.js](../../packages/office-studio/tests/rendering/spreadsheet-validation-cells.contract.test.js) | CSV/颜色/主题/装饰、有界可见命令、合并冻结/缩放/隐藏、内容 View 掩码、选区/fill handle | 未运行 |
+| [sheet-data-validation-commands.contract.test.js](../../packages/office-studio/tests/sheet-data-validation-commands.contract.test.js) | 新规则/替换/移除/局部分类清除、原/新范围 View/Edit、冻结 DTO/getter、陈旧 guard、未改导入公式、取消/撤权、隔离历史/内部重开 | 未运行 |
+| [sheet-data-validation-host.contract.test.js](../../packages/office-studio/tests/sheet-data-validation-host.contract.test.js) | 可见列表、完整范围权限、清除全部条件、同 owner 连续编辑、取消、Canvas 取区、失活/外部替换/观察者重入及引用预览权限 | 未运行 |
+| [sheet-validation-panel-state.contract.test.js](../../packages/office-studio/tests/sheet-validation-panel-state.contract.test.js)、[sheet-validation-panel-ui.contract.test.js](../../packages/office-studio/tests/sheet-validation-panel-ui.contract.test.js) | 区域/类型规则、CSV item 身份与颜色重排、保留原字节/空位、showTime/锚点和拒绝空列表；旧源字符串 UI 断言改为规则行为 | 未运行 |
+| [sheet-validation-cell.browser.test.js](../../packages/office-studio/tests/sheet-validation-cell.browser.test.js) / [fixture](../../packages/office-studio/tests/fixtures/sheet-validation-cell.html) | classic/grid 的真实 Studio/Canvas/Ant 日期、时间、列表及面板输入；搜索/顺序/颜色、STOP/取消、权限、历史/重入、合成 composition、冻结缩放/主题/回焦 | 未运行 |
 
 首批已执行静态检查：28 个生产/草稿/夹具文件、28 段脚本语法、5 个 Vue 模板、5 段样式、354 个本地引用和 9 次 Node 语法解析；8 份测试草稿包含 99 个声明、163 个计划场景，均未运行。19 locales × 23 keys 与既有 locale 集合一致；5 份专项文档的 98 个本地链接（其中固定上游来源 26 个）及真实文件名大小写核对通过。这些数字仅代表首批；续接为 47 文件和 15 草稿，详细静态结果与 181 声明/306 计划场景见 [新批记录](SHEET-13-checkbox-feedback-dropdown-2026-11-28.md)。固定来源的文件名是 `ListDropDown.tsx`，已纠正旧记录的大小写。限定 `git -c core.whitespace=cr-at-eol diff --check` 首批通过；此前强制关闭 autocrlf 的检查把 CRLF 错报为尾随空白，未据此改写换行。
 

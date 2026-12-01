@@ -30,7 +30,7 @@ The reference exposes `COPY`, `SERIES`, `ONLY_FORMAT`, and `NO_FORMAT` in `packa
 
 ## Historical verification — 2026-11-21 only
 
-- `pnpm.cmd exec vitest run packages/office-studio/tests/sheet-fill.contract.test.mjs`: 11 tests passed.
+- `pnpm.cmd exec vitest run packages/office-studio/tests/sheet-fill.contract.test.js`: 11 tests passed.
 - `pnpm.cmd --filter @office-studio/office-studio check:types`: passed.
 - `git diff --check` on changed implementation and test files: passed.
 
@@ -38,10 +38,10 @@ These historical results apply to the earlier implementation only. They do not v
 
 ## 2026-11-25 verification drafts — none executed
 
-- `tests/sheet-auto-fill-model.contract.test.mjs`: independent lanes, numeric/geometric/reverse series, Chinese/text/name families, formula/rich-text translation, format contracts, filter/manual/outline hiding, shrink clear, merge rejection, validation, permissions and budget; partial/backward CF/DV tiles in both axes preserve per-cell formulas.
-- `tests/sheet-auto-fill-api.contract.test.mjs`: Facade/Enum/canonical command results, four-mode amendment and undo/redo, snapshots, cancellation/reentry, stale revisions/receipts, initially unchanged fill and equivalent switches.
-- `tests/sheet-auto-fill-ui.contract.test.mjs`: prepared publication, current selection/options, shortcuts, equivalent switches without a second content callback, standalone host and preparation/reentry failures.
-- `tests/sheet-auto-fill.browser.test.mjs` plus the updated selection-input fixture/browser draft: gesture, options, shortcuts, shrink, frozen positioning, theme and focus behavior. `sheet-fill.contract.test.mjs` now checks the shared planner behavior.
+- `tests/sheet-auto-fill-model.contract.test.js`: independent lanes, numeric/geometric/reverse series, Chinese/text/name families, formula/rich-text translation, format contracts, filter/manual/outline hiding, shrink clear, merge rejection, validation, permissions and budget; partial/backward CF/DV tiles in both axes preserve per-cell formulas.
+- `tests/sheet-auto-fill-api.contract.test.js`: Facade/Enum/canonical command results, four-mode amendment and undo/redo, snapshots, cancellation/reentry, stale revisions/receipts, initially unchanged fill and equivalent switches.
+- `tests/sheet-auto-fill-ui.contract.test.js`: prepared publication, current selection/options, shortcuts, equivalent switches without a second content callback, standalone host and preparation/reentry failures.
+- `tests/sheet-auto-fill.browser.test.js` plus the updated selection-input fixture/browser draft: gesture, options, shortcuts, shrink, frozen positioning, theme and focus behavior. `sheet-fill.contract.test.js` now checks the shared planner behavior.
 
 Per the user's deferred verification instruction, no tests, type checks, builds, Cargo/WASM, dev server, browser or benchmark were run. SHEET-02 remains **未验收**, with the gaps above preserved.
 
@@ -61,8 +61,8 @@ Per the user's deferred verification instruction, no tests, type checks, builds,
 
 ### 新草稿与边界
 
-- `tests/sheet-fill-gesture.contract.test.mjs`：选区快照隔离、提交 revision 确认、未结束/替换输入会话、相同工作表重入导航、活动拖拽失效。
-- `tests/rendering/spreadsheet-editor-layout.test.mjs`：方块内外两半、不同缩放、合并源范围、冻结裁剪、离屏和非有限坐标。
-- `tests/sheet-selection-input.browser.test.mjs`：同 pointer 提交/拖填、单击不填、公式引用、撤销/重做/内部快照重开、验证/命令取消/组合输入阻止填充、观察者重入、Escape 和后续选区改变。
+- `tests/sheet-fill-gesture.contract.test.js`：选区快照隔离、提交 revision 确认、未结束/替换输入会话、相同工作表重入导航、活动拖拽失效。
+- `tests/rendering/spreadsheet-editor-layout.test.js`：方块内外两半、不同缩放、合并源范围、冻结裁剪、离屏和非有限坐标。
+- `tests/sheet-selection-input.browser.test.js`：同 pointer 提交/拖填、单击不填、公式引用、撤销/重做/内部快照重开、验证/命令取消/组合输入阻止填充、观察者重入、Escape 和后续选区改变。
 
 按用户要求后置统一验证，本轮仅落盘及静态回读，**未启动 dev/浏览器，未执行测试、类型检查、构建、Rust/WASM 或基准**。前一节列出的 2026-11-21 历史验证不覆盖本轮修改。真实 Windows 输入法、边缘自动滚动、冻结/合并后的填充模型保真、明暗主题与焦点恢复、Office 写出/独立重开仍为未验收；当时保留的其他序列家族和填充后选项菜单缺口已在 2026-11-25 补代码，当前边界以上面的更新为准，仍未验收。

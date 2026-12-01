@@ -74,7 +74,7 @@
 
 | 文件 | 本轮真实断言 | 执行状态 |
 | --- | --- | --- |
-| [sheet-quick-validation.contract.test.mjs](../../packages/office-studio/tests/sheet-quick-validation.contract.test.mjs) | 快捷默认值与显示时间；含逗号、引号和换行的 list 写入 B2 / B4；B3 无规则；候选完整；错误子项拒绝且快照不变；正确单项可编辑；单次规则历史、内容 undo/redo、原生重开 | 未运行 |
+| [sheet-quick-validation.contract.test.js](../../packages/office-studio/tests/sheet-quick-validation.contract.test.js) | 快捷默认值与显示时间；含逗号、引号和换行的 list 写入 B2 / B4；B3 无规则；候选完整；错误子项拒绝且快照不变；正确单项可编辑；单次规则历史、内容 undo/redo、原生重开 | 未运行 |
 | [sheet-quick-validation.spec.ts](../../tests/browser/sheet-quick-validation.spec.ts) | 3 个真实 Ribbon 下拉预设；全部不连续 A1 / A4；一个规则、一次历史；规则面板真实输入编辑保留逗号/引号；日期及日期和时间规则；undo/redo 和原生重开 | 未运行 |
 
 [sheet-toolbar.playwright.config.ts](../../tests/browser/sheet-toolbar.playwright.config.ts) 已将新增浏览器草稿纳入 testMatch，配置变更由主任务持有。
@@ -91,7 +91,7 @@
 
 依据本地 [Button API](../llm.md) 的 `styles` 语义样式及安装版 [Button.js](../../node_modules/antdv-next/dist/button/Button.js)，`styles.root` 合并到真实按钮的 inline style；[buttonHelper.js](../../node_modules/antdv-next/dist/button/buttonHelper.js) 保留候选列表 VNode，没有额外内容包装。背景仍由现有主题 token 和库 hover/disabled 状态处理。该改动属于 Vue/antdv-next 展示层，不涉及计算或跨 Worker/WASM 协议。
 
-边框和数字格式仅复查真实 Ribbon 调用、居中布局与打开/禁用监听，未增加生产修改。[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.mjs) 的预设内边距、行间距和 hover 前后真实边界断言由主线持有。SFC、脚本、样式语法、专项链接和限定空白检查已通过；草稿未运行，箭头中心、命中范围、焦点、主题切换和实际尺寸继续未验收。
+边框和数字格式仅复查真实 Ribbon 调用、居中布局与打开/禁用监听，未增加生产修改。[既有 popup 布局草稿](../../packages/office-studio/tests/sheet-ribbon-popup-layout.browser.test.js) 的预设内边距、行间距和 hover 前后真实边界断言由主线持有。SFC、脚本、样式语法、专项链接和限定空白检查已通过；草稿未运行，箭头中心、命中范围、焦点、主题切换和实际尺寸继续未验收。
 
 ## 保留缺口
 

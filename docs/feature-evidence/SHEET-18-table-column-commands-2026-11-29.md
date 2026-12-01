@@ -31,7 +31,7 @@
 
 ## 草稿与检查
 
-新[API/计划契约](../../packages/office-studio/tests/sheet-table-columns.contract.test.mjs)12个声明：公共参数、prepend/interior/append、多列ID/原生ID、尾部与轴属性、筛选/排序列身份、无头、最后一列、部分合并确认、Office溢出、尾部/跨表依赖权限、一次历史/撤销重做/内部重开、普通/结构化引用、过期及BeforeCommand篡改拒绝，以及自动计算后的持久筛选缓存。
+新[API/计划契约](../../packages/office-studio/tests/sheet-table-columns.contract.test.js)12个声明：公共参数、prepend/interior/append、多列ID/原生ID、尾部与轴属性、筛选/排序列身份、无头、最后一列、部分合并确认、Office溢出、尾部/跨表依赖权限、一次历史/撤销重做/内部重开、普通/结构化引用、过期及BeforeCommand篡改拒绝，以及自动计算后的持久筛选缓存。
 
 定向只读审阅发现，planner在公式重算前刷新表格过滤，但提交最后只重应用工作表筛选，导致表内计算结果变化后的权威filteredRows与Canvas临时推导不同。主线在统一commit最终重算之后、选区和历史发布之前，以同一个时刻刷新所有表格筛选。新增第12条使用真实Facade删除Y列：X列的 `=SUM(Orders[Y])` 从缓存10变成 `=SUM(#REF!)`，选中成员10的筛选须在权威模型中隐藏该行，并在内部save/reopen、undo/redo中保持一致。此项仍是未运行草稿，不作为Office重开验收。
 

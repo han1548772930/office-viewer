@@ -45,7 +45,7 @@
 - 普通 2D 分类日期写 `dateAx`、`baseTimeUnit=days` 和 `cat/numRef/numCache`；XY 写格式化 `valAx` 与独立 X 公式 vector；parser 从外部 `dateAx` 恢复 `useDateAxis`。3D/pivot 保留 date numeric labels 和作者配置，当前仍用分类轴，elapsed spacing 返回 `CHART_NATIVE_DATE_CATEGORY_SPACING`，宿主原生几何适配仍待实现。子日粒度在 Office 日期轴上的最终间隔、自动刻度和零日期标签未经过独立样本验证。
 - 悬停 AxisPointer 是工作台渲染交互配置，写出保留完整作者字段并返回 `CHART_NATIVE_AXIS_POINTER`；没有将保留字段声称为原生 Office 悬停行为。
 - `chart-input-preparation.ts` 在聚合/Top N 后同步投影 X/size；合并行坐标冲突或 synthetic Others 返回缺失坐标，Others 即使只归并一行也不带独立原始 record。日期血缘和日期坐标已计入 `chart-compute-memory.ts` admission estimate，此估算不是实测 heap/复制数据。
-- 草稿增加 `tests/fixtures/charts/date-serials.json`，IO/TS 共用日期语义夹具；`chart-date-preparation.contract.test.mjs`、writer helper 日期测试、parser 原生日期轴/真实 XLSX 读回测试覆盖相应协议。均未运行。图表浏览器编辑/撤销/保存、Office 重开及真实内存基准仍未验收。
+- 草稿增加 `tests/fixtures/charts/date-serials.json`，IO/TS 共用日期语义夹具；`chart-date-axis.contract.test.js`、writer helper 日期测试、parser 原生日期轴/真实 XLSX 读回测试覆盖相应协议。均未运行。图表浏览器编辑/撤销/保存、Office 重开及真实内存基准仍未验收。
 
 ## 待统一验证的草稿
 
@@ -58,7 +58,7 @@
 - `workbookCharts.ts` 每次按宿主重新生成 `metadata.officeChartDifferences[chartId] = { index, reasons }`，原因去重；无差异时移除旧记录。非数组/null、空洞/继承项、非字符串或空原因不会生成半条成功记录，而是进入 unresolved；原始 DTO/XML 仍保存在 `sheet.source.charts`。
 - `xlsx_chart.rs` 的 prepared numeric/date/category vectors 用 `Cow::Borrowed` 引用同一 ChartInput owner；直接数值读取只分配数值 vector，不再同时生成无用途的字符串数组。系列、统计和 string/number caches 直接追加到同一 chart part；默认 bubble size literal 用迭代器生成。XML escape 按字符串区间追加，避免全量 escaped cache/manifest 副本。所有 cache/series 追加检查 16 MiB 上界及 `try_reserve`，拒绝非有限 numeric cache；没有声称整个 writer 已零拷贝。
 - signature 校验临时追加 closing 后解析再 truncate，不复制整份 XML；`chart_xml.rs::parse_with_reserved_nodes` 预留 manifest 的 3 个节点，使 writer 与最终 parser 使用同一 300000 nodes / 128 depth 上界。最终 part 仍有 16 MiB 限额。
-- 增加 `xlsx_chart_buffer_tests.rs` 的 owner 指针、zero 策略源不变、Unicode/entities、共享 part 字节上界和 NaN/Inf 草稿；`native_chart_roundtrip_tests.rs` 增加 writer → 独立 parser 的显式/自动渐变、stop alpha、plot layout、pattern/null 继承草稿；`workbook-chart-io.contract.test.mjs` 增加 differences 成功/清理/拒绝草稿。全部未运行。
+- 增加 `xlsx_chart_buffer_tests.rs` 的 owner 指针、zero 策略源不变、Unicode/entities、共享 part 字节上界和 NaN/Inf 草稿；`native_chart_roundtrip_tests.rs` 增加 writer → 独立 parser 的显式/自动渐变、stop alpha、plot layout、pattern/null 继承草稿；`workbook-chart-io.contract.test.js` 增加 differences 成功/清理/拒绝草稿。全部未运行。
 - 当前仍存在作者 manifest 的 JSON Value/字符串及样式局部字符串、signature XML 树等分配；整条写出峰值、复制字节、真实 Office 重开及图内视觉/几何等价均未验收，不据静态借用路径宣称性能达标。
 
 ### P15 瀑布图计算读取与权限边界
@@ -67,14 +67,14 @@
 - 本地 `FChart.getComputedData/getComputedLayout/getComputedRenderCommands` 共用 Studio 的 `ChartStatisticsService`，多读复用一个任务，返回 clone，读取不写内容历史；这些是本地扩展，不增加固定上游 Facade 数量。
 - 异步 continuation 再检查 signal 取消、unit/chart 身份、user、workbook revision、chart signature，并重新判断宿主/源 worksheet 与 source range 查看权限；不改内容 revision 的 ACL 更新同样受约束。非空 waterfall 没有合法 computed cache 时同步 layout/render 返回 `COMPUTE_NOT_READY`。
 - `sheet.command.add-chart/update-chart/remove-chart` 在候选 mutator 中按真实图表宿主 `sheetId` 检查编辑权限，避免直接命令绕过 Facade 或只比较 worksheet 内容的保护路径。历史重放及其他批量对象入口继续按统一发布保护核对。
-- Root 草稿为 `chart-waterfall-compute-protocol.contract.test.mjs` 和 `chart-computed-facade.contract.test.mjs`：硬编码独立 tuple、transfer 后入站 detached、完整输出拒绝、共享任务/cache clone、取消/版本/ACL 的 resolve→continuation 窗口。图表侧草稿和 Nn 默认行为详见 [SHEET-22 审计](SHEET-22-chart-type-audit.md)。均未执行。
+- Root 草稿为 `chart-waterfall-layout.contract.test.js` 和 `chart-computed-facade.contract.test.js`：硬编码独立 tuple、transfer 后入站 detached、完整输出拒绝、共享任务/cache clone、取消/版本/ACL 的 resolve→continuation 窗口。图表侧草稿和 Nn 默认行为详见 [SHEET-22 审计](SHEET-22-chart-type-audit.md)。均未执行。
 
 - crates/office-writer/src/xlsx_chart_bindings.rs：grouped zero/raw errors/default size、当前行隐藏原因、多字段分类、主角色隐藏空图与刷新、ownership/reuse 和稀疏大源预算。
 - crates/office-writer/src/xlsx_chart_series.rs：名称覆盖后的组合/次轴、隐藏后重新生效的约束、空名、精确分组名称、配置重名和活动源歧义、显示别名及 stock 逻辑字段继承。
 - crates/office-writer/src/xlsx_chart_warnings.rs：未知顶层/嵌套控件保留、路径诊断和真实 native manifest 写出。
 - crates/office-parser/src/native_chart.rs：饱和色 luminance、逐 transform clamp/alpha 顺序。
 - crates/office-parser/src/native_chart_roundtrip_tests.rs：真实 XLSX writer → 独立 parser、组合系列/统计/轴/未知嵌套设置、namedSeries 组合覆盖和双轴 grouped bubble helper。
-- packages/office-studio/tests/workbook-chart-io.contract.test.mjs：field remap、EMU/sparse geometry、ownership proof、unresolved reason、两种源方向和可见性缺省。
+- packages/office-studio/tests/workbook-chart-io.contract.test.js：field remap、EMU/sparse geometry、ownership proof、unresolved reason、两种源方向和可见性缺省。
 
 全部草稿未运行，Office 重开、浏览器编辑/历史和性能闭环未验证。
 

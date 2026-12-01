@@ -40,7 +40,7 @@
 
 本轮开始时的 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 存在三项入口差异：排序键采用范围最左列，`sortSelection` 收到 `_extendSelection` 却未使用，筛选 clear / reapply 的禁用判断没有检查条件。主任务已将排序键改为 `parseCellKey(selectedKey.value)!.col`，与 `syncApiSelection` 的 primary 使用同一真实活动单元格来源；已接入 `filterHasCriteria`，按真实条件列数量控制清除和重新应用的状态。
 
-[sheet-number-format.browser.test.mjs](../../packages/office-studio/tests/sheet-number-format.browser.test.mjs) 已新增 classic / grid 草稿：在跨列选区内使用非最左活动列排序，检查整行关联、撤销/重做和原生重开；另检查有/无条件及清除后的筛选菜单状态。草稿未运行。本轮入口接线仍待确认的三项为 `_extendSelection` 的连续区域计算、单格/单行 smart filter、自定义排序的保持/扩展/取消范围选择；活动列排序和条件状态已落盘，但未验收。
+[sheet-number-format.browser.test.js](../../packages/office-studio/tests/sheet-number-format.browser.test.js) 已新增 classic / grid 草稿：在跨列选区内使用非最左活动列排序，检查整行关联、撤销/重做和原生重开；另检查有/无条件及清除后的筛选菜单状态。草稿未运行。本轮入口接线仍待确认的三项为 `_extendSelection` 的连续区域计算、单格/单行 smart filter、自定义排序的保持/扩展/取消范围选择；活动列排序和条件状态已落盘，但未验收。
 
 内容路径经 [FWorksheet](../../packages/office-studio/src/api/facade.ts) 和 [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts) 的注册命令：`sort-range`、`set-auto-filter`、`toggle-auto-filter`、`set-filter-criteria`、`clear-filter`、`reapply-filter`、`configure-filter`。[sort-filter-engine.ts](../../packages/office-studio/src/features/sheet-sort-filter/sort-filter-engine.ts) 保留完整单元格记录、稳定排序、非参与行位置和方向无关的空白末尾；公式引用在清空/写回前统一转换。纯数值排序符合既有派发阈值时使用 [NumericIndexService](../../packages/office-studio/src/features/sheet-compute/numeric-index-service.ts)，其余使用既有 JS 比较路径；本轮没有性能实测或优化结论。
 
@@ -54,7 +54,7 @@
 
 公开 `commitWorkbook` 此前已在发布前刷新 filteredRows，因此本轮修正针对独立 mutation 输出的一致性，不宣称已观察到公开清除流程留下隐藏行。
 
-[sheet-data-panel.contract.test.mjs](../../packages/office-studio/tests/sheet-data-panel.contract.test.mjs) 新增真实隔离 mutation 草稿：先通过公开命令建立有效筛选，再在原生保存副本上调用真实配置函数，直接断言空条件、空 filteredRows、范围不变、手动隐藏不变、源单元格不变和原工作簿不变。另在既有公开清除草稿中，增加 getter 重算前的实际模型 filteredRows 断言。全部草稿未运行。
+[sheet-data-panel.contract.test.js](../../packages/office-studio/tests/sheet-data-panel.contract.test.js) 新增真实隔离 mutation 草稿：先通过公开命令建立有效筛选，再在原生保存副本上调用真实配置函数，直接断言空条件、空 filteredRows、范围不变、手动隐藏不变、源单元格不变和原工作簿不变。另在既有公开清除草稿中，增加 getter 重算前的实际模型 filteredRows 断言。全部草稿未运行。
 
 本轮仅静态复读差异、固定来源、文档文件链接及限定 `git diff --check`；未运行测试、类型、构建、Rust/WASM、dev、浏览器或性能检查。
 
@@ -62,8 +62,8 @@
 
 - [office-studio.ts](../../packages/office-studio/src/api/office-studio.ts) 的 `sheet.command.reapply-filter` 复用 `applyWorkbookOperation`，仍由同一 `refreshAutoFilter` 计算派生行；已有权限及模型发布边界继续执行，保留原公开命令 ID 与 boolean 返回值。移除本次重算产生的内容撤销记录，保留既有 undo/redo 队列和 modified 标记。
 - [SheetDataPanel.vue](../../packages/office-studio/src/components/spreadsheet/SheetDataPanel.vue) 的值列表边框和错误文本改为当前 ConfigProvider 的 `colorBorderSecondary` / `colorError`，其余 Form、Checkbox、Select、Modal 和计算路径不变。
-- [sheet-data-panel.contract.test.mjs](../../packages/office-studio/tests/sheet-data-panel.contract.test.mjs) 的既有真实 Studio 草稿改为验证重新应用后的派生行、undo/redo 队列及 modified 不变，并继续执行清除条件的 redo/undo。
-- [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 的三个既有浏览器草稿现在经过实际排序菜单或筛选 split 的“筛选条件”子项打开设置；首次筛选先执行真实启用命令，再进入条件面板。[sheet-toolbar-format.contract.test.mjs](../../packages/office-studio/tests/sheet-toolbar-format.contract.test.mjs) 的既有声明同步当前筛选主动作、条件子动作及 Data 下的 Pro 分析位置。
+- [sheet-data-panel.contract.test.js](../../packages/office-studio/tests/sheet-data-panel.contract.test.js) 的既有真实 Studio 草稿改为验证重新应用后的派生行、undo/redo 队列及 modified 不变，并继续执行清除条件的 redo/undo。
+- [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts) 的三个既有浏览器草稿现在经过实际排序菜单或筛选 split 的“筛选条件”子项打开设置；首次筛选先执行真实启用命令，再进入条件面板。[sheet-toolbar-format.contract.test.js](../../packages/office-studio/tests/sheet-toolbar-format.contract.test.js) 的既有声明同步当前筛选主动作、条件子动作及 Data 下的 Pro 分析位置。
 
 上述都是已落盘小修，未执行草稿、类型、构建或浏览器。范围计算方案仍待确认；实际主题、焦点、历史/重开和 Office 验收不由静态接线代替。模块仍为既有应用命令与 Vue 视图；未改变领域计算引擎、Worker/WASM 协议或内存所有权。
 
@@ -126,7 +126,7 @@
 
 真实写入沿 FWorksheet.sortRange → sheet.command.sort-range → 原范围权限/revision 校验 → sortRange → commitWorkbook。组状态、手动隐藏、源单元格完整记录和原内容历史/内部保存链保留；本批未处理其他关联资源变换的既有缺口。生产只改 sort-filter-engine.ts，增量 **+7/-1**；现有行循环展开以保持条件可读，无新增模型、公共 API、命令 ID、Worker 控制 DTO 或 WASM 内存协议。
 
-[原排序契约草稿](../../packages/office-studio/tests/sheet-sort-filter-engine.contract.test.mjs) 新增 1 声明，直接使用真实构造器与实现，覆盖折叠行组/列组、数值准备与一般比较、完整索引、同时存在的筛选/手动/零高度隐藏、组内公式和 metadata、展开后参与。[原数字格式浏览器草稿](../../packages/office-studio/tests/sheet-number-format.browser.test.mjs) 沿已存在的排序 fixture 新增 1 个 test.each 声明、classic/grid 两个计划用例：通过真实排序菜单执行，检查可见整行重排、折叠/手动隐藏行记录与组状态不变，一次内容历史、undo/redo 和内部模型保存重开。没有新增测试文件、fixture 或产品测试接口。
+[原排序契约草稿](../../packages/office-studio/tests/sheet-sort-filter-engine.contract.test.js) 新增 1 声明，直接使用真实构造器与实现，覆盖折叠行组/列组、数值准备与一般比较、完整索引、同时存在的筛选/手动/零高度隐藏、组内公式和 metadata、展开后参与。[原数字格式浏览器草稿](../../packages/office-studio/tests/sheet-number-format.browser.test.js) 沿已存在的排序 fixture 新增 1 个 test.each 声明、classic/grid 两个计划用例：通过真实排序菜单执行，检查可见整行重排、折叠/手动隐藏行记录与组状态不变，一次内容历史、undo/redo 和内部模型保存重开。没有新增测试文件、fixture 或产品测试接口。
 
 本批四文件为排序引擎、上述两份原草稿和本页。当前排序契约 **10 声明/10 计划**；数字格式浏览器 **32 声明/39 计划**（25 个直接声明、6 个两例 test.each、1 个两例外层 for），本批合计新增 2 声明/3 计划，全部运行 0。数值契约检查真实索引准备和展开，没有执行 Worker/Rust/WASM；浏览器草稿使用小样本，不能据此宣称大样本或性能达标。
 

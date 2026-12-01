@@ -72,10 +72,10 @@ UI 编排在主线程；模型、过滤、聚合、资源与历史仍由既有�
 | [sheet-ribbon.ts](../../packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts) | 四根格式上下文、分组、两布局和能力 |
 | [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) | 必要入口接线、对象上下文/Tab 与焦点归还；仅修改本子任务片段 |
 | [SpreadsheetCanvas.vue](../../packages/office-studio/src/components/spreadsheet/SpreadsheetCanvas.vue) | 绘图右键/浮动设置与连接 emit；仅修改经协调的菜单片段 |
-| [slicer-connections-fixture.mjs](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.mjs) | 真实稀疏来源、同/不同 authored cache 报告、owned/linked 图表、共享视图、时间线与 Table |
+| [slicer-connections-fixture.js](../../packages/office-studio/tests/fixtures/slicer-connections-fixture.js) | 真实稀疏来源、同/不同 authored cache 报告、owned/linked 图表、共享视图、时间线与 Table |
 | [slicer-connections-workbench.html](../../packages/office-studio/tests/fixtures/slicer-connections-workbench.html) | 真实 Ant/Canvas/Facade/history 宿主，延迟真实候选/内容方法以验证过期完成 |
-| [slicer-connections-panel.contract.test.mjs](../../packages/office-studio/tests/slicer-connections-panel.contract.test.mjs) | 契约草稿 |
-| [slicer-connections-ui.browser.test.mjs](../../packages/office-studio/tests/slicer-connections-ui.browser.test.mjs) | 浏览器草稿 |
+| [slicer-connections-panel.contract.test.js](../../packages/office-studio/tests/slicer-connections-panel.contract.test.js) | 契约草稿 |
+| [slicer-connections-ui.browser.test.js](../../packages/office-studio/tests/slicer-connections-ui.browser.test.js) | 浏览器草稿 |
 | 本证据文件 | 上游来源、入口分类、差异与未验收项 |
 
 本批局部接口变化：`SlicerPanel.initialSection: 'settings'|'styles'|'connections'`；新增 `closed(owner)`；Canvas 新增 `slicer-connections(id)` emit；Ribbon 新增 `SlicerRibbonControlState`；`SlicerPanelPivot.kind` 增加 `ownedPivotChart`；面板控制方法接受已有 `SlicerCommandContext`。
@@ -86,8 +86,8 @@ UI 编排在主线程；模型、过滤、聚合、资源与历史仍由既有�
 
 | 草稿 | 静态 `test(...)` 声明 | 按现有参数循环计划展开 | 状态 |
 | --- | ---: | ---: | --- |
-| `slicer-connections-panel.contract.test.mjs` | 25 | 35 | 全部未运行 |
-| `slicer-connections-ui.browser.test.mjs` | 17 | 18 | 全部未运行 |
+| `slicer-connections-panel.contract.test.js` | 25 | 35 | 全部未运行 |
+| `slicer-connections-ui.browser.test.js` | 17 | 18 | 全部未运行 |
 | 合计 | **42** | **53** | 未执行，不是通过数 |
 
 契约草稿涵盖：JSON 身份键、未知/非法目标、空替换、不可访问的已有连接、共享视图、Table、兼容/不兼容缓存、ordinary false、权限/内容/用户/宿主/历史过期、canonical owned 插入、affine diff、混合排列及受保护兄弟、四根与显隐。

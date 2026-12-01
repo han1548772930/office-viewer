@@ -8,8 +8,8 @@ import { OfficeStudio, FOffice, FPivotTable } from '/packages/office-studio/src/
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook } from './pivot-chart-field-buttons-fixture.mjs'
-import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.mjs'
+import { pivotChartFieldButtonsIds as ids, pivotChartFieldButtonsWorkbook } from './pivot-chart-field-buttons-fixture.js'
+import { pivotValuesUiWorkbook } from './pivot-values-ui-fixture.js'
 
 // Production Ribbon -> ExcelWorkbench -> PivotTablePanel; no duplicate hand-mounted panel.
 // Reuses the real sparse source, table/chart builders and typed/grouped fixture. All gates call original APIs.

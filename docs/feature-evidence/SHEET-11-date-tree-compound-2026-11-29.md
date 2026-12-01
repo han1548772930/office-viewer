@@ -37,9 +37,9 @@
 
 本子任务新增 **19 个 test 声明**：
 
-- [sheet-filter-value-tree.contract.test.mjs](../../packages/office-studio/tests/sheet-filter-value-tree.contract.test.mjs)：7 条，覆盖同日多时间、部分选择、父/子树搜索、继承日期格式、时间/持续时间排除、1900 伪闰日/1904 纪元、合并计数及 include/exclude 回显。
-- [sheet-filter-compound.contract.test.mjs](../../packages/office-studio/tests/sheet-filter-compound.contract.test.mjs)：6 条，覆盖 AND/OR/空白/错误、不可变捕获、非法嵌套和数目、None 降阶、类型/二边界恢复及通配符。
-- [sheet-data-panel.contract.test.mjs](../../packages/office-studio/tests/sheet-data-panel.contract.test.mjs)：追加 3 条，覆盖复合条件一次历史/撤销重做/native 重开，日叶展开原时间值、重开重建日期树，以及公开值筛选拒绝对象/非有限值/undefined/稀疏成员且保持原 filter、完整模型和 undo/redo。有效的 null/string/boolean/finite number 及 selectionMode 保持。
+- [sheet-filter-value-tree.contract.test.js](../../packages/office-studio/tests/sheet-filter-value-tree.contract.test.js)：7 条，覆盖同日多时间、部分选择、父/子树搜索、继承日期格式、时间/持续时间排除、1900 伪闰日/1904 纪元、合并计数及 include/exclude 回显。
+- [sheet-filter-compound.contract.test.js](../../packages/office-studio/tests/sheet-filter-compound.contract.test.js)：6 条，覆盖 AND/OR/空白/错误、不可变捕获、非法嵌套和数目、None 降阶、类型/二边界恢复及通配符。
+- [sheet-data-panel.contract.test.js](../../packages/office-studio/tests/sheet-data-panel.contract.test.js)：追加 3 条，覆盖复合条件一次历史/撤销重做/native 重开，日叶展开原时间值、重开重建日期树，以及公开值筛选拒绝对象/非有限值/undefined/稀疏成员且保持原 filter、完整模型和 undo/redo。有效的 null/string/boolean/finite number 及 selectionMode 保持。
 - [sheet-data-toolbar.spec.ts](../../tests/browser/sheet-data-toolbar.spec.ts)：追加 3 条，覆盖真实双条件 Form 失败草稿/AND/OR/回显，日期树取消/搜索/原值提交，以及 composition/Enter 保留草稿。
 
 上述草稿**全部未运行**。已对 11 份代码/草稿进行 TypeScript `createSourceFile` 与 Vue parse/compileTemplate 的只读语法解析，11 段脚本、2 份模板、47 条本地引用路径无错误；其中发现并修复新字段组件一处动态 label 的反引号缺失。本批没有执行测试、类型检查、前端构建、浏览器、Office 或性能。主线应在交接后记录最终全局静态结果；主线针对用户报告执行的 Rust/WASM 打包不由本记录代替或重复。

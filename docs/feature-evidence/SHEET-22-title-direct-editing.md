@@ -69,9 +69,9 @@
 
 | 文件 | 新增数量 | 计划验证的行为 |
 | --- | --- | --- |
-| [chart-title-interaction.contract.test.mjs](../../packages/office-studio/tests/chart-title-interaction.contract.test.mjs) | 8 | 手动锚点/旋转校验与解除引用、独立恢复、手动/自动边带与完整文字、多行旋转/稳定 ID/native/shared 元数据、真实标签识别、裁剪命中/重叠优先级、Canvas 线条/拖动边界、作者上下文隔离。 |
-| [chart-titles-facade.contract.test.mjs](../../packages/office-studio/tests/chart-titles-facade.contract.test.mjs) | 2（文件总计 5） | Builder 双标题字段解除引用/原子失败/独立恢复；live 一次 text/manual/rotate 作者提交、Undo/Redo、JSON 重开和恢复自动位置。 |
-| [chart-title-interaction.browser.test.mjs](../../packages/office-studio/tests/chart-title-interaction.browser.test.mjs) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-title-interaction.html) | 6 | 实际 Canvas 命中与 Ant 输入/格式同次提交、IME/Esc/焦点、拖动 preview/单次历史/JSON、只读/权限丢失/public veto、视图/宿主隔离、侧向/旋转/多行及图例 rebuild 后命中。 |
+| [chart-titles.contract.test.js](../../packages/office-studio/tests/chart-titles.contract.test.js) | 8 | 手动锚点/旋转校验与解除引用、独立恢复、手动/自动边带与完整文字、多行旋转/稳定 ID/native/shared 元数据、真实标签识别、裁剪命中/重叠优先级、Canvas 线条/拖动边界、作者上下文隔离。 |
+| [chart-titles.contract.test.js](../../packages/office-studio/tests/chart-titles.contract.test.js) | 2（文件总计 5） | Builder 双标题字段解除引用/原子失败/独立恢复；live 一次 text/manual/rotate 作者提交、Undo/Redo、JSON 重开和恢复自动位置。 |
+| [chart-title-interaction.browser.test.js](../../packages/office-studio/tests/chart-title-interaction.browser.test.js) 与 [fixture](../../packages/office-studio/tests/fixtures/chart-title-interaction.html) | 6 | 实际 Canvas 命中与 Ant 输入/格式同次提交、IME/Esc/焦点、拖动 preview/单次历史/JSON、只读/权限丢失/public veto、视图/宿主隔离、侧向/旋转/多行及图例 rebuild 后命中。 |
 
 fixture 使用真实 OfficeStudio、Facade、ChartOverlay、Ant、ECharts 和 Canvas2D driver；preparedData 仅隔离绘制准备，作者命令仍需要后置的真实 Worker/WASM。这些是浏览器场景草稿，不是已经执行的完整工作台或两种渲染后端验收。组合事件草稿不能替代操作系统输入法实测。
 

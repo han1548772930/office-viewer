@@ -4,7 +4,7 @@
 
 普通报告和 owned／linked 透视图共用现有聚合器、字段设置命令和保存模型。固定空白键可作为基准，空值和空文本交给相同基准。数字、布尔和文本成员仍保持原始身份，显示键相同的成员在同一范围内按实际记录汇总。平均值等非可加汇总使用合并后的记录集。数字及日期的格式化成员标签使用工作簿的日期系统，保存仍用原始成员键。Facade 的选项读取沿用各自报告来源权限，工作台沿用现有 Ant Form 和 Select。[透视汇总](../../packages/office-studio/src/features/pivot/services/pivot-engine.ts) [值显示](../../packages/office-studio/src/features/pivot/services/pivot-show-data-as.ts) [基准控件](../../packages/office-studio/src/features/pivot/views/PivotShowDataAsFields.vue) [Facade](../../packages/office-studio/src/api/facade.ts)
 
-既有三个参数与可选 `baseItemType` 保持同一结构。两处 Facade 增加可展示选项读取。既有只读键列表在空白项上使用固定非空键。常驻、扩展、溢出与上下文根均增加 0 项，15 个固定值显示方式数量不变。更新 2 条参数化契约声明，共 4 个普通/owned 场景，加 1 条 Ant 浏览器草稿。本次草稿等待统一运行验证。[聚合契约](../../packages/office-studio/tests/pivot-show-data-as.contract.test.mjs) [浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.mjs)
+既有三个参数与可选 `baseItemType` 保持同一结构。两处 Facade 增加可展示选项读取。既有只读键列表在空白项上使用固定非空键。常驻、扩展、溢出与上下文根均增加 0 项，15 个固定值显示方式数量不变。更新 2 条参数化契约声明，共 4 个普通/owned 场景，加 1 条 Ant 浏览器草稿。本次草稿等待统一运行验证。[聚合契约](../../packages/office-studio/tests/pivot-show-data-as.contract.test.js) [浏览器草稿](../../packages/office-studio/tests/pivot-show-data-as-ui.browser.test.js)
 
 ## 原生 XLSX 值显示
 

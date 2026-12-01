@@ -18,7 +18,7 @@ import { parseSparklineReference } from '/packages/office-studio/src/features/sp
 import { canViewProtectedRanges, canViewWorksheetProtection, createSheetRangeProtectionRule } from '/packages/office-studio/src/features/sheet-protection/range-protection.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import SparklinePanel from '/packages/office-studio/src/components/spreadsheet/SparklinePanel.vue'
-import { sparklineCell, sparklineJson as json, sparklineWorkbook } from './sparkline-workbench-fixture.mjs'
+import { sparklineCell, sparklineJson as json, sparklineWorkbook } from './sparkline-workbench-fixture.js'
 
 // Deferred real Workbench/Pinia/Ant/Canvas2D/Facade fixture. It has not been served or opened.
 // The separately controlled production panel lets drafts retain old input callbacks without mocking commands.

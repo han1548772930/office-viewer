@@ -20,4 +20,4 @@
 - [分页](../../packages/office-studio/src/features/document/layout/document-table-layout.ts)
 - [最终页均衡](../../packages/office-studio/src/features/document/layout/document-column-balance-coverage.ts)
 
-已追加/修订[异宽表格契约草稿](../../packages/office-studio/tests/document-table-column-reflow.contract.test.mjs)，覆盖窄到宽、宽到窄、Unicode 续排、独立段落、合并格、最终页 source cursor 及模型不变；[进度草稿](../../packages/office-studio/tests/document-statistics.contract.test.mjs)覆盖一个固定宽度单元格内长引用容器的真实取消点。尚未执行运行测试、类型检查、构建、浏览器、Office 独立重开或性能基准。复杂浮动对象、exact 行裁剪、混合跨页嵌套容器、双向/shaping、脚注迭代和重复表头的组合仍须在统一阶段实际核对，全部组保持未验收。
+已追加/修订[异宽表格契约草稿](../../packages/office-studio/tests/document-table-column-reflow.contract.test.js)，覆盖窄到宽、宽到窄、Unicode 续排、独立段落、合并格、最终页 source cursor 及模型不变；[进度草稿](../../packages/office-studio/tests/document-statistics.contract.test.js)覆盖一个固定宽度单元格内长引用容器的真实取消点。尚未执行运行测试、类型检查、构建、浏览器、Office 独立重开或性能基准。复杂浮动对象、exact 行裁剪、混合跨页嵌套容器、双向/shaping、脚注迭代和重复表头的组合仍须在统一阶段实际核对，全部组保持未验收。

@@ -22,7 +22,7 @@
 
 ## 验证状态
 
-已静态核对固定源码、地区目录及现有命令、快照和写出路径。给 `sheet-number-format.contract.test.mjs` 和 `sheet-number-format.browser.test.mjs` 各补两条草稿，涵盖 19 个地区模板、符号识别、会计分段保持、快捷按钮激活、负数地区预览、Facade、撤销重做及内部快照重开。
+已静态核对固定源码、地区目录及现有命令、快照和写出路径。给 `sheet-number-format.contract.test.js` 和 `sheet-number-format.browser.test.js` 各补两条草稿，涵盖 19 个地区模板、符号识别、会计分段保持、快捷按钮激活、负数地区预览、Facade、撤销重做及内部快照重开。
 
 测试、类型检查、构建、浏览器及 Rust/WASM 留待统一阶段。真实 XLSX 导出与独立 Office 重开、全部地区实际预览、主题和焦点的真实复核，以及大范围格式应用性能仍为未验收。
 
@@ -52,9 +52,9 @@
 
 ### 静态核对与未验收项
 
-[sheet-number-format.contract.test.mjs](../../packages/office-studio/tests/sheet-number-format.contract.test.mjs)增加 3 个合同草稿：16 个真实格式的分类与菜单 key；domain/view 对科学数值、带类型文本和普通数值采用相同限制；上游小数位别名在混合普通/科学/可选占位符/字面量/日期/百分比/文本选区中复用计划，重叠范围只执行一次，日期和 30 位上限返回无操作。测试直接调用既有模型、视图适配器和命令，作者格式通过现有 setter 构造。
+[sheet-number-format.contract.test.js](../../packages/office-studio/tests/sheet-number-format.contract.test.js)增加 3 个合同草稿：16 个真实格式的分类与菜单 key；domain/view 对科学数值、带类型文本和普通数值采用相同限制；上游小数位别名在混合普通/科学/可选占位符/字面量/日期/百分比/文本选区中复用计划，重叠范围只执行一次，日期和 30 位上限返回无操作。测试直接调用既有模型、视图适配器和命令，作者格式通过现有 setter 构造。
 
-[sheet-number-format.browser.test.mjs](../../packages/office-studio/tests/sheet-number-format.browser.test.mjs) 补活动主格、活动段预设与全选区快捷命令、首范围面板基准的真实 Studio 草稿；另补 classic/grid 中 en-US、zh-TW、zh-HK、fa-IR 的字形中心、按钮内边界、悬停命中、明暗主题和无内容/历史变更的草稿。全部未运行。
+[sheet-number-format.browser.test.js](../../packages/office-studio/tests/sheet-number-format.browser.test.js) 补活动主格、活动段预设与全选区快捷命令、首范围面板基准的真实 Studio 草稿；另补 classic/grid 中 en-US、zh-TW、zh-HK、fa-IR 的字形中心、按钮内边界、悬停命中、明暗主题和无内容/历史变更的草稿。全部未运行。
 
 只执行本批文件静态 diff、链接和固定源码路径检查。合同、浏览器、类型、构建及 Rust/WASM 均未运行；主格与预设范围的浏览器闭环、历史/保存重开、真实 XLSX 与 Office 样本、主题/焦点/IME、格式大范围性能与内存继续保留未验收。
 
@@ -80,6 +80,6 @@
 
 输入取消后的预设仍应用活动段，快捷命令和更多格式确认仍应用全部选区；同一 model/view 计划保留精确格式码、地区符号、数值/公式缓存，Studio 以 recalculate:false 进入既有文档历史和内部快照。公开 API、格式解析/分类、小数位算法、事件字段、Office writer 和 Worker/WASM 协议均无新增，只有可选内部 UI 状态。程序化 Studio/Facade 及其上游别名保持现有域命令路径；本批没有给原 UI dispatcher 新增这些别名处理器，也不把 setCells 的提交前拦截登记为新的可执行 UI 功能。
 
-本批五文件为上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.mjs)、[原数字格式浏览器草稿](../../packages/office-studio/tests/sheet-number-format.browser.test.mjs) 和本页。生产增量 Excel `+3/-0`、Ribbon `+2/-1`，合计 `+5/-1`。合同新增 1 个声明，检查五根禁用、可选/省略状态、缺表/字体权限、原顺序/位置、预设与更多格式/四快捷命令 invocation，并确认普通字体能力保持原状态。浏览器新增 1 个声明及 fixture 的版本观察，含 cell/formula × classic/grid 四个真实 Studio 循环样本，覆盖原生 disabled 点击、8 个定义 ID/operation 的迟到真实 Vue execute emitter、普通输入、合成 composition 和明转暗的草稿/模型/版本/历史/命令记录不变；composition 结束仍输入时保持禁用，Esc 后真实菜单应用、一次历史、undo/redo/内部 JSON 重开以及 Canvas 宿主保持。没有新增产品测试接口，合成事件不等于系统 IME 验收。
+本批五文件为上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原数字格式浏览器草稿](../../packages/office-studio/tests/sheet-number-format.browser.test.js) 和本页。生产增量 Excel `+3/-0`、Ribbon `+2/-1`，合计 `+5/-1`。合同新增 1 个声明，检查五根禁用、可选/省略状态、缺表/字体权限、原顺序/位置、预设与更多格式/四快捷命令 invocation，并确认普通字体能力保持原状态。浏览器新增 1 个声明及 fixture 的版本观察，含 cell/formula × classic/grid 四个真实 Studio 循环样本，覆盖原生 disabled 点击、8 个定义 ID/operation 的迟到真实 Vue execute emitter、普通输入、合成 composition 和明转暗的草稿/模型/版本/历史/命令记录不变；composition 结束仍输入时保持禁用，Esc 后真实菜单应用、一次历史、undo/redo/内部 JSON 重开以及 Canvas 宿主保持。没有新增产品测试接口，合成事件不等于系统 IME 验收。
 
 当前静态声明为 Ribbon 合同 27（计划 27）、数字格式浏览器 31（5 个 test.each 数组与 1 个外层 for 各注册两个变体，按源码数组预计 37）；本批循环样本不另计声明，全部运行 0。本批仅做源码/diff 阅读和 rg 计数，主线统一静态语法/引用收尾；未运行测试、类型、构建、dev、浏览器、Rust/WASM、Office 或基准。可替换控件仍为原 `antdv-next` Button/Menu/Popover/Input/TextArea 和 Form 面板，沿统一 ConfigProvider/主题；实际明暗主题、焦点、真实 IME、standalone 浏览器、WebGPU/Canvas2D、Office 独立重开和大范围性能/内存保持 **未验收**，SHEET-06 整体状态不变。

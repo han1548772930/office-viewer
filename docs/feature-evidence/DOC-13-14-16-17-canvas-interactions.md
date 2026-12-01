@@ -103,11 +103,11 @@ Workbench 的代码属性面板保存明确 `codeDialogBlockId`，右键结构�
 
 | 草稿 | 本批新增范围 |
 | --- | --- |
-| [document-structured-canvas.contract.test.mjs](../../packages/office-studio/tests/document-structured-canvas.contract.test.mjs) | 9 个：尺寸/超大正文与表格分页、源不变/索引共享/命中、光标与 clamp、host/分片 key、调宽比例与 minWidth、陈旧会话、共享菜单解析、语言 alias |
-| [document-structured-auxiliary-layout.contract.test.mjs](../../packages/office-studio/tests/document-structured-auxiliary-layout.contract.test.mjs) | 6 个：顶层结构真实文字、表格 containers/clip/cell target、footer 底部对齐、物理 host 命中和光标、结构内 PAGE 源坐标、gutter/marker 平移 |
-| [document-structured-body-layout.contract.test.mjs](../../packages/office-studio/tests/document-structured-body-layout.contract.test.mjs) | 2 个：原 NumberUnit 保持、改变转 px；非法尺寸失败且输入不变 |
-| [document-structured-facade.contract.test.mjs](../../packages/office-studio/tests/document-structured-facade.contract.test.mjs) | 2 个：pt/px 默认/插入/更新、一次历史与 undo/redo/保存重开；非法插入/更新无发布 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 7 个：拖动 preview/释放一次/Escape、键盘调宽、主题和尺寸持久、Slider 最大值稳定与末端真实输入、真实菜单、旧浮动动作、页眉调宽/属性/重开；挂实际 Canvas + ConfigProvider + antdv-next |
+| [document-structured-canvas.contract.test.js](../../packages/office-studio/tests/document-structured-canvas.contract.test.js) | 9 个：尺寸/超大正文与表格分页、源不变/索引共享/命中、光标与 clamp、host/分片 key、调宽比例与 minWidth、陈旧会话、共享菜单解析、语言 alias |
+| [document-structured-auxiliary-layout.contract.test.js](../../packages/office-studio/tests/document-structured-auxiliary-layout.contract.test.js) | 6 个：顶层结构真实文字、表格 containers/clip/cell target、footer 底部对齐、物理 host 命中和光标、结构内 PAGE 源坐标、gutter/marker 平移 |
+| [document-structured-body-layout.contract.test.js](../../packages/office-studio/tests/document-structured-body-layout.contract.test.js) | 2 个：原 NumberUnit 保持、改变转 px；非法尺寸失败且输入不变 |
+| [document-structured-facade.contract.test.js](../../packages/office-studio/tests/document-structured-facade.contract.test.js) | 2 个：pt/px 默认/插入/更新、一次历史与 undo/redo/保存重开；非法插入/更新无发布 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 7 个：拖动 preview/释放一次/Escape、键盘调宽、主题和尺寸持久、Slider 最大值稳定与末端真实输入、真实菜单、旧浮动动作、页眉调宽/属性/重开；挂实际 Canvas + ConfigProvider + antdv-next |
 
 本批仅通过 UTF-8 源码阅读、`rg`、`git status` / `git diff` 做静态核对，并修正了 Slider handle 标签、辅助空 runs 路径和容器遗漏。没有测试通过、类型通过、构建通过或浏览器成功记录。
 

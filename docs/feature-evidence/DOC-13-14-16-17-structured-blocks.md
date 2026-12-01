@@ -147,10 +147,10 @@ Column SHRINK 保持声明的 gap 与最小宽度，只压缩超过最小宽度�
 
 | 文件 | 有意义的预期范围 |
 | --- | --- |
-| [document-structured-blocks.contract.test.mjs](../../packages/office-studio/tests/document-structured-blocks.contract.test.mjs) | 半开/反向 wrap、颜色与混合 runs、字段/控件锁失败原子性、批注/note 删除与迁移、2–5 栏/ID/嵌套多行插入/字段反转、Tab/Shift+Tab/emoji |
-| [document-structured-body-layout.contract.test.mjs](../../packages/office-studio/tests/document-structured-body-layout.contract.test.mjs) | body 往返与输入不变、Quote 边框来源恢复、嵌套栏/SDT 标记、SHRINK/STACK、nowrap/tab、嵌套 Code、公共偏移/单 token note、standalone 会话身份 |
-| [document-structured-facade.contract.test.mjs](../../packages/office-studio/tests/document-structured-facade.contract.test.mjs) | 实际 OfficeStudio/FDocument 命令与撤销、快照保存重开、颜色/配置、pt/px、逐栏段落/范围、取消/权限/跨文档错误 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 实际 Canvas + ConfigProvider + antdv-next、Tab 历史、旧 revision/重开拒绝、无 ID standalone/相同父快照替换、明暗控件/焦点、合成 composition 保护 |
+| [document-structured-blocks.contract.test.js](../../packages/office-studio/tests/document-structured-blocks.contract.test.js) | 半开/反向 wrap、颜色与混合 runs、字段/控件锁失败原子性、批注/note 删除与迁移、2–5 栏/ID/嵌套多行插入/字段反转、Tab/Shift+Tab/emoji |
+| [document-structured-body-layout.contract.test.js](../../packages/office-studio/tests/document-structured-body-layout.contract.test.js) | body 往返与输入不变、Quote 边框来源恢复、嵌套栏/SDT 标记、SHRINK/STACK、nowrap/tab、嵌套 Code、公共偏移/单 token note、standalone 会话身份 |
+| [document-structured-facade.contract.test.js](../../packages/office-studio/tests/document-structured-facade.contract.test.js) | 实际 OfficeStudio/FDocument 命令与撤销、快照保存重开、颜色/配置、pt/px、逐栏段落/范围、取消/权限/跨文档错误 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 实际 Canvas + ConfigProvider + antdv-next、Tab 历史、旧 revision/重开拒绝、无 ID standalone/相同父快照替换、明暗控件/焦点、合成 composition 保护 |
 
 本轮逐份静态阅读了以上草稿与相关调用链，并修正 TextRange 的 CR dataStream 预期。使用 `git status` / `git diff`、UTF-8 源码阅读、`rg` 和只读 Python 提取 Pro schema 进行检查；这些不是测试通过记录。浏览器草稿的合成 composition 不能作为真实 Windows 输入法验收；尚未补专门的“内容绑定改变缩进计划”失败草稿。
 

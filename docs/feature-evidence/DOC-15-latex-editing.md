@@ -85,14 +85,14 @@ LaTeX 编辑器使用 `antdv-next` 的 Modal、Form / FormItem、Select、Input.
 
 | 草稿 | 条数 | 预期覆盖 |
 | --- | ---: | --- |
-| [document-latex-editing.contract.test.mjs](../../packages/office-studio/tests/document-latex-editing.contract.test.mjs) | 16 | 原始空白、真实错误偏移、unicode、字符 marks、稳定身份 / 实际复制、精确 atom 选区、容器 / 栏 / 表格续格、锁 / 权限、锚点、block marker、布局几何、clip / stale 请求和菜单 |
-| [document-latex-body.contract.test.mjs](../../packages/office-studio/tests/document-latex-body.contract.test.mjs) | 10 | 原始公开 stream / range、换行、错误 source、坏边界 / 结构标记、本地 block 扩展、删除不复活、复制 ID、named 优先及 nested wrapper 未知字段 |
-| [document-latex-facade.contract.test.mjs](../../packages/office-studio/tests/document-latex-facade.contract.test.mjs) | 9 | 真命令 / 内容历史、公开范围、参数 guards、保存重开、pending marks、取消 / 锁、observer 导航、shared header aliases 与 note body |
-| [document-latex-workbench.browser.test.mjs](../../packages/office-studio/tests/document-latex-workbench.browser.test.mjs) | 8 | 真实 Canvas 单击 / 双击 / 右键、弹窗失败保留、stale selection、observer、synthetic composition / 主题、错误修复 / 锁、辅助 hosts、standalone 快照替换 |
+| [document-latex-editing.contract.test.js](../../packages/office-studio/tests/document-latex-editing.contract.test.js) | 16 | 原始空白、真实错误偏移、unicode、字符 marks、稳定身份 / 实际复制、精确 atom 选区、容器 / 栏 / 表格续格、锁 / 权限、锚点、block marker、布局几何、clip / stale 请求和菜单 |
+| [document-latex-body.contract.test.js](../../packages/office-studio/tests/document-latex-body.contract.test.js) | 10 | 原始公开 stream / range、换行、错误 source、坏边界 / 结构标记、本地 block 扩展、删除不复活、复制 ID、named 优先及 nested wrapper 未知字段 |
+| [document-latex-facade.contract.test.js](../../packages/office-studio/tests/document-latex-facade.contract.test.js) | 9 | 真命令 / 内容历史、公开范围、参数 guards、保存重开、pending marks、取消 / 锁、observer 导航、shared header aliases 与 note body |
+| [document-latex-workbench.browser.test.js](../../packages/office-studio/tests/document-latex-workbench.browser.test.js) | 8 | 真实 Canvas 单击 / 双击 / 右键、弹窗失败保留、stale selection、observer、synthetic composition / 主题、错误修复 / 锁、辅助 hosts、standalone 快照替换 |
 
 浏览器夹具为 [document-latex.html](../../packages/office-studio/tests/fixtures/document-latex.html)，挂载真实 DocumentWorkbench 与 Ant ConfigProvider，含 invalid / locked / auxiliary / standalone 场景；本批没有启动夹具或浏览器。
 
-旧 `document-latex.contract.test.mjs` 的 6 条与旧 `document-latex.integration.contract.test.mjs` 的 1 条保持原有草稿，不计入本批新增 43 条，也未在本批执行。验收时必须运行并修正草稿假设，尤其辅助 host 激活、shared header aliases、弹层焦点、source 内部格式与资源多 wrapper 组合。
+旧 `document-latex.contract.test.js` 的 6 条与旧 `document-latex.integration.contract.test.js` 的 1 条保持原有草稿，不计入本批新增 43 条，也未在本批执行。验收时必须运行并修正草稿假设，尤其辅助 host 激活、shared header aliases、弹层焦点、source 内部格式与资源多 wrapper 组合。
 
 ## 7. 验证结果与剩余目标
 

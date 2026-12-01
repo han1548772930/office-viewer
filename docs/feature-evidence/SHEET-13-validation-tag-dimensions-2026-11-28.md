@@ -60,10 +60,10 @@ refreshWorkbookAutoRowHeights 已为每张表取 workbook 样式/候选。主动
 
 | 草稿 | 声明 / 计划 | 待执行行为 |
 | --- | ---: | --- |
-| [标签布局合同](../../packages/office-studio/tests/sheet-validation-tag-layout.contract.test.mjs) | 14 / 25 | CSV/颜色、源读取次数、权限、owner 重入、换行、不同高度、grapheme、旋转/缩进/隐藏箭头/缩小、独立尺寸几何、可见 fragment |
-| [Canvas 验证格合同](../../packages/office-studio/tests/rendering/spreadsheet-validation-cells.contract.test.mjs) | 11 / 17 | 原标签/冻结合并；引用颜色、arrow/text 文字与裁剪、隐藏箭头、离屏 overflow、View 拒绝不调用候选 reader |
-| [轴尺寸合同](../../packages/office-studio/tests/sheet-axis-dimensions.contract.test.mjs) | 29 / 38 | 原轴/权限/历史；规则范围、作者/引用/clear/theme 样式、表过滤 band、历史对象保护、源变化、真实 Studio 验证命令→同一尺寸历史→内部重开→手动尺寸；真实 Facade 继承字体/旋转自动列宽独立预期 68px；standalone 引用候选/无 ID，以及 getter/测量/准备/发布/延迟焦点/弹窗的用户和区域重入 |
-| [复选框/反馈浏览器](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.mjs) | 21 / 46 | 原复选框/反馈/源/Worker；新增 classic/grid 多选行高、列宽、Ant trigger、历史与内部重开 |
+| [标签布局合同](../../packages/office-studio/tests/sheet-validation-tag-layout.contract.test.js) | 14 / 25 | CSV/颜色、源读取次数、权限、owner 重入、换行、不同高度、grapheme、旋转/缩进/隐藏箭头/缩小、独立尺寸几何、可见 fragment |
+| [Canvas 验证格合同](../../packages/office-studio/tests/rendering/spreadsheet-validation-cells.contract.test.js) | 11 / 17 | 原标签/冻结合并；引用颜色、arrow/text 文字与裁剪、隐藏箭头、离屏 overflow、View 拒绝不调用候选 reader |
+| [轴尺寸合同](../../packages/office-studio/tests/sheet-axis-dimensions.contract.test.js) | 29 / 38 | 原轴/权限/历史；规则范围、作者/引用/clear/theme 样式、表过滤 band、历史对象保护、源变化、真实 Studio 验证命令→同一尺寸历史→内部重开→手动尺寸；真实 Facade 继承字体/旋转自动列宽独立预期 68px；standalone 引用候选/无 ID，以及 getter/测量/准备/发布/延迟焦点/弹窗的用户和区域重入 |
+| [复选框/反馈浏览器](../../packages/office-studio/tests/sheet-checkbox-feedback.browser.test.js) | 21 / 46 | 原复选框/反馈/源/Worker；新增 classic/grid 多选行高、列宽、Ant trigger、历史与内部重开 |
 
 累计 24 份 JS 草稿为 **319 声明 / 541 计划例，运行 0**。standalone 新草稿使用 effectScope/shallowReactive，并在 finally 中释放 watcher 与可选 Studio。test.each 与外层 classic/grid 循环分开计算；声明数不是运行或功能覆盖证明。旧 74 文件、648 引用、311/527、68 文件、592 引用、271/467 和更早 67 文件结果仍为历史快照，不覆盖本批。
 

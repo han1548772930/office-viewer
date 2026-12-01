@@ -74,7 +74,7 @@ Code 桌面浮动区为字体、语言、More 三个 Ant 触发控件，移动�
 
 2026-11-27 补充桌面 Code 浮动触发器边界小修，状态仍为**未验收**。固定 [Code ES](../../.research.local/univer-1.6.0/packages/docs-code-ui/lib/es/index.js) 中 `_shouldDrawLanguageButton` 分支的字体、语言均调用 `pn`：宽度 70–118px，文本绘制也限宽。本地沿用 Ant small Button 的尺寸，仅将这两个桌面触发器上限设为 118px，并允许按工具栏剩余空间收缩；通过 Button `classes.content` 约束实际文本 span 的省略，Ant Tooltip 在悬浮或聚焦时显示完整值。字体、未知 language 作者值与命令载荷保持完整，移动 Drawer 入口沿用原布局。
 
-[DocumentStructuredOverlay.vue](../../packages/office-studio/src/components/document/DocumentStructuredOverlay.vue) 复用原 left 定位结果，maxWidth 改为 viewport.width − left − 8px，修正原来预留 290px、却允许整个 viewport 宽度的矛盾；top、目标捕获和焦点恢复逻辑未变。既有 [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) 新增 1 个未执行草稿：真实登记的长字体、作者未知语言与右侧代码块样本，覆盖 classic/light 与 grid/dark 的工具栏/按钮/文本边界、hover 尺寸、完整 Tooltip、真实 Popover 取消与输入焦点，以及保存重开保留原值。浏览器夹具补导入与产品相同的 Ant reset；新增草稿不计入第三批原有 56 个用例，也不代表字体实际加载或运行态验收。
+[DocumentStructuredOverlay.vue](../../packages/office-studio/src/components/document/DocumentStructuredOverlay.vue) 复用原 left 定位结果，maxWidth 改为 viewport.width − left − 8px，修正原来预留 290px、却允许整个 viewport 宽度的矛盾；top、目标捕获和焦点恢复逻辑未变。既有 [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) 新增 1 个未执行草稿：真实登记的长字体、作者未知语言与右侧代码块样本，覆盖 classic/light 与 grid/dark 的工具栏/按钮/文本边界、hover 尺寸、完整 Tooltip、真实 Popover 取消与输入焦点，以及保存重开保留原值。浏览器夹具补导入与产品相同的 Ant reset；新增草稿不计入第三批原有 56 个用例，也不代表字体实际加载或运行态验收。
 
 打开时捕获 source、选区、host、revision/generation；提交、取消恢复焦点和内容动作再核对。换模型/选区/host、禁用、失活、缩放或 viewport 尺寸改变会取消未提交弹层。移动 Drawer 禁用自动返回旧触发按钮，由当前有效目标恢复 Canvas 输入焦点；旧目标不恢复焦点。实际焦点顺序、Popover/Select 事件顺序、触控、明暗主题和真实 Windows IME 仍需浏览器验收。
 
@@ -84,12 +84,12 @@ Code 桌面浮动区为字体、语言、More 三个 Ant 触发控件，移动�
 
 | 文件 | 本批新增草稿 |
 | --- | --- |
-| [document-code-tokenizer.contract.test.mjs](../../packages/office-studio/tests/document-code-tokenizer.contract.test.mjs) | 27：21 种真实语言样例；嵌套插值、嵌入脚本/CSS、多行/转义、UTF-16/emoji/空输入、alias/未知作者值与来源保真 |
-| [document-structured-popmenus.contract.test.mjs](../../packages/office-studio/tests/document-structured-popmenus.contract.test.mjs) | 13：7 挂载实际执行，分组/显隐、原容器转换、嵌套 Code 的栏目标、下方容器能力、完整 More patch 和权限/不存在目标原子性 |
-| [document-structured-facade.contract.test.mjs](../../packages/office-studio/tests/document-structured-facade.contract.test.mjs) | 8：实际 OfficeStudio 注册/事件/一次历史、font/More/source 联合事务、内容锁/权限/取消/无效参数、自定义登记解除、legacy 混合 runs、转换/undo/redo/body/保存重开 |
-| [document-structured-canvas.contract.test.mjs](../../packages/office-studio/tests/document-structured-canvas.contract.test.mjs) | 1：字体改变真实 glyph 度量、命中和 Canvas scene.font，逻辑 ID/源码不变；使用可复现人工度量，不是浏览器字体或性能验收 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 第三批 7：实际 Canvas/Ant 桌面字体/More、移动 Drawer、取消/旧目标、T/空段插入、表格后真实 Quote/Column、辅助 header 内容插入；新增 table/blank 样本及 cellBlockId 几何定位。2026-11-27 另增 1 个桌面触发器边界草稿，见第 5 节；第 7 节再增 2 个声明 / 4 个计划案例，第 8 节再增 1 个声明 / 2 个计划案例 |
-| [document-code-blocks.contract.test.mjs](../../packages/office-studio/tests/document-code-blocks.contract.test.mjs) | 更新旧 fontFamily 返回值和未知 language 不再丢失的预期，没有新增用例 |
+| [document-code-blocks.contract.test.js](../../packages/office-studio/tests/document-code-blocks.contract.test.js) | 27：21 种真实语言样例；嵌套插值、嵌入脚本/CSS、多行/转义、UTF-16/emoji/空输入、alias/未知作者值与来源保真 |
+| [document-structured-popmenus.contract.test.js](../../packages/office-studio/tests/document-structured-popmenus.contract.test.js) | 13：7 挂载实际执行，分组/显隐、原容器转换、嵌套 Code 的栏目标、下方容器能力、完整 More patch 和权限/不存在目标原子性 |
+| [document-structured-facade.contract.test.js](../../packages/office-studio/tests/document-structured-facade.contract.test.js) | 8：实际 OfficeStudio 注册/事件/一次历史、font/More/source 联合事务、内容锁/权限/取消/无效参数、自定义登记解除、legacy 混合 runs、转换/undo/redo/body/保存重开 |
+| [document-structured-canvas.contract.test.js](../../packages/office-studio/tests/document-structured-canvas.contract.test.js) | 1：字体改变真实 glyph 度量、命中和 Canvas scene.font，逻辑 ID/源码不变；使用可复现人工度量，不是浏览器字体或性能验收 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 第三批 7：实际 Canvas/Ant 桌面字体/More、移动 Drawer、取消/旧目标、T/空段插入、表格后真实 Quote/Column、辅助 header 内容插入；新增 table/blank 样本及 cellBlockId 几何定位。2026-11-27 另增 1 个桌面触发器边界草稿，见第 5 节；第 7 节再增 2 个声明 / 4 个计划案例，第 8 节再增 1 个声明 / 2 个计划案例 |
+| [document-code-blocks.contract.test.js](../../packages/office-studio/tests/document-code-blocks.contract.test.js) | 更新旧 fontFamily 返回值和未知 language 不再丢失的预期，没有新增用例 |
 
 静态核对仅为 UTF-8 源码阅读、rg、git status/diff 和声明/来源核对；未执行测试、类型、构建或浏览器。修正了命令标签缺项、legacy 字体漏转发、混合字体同首值无操作、table clip 锚点、Drawer 默认焦点竞争及语言别名原型键误识别；原型键断言并入既有语言保真草稿，56 个新增用例的口径不变。草稿数量不是已通过记录。
 
@@ -121,7 +121,7 @@ Code 桌面浮动区为字体、语言、More 三个 Ant 触发控件，移动�
 
 真正提交仍由 `applyCodeBlock` → document-commands → document-structure-commands → [updateDocumentStructuredCodeBlock](../../packages/office-studio/src/features/document/services/document-code-editing.ts) 发布完整候选，包含源码、配置、字体、控件/绑定和辅助 host；保存仍用 [document-output.ts](../../packages/office-studio/src/api/document-output.ts) 编码公开 body、story 与插件资源。本次没有领域 DTO、公开 API、存储格式或 Worker/WASM 协议增量；新增的 composition-change 只在两个 Vue 组件之间传递。
 
-[document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) 新增 2 个 test 声明，各按 classic/light 与 grid/dark 注册，共 **4 个计划案例**。Code 草稿使用真实 Canvas 右键、Ant 输入和实际 Modal/Workbench 回调，覆盖组合中的四类迟到重开、提交/取消/焦点回调、Escape/遮罩、完整输入状态、命令事件和历史不变；结束组合后真实提交一次历史，再撤销、重新打开后取消，调用迟到回调，最后重做和保存重开。取消后的目标仍有效，关闭守卫不会被旧 revision 条件掩盖。Column 草稿覆盖背景 Canvas 组合导致的实际禁用、栏数 4 的草稿保留、恢复后的真实四栏插入、原段落 ID、一次历史、撤销/重做和保存重开。
+[document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) 新增 2 个 test 声明，各按 classic/light 与 grid/dark 注册，共 **4 个计划案例**。Code 草稿使用真实 Canvas 右键、Ant 输入和实际 Modal/Workbench 回调，覆盖组合中的四类迟到重开、提交/取消/焦点回调、Escape/遮罩、完整输入状态、命令事件和历史不变；结束组合后真实提交一次历史，再撤销、重新打开后取消，调用迟到回调，最后重做和保存重开。取消后的目标仍有效，关闭守卫不会被旧 revision 条件掩盖。Column 草稿覆盖背景 Canvas 组合导致的实际禁用、栏数 4 的草稿保留、恢复后的真实四栏插入、原段落 ID、一次历史、撤销/重做和保存重开。
 
 本次仅用 Babel AST 解析计数，整个该浏览器文件为 **29 个 test 声明 / 31 个计划案例 / 0 个运行结果**；test 回调内部的场景循环不另计注册案例。上述 4 个计划案例不计入第三批原有 56 个新增用例。已回读本次源码和 diff；统一静态检查由主任务收尾，未运行测试、类型检查、构建、dev/服务、浏览器、Rust/WASM、Office 文件样本或性能基准。Ant 主题、焦点恢复和真实 Windows IME 仍未验收，全部 Pro 与完整工作台范围保持不变。
 
@@ -135,6 +135,6 @@ Code 桌面浮动区为字体、语言、More 三个 Ant 触发控件，移动�
 
 [DocumentCodeBlockPanel.vue](../../packages/office-studio/src/components/document/DocumentCodeBlockPanel.vue) 将原事件监听改为 `:after-close` / `:after-open-change`，让现有 closed 事件和字体/语言/缩进的初始焦点函数接到真实动画生命周期；[DocumentStructuredBlockPanel.vue](../../packages/office-studio/src/components/document/DocumentStructuredBlockPanel.vue) 同样使用 afterClose 函数 prop。两者关闭默认旧触发器焦点归还，由现有 Workbench 的 closeStructureDialog 核对目标后恢复 Canvas 输入。原 composition-change、命令、候选、权限、撤销重做和保存链路继续复用，Vue 事件签名、公开 API、领域模型与 Worker/WASM 协议没有增量。
 
-[document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) 的既有组合输入草稿改为引用实际 afterOpenChange prop；另新增 1 个 test 声明，classic/light 与 grid/dark 外层展开为 **2 个计划案例**。各案例从真实文档名称 Input 获得打开前焦点，经既有 Ribbon operation 分别打开 Code 字体、Code 缩进和多栏属性，检查真实动画结束后的字段焦点；编辑源码/栏间距草稿后取消，检查模型、选区、历史不变并恢复 Canvas 输入焦点。没有手动调用生命周期函数来代替新草稿中的真实关闭流程。Quote/Callout 共用面板的取消场景和未接入工作台打开意图的 language 焦点没有新增专项草稿。
+[document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) 的既有组合输入草稿改为引用实际 afterOpenChange prop；另新增 1 个 test 声明，classic/light 与 grid/dark 外层展开为 **2 个计划案例**。各案例从真实文档名称 Input 获得打开前焦点，经既有 Ribbon operation 分别打开 Code 字体、Code 缩进和多栏属性，检查真实动画结束后的字段焦点；编辑源码/栏间距草稿后取消，检查模型、选区、历史不变并恢复 Canvas 输入焦点。没有手动调用生命周期函数来代替新草稿中的真实关闭流程。Quote/Callout 共用面板的取消场景和未接入工作台打开意图的 language 焦点没有新增专项草稿。
 
 仅解析 AST 计数后，当前整个浏览器文件为 **30 个 test 声明 / 33 个计划案例 / 0 个运行结果**；上节 29/31 是此前交接快照，内部场景循环仍不另计注册案例。已回读本次源码与 diff；统一静态检查由主任务收尾。测试、类型、构建、dev/服务、浏览器、Rust/WASM、Office 文件和基准全部后置，真实主题、动画、焦点与 Windows IME 仍未验收；本次接线修正不代表 Insert、结构功能或全部 Pro 已完成。

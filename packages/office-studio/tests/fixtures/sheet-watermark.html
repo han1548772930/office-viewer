@@ -12,7 +12,7 @@ import { createSheetWatermark } from '/packages/office-studio/src/features/sheet
 import { SHEET_WATERMARK_COMMANDS } from '/packages/office-studio/src/features/sheet-watermark/sheet-watermark-commands.ts'
 import { createSheetWatermarkRasterTile, paintSheetWatermarkViewport, sheetWatermarkText } from '/packages/office-studio/src/features/sheet-watermark/sheet-watermark-raster.ts'
 import { createRenderSurface } from '/packages/office-studio/src/rendering/createRenderSurface.ts'
-import { sheetImagePng } from '/packages/office-studio/tests/fixtures/sheet-image-fixture.mjs'
+import { sheetImagePng } from '/packages/office-studio/tests/fixtures/sheet-image-fixture.js'
 const copy = value => JSON.parse(JSON.stringify(value)), original = createBlankWorkbook()
 original.id = 'watermark-browser'; original.activeSheetId = original.sheets[0].id = 'data'; original.calculationMode = 'manual'
 original.sheets[0].cells['0:0'] = createCell(0, 0, 'Kept cell'); original.sheets[0].rowCount = 100; original.sheets[0].columnCount = 30

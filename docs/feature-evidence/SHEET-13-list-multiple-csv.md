@@ -31,7 +31,7 @@
 
 ## 草稿与静态检查
 
-[sheet-quick-validation.contract.test.mjs](../../packages/office-studio/tests/sheet-quick-validation.contract.test.mjs) 新增两组真实命令草稿，分别从内联和区域引用候选开始。候选为 `Red`、`Green, dark`、`It"s blue`、`"Quoted"`，覆盖单个含逗号标签、单个含引号标签、标签自身带首尾引号、全部四项和大小写混合项。输入使用原始 CSV，直接调用 `sheet.command.commit-cell-input` 并检查实际存值与验证结果。
+[sheet-quick-validation.contract.test.js](../../packages/office-studio/tests/sheet-quick-validation.contract.test.js) 新增两组真实命令草稿，分别从内联和区域引用候选开始。候选为 `Red`、`Green, dark`、`It"s blue`、`"Quoted"`，覆盖单个含逗号标签、单个含引号标签、标签自身带首尾引号、全部四项和大小写混合项。输入使用原始 CSV，直接调用 `sheet.command.commit-cell-input` 并检查实际存值与验证结果。
 
 草稿还将候选更新为新内联规则，移除 `Green, dark` 并加入 `Approved`，检查现有内容变为非法、拒绝被移除标签且快照不变、接受新多项、规则和内容各一条历史、两次 undo / redo，以及原生 WorkbookModel 保存重开后保留新值和候选。原生重开不代表 XLSX 往返验收。
 

@@ -46,7 +46,7 @@
 
 ## 草稿与静态检查
 
-新增[行及计算列契约](../../packages/office-studio/tests/sheet-table-rows.contract.test.mjs)21个声明：严格公共/本地参数、首部/内部/汇总前插入、同列带下方尾部、原轴属性、数据删除至空、无头、Office上限、合并确认、相对/绝对/结构化/外部引用、模板首行插删后append、CSE及普通替换/停止、一次历史、内部保存重开、selection命令、陈旧/篡改、跨表权限、STOP验证、单列权限及context入口契约。
+新增[行及计算列契约](../../packages/office-studio/tests/sheet-table-rows.contract.test.js)21个声明：严格公共/本地参数、首部/内部/汇总前插入、同列带下方尾部、原轴属性、数据删除至空、无头、Office上限、合并确认、相对/绝对/结构化/外部引用、模板首行插删后append、CSE及普通替换/停止、一次历史、内部保存重开、selection命令、陈旧/篡改、跨表权限、STOP验证、单列权限及context入口契约。
 
 既有[浏览器草稿](../../tests/browser/sheet-data-toolbar.spec.ts)追加4个声明：多行插入及尾部/撤销重做；计算列+CSE/汇总前追加/停止；部分合并取消/确认；固定context入口到同一命令。所有草稿均未运行，单元/浏览器草稿不构成Office、IME或性能证明。
 

@@ -99,13 +99,13 @@ UI 静态核对：新增视图的 FormItem、Select、InputNumber、Button、Ale
 
 | 测试 / fixture 文件 | 本批修改 / 声明计数 |
 | --- | --- |
-| [chart-mark-style-edit.contract.test.mjs](../../packages/office-studio/tests/chart-mark-style-edit.contract.test.mjs) | **新增 12**：numeric / name 系列隔离与 reset；Boxplot 原样本 point；Pie 全标签 / Delete；独立 slice / legacy / sibling / aggregate；bar inactive；full settings merge；DTO / clone / gradient；类型 / no-op / metadata；focus 精确计划 |
-| [chart-mark-style-rendering.contract.test.mjs](../../packages/office-studio/tests/chart-mark-style-rendering.contract.test.mjs) | **新增 10**：真实 SVG SSR / ZRender native & graphic Cartesian、Radar、Boxplot summary / raw outliers、Pie labels / guides、普通独立 slice 作者、复合 primary / secondary / aggregate、真实 explosion / inactive bar、null / duplicate / log / hidden 过滤 |
-| [chart-mark-style-direct-editing.browser.test.mjs](../../packages/office-studio/tests/chart-mark-style-direct-editing.browser.test.mjs) | **新增 8**：完整 ExcelWorkbench / Ant / Canvas2D 的 source promotion、named author、Pie label / Delete、slice 重分区、精确 More / 完整 reset、Boxplot summary / outlier、历史 / save-reopen、只读 / composition / 晚完成与切图型 / 切表 |
-| [chart-element-editing.contract.test.mjs](../../packages/office-studio/tests/chart-element-editing.contract.test.mjs) | 更新 promote 断言；原 **7** 个声明不变 |
-| [chart-element-direct-editing.browser.test.mjs](../../packages/office-studio/tests/chart-element-direct-editing.browser.test.mjs) | 普通 Pie 标签 selector 改为真实 pieStyle；原 **8** 个声明不变 |
-| [chart-special-mark-rendering.contract.test.mjs](../../packages/office-studio/tests/chart-special-mark-rendering.contract.test.mjs) | 复合来源改为 slice mark；More 增加精确 focus；原 **8** 个声明不变 |
-| [chart-special-mark-direct-editing.browser.test.mjs](../../packages/office-studio/tests/chart-special-mark-direct-editing.browser.test.mjs) | named Waterfall role / color 与 connector visible 的真实焦点断言；原 **7** 个声明不变 |
+| [chart-mark-style-edit.contract.test.js](../../packages/office-studio/tests/chart-mark-style-edit.contract.test.js) | **新增 12**：numeric / name 系列隔离与 reset；Boxplot 原样本 point；Pie 全标签 / Delete；独立 slice / legacy / sibling / aggregate；bar inactive；full settings merge；DTO / clone / gradient；类型 / no-op / metadata；focus 精确计划 |
+| [chart-mark-style-rendering.contract.test.js](../../packages/office-studio/tests/chart-mark-style-rendering.contract.test.js) | **新增 10**：真实 SVG SSR / ZRender native & graphic Cartesian、Radar、Boxplot summary / raw outliers、Pie labels / guides、普通独立 slice 作者、复合 primary / secondary / aggregate、真实 explosion / inactive bar、null / duplicate / log / hidden 过滤 |
+| [chart-mark-style-direct-editing.browser.test.js](../../packages/office-studio/tests/chart-mark-style-direct-editing.browser.test.js) | **新增 8**：完整 ExcelWorkbench / Ant / Canvas2D 的 source promotion、named author、Pie label / Delete、slice 重分区、精确 More / 完整 reset、Boxplot summary / outlier、历史 / save-reopen、只读 / composition / 晚完成与切图型 / 切表 |
+| [chart-element-editing.contract.test.js](../../packages/office-studio/tests/chart-element-editing.contract.test.js) | 更新 promote 断言；原 **7** 个声明不变 |
+| [chart-element-direct-editing.browser.test.js](../../packages/office-studio/tests/chart-element-direct-editing.browser.test.js) | 普通 Pie 标签 selector 改为真实 pieStyle；原 **8** 个声明不变 |
+| [chart-special-mark-rendering.contract.test.js](../../packages/office-studio/tests/chart-special-mark-rendering.contract.test.js) | 复合来源改为 slice mark；More 增加精确 focus；原 **8** 个声明不变 |
+| [chart-special-mark-direct-editing.browser.test.js](../../packages/office-studio/tests/chart-special-mark-direct-editing.browser.test.js) | named Waterfall role / color 与 connector visible 的真实焦点断言；原 **7** 个声明不变 |
 | [chart-object-actions.html](../../packages/office-studio/tests/fixtures/chart-object-actions.html) | selector 支持 sourcePointIndex / sourceField / sourceName / plot，继续询问真实绘制命中 |
 
 按 `test(...)` 声明手工计数：**本批新增 30，全未运行**；上述 4 份旧测试合计 30 个声明不重复计入新增，涉及的 7 个测试模块合计 60 个声明。循环中的图型 / 参数不另计。P19 原 34、P20 新增 25 的阶段计数不变。本证据为第 28 个文件。

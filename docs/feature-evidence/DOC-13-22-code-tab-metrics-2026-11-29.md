@@ -52,10 +52,10 @@ Microsoft 的段落停站语义是本批选择的可观察目标。代码段首�
 
 | 文件 | 本批新增声明 / 展开用例 | 覆盖 |
 | --- | ---: | --- |
-| [document-code-tabs.contract.test.mjs](../../packages/office-studio/tests/document-code-tabs.contract.test.mjs) | 18 / 18 | 混合格式/UTF-16、原生默认尾部、基线失效、普通段落隔离、字体等待/字符覆盖、取消/owner/失败、长行预算、宿主过滤、嵌套表/结构、真实公共字号命令/历史/内部重开 |
+| [document-code-tabs.contract.test.js](../../packages/office-studio/tests/document-code-tabs.contract.test.js) | 18 / 18 | 混合格式/UTF-16、原生默认尾部、基线失效、普通段落隔离、字体等待/字符覆盖、取消/owner/失败、长行预算、宿主过滤、嵌套表/结构、真实公共字号命令/历史/内部重开 |
 | [docx_code_tabs_tests.rs](../../crates/office-writer/src/docx_code_tabs_tests.rs) | 11 / 11 | 真实 ZIP/测量 DTO、字体/运行分区/正文失效、来源/预算/重复身份、超过旧 64 停站、原生默认、扩展属性/继承清除、未知原生停站诊断、嵌套唯一消费 |
 | [document_structures_roundtrip_tests.rs](../../crates/office-parser/src/document_structures_roundtrip_tests.rs) | 3 / 3（文件共 15） | writer→真实 ZIP→Duke parser 的停站/字体/默认设置；模拟外部原生 XML 编辑 |
-| [document-structured-workbench.browser.test.mjs](../../packages/office-studio/tests/document-structured-workbench.browser.test.mjs) | 2 / 3（文件共 44 / 45） | 两种声明字体的真实 Canvas/Ant 输入、撤销重做、真实 WASM Worker DOCX 导出/解析重开；字号变更的单历史和再次导出 |
+| [document-structured-workbench.browser.test.js](../../packages/office-studio/tests/document-structured-workbench.browser.test.js) | 2 / 3（文件共 44 / 45） | 两种声明字体的真实 Canvas/Ant 输入、撤销重做、真实 WASM Worker DOCX 导出/解析重开；字号变更的单历史和再次导出 |
 
 另修改 [docx_structures_tests.rs](../../crates/office-writer/src/docx_structures_tests.rs) 两条既有草稿，移除以固定 8px 换算结果为成功依据的断言；该文件仍为 16 条，不计新增声明。运行均为 0；Mock 字体不是浏览器结果，ZIP XML 编辑也不是独立 Word/LibreOffice 验收。
 

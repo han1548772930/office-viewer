@@ -99,12 +99,12 @@ P18 后续：`lineAndArea` 已接入 Line / Smooth / Step 的真实 Select、二
 
 | 文件 | P17 新增场景 | 验证意图 | 运行 |
 | --- | ---: | --- | --- |
-| [chart-edit-panel-route.contract.test.mjs](../../packages/office-studio/tests/chart-edit-panel-route.contract.test.mjs) | 13 | DTO / 组合拒绝、精确系列身份与歧义、5 标题 / 3 轴、27 分组适用性、实际控件 writer、统计不新增作者、11 scope / mark 优先级、重排后源名称稳定 | 未运行 |
-| [chart-edit-panel-routing.contract.test.mjs](../../packages/office-studio/tests/chart-edit-panel-routing.contract.test.mjs) | 5 | 冷缓存拒绝、权限 / veto、旧版本 / 作者 / 宿主、导航不入历史、真实作者 undo/redo/JSON、关闭工作簿 | 未运行 |
-| [sheet-chart-panels.contract.test.mjs](../../packages/office-studio/tests/sheet-chart-panels.contract.test.mjs) | 3 | 同图表会话保留、无效 / busy 不更改导航、旧会话 / focus gate 失效 | 未运行 |
-| [chart-edit-panel-routing.browser.test.mjs](../../packages/office-studio/tests/chart-edit-panel-routing.browser.test.mjs) | 12 | 真实 Tabs / Drawer、源控件、5 标题 / 3 轴、系列 / 面积编辑、重复路由、草稿保留、统计与 Pareto / Waterfall 真表单、权限拒绝、IME、迟到导航和竞争 Modal / 主题 | 未运行 |
+| [chart-edit-panel-route.contract.test.js](../../packages/office-studio/tests/chart-edit-panel-route.contract.test.js) | 13 | DTO / 组合拒绝、精确系列身份与歧义、5 标题 / 3 轴、27 分组适用性、实际控件 writer、统计不新增作者、11 scope / mark 优先级、重排后源名称稳定 | 未运行 |
+| [chart-edit-panel-routing.contract.test.js](../../packages/office-studio/tests/chart-edit-panel-routing.contract.test.js) | 5 | 冷缓存拒绝、权限 / veto、旧版本 / 作者 / 宿主、导航不入历史、真实作者 undo/redo/JSON、关闭工作簿 | 未运行 |
+| [sheet-chart-panels.contract.test.js](../../packages/office-studio/tests/sheet-chart-panels.contract.test.js) | 3 | 同图表会话保留、无效 / busy 不更改导航、旧会话 / focus gate 失效 | 未运行 |
+| [chart-edit-panel-routing.browser.test.js](../../packages/office-studio/tests/chart-edit-panel-routing.browser.test.js) | 12 | 真实 Tabs / Drawer、源控件、5 标题 / 3 轴、系列 / 面积编辑、重复路由、草稿保留、统计与 Pareto / Waterfall 真表单、权限拒绝、IME、迟到导航和竞争 Modal / 主题 | 未运行 |
 
-另改写 [P16 命令草稿](../../packages/office-studio/tests/chart-object-commands.contract.test.mjs) 的旧“合法 route 未映射”预期为真实转发 / 无效组合拒绝；纠正 [P16 浏览器草稿](../../packages/office-studio/tests/chart-object-actions.browser.test.mjs) 的实际“图表标题”控件标签。这两项沿用原测试入口，不增加 P16 的 34 场景计数。[真实工作台 fixture](../../packages/office-studio/tests/fixtures/chart-object-actions.html) 添加可选多系列 / 图型、route 参数、真实 prepare 调用和竞争 Ant Modal；未替换 chart 编辑器或计算器。
+另改写 [P16 命令草稿](../../packages/office-studio/tests/chart-object-commands.contract.test.js) 的旧“合法 route 未映射”预期为真实转发 / 无效组合拒绝；纠正 [P16 浏览器草稿](../../packages/office-studio/tests/chart-object-actions.browser.test.js) 的实际“图表标题”控件标签。这两项沿用原测试入口，不增加 P16 的 34 场景计数。[真实工作台 fixture](../../packages/office-studio/tests/fixtures/chart-object-actions.html) 添加可选多系列 / 图型、route 参数、真实 prepare 调用和竞争 Ant Modal；未替换 chart 编辑器或计算器。
 
 涉及的可替换 UI 使用 `antdv-next` 的 Drawer / Tabs / Collapse / Form / FormItem / Input / InputNumber / Select / Switch / Button / ColorPicker / Alert，以及现有图表子编辑器。新增 data attributes / div 仅定位已有控件，不是自绘表单或新的原生输入桥。主题由现有统一 ConfigProvider / token 管理；内容保持 Canvas。本批没有新增原生表单控件，但**主题、焦点、IME 和所有浏览器场景仍未实际验证**。
 

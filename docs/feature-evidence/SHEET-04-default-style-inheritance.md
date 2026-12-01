@@ -63,8 +63,8 @@
 
 | 草稿 | 静态数量 | 计划覆盖 |
 | --- | --- | --- |
-| [sheet-default-style.contract.test.mjs](../../packages/office-studio/tests/sheet-default-style.contract.test.mjs) | 53 | 组合优先级、wrap、空格、null/legacy、raw/reference/reset、short DTO/边框/扩展、输入、轴 spans、区域采样、复制/格式刷/边框、保护、缓存重开、填充各模式/筛除、Facade/取消/隔离历史与快照。 |
-| [sheet-default-style.browser.test.mjs](../../packages/office-studio/tests/sheet-default-style.browser.test.mjs) | 5 | Ant 空格输入、编辑中默认变化、字体/运行重置、百分比输入/快照、主题和 Ribbon 宿主。 |
+| [sheet-default-style.contract.test.js](../../packages/office-studio/tests/sheet-default-style.contract.test.js) | 53 | 组合优先级、wrap、空格、null/legacy、raw/reference/reset、short DTO/边框/扩展、输入、轴 spans、区域采样、复制/格式刷/边框、保护、缓存重开、填充各模式/筛除、Facade/取消/隔离历史与快照。 |
+| [sheet-default-style.browser.test.js](../../packages/office-studio/tests/sheet-default-style.browser.test.js) | 5 | Ant 空格输入、编辑中默认变化、字体/运行重置、百分比输入/快照、主题和 Ribbon 宿主。 |
 
 静态数为 **58 个用例草稿，全部未运行**。[浏览器 fixture](../../packages/office-studio/tests/fixtures/sheet-default-style.html) 仅为后续样本。自动填充本批增加领域/Facade 草稿，Canvas 填充手势与默认来源的组合仍缺专门浏览器场景。
 
