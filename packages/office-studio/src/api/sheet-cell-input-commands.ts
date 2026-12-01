@@ -57,9 +57,8 @@ export function registerSheetCellInputCommands(api: OfficeStudio): Disposable {
       startRow: plan.navigation.row, endRow: plan.navigation.row, startColumn: plan.navigation.column, endColumn: plan.navigation.column,
       rangeType: 0 }], activeRangeIndex: 0, primary: { ...plan.navigation } } : undefined
     let changed = false
-    if (plan.result.changed) changed = api.commitWorkbook(input.unitId, '编辑单元格', model => {
-      assertPlanCurrent(); Object.assign(model, cloneModel(plan.workbook))
-    }, { expectedRevision: revision, expectedHistoryGeneration: history.generation, assertCurrent: assertPlanCurrent,
+    if (plan.result.changed) changed = api.commitWorkbookCandidate(input.unitId, '编辑单元格', plan.workbook,
+    { expectedRevision: revision, expectedHistoryGeneration: history.generation, assertCurrent: assertPlanCurrent,
       preserveStyleInheritance: true, prepareView: model => { toExcelWorkbookView(model) },
       ...(selection && after ? { selections: { sheetId: input.sheetId, before: selection, after } } : {}) })
     else if (after) {

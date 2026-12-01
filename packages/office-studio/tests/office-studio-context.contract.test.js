@@ -104,3 +104,21 @@ test('authority disposal releases every child context and rejects stale edits', 
   assert.throws(() => context.commitDocument(child.id, 'stale', draft => { draft.name = 'STALE' }), /disposed|销毁|关闭/iu)
   context.dispose()
 })
+
+test('prepared workbook publication shares authority and cannot bypass a read-only or disposed child context', () => {
+  const { root, context } = fixture(), workbook = createBlankWorkbook(); workbook.id = 'candidate-child-book'
+  root.createWorkbook(workbook, false)
+  const editable = root.createWorkbenchContext(workbook.id), readonly = root.createWorkbenchContext(workbook.id, { readOnly: true })
+  try {
+    const candidate = JSON.parse(JSON.stringify(root.getWorkbookModel(workbook.id)))
+    candidate.name = 'prepared child'
+    assert.throws(() => readonly.commitWorkbookCandidate(workbook.id, 'readonly write', candidate), /只读/)
+    assert.equal(editable.commitWorkbookCandidate(workbook.id, 'prepared write', candidate), true)
+    assert.equal(root.getWorkbookModel(workbook.id).name, 'prepared child')
+    assert.equal(editable.editor.history.units, root.editor.history.units)
+    assert.equal(editable.undo('workbook', workbook.id), true)
+    assert.equal(root.getWorkbookModel(workbook.id).name, workbook.name)
+    editable.dispose()
+    assert.throws(() => editable.commitWorkbookCandidate(workbook.id, 'disposed write', candidate), /关闭/)
+  } finally { editable.dispose(); readonly.dispose(); context.dispose(); root.dispose() }
+})

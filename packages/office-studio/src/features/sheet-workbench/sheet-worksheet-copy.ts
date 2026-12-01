@@ -11,7 +11,6 @@ import { moveSheetClipboardHyperlink } from './sheet-clipboard-references.ts'
 import { validateSheetName } from './sheet-workbench.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
-import type { SheetShapeData } from '../../domain/sheet-shapes.ts'
 import { drawingRefKey } from '../drawing-groups/index.ts'
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
 import { normalizeSlicerCaches } from '../slicer/slicer-connections.ts'
@@ -24,6 +23,7 @@ import { FEmbedHostSurface } from '../../domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor.ts'
 import { copyOfficeEmbedCarrier } from '../embedding/office-embed-copy.ts'
 import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../embedding/office-embed-model.ts'
+import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 
 export const COPY_WORKSHEET_COMMAND = 'sheet.command.copy-sheet'
 const fullSheet = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
@@ -102,15 +102,6 @@ function uniqueResourceName(name: string, used: Set<string>): string {
   while (used.has(candidate.toLowerCase())) candidate = `${name.slice(0, 240)}_${suffix++}`
   used.add(candidate.toLowerCase())
   return candidate
-}
-
-/** SmartArt presentation IDs remain local to their copied host. Formula
- * bindings in both the host and its presentation still follow sheet names. */
-function remapShapeFormulaBindings(data: SheetShapeData | undefined, remap: (formula: string) => string): void {
-  if (!data) return
-  if (data.formulaBinding) data.formulaBinding.formula = remap(data.formulaBinding.formula)
-  for (const shape of Object.values(data.smartArt?.presentationShapes ?? {})) remapShapeFormulaBindings(shape.data, remap)
-  for (const point of Object.values(data.smartArt?.topology?.points ?? {})) remapShapeFormulaBindings(point.data, remap)
 }
 
 function copyLocalNames(metadata: Record<string, unknown> | undefined, source: SpreadsheetSheet, target: SpreadsheetSheet,
@@ -276,7 +267,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   })
   const move = { sourceSheetId: source.id, targetSheetId: target.id, sourceSheetName: source.name, targetSheetName: target.name,
     sourceRange: fullSheet, targetRange: fullSheet }
-  for (const shape of target.shapes ?? []) remapShapeFormulaBindings(shape.shapeData, remap)
+  for (const shape of target.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.shapeData, remap)
   for (const cell of [...Object.values(target.cells), ...sheetTableTotalsSourceCells(workbook, target.id)]) {
     // Cell IDs are sheet-local coordinates; only workbook-level resource identities are regenerated.
     cell.id = `${cell.row}:${cell.col}`

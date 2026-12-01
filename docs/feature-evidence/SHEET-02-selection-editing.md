@@ -4,6 +4,25 @@
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
 
+<a id="input-grid-retained-2026-12-01"></a>
+
+## 2026-12-01：快速输入与不同分辨率网格线
+
+连续 Enter/Tab 提交也已接入 [commitWorkbookCandidate](../../packages/office-studio/src/api/office-studio.ts)，将现成 planner 候选送入原有规范化、权限重验、公式及单历史流程，减少覆盖候选时的整表重复克隆。原来三处整书 JSON 字符串比较改为现有结构等价比较，保留原校验时点并允许首差异短路。[输入事务](../../packages/office-studio/src/features/sheet-workbench/sheet-cell-input-transaction.ts) 的无变化编辑直接保留只读源，Tab 确实扩表时仍使用原结构 planner。新方法已接 [子工作台代理](../../packages/office-studio/src/api/office-studio-context.ts) 的同一权威、只读及释放检查，外来候选仍独立克隆。内容历史继续保留完整快照，没有据此宣称已实现补丁历史或真实大书达标。
+
+同批已接 `SheetCellInlinePreviewOwner`，含源富文本的实时预览与正式完整重放共用单操作/格式算法，仅处理最早变化边界后的操作，最多保留 16 个、估算 8 MiB 的 checkpoint；超过缓存预算回退完整派生重建，不限制作者输入范围。session、稳定来源 cell、作者 revision、numberFormat、覆盖模式及格式 revision 都参与失效。IME 候选、取消、文本/格式 undo/redo 和分支剪除从对应边界恢复，最终提交与格式命令仍验证完整 trace，不建立第二套历史。新增 5 个 owner 合同声明和 1 个真实工作台浏览器声明，均合入原有文件且未运行。
+
+本批对应用户反馈的逐字符输入和图表拖动卡顿，以及不同显示分辨率下的网格线粗细。沿用原单元格/公式栏共用输入会话、精确 UTF-16 轨迹、格式历史及 Canvas/Ant 输入桥，没有增加 Ribbon 根、替换模型或安装组件库。
+
+- [输入 recorder](../../packages/office-studio/src/features/sheet-workbench/sheet-cell-input-trace.ts) 提供内容 revision；bind、selection 和 beforeinput 不增加内容版本。普通 journal 追加和相邻草稿 undo/redo 使用原操作，IME 首次分支保留旧 journal、候选更新替换尾项；取消恢复原轨迹和 redo。导出的公共轨迹继续独立复制，最终提交仍验证完整轨迹。
+- [ExcelWorkbench](../../packages/office-studio/src/components/ExcelWorkbench.vue) 仅在内容 revision 变化时同步格式草稿，避免无变化事件复制历史；光标/输入宿主状态真实改变才发布响应式选区。[格式草稿](../../packages/office-studio/src/features/sheet-workbench/sheet-cell-inline-format.ts) 的普通文本预览直接使用 recorder 当前值，不读取整段 trace；源富文本及已有局部格式继续沿精确重放路径，保留 run 身份、apostrophe 和 typing affinity。
+- [渲染几何](../../packages/office-studio/src/rendering/geometry.ts) 根据实际 backing-store 的 X/Y 比例，将网格与行列头边框定位到完整设备像素。Canvas2D 和 WebGPU 共用同一几何，边宽按各轴 `round(CSS宽度 × 实际比例)` 保持相邻行列一致；显式作者边框与斜线保留原样式/几何。分数 DPR、编辑器缩放、滚动及画布尺寸取整均纳入草稿。
+- 稳定单元格绘制结果在快速输入及图表平移帧复用，见 [图表渲染续修](SHEET-22-chart-editing.md#chart-drag-retained-frame-2026-12-01)。内容、权限、布局、字体、主题或 DPR 变化仍失效，打印/截图使用完整普通场景。
+
+草稿合入已有 [输入轨迹](../../packages/office-studio/tests/sheet-cell-input-trace.contract.test.js)、[行内格式](../../packages/office-studio/tests/sheet-cell-inline-format.contract.test.js)、[真实工作台输入](../../packages/office-studio/tests/sheet-cell-inline-format.browser.test.js)、[边框](../../packages/office-studio/tests/rendering/spreadsheet-borders.test.js) 和 [渲染 surface](../../packages/office-studio/tests/rendering/render-surface.contract.test.js) 文件，没有新增散测试文件。浏览器草稿覆盖 180 字符连续 beforeinput/input、30 轮无变化事件、IME 候选/尾部重复输入和草稿 undo/redo；设备像素草稿覆盖 7 个 DPR、6 个编辑缩放及分数视口尺寸。草稿未执行，合成 IME 不作为真实系统输入法验收。
+
+固定来源为 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`：`sheets-ui/src/controllers/editor/editing.render-controller.ts` 的编辑会话与提交语义；`engine-render/src/components/sheets/extensions/border.ts` 的 precisionScale / 半像素补偿和 `spreadsheet.ts` 视口缓存。本地使用实际 backing-store 整像素带改写，不冒称两后端内部实现等同。真实性能、完整含格式长文本、真实系统 IME、显示器切换及完整 Office 往返保持未验收，继续批量收尾后统一运行。
+
 - [SHEET-02 Auto-Fill Evidence](#sheet-02-auto-fill)
 - [SHEET-02 单元格局部移位、共享事务与确认入口](#sheet-02-cell-shift-transactions)
 - [SHEET-02 编辑填充后的完整网格与鼠标命中](#sheet-02-edit-fill-guard-2026-11-28)

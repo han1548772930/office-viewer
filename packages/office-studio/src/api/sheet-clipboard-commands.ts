@@ -161,7 +161,7 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
     if (copying) {
       const clipboard = captureSheetClipboard(current, target, { copyType: action.action === 'cut' ? 'cut' : 'copy', formulaOnly: !!action.formulaOnly,
         revision: baseRevision, historyGeneration: baseSavepoint.generation, userId: api.currentUserId })
-      if (action.action === 'copy' && clipboard.embeddings?.length) {
+      if (clipboard.embeddings?.length) {
         const ids = new Set(clipboard.embeddings.map(entry => readOfficeEmbeddedSheetDrawing(entry.shape.metadata)!.embeddingId))
         const captured = captureOfficeEmbedSnapshot(api, current, 'copy', ids)
         for (const entry of clipboard.embeddings) {

@@ -1,4 +1,4 @@
-import type { DocumentDefaultStyle, DocumentModel, DocumentSectionHeaderFooter } from '../../../domain/model'
+import type { DocumentDefaultStyle, DocumentModel } from '../../../domain/model'
 import {
   blockAtPoint, documentId, orderedSelection, runText, runsForTarget, sameTarget, textTargets,
   type DocumentRun, type DocumentSelection, type TextTarget,
@@ -11,10 +11,13 @@ import { assertTextRangeEditable, getDocumentContentControls, transformContentCo
 import { flattenDocumentBody } from './document-facade'
 import { documentFormattingWordRange, documentPainterTarget } from './document-format-painter'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryFieldCache, isDocumentTextBoundary, type DocumentStoryRange } from '../model/document-story'
-import { applySectionHeaderFooter, documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious } from './section-header-footer'
+import { applySectionHeaderFooter, documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from './section-header-footer'
 import { storyBuffer } from './story-editor'
 import { assertDocumentStoryFormattingEditable } from './document-story-locks'
 import { documentTableSelectedTextTargets } from '../model/document-table-selection'
+import { cloneModel } from '../../../domain/serialization'
+import { applyDocumentBlockHostModel, documentModelForBlockHost } from './document-block-host'
+import { applyDocumentStoryBlockFormat, type DocumentStoryBlockFormat } from './document-story-block-edit'
 
 export interface DocumentClearFormattingPlan {
   range: DocumentSelection
@@ -67,7 +70,7 @@ export function documentClearFormattingState(model: DocumentModel, selection: Do
   }
 }
 
-export interface DocumentStoryClearFormattingPlan { range: DocumentStoryRange; patch: Partial<DocumentSectionHeaderFooter> }
+export interface DocumentStoryClearFormattingPlan { range: DocumentStoryRange; patch: SectionHeaderFooterPatch }
 
 /** Story offsets are in the input buffer, where each field occupies one object marker. */
 export function prepareDocumentStoryClearFormatting(model: DocumentModel, request: DocumentStoryRange, context: DocumentPermissionContext): DocumentStoryClearFormattingPlan | undefined {
@@ -87,6 +90,18 @@ export function prepareDocumentStoryClearFormatting(model: DocumentModel, reques
     start = word.start; end = word.end
   }
   const content = documentStoryContent(section, request.story, model), defaults = documentStoryDefaultStyle(model)
+  if (content.blocks !== undefined) {
+    const work = cloneModel(model), host = { kind: 'story' as const, sectionId: request.sectionId, story: request.story }
+    const scoped = documentModelForBlockHost(work, host, true)
+    const plan: DocumentStoryBlockFormat = { expectedBlocks: JSON.stringify(content.blocks), start, end, patch: {}, clear: true }
+    applyDocumentStoryBlockFormat(scoped, content, plan, context)
+    applyDocumentBlockHostModel(work, host, scoped)
+    assertDocumentStoryFormattingEditable(content, buffer.value, start, end)
+    const updated = resolveSectionHeaderFooter(work, request.sectionId)
+    if (JSON.stringify(updated.storyContent?.[request.story]) === JSON.stringify(content)) return undefined
+    return { range: { ...request, start, end }, patch: { [request.story]: updated[request.story], pageFields: updated.pageFields,
+      storyContent: updated.storyContent, blockFormats: { [request.story]: plan } } }
+  }
   const paragraphs = content.paragraphs.map((paragraph, index) => {
     const from = buffer.literalOffsets.findIndex(offset => offset === paragraph.startOffset)
     const to = index === content.paragraphs.length - 1 ? buffer.value.length
@@ -119,7 +134,7 @@ export function prepareDocumentStoryClearFormatting(model: DocumentModel, reques
 
 export function applyDocumentStoryClearFormatting(model: DocumentModel, story: DocumentStoryRange, context: DocumentPermissionContext): DocumentStoryRange | undefined {
   const plan = prepareDocumentStoryClearFormatting(model, story, context)
-  if (plan) applySectionHeaderFooter(model, story.sectionId, plan.patch)
+  if (plan) applySectionHeaderFooter(model, story.sectionId, plan.patch, context)
   return plan?.range
 }
 

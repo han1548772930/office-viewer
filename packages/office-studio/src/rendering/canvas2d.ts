@@ -1,14 +1,21 @@
-import type { RenderDriver, RenderScene } from './contracts'
+import type { RenderDriver, RenderScene, RetainedSceneBackground } from './contracts'
 import { imageCommandGeometry, imageSourceDimensions } from './image-geometry.ts'
+import { pixelAlignedLineStroke, pixelAlignedRectStroke } from './geometry.ts'
 
 export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
   const context = canvas.getContext('2d', { alpha: false })
   if (!context) throw new Error('无法创建 Canvas2D 绘图上下文')
-  let scaleX = 1, scaleY = 1
+  let scaleX = 1, scaleY = 1, backingRatio = 1
+  let backgroundCanvas: HTMLCanvasElement | undefined, backgroundDriver: RenderDriver | undefined
+  let backgroundOwner: RetainedSceneBackground | undefined, backgroundColor: string | undefined
+  const fontsChanged = () => { backgroundOwner = undefined }
+  const fonts = globalThis.document?.fonts
+  fonts?.addEventListener('loadingdone', fontsChanged)
   return {
     backend: 'canvas2d',
     resize(width, height, pixelRatio) {
       const safePixelRatio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1
+      backingRatio = safePixelRatio
       const cssWidth = Math.max(0, width), cssHeight = Math.max(0, height)
       canvas.width = Math.max(1, Math.round(cssWidth * safePixelRatio))
       canvas.height = Math.max(1, Math.round(cssHeight * safePixelRatio))
@@ -16,12 +23,35 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
       // the requested DPR. Keep drawing coordinates aligned with its actual size.
       scaleX = cssWidth > 0 ? canvas.width / cssWidth : 1
       scaleY = cssHeight > 0 ? canvas.height / cssHeight : 1
+      backgroundOwner = undefined
     },
     render(scene: RenderScene) {
-      context.setTransform(scaleX, 0, 0, scaleY, 0, 0)
-      context.fillStyle = scene.background ?? '#ffffff'
-      context.fillRect(0, 0, scene.width, scene.height)
-      for (const command of scene.commands) {
+      // One optional viewport cache is capped at 64 MiB of backing pixels.
+      // Larger surfaces keep the complete command path and identical content.
+      const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined
+      if (retained) {
+        if (!backgroundCanvas) {
+          backgroundCanvas = document.createElement('canvas')
+          backgroundDriver = createCanvas2DDriver(backgroundCanvas)
+        }
+        if (backgroundOwner !== retained || backgroundColor !== scene.background) {
+          backgroundDriver!.resize(canvas.width / scaleX, canvas.height / scaleY, backingRatio)
+          backgroundDriver!.render({ ...scene, retainedBackground: undefined, commands: [...retained.commands] })
+          backgroundOwner = retained; backgroundColor = scene.background
+        }
+        context.setTransform(1, 0, 0, 1, 0, 0)
+        context.drawImage(backgroundCanvas, 0, 0, canvas.width, canvas.height)
+        context.setTransform(scaleX, 0, 0, scaleY, 0, 0)
+      } else {
+        backgroundDriver?.dispose(); backgroundDriver = undefined; backgroundCanvas = undefined
+        backgroundOwner = undefined
+        context.setTransform(scaleX, 0, 0, scaleY, 0, 0)
+        context.fillStyle = scene.background ?? '#ffffff'
+        context.fillRect(0, 0, scene.width, scene.height)
+      }
+      const start = retained?.commands.length ?? 0
+      for (let index = start; index < scene.commands.length; index++) {
+        const command = scene.commands[index]!
         context.save()
         if (command.clip) { context.beginPath(); context.rect(command.clip.x, command.clip.y, command.clip.width, command.clip.height); context.clip() }
         if (command.matrix) { const m = command.matrix; context.transform(m.a, m.b, m.c, m.d, m.e, m.f) }
@@ -29,10 +59,19 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
         switch (command.kind) {
           case 'rect':
             context.fillStyle = command.fill; context.fillRect(command.x, command.y, command.width, command.height)
-            if (command.stroke) { context.strokeStyle = command.stroke; context.lineWidth = command.strokeWidth ?? 1; context.strokeRect(command.x, command.y, command.width, command.height) }
+            if (command.stroke) {
+              if (command.pixelSnap && !command.matrix) {
+                context.fillStyle = command.stroke
+                for (const rect of pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY)) context.fillRect(rect.x, rect.y, rect.width, rect.height)
+              } else { context.strokeStyle = command.stroke; context.lineWidth = command.strokeWidth ?? 1; context.strokeRect(command.x, command.y, command.width, command.height) }
+            }
             break
-          case 'line':
-            context.strokeStyle = command.color; context.lineWidth = command.width ?? 1; context.beginPath(); context.moveTo(command.x1, command.y1); context.lineTo(command.x2, command.y2); context.stroke(); break
+          case 'line': {
+            const rect = command.pixelSnap && !command.matrix ? pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY) : undefined
+            if (rect) { context.fillStyle = command.color; context.fillRect(rect.x, rect.y, rect.width, rect.height) }
+            else { context.strokeStyle = command.color; context.lineWidth = command.width ?? 1; context.beginPath(); context.moveTo(command.x1, command.y1); context.lineTo(command.x2, command.y2); context.stroke() }
+            break
+          }
           case 'polygon':
             if (command.points.length < 3) break
             context.fillStyle = command.fill; context.beginPath(); context.moveTo(command.points[0]!.x, command.points[0]!.y)
@@ -68,6 +107,10 @@ export function createCanvas2DDriver(canvas: HTMLCanvasElement): RenderDriver {
         context.restore()
       }
     },
-    dispose() { canvas.width = 1; canvas.height = 1 },
+    dispose() {
+      fonts?.removeEventListener('loadingdone', fontsChanged)
+      backgroundDriver?.dispose(); backgroundDriver = undefined; backgroundCanvas = undefined; backgroundOwner = undefined
+      canvas.width = 1; canvas.height = 1
+    },
   }
 }

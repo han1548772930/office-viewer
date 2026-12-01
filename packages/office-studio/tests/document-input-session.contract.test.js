@@ -53,6 +53,40 @@ function storyPatch(document, value, caret, range, marks = document.getInputMark
   return storyEditor.editStoryBuffer(section, 'header', value, caret, model, marks, range)
 }
 
+test('flat special-character API writes the active legacy story with its input marks and one content history step', () => {
+  const { studio, document, body, range } = openStory()
+  document.setInputSelection(body, range)
+  document.executeCommand({ id: 'doc.command.format-text', patch: { bold: true, color: '#123456' }, story: range }, body)
+  const before = copy(document.getModel()), previous = history(studio, document.id)
+  assert.equal(studio.executeCommandSync('doc.command.insert-special-character', { value: 'Ω🙂' }), true)
+  const model = document.getModel(), content = sections.resolveSectionHeaderFooter(model, 'first')
+  assert.equal(content.header, 'aΩ🙂bc')
+  assert.deepEqual(model.blocks, before.blocks)
+  assert.equal(history(studio, document.id).undo, previous.undo + 1)
+  const inserted = content.storyContent.header.runs.find(run => run.text.includes('Ω'))
+  assert.equal(inserted.bold, true); assert.equal(inserted.color, '#123456')
+  assert.equal(document.getInputState().location.kind, 'story')
+  assert.equal(document.getInputState().location.range.start, 4)
+  assert.equal(studio.undo('document', document.id), true)
+  assert.equal(sections.resolveSectionHeaderFooter(document.getModel(), 'first').header, 'abc')
+  assert.equal(studio.redo('document', document.id), true)
+  assert.equal(sections.resolveSectionHeaderFooter(document.getModel(), 'first').header, 'aΩ🙂bc')
+})
+
+test('flat story special-character replacement rejects native story locks without publishing content or history', () => {
+  const { studio, document, body, range } = openStory()
+  document.setInputSelection(body, { ...range, start: 1, end: 2 })
+  studio.commitDocument(document.id, 'locked header', model => {
+    model.sectionHeaderFooters.first.storyContent.header.locks = [{ id: 'protected-literal', startOffset: 1, endOffset: 2,
+      contentLocked: true, controlLocked: true }]
+  })
+  document.setInputSelection(body, { ...range, start: 1, end: 2 })
+  const before = copy(document.getModel()), prior = history(studio, document.id)
+  assert.throws(() => studio.executeCommandSync('doc.command.insert-special-character', { value: 'Ω' }))
+  assert.deepEqual(document.getModel(), before)
+  assert.deepEqual(history(studio, document.id), prior)
+})
+
 test('caret formatting changes only the shared session and repeating it is a no-op', () => {
   const { studio, document } = openDocument(), caret = selection(point('body', 1))
   const original = document.getModel(), saved = copy(original), revision = document.getModelRevision()

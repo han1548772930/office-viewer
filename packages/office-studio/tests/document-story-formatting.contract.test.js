@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { createParagraph, createRun, defaultParagraphStyle, runText } from '../src/features/document/model/document-model.ts'
+import { createParagraph, createRun, createTable, defaultParagraphStyle, runText } from '../src/features/document/model/document-model.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentStoryContent, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryParagraphs, isDocumentTextBoundary } from '../src/features/document/model/document-story.ts'
 import { applyDocumentStoryClearFormatting, documentClearFormattingState, prepareDocumentStoryClearFormatting } from '../src/features/document/services/document-clear-formatting.ts'
@@ -12,12 +12,24 @@ import { documentStoryCaretRect, hitTestDocumentStory, layoutDocument } from '..
 import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
 import { createCodeBlock } from '../src/features/document/code-blocks/code-blocks.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
+import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
+import { setDocumentTextFields, documentTextFields } from '../src/features/document/model/document-text-fields.ts'
+import { applyDocumentStoryTextFormatting, documentStoryTextFormattingState, prepareDocumentStoryTextFormatting } from '../src/features/document/services/document-story-formatting.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
 
 // Drafts for DOC-02; no execution or acceptance result is claimed for this turn.
 const copy = value => structuredClone(value)
 const context = model => ({ documentId: model.id, userId: 'editor' })
 const bodyRange = model => ({ anchor: { blockId: model.blocks[0].id, offset: 0 }, focus: { blockId: model.blocks[0].id, offset: 1 } })
 const sourceFormat = (propertiesXml = '<w:rPr><w:b/><w:caps/><w:spacing w:val="24"/></w:rPr>') => ({ version: 1, propertiesXml, namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } })
+
+function blockStoryModel(blocks) {
+  const model = storyModel(), projection = projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [], metadata: {} })
+  model.sectionHeaderFooters.first = { ...EMPTY_SECTION_HEADER_FOOTER, header: projection.text,
+    storyContent: { header: projection.content }, pageFields: projection.pageFields }
+  return model
+}
 
 function storyModel(text = 'A😀 words\nTail') {
   const model = createBlankDocument()
@@ -232,4 +244,82 @@ test('partial code clear survives insertion and Canvas coloring while preserving
   live.metadata.codeBlock.lineNumbers = true
   const numbered = sceneFromDocument(model, layoutDocument(model, { measure: () => 8 }), { width: 1000, height: 1200, scrollLeft: 0, scrollTop: 0, zoom: 100 }, { selection, focused: false, caretVisible: false, composing: false, images: new Map() })
   assert.ok(numbered.commands.some(command => command.kind === 'text' && command.text === '1' && command.align === 'right'))
+})
+
+test('legacy story character formatting updates stored literal and native field runs and survives parent history and public save', () => {
+  const literal = createParagraph('AB', { bold: true }), field = createParagraph('12', { bold: true }), tail = createParagraph('Tail', { bold: true })
+  literal.id = 'literal'; field.id = 'field'; tail.id = 'tail'
+  setDocumentTextFields(field, [{ id: 'page', field: 'PAGE', instruction: 'PAGE', cachedResult: '12', startOffset: 0, endOffset: 2 }])
+  const model = blockStoryModel([literal, field, tail]), studio = new OfficeStudio({ document: model, currentUserId: 'editor' })
+  try {
+    const request = { sectionId: 'first', story: 'header', start: 0, end: 4 }, original = copy(studio.getDocumentModel(model.id).blocks)
+    assert.equal(studio.executeDocumentEditorCommand(model.id, { id: 'doc.command.format-text', patch: { bold: false, color: '#123456' }, story: request },
+      bodyRange(studio.getDocumentModel(model.id))).changed, true)
+    let current = studio.getDocumentModel(model.id), section = resolveSectionHeaderFooter(current, 'first')
+    assert.equal(section.storyContent.header.blocks[0].runs[0].bold, false)
+    assert.equal(section.storyContent.header.blocks[1].runs[0].color, '#123456')
+    assert.equal(section.pageFields[0].textStyle.color, '#123456')
+    assert.deepEqual(documentTextFields(section.storyContent.header.blocks[1]).map(field => field.id), ['page'])
+    assert.equal(section.storyContent.header.blocks[2].runs[0].bold, true)
+    assert.deepEqual(current.blocks, original)
+    assert.equal(studio.undo('document', model.id), true)
+    assert.equal(resolveSectionHeaderFooter(studio.getDocumentModel(model.id), 'first').storyContent.header.blocks[0].runs[0].bold, true)
+    assert.equal(studio.redo('document', model.id), true)
+    current = studio.getDocumentModel(model.id)
+    assert.equal(prepareDocumentStoryTextFormatting(current, request, { bold: false, color: '#123456' }, context(current)).patch, undefined)
+    for (const saved of [new FDocument(studio, model.id).save(), new FDocument(studio, model.id).getSnapshot()]) assert.equal(JSON.stringify(saved).includes('blockFormats'), false)
+    section = resolveSectionHeaderFooter(current, 'first')
+    assert.equal(storyBuffer(section, 'header').value, 'AB\n\uFFFC\nTail')
+  } finally { studio.dispose() }
+})
+
+test('legacy story clear resets the real paragraph and field cache without changing unselected blocks', () => {
+  const first = createParagraph('AB', { bold: true, color: '#ff0000', fontSize: 22 }), field = createParagraph('12', { italic: true, color: '#ff0000' })
+  const tail = createParagraph('Tail', { bold: true }); first.id = 'literal'; field.id = 'field'; tail.id = 'tail'
+  first.type = 'heading'; first.level = 2; first.style.align = 'center'; first.metadata.namedStyleType = 'heading2'
+  field.style.align = 'center'
+  setDocumentTextFields(field, [{ id: 'page', field: 'PAGE', instruction: 'PAGE', cachedResult: '12', startOffset: 0, endOffset: 2 }])
+  const model = blockStoryModel([first, field, tail]), originalBody = copy(model.blocks), originalTail = copy(tail)
+  applyDocumentStoryClearFormatting(model, { sectionId: 'first', story: 'header', start: 0, end: 4 }, context(model))
+  const section = resolveSectionHeaderFooter(model, 'first'), defaults = documentStoryDefaultStyle(model), blocks = section.storyContent.header.blocks
+  assert.equal(blocks[0].type, 'paragraph')
+  assert.equal(blocks[0].runs[0].bold, false)
+  assert.equal(blocks[0].runs[0].fontFamily, defaults.text.fontFamily)
+  assert.equal(blocks[0].style.align, defaults.paragraph.align)
+  assert.equal(blocks[1].runs[0].italic, false)
+  assert.equal(section.pageFields[0].textStyle.color, defaults.text.color)
+  assert.deepEqual(blocks[2], originalTail)
+  assert.deepEqual(model.blocks, originalBody)
+})
+
+test('legacy story formatting and clear enforce the real table paragraph permission and inline SDT content lock before publication', () => {
+  for (const protectedBy of ['paragraph', 'table', 'control']) for (const clear of [false, true]) {
+    const cell = createParagraph('Cell'), table = createTable(1, 1); cell.id = 'cell-text'; table.rows[0].cells[0].blocks = [cell]
+    const block = { ...createParagraph(), id: 'table', type: 'table', runs: [], metadata: { table } }, model = blockStoryModel([block])
+    if (protectedBy === 'control') model.contentControls = [{ id: 'locked', type: 'richText', blockId: cell.id, startOffset: 0, endOffset: 4, lock: 'contentLocked' }]
+    else model.permissionRules = [{ id: 'denied', scope: protectedBy === 'paragraph' ? 'paragraph' : 'entity', targetId: protectedBy === 'paragraph' ? cell.id : block.id,
+      action: 'edit', effect: 'deny', userIds: ['editor'] }]
+    const before = copy(model), request = { sectionId: 'first', story: 'header', start: 0, end: 4 }
+    assert.equal(documentStoryTextFormattingState(model, request, context(model)).available, false)
+    assert.equal(documentClearFormattingState(model, bodyRange(model), context(model), request).available, false)
+    assert.throws(() => clear ? applyDocumentStoryClearFormatting(model, request, context(model))
+      : applyDocumentStoryTextFormatting(model, request, { bold: true }, context(model)))
+    assert.deepEqual(model, before)
+  }
+})
+
+test('a selected zero-cache native field retains formatting through block projection and clearing', () => {
+  const header = createParagraph('AB'); header.id = 'header'
+  setDocumentTextFields(header, [{ id: 'empty-page', field: 'PAGE', instruction: 'PAGE', cachedResult: '', startOffset: 1, endOffset: 1 }])
+  const model = blockStoryModel([header]), request = { sectionId: 'first', story: 'header', start: 1, end: 2 }
+  applyDocumentStoryTextFormatting(model, request, { bold: true, color: '#234567' }, context(model))
+  let section = resolveSectionHeaderFooter(model, 'first')
+  assert.equal(storyBuffer(section, 'header').value, 'A\uFFFCB')
+  assert.equal(section.pageFields[0].textStyle.color, '#234567')
+  assert.equal(section.pageFields[0].textStyle.bold, true)
+  applyDocumentStoryClearFormatting(model, request, context(model))
+  section = resolveSectionHeaderFooter(model, 'first')
+  assert.equal(section.pageFields[0].textStyle.bold, false)
+  assert.equal(section.pageFields[0].textStyle.color, documentStoryDefaultStyle(model).text.color)
+  assert.deepEqual(documentTextFields(section.storyContent.header.blocks[0]).map(field => field.id), ['empty-page'])
 })

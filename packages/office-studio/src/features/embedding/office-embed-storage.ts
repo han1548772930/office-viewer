@@ -9,6 +9,7 @@ import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDD
 import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
 import { findDocumentBlock } from '../document/model/document-model'
 import { documentStoredBlockHosts } from '../document/model/document-block-host'
+import { assertDocumentPermission } from '../document/permissions/document-permissions'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { readOfficeEmbedResource, writeOfficeEmbedResource, publicOfficeEmbedResource, type OfficeEmbedHostModel } from './office-embed-model'
 
@@ -65,6 +66,8 @@ function assertReadable(studio: OfficeStudio, model: OfficeEmbedHostModel, purpo
   }
   if (purpose === 'copy') studio.assertCanCopyContent(id)
   if (purpose === 'export' || purpose === 'print') {
+    if (model.kind === 'document') assertDocumentPermission(model.permissionRules ?? [],
+      { documentId: id, userId: studio.currentUserId }, purpose)
     const live = studio.getWorkbookModel(id) ?? studio.getDocumentModel(id)
     if (live) {
       if (model.kind === 'workbook') {
@@ -82,7 +85,8 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
   resolveChild: (hostId: string, descriptor: OfficeEmbedDescriptor) => string | undefined,
   purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>): OfficeEmbedSnapshotCapture<T> {
   const authority = studio.authority, userId = studio.currentUserId
-  const states = new Map<string, { model: OfficeEmbedHostModel; revision: number; generation: number; permissionGeneration: number }>()
+  const states = new Map<string, { model: OfficeEmbedHostModel; revision: number; generation: number;
+    historyOwner: object | undefined; permissionGeneration: number }>()
   const archived: OfficeEmbedHostModel[] = []
   const capture = <M extends OfficeEmbedHostModel>(model: M, path: ReadonlySet<string>): M => {
     if (!model.id || path.has(model.id)) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { reason: 'cyclic snapshot' })
@@ -95,6 +99,7 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
       const revision = live.kind === 'workbook' ? authority.getWorkbookRevision(model.id) : authority.getDocumentRevision(model.id)
       const savepoint = authority.editor.history.captureSavepoint(model.id)
       states.set(model.id, { model: live, revision, generation: savepoint.generation,
+        historyOwner: authority.editor.history.units[model.id],
         permissionGeneration: live.kind === 'workbook' ? authority.getWorkbookOutputPermissionGeneration(model.id) : authority.getDocumentOutputPermissionGeneration(model.id) })
     } else archived.push(model)
     const next = cloneModel(model), nested = new Set(path); nested.add(model.id)
@@ -136,7 +141,8 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
     if (studio.isDisposed || authority.isDisposed || studio.currentUserId !== userId) return false
     for (const [id, state] of states) {
       const live = authority.getWorkbookModel(id) ?? authority.getDocumentModel(id)
-      if (!live || (live.kind === 'workbook' ? authority.getWorkbookRevision(id) : authority.getDocumentRevision(id)) !== state.revision
+      if (!live || live.kind !== state.model.kind || authority.editor.history.units[id] !== state.historyOwner
+        || (live.kind === 'workbook' ? authority.getWorkbookRevision(id) : authority.getDocumentRevision(id)) !== state.revision
         || authority.editor.history.captureSavepoint(id).generation !== state.generation
         || (live.kind === 'workbook' ? authority.getWorkbookOutputPermissionGeneration(id) : authority.getDocumentOutputPermissionGeneration(id)) !== state.permissionGeneration) return false
     }

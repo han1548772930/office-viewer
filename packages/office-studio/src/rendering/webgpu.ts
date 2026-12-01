@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
-import type { RenderDriver, RenderRect, RenderScene, TextCommand } from './contracts'
-import { intersectRect, parseColor } from './geometry'
+import type { RenderDriver, RenderRect, RenderScene, RetainedSceneBackground, TextCommand } from './contracts'
+import { intersectRect, parseColor, pixelAlignedLineStroke, pixelAlignedRectStroke } from './geometry'
 import { imageCommandGeometry } from './image-geometry.ts'
 import { multiplyDrawingAffine, type DrawingAffineMatrix } from '../domain/drawing-affine.ts'
 import { clipRenderTexturePolygon, renderLocalClipPolygon, renderLocalViewportBounds, renderProjectedVertices,
@@ -43,6 +43,9 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const textMetrics = new Map<string, TextMetricsEntry>()
   const imageCache = new Map<CanvasImageSource, TextureEntry>()
   const imageVersions = new Map<CanvasImageSource, number>()
+  let backgroundOwner: RetainedSceneBackground | undefined, backgroundColor: string | undefined
+  let backgroundTexture: TextureEntry | undefined, renderTarget: GPUTextureView | undefined
+  const releaseBackground = () => { backgroundTexture?.texture.destroy(); backgroundTexture = undefined; backgroundOwner = undefined }
   const scratch = document.createElement('canvas')
   const measure = scratch.getContext('2d')!
   measure.textAlign = 'left'
@@ -96,14 +99,15 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     raster.getContext('2d')!.drawImage(source, 0, 0, raster.width, raster.height)
     const entry = textureFromCanvas(raster); imageCache.set(source, entry); imageVersions.set(source, sourceVersion); return entry
   }
-  const fontsChanged = () => { clearTextTiles(); textMetrics.clear() }
+  const fontsChanged = () => { releaseBackground(); clearTextTiles(); textMetrics.clear() }
   document.fonts?.addEventListener('loadingdone', fontsChanged)
   void device.lost.then(info => { if (!disposed) onLost(`WebGPU 设备丢失：${info.message || info.reason}`) })
   device.addEventListener('uncapturederror', event => { if (!disposed) onLost(`WebGPU 绘制失败：${event.error.message}`) })
 
-  return {
+  const driver: RenderDriver = {
     backend: 'webgpu',
     resize(cssWidth, cssHeight, pixelRatio) {
+      releaseBackground()
       const backingWidth = Math.min(device.limits.maxTextureDimension2D, Math.max(1, Math.round(cssWidth * pixelRatio)))
       const backingHeight = Math.min(device.limits.maxTextureDimension2D, Math.max(1, Math.round(cssHeight * pixelRatio)))
       const nextScaleX = cssWidth > 0 ? backingWidth / cssWidth : 1
@@ -115,6 +119,21 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     },
     render(scene: RenderScene) {
       if (disposed || !width || !height) return
+      // Retention is optional; never allocate an unbounded extra viewport texture.
+      const retained = canvas.width * canvas.height * 4 <= 64 * 1024 * 1024 ? scene.retainedBackground : undefined
+      if (retained && (backgroundOwner !== retained || backgroundColor !== scene.background)) {
+        releaseBackground()
+        const texture = device.createTexture({ label: 'office-retained-cells', size: [canvas.width, canvas.height], format,
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+        try {
+          renderTarget = texture.createView()
+          driver.render({ ...scene, retainedBackground: undefined, commands: [...retained.commands] })
+          backgroundTexture = makeEntry(texture, canvas.width, canvas.height)
+          backgroundOwner = retained; backgroundColor = scene.background
+        } catch (error) { texture.destroy(); throw error }
+        finally { renderTarget = undefined }
+      }
+      if (!retained && !renderTarget) releaseBackground()
       frame += 1
       const vertices: number[] = [], batches: Batch[] = []
       const viewport: RenderRect = { x: 0, y: 0, width, height }
@@ -154,7 +173,10 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
         appendBatch(white, clip, start, 3)
       }
       const rect = (r: RenderRect, fill: string, clip: RenderRect, texture = white, opacity = 1) => quad([r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height], fill, texture, clip, opacity)
-      for (const command of scene.commands) {
+      if (retained && backgroundTexture) rect(viewport, '#ffffff', viewport, backgroundTexture)
+      const start = retained?.commands.length ?? 0
+      for (let index = start; index < scene.commands.length; index++) {
+        const command = scene.commands[index]!
         commandMatrix = command.kind === 'image' ? undefined : command.matrix
         localClip = renderLocalClipPolygon(command)
         if (localClip && !localClip.length) continue
@@ -164,12 +186,18 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
           case 'rect': {
             rect(command, command.fill, clip)
             if (command.stroke) {
+              if (command.pixelSnap && !command.matrix) {
+                for (const side of pixelAlignedRectStroke(command, command.strokeWidth ?? 1, scaleX, scaleY)) rect(side, command.stroke, clip)
+                break
+              }
               const s = command.strokeWidth ?? 1, half = s / 2
               for (const side of [{ x: command.x - half, y: command.y - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + command.height - half, width: command.width + s, height: s }, { x: command.x - half, y: command.y + half, width: s, height: command.height - s }, { x: command.x + command.width - half, y: command.y + half, width: s, height: command.height - s }]) rect(side, command.stroke, clip)
             }
             break
           }
           case 'line': {
+            const snapped = command.pixelSnap && !command.matrix ? pixelAlignedLineStroke(command, command.width ?? 1, scaleX, scaleY) : undefined
+            if (snapped) { rect(snapped, command.color, clip); break }
             const dx = command.x2 - command.x1, dy = command.y2 - command.y1, length = Math.hypot(dx, dy) || 1
             const ox = -dy / length * (command.width ?? 1) / 2, oy = dx / length * (command.width ?? 1) / 2
             quad([command.x1 + ox, command.y1 + oy, command.x2 + ox, command.y2 + oy, command.x2 - ox, command.y2 - oy, command.x1 - ox, command.y1 - oy], command.color, white, clip)
@@ -243,7 +271,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       if (data.byteLength) device.queue.writeBuffer(buffer!, 0, data)
       const encoder = device.createCommandEncoder({ label: 'office-scene-frame' })
       const bg = parseColor(scene.background ?? '#ffffff')
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? context.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
       if (data.byteLength) {
         pass.setPipeline(pipeline); pass.setVertexBuffer(0, buffer!)
         for (const batch of batches) {
@@ -262,4 +290,5 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
     },
     dispose() { if (disposed) return; disposed = true; document.fonts?.removeEventListener('loadingdone', fontsChanged); fontsChanged(); imageCache.forEach(entry => entry.texture.destroy()); imageCache.clear(); imageVersions.clear(); whiteTexture.destroy(); buffer?.destroy(); context.unconfigure(); device.destroy() },
   }
+  return driver
 }

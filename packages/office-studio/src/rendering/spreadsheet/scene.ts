@@ -1,6 +1,6 @@
 import type { ExcelCellView } from '../../services/excelViewAdapter'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
-import type { DrawCommand, RenderRect, RenderScene } from '../contracts'
+import type { DrawCommand, RenderRect, RenderScene, RetainedSceneBackground } from '../contracts'
 import { intersectRect } from '../geometry.ts'
 import { cellAddress, columnLabel, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, gridViewportHeaders, parseAddress, SpreadsheetGeometry } from './layout.ts'
 import type { GridRange, GridViewport } from './layout'
@@ -97,7 +97,7 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
 
 export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> }
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
-export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number }
+export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
 
 /** Layout and hit-testing share the same sparse axes and frozen-pane transforms. */
 export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: GridViewport,
@@ -117,14 +117,15 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   const hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> = []
   const tableFilterHeaders = new Set((geometry.sheet.tableFilterHeaders ?? []).flatMap(header => header.columns.map(column => `${header.row}:${column}`)))
   const panes = geometry.panes(viewport), z = viewport.zoom
-  const conditionalScopeValues = Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
+  const conditionalRules = geometry.sheet.conditionalFormats ?? []
+  const conditionalScopeValues = conditionalRules.length ? Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
     const position = parseAddress(address)
     return position && (!options.canViewCell || options.canViewCell(position.row, position.column))
       ? [{ row: position.row, column: position.column, value: cell.rawValue }] : []
-  })
+  }) : []
   const formulaSheet = createBlankSheet(geometry.sheet.name)
   formulaSheet.id = geometry.sheet.id
-  formulaSheet.cells = Object.fromEntries(Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
+  formulaSheet.cells = conditionalRules.length ? Object.fromEntries(Object.entries(geometry.sheet.cells).flatMap(([address, cell]) => {
     const position = parseAddress(address)
     if (!position || options.canViewCell && !options.canViewCell(position.row, position.column)) return []
     const style = defaultCellStyle()
@@ -138,7 +139,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
       display: cell.displayValue ?? cell.value, style, hyperlink: cell.hyperlink,
     }
     return [[`${position.row}:${position.column}`, modelCell]]
-  }))
+  })) : {}
   const formulaWorkbook: WorkbookModel = {
     kind: 'workbook', name: geometry.sheet.name, sheets: [formulaSheet], activeSheetId: formulaSheet.id,
     date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [],
@@ -155,7 +156,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     if (rect.width <= 0 || rect.height <= 0 || !foregroundOnly && (visible.width <= 0 || visible.height <= 0)) return
     if (!foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: cell?.background ?? (geometry.sheet.backgroundImage ? 'transparent' : '#ffffff'), clip })
     if (options.canViewCell && !options.canViewCell(row, column)) {
-      if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, clip })
+      if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, pixelSnap: true, clip })
       return
     }
     const validationRule = sheetValidationListRuleAt(geometry.sheet.dataValidations, row, column)
@@ -169,7 +170,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
           return evaluateFormula(translated.startsWith('=') ? translated : `=${translated}`, formulaWorkbook, formulaSheet.id, { formulaCell: { row, column } })
         } catch { return undefined }
       }
-    const conditionalStyle = conditionalFormatStyleAt(geometry.sheet.conditionalFormats ?? [], row, column, cell?.rawValue, [], conditionalScopeValues,
+    const conditionalStyle = conditionalFormatStyleAt(conditionalRules, row, column, cell?.rawValue, [], conditionalScopeValues,
       (formula, rule) => { const result = conditionalFormulaValue(formula, rule); return result === true || typeof result === 'number' && result !== 0 }, conditionalFormulaValue)
     if (conditionalStyle.fill && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: conditionalStyle.fill, clip })
     if (conditionalStyle.dataBar && !foregroundOnly) {
@@ -187,7 +188,7 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
     }
     const conditionalIcon = conditionalStyle.icon ? conditionalIconPreset(conditionalStyle.icon.iconType, conditionalStyle.icon.iconId) : undefined
     if (conditionalIcon && !foregroundOnly) foreground.push({ kind: 'text', x: rect.x + 10 * z, y: rect.y + rect.height / 2, text: conditionalIcon.symbol, font: `${16 * z}px "Segoe UI Symbol", sans-serif`, color: conditionalIcon.color, align: 'center', baseline: 'middle', clip: intersectRect(rect, clip) })
-    if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, clip })
+    if (geometry.sheet.showGridlines !== false && !foregroundOnly) commands.push({ kind: 'rect', ...rect, fill: 'transparent', stroke: '#e5e9f0', strokeWidth: 1, pixelSnap: true, clip })
     const effectiveImage = effectiveFormulaImage(cell, formulaImageCellId(geometry.sheet.id, row, column))
     const decodedImage = effectiveImage && (!options.imageVisible || options.imageVisible(row, column)) && options.imageSource?.(effectiveImage.resource)
     const imagePresentation = readFormulaPresentation(cell) ?? readFormulaPresentation(effectiveImage)
@@ -359,24 +360,25 @@ export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, view
   for (const pane of panes) {
     for (const column of pane.columns) {
       const rect = geometry.cellRect(0, column, viewport, false), clip = { x: pane.clip.x, y: geometry.columnOutlineGutterHeight, width: pane.clip.width, height: GRID_HEADER_HEIGHT }
-      commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: active?.column === column ? '#e8f0ff' : '#f5f7fa', stroke: '#dfe5ee', clip })
+      commands.push({ kind: 'rect', x: rect.x, y: geometry.columnOutlineGutterHeight, width: rect.width, height: GRID_HEADER_HEIGHT, fill: active?.column === column ? '#e8f0ff' : '#f5f7fa', stroke: '#dfe5ee', pixelSnap: true, clip })
       commands.push({ kind: 'text', x: rect.x + rect.width / 2, y: geometry.columnOutlineGutterHeight + GRID_HEADER_HEIGHT / 2, text: columnLabel(column), font: '12px "Segoe UI", sans-serif', color: active?.column === column ? '#246bfd' : '#69778c', align: 'center', baseline: 'middle', clip })
     }
     for (const row of pane.rows) {
       const rect = geometry.cellRect(row, 0, viewport, false), clip = { x: geometry.rowOutlineGutterWidth, y: pane.clip.y, width: GRID_HEADER_WIDTH, height: pane.clip.height }
-      commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: active?.row === row ? '#e8f0ff' : '#f5f7fa', stroke: '#dfe5ee', clip })
+      commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: rect.y, width: GRID_HEADER_WIDTH, height: rect.height, fill: active?.row === row ? '#e8f0ff' : '#f5f7fa', stroke: '#dfe5ee', pixelSnap: true, clip })
       commands.push({ kind: 'text', x: headerWidth - 7, y: rect.y + rect.height / 2, text: String(row + 1), font: '12px "Segoe UI", sans-serif', color: active?.row === row ? '#246bfd' : '#69778c', align: 'right', baseline: 'middle', clip })
     }
   }
   commands.push({ kind: 'rect', x: 0, y: 0, width: headerWidth, height: headerHeight, fill: '#f5f7fa' })
-  commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: '#eef2f7', stroke: '#dfe5ee' })
+  commands.push({ kind: 'rect', x: geometry.rowOutlineGutterWidth, y: geometry.columnOutlineGutterHeight, width: GRID_HEADER_WIDTH, height: GRID_HEADER_HEIGHT, fill: '#eef2f7', stroke: '#dfe5ee', pixelSnap: true })
   commands.push({ kind: 'line', x1: headerWidth - 13, y1: headerHeight - 5, x2: headerWidth - 5, y2: headerHeight - 13, color: '#9aa8b9', width: 3 })
-  for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: '#8593a5', width: 1 })
-  if (geometry.frozenRows) { const y = headerHeight + geometry.rows.offset(geometry.frozenRows) * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: '#9eacbf', width: 2 }) }
-  if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: '#9eacbf', width: 2 }) }
+  for (const line of geometry.outlineBracketLines(viewport)) commands.push({ kind: 'line', x1: line.x1, y1: line.y1, x2: line.x2, y2: line.y2, color: '#8593a5', width: 1, pixelSnap: true })
+  if (geometry.frozenRows) { const y = headerHeight + geometry.rows.offset(geometry.frozenRows) * z; commands.push({ kind: 'line', x1: headerWidth, y1: y, x2: viewport.width, y2: y, color: '#9eacbf', width: 2, pixelSnap: true }) }
+  if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: '#9eacbf', width: 2, pixelSnap: true }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
-  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset }
+  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset,
+    cellBackground: { commands: commands.slice(0, drawingOffset) } }
 }
 
 /** Compose a new command array without revisiting cells, formats or text layout. */
@@ -397,9 +399,9 @@ export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry
     }
   }
   drawingCommands.push(...(options.imageCommands ?? []))
-  const { drawingOffset, ...scene } = layers
+  const { drawingOffset, cellBackground, ...scene } = layers
   // Presence, headers and watermark retain their original order above drawings.
-  return { ...scene, commands: [...layers.commands.slice(0, drawingOffset),
+  return { ...scene, commands: [...cellBackground.commands,
     ...orderSheetDrawingCommands(drawingCommands, options.drawingOrder), ...layers.commands.slice(drawingOffset)] }
 }
 

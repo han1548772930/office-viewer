@@ -5,7 +5,8 @@ import { toExcelCellView } from '../src/services/excelViewAdapter.ts'
 import { createSheetCellEditSession } from '../src/features/sheet-workbench/sheet-cell-edit-session.ts'
 import { sheetCellInputText } from '../src/features/sheet-workbench/sheet-cell-edit.ts'
 import { sheetCellFontValues } from '../src/features/sheet-workbench/sheet-cell-rich-text-style.ts'
-import { formatSheetCellRichTextRange, readSheetCellInlineFormats, replaySheetCellInlineFormats, SheetCellInlineFormatDraft } from '../src/features/sheet-workbench/sheet-cell-inline-format.ts'
+import { formatSheetCellRichTextRange, previewSheetCellPlainInput, readSheetCellInlineFormats, replaySheetCellInlineFormats, SheetCellInlineFormatDraft, SheetCellInlinePreviewOwner } from '../src/features/sheet-workbench/sheet-cell-inline-format.ts'
+import { SheetCellInputEditRecorder } from '../src/features/sheet-workbench/sheet-cell-input-trace.ts'
 import { planSheetCellInlineFontFormat, planSheetCellInlineStyle } from '../src/features/sheet-workbench/sheet-cell-inline-format-command.ts'
 import { planSheetCellInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
@@ -30,6 +31,154 @@ describe('cell inline format', () => {
     return { unitId: book.id, sheetId: book.sheets[0].id, row: 0, column: 0, input, session,
       editTrace: trace(sheetCellInputText(cell), operations, session.sessionId) }
   }
+
+  test('plain input preview uses the current recorder text and preserves apostrophe number-format semantics', () => {
+    const cell = { value: 'old', rawValue: 'old', fontFamily: 'Arial', color: '#123456', metadata: { retained: true } }
+    const before = structuredClone(cell)
+    const general = previewSheetCellPlainInput(cell, "'中文🙂", { numberFormat: 'General' })
+    assert.equal(general.cell.value, '中文🙂'); assert.equal(general.cell.rawValue, '中文🙂')
+    assert.equal(general.cell.fontFamily, 'Arial'); assert.deepEqual(general.cell.metadata, cell.metadata)
+    assert.equal(general.cell.richText, undefined)
+    assert.equal(previewSheetCellPlainInput(cell, "'中文🙂", { numberFormat: '@' }).cell.value, "'中文🙂")
+    assert.deepEqual(cell, before)
+  })
+
+  test('plain preview delegates existing source runs to precise replay unless the edit explicitly overwrites them', () => {
+    const cell = { value: 'ab', richText: [{ id: 'original-run', text: 'ab', font: { bold: true }, vendor: { retained: 7 } }] }
+    const before = structuredClone(cell)
+    assert.equal(previewSheetCellPlainInput(cell, 'abX', { numberFormat: 'General' }), undefined)
+    const overwrite = previewSheetCellPlainInput(cell, 'new', { numberFormat: 'General', overwrite: true })
+    assert.equal(overwrite.cell.value, 'new'); assert.equal(overwrite.cell.richText, undefined)
+    assert.deepEqual(cell, before)
+  })
+
+  test('formatting presence includes a redo preference after draft style undo', () => {
+    const draft = new SheetCellInlineFormatDraft(), initial = trace('ab')
+    assert.equal(draft.hasFormatting, false)
+    draft.append(initial, format(0, 'ab', 1, 1, 'bold', true))
+    assert.equal(draft.hasFormatting, true)
+    assert.equal(draft.undo(initial), true); assert.equal(draft.hasFormatting, true)
+    assert.equal(draft.redo(initial), true)
+    assert.equal(draft.formats(initial)[0].field, 'bold')
+  })
+
+  function richPreviewFixture(source = 'abab') {
+    const cell = { value: source, rawValue: source, fontFamily: 'Arial', richText: [
+      { id: 'left', text: source.slice(0, 2), font: { bold: true }, vendor: { retained: 1 } },
+      { id: 'empty', text: '', vendor: { marker: true } },
+      { id: 'right', text: source.slice(2), font: { italic: true }, hyperlink: 'https://example.test' },
+    ] }
+    const recorder = new SheetCellInputEditRecorder('incremental-preview', source), draft = new SheetCellInlineFormatDraft()
+    const owner = new SheetCellInlinePreviewOwner(), options = { numberFormat: 'General' }
+    const event = (phase, value, start, end, extra = {}) => recorder.handle({ sessionId: recorder.sessionId,
+      hostId: 'rich-preview-host', host: 'cell', phase, value, start, end, ...extra })
+    assert.equal(event('bind', source, source.length, source.length), true)
+    const insert = (start, end, text) => {
+      const before = recorder.value, next = before.slice(0, start) + text + before.slice(end), caret = start + text.length
+      assert.equal(event('beforeinput', before, start, end, { inputType: 'insertText', data: text }), true)
+      assert.equal(event('input', next, caret, caret, { inputType: 'insertText', data: text }), true)
+    }
+    const preview = () => owner.preview(cell, recorder, draft, options)
+    const assertOracle = () => {
+      const actual = preview(), journal = recorder.trace
+      assert.deepEqual(actual, replaySheetCellInlineFormats(cell, journal, draft.formats(journal), options))
+      return actual
+    }
+    return { cell, recorder, draft, owner, options, event, insert, preview, assertOracle }
+  }
+
+  test('rich preview applies only appended operations without exporting or repeatedly replaying the whole input journal', () => {
+    const { cell, recorder, insert, preview } = richPreviewFixture(), before = structuredClone(cell)
+    let operationReads = 0
+    const operationAt = recorder.previewOperationAt.bind(recorder)
+    recorder.previewOperationAt = index => { operationReads++; return operationAt(index) }
+    Object.defineProperty(recorder, 'trace', { get: () => { throw new Error('Incremental preview must not export its journal') } })
+    assert.equal(preview().cell.value, 'abab')
+    for (let index = 0; index < 100; index++) {
+      insert(recorder.value.length, recorder.value.length, 'X')
+      const result = preview()
+      assert.equal(result.cell.value, recorder.value)
+      assert.equal(result.cell.richText.find(run => run.id === 'right').hyperlink, 'https://example.test')
+    }
+    assert.equal(operationReads, 100, 'Each normal appended text event replays one precise operation.')
+    const output = preview(); output.cell.richText[0].vendor.retained = 999
+    assert.equal(preview().cell.richText[0].vendor.retained, 1)
+    assert.deepEqual(cell, before)
+  })
+
+  test('incremental preview keeps format typing affinity through style undo redo and source-journal branching', () => {
+    const { recorder, draft, insert, assertOracle } = richPreviewFixture()
+    assertOracle()
+    draft.append(recorder.trace, format(0, recorder.value, 2, 2, 'color', '#ff0000'))
+    assert.equal(assertOracle().typing.font.color, '#ff0000')
+    insert(2, 2, 'X')
+    let result = assertOracle()
+    assert.deepEqual(sheetCellFontValues(result.cell, 'color', { start: 2, end: 3 }), ['#ff0000'])
+    draft.append(recorder.trace, format(1, recorder.value, 0, 2, 'underline', true)); assertOracle()
+    assert.equal(draft.undo(recorder.trace), true); result = assertOracle()
+    assert.equal(result.cell.richText.find(run => run.id === 'left').font.underline, undefined)
+    assert.equal(draft.redo(recorder.trace), true); assertOracle()
+    recorder.moveDraftHistory(-1); assertOracle()
+    insert(2, 2, 'Y')
+    result = assertOracle()
+    assert.equal(result.cell.value, 'abYab')
+    assert.equal(draft.previewFormatsFrom(0, recorder).some(edit => edit.field === 'underline'), false)
+    assert.deepEqual(sheetCellFontValues(result.cell, 'color', { start: 2, end: 3 }), ['#ff0000'])
+  })
+
+  test('incremental IME candidates and cancellation preserve original run identity and an existing redo branch', () => {
+    const { recorder, event, insert, assertOracle } = richPreviewFixture()
+    assertOracle(); insert(2, 4, 'XX'); assertOracle()
+    recorder.moveDraftHistory(-1); assertOracle()
+    assert.equal(event('compositionstart', 'abab', 2, 4), true)
+    assert.equal(event('input', 'ab中', 3, 3, { inputType: 'insertCompositionText', composing: true }), true); assertOracle()
+    assert.equal(event('input', 'ab中文', 4, 4, { inputType: 'insertCompositionText', composing: true }), true); assertOracle()
+    assert.equal(event('compositionend', 'abab', 2, 4, { data: '' }), true)
+    const restored = assertOracle()
+    assert.deepEqual(restored.cell.richText.map(run => run.id), ['left', 'empty', 'right'])
+    recorder.moveDraftHistory(1); assert.equal(assertOracle().cell.value, 'abXX')
+    recorder.moveDraftHistory(-1); assertOracle()
+    event('compositionstart', 'abab', 2, 4)
+    event('input', 'ab中', 3, 3, { inputType: 'insertCompositionText', composing: true }); assertOracle()
+    event('compositionend', 'ab中', 3, 3, { data: '中文' }); assertOracle()
+    event('input', 'ab中文', 4, 4, { inputType: 'insertFromComposition', data: '中文' })
+    assert.equal(assertOracle().cell.value, 'ab中文')
+  })
+
+  test('incremental preview restores donor formatting after full deletion and invalidates on final format removal', () => {
+    const { recorder, draft, insert, assertOracle } = richPreviewFixture()
+    assertOracle()
+    draft.append(recorder.trace, format(0, 'abab', 0, 4, 'color', '#ff0000')); assertOracle()
+    assert.equal(draft.undo(recorder.trace), true)
+    let result = assertOracle()
+    assert.equal(result.cell.richText[0].font.color, undefined)
+    insert(0, 4, ''); assertOracle()
+    insert(0, 0, 'A🙂')
+    result = assertOracle()
+    assert.equal(result.cell.value, 'A🙂')
+    assert.equal(result.cell.richText.find(run => run.id === 'left').font.bold, true)
+    assert.ok(result.cell.richText.some(run => run.id === 'empty'))
+  })
+
+  test('source cells sessions formats and missed invalidations rebuild preview from the same complete replay contract', () => {
+    const { cell, recorder, draft, owner, options, insert, assertOracle } = richPreviewFixture()
+    assertOracle()
+    for (let index = 0; index < 80; index++) insert(recorder.value.length, recorder.value.length, 'X')
+    assertOracle()
+    for (let index = 0; index < 24; index++) recorder.moveDraftHistory(-1)
+    assertOracle()
+    const changedSource = structuredClone(cell); changedSource.richText[0].font.color = '#123456'
+    const actual = owner.preview(changedSource, recorder, draft, options), journal = recorder.trace
+    assert.deepEqual(actual, replaySheetCellInlineFormats(changedSource, journal, draft.formats(journal), options))
+    owner.preview(changedSource, recorder, draft, { ...options, sourceRevision: 1 })
+    changedSource.richText[0].font.color = '#abcdef'
+    assert.equal(owner.preview(changedSource, recorder, draft, { ...options, sourceRevision: 2 })
+      .cell.richText.find(run => run.id === 'left').font.color, '#abcdef')
+    const replacement = new SheetCellInputEditRecorder('replacement-session', 'abab'), empty = new SheetCellInlineFormatDraft()
+    assert.equal(owner.preview(changedSource, replacement, empty, options).cell.value, 'abab')
+    owner.reset()
+    assert.equal(owner.preview(changedSource, replacement, empty, { numberFormat: '@' }).cell.value, 'abab')
+  })
 
   test('partial ranges split source IDs once and retain links, unknown fields and caller ownership', () => {
     const runs = [{ id: 'source', text: 'abcdef', font: { italic: true, vendor: 7 }, hyperlink: 'https://example.test', vendor: { keep: 1 } }]

@@ -14,7 +14,7 @@ import type { OfficeCommandHandler } from './office-studio'
 const authorityMethods = new Set([
   'getWorkbookModel', 'getDocumentModel', 'getWorkbookRevision', 'getDocumentRevision', 'getWorkbookIds', 'getDocumentIds',
   'getWorkbook', 'getDocument', 'hasDocument', 'getDocumentFieldCacheAdapter',
-  'commitWorkbook', 'prepareWorkbookChange', 'prepareWorkbookCandidate', 'commitChartChange', 'commitPivotChange',
+  'commitWorkbook', 'commitWorkbookCandidate', 'prepareWorkbookChange', 'prepareWorkbookCandidate', 'commitChartChange', 'commitPivotChange',
   'commitDocument', 'commitDocumentTransaction', 'commitDocumentPermissionRules',
   'replaceWorkbookModel', 'replaceWorkbookHistorySnapshot', 'replaceDocumentModel', 'replaceDocumentHistorySnapshot',
   'applyWorkbookOperation', 'applySynchronizedContent', 'getSynchronizedContent',
@@ -43,7 +43,7 @@ export interface OfficeStudioContextHooks {
 }
 export interface OfficeStudioContextOptions { readOnly?: boolean | (() => boolean) }
 const scopedWrites = new Set([
-  'commitWorkbook', 'commitWorkbookWithValidation', 'commitChartChange', 'commitPivotChange',
+  'commitWorkbook', 'commitWorkbookCandidate', 'commitWorkbookWithValidation', 'commitChartChange', 'commitPivotChange',
   'commitDocument', 'commitDocumentTransaction', 'commitDocumentPermissionRules',
   'replaceWorkbookModel', 'replaceWorkbookHistorySnapshot', 'replaceDocumentModel', 'replaceDocumentHistorySnapshot',
   'applySynchronizedContent', 'disposeUnit', 'createWorkbook', 'createWorkbookAsync', 'createDocument', 'createDocumentAsync',

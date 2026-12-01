@@ -14,8 +14,9 @@ import { sheetClipboardBoundsContain, sheetClipboardObjectAxes, sheetClipboardOb
   sheetClipboardRangeBounds, type SheetClipboardObjectBounds } from './sheet-clipboard-object-geometry.ts'
 import type { SheetClipboardLocation, SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import type { SheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
-import type { SheetClipboardMove } from './sheet-clipboard-references.ts'
+import { moveSheetClipboardFormulaReferences, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 import type { SheetPasteMode } from './sheet-paste.ts'
+import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 
 export interface SheetEmbeddingClipboardEntry {
   /** Captured world geometry keeps rotation, shear and reflection after source closure. */
@@ -115,6 +116,8 @@ export function pasteSheetClipboardEmbeddings(candidate: WorkbookModel, target: 
         transform.matrix.e += targetBounds.left - origin.left; transform.matrix.f += targetBounds.top - origin.top
         const shape = sheetShapeWithDrawingGeometry({ ...cloneModel(entry.shape), id, sheetId: destination.id },
           transform, sheetClipboardObjectAxes(candidate, destination))
+        if (move) rewriteSheetShapeFormulaBindings(shape.shapeData,
+          formula => moveSheetClipboardFormulaReferences(formula, move.sourceSheetName, move.targetSheetName, move))
         const anchor = readOfficeEmbeddedSheetDrawing(shape.metadata)!
         if (!move) {
           const copied = copyOfficeEmbedCarrier(anchor, { hostUnitId: candidate.id!, hostType: 2, hostAnchorId: id,

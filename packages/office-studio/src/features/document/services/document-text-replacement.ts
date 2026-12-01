@@ -1,0 +1,169 @@
+import type { DocumentBlock, DocumentModel } from '../../../domain/model'
+import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
+import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentId, findDocumentBlock,
+  findDocumentBlockContainer, orderedSelection, reconcileDocumentLatexBlockMarker, reconcileDocumentLegacyCodeSource,
+  runText, runsForTarget, sameTarget, selectionCollapsed, tableForBlock, textTargets,
+  type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget } from '../model/document-model'
+import { documentRunStyleAt, splitDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
+import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbering'
+import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
+import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
+import { transformContentControlsForBlockEdit, transformContentControlsForBodyRangeEdit, type ContentControlRangeEditOptions } from './content-controls'
+import { assertDocumentTextSelectionEditable } from './document-text-formatting'
+import { clearDocumentEmbeddedCarrier, documentEmbeddedTextInsertionPoint, documentEmbeddedTextSelection } from './document-embedded-edits'
+
+function blockContainer(model: DocumentModel, point: TextTarget): DocumentBlock[] {
+  const actual = findDocumentBlockContainer(model, point.cellBlockId ?? point.blockId)
+  if (actual) return actual
+  if (point.row == null) return model.blocks
+  const block = findDocumentBlock(model, point.blockId)
+  return block ? tableForBlock(block)?.rows[point.row]?.cells[point.col ?? 0]?.blocks ?? model.blocks : model.blocks
+}
+function pointForBlock(template: DocumentPoint, block: DocumentBlock, offset: number): DocumentPoint {
+  return template.row == null ? { blockId: block.id, offset } : { ...template, cellBlockId: block.id, offset }
+}
+function targetsForSelection(model: DocumentModel, selection: DocumentSelection, includeEndBoundary: boolean): TextTarget[] {
+  const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
+  const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
+  if (first < 0 || last < first) return []
+  return targets.slice(first, last + (!includeEndBoundary && last > first && end.offset === 0 ? 0 : 1))
+}
+function setEditingRuns(model: DocumentModel, target: TextTarget, runs: DocumentRun[], fallback: RunPatch): void {
+  const block = blockAtPoint(model, target)
+  if (!block) return
+  block.runs = runs.length ? runs : [createRun('', fallback)]
+  reconcileDocumentLegacyCodeSource(block)
+  reconcileDocumentLatexBlockMarker(block)
+  delete block.metadata.html
+  if (target.row !== undefined) {
+    const container = findDocumentBlock(model, target.blockId)
+    if (container) delete container.metadata.html
+  }
+}
+
+/** Shared in-place range mutation. Callers own the detached candidate and transaction. */
+export interface DocumentTextReplacementOptions extends ContentControlRangeEditOptions {
+  /** A cache refresh preserves the native field author and may update SDT cached text. */
+  preserveFieldId?: string
+  cacheUpdate?: boolean
+}
+
+export function replaceSelectionText(model: DocumentModel, selection: DocumentSelection, text: string, marks?: RunPatch, controlEdit: DocumentTextReplacementOptions = {}, insertedRuns?: readonly DocumentRun[]): DocumentSelection {
+  if (selection.tableSelection) throw new RangeError('表格结构选区需要通过表格内容命令编辑')
+  selection = documentEmbeddedTextSelection(model, selection)
+  if (marks) validateDocumentRunPatch(marks)
+  if (insertedRuns && (runText(insertedRuns) !== text || /[\r\n]/.test(text))) throw new TypeError('行内复制运行必须匹配无换行的替换文本。')
+  if (!controlEdit.cacheUpdate) assertDocumentTextSelectionEditable(model, selection)
+  const embeddedCaret = selectionCollapsed(selection) && blockAtPoint(model, selection.focus)
+  if (embeddedCaret && text && readOfficeEmbeddedDocBlock(embeddedCaret.metadata)) {
+    const point = documentEmbeddedTextInsertionPoint(model, selection.focus)
+    return replaceSelectionText(model, collapsedSelection(point), text, marks, controlEdit, insertedRuns)
+  }
+  const { start, end } = orderedSelection(model, selection)
+  if (!text && sameTarget(start, end) && start.offset === end.offset && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
+  const startTargetId = start.cellBlockId ?? start.blockId
+  const endTargetId = end.cellBlockId ?? end.blockId
+  const sourceParagraphs = documentTextFieldParagraphs(model)
+  const sourceStart = sourceParagraphs.find(paragraph => paragraph.block.id === startTargetId)
+  const sourceEnd = sourceParagraphs.find(paragraph => paragraph.block.id === endTargetId)
+  if (!sourceStart || !sourceEnd) throw new RangeError('正文编辑缺少文本段落。')
+  const startRuns = runsForTarget(model, start), endRuns = runsForTarget(model, end)
+  const split = splitDocumentRunRange(startRuns, start.offset, sameTarget(start, end) ? end.offset : runText(startRuns).length)
+  const before = split.before
+  const after = sameTarget(start, end) ? split.after : end.offset === 0 ? [...endRuns] : splitDocumentRunRange(endRuns, 0, end.offset).after
+  const startContainer = blockContainer(model, start)
+  const endContainer = blockContainer(model, end)
+  // Replacing a range inherits its first selected character. A caret still
+  // inherits its left neighbor; otherwise typing after clear could revive the
+  // unselected prefix's appearance at a run boundary.
+  const inherited = { ...documentRunStyleAt(runsForTarget(model, start), start.offset, sameTarget(start, end) ? end.offset : start.offset + 1), ...marks }
+  const startBlock = blockAtPoint(model, start)
+  if (!startBlock) return selection
+  // Replacing an object is an ownership edit even when its replacement text
+  // happens to equal the old visible caption or object character.
+  if (!sameTarget(start, end) || start.offset !== end.offset) for (const target of targetsForSelection(model, selection, true)) {
+    const selected = blockAtPoint(model, target)
+    if (selected && readOfficeEmbeddedDocBlock(selected.metadata)) clearDocumentEmbeddedCarrier(selected)
+  }
+  const normalizedText = text.replace(/\r\n?/g, '\n')
+  const replacementRuns = insertedRuns ? [...insertedRuns] : undefined
+  const projectedReferences = replacementRuns ? documentNoteReferenceOffsets([...before, ...replacementRuns, ...after]) : undefined
+  if (normalizedText === '\n' && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
+    startBlock.type = 'paragraph'
+    startBlock.level = 0
+    delete startBlock.checklist
+    clearBlockNumbering(startBlock)
+    return collapsedSelection(start)
+  }
+  const paragraphs = normalizedText.split('\n')
+  const additions = paragraphs.slice(1).map((part, index) => {
+    const paragraph = createParagraph(part, inherited)
+    paragraph.style = { ...startBlock.style }
+    if (['bullet', 'numbered', 'checklist', 'quote'].includes(startBlock.type)) {
+      paragraph.type = startBlock.type
+      paragraph.level = startBlock.level
+      copyBlockNumbering(startBlock, paragraph)
+      if (startBlock.type === 'checklist') paragraph.checklist = { listId: startBlock.checklist?.listId ?? documentId('checklist'), checked: false }
+    }
+    if (index === paragraphs.length - 2) paragraph.runs = [...paragraph.runs, ...after]
+    return paragraph
+  })
+  if (startTargetId === endTargetId) {
+    transformContentControlsForBlockEdit(model, startTargetId, start.offset, end.offset, normalizedText.length,
+      additions.length ? {
+        blockId: additions.at(-1)!.id,
+        firstBreakOffset: start.offset + normalizedText.indexOf('\n'),
+        lastParagraphOffset: start.offset + normalizedText.lastIndexOf('\n') + 1,
+      } : undefined, controlEdit.cacheUpdate === true, projectedReferences ? { ...controlEdit, projectedNoteReferences: projectedReferences } : controlEdit)
+  }
+
+  if (startContainer !== endContainer) {
+    const targets = targetsForSelection(model, selection, true)
+    targets.forEach((target, index) => {
+      const block = blockAtPoint(model, target)
+      if (block) {
+        const future = index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : []
+        const references = replacementRuns ? documentNoteReferenceOffsets(future) : undefined
+        transformContentControlsForBlockEdit(model, block.id, index === 0 ? start.offset : 0,
+          index === targets.length - 1 ? end.offset : runText(block.runs).length, index === 0 ? normalizedText.length : 0,
+          undefined, controlEdit.cacheUpdate === true, { ...(index === 0 ? controlEdit : {}), ...(references ? { projectedNoteReferences: references } : {}) })
+        if (index === 0) transformDocumentTextFieldsForBlockEdit(block, start.offset, runText(block.runs).length, normalizedText, controlEdit.preserveFieldId, model, references)
+        else if (index === targets.length - 1) transformDocumentTextFieldsForBlockEdit(block, 0, end.offset, '', controlEdit.preserveFieldId, model, references)
+        else transformDocumentTextFieldsForBlockEdit(block, 0, runText(block.runs).length, '', controlEdit.preserveFieldId, model, references)
+      }
+      const previousParagraphs = documentTextFieldParagraphs(model)
+      setEditingRuns(model, target, index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : [], inherited)
+      const paragraph = previousParagraphs.find(paragraph => paragraph.block.id === (target.cellBlockId ?? target.blockId))
+      if (paragraph) transformDocumentCommentAnchorsForBodyRangeEdit(model, previousParagraphs, documentTextFieldParagraphs(model),
+        paragraph.absoluteStart + (index === 0 ? start.offset : 0),
+        paragraph.absoluteStart + (index === targets.length - 1 ? end.offset : paragraph.text.length),
+        index === 0 ? normalizedText : '')
+    })
+    return collapsedSelection({ ...start, offset: start.offset + normalizedText.length })
+  }
+
+  const startIndex = startContainer.findIndex((block) => block.id === startBlock.id)
+  const endBlock = blockAtPoint(model, end)
+  const endIndex = startContainer.findIndex((block) => block.id === endBlock?.id)
+  transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, normalizedText, [startBlock, ...additions], controlEdit.preserveFieldId, model,
+    projectedReferences ? [projectedReferences] : undefined)
+  if (endIndex > startIndex) startContainer.splice(startIndex + 1, endIndex - startIndex)
+  if (paragraphs.length === 1) {
+    setEditingRuns(model, start, [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)]), ...after], inherited)
+    if (startTargetId !== endTargetId) transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
+      sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
+    transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
+      sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText)
+    return collapsedSelection({ ...start, offset: start.offset + normalizedText.length })
+  }
+  setEditingRuns(model, start, [...before, createRun(paragraphs[0], inherited)], inherited)
+  startContainer.splice(startIndex + 1, 0, ...additions)
+  if (startTargetId !== endTargetId) transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
+    sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
+  transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
+    sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText)
+  const last = additions.at(-1)!
+  return collapsedSelection(pointForBlock(start, last, paragraphs.at(-1)!.length))
+}
+

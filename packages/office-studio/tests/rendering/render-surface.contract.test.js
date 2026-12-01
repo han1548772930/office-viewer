@@ -4,6 +4,7 @@ import { createServer } from 'vite'
 
 const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { createCanvas2DDriver } = await vite.ssrLoadModule('/packages/office-studio/src/rendering/canvas2d.ts')
+const { createWebGPUDriver } = await vite.ssrLoadModule('/packages/office-studio/src/rendering/webgpu.ts')
 const { createRenderSurface } = await vite.ssrLoadModule('/packages/office-studio/src/rendering/createRenderSurface.ts')
 
 const originalDocument = globalThis.document
@@ -95,6 +96,117 @@ test('Canvas2D uses the effective rounded backing-store scale after resize', () 
   driver.dispose()
   assert.equal(canvas.width, 1)
   assert.equal(canvas.height, 1)
+})
+
+test('Canvas2D retains cell drawing across moving overlays and invalidates on owner, DPR, background and fonts', () => {
+  const created = [], fontListeners = new Set(), draws = []
+  const context = canvas => ({
+    setTransform() {}, fillRect() {}, save() {}, restore() {},
+    drawImage(source) { draws.push([canvas, source]) },
+  })
+  globalThis.document = {
+    fonts: { addEventListener(_type, listener) { fontListeners.add(listener) }, removeEventListener(_type, listener) { fontListeners.delete(listener) } },
+    createElement() {
+      const canvas = { width: 1, height: 1, getContext() { return this.context ??= context(this) } }
+      created.push(canvas); return canvas
+    },
+  }
+  const canvas = document.createElement('canvas'), driver = createCanvas2DDriver(canvas)
+  let reads = 0
+  const cell = { kind: 'rect', get x() { reads++; return 8 }, y: 8, width: 20, height: 20, fill: '#eee' }
+  let retainedBackground = { commands: [cell] }
+  const render = x => driver.render({ width: 100.25, height: 40.25, background: '#fff', retainedBackground,
+    commands: [cell, { kind: 'rect', x, y: 2, width: 10, height: 10, fill: '#f00' }] })
+  driver.resize(100.25, 40.25, 1.25)
+  render(1)
+  const initialReads = reads
+  for (let x = 2; x < 30; x++) render(x)
+  assert.equal(reads, initialReads, 'moving drawings must not repaint cell commands')
+  assert.equal(created.length, 2, 'the cell backing canvas must be reused')
+  assert.equal(draws.length, 29)
+  retainedBackground = { commands: [cell] }; render(30)
+  assert.ok(reads > initialReads)
+  const beforeDpr = reads
+  driver.resize(100.25, 40.25, 1.75); render(31)
+  assert.ok(reads > beforeDpr)
+  assert.deepEqual([created[1].width, created[1].height], [canvas.width, canvas.height])
+  const beforeFont = reads
+  for (const listener of [...fontListeners]) listener()
+  render(32); assert.ok(reads > beforeFont)
+  const beforeBackground = reads
+  driver.render({ width: 100.25, height: 40.25, background: '#222', retainedBackground, commands: [cell] })
+  assert.ok(reads > beforeBackground)
+  driver.dispose()
+  assert.equal(fontListeners.size, 0)
+  assert.deepEqual(created.map(value => value.width), [1, 1])
+})
+
+test('WebGPU retains cells in a GPU attachment while moving charts only uploads overlay vertices', async t => {
+  const prior = new Map(['navigator', 'GPUTextureUsage', 'GPUBufferUsage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
+  t.onTestFinished(() => {
+    for (const [key, descriptor] of prior) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else delete globalThis[key]
+    }
+  })
+  const textures = [], writes = [], passes = [], fontListeners = new Set()
+  let screenFrames = 0, imageUploads = 0, cellReads = 0
+  const pipeline = { getBindGroupLayout() { return {} } }
+  const device = {
+    limits: { maxTextureDimension2D: 4096 }, lost: new Promise(() => {}),
+    createShaderModule() { return {} }, async createRenderPipelineAsync() { return pipeline },
+    createSampler() { return {} }, createBindGroup() { return {} }, addEventListener() {}, destroy() {},
+    createTexture(options) {
+      const texture = { options, destroyed: false, createView() { return { texture } }, destroy() { texture.destroyed = true } }
+      textures.push(texture); return texture
+    },
+    createBuffer() { return { destroy() {} } },
+    queue: { writeTexture() {}, copyExternalImageToTexture() { imageUploads++ },
+      writeBuffer(_buffer, _offset, data) { writes.push(data.byteLength) }, submit() {} },
+    createCommandEncoder() {
+      return { finish() { return {} }, beginRenderPass(options) {
+        passes.push(options.colorAttachments[0].view)
+        return { setPipeline() {}, setVertexBuffer() {}, setScissorRect() {}, setBindGroup() {}, draw() {}, end() {} }
+      } }
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: {
+    async requestAdapter() { return { async requestDevice() { return device } } }, getPreferredCanvasFormat() { return 'bgra8unorm' },
+  } } })
+  Object.defineProperty(globalThis, 'GPUTextureUsage', { configurable: true, value: { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 } })
+  Object.defineProperty(globalThis, 'GPUBufferUsage', { configurable: true, value: { VERTEX: 1, COPY_DST: 2 } })
+  globalThis.document = {
+    fonts: { addEventListener(_type, listener) { fontListeners.add(listener) }, removeEventListener(_type, listener) { fontListeners.delete(listener) } },
+    createElement() { return { width: 1, height: 1, getContext() { return { drawImage() {} } } } },
+  }
+  const context = { configure() {}, unconfigure() {}, getCurrentTexture() { screenFrames++; return { createView() { return { screen: true } } } } }
+  const canvas = { width: 1, height: 1, getContext() { return context } }
+  const driver = await createWebGPUDriver(canvas, reason => assert.fail(reason))
+  try {
+    driver.resize(600.25, 400.25, 1.25)
+    const cells = Array.from({ length: 300 }, (_, index) => ({ kind: 'rect', get x() { cellReads++; return index % 20 * 30 },
+      y: Math.floor(index / 20) * 24, width: 30, height: 24, fill: '#eee' }))
+    const retainedBackground = { commands: cells }, source = { width: 200, height: 100 }
+    const render = x => driver.render({ width: 600.25, height: 400.25, retainedBackground,
+      commands: [...cells, { kind: 'image', source, sourceVersion: 1, x, y: 60, width: 200, height: 100 }] })
+    render(1)
+    const reads = cellReads
+    for (let x = 2; x <= 20; x++) render(x)
+    assert.equal(cellReads, reads, 'GPU drawing movement must not rebuild cell vertices')
+    assert.equal(screenFrames, 20)
+    assert.equal(passes.filter(view => !view.screen).length, 1, 'stable cells use one offscreen GPU pass')
+    assert.equal(imageUploads, 1, 'a translated chart keeps its existing texture')
+    assert.ok(Math.max(...writes) > writes.at(-1) * 20)
+    const backing = textures.find(texture => texture.options.label === 'office-retained-cells')
+    driver.resize(600.25, 400.25, 1.75); render(21)
+    assert.equal(backing.destroyed, true)
+    assert.ok(cellReads > reads)
+    const afterResize = cellReads
+    for (const listener of [...fontListeners]) listener()
+    render(22); assert.ok(cellReads > afterResize)
+  } finally { driver.dispose() }
+  assert.equal(fontListeners.size, 0)
+  assert.ok(textures.every(texture => texture.destroyed))
 })
 
 test('surface replaces a lost WebGPU canvas, preserves its CSS size and redraws the last scene', async () => {

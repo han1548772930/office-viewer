@@ -133,6 +133,49 @@ test('detached view preparation failure preserves the authoritative model, selec
   assert.equal(first.getRange('A1').getValue(), 10); assert.equal(history(studio).undo, depth.undo + 1)
 })
 
+test('prepared workbook candidates retain caller isolation and the ordinary single undo redo history', t => {
+  const { studio, book, first } = runtime(t), id = book.getId()
+  const before = copy(studio.getWorkbookModel(id)), candidate = copy(before)
+  candidate.sheets[0].cells['0:0'] = module.createCell(0, 0, 'planned author')
+  candidate.metadata = { nested: { author: true } }
+  const prepared = copy(candidate)
+  assert.equal(studio.commitWorkbookCandidate(id, 'publish prepared input', candidate, {
+    prepareView: view => { view.sheets[0].cells['0:0'].value = 'view-only mutation'; view.metadata.nested.author = false },
+  }), true)
+  assert.deepEqual(candidate, prepared); assert.equal(first.getRange('A1').getValue(), 'planned author')
+  assert.equal(history(studio).undo, 1)
+  candidate.sheets[0].cells['0:0'].value = 'caller mutation'; candidate.metadata.nested.author = false
+  assert.equal(first.getRange('A1').getValue(), 'planned author')
+  assert.equal(studio.getWorkbookModel(id).metadata.nested.author, true)
+  book.undo(); assert.deepEqual(copy(studio.getWorkbookModel(id)).sheets[0].cells, before.sheets[0].cells)
+  book.redo(); assert.equal(first.getRange('A1').getValue(), 'planned author')
+  assert.equal(studio.getWorkbookModel(id).metadata.nested.author, true)
+})
+
+test('prepared candidates retain identity stale revision content guard and failing-view rejection before publication', t => {
+  const { studio, book } = runtime(t), id = book.getId(), candidate = copy(studio.getWorkbookModel(id))
+  candidate.sheets[0].cells['0:0'] = module.createCell(0, 0, 'planned')
+  const source = copy(studio.getWorkbookModel(id)), point = history(studio)
+  assert.throws(() => studio.commitWorkbookCandidate(id, 'foreign', { ...candidate, id: 'other-id' }), /候选/)
+  assert.throws(() => studio.commitWorkbookCandidate(id, 'stale', candidate, { expectedRevision: point.revision + 1 }), /更改/)
+  const guard = studio.registerContentWriteGuard(id, proposed => { if (proposed) throw new Error('prepared candidate denied') })
+  assert.throws(() => studio.commitWorkbookCandidate(id, 'permission', candidate), /denied/)
+  guard.dispose()
+  assert.throws(() => studio.commitWorkbookCandidate(id, 'bad view', candidate, { prepareView: () => { throw new Error('view failed') } }), /view failed/)
+  assert.deepEqual(copy(studio.getWorkbookModel(id)), source); assert.deepEqual(history(studio), point)
+  assert.equal(studio.editor.history.isApplying, false)
+})
+
+test('candidate comparisons treat reordered object properties as unchanged author data', t => {
+  const { studio, book } = runtime(t), id = book.getId()
+  studio.commitWorkbook(id, 'unknown source fixture', draft => { draft.metadata = { nested: { one: 1, two: 2 } } })
+  const candidate = copy(studio.getWorkbookModel(id)), before = history(studio)
+  candidate.metadata = { nested: { two: 2, one: 1 } }
+  assert.equal(studio.commitWorkbookCandidate(id, 'property ordering only', candidate), false)
+  assert.deepEqual(history(studio), before)
+  assert.deepEqual(studio.getWorkbookModel(id).metadata, { nested: { one: 1, two: 2 } })
+})
+
 test('preparation detects a nested content edit while retaining navigation that occurs during preparation', t => {
   const { studio, book, first, second } = runtime(t)
   assert.throws(() => studio.commitWorkbook(book.getId(), 'stale prepared edit', candidate => {

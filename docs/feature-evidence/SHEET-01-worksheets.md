@@ -4,6 +4,14 @@
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
 
+<a id="worksheet-drawing-reference-2026-12-01"></a>
+
+## 2026-12-01：复制、重命名、删除与剪切的绘图引用
+
+[工作表复制](../../packages/office-studio/src/features/sheet-workbench/sheet-worksheet-copy.ts) 为副本对象建立新 ID 时，同步重绑 connector 两端到副本，重写形状/SmartArt 的显式工作表和表名公式绑定；[工作表引用变换](../../packages/office-studio/src/features/sheet-workbench/sheet-worksheet-references.ts) 将同一绑定纳入 rename/remove，区域剪切继续使用统一引用变换。绑定变化后不保留过期显示缓存。嵌入载体同时检查来源父 unit 和重复 relationship ID，拒绝候选错误，保留原 source/ref 并在同一内容事务提交。
+
+依据固定版工作表复制/剪贴板命令与 v1.6.0 发布缓存 `engine-shape/lib/types/shape-type.d.ts` 的 `IShapeFormulaBinding` / `IShapeRelation`，本地无前缀绑定仍为既有扩展，不能冒称上游同名字段。草稿合入既有 [worksheet-copy](../../packages/office-studio/tests/sheet-worksheet-copy.contract.test.js)、[worksheet-lifecycle](../../packages/office-studio/tests/sheet-worksheet-lifecycle.contract.test.js) 和 [portable clipboard](../../packages/office-studio/tests/sheet-clipboard-portable.contract.test.js)。全部未运行，无新增 Ribbon 根。真实撤销重做、跨文件 Office 重开和完整混合绘图组继续按统一验证验收。
+
 - [SHEET-01 工作表复制闭环（2026-11-25，未验收）](#sheet-01-worksheet-copy)
 - [SHEET-01 工作表生命周期与标签交互（2026-11-25，未验收）](#sheet-01-worksheet-lifecycle)
 

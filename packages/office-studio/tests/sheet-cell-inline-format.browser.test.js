@@ -53,6 +53,86 @@ async function select(input, start, end = start) {
 }
 const selection = input => input.evaluate(element => ({ start: element.selectionStart, end: element.selectionEnd }))
 
+test('rapid plain-text input and unchanged native selection traffic keep the draft without exporting its journal', async () => {
+  await edit('I2'); const before = await snapshot()
+  await page.evaluate(() => window.richInputFixture.inputTraceReads(true))
+  const expected = await editor().evaluate(element => {
+    const text = 'abcdefghijklmnopqrstuvwxyz0123456789'.repeat(5)
+    element.setSelectionRange(element.value.length, element.value.length)
+    for (const char of text) {
+      element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: char }))
+      element.value += char
+      element.setSelectionRange(element.value.length, element.value.length)
+      element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: char }))
+      element.dispatchEvent(new Event('select', { bubbles: true }))
+      element.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: char }))
+    }
+    for (let index = 0; index < 30; index++) {
+      element.dispatchEvent(new Event('select', { bubbles: true }))
+      element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: '' }))
+    }
+    return text
+  })
+  await expect(editor()).toHaveValue(expected); await expect(formula()).toHaveValue(expected)
+  assert.equal(await page.evaluate(() => window.richInputFixture.inputTraceReads()), 0)
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
+  await editor().press('Enter'); await expect(editor()).toHaveCount(0)
+  const saved = await snapshot(); assert.equal(saved.sheets[0].cells['1:8'].value, expected)
+  assert.equal((await history()).undo, 1)
+  await grid().press('Control+z'); assert.deepEqual((await snapshot()).sheets[0].cells['1:8'], before.sheets[0].cells['1:8'])
+  await grid().press('Control+y'); assert.equal((await snapshot()).sheets[0].cells['1:8'].value, expected)
+})
+
+test('plain native input still groups IME candidates and supports draft undo redo before one content commit', async () => {
+  await edit('I2')
+  await editor().pressSequentially('prefix')
+  await editor().evaluate(element => {
+    element.setSelectionRange(6, 6)
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+    for (const value of ['中', '中文']) {
+      element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertCompositionText', data: value, isComposing: true }))
+      element.value = 'prefix' + value; element.setSelectionRange(element.value.length, element.value.length)
+      element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: value, isComposing: true }))
+    }
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '中文' }))
+  })
+  await expect(editor()).toHaveValue('prefix中文'); await expect(formula()).toHaveValue('prefix中文')
+  assert.equal((await history()).undo, 0)
+  await editor().press('Control+z'); await expect(editor()).toHaveValue('prefix')
+  await editor().press('Control+y'); await expect(editor()).toHaveValue('prefix中文')
+  await editor().press('Enter'); await expect(editor()).toHaveCount(0)
+  assert.equal((await snapshot()).sheets[0].cells['1:8'].value, 'prefix中文')
+  assert.equal((await history()).undo, 1)
+})
+
+test('rapid source rich-text input keeps run identities and never exports a preview journal on native events', async () => {
+  await edit('A1'); const before = await snapshot()
+  await page.evaluate(() => window.richInputFixture.inputTraceReads(true))
+  await editor().evaluate(element => {
+    element.setSelectionRange(2, 2)
+    for (let index = 0; index < 80; index++) {
+      const at = element.selectionStart
+      element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertText', data: 'X' }))
+      element.value = element.value.slice(0, at) + 'X' + element.value.slice(at)
+      element.setSelectionRange(at + 1, at + 1)
+      element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'X' }))
+      element.dispatchEvent(new Event('select', { bubbles: true }))
+    }
+  })
+  const text = 'ab' + 'X'.repeat(80) + 'abab'
+  await expect(editor()).toHaveValue(text); await expect(formula()).toHaveValue(text)
+  assert.equal(await page.evaluate(() => window.richInputFixture.inputTraceReads()), 0)
+  assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
+  await editor().press('Enter'); await expect(editor()).toHaveCount(0)
+  const saved = (await snapshot()).sheets[0].cells['0:0']
+  assert.equal(saved.value, text)
+  assert.equal(saved.richText.find(run => run.id === 'one').text, 'ab' + 'X'.repeat(80))
+  assert.equal(saved.richText.find(run => run.id === 'two').font.italic, true)
+  assert.equal(saved.richText.find(run => run.id === 'three').hyperlink, 'https://example.test')
+  assert.equal((await history()).undo, 1)
+})
+
 test('Ribbon formats selected cell text, restores native offsets and commits one undoable transaction', async () => {
   const input = await edit(), before = await snapshot()
   await select(input, 2, 4); await button('sheet.command.toggle-bold').click()

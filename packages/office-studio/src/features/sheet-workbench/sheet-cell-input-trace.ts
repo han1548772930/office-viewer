@@ -8,11 +8,25 @@ export interface SheetCellTextEditOperation {
   origin?: 'beforeinput' | 'composition' | 'programmatic' | 'input-caret' | 'compatibility'
 }
 
+/** Compare the declared text-edit contract without serializing either edit. */
+export function sameSheetCellTextEdit(first: SheetCellTextEditOperation | undefined, second: SheetCellTextEditOperation | undefined): boolean {
+  return first === second || !!first && !!second && first.start === second.start && first.end === second.end
+    && first.text === second.text && first.deletedText === second.deletedText
+    && first.inputType === second.inputType && first.origin === second.origin
+}
+
 export interface SheetCellInputEditTrace {
   version: 1
   sessionId: string
   source: string
   operations: SheetCellTextEditOperation[]
+}
+
+export interface SheetCellInputPreviewChange {
+  revision: number
+  /** The earliest journal boundary changed since the requested revision. */
+  start: number
+  length: number
 }
 
 export interface SheetCellNativeInputSnapshot {
@@ -186,12 +200,34 @@ export class SheetCellInputEditRecorder {
   private selections = new Map<string, SheetCellNativeInputSnapshot>()
   private composition: CompositionDraft | undefined
   private completedComposition: CompositionDraft | undefined
+  private contentRevision = 0
+  private previewChanges: Array<{ revision: number; start: number }> = []
 
   constructor(sessionId: string, source: string) {
     this.sessionId = sessionId; this.source = source; this.current = source
   }
 
   get value(): string { return this.current }
+  /** Native selection/beforeinput events do not invalidate text previews. */
+  get revision(): number { return this.contentRevision }
+  get operationCount(): number { return this.cursor }
+  /** Bounded invalidation metadata; this exposes neither the mutable journal
+   * nor retained authoritative text. Older consumers safely replay from zero. */
+  previewChangeSince(revision: number): SheetCellInputPreviewChange {
+    const first = this.previewChanges[0]
+    const reset = !Number.isSafeInteger(revision) || revision < 0 || revision > this.contentRevision
+      || first !== undefined && revision < first.revision - 1
+    let start = reset ? 0 : this.cursor
+    if (!reset) for (const change of this.previewChanges) if (change.revision > revision) start = Math.min(start, change.start)
+    return { revision: this.contentRevision, start, length: this.cursor }
+  }
+  previewOperationAt(index: number): SheetCellTextEditOperation | undefined {
+    const operation = Number.isSafeInteger(index) && index >= 0 && index < this.cursor ? this.journal[index] : undefined
+    return operation ? { ...operation } : undefined
+  }
+  previewOperationMatches(index: number, expected: SheetCellTextEditOperation): boolean {
+    return index >= 0 && index < this.cursor && sameSheetCellTextEdit(this.journal[index], expected)
+  }
   get composing(): boolean { return this.composition !== undefined }
   get compositionHost(): SheetCellNativeInputEvent['host'] | undefined {
     return this.composition ? this.hosts.get(this.composition.hostId) : undefined
@@ -207,14 +243,14 @@ export class SheetCellInputEditRecorder {
   moveDraftHistory(direction: -1 | 1): { value: string; selection: { start: number; end: number } } | undefined {
     const cursor = this.cursor + direction
     if (this.composition || cursor < 0 || cursor > this.journal.length) return undefined
-    let value = this.source
-    for (const operation of this.journal.slice(0, cursor)) {
-      const next = applySheetCellTextEdit(value, operation)
-      if (next === undefined) return undefined
-      value = next
-    }
     const operation = this.journal[direction < 0 ? this.cursor - 1 : this.cursor]!
+    const value = applySheetCellTextEdit(this.current, direction < 0 ? {
+      start: operation.start, end: operation.start + operation.text.length,
+      text: operation.deletedText, deletedText: operation.text,
+    } : operation)
+    if (value === undefined) return undefined
     const offset = operation.start + (direction < 0 ? operation.deletedText.length : operation.text.length)
+    this.markPreviewChange(Math.min(this.cursor, cursor))
     this.cursor = cursor; this.current = value
     this.pending = undefined; this.completedComposition = undefined; this.selections.clear()
     return { value, selection: { start: offset, end: offset } }
@@ -275,7 +311,9 @@ export class SheetCellInputEditRecorder {
       if (event.hostId !== draft.hostId) return false
       // Cancellation restores both the original text and its rich-run identity path.
       if (event.phase === 'compositionend' && event.data === '' && event.value === draft.before) {
+        const changed = this.journal !== draft.journal || this.cursor !== draft.cursor || this.current !== draft.before
         this.journal = draft.journal; this.cursor = draft.cursor; this.current = draft.before
+        if (changed) this.markPreviewChange(draft.cursor)
         this.composition = undefined; this.completedComposition = undefined
         return true
       }
@@ -308,7 +346,11 @@ export class SheetCellInputEditRecorder {
   private append(operation: SheetCellTextEditOperation): boolean {
     const next = applySheetCellTextEdit(this.current, operation)
     if (next === undefined) return false
-    this.journal = [...this.journal.slice(0, this.cursor), operation]
+    // No published trace retains this array: trace() exports detached edits.
+    // An active IME draft uses updateComposition's copy-on-write branch below.
+    this.journal.length = this.cursor
+    this.journal.push(operation)
+    this.markPreviewChange(this.cursor)
     this.cursor++; this.current = next
     return true
   }
@@ -317,8 +359,13 @@ export class SheetCellInputEditRecorder {
     const located = rangeOperation(draft.before, value, draft.start, draft.end, 'insertCompositionText', draft.origin ?? 'composition')
     const operation = located ?? inferSheetCellTextEdit(draft.before, value, 'insertCompositionText')
     if (!located) { draft.start = operation.start; draft.end = operation.end; draft.origin = 'compatibility' }
-    this.journal = [...draft.journal.slice(0, draft.cursor), operation]
-    this.cursor = draft.cursor + 1; this.current = value
+    if (this.cursor === draft.cursor + 1 && this.current === value && sameSheetCellTextEdit(this.journal[draft.cursor], operation)) return true
+    // Keep the pre-composition branch available for cancellation/native redo,
+    // and reuse its detached working prefix for later candidate updates.
+    if (this.journal === draft.journal) this.journal = draft.journal.slice(0, draft.cursor)
+    else this.journal.length = draft.cursor
+    this.journal.push(operation)
+    this.cursor = draft.cursor + 1; this.current = value; this.markPreviewChange(draft.cursor)
     return true
   }
 
@@ -339,7 +386,14 @@ export class SheetCellInputEditRecorder {
       // A native browser history predating this session is not an edit against its captured source.
       return value === this.current
     }
+    if (this.cursor !== match || this.current !== value) this.markPreviewChange(Math.min(this.cursor, match))
     this.cursor = match; this.current = value
     return true
+  }
+
+  private markPreviewChange(start: number): void {
+    this.contentRevision++
+    this.previewChanges.push({ revision: this.contentRevision, start })
+    if (this.previewChanges.length > 64) this.previewChanges.shift()
   }
 }

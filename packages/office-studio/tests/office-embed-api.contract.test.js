@@ -7,7 +7,8 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { EmbedErrorCode, FEmbedHostSurface } from '../src/domain/office-embed.ts'
 import { readOfficeEmbeddedDocBlock } from '../src/domain/office-embedded-anchor.ts'
 import { normalizeOfficeResourceRef } from '../src/features/embedding/office-resource-ref.ts'
-import { officeEmbedRuntimeFor, officeEmbedSourceIdentity } from '../src/features/embedding/office-embed-runtime.ts'
+import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor, officeEmbedSourceIdentity } from '../src/features/embedding/office-embed-runtime.ts'
+import { officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor } from '../src/features/embedding/office-embed-storage.ts'
 import { OFFICE_EMBED_COMMANDS } from '../src/features/embedding/office-embed-commands.ts'
 import { documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { documentBookmarkMetadata, setDocumentBookmarks } from '../src/features/document/model/document-bookmark-anchors.ts'
@@ -320,4 +321,111 @@ test('local readonly view shares the real child, rejects author mutations/histor
     view.dispose(); assert.equal(child.isDisposed, true)
     assert.ok(root.getDocumentModel(id))
   } finally { view?.dispose(); root.dispose() }
+})
+
+for (const mode of ['model', 'public']) test(`parent ${mode} snapshot captures a live child and reopens its self reference offline`, async () => {
+  const root = new OfficeStudio()
+  let reopened
+  try {
+    const embed = docInSheet(root), hostId = root.activeWorkbookId, childId = root.activeDocumentId
+    root.commitDocument(childId, 'fresh child text', model => { model.blocks[0].runs[0].text = 'Current child content' })
+    const childHistory = root.editor.history.captureSavepoint(childId)
+    const api = FOffice.newAPI(root), saved = mode === 'model' ? api.getActiveWorkbook().save() : api.getActiveWorkbook().getSnapshot()
+    assert.deepEqual(root.editor.history.captureSavepoint(childId), childHistory)
+    assert.equal(root.editor.history.isDirty(childId), true, 'saving the parent must not mark child history saved')
+    root.commitDocument(childId, 'later child text', model => { model.blocks[0].runs[0].text = 'Later edits' })
+    reopened = new OfficeStudio({ workbook: saved })
+    assert.equal(reopened.getDocumentModel(childId), undefined)
+    const result = await officeEmbedRuntimeFor(reopened).loadEmbed(hostId, embed.getId())
+    assert.equal(result.unitId, childId)
+    assert.equal(runText(reopened.getDocumentModel(childId).blocks[0].runs), 'Current child content')
+    assert.equal(reopened.activeWorkbookId, hostId)
+  } finally { reopened?.dispose(); root.dispose() }
+})
+
+test('captured output is stale after a live child edit, output revocation, disposal or same-ID reopen', () => {
+  const root = new OfficeStudio()
+  try {
+    sheetInDoc(root)
+    const hostId = root.activeDocumentId, childId = root.activeWorkbookId
+    const capture = () => captureOfficeEmbedSnapshot(root, root.getDocumentModel(hostId), 'export')
+    const initial = capture()
+    assert.equal(initial.isCurrent(), true)
+    root.commitWorkbook(childId, 'child edit', model => { model.name = 'Changed child' })
+    assert.equal(initial.isCurrent(), false)
+    const permitted = capture()
+    root.setWorkbookOutputPermissions(childId, { export: false })
+    assert.equal(permitted.isCurrent(), false)
+    assert.throws(permitted.assertAllowed, /导出权限/)
+    root.setWorkbookOutputPermissions(childId, { export: true })
+    const last = capture(), savedChild = cloneModel(root.getWorkbookModel(childId))
+    root.disposeUnit(childId)
+    root.createWorkbook(savedChild, false)
+    assert.equal(last.isCurrent(), false)
+  } finally { root.dispose() }
+})
+
+test('a saved external child snapshot does not bypass a provider rejection when reopened', async () => {
+  const root = new OfficeStudio()
+  let reopened
+  try {
+    const childId = root.activeDocumentId, runtime = officeEmbedRuntimeFor(root)
+    runtime.registerUnitProvider({ registrationId: 'external-snapshot', match: { fileKinds: ['uri'] },
+      provider: { ensureUnit: () => ({ unitId: childId, unitType: 1 }) } })
+    const embed = docInSheet(root, { params: { content: { ref: external, unitType: 1 } } })
+    await embed.loadAsync()
+    const saved = FOffice.newAPI(root).getActiveWorkbook().save()
+    assert.ok(officeEmbedStoredAnchor(saved, embed.getDescriptor()).snapshot)
+    reopened = new OfficeStudio({ workbook: saved })
+    const reopenedRuntime = officeEmbedRuntimeFor(reopened)
+    reopenedRuntime.registerUnitProvider({ registrationId: 'denied', match: { fileKinds: ['uri'] },
+      provider: { ensureUnit() { throw new Error('external permission denied') } } })
+    await assert.rejects(reopenedRuntime.loadEmbed(saved.id, embed.getId()), /external permission denied/)
+    assert.equal(reopened.getDocumentModel(childId), undefined)
+  } finally { reopened?.dispose(); root.dispose() }
+})
+
+for (const action of ['export', 'print']) test(`archived document ${action} denial is checked before parent output`, () => {
+  const root = new OfficeStudio({ currentUserId: 'reader' })
+  let reopened
+  try {
+    const embed = docInSheet(root), saved = FOffice.newAPI(root).getActiveWorkbook().save()
+    const descriptor = embed.getDescriptor(), anchor = officeEmbedStoredAnchor(saved, descriptor)
+    anchor.snapshot.model.permissionRules = [{ id: 'deny-output', scope: 'document', action, effect: 'deny', userIds: ['reader'] }]
+    setOfficeEmbedStoredAnchor(saved, descriptor, anchor)
+    reopened = new OfficeStudio({ workbook: saved, currentUserId: 'reader' })
+    assert.equal(reopened.getDocumentModel(anchor.childId), undefined)
+    assert.throws(() => captureOfficeEmbedSnapshot(reopened, reopened.getWorkbookModel(saved.id), action),
+      { code: 'DOCUMENT_PERMISSION_DENIED' })
+  } finally { reopened?.dispose(); root.dispose() }
+})
+
+test('cut captures current embedded content with child copy authorization and preserves the actual move identity', () => {
+  const root = new OfficeStudio()
+  let guard
+  try {
+    const embed = docInSheet(root, { context: { placement: { kind: '0', bounds: { left: 10, top: 10, width: 160, height: 60 } } } })
+    const unitId = root.activeWorkbookId, sheetId = root.getWorkbookModel(unitId).activeSheetId, childId = root.activeDocumentId
+    const range = { startRow: 0, endRow: 9, startCol: 0, endCol: 9 }
+    root.commitDocument(childId, 'current child', model => { model.blocks[0].runs[0].text = 'Cut captures this content' })
+    const before = cloneModel(root.getWorkbookModel(unitId)), history = root.editor.history.captureSavepoint(unitId)
+    guard = root.registerOutputPermissionGuard(childId, () => {}, () => { throw new Error('child copy denied') })
+    assert.throws(() => root.executeCommandSync('sheet.command.cut', { unitId, sheetId, range }), /child copy denied/)
+    assert.deepEqual(root.getWorkbookModel(unitId), before)
+    assert.deepEqual(root.editor.history.captureSavepoint(unitId), history)
+    guard.dispose()
+    const copied = root.executeCommandSync('sheet.command.cut', { unitId, sheetId, range })
+    assert.equal(copied.accepted, true)
+    const anchor = copied.clipboard.embeddings[0].shape.metadata.officeEmbeddedSheetDrawing
+    assert.equal(runText(anchor.snapshot.model.blocks[0].runs), 'Cut captures this content')
+    const pasted = root.executeCommandSync('sheet.command.paste', { unitId, sheetId, clipboardId: copied.clipboard.id,
+      range: { startRow: 20, endRow: 20, startCol: 12, endCol: 12 } })
+    assert.equal(pasted.accepted, true)
+    assert.equal(pasted.changed, true)
+    const shapes = root.getWorkbookModel(unitId).sheets[0].shapes
+    assert.equal(shapes.filter(shape => shape.id === embed.getHostAnchorId()).length, 1)
+    assert.equal(embed.getDescriptor().embedId, embed.getId())
+    assert.equal(root.undo('workbook', unitId), true)
+    assert.deepEqual(root.getWorkbookModel(unitId).sheets[0].shapes, before.sheets[0].shapes)
+  } finally { guard?.dispose(); root.dispose() }
 })

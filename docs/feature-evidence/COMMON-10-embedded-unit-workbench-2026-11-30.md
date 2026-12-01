@@ -56,3 +56,23 @@
 测试归入现有 [工作表复制契约](../../packages/office-studio/tests/sheet-worksheet-copy.contract.test.js) 和 [portable 剪贴板契约](../../packages/office-studio/tests/sheet-clipboard-portable.contract.test.js)，均使用 Vitest `.js`，没有新增按修复拆分的测试文件。覆盖引用保留、新身份、快照独立、服务关系拒绝、跨簿 portable、剪切过期、特殊粘贴、筛选行、重复平铺、损坏关系、反射/剪切变换与实际 footprint 权限。仅做语法、相对引用及 diff 检查，草稿未执行。
 
 上层复制动作的实时子文档捕获/权限、同源重复物化、完整混合绘图组跨表保组、真实历史/离线重开、Office 原生嵌入独立重开及大样本预算继续按共享后续批次核对；当前实现不代表上述场景或 COMMON-10 全量验收。
+
+## 2026-12-01：共享保存捕获与输出权限续接
+
+前轮已接入的 [共享捕获](../../packages/office-studio/src/features/embedding/office-embed-storage.ts) 由模型/公开 Facade 保存、工作台文件写出和本地嵌入导出入口复用。捕获父文档时，将实际活跃子文档的当前内容作为独立快照存入对应 carrier，保留原 source/ref；不修改作者模型或把子文档历史标为已保存。公开快照水合保留匹配关系的有效快照，本地默认 self provider 可在来源未加载时恢复其父持有的快照；自定义 provider 的加载和权限仍由该 provider 决定。
+
+本批在已有 revision、generation、输出权限版本和用户校验外，显式记录并核对实际内容历史 owner，拒绝同 ID 重开后的旧捕获。归档子文档的 export/print 规则现在在父输出前直接验证，不能因为子文档尚未重新物化而跳过模型输出权限。父/子查看权限、范围/故事区完整可读性及复制权限继续走原统一判断。
+
+区域 cut 同样捕获当前子内容并检查子 Copy 能力，避免写系统剪贴板时只带陈旧快照或绕过子权限；实际同簿粘贴仍重新捕获真实来源并保留原 carrier/relationship 身份，未把“剪切”改成新关系复制。对应授权拒绝、当前内容、单次移动与撤销草稿并入同一 API 合同文件，未运行。
+
+新增 6 个展开草稿合入 [office-embed-api.contract.test.js](../../packages/office-studio/tests/office-embed-api.contract.test.js)：模型/公开两种父快照保存当前子内容、子 dirty/history 独立、离线 self 重开、编辑/输出权限变化/关闭重开导致捕获过期、自定义 provider 拒绝不由旧快照绕过，以及归档子文档的 export/print 拒绝。仅静态语法与引用检查，草稿未运行。真实离线/Office 重开、跨工作台来源冲突、完整混合组复制和大样本内存仍保持未验收；原生 Office 内独立编辑不由本批内部快照测试证明。
+
+## 同日 Docs 续修：来源权限、真实故事区块与字段事务
+
+[嵌入复制](../../packages/office-studio/src/features/document/services/document-embedded-copy.ts) 与 [块粘贴](../../packages/office-studio/src/features/document/services/document-block-paste.ts) 在候选发布前复用来源块的 View 与来源文档 Copy 判断，覆盖正文、表格和辅助故事区的直接 API 粘贴，拒绝时不改模型或历史。沿用固定 `docs/src/embed-host-anchor.ts` 的载体/关系原子性与 `docs-ui/src/services/clipboard/internal-fragment.ts` 的新复制身份；没有引入另一套关系或作者引擎。
+
+`replaceSelectionText` 从命令实现提取到 [纯文字替换服务](../../packages/office-studio/src/features/document/services/document-text-replacement.ts)，原命令路径保留 re-export。带真实 blocks 的页眉页脚旧文字入口通过 [故事区块适配](../../packages/office-studio/src/features/document/services/document-story-block-edit.ts) 使用同一完整 scoped 文档替换，SDT、批注、书签、嵌入关系和字段随相同范围变换回写；避免只改旧 runs 后被 blocks 投影覆盖。
+
+[section patch](../../packages/office-studio/src/features/document/services/section-header-footer.ts) 消费可序列化的临时 `blockEdits`，并在保存前移除。只改 pageFields 的旧入口按真实 native field ID 新增、移动、删除和刷新缓存；缓存刷新保留字段身份、变换后的 instruction packet 与跨段 endBlockId/endOffset。纯 header/footer 文字 setter 分别处理 literal 片段与独立字段，避免文字修改误删原生字段作者内容。锁和异常仍由原候选事务处理。
+
+草稿继续合入 [既有 Docs 嵌入合同](../../packages/office-studio/tests/document-embedded-layout.contract.test.js)，覆盖来源权限原子拒绝、故事区真实文本、字段边界/缓存、SDT/批注/书签侧载、跨段字段源包，以及 model/save/public snapshot 不泄漏临时计划。未执行测试、类型、构建、浏览器或 Office 往返；没有新增 UI 控件或 Ribbon 根，完整真实故事区、原生 IME 和独立 Office 文件验收仍后置。

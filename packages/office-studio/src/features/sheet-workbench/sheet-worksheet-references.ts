@@ -1,5 +1,6 @@
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import type { SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
+import type { SheetShapeData } from '../../domain/sheet-shapes.ts'
 import { mapConditionalFormatFormulas } from '../conditional-formatting/conditional-format-formulas.ts'
 import { mapFormulaReferenceAreas, mapFormulaSheetQualifiers } from '../formula/formula-reference-areas.ts'
 import { rewriteFormulaImportCell, rewriteFormulaImportSheetAliases } from '../formula/formula-import-context.ts'
@@ -15,6 +16,22 @@ export interface WorksheetReferenceChange {
 
 const equalName = (first: string, second: string): boolean => first.toLowerCase() === second.toLowerCase()
 const quote = (name: string): string => `'${name.replace(/'/g, "''")}'!`
+
+/** Rewrite author formulas without remapping SmartArt's host-local identities.
+ * The caller owns a detached shape candidate in the same content transaction. */
+export function rewriteSheetShapeFormulaBindings(data: SheetShapeData | undefined, rewrite: (formula: string) => string): void {
+  if (!data) return
+  if (data.formulaBinding) {
+    const next = rewrite(data.formulaBinding.formula)
+    if (next !== data.formulaBinding.formula) {
+      data.formulaBinding.formula = next
+      delete data.formulaBinding.lastValue
+      delete data.formulaBinding.lastError
+    }
+  }
+  for (const shape of Object.values(data.smartArt?.presentationShapes ?? {})) rewriteSheetShapeFormulaBindings(shape.data, rewrite)
+  for (const point of Object.values(data.smartArt?.topology?.points ?? {})) rewriteSheetShapeFormulaBindings(point.data, rewrite)
+}
 
 function changedQualifier(name: string, original: WorkbookModel, change: WorksheetReferenceChange): string | null {
   const endpoints = name.split(':')
@@ -135,6 +152,7 @@ export function rewriteWorkbookWorksheetReferences(candidate: WorkbookModel, ori
   }
   for (const sheet of candidate.sheets) {
     rewriteWorksheetNativePrintReferences(sheet, rewrite)
+    for (const shape of sheet.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.shapeData, rewrite)
     for (const cell of [...Object.values(sheet.cells), ...sheetTableTotalsSourceCells(candidate, sheet.id)]) {
       if (cell.formula) rewriteFormulaImportCell(cell, rewrite(cell.formula))
       if (cell.sparkline) cell.sparkline.sourceRange = rewrite(cell.sparkline.sourceRange)

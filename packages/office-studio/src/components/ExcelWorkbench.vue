@@ -72,7 +72,7 @@ import { sheetCellInputActionForKey } from '../features/sheet-workbench/sheet-ce
 import { createSheetCellEditSession, getSheetCellEditConflict, resolveSheetDate1904, type SheetCellEditSession } from '../features/sheet-workbench/sheet-cell-edit-session.ts'
 import { SheetCellInputEditRecorder, type SheetCellInputEditTrace, type SheetCellNativeInputEvent } from '../features/sheet-workbench/sheet-cell-input-trace.ts'
 import { sheetCellFontValues, type SheetRichTextFontField } from '../features/sheet-workbench/sheet-cell-rich-text-style.ts'
-import { replaySheetCellInlineFormats, SheetCellInlineFormatDraft, type SheetCellInlineFormatEdit } from '../features/sheet-workbench/sheet-cell-inline-format.ts'
+import { previewSheetCellPlainInput, SheetCellInlineFormatDraft, SheetCellInlinePreviewOwner, type SheetCellInlineFormatEdit } from '../features/sheet-workbench/sheet-cell-inline-format.ts'
 import { FORMAT_SHEET_CELL_INPUT_OPERATION, planSheetCellInlineFontFormat,
   type SheetCellInlineFontFormatInput, type SheetCellInlineFontFormatResult } from '../features/sheet-workbench/sheet-cell-inline-format-command.ts'
 import { applySheetViewLayoutFormatCommand, getSheetViewLayoutFormatState, layoutFormatActionForCommand, SHEET_LAYOUT_FORMAT_COMMAND_IDS, type SheetLayoutFormatCommandInput } from '../features/sheet-workbench/sheet-layout-format-command.ts'
@@ -329,6 +329,7 @@ const editValue = ref('')
 const editSession = shallowRef<SheetCellEditSession | null>(null)
 let editRecorder: SheetCellInputEditRecorder | undefined
 let editInlineDraft: SheetCellInlineFormatDraft | undefined
+const editInlinePreview = new SheetCellInlinePreviewOwner()
 const editFontRevision = ref(0)
 const editTextSelection = ref<{ start: number; end: number; host: 'cell' | 'formula' }>({ start: 0, end: 0, host: 'cell' })
 const ribbonEditorOwner = useId()
@@ -563,21 +564,32 @@ const isFrozen = computed(() => freezeRows.value > 0 || freezeColumnsCount.value
 const canUndo = computed(() => {
   editFontRevision.value
   if (contextReadOnly.value) return false
-  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canUndoDraft || editInlineDraft?.canUndo(editRecorder.trace) === true) : props.canUndo ?? false
+  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canUndoDraft
+    || editInlineDraft?.hasFormatting === true && editInlineDraft.canUndoRecorder(editRecorder)) : props.canUndo ?? false
 })
 const canRedo = computed(() => {
   editFontRevision.value
   if (contextReadOnly.value) return false
-  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canRedoDraft || editInlineDraft?.canRedo(editRecorder.trace) === true) : props.canRedo ?? false
+  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canRedoDraft
+    || editInlineDraft?.hasFormatting === true && editInlineDraft.canRedoRecorder(editRecorder)) : props.canRedo ?? false
 })
 const selectedStatistics = computed(() => calculateSelectionStatistics(activeSheet.value ?? { id: '', name: '', cells: {}, rowCount: 0, columnCount: 0 }, selectedRanges.value))
+const inlineSourceCell = computed(() => {
+  const session = editSession.value
+  return session ? getCell(session.key) : undefined
+})
 const inlineDraftReplay = computed(() => {
   editFontRevision.value
   const session = editSession.value, recorder = editRecorder, draft = editInlineDraft
   if (!session || !recorder || !draft || editingKey.value !== session.key || session.sheetId !== activeSheetId.value) return undefined
-  const trace = recorder.trace
-  return replaySheetCellInlineFormats(getCell(session.key), trace, draft.formats(trace),
-    { numberFormat: session.source.numberFormat, overwrite: session.mode === 'overwrite' })
+  const studio = props.studio, unitId = workbook.value.id
+  const source = inlineSourceCell.value, options = { numberFormat: session.source.numberFormat, overwrite: session.mode === 'overwrite',
+    sourceRevision: studio && !studio.isDisposed && unitId && studio.getWorkbookModel(unitId) ? studio.getWorkbookRevision(unitId) : undefined }
+  if (!draft.hasFormatting) {
+    const plain = previewSheetCellPlainInput(source, recorder.value, options)
+    if (plain) return plain
+  }
+  return editInlinePreview.preview(source, recorder, draft, options)
 })
 const inlineFontEditable = computed(() => {
   const session = editSession.value
@@ -2221,6 +2233,7 @@ function beginEdit(key = selectedKey.value, initialValue?: string, target: 'cell
   const source = sheetCellInputText(sourceCell, session.date1904, session.region)
   editRecorder = new SheetCellInputEditRecorder(session.sessionId!, source)
   editInlineDraft = new SheetCellInlineFormatDraft()
+  editInlinePreview.reset()
   editTextSelection.value = { ...start.selection, host: target }
   editFontRevision.value++
   if (initialValue !== undefined) {
@@ -2253,11 +2266,15 @@ function handleCellNativeInput(event: SheetCellNativeInputEvent): void {
     || editingKey.value !== session.key || workbook.value.id !== session.documentId || activeSheetId.value !== session.sheetId
     || !workbenchActive.value || props.studio && session.documentId && (props.studio.activeWorkbookId !== session.documentId
       || props.studio.editor.state.activeKind !== 'workbook')) return
+  const revision = recorder.revision
   if (!recorder.handle(event)) return
-  editInlineDraft?.reconcile(recorder.trace)
+  if (recorder.revision !== revision) {
+    if (editInlineDraft?.hasFormatting) editInlineDraft.reconcileRecorder(recorder)
+    editFontRevision.value++
+  }
   const caret = event.phase === 'replace' ? event.start + (event.text?.length ?? 0) : undefined
-  editTextSelection.value = { start: caret ?? event.start, end: caret ?? event.end, host: event.host }
-  editFontRevision.value++
+  const start = caret ?? event.start, end = caret ?? event.end, selection = editTextSelection.value
+  if (selection.start !== start || selection.end !== end || selection.host !== event.host) editTextSelection.value = { start, end, host: event.host }
   editValue.value = recorder.value
   cellEditorComposing.value = recorder.compositionHost === 'cell'
   formulaEditorComposing.value = recorder.compositionHost === 'formula'
@@ -2348,6 +2365,7 @@ function cancelEdit() {
   editSession.value = null
   editRecorder = undefined
   editInlineDraft = undefined
+  editInlinePreview.reset()
   editFontRevision.value++
   editSessionStudio = undefined
   cellEditorComposing.value = false

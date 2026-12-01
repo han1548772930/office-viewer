@@ -17,7 +17,16 @@ import { FOffice } from '/packages/office-studio/src/api/facade'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createBlankSheet, createCell } from '/packages/office-studio/src/domain/model'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
+import { SheetCellInputEditRecorder } from '/packages/office-studio/src/features/sheet-workbench/sheet-cell-input-trace'
 const copy = value => JSON.parse(JSON.stringify(value))
+// Test-only observation: ordinary plain-text preview should never export the
+// complete journal. Production code exposes no diagnostic counter.
+let inputTraceReads = 0
+const inputTrace = Object.getOwnPropertyDescriptor(SheetCellInputEditRecorder.prototype, 'trace')
+Object.defineProperty(SheetCellInputEditRecorder.prototype, 'trace', { ...inputTrace, get() {
+  inputTraceReads++
+  return inputTrace.get.call(this)
+} })
 const original = createBlankWorkbook()
 original.id = 'rich-input-fixture'; original.name = '原生富文本输入'; original.calculationMode = 'manual'
 original.sheets = ['First', 'Second'].map((name, index) => ({ ...createBlankSheet(name), id: 'rich-input-sheet-' + index,
@@ -78,6 +87,7 @@ watch(() => host.value.editor.workbook.model, model => { if (!standalone) view.v
 const current = () => standalone ? base : host.value.editor.workbook.model
 const api = () => FOffice.newAPI(host.value)
 window.richInputFixture = {
+  inputTraceReads: (reset = false) => { const count = inputTraceReads; if (reset) inputTraceReads = 0; return count },
   snapshot: () => copy(current()), attempts: () => copy(attempts), commands: () => copy(commands), notifications: () => copy(notices),
   history: () => { const studio = host.value, id = studio.activeWorkbookId, unit = studio.editor.history.units[id]
     return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, updates: updates.length,

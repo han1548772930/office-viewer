@@ -26,6 +26,57 @@ function input(value, start, end, after, inputType = 'insertText', data = null) 
   assert.equal(native(value, 'input', after, caret, caret, { inputType, data }), true)
 }
 
+test('recorder revisions separate selection traffic from actual text and same-text replacement history', () => {
+  const value = recorder('abc'), initial = value.revision
+  native(value, 'selection', 'abc', 1, 1)
+  native(value, 'beforeinput', 'abc', 1, 2, { inputType: 'insertFromPaste', data: 'b' })
+  assert.equal(value.revision, initial)
+  native(value, 'input', 'abc', 2, 2, { inputType: 'insertFromPaste', data: 'b' })
+  assert.ok(value.revision > initial, 'Replacing the same text still changes rich-text editing affinity.')
+  const replaced = value.revision
+  native(value, 'input', 'abc', 2, 2, { inputType: 'insertText' })
+  native(value, 'selection', 'abc', 3, 3)
+  assert.equal(value.revision, replaced)
+  assert.equal(value.trace.operations.length, 1)
+})
+
+test('rapid text edits retain detached traces and draft history across a replacement branch', () => {
+  const value = recorder(''), retained = []
+  for (let index = 0; index < 80; index++) {
+    input(value, value.value.length, value.value.length, value.value + String(index % 10), 'insertText', String(index % 10))
+    if (index === 19) retained.push(value.trace)
+  }
+  const full = value.trace, end = value.value
+  assert.equal(retained[0].operations.length, 20); assert.equal(full.operations.length, 80)
+  retained[0].operations[0].text = 'changed outside recorder'
+  assert.equal(value.trace.operations[0].text, '0')
+  for (let index = 0; index < 40; index++) assert.ok(value.moveDraftHistory(-1))
+  assert.equal(value.value, end.slice(0, 40))
+  for (let index = 0; index < 40; index++) assert.ok(value.moveDraftHistory(1))
+  assert.equal(value.value, end)
+  value.moveDraftHistory(-1)
+  input(value, value.value.length, value.value.length, value.value + 'X', 'insertText', 'X')
+  assert.equal(value.canRedoDraft, false); assert.equal(replaySheetCellInputEditTrace(value.trace), end.slice(0, -1) + 'X')
+  assert.equal(full.operations.at(-1).text, '9')
+})
+
+test('composition cancellation preserves a pre-existing redo branch after several candidate replacements', () => {
+  const value = recorder('A🙂B')
+  input(value, 1, 3, 'AXB', 'insertText', 'X')
+  const completed = value.trace
+  assert.equal(value.moveDraftHistory(-1).value, 'A🙂B')
+  const before = value.trace, revision = value.revision
+  native(value, 'compositionstart', value.value, 1, 3)
+  native(value, 'input', 'A中B', 2, 2, { inputType: 'insertCompositionText' })
+  const candidate = value.trace
+  native(value, 'input', 'A中文B', 3, 3, { inputType: 'insertCompositionText' })
+  assert.equal(candidate.operations.at(-1).text, '中')
+  native(value, 'compositionend', 'A🙂B', 1, 3, { data: '' })
+  assert.deepEqual(value.trace, before); assert.ok(value.revision > revision)
+  assert.equal(value.moveDraftHistory(1).value, 'AXB')
+  assert.deepEqual(value.trace, completed)
+})
+
 test('repeated insertion and deletion use the actual source interval and preserve unaffected run identities', () => {
   const source = runs(), before = copy(source)
   const inserted = editSheetCellRichText(source, 'ababab', 'abababab', [operation(2, 2, 'ab', '')])

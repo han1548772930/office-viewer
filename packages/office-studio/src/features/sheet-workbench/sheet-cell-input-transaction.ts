@@ -38,7 +38,10 @@ export function planSheetCellInputTransaction(workbook: WorkbookModel, input: Sh
   defaults: SheetCellInputDefaults, selection?: SheetTableTabSelection | null): SheetCellInputTransactionPlan {
   const plan = planSheetCellInput(workbook, input, { ...defaults, deferValidation: true })
   if (!plan.result.accepted) return { workbook, result: plan.result, affected: {} }
-  let candidate = cloneModel(workbook)
+  // An unchanged edit may still navigate. Keep the source read-only until an
+  // actual content write is needed; the table-row planner detaches its own
+  // structural candidate when Tab appends a row.
+  let candidate = plan.result.changed ? cloneModel(workbook) : workbook
   if (plan.result.changed && plan.cell) {
     candidate.sheets.find(sheet => sheet.id === input.sheetId)!.cells[plan.cell.id] = cloneModel(plan.cell)
     if (!plan.formattingOnly) {
@@ -61,6 +64,8 @@ export function planSheetCellInputTransaction(workbook: WorkbookModel, input: Sh
     if (append.requiresConfirmation) throw new SheetTableRowMergeConfirmationError(append.mergeRanges)
     candidate = append.workbook; edit = append.edit; structuralAffected = append.affected
   }
+  if (candidate === workbook) return { workbook, affected: {}, navigation: navigation?.nextCell,
+    result: { ...plan.result, changed: false } }
   const affected = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, defaults.userId)
   for (const [sheetId, ranges] of Object.entries(structuralAffected)) affected[sheetId] = compactSheetClipboardRanges([...(affected[sheetId] ?? []), ...ranges])
   const validations = workbook.sheets.map(sheet => {

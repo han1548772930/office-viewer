@@ -8,6 +8,7 @@ import { invalidateRemovedTableReferences, rewriteWorksheetFormulaReferences } f
 import { sheetTabDropOrder } from '../src/features/sheet-workbench/sheet-tab-drag-sort.ts'
 import { worksheetLifecycleCommandInput } from '../src/api/sheet-lifecycle-commands.ts'
 import { getPivotSourceFields } from '../src/features/pivot/services/pivot-engine.ts'
+import { createSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
 
 const range = { startRow: 0, startCol: 0, endRow: 1, endCol: 0 }
 function fixture() {
@@ -73,6 +74,25 @@ test('rename updates every modeled reference owner while preserving source ident
   assert.equal(next.charts[1].source.sheetId, 'data')
   assert.deepEqual(next.metadata.unknown, { preserved: true })
   assert.equal(planWorksheetRename(next, 'data', "Budget's data", 'owner').changed, false)
+})
+
+test.each(['rename', 'remove'])('%s updates surviving shape formula bindings and retires stale derived values', action => {
+  const workbook = fixture(), host = workbook.sheets.find(sheet => sheet.id === 'host')
+  host.shapes = [createSheetShape(host.id, { id: 'bound-shape', shapeData: { version: 1, formulaBinding: {
+    formula: '=SUM(Data!A1,Sales[Amount],"Data!A1")', numberFormat: '0.00', lastValue: 900, lastError: '#VALUE!',
+  } } }), createSheetShape(host.id, { id: 'unaffected-shape', shapeData: { version: 1, formulaBinding: {
+    formula: '=Middle!A1', lastValue: 123,
+  } } })]
+  const before = structuredClone(workbook)
+  const next = action === 'rename' ? planWorksheetRename(workbook, 'data', 'Revenue', 'owner').workbook
+    : planWorksheetRemove(workbook, 'data', 'owner').workbook
+  const [bound, unaffected] = next.sheets.find(sheet => sheet.id === 'host').shapes
+  assert.equal(bound.shapeData.formulaBinding.formula, action === 'rename'
+    ? '=SUM(\'Revenue\'!A1,Sales[Amount],"Data!A1")' : '=SUM(#REF!,#REF!,"Data!A1")')
+  assert.equal(bound.shapeData.formulaBinding.lastValue, undefined); assert.equal(bound.shapeData.formulaBinding.lastError, undefined)
+  assert.equal(bound.shapeData.formulaBinding.numberFormat, '0.00')
+  assert.equal(unaffected.shapeData.formulaBinding.formula, '=Middle!A1'); assert.equal(unaffected.shapeData.formulaBinding.lastValue, 123)
+  assert.deepEqual(workbook, before)
 })
 
 test('qualified names, complete axes and mixed external range endpoints follow lexical sheet identity', () => {

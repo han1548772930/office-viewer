@@ -11,6 +11,8 @@ export interface DrawingCommandOwner {
   matrix?: DrawingAffineMatrix
   /** Applied in local coordinates before matrix. Useful for a rotated or sheared control's content. */
   localClip?: RenderRect
+  /** Axis-aligned editor grid strokes use complete backing-store pixels. */
+  pixelSnap?: boolean
 }
 export interface RectCommand extends RenderRect, DrawingCommandOwner { kind: 'rect'; fill: string; stroke?: string; strokeWidth?: number; clip?: RenderRect }
 export interface LineCommand extends DrawingCommandOwner { kind: 'line'; x1: number; y1: number; x2: number; y2: number; color: string; width?: number; clip?: RenderRect }
@@ -27,7 +29,13 @@ export interface ImageCommand extends RenderRect, DrawingCommandOwner {
   /** The inherited matrix is applied after the image's local rotation and flips. */
 }
 export type DrawCommand = RectCommand | LineCommand | PolygonCommand | TextCommand | ImageCommand
-export interface RenderScene { width: number; height: number; background?: string; commands: DrawCommand[] }
+/** Immutable prefix of scene.commands. Replace this owner when its commands,
+ * image versions, permissions or layout change; drivers retain one backing layer. */
+export interface RetainedSceneBackground { readonly commands: readonly DrawCommand[] }
+export interface RenderScene {
+  width: number; height: number; background?: string; commands: DrawCommand[]
+  retainedBackground?: RetainedSceneBackground
+}
 export type RenderBackend = 'webgpu' | 'canvas2d'
 export interface RenderSurfaceOptions { preferredBackend?: RenderBackend; onBackendChange?: (backend: RenderBackend, reason?: string) => void }
 export interface RenderSurface {

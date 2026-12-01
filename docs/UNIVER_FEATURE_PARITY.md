@@ -11,6 +11,8 @@
 
 ## 1. 范围与状态
 
+2026-12-01 当前续修批量处理[快速输入、DPR 网格线](feature-evidence/SHEET-02-selection-editing.md#input-grid-retained-2026-12-01)、[图表实际背景绘制复用与指针合并](feature-evidence/SHEET-22-chart-editing.md#chart-drag-retained-frame-2026-12-01)，并继续两子任务的复制引用/Docs story 事务与共享嵌入保存边界。新增入口根为 0，65 个功能组的完整范围及未验收状态不变。`test-results` 跟踪和 WASM 并行入口另记 [文档入口](README.md)；最新用户要求不执行打包，新增测试草稿、类型、构建、浏览器、Office 与性能均后置，既有历史验证记录不提升这些新改动的状态。
+
 2026-12-01 续接：测试目录统一使用 Vitest 与 `.js` / `.ts` 命名，相关契约按功能合并，见 [测试说明](../packages/office-studio/tests/README.md)。批次 Markdown 合并为 [功能专题](feature-evidence/README.md)，历史正文、来源和验收状态保留。Sheets 补嵌入预览的权限/生命周期释放与旋转工具栏真实裁剪；Docs 补组合定位及根/嵌套组合属性的原生 DOCX 保真，分别见 [嵌入证据](feature-evidence/COMMON-10-embedded-unit-workbench-2026-11-30.md#continuation-2026-12-01) 与 [Docs 绘图证据](feature-evidence/DOC-18-drawings.md#continuation-2026-12-01)。本轮仅做静态检查，新增草稿未运行，所有功能组继续保持未验收。
 
 用户目标是 Sheets / Docs 工作台的完整功能与界面对齐，包括 Pro。Pro 仅描述上游发行方式，不改变本项目的交付等级；没有公开实现的部分按公开规格独立实现。这里不把 Slides、Bases、Boards 或独立 AI SDK 整个产品线自动加入本次 Sheets / Docs 范围。

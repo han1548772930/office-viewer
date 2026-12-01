@@ -5,7 +5,7 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FDocument } from '../src/api/facade.ts'
 import { createParagraph, createTable, collapsedSelection, findDocumentBlock, runText, textTargets } from '../src/features/document/model/document-model.ts'
-import { layoutDocument, emptyLayout } from '../src/features/document/layout/document-layout.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { documentEmbeddedBlockHeight, documentEmbeddedLayoutFrames, documentEmbeddedViewportFrames,
   DOCUMENT_EMBEDDED_LAYOUT } from '../src/features/document/layout/document-embedded-layout.ts'
 import { OFFICE_EMBEDDED_DOC_BLOCK } from '../src/domain/office-embedded-anchor.ts'
@@ -18,9 +18,13 @@ import { insertDocumentNote, deleteDocumentNote } from '../src/features/document
 import { setDocumentNoteSettings } from '../src/features/document/notes/document-note-settings.ts'
 import { replaceDocumentRange } from '../src/features/document/services/document-facade.ts'
 import { prepareDocumentTableMutation } from '../src/features/document/commands/table-mutations.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { documentTextFieldParagraphs, documentTextFieldRanges, documentTextFields, setDocumentTextFields } from '../src/features/document/model/document-text-fields.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
-import { documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
-import { EMPTY_SECTION_HEADER_FOOTER } from '../src/features/document/services/section-header-footer.ts'
+import { applyDocumentBlockHostModel, documentModelForBlockHost } from '../src/features/document/services/document-block-host.ts'
+import { createDocumentThreadComment } from '../src/features/document/comments/thread-comments.ts'
+import { applySectionHeaderFooter, EMPTY_SECTION_HEADER_FOOTER, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
+import { replaceStoryRange, storyBuffer } from '../src/features/document/services/story-editor.ts'
 
 const measurer = { measure: text => Array.from(text).length * 10 }
 const paragraph = (id, text = id) => ({ ...createParagraph(text), id })
@@ -532,4 +536,229 @@ test('the direct table text planner replaces equal caption text and retires its 
   assert.equal(readOfficeEmbedResource(plan.model).embeds['object-relation'].lifecycle, 'soft-deleted')
   assert.ok(findDocumentBlock(model, 'object').metadata[OFFICE_EMBEDDED_DOC_BLOCK])
   assert.equal(readOfficeEmbedResource(model).embeds['object-relation'].lifecycle, 'active')
+})
+
+test('API paste checks the real source embed view and document copy permissions before publishing a carrier', () => {
+  for (const location of ['paragraph', 'table', 'story', 'document-view', 'document-copy']) {
+    const model = authoredEmbedDocument(location === 'table'
+      ? [tableBlock('table', [embed('object', 140, '\uFFFC')]), paragraph('after', 'Right')] : undefined)
+    let source = model, selection = { anchor: { blockId: 'object', offset: 0 }, focus: { blockId: 'object', offset: 1 } }
+    if (location === 'story') {
+      const object = findDocumentBlock(model, 'object')
+      model.blocks.splice(model.blocks.indexOf(object), 1)
+      const projection = projectDocumentStoryBlocks({ blocks: [object], runs: [], paragraphs: [], metadata: {} })
+      model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER,
+        header: projection.text, storyContent: { header: projection.content } } }
+      source = documentModelForBlockHost(model, { kind: 'story', sectionId: 'first', story: 'header' })
+    } else if (location === 'table') {
+      const target = textTargets(model).find(target => target.cellBlockId === 'object')
+      selection = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: 1 } }
+    }
+    const blocks = clipboardBlocks(source, selection)
+    model.permissionRules = [{ id: 'denied-source', scope: location.startsWith('document') ? 'document' : location === 'paragraph' ? 'paragraph' : 'entity',
+      ...(location.startsWith('document') ? {} : { targetId: location === 'paragraph' ? 'object' : location === 'table' ? 'table' : 'first:header' }),
+      action: location === 'document-copy' ? 'copy' : 'view', effect: 'deny', userIds: ['editor'] }]
+    const before = cloneModel(model)
+    assert.throws(() => executeDocumentCommand(model, collapsedSelection({ blockId: 'after', offset: 5 }),
+      { id: 'doc.command.paste-blocks', blocks }, context), /permission denied/)
+    assert.deepEqual(model, before)
+  }
+})
+
+test('the legacy header range replaces its real embedded block and retires the relationship in parent history', () => {
+  const model = authoredEmbedDocument(), object = findDocumentBlock(model, 'object')
+  model.blocks.splice(model.blocks.indexOf(object), 1)
+  const projection = projectDocumentStoryBlocks({ blocks: [object, paragraph('header-tail', 'Tail')], runs: [], paragraphs: [], metadata: {} })
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER,
+    header: projection.text, storyContent: { header: projection.content } } }
+  const studio = new OfficeStudio({ document: model, currentUserId: 'editor' })
+  try {
+    const current = studio.getDocumentModel(model.id), before = cloneModel(current)
+    const patch = replaceStoryRange(resolveSectionHeaderFooter(current, 'first'), 'header', 0, 1, 'Replaced', current)
+    const direct = cloneModel(current)
+    applySectionHeaderFooter(direct, 'first', patch)
+    assert.equal(readOfficeEmbedResource(direct).embeds['object-relation'].lifecycle, 'soft-deleted')
+    assert.equal(resolveSectionHeaderFooter(direct, 'first').header, 'Replaced\nTail')
+    assert.equal(studio.executeDocumentEditorCommand(model.id, { id: 'doc.command.set-section-header-footer', sectionId: 'first', patch },
+      collapsedSelection({ blockId: 'after', offset: 0 })).changed, true)
+    const updated = studio.getDocumentModel(model.id), header = resolveSectionHeaderFooter(updated, 'first')
+    assert.equal(storyBuffer(header, 'header').value, 'Replaced\nTail')
+    assert.equal(header.storyContent.header.blocks[0].metadata[OFFICE_EMBEDDED_DOC_BLOCK], undefined)
+    assert.equal(readOfficeEmbedResource(updated).embeds['object-relation'].lifecycle, 'soft-deleted')
+    assert.deepEqual(updated.blocks, before.blocks)
+    assert.equal(studio.undo('document', model.id), true)
+    assert.equal(readOfficeEmbedResource(studio.getDocumentModel(model.id)).embeds['object-relation'].lifecycle, 'active')
+    assert.equal(studio.redo('document', model.id), true)
+    assert.equal(resolveSectionHeaderFooter(studio.getDocumentModel(model.id), 'first').header, 'Replaced\nTail')
+  } finally { studio.dispose() }
+})
+
+test('a plain header setter updates stored blocks instead of being overwritten by their old projection', () => {
+  const model = modelWith([paragraph('body', 'Body')])
+  const projection = projectDocumentStoryBlocks({ blocks: [paragraph('header', 'Old'), paragraph('tail', 'Tail')], runs: [], paragraphs: [], metadata: {} })
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER,
+    header: projection.text, storyContent: { header: projection.content } } }
+  applySectionHeaderFooter(model, 'first', { header: 'New\nTail' })
+  assert.equal(resolveSectionHeaderFooter(model, 'first').header, 'New\nTail')
+  assert.equal(runText(model.sectionHeaderFooters.first.storyContent.header.blocks[0].runs), 'New')
+  assert.equal(model.sectionHeaderFooters.first.storyContent.header.blocks[1].id, 'tail')
+})
+
+test('legacy block-story field edits keep half-open boundaries and remove zero-cache objects atomically', () => {
+  for (const cache of ['7', '']) {
+    const model = modelWith([paragraph('body', 'Body')]), header = paragraph('header', 'A' + cache + 'Tail')
+    setDocumentTextFields(header, [{ id: 'page-author', field: 'PAGE', instruction: 'PAGE', cachedResult: cache,
+      startOffset: 1, endOffset: 1 + cache.length }])
+    const projection = projectDocumentStoryBlocks({ blocks: [header], runs: [], paragraphs: [], metadata: {} })
+    model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER,
+      header: projection.text, storyContent: { header: projection.content }, pageFields: projection.pageFields } }
+    let section = resolveSectionHeaderFooter(model, 'first')
+    applySectionHeaderFooter(model, 'first', replaceStoryRange(section, 'header', 0, 1, 'Before', model))
+    section = resolveSectionHeaderFooter(model, 'first')
+    assert.equal(storyBuffer(section, 'header').value, 'Before\uFFFCTail')
+    assert.equal(section.pageFields[0].cachedResult, cache)
+    applySectionHeaderFooter(model, 'first', replaceStoryRange(section, 'header', 6, 7, '', model))
+    section = resolveSectionHeaderFooter(model, 'first')
+    assert.equal(storyBuffer(section, 'header').value, 'BeforeTail')
+    assert.equal(section.pageFields.length, 0)
+    assert.equal(documentTextFields(section.storyContent.header.blocks[0]).length, 0)
+  }
+})
+
+test('a legacy field insertion becomes an editable native field in its real block tree', () => {
+  const model = modelWith([paragraph('body', 'Body')]), projection = projectDocumentStoryBlocks({
+    blocks: [paragraph('header', 'AB')], runs: [], paragraphs: [], metadata: {} })
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER,
+    header: projection.text, storyContent: { header: projection.content } } }
+  const section = resolveSectionHeaderFooter(model, 'first')
+  applySectionHeaderFooter(model, 'first', replaceStoryRange(section, 'header', 1, 1,
+    { field: 'PAGE', instruction: 'PAGE', cachedResult: '12' }, model))
+  const updated = resolveSectionHeaderFooter(model, 'first'), blocks = updated.storyContent.header.blocks
+  assert.equal(storyBuffer(updated, 'header').value, 'A\uFFFCB')
+  assert.equal(documentTextFieldParagraphs({ blocks })[0].text, 'A12B')
+  assert.equal(documentTextFields(blocks[0])[0].cachedResult, '12')
+  assert.deepEqual(model.blocks.map(block => runText(block.runs)), ['Body'])
+})
+
+function withBlockHeader(blocks) {
+  const model = modelWith([paragraph('body', 'Body')]), projection = projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [], metadata: {} })
+  model.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: projection.text,
+    storyContent: { header: projection.content }, pageFields: projection.pageFields } }
+  return model
+}
+
+test('legacy header block plans replay with inline SDT and comment anchors and reject a stale source atomically', () => {
+  const model = withBlockHeader([paragraph('header', 'abcdef')]), host = { kind: 'story', sectionId: 'first', story: 'header' }
+  model.contentControls = [{ id: 'inline-control', type: 'richText', blockId: 'header', startOffset: 2, endOffset: 4, lock: 'unlocked' }]
+  const scoped = documentModelForBlockHost(model, host), thread = createDocumentThreadComment(scoped,
+    { anchor: { blockId: 'header', offset: 2 }, focus: { blockId: 'header', offset: 4 } }, 'Review', { ...context, displayName: 'Editor' })
+  applyDocumentBlockHostModel(model, host, scoped)
+  const patch = replaceStoryRange(resolveSectionHeaderFooter(model, 'first'), 'header', 0, 0, 'ZZ', model)
+  applySectionHeaderFooter(model, 'first', patch)
+  assert.equal(resolveSectionHeaderFooter(model, 'first').header, 'ZZabcdef')
+  assert.deepEqual([model.contentControls[0].startOffset, model.contentControls[0].endOffset], [4, 6])
+  assert.deepEqual(model.comments[thread.id].anchor, [{ blockId: 'header', startOffset: 4, endOffset: 6, text: 'cd' }])
+  assert.equal(Object.hasOwn(model.sectionHeaderFooters.first, 'blockEdits'), false)
+  const before = cloneModel(model)
+  assert.throws(() => applySectionHeaderFooter(model, 'first', patch), /来源|变化/)
+  assert.deepEqual(model, before)
+  model.contentControls[0].lock = 'contentLocked'
+  const locked = cloneModel(model), denied = replaceStoryRange(resolveSectionHeaderFooter(model, 'first'), 'header', 5, 5, 'X', model)
+  assert.throws(() => applySectionHeaderFooter(model, 'first', denied))
+  assert.deepEqual(model, locked)
+  assert.deepEqual(model.blocks.map(block => runText(block.runs)), ['Body'])
+})
+
+test('a pageFields-only cache patch updates native single or cross-paragraph fields and migrates their SDT and comment suffix', () => {
+  for (const cross of [false, true]) {
+    const first = paragraph('field-first', cross ? 'A7' : 'A7B'), last = paragraph('field-last', '8B')
+    const packet = { version: 1, begin: { blockId: first.id, offset: 1 }, hasSeparator: true,
+      parts: [{ blockId: first.id, offset: 1, xml: '<w:instrText> PAGE </w:instrText>' }] }
+    setDocumentTextFields(first, [{ id: 'native-page', field: 'PAGE', instruction: 'PAGE', startOffset: 1,
+      endOffset: cross ? 1 : 2, ...(cross ? { endBlockId: last.id } : {}), cachedResult: cross ? '7\n8' : '7',
+      metadata: { source: { sourceFormat: 'complex', instructionPacket: packet } } }])
+    const model = withBlockHeader([first, ...(cross ? [last] : []), paragraph('untouched', 'Tail')])
+    const suffixId = cross ? last.id : first.id, suffixStart = cross ? 1 : 2
+    model.contentControls = [{ id: 'suffix-control', type: 'richText', blockId: suffixId,
+      startOffset: suffixStart, endOffset: suffixStart + 1, lock: 'unlocked' }]
+    const host = { kind: 'story', sectionId: 'first', story: 'header' }, scoped = documentModelForBlockHost(model, host)
+    const thread = createDocumentThreadComment(scoped, { anchor: { blockId: suffixId, offset: suffixStart }, focus: { blockId: suffixId, offset: suffixStart + 1 } },
+      'Suffix', { ...context, displayName: 'Editor' })
+    applyDocumentBlockHostModel(model, host, scoped)
+    const section = resolveSectionHeaderFooter(model, 'first')
+    applySectionHeaderFooter(model, 'first', { pageFields: section.pageFields.map(field => ({ ...field, cachedResult: '123\n456' })) })
+    const updated = resolveSectionHeaderFooter(model, 'first'), current = documentModelForBlockHost(model, host)
+    const range = documentTextFieldRanges(current).find(range => range.field.id === 'native-page')
+    assert.equal(updated.header, 'AB\nTail')
+    assert.equal(storyBuffer(updated, 'header').value, 'A\uFFFCB\nTail')
+    assert.equal(range.field.cachedResult, '123\n456')
+    assert.notEqual(range.endParagraph.block.id, range.startParagraph.block.id)
+    assert.equal(range.field.endBlockId, range.endParagraph.block.id)
+    assert.equal(range.field.endOffset, 3)
+    assert.equal(range.field.metadata.source.instructionPacket.begin.blockId, first.id)
+    assert.equal(range.field.metadata.source.instructionPacket.parts[0].xml, packet.parts[0].xml)
+    const control = model.contentControls.find(control => control.id === 'suffix-control')
+    assert.equal(control.blockId, range.endParagraph.block.id)
+    assert.deepEqual([control.startOffset, control.endOffset], [3, 4])
+    assert.deepEqual(model.comments[thread.id].anchor, [{ blockId: range.endParagraph.block.id, startOffset: 3, endOffset: 4, text: 'B' }])
+    assert.equal(current.blocks.at(-1).id, 'untouched')
+    assert.deepEqual(model.blocks.map(block => runText(block.runs)), ['Body'])
+  }
+})
+
+test('native block pageFields can be removed or added through the legacy API and locked cache failures preserve the full candidate', () => {
+  const header = paragraph('header', 'A7B')
+  setDocumentTextFields(header, [{ id: 'native-page', field: 'PAGE', instruction: 'PAGE', cachedResult: '7', startOffset: 1, endOffset: 2 }])
+  const model = withBlockHeader([header])
+  applySectionHeaderFooter(model, 'first', { pageFields: [] })
+  assert.equal(runText(model.sectionHeaderFooters.first.storyContent.header.blocks[0].runs), 'AB')
+  assert.equal(documentTextFields(model.sectionHeaderFooters.first.storyContent.header.blocks[0]).length, 0)
+  applySectionHeaderFooter(model, 'first', { pageFields: [{ story: 'header', field: 'PAGE', instruction: 'PAGE', offset: 1, cachedResult: '9' }] })
+  let section = resolveSectionHeaderFooter(model, 'first')
+  assert.equal(storyBuffer(section, 'header').value, 'A\uFFFCB')
+  applySectionHeaderFooter(model, 'first', { pageFields: section.pageFields.map(field => ({ ...field, locked: true })) })
+  section = resolveSectionHeaderFooter(model, 'first')
+  const before = cloneModel(model)
+  assert.throws(() => applySectionHeaderFooter(model, 'first', { pageFields: section.pageFields.map(field => ({ ...field, cachedResult: '10' })) }), /锁定/)
+  assert.deepEqual(model, before)
+})
+
+test('legacy field insertion preserves rich cache runs across paragraphs and stores real native endpoints', () => {
+  const model = withBlockHeader([paragraph('header', 'AB')]), first = { ...paragraph('first-run', '1').runs[0], bold: true }
+  const second = { ...paragraph('second-run', '\n2').runs[0], italic: true }
+  const section = resolveSectionHeaderFooter(model, 'first')
+  applySectionHeaderFooter(model, 'first', replaceStoryRange(section, 'header', 1, 1, {
+    field: 'PAGE', instruction: 'PAGE', cachedResult: '1\n2', metadata: { officeStoryFieldCache: { version: 1, runs: [first, second] } },
+  }, model))
+  const current = documentModelForBlockHost(model, { kind: 'story', sectionId: 'first', story: 'header' }), range = documentTextFieldRanges(current)[0]
+  assert.equal(storyBuffer(resolveSectionHeaderFooter(model, 'first'), 'header').value, 'A\uFFFCB')
+  assert.equal(range.field.cachedResult, '1\n2')
+  assert.equal(range.field.endBlockId, current.blocks[1].id)
+  assert.equal(current.blocks[0].runs.find(run => run.text === '1').bold, true)
+  assert.equal(current.blocks[1].runs.find(run => run.text === '2').italic, true)
+  assert.equal(JSON.stringify(model).includes('expectedBlocks'), false)
+  const studio = new OfficeStudio({ document: model, currentUserId: 'editor' })
+  try {
+    const document = new FDocument(studio, model.id)
+    for (const snapshot of [document.save(), document.getSnapshot()]) {
+      const encoded = JSON.stringify(snapshot)
+      assert.equal(encoded.includes('expectedBlocks'), false)
+      assert.equal(encoded.includes('blockEdits'), false)
+    }
+  } finally { studio.dispose() }
+})
+
+test('a plain header text setter retains independent native page fields inside its replaced literal range', () => {
+  const header = paragraph('header', 'a7b8c')
+  setDocumentTextFields(header, [{ id: 'first-page', field: 'PAGE', instruction: 'PAGE', cachedResult: '7', startOffset: 1, endOffset: 2 },
+    { id: 'total-pages', field: 'NUMPAGES', instruction: 'NUMPAGES', cachedResult: '8', startOffset: 3, endOffset: 4 }])
+  const model = withBlockHeader([header])
+  model.contentControls = [{ id: 'cache-control', type: 'richText', blockId: header.id, startOffset: 1, endOffset: 2, lock: 'unlocked' }]
+  applySectionHeaderFooter(model, 'first', { header: 'NEW' })
+  const section = resolveSectionHeaderFooter(model, 'first')
+  assert.equal(section.header, 'NEW')
+  assert.equal(storyBuffer(section, 'header').value, 'NEW\uFFFC\uFFFC')
+  assert.deepEqual(documentTextFields(section.storyContent.header.blocks[0]).map(field => field.id), ['first-page', 'total-pages'])
+  assert.deepEqual(section.pageFields.map(field => field.cachedResult), ['7', '8'])
+  assert.deepEqual([model.contentControls[0].startOffset, model.contentControls[0].endOffset], [3, 4])
 })

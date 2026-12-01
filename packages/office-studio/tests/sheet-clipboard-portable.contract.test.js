@@ -117,6 +117,37 @@ test('cut moves an embedding and its drawing ownership while preserving the orig
   assert.equal(createSheetDrawingScene(workbook, other.id).objects[0].ref.id, shape.id)
 })
 
+test('cut preserves shape formula referents in both stationary and moved embedded carriers', () => {
+  const { workbook, sheet, shape } = embeddedSource(); sheet.name = 'Source'
+  shape.shapeData.formulaBinding = { formula: '=A1+D1', lastValue: 100 }
+  const stationary = createSheetShape(sheet.id, { id: 'stationary-bound-shape', left: 510, top: 310, width: 40, height: 40,
+    shapeData: { version: 1, formulaBinding: { formula: '=Source!A1+Source!D1', lastValue: 200 } } })
+  sheet.shapes.push(stationary)
+  const other = { ...createBlankSheet('Other'), id: 'formula-move-target', rowCount: 100, columnCount: 30,
+    defaultRowHeight: 30, defaultColumnWidth: 100 }
+  workbook.sheets.push(other)
+  const clipboard = captureEmbedded(workbook, 'cut'), before = structuredClone(workbook)
+  const plan = pasteEmbedded(workbook, clipboard, 'all', other.id)
+  assert.equal(plan.result.accepted, true); assert.deepEqual(workbook, before)
+  applySheetClipboardPastePlan(workbook, plan)
+  const stayed = workbook.sheets.find(owner => owner.id === sheet.id).shapes[0]
+  const moved = workbook.sheets.find(owner => owner.id === other.id).shapes[0]
+  assert.equal(stayed.shapeData.formulaBinding.formula, '=Other!K11+Source!D1')
+  assert.equal(moved.shapeData.formulaBinding.formula, '=K11+Source!D1')
+  assert.equal(stayed.shapeData.formulaBinding.lastValue, undefined); assert.equal(moved.shapeData.formulaBinding.lastValue, undefined)
+})
+
+test('cut refuses a dependent shape formula rewrite in a protected footprint before changing source or target', () => {
+  const { workbook, sheet } = embeddedSource(); sheet.name = 'Source'
+  sheet.shapes.push(createSheetShape(sheet.id, { id: 'protected-dependent-shape', left: 510, top: 310, width: 40, height: 40,
+    shapeData: { version: 1, formulaBinding: { formula: '=Source!A1' } } }))
+  sheet.rangeProtectionRules = [{ id: 'protected-dependent', permissionId: 'protected-dependent-permission', ownerUserId: 'other-user',
+    allowedUserIds: [], editState: 'onlyMe', viewState: 'everyone', ranges: [{ startRow: 10, endRow: 11, startCol: 5, endCol: 5 }] }]
+  const clipboard = captureEmbedded(workbook, 'cut'), before = structuredClone(workbook)
+  assert.throws(() => pasteEmbedded(workbook, clipboard), /权限|保护/)
+  assert.deepEqual(workbook, before)
+})
+
 test.each(['geometry', 'descriptor', 'snapshot'])('cut refuses a stale embedded %s without changing the target', field => {
   const { workbook, shape } = embeddedSource(), clipboard = captureEmbedded(workbook, 'cut')
   if (field === 'geometry') shape.geometry.matrix.e += 1

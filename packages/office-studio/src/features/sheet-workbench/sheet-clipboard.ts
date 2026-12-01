@@ -8,7 +8,7 @@ import { assertSheetClipboardArea, assertSheetClipboardSnapshot, captureSheetCli
 import { createSheetClipboardPastedCell } from './sheet-clipboard-cell.ts'
 import { assertSheetClipboardWorkbookChangesEditable } from './sheet-clipboard-permissions.ts'
 import { sheetClipboardPasteMode } from './sheet-clipboard-command.ts'
-import { moveSheetClipboardCellReferences, moveSheetClipboardDefinedNames, type SheetClipboardMove } from './sheet-clipboard-references.ts'
+import { moveSheetClipboardCellReferences, moveSheetClipboardDefinedNames, moveSheetClipboardFormulaReferences, type SheetClipboardMove } from './sheet-clipboard-references.ts'
 import { moveSheetClipboardLinkedRuleReferences, pasteSheetClipboardRangeResources, trimSheetClipboardRangeResources } from './sheet-clipboard-resources.ts'
 import { createSheetClipboardTargetGeometry } from './sheet-clipboard-target.ts'
 import { cloneSheetClipboardWorkbookResources, pasteSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
@@ -25,6 +25,7 @@ import { hiddenSheetColumns, isSheetColumnVisible } from './sheet-row-visibility
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
 import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
+import { rewriteSheetShapeFormulaBindings } from './sheet-worksheet-references.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -112,12 +113,20 @@ export function createSheetClipboardPastePlan(
     const resources = { ...sheet }
     moveSheetClipboardLinkedRuleReferences(resources, move)
     const names = moveSheetClipboardDefinedNames(sheet.metadata, workbook, move, sheet.id)
+    const shapes = sheet.shapes?.map(shape => {
+      if (!shape.shapeData) return shape
+      const shapeData = cloneModel(shape.shapeData)
+      rewriteSheetShapeFormulaBindings(shapeData, formula => moveSheetClipboardFormulaReferences(formula, sheet.name, sheet.name, move))
+      return { ...shape, shapeData }
+    })
+    const shapesChanged = JSON.stringify(shapes) !== JSON.stringify(sheet.shapes)
     if (changed.length || JSON.stringify(resources.conditionalFormats) !== JSON.stringify(sheet.conditionalFormats)
-      || JSON.stringify(resources.dataValidations) !== JSON.stringify(sheet.dataValidations) || JSON.stringify(names) !== JSON.stringify(sheet.metadata)) {
+      || JSON.stringify(resources.dataValidations) !== JSON.stringify(sheet.dataValidations) || JSON.stringify(names) !== JSON.stringify(sheet.metadata) || shapesChanged) {
       const draft = draftFor(sheet)
       for (const cell of changed) draft.cells[cell.id] = cell
       draft.conditionalFormats = resources.conditionalFormats; draft.dataValidations = resources.dataValidations
       draft.metadata = names
+      if (shapesChanged) draft.shapes = shapes
     }
   }
   const targetDraft = draftFor(originalTarget)

@@ -1,9 +1,12 @@
-import type { DocumentPageField, DocumentSectionHeaderFooter } from '../../../domain/model'
+import { createBlankDocument, type DocumentPageField, type DocumentSectionHeaderFooter, type DocumentStoryContent } from '../../../domain/model'
+import { cloneModel } from '../../../domain/serialization'
 import { documentStoryContent, documentStoryDefaultStyle, documentStoryInputEdit, documentStoryTextStyle, editDocumentStoryLocks, editDocumentStoryParagraphs, isDocumentTextBoundary, validateDocumentStoryLocks, type DocumentStoryRange, type StoryDefaultsSource } from '../model/document-story'
 import { documentStoryFieldDisplayRuns } from '../model/document-story'
 import { applyRunPatch, createRun, type RunPatch } from '../model/document-model'
 import { documentRunStyleAt, replaceDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
-import { projectDocumentSectionStories } from '../model/document-story-blocks'
+import { projectDocumentSectionStories, projectDocumentStoryBlocks } from '../model/document-story-blocks'
+import { applyDocumentStoryBlockEdit, type DocumentStoryBlockEdit } from './document-story-block-edit'
+import type { SectionHeaderFooterPatch } from './section-header-footer'
 
 export type StoryKey = DocumentPageField['story']
 export interface StoryLocation { page: number; area: 'header' | 'footer' }
@@ -53,9 +56,10 @@ export function storyRunStyleAt(section: DocumentSectionHeaderFooter, story: Sto
   return documentRunStyleAt(content.runs, literal, literal + (buffer.value.length ? 1 : 0)) ?? defaults.text
 }
 
-export function replaceStoryRange(section: DocumentSectionHeaderFooter, story: StoryKey, start: number, end: number, insert: string | Omit<DocumentPageField, 'offset' | 'story'>, model?: StoryDefaultsSource, marks: RunPatch = {}) {
+export function replaceStoryRange(section: DocumentSectionHeaderFooter, story: StoryKey, start: number, end: number, insert: string | Omit<DocumentPageField, 'offset' | 'story'>, model?: StoryDefaultsSource, marks: RunPatch = {}): SectionHeaderFooterPatch {
   // Validate supplied input overrides rather than rejecting a valid imported font size.
   validateDocumentRunPatch(marks)
+  section = projectDocumentSectionStories(section)
   const { value, objects, literalOffsets } = storyBuffer(section, story)
   if (!isDocumentTextBoundary(value, start) || !isDocumentTextBoundary(value, end)) throw new RangeError('页眉页脚选区的 UTF-16 位置无效。')
   const a = Math.min(start, end), b = Math.max(start, end)
@@ -64,6 +68,7 @@ export function replaceStoryRange(section: DocumentSectionHeaderFooter, story: S
   const { id: _id, text: _text, ...inherited } = applyRunPatch(createRun('', storyRunStyleAt(section, story, a, b, model)), marks)
   const inputStyle = documentStoryTextStyle(inherited, { ...defaults.text, eastAsiaFontFamily: undefined, highlight: undefined, verticalAlign: undefined })
   validateDocumentStoryLocks(content.locks, value)
+  if (content.blocks !== undefined) return replaceBlockStoryRange(section, story, content, a, b, insert, model, inherited)
   const char = typeof insert === 'string' ? insert : '\uFFFC'
   const updated = value.slice(0, a) + char + value.slice(b)
   const fields = (section.pageFields ?? []).filter(f => f.story !== story)
@@ -102,6 +107,20 @@ export function replaceStoryRange(section: DocumentSectionHeaderFooter, story: S
     ...(content.locks ? { locks: editDocumentStoryLocks(content.locks, value, a, b, char.length) } : {}),
   }
   return { [story]: text, pageFields: fields, storyContent: { ...section.storyContent, [story]: rich } }
+}
+
+/** Legacy text/field APIs edit the authoritative blocks as the Canvas does.
+ * Compatibility runs must never hide a successful edit behind an older tree. */
+function replaceBlockStoryRange(section: DocumentSectionHeaderFooter, story: StoryKey, content: DocumentStoryContent,
+  start: number, end: number, insert: string | Omit<DocumentPageField, 'offset' | 'story'>,
+  model: StoryDefaultsSource | undefined, marks: RunPatch): SectionHeaderFooterPatch {
+  const request: DocumentStoryBlockEdit = { expectedBlocks: JSON.stringify(content.blocks), start, end,
+    insert: cloneModel(insert), marks: cloneModel(marks) }
+  const source = { ...createBlankDocument(), blocks: cloneModel(content.blocks!), defaultStyle: documentStoryDefaultStyle(model) }
+  const prepared = projectDocumentStoryBlocks(applyDocumentStoryBlockEdit(source, content, story, request))
+  return { [story]: prepared.text,
+    pageFields: [...(section.pageFields ?? []).filter(field => field.story !== story), ...prepared.pageFields.map(field => ({ ...field, story }))],
+    storyContent: { ...section.storyContent, [story]: prepared.content }, blockEdits: { [story]: request } }
 }
 
 export function editStoryBuffer(section: DocumentSectionHeaderFooter, story: StoryKey, updated: string, caret?: number, model?: StoryDefaultsSource, marks: RunPatch = {}, sourceRange?: Pick<DocumentStoryRange, 'start' | 'end'>) {

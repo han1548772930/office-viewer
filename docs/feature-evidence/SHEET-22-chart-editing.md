@@ -966,3 +966,16 @@ P19 的专属 mark 缺口是该历史批次的状态，本批只更新下述 4 �
 - [scene.ts](../../packages/office-studio/src/rendering/spreadsheet/scene.ts) 提供保留单元格场景和组合绘图层两个阶段；[SpreadsheetCanvas.vue](../../packages/office-studio/src/components/spreadsheet/SpreadsheetCanvas.vue) 缓存前者。绘图层继续遵循四个冻结分区、共同 z-order、presence、行列头及水印顺序。[ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 接收已在 RAF 内合并的输出后，经 Vue nextTick 直接刷新主画布，并取消重复排帧。
 - 回归草稿补入现有 [chart-overlay-scene.contract.test.js](../../packages/office-studio/tests/rendering/chart-overlay-scene.contract.test.js)、[echarts-renderer.browser.test.js](../../packages/office-studio/tests/echarts-renderer.browser.test.js)、[sheet-drawing-workbench.browser.test.js](../../packages/office-studio/tests/sheet-drawing-workbench.browser.test.js)：位置更新不重扫单元格、冻结分区和层级、缓存尺寸/DPR/失效边界、主画布同帧呈现、拖动期间不产生历史、提交一次及撤销重做/取消。
 - 已执行仅语法、Vue 模板/样式解析、相对引用与 diff 空白检查；未执行测试、类型检查、构建或浏览器。真实帧延迟、长任务、内存和同数据集前后性能比较仍未验收，不能据代码路径变化宣称拖动性能已达标。统一验证需覆盖多图表/大稀疏表、Canvas2D/WebGPU、缩放、冻结、尺寸拖动、切换宿主和权限撤销。
+
+### 同日续修：保留实际绘制结果与合并指针输入
+
+用户继续反馈卡顿后，检查确认此前保留的是布局命令，两个后端仍逐帧读取全部单元格命令。现在 [渲染合同](../../packages/office-studio/src/rendering/contracts.ts) 增加可选的不可变背景前缀，由工作表视口持有并在内容、几何、权限或样式变化时替换。只有工作台显示接入此前缀，普通场景、打印和截图仍保留完整命令序列。
+
+- [WebGPU](../../packages/office-studio/src/rendering/webgpu.ts) 将稳定单元格层直接绘入 GPU render attachment，后续帧采样该纹理，重新提交绘图、行列头和覆盖层。背景清除 alpha 为 1，离屏 attachment 与采样分属不同 pass；resize、字体变化、替换和 dispose 释放旧纹理。
+- [Canvas2D](../../packages/office-studio/src/rendering/canvas2d.ts) 保留一个同 backing-store 尺寸的单元格画布。平移和编辑草稿帧复用它，避免重复执行单元格文字与边框绘制；DPR、背景、字体和场景 owner 变化重新绘制，dispose 释放监听和画布。
+
+两后端额外单元格背景限一个视口、最多 64 MiB backing pixels；更大视口保留完整命令绘制，不截掉内容或降低像素精度。该缓存上限是内存策略，非真实性能/显存测量结果。字体加载同时失效工作表文字布局和后端绘制缓存，避免仅重绘旧测量命令。
+- `ChartOverlay` 的位置/尺寸 pointermove 仅保存最新坐标，在同一 RAF 应用一次；pointerup 应用最后坐标后提交原命令，取消清理待处理坐标。删除对整本工作簿的同步 deep watch，改为工作簿引用与图表作者指纹等明确依赖。图表内容、冻结分区、共同层级、主题和权限行为继续沿用原链路。
+- 无条件格式的普通工作表不再为了场景构建创建两份整表条件格式/公式镜像。新增后端保留、失效及资源释放草稿合入既有 [render-surface 合同](../../packages/office-studio/tests/rendering/render-surface.contract.test.js)，未运行。模拟 GPU 合同不能替代真实 GPU 性能测量。
+
+固定版实现依据补充：`engine-render/src/components/sheets/spreadsheet.ts` 的视口缓存与 `_applyCache`、`extensions/background.ts` 的可复用背景，以及原 drawing-update 控制器。已确认参考 HEAD 仍为 `eaf4cfa04fabdbcfc922c692f3450459f8a29546` 且工作树干净。WebGPU attachment/采样边界另核对 [GPUWeb usage rules](https://github.com/gpuweb/gpuweb/blob/main/design/UsageValidationRules.md) 与 [格式能力规范](https://gpuweb.github.io/gpuweb/#texture-format-caps)。本批不增加功能根或变更 WASM 协议；真实性能、显存峰值及全部浏览器场景仍未验收。

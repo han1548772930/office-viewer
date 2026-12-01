@@ -123,7 +123,10 @@ export function projectDocumentStoryBlocks(content: DocumentStoryContent, mode: 
   let cursor = 0, removedLength = 0
   for (const range of removed) {
     projectedRuns.push(...sliceProjectionRuns(runs, cursor, range.absoluteStart))
-    const cache = sliceProjectionRuns(runs, range.absoluteStart, range.absoluteEnd)
+    const selectedCache = sliceProjectionRuns(runs, range.absoluteStart, range.absoluteEnd)
+    const cache = range.absoluteStart === range.absoluteEnd && range.field.metadata?.officeStoryFieldCache
+      ? documentStoryFieldDisplayRuns({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
+        cachedResult: '', metadata: range.field.metadata }, '', documentDefaultStyle().text) : selectedCache
     const textStyle = cache[0] ? documentDefaultStyle({ defaultStyle: { version: 1, text: cache[0], paragraph: range.block.style } }).text : undefined
     pageFields.push({ story: 'header', field: range.field.field.toUpperCase() as DocumentPageField['field'],
       offset: range.absoluteStart - removedLength, instruction: range.field.instruction, cachedResult: displayText.slice(range.absoluteStart, range.absoluteEnd),

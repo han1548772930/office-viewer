@@ -58,6 +58,8 @@ import { isDocumentHeaderFooterCommand, resolveDocumentHeaderFooterRequest } fro
 import { workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards'
 import { cloneDocumentSelection } from '../features/document/model/document-table-selection.ts'
 import type { DocumentStoryRange } from '../features/document/model/document-story.ts'
+import { resolveSectionHeaderFooter } from '../features/document/services/section-header-footer'
+import { replaceStoryRange } from '../features/document/services/story-editor'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
 import { documentModelForBlockHost, documentModelForStoredBlockHost, validateDocumentBlockHost } from '../features/document/services/document-block-host.ts'
 import { useDocumentInputStore } from '../features/document/stores/document-input-store.ts'
@@ -1423,6 +1425,15 @@ export class OfficeStudio {
     return this.prepareWorkbookChange(id, label, update, options)?.publish() ?? false
   }
 
+  /** Publish an already planned workbook through the ordinary normalization,
+   * permission, revision, derived-state and history pipeline. The candidate is
+   * cloned once at entry, so neither callers nor retained history share it. */
+  commitWorkbookCandidate(id: string, label: string, candidate: WorkbookModel,
+    options: boolean | WorkbookCommitOptions = false): boolean {
+    if (!candidate || candidate.kind !== 'workbook' || candidate.id !== id) throw new TypeError('工作簿候选必须属于当前内容单元。')
+    return this.prepareWorkbookChange(id, label, undefined, options, candidate)?.publish() ?? false
+  }
+
   async commitChartChange(id: string, label: string, chartId: string, update: (draft: WorkbookModel) => void,
     authoring: ChartAuthoringPlan, assertHostCurrent?: () => void, options: boolean | WorkbookCommitOptions = false): Promise<boolean> {
     this.assertAlive()
@@ -1486,8 +1497,8 @@ export class OfficeStudio {
     finally { plan.cancelCalculation() }
   }
 
-  private prepareWorkbookChange(id: string, label: string, update: (draft: WorkbookModel) => void,
-    options: boolean | WorkbookCommitOptions): PreparedWorkbookChange | undefined {
+  private prepareWorkbookChange(id: string, label: string, update: ((draft: WorkbookModel) => void) | undefined,
+    options: boolean | WorkbookCommitOptions, preparedCandidate?: WorkbookModel): PreparedWorkbookChange | undefined {
     this.assertAlive()
     this.assertContentWriteAllowed(id)
     this.assertContentUnitIdentity('workbook', id)
@@ -1503,11 +1514,14 @@ export class OfficeStudio {
         || options.expectedHistoryGeneration !== undefined && options.expectedHistoryGeneration !== baseSavepoint.generation) throw new Error('工作簿内容或历史已更改，请重新执行。')
       if (options.amend && !this.editor.history.canAmend(id, options.amend)) return undefined
     }
+    if (preparedCandidate !== undefined && (!preparedCandidate || preparedCandidate.kind !== 'workbook' || preparedCandidate.id !== id)) {
+      throw new TypeError('工作簿候选必须属于当前内容单元。')
+    }
     const before = cloneModel(current)
-    const after = copyWorkbookFormulaClock(current, cloneModel(current))
+    const after = copyWorkbookFormulaClock(current, cloneModel(preparedCandidate ?? current))
     const explicitRecalculate = typeof options === 'boolean' ? options : options.recalculate === true
-    update(after)
-    if (JSON.stringify(before) === JSON.stringify(after)) {
+    update?.(after)
+    if (equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
       return undefined
     }
@@ -1535,7 +1549,7 @@ export class OfficeStudio {
     assertWorkbookConditionalFormatBudget(after.sheets)
     assertWorksheetProtectionChanges(before, after, this.currentUserId)
     this.assertChartHostChanges(before, after)
-    if (JSON.stringify(before) === JSON.stringify(after)) {
+    if (equivalentModelData(before, after)) {
       if (explicitRecalculate) this.scheduleWorkbookFormulas(id, before, true)
       return undefined
     }
@@ -1560,7 +1574,7 @@ export class OfficeStudio {
     this.refreshWorkbookDerivedState(recalculated, before)
     recalculated.id = id
     this.assertContentWriteAllowed(id, recalculated)
-    if (JSON.stringify(before) === JSON.stringify(recalculated)) return undefined
+    if (equivalentModelData(before, recalculated)) return undefined
     recalculated.modified = true
     const single = typeof options === 'boolean' ? undefined : options.selection
     const currentSelection = this.getSelectionState(id, current.activeSheetId)
@@ -3390,7 +3404,23 @@ export class OfficeStudio {
       }
       if (!input.value.length || this.editor.state.activeKind !== 'document') return false
       const unitId = this._activeDocumentId, session = this.documentInput.get(unitId)
-      if (!session?.valid || session.location.kind !== 'body' || session.modelRevision !== this.getDocumentRevision(unitId)) return false
+      if (!session?.valid || session.modelRevision !== this.getDocumentRevision(unitId)) return false
+      if (session.location.kind === 'story') {
+        const model = this.getDocumentModel(unitId)!, range = session.location.range
+        const section = resolveSectionHeaderFooter(model, range.sectionId)
+        const patch = replaceStoryRange(section, range.story, range.start, range.end, input.value, model,
+          this.getDocumentInputMarks(unitId, undefined, range))
+        return this.commitDocumentEditorCommand('doc.command.set-section-header-footer', {
+          unitId, selection: sanitizeDocumentInputSelection(model, { anchor: { blockId: model.blocks[0]?.id ?? '', offset: 0 },
+            focus: { blockId: model.blocks[0]?.id ?? '', offset: 0 } }),
+          command: { id: 'doc.command.set-section-header-footer', sectionId: range.sectionId, patch,
+            input: { range, caret: Math.min(range.start, range.end) + input.value.replace(/\r\n?/g, '\n').length,
+              modelRevision: session.modelRevision, generation: session.generation } },
+          expectedRevision: session.modelRevision,
+          expectedHistoryGeneration: this.editor.history.captureSavepoint(unitId).generation,
+          inputGeneration: session.generation,
+        }).changed
+      }
       return this.commitDocumentEditorCommand('doc.command.insert-text', {
         unitId, selection: session.location.selection,
         command: { id: 'doc.command.insert-text', text: input.value,

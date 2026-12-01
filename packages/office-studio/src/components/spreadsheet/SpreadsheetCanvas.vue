@@ -215,7 +215,9 @@ const slicerMenuPaneKey = ref('')
 const slicerContentId = ref('')
 const focusedSlicerItems = ref(new Map<string, number>())
 const focusedTimelinePeriods = ref(new Map<string, number>())
+const fontRevision = ref(0)
 const sceneLayers = computed(() => {
+  fontRevision.value
   const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
     region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, fillPreviewRange: fillPreview.value,
@@ -273,6 +275,7 @@ const scene = computed(() => {
       styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
       focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
   })
+  result.retainedBackground = sceneLayers.value.cellBackground
   result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
@@ -354,6 +357,7 @@ const retainedMultiline = ref(false)
 const useMultilineEditor = computed(() => useRichTextEditor.value || sheetCellNeedsMultilineEditor(editedCell.value, props.editValue, retainedMultiline.value))
 const editFont = computed(() => sheetCellTextFont(editedCell.value, viewport.value.zoom))
 const editLayout = computed(() => {
+  fontRevision.value
   if (props.readOnly || !props.editingKey) return undefined
   const position = parseAddress(props.editingKey)
   if (!useMultilineEditor.value || !position) return createCellEditorLayout(geometry.value, props.editingKey, viewport.value)
@@ -428,6 +432,7 @@ const validationCellControlPosition = computed(() => {
     ? { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } : undefined
 })
 const richTextEditorScene = computed(() => {
+  fontRevision.value
   const layout = editLayout.value, cell = props.richTextEditorCell
   if (!layout || !cell || !useRichTextEditor.value) return undefined
   const inset = SHEET_SELECTION_STROKE_WIDTH / 2
@@ -881,6 +886,7 @@ const multiSelect = ref(new Set<string>())
 let lastPointer: { x: number; y: number } | undefined
 let swappingEditor = false, editorHasPendingFocus = false, editorFocusRequest = 0, editorSwapRequest = 0
 function queueRender() { if (active && !disposed && !frame) frame = requestAnimationFrame(draw) }
+function onFontsChanged(): void { fontRevision.value++; queueRender() }
 function renderOverlayFrame(): void {
   if (frame) cancelAnimationFrame(frame)
   draw()
@@ -2321,7 +2327,7 @@ onMounted(async () => {
   // Layout and navigation must be ready while the GPU adapter/pipeline is
   // still loading. Otherwise early name-box/keyboard navigation uses a 1px
   // viewport and silently fails to scroll to the selected cell.
-  observer = new ResizeObserver(resize); observer.observe(root.value!); watchDevicePixelRatio(); window.addEventListener('resize', resize); window.visualViewport?.addEventListener('resize', resize); document.fonts?.addEventListener('loadingdone', queueRender); resize()
+  observer = new ResizeObserver(resize); observer.observe(root.value!); watchDevicePixelRatio(); window.addEventListener('resize', resize); window.visualViewport?.addEventListener('resize', resize); document.fonts?.addEventListener('loadingdone', onFontsChanged); resize()
   try {
     const created = await createRenderSurface(canvasHost.value, { onBackendChange: (backend, reason) => emit('backend-change', backend, reason) })
     if (disposed) { created.dispose(); return }
@@ -2346,7 +2352,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', queueRender); surface?.dispose() })
+onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
 </script>
 
 <template>

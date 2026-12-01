@@ -6,7 +6,10 @@ import { copyWorksheetCommandInput } from '../src/api/sheet-lifecycle-commands.t
 import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB } from '../src/domain/office-embedded-anchor.ts'
 import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
-import { createSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
+import { assertSheetShapeRelations, createSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
+import { resolveSheetShapeConnectorRoute } from '../src/features/sheet-shapes/sheet-shape-connectors.ts'
+import { createSheetSmartArtFromLayout, SHEET_SMART_ART_CATALOG } from '../src/features/sheet-shapes/sheet-smart-art-catalog.ts'
+import { sheetShapeWorkbook } from './fixtures/sheet-shape-model-fixture.js'
 
 function fixture() {
   const workbook = createBlankWorkbook()
@@ -109,6 +112,53 @@ test('copy command accepts fixed subUnitId and rejects conflicting or stale para
   }
 })
 
+test('whole-sheet copy reconnects copied connectors to copied owners and preserves endpoint routing', () => {
+  const workbook = sheetShapeWorkbook(), before = structuredClone(workbook)
+  const next = planWorksheetCopy(workbook, 'data', { userId: 'owner', targetSheetId: 'shape-copy' }).workbook
+  const original = workbook.sheets[0].shapes, copied = next.sheets[1].shapes
+  const connector = copied[2].shapeData.connector
+  assert.equal(connector.start.shapeId, copied[0].id); assert.equal(connector.end.shapeId, copied[1].id)
+  assert.notEqual(connector.start.shapeId, original[0].id); assert.notEqual(connector.end.shapeId, original[1].id)
+  assert.deepEqual(connector.route, original[2].shapeData.connector.route)
+  assert.deepEqual([connector.start.connectionIndex, connector.end.connectionIndex], [0, 2])
+  assertSheetShapeRelations(copied)
+  const route = resolveSheetShapeConnectorRoute(copied[2], connector, { shapes: copied })
+  assert.deepEqual(route, resolveSheetShapeConnectorRoute(original[2], original[2].shapeData.connector, { shapes: original }))
+  copied[0].geometry.matrix.e += 50
+  assert.notDeepEqual(resolveSheetShapeConnectorRoute(copied[2], connector, { shapes: copied }), route)
+  assert.deepEqual(workbook, before)
+})
+
+test('whole-sheet copy rejects a dangling connector without publishing the detached sheet', () => {
+  const workbook = sheetShapeWorkbook()
+  workbook.sheets[0].shapes[2].shapeData.connector.end.shapeId = 'removed-target'
+  const before = structuredClone(workbook)
+  assert.throws(() => planWorksheetCopy(workbook, 'data', { userId: 'owner' }), /连接线/)
+  assert.deepEqual(workbook, before)
+})
+
+test('copy remaps shape and SmartArt presentation formulas with table and sheet references in the same transaction', () => {
+  const workbook = fixture(), source = workbook.sheets[0]
+  const formula = '=SUM(\'数据\'!$A$1,Sales[金额],其他!A1,"数据!A1")'
+  const binding = { formula, animationEnabled: true, numberFormat: '0.00', lastValue: 77, lastError: '#REF!' }
+  const smartArt = createSheetSmartArtFromLayout(SHEET_SMART_ART_CATALOG[0].id, { idPrefix: 'formula-copy' })
+  const presentationId = smartArt.presentationOrder[0]
+  assert.ok(presentationId, 'The actual catalog layout supplies a presentation node for the formula fixture.')
+  smartArt.presentationShapes[presentationId].data.formulaBinding = structuredClone(binding)
+  source.shapes = [createSheetShape(source.id, { id: 'formula-shape', shapeData: { version: 1, formulaBinding: binding } }),
+    createSheetShape(source.id, { id: 'formula-smartart', preset: 'smartArt', shapeData: { version: 1, smartArt } })]
+  const before = structuredClone(workbook)
+  const next = planWorksheetCopy(workbook, source.id, { userId: 'owner', targetSheetId: 'formula-copy' }).workbook
+  const copied = next.sheets[1].shapes
+  for (const data of [copied[0].shapeData, copied[1].shapeData.smartArt.presentationShapes[presentationId].data]) {
+    assert.equal(data.formulaBinding.formula, '=SUM(\'数据 (2)\'!$A$1,Sales_2[金额],其他!A1,"数据!A1")')
+    assert.equal(data.formulaBinding.lastValue, undefined); assert.equal(data.formulaBinding.lastError, undefined)
+    assert.equal(data.formulaBinding.numberFormat, '0.00'); assert.equal(data.formulaBinding.animationEnabled, true)
+  }
+  assert.deepEqual(copied[1].shapeData.smartArt.presentationOrder, smartArt.presentationOrder)
+  assert.deepEqual(workbook, before)
+})
+
 function embeddedWorksheet(surface = FEmbedHostSurface.SheetFloating) {
   const workbook = createBlankWorkbook(); workbook.id = 'embedded-copy-host'
   const sheet = workbook.sheets[0], child = JSON.parse(JSON.stringify(createBlankWorkbook()))
@@ -169,5 +219,24 @@ test.each(['server-only', 'soft-deleted', 'wrong-anchor'])('worksheet copy rejec
   else workbook.metadata.officeEmbedResource.embeds['original-embed'].hostAnchorId = 'missing-carrier'
   const before = structuredClone(workbook)
   assert.throws(() => planWorksheetCopy(workbook, sheet.id, { userId: 'owner' }))
+  assert.deepEqual(workbook, before)
+})
+
+test.each([FEmbedHostSurface.SheetFloating, FEmbedHostSurface.SheetTab])('worksheet copy rejects a %s carrier owned by another parent', surface => {
+  const { workbook, sheet, owner, key } = embeddedWorksheet(surface)
+  owner.metadata[key].parentUnitId = 'other-parent'
+  const before = structuredClone(workbook)
+  assert.throws(() => worksheetCopyEmbeddingIds(workbook, sheet.id), /宿主/)
+  assert.throws(() => planWorksheetCopy(workbook, sheet.id, { userId: 'owner' }), /宿主/)
+  assert.deepEqual(workbook, before)
+})
+
+test('worksheet copy rejects duplicate snapshot-only relationships instead of silently merging their capture identities', () => {
+  const { workbook, sheet, owner, key } = embeddedWorksheet()
+  delete workbook.metadata.officeEmbedResource; delete owner.metadata[key].source
+  const second = structuredClone(owner); second.id = 'second-carrier'; sheet.shapes.push(second)
+  const before = structuredClone(workbook)
+  assert.throws(() => worksheetCopyEmbeddingIds(workbook, sheet.id), /身份/)
+  assert.throws(() => planWorksheetCopy(workbook, sheet.id, { userId: 'owner' }), /身份/)
   assert.deepEqual(workbook, before)
 })

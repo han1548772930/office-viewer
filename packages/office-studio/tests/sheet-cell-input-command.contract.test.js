@@ -7,6 +7,7 @@ import { sheetCellContentKey, sheetCellInputText } from '../src/features/sheet-w
 import { planSheetCellInput, sheetCellInputCommandInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 import { editSheetCellRichText } from '../src/features/sheet-workbench/sheet-cell-rich-text-edit.ts'
 import { refreshWorkbookCellStyles, setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { planSheetCellInputTransaction } from '../src/features/sheet-workbench/sheet-cell-input-transaction.ts'
 
 const copy = value => JSON.parse(JSON.stringify(value))
 const defaults = { region: 'en-US', currentYear: 2026, userId: 'local-user' }
@@ -74,6 +75,16 @@ test('untouched editor text preserves unsupported formula caches and empty spars
   const blank = model(), before = copy(blank)
   assert.equal(planSheetCellInput(blank, input(''), defaults).result.changed, false)
   assert.deepEqual(blank, before)
+})
+
+test('unchanged input transactions preserve the original workbook and navigation without preparing content changes', () => {
+  const book = model(12), start = session(book), before = copy(book)
+  const plan = planSheetCellInputTransaction(book, input('12', { session: start, navigation: 'tab' }), defaults,
+    { primary: { row: 0, column: 0 }, activeRangeIndex: 0,
+      ranges: [{ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }] })
+  assert.equal(plan.result.accepted, true); assert.equal(plan.result.changed, false)
+  assert.deepEqual(plan.affected, {}); assert.equal(plan.workbook, book)
+  assert.deepEqual(book, before)
 })
 
 test('document, sheet, cell, date-system, number-format and source-content conflicts preserve the input and source model', () => {

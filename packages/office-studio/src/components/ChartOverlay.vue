@@ -153,6 +153,8 @@ let plotAreaGeneration = 0
 let scroller: HTMLElement | null = null
 let resizeObserver: ResizeObserver | undefined
 let frameRequest: number | undefined
+let frameInProgress = false
+let desiredPlacementMove: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'> | undefined
 let pixelRatioQuery: MediaQueryList | undefined
 let mounted = false
 let contentDirty = true
@@ -987,6 +989,17 @@ function flushContentDrag(): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  const active = drag.value
+  if (!mounted || !active || event.pointerId !== active.pointerId) return
+  if (active.mode === 'move' || active.mode === 'resize') {
+    desiredPlacementMove = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY }
+    queueOverlayFrame()
+    return
+  }
+  applyPointerMove(event)
+}
+
+function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'>): void {
   if (!mounted) return
   const active = drag.value
   if (!active || event.pointerId !== active.pointerId) return
@@ -1048,6 +1061,7 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   const active = drag.value
   if (!active || event.pointerId !== active.pointerId) return
+  desiredPlacementMove = undefined
   if (!dragIsCurrent(active)) { onPointerCancel(); return }
   if (active.mode === 'element') {
     drag.value = null; releaseDragPointer(active)
@@ -1079,7 +1093,7 @@ function onPointerUp(event: PointerEvent): void {
     try { flushContentDrag() }
     catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败'; return }
     if (drag.value !== active) return
-  } else onPointerMove(event)
+  } else applyPointerMove(event)
   const draft = drafts.value[active.chartId]
   const titleDraft = titleDrafts.value[active.chartId]
   const plotAreaDraft = plotAreaDrafts.value[active.chartId]
@@ -1126,6 +1140,7 @@ function onPointerUp(event: PointerEvent): void {
 function onPointerCancel(event?: Event): void {
   const active = drag.value
   if (event instanceof PointerEvent && active && event.pointerId !== active.pointerId) return
+  desiredPlacementMove = undefined
   desiredContentDrag = undefined
   clearChartPointer()
   if (!active) return
@@ -1327,33 +1342,42 @@ function publishOverlayCommands(): void {
 }
 
 function queueOverlayFrame(): void {
-  if (!mounted || frameRequest !== undefined) return
+  if (!mounted || frameInProgress || frameRequest !== undefined) return
   frameRequest = window.requestAnimationFrame(() => {
     frameRequest = undefined
     if (!mounted) return
-    const renderContent = contentDirty
-    const placeContent = placementDirty
-    contentDirty = false
-    placementDirty = false
-    if (renderContent || placeContent) contentCommands = renderCommands(!renderContent)
-    try { flushContentDrag() }
-    catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败' }
-    if (pointerDirty || renderContent) {
-      pointerDirty = false
-      try { updatePointerFrames() }
-      catch (reason) {
-        pointerError.value = reason instanceof Error ? reason.message : '图表指示器绘制失败'
-        desiredPointer = undefined
-        activePointerId = undefined
-        contentTooltip.value = undefined
-        chartRenderer.invalidate()
-        publishOverlayCommands()
+    frameInProgress = true
+    try {
+      const placement = desiredPlacementMove
+      desiredPlacementMove = undefined
+      if (placement) applyPointerMove(placement)
+      const renderContent = contentDirty
+      const placeContent = placementDirty
+      contentDirty = false
+      placementDirty = false
+      if (renderContent || placeContent) contentCommands = renderCommands(!renderContent)
+      try { flushContentDrag() }
+      catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败' }
+      if (pointerDirty || renderContent) {
+        pointerDirty = false
+        try { updatePointerFrames() }
+        catch (reason) {
+          pointerError.value = reason instanceof Error ? reason.message : '图表指示器绘制失败'
+          desiredPointer = undefined
+          activePointerId = undefined
+          contentTooltip.value = undefined
+          chartRenderer.invalidate()
+          publishOverlayCommands()
+        }
       }
+      if (selectedElement.value && !elementEditing.busy.value && !pending.value[selectedElement.value.chartId]
+        && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
+      pivotAxis.reconcile()
+      emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()], true)
+    } finally {
+      frameInProgress = false
+      if (contentDirty || placementDirty || desiredPlacementMove) queueOverlayFrame()
     }
-    if (selectedElement.value && !elementEditing.busy.value && !pending.value[selectedElement.value.chartId]
-      && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
-    pivotAxis.reconcile()
-    emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()], true)
   })
 }
 function watchPixelRatio(): void {
@@ -1379,15 +1403,15 @@ function fontsChanged(): void {
 }
 
 watch([sheetCharts, titleDrafts, plotAreaDrafts, chartTheme, () => props.zoom], publishOverlayCommands, { deep: true, flush: 'post' })
-watch(drafts, () => { placementDirty = true; queueOverlayFrame() }, { deep: true, flush: 'post' })
+watch(drafts, () => { placementDirty = true; queueOverlayFrame() }, { flush: 'sync' })
 watch(statistics, publishOverlayCommands, { flush: 'post' })
-watch([() => props.workbook, () => props.studio, () => props.zoom, chartTheme, statistics], () => {
+watch([() => props.workbook, chartSnapshots, () => props.studio, () => props.zoom, chartTheme, statistics], () => {
   if (drag.value) onPointerCancel()
   clearChartPointer()
   if (selectedTitle.value && !titleCommit.value && !titleSelectionIsCurrent(selectedTitle.value)) closeTitleSelection()
   if (selectedPlotArea.value && !plotAreaCommit.value && !chartElementSelectionIsCurrent(selectedPlotArea.value)) closePlotAreaSelection()
   pivotAxis.reconcile()
-}, { deep: true, flush: 'sync' })
+}, { flush: 'sync' })
 watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { flush: 'sync' })
 watch(() => props.active, active => {
   if (!active) { onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }

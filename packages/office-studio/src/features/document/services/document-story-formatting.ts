@@ -1,12 +1,16 @@
-import type { DocumentModel, DocumentParagraphStyle, DocumentSectionHeaderFooter } from '../../../domain/model'
+import type { DocumentModel, DocumentParagraphStyle } from '../../../domain/model'
 import { hasEastAsianLetters } from '../model/document-font'
 import { applyRunPatch, createRun, DOCUMENT_NAMED_PARAGRAPH_STYLES, type DocumentNamedParagraphStyle, type DocumentRun, type RunPatch } from '../model/document-model'
 import { formatDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { DOCUMENT_STORY_KEYS, documentStoryContent, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryFieldDisplayRuns, documentStoryTextStyle, isDocumentTextBoundary, type DocumentStoryRange } from '../model/document-story'
-import { assertDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentStoryFormattingEditable } from './document-story-locks'
-import { applySectionHeaderFooter, documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious } from './section-header-footer'
+import { applySectionHeaderFooter, documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from './section-header-footer'
 import { storyBuffer, storyRunStyleAt } from './story-editor'
+import { applyDocumentBlockHostModel, documentModelForBlockHost } from './document-block-host'
+import { applyDocumentStoryBlockFormat, documentStoryBlockSelection, type DocumentStoryBlockFormat } from './document-story-block-edit'
+import { cloneModel } from '../../../domain/serialization'
+import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 
 function readRange(model: DocumentModel, request: DocumentStoryRange) {
   if (!request || !DOCUMENT_STORY_KEYS.includes(request.story) || !documentSectionIds(model).includes(request.sectionId)) throw new RangeError('页眉页脚片段不存在。')
@@ -25,6 +29,12 @@ function readEditableRange(model: DocumentModel, request: DocumentStoryRange, co
     { scope: 'entity', id: `${range.sectionId}:${range.story.toLowerCase().includes('header') ? 'header' : 'footer'}` },
   ])
   assertDocumentStoryFormattingEditable(content, buffer.value, range.start, range.end)
+  if (content.blocks !== undefined) {
+    const scoped = documentModelForBlockHost(model, { kind: 'story', sectionId: range.sectionId, story: range.story }, true)
+    const selected = documentStoryBlockSelection(content, range.start, range.end)
+    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(scoped, selected))
+    assertDocumentTextSelectionEditable(scoped, selected)
+  }
   return prepared
 }
 
@@ -115,7 +125,7 @@ export interface DocumentStoryTextFormattingPlan {
   range: DocumentStoryRange
   typingPatch: RunPatch
   /** A caret changes transient input style only. */
-  patch?: Partial<DocumentSectionHeaderFooter>
+  patch?: SectionHeaderFooterPatch
 }
 
 /** Prepare every literal and field update before mutating the section. */
@@ -123,6 +133,17 @@ export function prepareDocumentStoryTextFormatting(model: DocumentModel, request
   const { section, buffer, range, content } = readEditableRange(model, request, context)
   const typingPatch = documentStoryFontPatch(model, range, patch)
   if (range.start === range.end) return { range, typingPatch }
+  if (content.blocks !== undefined) {
+    const work = cloneModel(model), host = { kind: 'story' as const, sectionId: range.sectionId, story: range.story }
+    const scoped = documentModelForBlockHost(work, host, true)
+    const plan: DocumentStoryBlockFormat = { expectedBlocks: JSON.stringify(content.blocks), start: range.start, end: range.end, patch: typingPatch }
+    applyDocumentStoryBlockFormat(scoped, content, plan, context)
+    applyDocumentBlockHostModel(work, host, scoped)
+    const updated = resolveSectionHeaderFooter(work, range.sectionId)
+    if (JSON.stringify(updated.storyContent?.[range.story]) === JSON.stringify(content)) return { range, typingPatch }
+    return { range, typingPatch, patch: { [range.story]: updated[range.story], pageFields: updated.pageFields,
+      storyContent: updated.storyContent, blockFormats: { [range.story]: plan } } }
+  }
   const defaults = documentStoryDefaultStyle(model)
   const runs = formatDocumentRunRange(content.runs as DocumentRun[], buffer.literalOffsets[range.start]!, buffer.literalOffsets[range.end]!, typingPatch)
   const pageFields = section.pageFields?.map(field => {
@@ -144,6 +165,6 @@ export function prepareDocumentStoryTextFormatting(model: DocumentModel, request
 
 export function applyDocumentStoryTextFormatting(model: DocumentModel, request: DocumentStoryRange, patch: RunPatch, context: DocumentPermissionContext): DocumentStoryTextFormattingPlan {
   const plan = prepareDocumentStoryTextFormatting(model, request, patch, context)
-  if (plan.patch) applySectionHeaderFooter(model, request.sectionId, plan.patch)
+  if (plan.patch) applySectionHeaderFooter(model, request.sectionId, plan.patch, context)
   return plan
 }
