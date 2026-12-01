@@ -25,7 +25,7 @@ Univer 固定版本为 v1.6.0、提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546
 
 ## 2. 入口到模型的接线
 
-`ExcelWorkbench.vue` 的 Ribbon 和右键首先通过共享 `resolveSheetClipboardCommand`，然后调用 `useSheetClipboard`。Ctrl/Cmd+C/X/V 保留浏览器默认动作，由 Canvas copy/cut/paste 事件进入相同 controller；Shift+V 标记下一次原生粘贴为 values。输入框、TextArea、contenteditable、composition 和 IME keyCode 229 继续由文本输入桥处理。画布与公式栏的运行保真输入依据另见 [SHEET-05 输入证据](SHEET-05-native-rich-text-input-2026-11-22.md)。
+`ExcelWorkbench.vue` 的 Ribbon 和右键首先通过共享 `resolveSheetClipboardCommand`，然后调用 `useSheetClipboard`。Ctrl/Cmd+C/X/V 保留浏览器默认动作，由 Canvas copy/cut/paste 事件进入相同 controller；Shift+V 标记下一次原生粘贴为 values。输入框、TextArea、contenteditable、composition 和 IME keyCode 229 继续由文本输入桥处理。画布与公式栏的运行保真输入依据另见 [SHEET-05 输入证据](SHEET-04-05-fonts-rich-text.md#sheet-05-native-rich-text-input-2026-11-22)。
 
 取数范围使用 `activeSelectionIndex` 对应范围，缺省取最后范围；不使用多选区包围矩形。固定来源的 copy / capturePasteTarget 使用 `getCurrentLastSelection()`；本地保留共享选区模型的显式 active range，差异由浏览器草稿追踪。[service][clipboard-service]
 
@@ -163,8 +163,8 @@ copy 虚线复用 `sheetRangeDashedOutlineCommands`，仍由现有 Canvas/WebGPU
 | --- | --- | --- |
 | 撤销 | 0 / r1c1 | UndoCommand；本地 core / univer / sheet 别名共用内容历史注册 |
 | 重做 | 1 / r2c1 | RedoCommand；与撤销共用按文档隔离的 historyStore |
-| 格式刷 | 2 / r1c2 | `ui.operation.activate-format-painter`，continuous 为 subId；本地会话、模型事务与选择历史见[专项续核](SHEET-04-format-painter.md#sheets-format-painter-history-run-style-review) |
-| 清除格式 | 3 / r2c2 | `ui.command.clear-formatting` → Sheets host 的 clear-selection-format；本地有效 sheet 路径与共享公开派发缺口见[清除续核](SHEET-02-merge-clear.md#sheets-clear-formatting-dispatch-review) |
+| 格式刷 | 2 / r1c2 | `ui.operation.activate-format-painter`，continuous 为 subId；本地会话、模型事务与选择历史见[专项续核](SHEET-04-formatting.md#sheet-04-format-painter--sheets-format-painter-history-run-style-review) |
+| 清除格式 | 3 / r2c2 | `ui.command.clear-formatting` → Sheets host 的 clear-selection-format；本地有效 sheet 路径与共享公开派发缺口见[清除续核](SHEET-02-selection-editing.md#sheet-02-merge-clear--sheets-clear-formatting-dispatch-review) |
 | 粘贴 | 4 / r1c3，跨两行 | `sheet.menu.paste`；全部、值、格式、列宽、边框以外内容五个基础子项 |
 
 [固定历史 menu][ui-history-menu] 在无内容历史、cell editor 激活或公式栏编辑时禁用，并随 RTL 交换图标。[LocalUndoRedoService][undoredo-service] 按 unitID 隔离栈，mutation 全部执行成功后才移栈，dispose 清理对应文档。本地 [content-history-commands.ts](../../packages/office-studio/src/api/content-history-commands.ts) 与 `OfficeStudio.replayContentHistory` 共用目标解析和事件；[historyStore.ts](../../packages/office-studio/src/stores/historyStore.ts) 在 undo / redo 回调成功后移栈。工作台编辑态另读取 recorder / inline draft，走 `runCellDraftHistory`，组合输入时禁用；这是已有实际草稿历史行为，不能只按内容栈禁用而删除它。

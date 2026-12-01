@@ -7,7 +7,7 @@ import { createSheetShape } from '../src/features/sheet-shapes/sheet-shape-autho
 import { sheetShapeWithPlacement } from '../src/features/sheet-shapes/sheet-shape-placement.ts'
 import { sheetClipboardObjectAxes } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetEmbeddingHostPolicy } from '../src/features/sheet-workbench/sheet-embedding-host-policy.ts'
-import { SheetEmbeddingAnchorCache, sheetEmbeddingLayouts, sheetEmbeddingLivePane, sheetEmbeddingSceneWithContentHeights } from '../src/features/sheet-workbench/sheet-embedding-layout.ts'
+import { SheetEmbeddingAnchorCache, sheetEmbeddingLayouts, sheetEmbeddingLivePane, sheetEmbeddingToolbarPane, sheetEmbeddingSceneWithContentHeights } from '../src/features/sheet-workbench/sheet-embedding-layout.ts'
 import { createSheetDrawingScene, applySheetDrawingTransaction } from '../src/features/sheet-drawings/sheet-drawing-host.ts'
 import { planDrawingGroup, planDrawingSelectionTransform } from '../src/features/drawing-groups/index.ts'
 import { drawingResizeHandleAllowed } from '../src/features/drawing-groups/drawing-transform-policy.ts'
@@ -160,4 +160,42 @@ test('missing or incompatible scenes and invalid viewports never publish a child
   assert.deepEqual(fixture.layouts(undefined, { ...scene, sheetId: 'other' }), [])
   fixture.view.width = 0; assert.deepEqual(fixture.layouts(ref.id), [])
   fixture.view.width = 1100; fixture.view.zoom = NaN; assert.deepEqual(fixture.layouts(ref.id), [])
+})
+
+test('one toolbar joins adjacent freeze clips that share a projection without mutating pane authors', () => {
+  const frame = { width: 200, height: 150, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
+  const panes = [
+    { key: 'frozen', frame, clip: { x: 0, y: 0, width: 80, height: 150 }, frozenX: true, frozenY: false },
+    { key: 'scroll', frame, clip: { x: 80, y: 0, width: 120, height: 150 }, frozenX: false, frozenY: false },
+  ]
+  const before = structuredClone(panes), toolbar = sheetEmbeddingToolbarPane(panes, 'scroll')
+  assert.deepEqual(toolbar.keys, ['frozen', 'scroll'])
+  assert.deepEqual(toolbar.clip, { x: 0, y: 0, width: 200, height: 150 })
+  assert.equal(toolbar.frame, frame)
+  assert.deepEqual(panes, before)
+})
+
+test('a toolbar chooses real rotated strip pixels instead of an empty bounding-box intersection', () => {
+  const scale = Math.SQRT1_2
+  const frame = { width: 100, height: 120, matrix: { a: scale, b: scale, c: -scale, d: scale, e: 0, f: 0 } }
+  const panes = [
+    { key: 'empty-corner', frame, clip: { x: 40, y: 0, width: 30, height: 30 }, frozenX: true, frozenY: true },
+    { key: 'visible-strip', frame: { ...frame, matrix: { ...frame.matrix, e: 100 } },
+      clip: { x: 90, y: 20, width: 10, height: 10 }, frozenX: false, frozenY: true },
+  ]
+  assert.deepEqual(sheetEmbeddingToolbarPane(panes, 'empty-corner').keys, ['visible-strip'])
+})
+
+test('equal visible toolbar areas prefer the live pane and invisible strips keep its projection', () => {
+  const frame = { width: 100, height: 120, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } }
+  const panes = [
+    { key: 'first', frame, clip: { x: 0, y: 0, width: 50, height: 100 }, frozenX: true, frozenY: false },
+    { key: 'live', frame: { ...frame, matrix: { ...frame.matrix, e: 200 } },
+      clip: { x: 200, y: 0, width: 50, height: 100 }, frozenX: false, frozenY: false },
+  ]
+  assert.deepEqual(sheetEmbeddingToolbarPane(panes, 'live').keys, ['live'])
+  for (const pane of panes) pane.clip.y = 80
+  assert.deepEqual(sheetEmbeddingToolbarPane(panes, 'live').keys, ['live'])
+  assert.deepEqual(sheetEmbeddingToolbarPane(panes).keys, ['first'])
+  assert.equal(sheetEmbeddingToolbarPane([]), undefined)
 })

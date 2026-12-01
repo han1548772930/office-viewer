@@ -1,12 +1,12 @@
 # SHEET-08/18/29：隐藏汇总行的复制、源名称作用域与主题依赖
 
-日期：2026-11-29。固定 Univer v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。**生产接线已落盘，未验收；所有测试草稿运行0。** 续接[隐藏作者内容](SHEET-18-hidden-totals-author-content-2026-11-29.md)和[共享来源与Office保存](SHEET-18-29-hidden-totals-source-2026-11-29.md)。
+日期：2026-11-29。固定 Univer v1.6.0，commit `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。**生产接线已落盘，未验收；所有测试草稿运行0。** 续接[隐藏作者内容](SHEET-18-table-totals.md#sheet-18-hidden-totals-author-content-2026-11-29)和[共享来源与Office保存](SHEET-18-table-totals.md#sheet-18-29-hidden-totals-source-2026-11-29)。
 
 ## 固定契约与差异
 
 固定 [table.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-table/src/models/table.ts) 的 `getTableInfo/toJSON/fromJSON` 分别保留稳定列顺序、meta、showFooter和tableStyleId；[table-theme.factory.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-table/src/controllers/table-theme.factory.ts) 明确样式分区和六套内置主题；[sheet-table-formula.controller.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-table/src/controllers/sheet-table-formula.controller.ts) 在新增/范围/名称/删除事件更新结构化引用和依赖。完整入口数量沿既有清点，不由本批DTO和helper增加。
 
-本地隐藏完整SpreadsheetCell及Office sidecar是项目内的保真扩展；固定字段存在不能证明上游具有相同隐藏内容实现。轴复制的固定引用顺序、组合行为和差异另见[轴复制专项](SHEET-03-18-axis-copy-table-formulas-2026-11-29.md)。
+本地隐藏完整SpreadsheetCell及Office sidecar是项目内的保真扩展；固定字段存在不能证明上游具有相同隐藏内容实现。轴复制的固定引用顺序、组合行为和差异另见[轴复制专项](SHEET-03-axis-structure.md#sheet-03-18-axis-copy-table-formulas-2026-11-29)。
 
 ## 复制名称与候选资源
 

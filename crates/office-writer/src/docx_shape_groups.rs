@@ -1,7 +1,13 @@
 //! A Word group is one actual drawing with real child shapes. Empty native
 //! bookmarks retain each source atom's paragraph position without visible text.
-use super::*;
-use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+use office_io_common::conditional_format_xml::{self as xml, Element};
+use office_io_common::{document_shape as contract, sheet_shape as shapes};
+use serde_json::{Value, json};
+
+use super::{WriteContext, charts, images, native_package, text};
+use crate::{ExportError, ExportWarning};
 #[path = "docx_group_placement.rs"]
 mod placement;
 
@@ -34,11 +40,11 @@ fn member(value: &Value) -> Result<(&str, &str), ExportError> {
         value
             .get("kind")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing group member kind"))?,
+            .ok_or_else(|| super::invalid("missing group member kind"))?,
         value
             .get("id")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing group member identity"))?,
+            .ok_or_else(|| super::invalid("missing group member identity"))?,
     ))
 }
 impl Plan {
@@ -57,21 +63,21 @@ impl Plan {
             .get("groups")
             .and_then(Value::as_array)
             .filter(|groups| groups.len() <= shapes::MAX_SHAPES)
-            .ok_or_else(|| invalid("invalid Word drawing group collection"))?;
+            .ok_or_else(|| super::invalid("invalid Word drawing group collection"))?;
         let mut definitions = BTreeMap::new();
         let mut native_ids = BTreeMap::new();
         for value in values {
             let id = value
                 .get("id")
                 .and_then(Value::as_str)
-                .ok_or_else(|| invalid("missing Word drawing group ID"))?;
+                .ok_or_else(|| super::invalid("missing Word drawing group ID"))?;
             if definitions.insert(id.into(), value.clone()).is_some() {
-                return Err(invalid("duplicate Word drawing group ID"));
+                return Err(super::invalid("duplicate Word drawing group ID"));
             }
             native_ids.insert(id.to_owned(), *next);
             *next = next
                 .checked_add(1)
-                .ok_or_else(|| invalid("native group ID overflow"))?;
+                .ok_or_else(|| super::invalid("native group ID overflow"))?;
         }
         fn collect(
             id: &str,
@@ -86,26 +92,28 @@ impl Plan {
                 || !visiting.insert(id.into())
                 || !used.insert(format!("group:{id}"))
             {
-                return Err(invalid(
+                return Err(super::invalid(
                     "cyclic, excessive or multiply owned Word drawing group",
                 ));
             }
             let group = definitions
                 .get(id)
-                .ok_or_else(|| invalid("missing Word drawing group"))?;
+                .ok_or_else(|| super::invalid("missing Word drawing group"))?;
             let mut supported = true;
             for value in group
                 .get("members")
                 .and_then(Value::as_array)
                 .filter(|values| !values.is_empty())
-                .ok_or_else(|| invalid("Word group has no members"))?
+                .ok_or_else(|| super::invalid("Word group has no members"))?
             {
                 let (kind, id) = member(value)?;
                 if kind == "group" {
                     supported &= collect(id, definitions, visiting, used, leaves, images, charts)?;
                 } else if ["shape", "image", "chart"].contains(&kind) {
                     if !used.insert(format!("{kind}:{id}")) {
-                        return Err(invalid("native object belongs to multiple Word groups"));
+                        return Err(super::invalid(
+                            "native object belongs to multiple Word groups",
+                        ));
                     }
                     match kind {
                         "shape" => leaves.push(id.into()),
@@ -123,7 +131,7 @@ impl Plan {
         for value in state
             .get("rootOrder")
             .and_then(Value::as_array)
-            .ok_or_else(|| invalid("invalid Word drawing root order"))?
+            .ok_or_else(|| super::invalid("invalid Word drawing root order"))?
         {
             let (kind, id) = member(value)?;
             if kind != "group" {
@@ -146,25 +154,25 @@ impl Plan {
             for id in &leaves {
                 members.push((
                     "shape",
-                    authors
-                        .get(id)
-                        .ok_or_else(|| invalid("Word group member has no actual shape author"))?,
+                    authors.get(id).ok_or_else(|| {
+                        super::invalid("Word group member has no actual shape author")
+                    })?,
                 ));
             }
             for id in &images {
                 members.push((
                     "image",
-                    plan.image_authors
-                        .get(id)
-                        .ok_or_else(|| invalid("Word group picture has no actual image owner"))?,
+                    plan.image_authors.get(id).ok_or_else(|| {
+                        super::invalid("Word group picture has no actual image owner")
+                    })?,
                 ));
             }
             for id in &charts {
                 members.push((
                     "chart",
-                    chart_authors
-                        .get(id)
-                        .ok_or_else(|| invalid("Word group chart has no actual chart owner"))?,
+                    chart_authors.get(id).ok_or_else(|| {
+                        super::invalid("Word group chart has no actual chart owner")
+                    })?,
                 ));
             }
             let group_placement = placement::resolve(&definitions[id], &members)?;
@@ -178,7 +186,7 @@ impl Plan {
                     let placement = &first["placement"];
                     for id in &leaves {
                         let author = authors.get(id).ok_or_else(|| {
-                            invalid("Word group member has no actual shape author")
+                            super::invalid("Word group member has no actual shape author")
                         })?;
                         let other = &author["placement"];
                         supported &= other.get("host") == placement.get("host");
@@ -198,7 +206,7 @@ impl Plan {
                     }
                     for id in &images {
                         let author = plan.image_authors.get(id).ok_or_else(|| {
-                            invalid("Word group picture has no actual image owner")
+                            super::invalid("Word group picture has no actual image owner")
                         })?;
                         let other = &author["placement"];
                         supported &= other.get("host") == placement.get("host");
@@ -214,9 +222,9 @@ impl Plan {
                         }
                     }
                     for id in &charts {
-                        let author = chart_authors
-                            .get(id)
-                            .ok_or_else(|| invalid("Word group chart has no actual chart owner"))?;
+                        let author = chart_authors.get(id).ok_or_else(|| {
+                            super::invalid("Word group chart has no actual chart owner")
+                        })?;
                         let other = &author["placement"];
                         supported &= other.get("host") == placement.get("host");
                         for key in [
@@ -272,7 +280,7 @@ impl Plan {
                 plan.image_ids.insert(image, *next);
                 *next = next
                     .checked_add(1)
-                    .ok_or_else(|| invalid("picture native ID overflow"))?;
+                    .ok_or_else(|| super::invalid("picture native ID overflow"))?;
             }
             for chart in charts {
                 plan.by_chart.insert(chart, id.into());
@@ -283,8 +291,8 @@ impl Plan {
     }
 }
 fn bounds(value: &Value) -> Result<(f64, f64, f64, f64), ExportError> {
-    let frame: shapes::Affine =
-        serde_json::from_value(value.clone()).map_err(|error| invalid(&error.to_string()))?;
+    let frame: shapes::Affine = serde_json::from_value(value.clone())
+        .map_err(|error| super::invalid(&error.to_string()))?;
     frame.validate().map_err(ExportError::invalid)?;
     let m = &frame.matrix;
     let points = [
@@ -317,7 +325,7 @@ pub(super) fn bind(
             let mime = resource
                 .mime_type
                 .as_deref()
-                .ok_or_else(|| invalid("group image has no MIME type"))?;
+                .ok_or_else(|| super::invalid("group image has no MIME type"))?;
             let ext = match mime {
                 "image/png" => "png",
                 "image/jpeg" => "jpg",
@@ -327,7 +335,11 @@ pub(super) fn bind(
                 "image/svg+xml" => "svg",
                 "image/x-emf" | "image/emf" => "emf",
                 "image/x-wmf" | "image/wmf" => "wmf",
-                _ => return Err(invalid("group media needs a native file type adapter")),
+                _ => {
+                    return Err(super::invalid(
+                        "group media needs a native file type adapter",
+                    ));
+                }
             };
             let file = format!("shape{native_id}Group{index}.{ext}");
             context.package.add_binary(
@@ -347,14 +359,14 @@ pub(super) fn bind(
                 resource
                     .target
                     .as_deref()
-                    .ok_or_else(|| invalid("group resource has no target"))?,
+                    .ok_or_else(|| super::invalid("group resource has no target"))?,
                 true,
             )?
         };
         mapping.insert(resource.id.clone(), relation.clone());
         resource.id = relation;
     }
-    replace_relationships(anchor, &mapping);
+    super::replace_relationships(anchor, &mapping);
     Ok(())
 }
 fn replay(
@@ -369,7 +381,7 @@ fn replay(
         return Ok(None);
     };
     if source.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err(invalid("invalid native Word group source version"));
+        return Err(super::invalid("invalid native Word group source version"));
     }
     let graphics = authors
         .iter()
@@ -377,7 +389,7 @@ fn replay(
             author["id"]
                 .as_str()
                 .map(|id| (id.to_owned(), contract::semantic(author)))
-                .ok_or_else(|| invalid("group member has no stable identity"))
+                .ok_or_else(|| super::invalid("group member has no stable identity"))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let groups = group
@@ -423,36 +435,36 @@ fn replay(
         source
             .get("drawingXml")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing native Word group XML"))?,
+            .ok_or_else(|| super::invalid("missing native Word group XML"))?,
     )
     .map_err(ExportError::invalid)?;
     let mut resources: Vec<shapes::Resource> = serde_json::from_value(
         source
             .get("resources")
             .cloned()
-            .ok_or_else(|| invalid("missing native Word group resources"))?,
+            .ok_or_else(|| super::invalid("missing native Word group resources"))?,
     )
-    .map_err(|error| invalid(&error.to_string()))?;
+    .map_err(|error| super::invalid(&error.to_string()))?;
     let child_ids: BTreeMap<String, String> = serde_json::from_value(
         source
             .get("childIds")
             .cloned()
-            .ok_or_else(|| invalid("missing native Word group child identities"))?,
+            .ok_or_else(|| super::invalid("missing native Word group child identities"))?,
     )
-    .map_err(|error| invalid(&error.to_string()))?;
+    .map_err(|error| super::invalid(&error.to_string()))?;
     let group_ids: BTreeMap<String, String> = serde_json::from_value(
         source
             .get("groupIds")
             .cloned()
-            .ok_or_else(|| invalid("missing native Word group identities"))?,
+            .ok_or_else(|| super::invalid("missing native Word group identities"))?,
     )
-    .map_err(|error| invalid(&error.to_string()))?;
+    .map_err(|error| super::invalid(&error.to_string()))?;
     let image_sources: BTreeMap<String, String> =
         serde_json::from_value(source.get("imageIds").cloned().unwrap_or_else(|| json!({})))
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| super::invalid(&error.to_string()))?;
     let chart_sources: BTreeMap<String, String> =
         serde_json::from_value(source.get("chartIds").cloned().unwrap_or_else(|| json!({})))
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| super::invalid(&error.to_string()))?;
     fn remap(
         node: &mut Element,
         group: &Group,
@@ -469,7 +481,7 @@ fn replay(
         {
             let previous = node
                 .attribute_ns("", "id")
-                .ok_or_else(|| invalid("native Word group item has no ID"))?;
+                .ok_or_else(|| super::invalid("native Word group item has no ID"))?;
             let id = if node.namespace == contract::WPG_NS {
                 groups
                     .get(previous)
@@ -496,7 +508,7 @@ fn replay(
         ) {
             let previous = node
                 .attribute_ns("", "id")
-                .ok_or_else(|| invalid("group picture has no identity"))?;
+                .ok_or_else(|| super::invalid("group picture has no identity"))?;
             if let Some(id) = images.get(previous).and_then(|id| image_ids.get(id)) {
                 node.set_attr("id", id.to_string());
             }
@@ -522,7 +534,8 @@ fn replay(
     native_package::identities(context, &mut drawing, group.native_id, None)?;
     if let Some(package) = source.get("package") {
         let package: office_io_common::document_drawing_package::Package =
-            serde_json::from_value(package.clone()).map_err(|error| invalid(&error.to_string()))?;
+            serde_json::from_value(package.clone())
+                .map_err(|error| super::invalid(&error.to_string()))?;
         native_package::bind(context, &mut drawing, &package, group.native_id)?;
     } else {
         bind(context, &mut drawing, &mut resources, group.native_id)?;
@@ -596,7 +609,7 @@ pub(super) fn image(
         return Ok(None);
     };
     if !context.shapes.groups.used_images.insert(id.into()) {
-        return Err(invalid(
+        return Err(super::invalid(
             "group picture has more than one actual content owner",
         ));
     }
@@ -661,8 +674,8 @@ fn emit(
     let mut child_ids = BTreeMap::new();
     for child in &group.leaves {
         let author = context.shapes.authors[child].clone();
-        let shape: shapes::Shape =
-            serde_json::from_value(author.clone()).map_err(|error| invalid(&error.to_string()))?;
+        let shape: shapes::Shape = serde_json::from_value(author.clone())
+            .map_err(|error| super::invalid(&error.to_string()))?;
         let native_id = context.shapes.ids[child];
         let replayed = if shape
             .shape_data
@@ -680,12 +693,11 @@ fn emit(
                 .descendants("graphicData")
                 .into_iter()
                 .find(|node| shapes::native::main(node, "graphicData"))
-                .ok_or_else(|| invalid("native group member has no actual graphicData"))?;
-            let mut object = graphic
-                .children
-                .first()
-                .cloned()
-                .ok_or_else(|| invalid("native group member has no actual native body"))?;
+                .ok_or_else(|| super::invalid("native group member has no actual graphicData"))?;
+            let mut object =
+                graphic.children.first().cloned().ok_or_else(|| {
+                    super::invalid("native group member has no actual native body")
+                })?;
             if object.is(contract::WPG_NS, "wgp") {
                 object.name = "grpSp".into();
                 object.qualified_name = "wpg:grpSp".into();
@@ -760,8 +772,8 @@ fn emit(
                     || shapes::native::drawing(node, "cxnSp")
                     || shapes::native::drawing(node, "grpSp")
             })
-            .ok_or_else(|| invalid("group shape has no native content"))?;
-        let body = to_word_object(&anchor.detached_child(body), true)?;
+            .ok_or_else(|| super::invalid("group shape has no native content"))?;
+        let body = super::to_word_object(&anchor.detached_child(body), true)?;
         let mut body=xml::parse(&format!("<w:drawing xmlns:w=\"{}\" xmlns:wps=\"{}\" xmlns:wpg=\"{}\" xmlns:a=\"{}\" xmlns:r=\"{}\">{body}</w:drawing>",contract::WORD_NS,contract::WPS_NS,contract::WPG_NS,shapes::MAIN_NS,shapes::REL_NS)).map_err(ExportError::invalid)?;
         text::apply(context, &mut body, &author)?;
         text::independent(context, &mut body, &author, native_id)?;
@@ -770,7 +782,7 @@ fn emit(
             body.detached_child(
                 body.children
                     .first()
-                    .ok_or_else(|| invalid("missing native group shape"))?,
+                    .ok_or_else(|| super::invalid("missing native group shape"))?,
             )
             .render(),
         );
@@ -806,7 +818,7 @@ fn emit(
     for owner in &image_authors {
         let id = owner["id"]
             .as_str()
-            .ok_or_else(|| invalid("group picture has no actual identity"))?;
+            .ok_or_else(|| super::invalid("group picture has no actual identity"))?;
         let native_id = context.shapes.groups.image_ids[id];
         let picture = images::picture(context, owner, native_id)?;
         objects.insert(format!("image:{id}"), picture.render());
@@ -821,7 +833,7 @@ fn emit(
     for author in &chart_authors {
         let id = author["id"]
             .as_str()
-            .ok_or_else(|| invalid("group chart has no actual identity"))?;
+            .ok_or_else(|| super::invalid("group chart has no actual identity"))?;
         let native_id = context.shapes.chart_ids[id];
         let graphic = charts::graphic(context, author, native_id)?;
         let frame = charts::native_frame(context, author, native_id, &graphic)?;
@@ -843,6 +855,13 @@ fn emit(
             shapes::emu(height).map_err(ExportError::invalid)?.max(1),
         );
         let native_id = group.native_ids[id];
+        let name = value.get("name").and_then(Value::as_str).unwrap_or(id);
+        let description = value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let hidden = u8::from(value.get("visible").and_then(Value::as_bool) == Some(false));
+        let no_select = u8::from(value.get("selectable").and_then(Value::as_bool) == Some(false));
         let mut children = String::new();
         for value in value["members"].as_array().unwrap() {
             let (kind, id) = member(value)?;
@@ -854,16 +873,15 @@ fn emit(
                 } else {
                     id.to_owned()
                 };
-                children.push_str(
-                    &objects
-                        .remove(&key)
-                        .ok_or_else(|| invalid("missing or multiply owned native group object"))?,
-                );
+                children.push_str(&objects.remove(&key).ok_or_else(|| {
+                    super::invalid("missing or multiply owned native group object")
+                })?);
             }
         }
         Ok(format!(
-            "<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"{native_id}\" name=\"{}\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/><a:chOff x=\"{x}\" y=\"{y}\"/><a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></xdr:grpSpPr>{children}</xdr:grpSp>",
-            xml::escape(id),
+            "<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"{native_id}\" name=\"{}\" descr=\"{}\" hidden=\"{hidden}\"/><xdr:cNvGrpSpPr><a:grpSpLocks noSelect=\"{no_select}\"/></xdr:cNvGrpSpPr></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/><a:chOff x=\"{x}\" y=\"{y}\"/><a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm></xdr:grpSpPr>{children}</xdr:grpSp>",
+            xml::escape(name),
+            xml::escape(description),
             if root { 0 } else { x },
             if root { 0 } else { y }
         ))
@@ -873,23 +891,34 @@ fn emit(
     let anchor=xml::parse(&format!("<xdr:absoluteAnchor xmlns:xdr=\"{}\" xmlns:a=\"{}\" xmlns:r=\"{}\"><xdr:ext cx=\"{}\" cy=\"{}\"/>{body}</xdr:absoluteAnchor>",shapes::DRAWING_NS,shapes::MAIN_NS,shapes::REL_NS,shapes::emu(width).map_err(ExportError::invalid)?.max(1),shapes::emu(height).map_err(ExportError::invalid)?.max(1))).map_err(ExportError::invalid)?;
     let mut parent: shapes::Shape = if let Some(id) = group.leaves.first() {
         serde_json::from_value(context.shapes.authors[id].clone())
-            .map_err(|error| invalid(&error.to_string()))?
+            .map_err(|error| super::invalid(&error.to_string()))?
     } else if let Some(image) = image_authors.first() {
         images::proxy(image)?
     } else {
         charts::proxy(
             chart_authors
                 .first()
-                .ok_or_else(|| invalid("native group has no actual leaf owner"))?,
+                .ok_or_else(|| super::invalid("native group has no actual leaf owner"))?,
         )?
     };
-    parent.name = Some(group.id.clone());
-    parent.visible = Some(true);
-    parent.selectable = Some(true);
+    let definition = &group.definitions[&group.id];
+    parent.name = Some(
+        definition
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&group.id)
+            .to_owned(),
+    );
+    parent.description = definition
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    parent.visible = definition.get("visible").and_then(Value::as_bool);
+    parent.selectable = definition.get("selectable").and_then(Value::as_bool);
     if let Some(placement) = &group.placement {
         parent.placement = Some(placement.value.clone());
     }
-    let drawing = word_drawing(&parent, group.native_id, &anchor)?;
+    let drawing = super::word_drawing(&parent, group.native_id, &anchor)?;
     let node = xml::parse(&drawing).map_err(ExportError::invalid)?;
     let package = context
         .package
@@ -919,12 +948,12 @@ fn emit(
 }
 pub(super) fn finish(context: &WriteContext<'_>) -> Result<(), ExportError> {
     if context.shapes.groups.used_images.len() != context.shapes.groups.by_image.len() {
-        return Err(invalid(
+        return Err(super::invalid(
             "group image is missing its actual block or inline atom",
         ));
     }
     if context.shapes.groups.emitted.len() != context.shapes.groups.groups.len() {
-        return Err(invalid(
+        return Err(super::invalid(
             "Word drawing group was not emitted at its actual member anchor",
         ));
     }

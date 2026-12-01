@@ -71,7 +71,7 @@ Worker 异步让出、IME、焦点和 Canvas 宿主。
 | 真实双浏览器协作 | 1/1 通过：离线、插行重定位、权限变化、服务重启及队列恢复 | `test-results/unified-collaboration-browser-retry.log` |
 | 共享文件操作 / 输出协议 | 同步草稿已迁移到真实异步准备边界，相关定向用例通过 | `test-results/unified-shared-io-current.json`；其中剩余图表样式用例在后续定向已通过 |
 | 完整工作台 | 完整稳定环境复跑 30/30 通过 | `test-results/unified-workbench-complete-verified.log` |
-| 中等规模计算基准 | 4,096 / 16,384 / 65,536 行，54 个对照样本结果一致 | [调度、原始数据与限制](COMMON-11-scheduler-benchmark-2026-12-01.md) |
+| 中等规模计算基准 | 4,096 / 16,384 / 65,536 行，54 个对照样本结果一致 | [调度、原始数据与限制](COMMON-11-wasm-performance.md#common-11-scheduler-benchmark-2026-12-01) |
 
 共享命令观察者的数据复制现保留显式 `undefined`、Date 和独立二进制视图，时间线设置
 恢复默认不再丢失清除参数。数字格式和默认样式变更进入同一公式调度，手动模式保留

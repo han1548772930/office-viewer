@@ -1,6 +1,6 @@
 # Docs 与 Sheets 顶部功能区对齐清单
 
-2026-11-29 形状首批最新冻结点：常规根 **Sheets76 / Docs55**（固定 OSS63/38），唯一函数215 / 8类。[Sheets形状](SHEET-21-shapes-2026-11-29.md)在此前74根上新增常驻2、普通context13；picker188/9、preset187和40草稿分开计数，运行0。[Docs形状](DOC-18-shapes-2026-11-29.md)常驻2/context12及5段落挂载点已清点，批次仍在途，不提前增加冻结数量。此前[Sheets打印](SHEET-28-print-2026-11-29.md)和[Docs作者水印](DOC-20-21-22-author-watermark-print-2026-11-29.md)分别处于74/55冻结点。枚举/API/场景/草稿各自统计，全部功能未验收；下方历史数字保留其日期口径。
+2026-11-29 形状首批最新冻结点：常规根 **Sheets76 / Docs55**（固定 OSS63/38），唯一函数215 / 8类。[Sheets形状](SHEET-21-shapes-smartart.md#sheet-21-shapes-2026-11-29)在此前74根上新增常驻2、普通context13；picker188/9、preset187和40草稿分开计数，运行0。[Docs形状](DOC-18-drawings.md#doc-18-shapes-2026-11-29)常驻2/context12及5段落挂载点已清点，批次仍在途，不提前增加冻结数量。此前[Sheets打印](SHEET-28-printing.md#sheet-28-print-2026-11-29)和[Docs作者水印](DOC-20-21-watermark-print.md#doc-20-21-22-author-watermark-print-2026-11-29)分别处于74/55冻结点。枚举/API/场景/草稿各自统计，全部功能未验收；下方历史数字保留其日期口径。
 
 审阅日期：2026-11-21  
 静态入口复算快照：2026-11-22；2026-11-27 按当前 TypeScript 声明复算 Docs/Sheets 常规根，并与 HEAD 的同口径结果比较，未执行产品、factory 或商业 SDK。
@@ -18,7 +18,7 @@ Microsoft 资料审阅日期：2026-11-21，主要以 Microsoft 365 桌面版公
 
 ### 2026-11-29 水印冻结点续接
 
-此前日期的表格为历史静态快照。当前水印批在 Sheets View / Display 增加本地扩展根1、子项3：`sheet.menu.watermark`，grid r1c4 跨两行，classic 在背景后；固定 watermark plugin 无已装配 Ribbon 根。该冻结点本地常规根为 Sheets73/Docs54，函数仍215/8类；固定OSS仍Sheets63/Docs38。Docs实例水印、连续节对象与来源行重排不增加根。新增打印/作者水印入口正在下一批开发，冻结后单列，不能将本段当运行态可见总数或完整功能完成证明。详见[Sheets水印清点](SHEET-19-watermark-2026-11-29.md)、[共享实例与Office边界](SHEET-19-29-COMMON-05-instance-watermark-office-2026-11-29.md)及[Docs实例层](DOC-20-instance-watermark-canvas-2026-11-29.md)。全部新增草稿仍未运行，65组保持未验收。
+此前日期的表格为历史静态快照。当前水印批在 Sheets View / Display 增加本地扩展根1、子项3：`sheet.menu.watermark`，grid r1c4 跨两行，classic 在背景后；固定 watermark plugin 无已装配 Ribbon 根。该冻结点本地常规根为 Sheets73/Docs54，函数仍215/8类；固定OSS仍Sheets63/Docs38。Docs实例水印、连续节对象与来源行重排不增加根。新增打印/作者水印入口正在下一批开发，冻结后单列，不能将本段当运行态可见总数或完整功能完成证明。详见[Sheets水印清点](SHEET-19-watermarks.md#sheet-19-watermark-2026-11-29)、[共享实例与Office边界](SHEET-19-watermarks.md#sheet-19-29-common-05-instance-watermark-office-2026-11-29)及[Docs实例层](DOC-20-21-watermark-print.md#doc-20-instance-watermark-canvas-2026-11-29)。全部新增草稿仍未运行，65组保持未验收。
 
 ## Univer 固定入口统计
 
@@ -42,13 +42,13 @@ v1.6.0 OSS 常规 Ribbon 静态根声明为 **38 项**，来自 `scripts/audit-u
 | 标签 | 固定版分组和入口数 | 本地当前根项 | 对齐状态 |
 | --- | --- | ---: | --- |
 | Home / 开始 | HISTORY 5、FORMAT 11、LAYOUT 5、OTHERS 4，共 25 | 35 | 本地 history 5、format 11、layout 5、others 4，另有段落工具 5、其他工具 5。搜索与快捷键面板位于 others 的 r2c2 / r1c2；搜索读取现有右键动作并转发完整命令与参数，实例入口绑定既有 workbenchUiHost。运行验证后置。 |
-| Insert / 插入 | MEDIA 7、CELL 1、OTHERS 2，共 10 | 16 | 本地 media 9、cell 2、structured 3、extensions 2；代码块、引用/Callout/多栏、目录及内容控件已有接线，全部 Pro 仍按对应包追踪；结构块差异见[证据](DOC-13-14-16-17-structured-blocks.md)。 |
+| Insert / 插入 | MEDIA 7、CELL 1、OTHERS 2，共 10 | 16 | 本地 media 9、cell 2、structured 3、extensions 2；代码块、引用/Callout/多栏、目录及内容控件已有接线，全部 Pro 仍按对应包追踪；结构块差异见[证据](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks)。 |
 | View / 视图 | DISPLAY 3，共 3 | 3 | 页面设置、缩放、全屏三个根项；大纲、专注和打印现在位于 Home 扩展组。数量相同不代表行为已验收。 |
 | 主标签合计 | **38** | **54** | 条件显隐、Pro 替换、独立浮动和上下文入口继续按路径核对。 |
 
 固定版 Insert 的 MEDIA 网格由多个插件共同注册。Breaks 在 `r1c1` 跨两行，Table 在 `r1c2`，Emoji 在 `r1c3`，Symbol 在 `r2c3`，Image 在 `r1c4`，Hyperlink 在 `r1c5`，Horizontal Line 在 `r2c5`。本地之前没有显式 `gridLayout`，列优先 fallback 导致 Image 掉到第二行；并且 Breaks、Horizontal Line、Symbol、Emoji 被放入 OTHERS。现已按上述位置修正，定向 Ribbon 契约测试 20/20 通过。页面布局统一浏览器验收尚未执行。
 
-固定版另有目录上下文 Ribbon 两项，仅选中目录时显示；页眉页脚上下文为 5 个控件，合计 7 个 OSS 上下文根声明。右键与浮动工具不合并进常规 38 项。目录是独立 opt-in 插件，插入位置为 Insert > CELL，更新和删除位于目录 contextual tab 与主区域 Layout 右键菜单。本地目录入口、模型/命令、配置和上下文控制器已接入；仍按 [DOC-04 证据](DOC-04-table-of-contents.md) 保留未验收。Pro 内容控件、形状、增强表格等上下文另列，不受 OSS 七项数量限制。
+固定版另有目录上下文 Ribbon 两项，仅选中目录时显示；页眉页脚上下文为 5 个控件，合计 7 个 OSS 上下文根声明。右键与浮动工具不合并进常规 38 项。目录是独立 opt-in 插件，插入位置为 Insert > CELL，更新和删除位于目录 contextual tab 与主区域 Layout 右键菜单。本地目录入口、模型/命令、配置和上下文控制器已接入；仍按 [DOC-04 证据](DOC-04-outline-toc.md#doc-04-table-of-contents) 保留未验收。Pro 内容控件、形状、增强表格等上下文另列，不受 OSS 七项数量限制。
 
 代码块在 OSS 固定源码中有模型和剪贴板支持；v1.6.0 Pro 发布包已静态识别 `docs-code-ui`、`docs-latex-ui`、`docs-sdt-ui` 与 `docs-reference-ui` 的根声明。它们的模式、状态与命令闭环须按对应包及公开规格继续核对，不能把静态注册当成最终效果。段落设置和节设置是段落右键 Layout 组入口，不属于 Ribbon 项。
 
@@ -67,7 +67,7 @@ v1.6.0 OSS 常规 Ribbon 静态根声明为 **63 项**，2026-11-27 当前本地
 
 Sheets 固定源码的组顺序为 START HISTORY/FORMAT/LAYOUT/NUMBER/OTHERS；INSERT EDIT/MEDIA/CELL/OTHERS；FORMULAS BASIC/OTHERS；DATA FORMULAS/RULES/ORGANIZATION/ANALYSIS/OTHERS；VIEW DISPLAY/VISIBILITY。零根项的组不进入数量；根声明按菜单 schema 的产品归属静态投影。固定 desktop 装配与 factory 决定最终显隐，尚未执行。本地公式唯一目录195项、8个真实类别，数学74、统计21、文本25、日期27、信息9；加常用投影后函数根9、函数菜单出现项202，插入函数子项另计1，全部子项203。六个三角分支、PI/角度转换、八个反三角分支及随后47个数学名称分别记录；投影、分类、原 ROUND 和本批五个原函数修正不增加唯一名称。118/126/131、三角批137项9类、投影批137项8类、角度转换140、反三角148、双曲对数160、奇偶整商164、阶乘组合168、ROUND系列172、CEILING/FLOOR179、整数聚合183、SUMSQ184、数组求和189和转换193均为历史快照，没有执行求值引擎。
 
-2026-11-26–27 顶部复核另补 [Sheets 快捷条件格式](SHEET-14-quick-formatting.md)、[Sheets 上下文搜索](COMMON-02-sheet-context-feature-search.md)、[Docs 命名段落样式](DOC-named-paragraph-styles.md)与两产品快捷键面板接线。搜索的 `contextCommand` 现在转发 key、commandId 和完整 params；Sheets Canvas 与右键共用实际上下文，Docs 保留结构/字段目标及既有可用性判断。新增的快捷键面板根为每产品 1 个；条件格式子项、搜索结果及溢出副本均不新增根数。
+2026-11-26–27 顶部复核另补 [Sheets 快捷条件格式](SHEET-14-conditional-formatting.md#sheet-14-quick-formatting)、[Sheets 上下文搜索](COMMON-01-02-workbench.md#common-02-sheet-context-feature-search)、[Docs 命名段落样式](DOC-02-paragraph-formatting.md#doc-named-paragraph-styles)与两产品快捷键面板接线。搜索的 `contextCommand` 现在转发 key、commandId 和完整 params；Sheets Canvas 与右键共用实际上下文，Docs 保留结构/字段目标及既有可用性判断。新增的快捷键面板根为每产品 1 个；条件格式子项、搜索结果及溢出副本均不新增根数。
 
 样式复核覆盖共享按钮/选择器、两产品颜色控件、数字格式、地区货币字形、More、文件/设置按钮及页眉页脚。共享尺寸、禁用 Select hover 和大 split 布局差异见[顶部控件记录](../UNIVER_TOOLBAR_PARITY.md#top-ribbon-control-sizing)，专属证据见 [Docs 页眉页脚](DOC-03-header-footer-ribbon-sizing.md)、[Sheets 自定义弹层](SHEET-RIBBON-custom-popup-sizing.md)和[地区货币](SHEET-06-regional-currency.md#number-group-review-2026-11-27)。图标、箭头、长标题和内层 Ant 控件纳入真实矩形与 hover 回归草稿；全部运行验证后置。
 
@@ -75,7 +75,7 @@ Sheets 固定源码的组顺序为 START HISTORY/FORMAT/LAYOUT/NUMBER/OTHERS；I
 
 前轮语法、引用、文档链接/锚点和 diff 空白检查已完成，具体范围与结果见[顶部控件静态收尾](../UNIVER_TOOLBAR_PARITY.md#top-ribbon-control-sizing)。这些检查不执行产品或浏览器；所有运行验证仍后置，入口数量和功能验收状态不变。
 
-本次续核修正 classic split 单侧边框的 0.5px 箭头中心偏移，Grid/More 保留原宽度；[符号与表情](DOC-03-header-footer-ribbon-sizing.md#doc-special-character)接固定公共命令、完整 value 与事件，空格/NBSP 有效。[筛选重应用](SHEET-11-12-sort-filter-entry-review.md)复用 operation 保留内容历史，[大纲详情与设置](SHEET-27-outline.md)读取真实候选/权限，Mac 快捷键补回 Shift。两个特殊字符根、大纲三个根及其子项沿用现有位置，本次常规/扩展/溢出/上下文根增量均为 0，实际 hover、焦点、主题和编辑闭环仍待统一验收。
+本次续核修正 classic split 单侧边框的 0.5px 箭头中心偏移，Grid/More 保留原宽度；[符号与表情](DOC-03-header-footer-ribbon-sizing.md#doc-special-character)接固定公共命令、完整 value 与事件，空格/NBSP 有效。[筛选重应用](SHEET-11-12-filter-sort.md#sheet-11-12-sort-filter-entry-review)复用 operation 保留内容历史，[大纲详情与设置](SHEET-27-outlines.md#sheet-27-outline)读取真实候选/权限，Mac 快捷键补回 Shift。两个特殊字符根、大纲三个根及其子项沿用现有位置，本次常规/扩展/溢出/上下文根增量均为 0，实际 hover、焦点、主题和编辑闭环仍待统一验收。
 
 本次第一轮统一静态收尾通过：84 个 TS/JS、25 个 Vue、26 个 CSS 文件/样式块、13 段夹具脚本、1378 处本地引用；30 份 Markdown 的 907 条链接、66 处锚点，以及 diff 与 23 个新增文本文件的空白检查。检查没有执行产品或运行验证，完整 Sheets / Docs / Pro 仍按专项证据保留未验收。
 
@@ -89,15 +89,15 @@ Docs 表格覆盖层的禁用 hover/focus 已同步修正；[完整 Picker 大�
 
 专有控件续修补齐边框/切片器提示的 focus 触发和 Docs 列表预览的固定标记列，未增加入口或用例声明；原浏览器草稿追加真实提示、长标记裁切与 hover 边界检查。切片器主 gallery 与设置字段 popup 的列数/尺寸/预览差异已分开记录，保留未对齐与未核实项。当前收尾累计八份生产文件、八份既有草稿，静态与运行结果单独记录，当前根数不变。
 
-后续批复用真实样式投影补齐[切片器/时间线预览和默认选中](SHEET-RIBBON-custom-popup-sizing.md#slicer-style-preview-continuation)，保持 14/12 内置目录、作者样式及额外默认重置动作；样式块改为 72px/4px padding，本地主 gallery 三列与上游七列继续单列差异。[快捷下拉预设](SHEET-13-quick-dropdown-date.md#快捷预设尺寸复核)与[页眉页脚 Form row](DOC-03-header-footer-ribbon-sizing.md#页眉页脚面板与插表对话框续核)也已小修，后者仍无 Modal 生产打开路径。四份生产文件、两份既有草稿均无常驻、扩展、溢出或上下文根增量，Sheets 71 / Docs 54 保持不变；全部运行验证后置。
+后续批复用真实样式投影补齐[切片器/时间线预览和默认选中](SHEET-RIBBON-custom-popup-sizing.md#slicer-style-preview-continuation)，保持 14/12 内置目录、作者样式及额外默认重置动作；样式块改为 72px/4px padding，本地主 gallery 三列与上游七列继续单列差异。[快捷下拉预设](SHEET-13-validation-controls.md#sheet-13-quick-dropdown-date--快捷预设尺寸复核)与[页眉页脚 Form row](DOC-03-header-footer-ribbon-sizing.md#页眉页脚面板与插表对话框续核)也已小修，后者仍无 Modal 生产打开路径。四份生产文件、两份既有草稿均无常驻、扩展、溢出或上下文根增量，Sheets 71 / Docs 54 保持不变；全部运行验证后置。
 
-前批续核修正[字体参数拒绝顺序与共享受控输入](SHEET-04-font-family-size.md)、[富内容页眉页脚宿主导航](DOC-03-header-footer-ribbon-sizing.md#rich-story-navigation)及[文本取整/WEEKDAY](SHEET-09-formulas-entry-review.md#scalar-function-continuation)。当时函数目录 126 项、9 类是既有代码静态清点，八个信息谓词不计作该批新增；常驻、扩展、上下文、溢出根及函数子项增量均为 0，Sheets 71 / Docs 54 不变。编辑/历史/保存重开、主题和合成组合输入草稿已补，全部未运行；完整功能与真实 IME/Office/性能仍未验收。
+前批续核修正[字体参数拒绝顺序与共享受控输入](SHEET-04-05-fonts-rich-text.md#sheet-04-font-family-size)、[富内容页眉页脚宿主导航](DOC-03-header-footer-ribbon-sizing.md#rich-story-navigation)及[文本取整/WEEKDAY](SHEET-09-formulas-entry-review.md#scalar-function-continuation)。当时函数目录 126 项、9 类是既有代码静态清点，八个信息谓词不计作该批新增；常驻、扩展、上下文、溢出根及函数子项增量均为 0，Sheets 71 / Docs 54 不变。编辑/历史/保存重开、主题和合成组合输入草稿已补，全部未运行；完整功能与真实 IME/Office/性能仍未验收。
 
-前批继续补[颜色 null 的稀疏显式重置](SHEET-04-color-reset.md#2026-11-27-继承颜色重置续修)、[正文/flat/rich story 组合输入期间的字符格式/清除状态与执行守卫](DOC-02-clear-formatting.md#home-format-composition)、[公式单格引用、文本转换与 UTF-16](SHEET-09-formulas-entry-review.md#scalar-input-continuation)，并接回 LEFT/MID/RIGHT/WEEKDAY/VALUE 五个目录子项。该批唯一函数数 **131**、分类 **9**，该批函数子项 +5；常驻、扩展、上下文、溢出根增量为 0，Sheets 71 / Docs 54 不变。仍使用既有 Ant 控件、命令、权限、历史与保存链路；全部草稿未运行，完整功能和运行验收继续未完成。
+前批继续补[颜色 null 的稀疏显式重置](SHEET-04-formatting.md#sheet-04-color-reset--2026-11-27-继承颜色重置续修)、[正文/flat/rich story 组合输入期间的字符格式/清除状态与执行守卫](DOC-02-clear-formatting.md#home-format-composition)、[公式单格引用、文本转换与 UTF-16](SHEET-09-formulas-entry-review.md#scalar-input-continuation)，并接回 LEFT/MID/RIGHT/WEEKDAY/VALUE 五个目录子项。该批唯一函数数 **131**、分类 **9**，该批函数子项 +5；常驻、扩展、上下文、溢出根增量为 0，Sheets 71 / Docs 54 不变。仍使用既有 Ant 控件、命令、权限、历史与保存链路；全部草稿未运行，完整功能和运行验收继续未完成。
 
 随后[LEN/UPPER/LOWER/TRIM](SHEET-09-formulas-entry-review.md#scalar-text-reference-continuation)补单格/INDEX 与错误传播，TRIM 按普通/全角空格规则保留 Tab/换行/NBSP；真实求值和 Facade 编辑/重算/历史/快照重开草稿已补，均未运行。目录和各入口口径不变。
 
-快捷键续批补齐[Sheets 字号步进](SHEET-04-font-family-size.md#2026-11-27-字号快捷键续修)与[Docs 上下标](DOC-02-clear-formatting.md#fixed-vertical-shortcuts)：Sheets 使用 Ctrl/Cmd+Shift+句号/逗号，Docs 使用 Ctrl/Cmd+句号/逗号且无 Shift；既有 Ribbon 项登记 shortcut，复用原命令、输入范围及历史。Docs 内部 toggle-format 的 field 扩展两个取值，公共 API、持久模型、保存和 Worker/WASM 协议无新增。未新增常驻、扩展、上下文或溢出根，131 项目录与 Sheets 71 / Docs 54 保持；浏览器、IME、Office 和性能均未验收，草稿未运行。
+快捷键续批补齐[Sheets 字号步进](SHEET-04-05-fonts-rich-text.md#sheet-04-font-family-size--2026-11-27-字号快捷键续修)与[Docs 上下标](DOC-02-clear-formatting.md#fixed-vertical-shortcuts)：Sheets 使用 Ctrl/Cmd+Shift+句号/逗号，Docs 使用 Ctrl/Cmd+句号/逗号且无 Shift；既有 Ribbon 项登记 shortcut，复用原命令、输入范围及历史。Docs 内部 toggle-format 的 field 扩展两个取值，公共 API、持久模型、保存和 Worker/WASM 协议无新增。未新增常驻、扩展、上下文或溢出根，131 项目录与 Sheets 71 / Docs 54 保持；浏览器、IME、Office 和性能均未验收，草稿未运行。
 
 此前限定批的静态检查通过：16 个 TS/JS、5 个 Vue 模板、5 个样式块、3 段内嵌脚本、179 处本地引用；7 份证据/清单的 538 条链接、71 处锚点及 23 个文本文件空白/冲突标记检查通过。字体、story、颜色与公式续批的[静态收尾](../UNIVER_TOOLBAR_PARITY.md#font-story-formula-static-close)另覆盖当时 27 个修改文件：23 段脚本、3 个模板、3 个样式块、314 处本地引用及八份 Markdown 的链接/锚点均通过。静态检查不执行产品或运行验收，当前所有功能仍未验收。
 
@@ -105,7 +105,7 @@ Docs 表格覆盖层的禁用 hover/focus 已同步修正；[完整 Picker 大�
 
 同批[Docs 删除线/对齐/列表七条快捷键](DOC-02-clear-formatting.md#home-format-layout-shortcuts)补入现有命令与正文/flat/rich story 桥，本组 12 条绑定都有静态接线，四个既有根和四个对齐子项数量不增加；相同对齐幂等与固定恢复 UNSPECIFIED 的差异保留。浏览器计划新增 6 例、该阶段累计 20 例、运行 0；内部 toggle-format.field 新增 strike，公共 API、领域模型及持久化协议无新增。
 
-[Sheets 前五根续核](SHEET-08-clipboard-ui-2026-11-22.md#sheets-start-history-five-roots-review)追到真实命令/历史/保存，[格式刷](SHEET-04-format-painter.md#sheets-format-painter-history-run-style-review)修复完整选区的扩大/撤销/重做，并复用已有 model/view run 字体清除方法；值、正文和未知扩展保留。新增合同/浏览器草稿 4/1 条，当前两文件声明 60/56，均未运行。[清除格式的 merge interceptor](SHEET-02-merge-clear.md#sheets-clear-formatting-dispatch-review)有真实固定依据，共享 clear ID 公开派发仍缺；paste formats 的 run 字体随后按[本批证据](SHEET-08-clipboard-ui-2026-11-22.md#sheets-format-paste-run-style-review)修复。各入口根数量、完整 Sheets/Docs/Pro 范围与未验收状态保持。
+[Sheets 前五根续核](SHEET-08-clipboard-ui-2026-11-22.md#sheets-start-history-five-roots-review)追到真实命令/历史/保存，[格式刷](SHEET-04-formatting.md#sheet-04-format-painter--sheets-format-painter-history-run-style-review)修复完整选区的扩大/撤销/重做，并复用已有 model/view run 字体清除方法；值、正文和未知扩展保留。新增合同/浏览器草稿 4/1 条，当前两文件声明 60/56，均未运行。[清除格式的 merge interceptor](SHEET-02-selection-editing.md#sheet-02-merge-clear--sheets-clear-formatting-dispatch-review)有真实固定依据，共享 clear ID 公开派发仍缺；paste formats 的 run 字体随后按[本批证据](SHEET-08-clipboard-ui-2026-11-22.md#sheets-format-paste-run-style-review)修复。各入口根数量、完整 Sheets/Docs/Pro 范围与未验收状态保持。
 
 [前批统一静态收尾](../UNIVER_TOOLBAR_PARITY.md#trig-shortcut-painter-static-close)覆盖当时累计 34 个修改文件：23 个代码/草稿文件的 28 段脚本、3 个模板、3 个样式块和 353 处本地引用通过；十一份 Markdown 的本地链接/锚点、文本与 diff、固定 HEAD 和参考工作树均通过。当时137项/9类仅为静态快照，不覆盖本批新增；全部产品运行验证继续后置，完整 65 组仍未验收。
 
@@ -129,9 +129,9 @@ Docs 表格覆盖层的禁用 hover/focus 已同步修正；[完整 Picker 大�
 
 Sheets [普通整段字体 run](SHEET-08-clipboard-ui-2026-11-22.md#sheets-uniform-rich-text-paste-review)复用原解析和字体 view patch，external HTML 将普通字体归 cell 样式、values 保留目标字体/独立链接；其余正文与 forced-string 沿原行为，完整 body 和非图片 publicBody 仍缺。新增2 UI/1浏览器草稿，当前57/27/专项118、运行0，前述55/26/115为特殊模式批快照；无新模型/API/协议或根，Office/IME/性能未验收。
 
-Docs [表格工作台会话边界](DOC-06-enhanced-tables.md#table-workbench-input-session)纳入失活/composition，并读取原生命周期版本保证恢复重算；该批表格草稿新增4例，当时共12声明/18计划、运行0。真实命令/权限/历史/native保存复用，无新根或协议。
+Docs [表格工作台会话边界](DOC-06-tables.md#doc-06-enhanced-tables--table-workbench-input-session)纳入失活/composition，并读取原生命周期版本保证恢复重算；该批表格草稿新增4例，当时共12声明/18计划、运行0。真实命令/权限/历史/native保存复用，无新根或协议。
 
-随后[表格属性与 UI 操作](DOC-06-enhanced-tables.md#table-ui-operation-sessions)补属性打开和 create/open-table 的原会话/权限条件、四处属性显式 disabled；浮动偏好只拦失活回调，活动只读/IME 切换保持且无内容历史。既有草稿新增2声明/12计划，当前14声明/30计划、运行0；创建/通用右键目标绑定、完整辅助 host 及真实主题/焦点/IME/Office/性能仍未验收，模型/API/保存/协议和根增量0。
+随后[表格属性与 UI 操作](DOC-06-tables.md#doc-06-enhanced-tables--table-ui-operation-sessions)补属性打开和 create/open-table 的原会话/权限条件、四处属性显式 disabled；浮动偏好只拦失活回调，活动只读/IME 切换保持且无内容历史。既有草稿新增2声明/12计划，当前14声明/30计划、运行0；创建/通用右键目标绑定、完整辅助 host 及真实主题/焦点/IME/Office/性能仍未验收，模型/API/保存/协议和根增量0。
 
 [前批统一静态收尾](../UNIVER_TOOLBAR_PARITY.md#math-table-uniform-static-close)覆盖当时累计45个修改文件：39段脚本、5个模板、5个样式块、591处本地引用与15份mjs语法通过，AST确认当时168项/8类、数学47、常用七项、函数根9和175个函数菜单出现项。文档链接/锚点、固定源路径、文本/diff和固定参考版本通过；未执行产品或运行验证，全部65组继续未验收。
 
@@ -139,7 +139,7 @@ Docs [表格工作台会话边界](DOC-06-enhanced-tables.md#table-workbench-inp
 
 Docs [Home 字符活动会话](DOC-02-clear-formatting.md#home-character-input-session)给专用字符状态合入失活，原生命周期版本触发恢复；10个字符根与独立命令能力保持。该批 Home 草稿新增2例，单文件当时29声明/37计划，跨 Home/story 续核累计30，运行0；API/模型/保存/协议与根增量0，完整 story/权限/锁/主题/IME/Office/性能未验收。
 
-Sheets [格式刷输入会话](SHEET-04-format-painter.md#sheets-format-painter-input-session-review)让新采样/UI应用/确认与输入/组字状态共用判断，原 Ribbon 不再提前提交格式刷输入草稿；样本与取消保留，取消确认检查工作簿归属。Ant 确定按钮同步禁用，关闭时按输入状态恢复焦点；原两草稿各新增1声明，当前61/57、合计118、运行0。公开 API/模型/保存/协议及根增量0，真实弹窗同时输入/Windows IME/Office/性能未验收。
+Sheets [格式刷输入会话](SHEET-04-formatting.md#sheet-04-format-painter--sheets-format-painter-input-session-review)让新采样/UI应用/确认与输入/组字状态共用判断，原 Ribbon 不再提前提交格式刷输入草稿；样本与取消保留，取消确认检查工作簿归属。Ant 确定按钮同步禁用，关闭时按输入状态恢复焦点；原两草稿各新增1声明，当前61/57、合计118、运行0。公开 API/模型/保存/协议及根增量0，真实弹窗同时输入/Windows IME/Office/性能未验收。
 
 [前批统一静态收尾](../UNIVER_TOOLBAR_PARITY.md#rounding-character-painter-static-close)覆盖当时累计47个修改文件：18份生产、17份草稿/夹具、12份文档。41段脚本、6个模板、5个样式块、604处本地引用及15份mjs语法通过；AST确认当时172项/8类、数学51、常用七项、函数根9、179个函数菜单出现项和picker子项1，无重名。文档链接/锚点、固定源路径、文本/diff与固定版本通过；未执行产品或运行验证，全部65组继续未验收。
 
@@ -147,13 +147,13 @@ Sheets [格式刷输入会话](SHEET-04-format-painter.md#sheets-format-painter-
 
 Docs [Home 混合列表预设](DOC-02-clear-formatting.md#home-list-preset-mixed-state)使有序/无序根按精确预设混合状态停止误激活，原清单、类别toggle、旧编号和能力保持。两生产文件净增4行，内部可选listPresetMixed新增1字段；新增4契约/4浏览器计划，当前19/21与30/41声明/计划、跨Home/story续核累计34，运行0。API/领域/保存/协议/根增量0，自定义Office编号/完整story/主题/IME/Office/性能未验收。
 
-Sheets [清除格式输入会话](SHEET-02-merge-clear.md#sheets-clear-formatting-input-session-review)在原第4根和两格式清除UI命令使用 canQuickFormatSelection，编辑/组字/失活/绘图/权限不足时先于finishEdit拒绝；新增可选内部clearFormatEditable，生产+4/-1，根增量0。合同25、浏览器12声明/预计13用例，运行0；原命令/模型/历史/native保存沿用，共享clear-formatting、clear-range formatOnly与真实IME/主题/焦点/Office/性能仍未验收。
+Sheets [清除格式输入会话](SHEET-02-selection-editing.md#sheet-02-merge-clear--sheets-clear-formatting-input-session-review)在原第4根和两格式清除UI命令使用 canQuickFormatSelection，编辑/组字/失活/绘图/权限不足时先于finishEdit拒绝；新增可选内部clearFormatEditable，生产+4/-1，根增量0。合同25、浏览器12声明/预计13用例，运行0；原命令/模型/历史/native保存沿用，共享clear-formatting、clear-range formatOnly与真实IME/主题/焦点/Office/性能仍未验收。
 
 [前批统一静态收尾](../UNIVER_TOOLBAR_PARITY.md#ceiling-list-clear-static-close)覆盖当时累计49个修改文件：19份生产、18份草稿/夹具、12份文档。44段脚本、6个模板、5个样式块、621处本地引用及16份mjs语法通过；AST确认当时179项/8类、数学58、常用七项、函数根9、186个函数菜单出现项和picker子项1，无重名。草稿声明/计划口径、文档链接/锚点、固定源路径、文本/diff与固定版本已复核；全部运行验证后置，65组继续未验收。
 
 续接 [GCD / LCM / MULTINOMIAL / MROUND](SHEET-09-formulas-entry-review.md#integer-aggregate-mround-continuation)，保留整数聚合的数字文本/布尔拒绝、稀疏区域错误顺序、2^53/170边界和 MROUND 原始转换/单格限制/epsilon。当前183项/8类、数学62、函数根9、菜单出现项190、picker子项1、全部子项191，新增根0；三条公式、一条四依赖 Facade 与原派发/Ant参数表单循环未运行，完整函数/数组/Office/IME/性能未验收。
 
-Sheets [合并输入会话](SHEET-02-merge-clear.md#sheets-merge-input-session-review)使父/四子项和全部11个 UI 合并命令在编辑/组字时共用 mergeEditable/canQuickFormatSelection，finishEdit 前拒绝并保留草稿；原领域/API/确认/历史/native保存不改。Docs [页面设置 UI 事务](DOC-03-section-breaks.md#doc-page-settings-ui-transaction)补文档权限、成功关闭和 ID/API 切换清理，沿用 Ant Form/Modal/Alert 与主题；公共命令/节尺寸/表格缩放/同 ID 重开仍未实现。两子任务入口增量0，草稿未运行，65组状态保持。
+Sheets [合并输入会话](SHEET-02-selection-editing.md#sheet-02-merge-clear--sheets-merge-input-session-review)使父/四子项和全部11个 UI 合并命令在编辑/组字时共用 mergeEditable/canQuickFormatSelection，finishEdit 前拒绝并保留草稿；原领域/API/确认/历史/native保存不改。Docs [页面设置 UI 事务](DOC-03-section-breaks.md#doc-page-settings-ui-transaction)补文档权限、成功关闭和 ID/API 切换清理，沿用 Ant Form/Modal/Alert 与主题；公共命令/节尺寸/表格缩放/同 ID 重开仍未实现。两子任务入口增量0，草稿未运行，65组状态保持。
 
 [前批统一静态收尾](../UNIVER_TOOLBAR_PARITY.md#integer-merge-page-static-close)覆盖累计52个修改文件：20份生产、19份草稿/夹具、13份文档；47段脚本、7模板、6样式、632处本地引用与17份mjs语法通过。AST确认183项/8类、数学62、常用七项、函数根9、190个函数菜单出现项和picker子项1，无重名；声明/计划区分，Docs外层for漏计已纠正。文档、diff和固定版本通过，运行验证全部后置，65组仍未验收。
 
@@ -163,11 +163,11 @@ Sheets [合并输入会话](SHEET-02-merge-clear.md#sheets-merge-input-session-r
 
 固定版还有 MAIN_AREA、COL_HEADER、ROW_HEADER、FOOTER_TABS、绘图对象上下文菜单。脚本记录 Sheets 130 个右键/浮动层级节点，包含父子层级，不当作根数。本地行列结构/显隐右键传 sheetId/ranges，尺寸入口传命中 sheetId/index；标签复制、颜色与保护亦有实现切片，关联资源、veryHidden 和全部权限/保存闭环仍未验收。具体来源和差异见 Sheets 清点文档。
 
-填充柄外观使用 1 CSS px 选区/预览边框，2026-11-21 历史描边测试覆盖 0.75、1 和 1.5 缩放，不覆盖后续修改。2026-11-25 已补共享 AutoFill/Refill/CopyDown/CopyRight/AutoClear、FRange 和 Ctrl/Cmd+D/R；Canvas 使用 antdv-next 四模式选项，拖动和双击共用推断默认、单向范围和内缩清尾。序列新增数值线性/等比、文本数字/补零、中文数字/星期、英文星期/月份及其他循环；筛选行、合并、CF/DV、权限与验证进入同一候选事务。重填修订同一历史，等价内容只更新选区/菜单；边缘自动滚动沿用现有调度。见 [SHEET-02 自动填充证据](SHEET-02-auto-fill.md)。本批草稿未执行，standalone 重填 receipt、超过同步预算的 Worker、完整日期/公式边界、真实 IME/冻结/主题/滚动和 Office 往返仍未验收。
+填充柄外观使用 1 CSS px 选区/预览边框，2026-11-21 历史描边测试覆盖 0.75、1 和 1.5 缩放，不覆盖后续修改。2026-11-25 已补共享 AutoFill/Refill/CopyDown/CopyRight/AutoClear、FRange 和 Ctrl/Cmd+D/R；Canvas 使用 antdv-next 四模式选项，拖动和双击共用推断默认、单向范围和内缩清尾。序列新增数值线性/等比、文本数字/补零、中文数字/星期、英文星期/月份及其他循环；筛选行、合并、CF/DV、权限与验证进入同一候选事务。重填修订同一历史，等价内容只更新选区/菜单；边缘自动滚动沿用现有调度。见 [SHEET-02 自动填充证据](SHEET-02-selection-editing.md#sheet-02-auto-fill)。本批草稿未执行，standalone 重填 receipt、超过同步预算的 Worker、完整日期/公式边界、真实 IME/冻结/主题/滚动和 Office 往返仍未验收。
 
-2026-11-26 [局部移位事务](SHEET-02-cell-shift-transactions.md)复用四核心+四确认命令、两个父项/四个移位子项，右键子项顺序按固定 schema；新增常规/扩展/溢出/独立上下文根均为 0。确认、Facade Dimension、完整候选/资源、权限/验证、内容与选择历史、宿主重入保护已落盘，56 个草稿未运行；完整 drawing/media、全部资源组合、Office、IME/两后端和性能仍有缺口。
+2026-11-26 [局部移位事务](SHEET-02-selection-editing.md#sheet-02-cell-shift-transactions)复用四核心+四确认命令、两个父项/四个移位子项，右键子项顺序按固定 schema；新增常规/扩展/溢出/独立上下文根均为 0。确认、Facade Dimension、完整候选/资源、权限/验证、内容与选择历史、宿主重入保护已落盘，56 个草稿未运行；完整 drawing/media、全部资源组合、Office、IME/两后端和性能仍有缺口。
 
-同日[共享绘图工作台](SHEET-21-drawing-workbench-affine.md#entry-inventory)接组合/排列/对齐三个右键父项（2/4/8 叶）及本地删除，Canvas 浮条四个控件复用同一命令。它们属于上下文展示位置，本批常规/顶部扩展/独立 More 根增量均为 0。八个对齐 operation ID 已按固定 `sheet.operation` 前缀修正；后续 `sheet.command.move-drawing` 方向键/API 入口、实际尺寸边界与 1000ms 连续历史不新增 Ribbon 根。主任务当前 82 条、Sheets 图片批 66 条及[Docs 图片批](DOC-07-image-editing.md#image-batch)57 条草稿均未运行，[slicer/timeline affine 与 Ant 控件](SHEET-25-slicer-timeline-affine.md)已补入独立 98/182 未运行草稿；[Pro 多目标连接](SHEET-25-slicer-connections.md)另批已落盘未验收。完整 shape 作者、交叉筛选成员状态/Pro API、组 clipboard、Office 与性能仍缺。
+同日[共享绘图工作台](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine--entry-inventory)接组合/排列/对齐三个右键父项（2/4/8 叶）及本地删除，Canvas 浮条四个控件复用同一命令。它们属于上下文展示位置，本批常规/顶部扩展/独立 More 根增量均为 0。八个对齐 operation ID 已按固定 `sheet.operation` 前缀修正；后续 `sheet.command.move-drawing` 方向键/API 入口、实际尺寸边界与 1000ms 连续历史不新增 Ribbon 根。主任务当前 82 条、Sheets 图片批 66 条及[Docs 图片批](DOC-07-image-editing.md#image-batch)57 条草稿均未运行，[slicer/timeline affine 与 Ant 控件](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)已补入独立 98/182 未运行草稿；[Pro 多目标连接](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)另批已落盘未验收。完整 shape 作者、交叉筛选成员状态/Pro API、组 clipboard、Office 与性能仍缺。
 
 ## 顶部入口对应功能闭环
 
@@ -176,22 +176,22 @@ Sheets [合并输入会话](SHEET-02-merge-clear.md#sheets-merge-input-session-r
 ### Docs
 
 - [ ] DOC-01 文档模型、渲染与分页布局。
-- [ ] DOC-02 字符格式、段落格式和混合选区状态；[段距/缩进、当前宿主首段状态](DOC-02-paragraph-spacing-indent.md)、[分隔线真实命令/边框/Canvas](DOC-02-horizontal-line.md)及[特殊字符公共命令/整值/事件](DOC-03-header-footer-ribbon-sizing.md#doc-special-character)已落盘，草稿未运行；六个上下文子项挂载、结构 gap、非空段落下边框、旧 flat story 和完整 Picker 仍缺。
+- [ ] DOC-02 字符格式、段落格式和混合选区状态；[段距/缩进、当前宿主首段状态](DOC-02-paragraph-formatting.md#doc-02-paragraph-spacing-indent)、[分隔线真实命令/边框/Canvas](DOC-02-paragraph-formatting.md#doc-02-horizontal-line)及[特殊字符公共命令/整值/事件](DOC-03-header-footer-ribbon-sizing.md#doc-special-character)已落盘，草稿未运行；六个上下文子项挂载、结构 gap、非空段落下边框、旧 flat story 和完整 Picker 仍缺。
 - [ ] DOC-03 分页、分栏、分节及页眉页脚；[富内容页眉↔页脚宿主导航、焦点与正文范围恢复](DOC-03-header-footer-ribbon-sizing.md#rich-story-navigation)已补，草稿未运行，完整工作流与 Office 仍未验收。
 - [ ] DOC-04 大纲、标题折叠和正文目录；目录入口、上下文更新/删除、跳转、页码与前导符完整闭环。
 - [ ] DOC-05 列表和增强列表。
-- [ ] DOC-06 表格、表格上下文命令、尺寸、合并拆分和样式；[顶部 create-table 操作、3×5 尺寸弹窗、公开内容命令及默认整页正文宽](DOC-06-enhanced-tables.md)已接既有插表事务，Studio 操作注册转发、结构 gap、完整 story 插表和 headless 连续分节物理页差异仍缺，草稿未运行。
+- [ ] DOC-06 表格、表格上下文命令、尺寸、合并拆分和样式；[顶部 create-table 操作、3×5 尺寸弹窗、公开内容命令及默认整页正文宽](DOC-06-tables.md#doc-06-enhanced-tables)已接既有插表事务，Studio 操作注册转发、结构 gap、完整 story 插表和 headless 连续分节物理页差异仍缺，草稿未运行。
 - [ ] DOC-07 图片、绘图、锚点及文字环绕；[单图/inline 与多选、六对齐/两分布/均匀变换/批删、四 Facade 和 57 条新草稿](DOC-07-image-editing.md#image-batch)，未验收。跨页 anchor、混合对象/非均匀 affine、Office 和真实 UI/性能仍缺。
 - [ ] DOC-08 超链接和书签；[链接领域/顶部/快捷键、生成引用链接限制、公开 operation、Canvas 来源 View 与草稿](DOC-08-document-hyperlinks.md)已落盘，未运行。链接信息浮层、浮动/右键挂载、跨文档注册转发/激活、页面定位与独立书签仍缺。
 - [ ] DOC-09 查找替换及范围/选区作用域。
 - [ ] DOC-10 线程评论入口、锚点、回复/编辑/解决、权限和持久同步。
 - [ ] DOC-11 内容控件及锁定/重复结构。
 - [ ] DOC-12 脚注和尾注的编辑、编号、分页与 DOCX 映射。
-- [ ] DOC-13 代码块；[结构](DOC-13-14-16-17-structured-blocks.md)、[Canvas/host](DOC-13-14-16-17-canvas-interactions.md)、[21 项词法/字体/More/桌面移动入口](DOC-13-14-16-17-code-popmenus.md)，未验收。
-- [ ] DOC-14 多栏组与节级分栏；[组/栏](DOC-13-14-16-17-structured-blocks.md)、[Canvas 调宽/单位](DOC-13-14-16-17-canvas-interactions.md)、[段落/表后入口](DOC-13-14-16-17-code-popmenus.md)，未验收。
-- [ ] DOC-15 LaTeX 公式；[四公开命令、稳定 source 范围/资源、Canvas/Ant 编辑与 43 个未运行草稿](DOC-15-latex-editing.md)、[71 模板/11 类、1 个上下文 tab/11 根与 47 条新声明（计划 117 用例）](DOC-15-latex-templates-ribbon.md)。常规根增量 0；公开 inline/本地 block 区分；其他段落/浮动/移动入口、完整 TeX/OMML、Worker 和真实 UI/性能仍未验收。
-- [ ] DOC-16 引用块；[容器/来源](DOC-13-14-16-17-structured-blocks.md)、[Canvas](DOC-13-14-16-17-canvas-interactions.md)、[入口/保内容转换](DOC-13-14-16-17-code-popmenus.md)、[四项段落分页/Quote keep 与作者恢复、37 个草稿](DOC-16-quote-pagination.md)，未验收。
-- [ ] DOC-17 Callout 标注块；[属性/历史](DOC-13-14-16-17-structured-blocks.md)、[Canvas](DOC-13-14-16-17-canvas-interactions.md)、[段落/表后/移动入口](DOC-13-14-16-17-code-popmenus.md)，未验收。
+- [ ] DOC-13 代码块；[结构](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks)、[Canvas/host](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-canvas-interactions)、[21 项词法/字体/More/桌面移动入口](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-code-popmenus)，未验收。
+- [ ] DOC-14 多栏组与节级分栏；[组/栏](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks)、[Canvas 调宽/单位](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-canvas-interactions)、[段落/表后入口](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-code-popmenus)，未验收。
+- [ ] DOC-15 LaTeX 公式；[四公开命令、稳定 source 范围/资源、Canvas/Ant 编辑与 43 个未运行草稿](DOC-15-formulas.md#doc-15-latex-editing)、[71 模板/11 类、1 个上下文 tab/11 根与 47 条新声明（计划 117 用例）](DOC-15-formulas.md#doc-15-latex-templates-ribbon)。常规根增量 0；公开 inline/本地 block 区分；其他段落/浮动/移动入口、完整 TeX/OMML、Worker 和真实 UI/性能仍未验收。
+- [ ] DOC-16 引用块；[容器/来源](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks)、[Canvas](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-canvas-interactions)、[入口/保内容转换](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-code-popmenus)、[四项段落分页/Quote keep 与作者恢复、37 个草稿](DOC-13-14-16-17-office-layout.md#doc-16-quote-pagination)，未验收。
+- [ ] DOC-17 Callout 标注块；[属性/历史](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-structured-blocks)、[Canvas](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-canvas-interactions)、[段落/表后/移动入口](DOC-13-14-16-17-blocks.md#doc-13-14-16-17-code-popmenus)，未验收。
 - [ ] DOC-18 形状、连接器和 SmartArt。
 - [ ] DOC-19 文档图表。
 - [ ] DOC-20 水印。
@@ -202,32 +202,32 @@ Sheets [合并输入会话](SHEET-02-merge-clear.md#sheets-merge-input-session-r
 ### Sheets
 
 - [ ] SHEET-01 工作簿和工作表生命周期。
-- [ ] SHEET-02 范围、选区、填充和网格编辑；[四方向共享移位/确认、资源与 56 个未运行草稿](SHEET-02-cell-shift-transactions.md)，未验收。
-- [ ] SHEET-03 行列结构、尺寸、隐藏/显示和自动适应；[公开 h/ah/ia/w/hd 与来源变换、17 个草稿](SHEET-03-public-axis-import.md)，未验收。
-- [ ] SHEET-04 样式、默认样式、范围主题及混合态；[富文本/Canvas](SHEET-04-05-rich-text-font-editing.md)、[默认来源/引用/reset/空白复制填充与 58 个草稿](SHEET-04-default-style-inheritance.md)、[短字段读回与 13 个草稿](SHEET-04-public-style-readback.md)、[32 内置/九区段/共享命令/Ant 弹窗与 46 个草稿](SHEET-04-range-themes.md)、[九区段 Ant 表单/原子保存应用与 45 个新草稿](SHEET-04-range-theme-editor.md)、[局部移位/剪切与 32 个草稿](SHEET-04-range-theme-structure.md)，未验收。
-- [ ] SHEET-05 富文本；[局部格式/typing/API、连续拖选/换行定位与 55 个草稿](SHEET-04-05-rich-text-font-editing.md)，未验收。
+- [ ] SHEET-02 范围、选区、填充和网格编辑；[四方向共享移位/确认、资源与 56 个未运行草稿](SHEET-02-selection-editing.md#sheet-02-cell-shift-transactions)，未验收。
+- [ ] SHEET-03 行列结构、尺寸、隐藏/显示和自动适应；[公开 h/ah/ia/w/hd 与来源变换、17 个草稿](SHEET-03-axis-structure.md#sheet-03-public-axis-import)，未验收。
+- [ ] SHEET-04 样式、默认样式、范围主题及混合态；[富文本/Canvas](SHEET-04-05-fonts-rich-text.md#sheet-04-05-rich-text-font-editing)、[默认来源/引用/reset/空白复制填充与 58 个草稿](SHEET-04-formatting.md#sheet-04-default-style-inheritance)、[短字段读回与 13 个草稿](SHEET-04-formatting.md#sheet-04-public-style-readback)、[32 内置/九区段/共享命令/Ant 弹窗与 46 个草稿](SHEET-04-range-theme.md#sheet-04-range-themes)、[九区段 Ant 表单/原子保存应用与 45 个新草稿](SHEET-04-range-theme.md#sheet-04-range-theme-editor)、[局部移位/剪切与 32 个草稿](SHEET-04-range-theme.md#sheet-04-range-theme-structure)，未验收。
+- [ ] SHEET-05 富文本；[局部格式/typing/API、连续拖选/换行定位与 55 个草稿](SHEET-04-05-fonts-rich-text.md#sheet-04-05-rich-text-font-editing)，未验收。
 - [ ] SHEET-06 数字格式和 1900/1904 日期系统。
-- [ ] SHEET-07 冻结、网格线、视口和缩放；[冻结图表作者输入与共享绘图命中](SHEET-21-drawing-workbench-affine.md)，未验收。
+- [ ] SHEET-07 冻结、网格线、视口和缩放；[冻结图表作者输入与共享绘图命中](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine)，未验收。
 - [ ] SHEET-08 剪贴板和选择性粘贴；[图片作者 affine/HTML/PNG 取消与资源](SHEET-19-images.md)，未验收。
 - [ ] SHEET-09 公式、函数和定义名称；[固定与本地各12根、当前184项目录及分类差异](SHEET-09-formulas-entry-review.md)、[单格引用/数值文本/UTF-16](SHEET-09-formulas-entry-review.md#scalar-input-continuation)、[五个目录补项及 VALUE 转换](SHEET-09-formulas-entry-review.md#value-input-continuation)、[六个三角标量分支](SHEET-09-formulas-entry-review.md#trigonometric-scalar-continuation)、[PI/角度转换](SHEET-09-formulas-entry-review.md#pi-angle-conversion-continuation)、[八个反三角标量分支](SHEET-09-formulas-entry-review.md#inverse-trigonometric-scalar-continuation)、[双曲/指数对数/ATAN2](SHEET-09-formulas-entry-review.md#hyperbolic-log-atan2-scalar-continuation)、[奇偶取整/整商/SQRTPI](SHEET-09-formulas-entry-review.md#even-odd-quotient-sqrtpi-scalar-continuation)、[阶乘/组合数](SHEET-09-formulas-entry-review.md#factorial-combination-scalar-continuation)、[ROUND 系列与 TRUNC](SHEET-09-formulas-entry-review.md#rounding-scalar-continuation)、[CEILING / FLOOR 变体](SHEET-09-formulas-entry-review.md#ceiling-floor-scalar-continuation)、[GCD/LCM/MULTINOMIAL/MROUND](SHEET-09-formulas-entry-review.md#integer-aggregate-mround-continuation)、[ABS/SQRT/INT/MOD/POWER与SUMSQ](SHEET-09-formulas-entry-review.md#abs-sqrt-int-mod-power-sumsq-continuation)，完整目录/数组、自动范围/批量插入和迭代计算仍未完成，草稿未运行。
 - [ ] SHEET-10 高级公式（Pro 目标）。
-- [ ] SHEET-11 筛选；[条件状态、派生行重置、重应用 operation/主题及两根/八子项证据](SHEET-11-12-sort-filter-entry-review.md)已落盘，单格/单行连续区域扩展待确认，草稿未运行。
-- [ ] SHEET-12 排序；[真实活动列、历史/重开草稿及连续区域方案](SHEET-11-12-sort-filter-entry-review.md)已补，扩展和自定义范围选择待确认，未验收。
-- [ ] SHEET-13 数据验证；[快捷下拉/日期入口、全部选区一次规则与列表转义](SHEET-13-quick-dropdown-date.md)、[复选框候选校验与 Canvas 勾选缺口](SHEET-13-checkbox-entry-review.md)、[多选单元格 CSV 校验与未完成 UI](SHEET-13-list-multiple-csv.md)已复核，草稿未运行；[Canvas 日期控件方案](SHEET-13-date-picker-entry-plan.md)待确认。
+- [ ] SHEET-11 筛选；[条件状态、派生行重置、重应用 operation/主题及两根/八子项证据](SHEET-11-12-filter-sort.md#sheet-11-12-sort-filter-entry-review)已落盘，单格/单行连续区域扩展待确认，草稿未运行。
+- [ ] SHEET-12 排序；[真实活动列、历史/重开草稿及连续区域方案](SHEET-11-12-filter-sort.md#sheet-11-12-sort-filter-entry-review)已补，扩展和自定义范围选择待确认，未验收。
+- [ ] SHEET-13 数据验证；[快捷下拉/日期入口、全部选区一次规则与列表转义](SHEET-13-validation-controls.md#sheet-13-quick-dropdown-date)、[复选框候选校验与 Canvas 勾选缺口](SHEET-13-validation-controls.md#sheet-13-checkbox-entry-review)、[多选单元格 CSV 校验与未完成 UI](SHEET-13-validation-rules.md#sheet-13-list-multiple-csv)已复核，草稿未运行；[Canvas 日期控件方案](SHEET-13-validation-controls.md#sheet-13-date-picker-entry-plan)待确认。
 - [ ] SHEET-14 条件格式。
 - [ ] SHEET-15 查找替换。
 - [ ] SHEET-16 超链接。
 - [ ] SHEET-17 批注与线程评论。
-- [ ] SHEET-18 结构化表格；[固定 selector 根与 Studio 创建调用缺口](SHEET-18-table-selector-entry-review.md)已核对，创建方案尚未实施。
-- [ ] SHEET-19 图片和水印；[图片/背景两常规根、完整矩阵剪贴板、锚点投影与 66 条草稿](SHEET-19-images.md)、[最终 filter/auto-height 与组框生命周期](SHEET-21-drawing-workbench-affine.md#model-lifecycle)，未验收；水印及 Office 仍缺。
+- [ ] SHEET-18 结构化表格；[固定 selector 根与 Studio 创建调用缺口](SHEET-18-table-api.md#sheet-18-table-selector-entry-review)已核对，创建方案尚未实施。
+- [ ] SHEET-19 图片和水印；[图片/背景两常规根、完整矩阵剪贴板、锚点投影与 66 条草稿](SHEET-19-images.md)、[最终 filter/auto-height 与组框生命周期](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine--model-lifecycle)，未验收；水印及 Office 仍缺。
 - [ ] SHEET-20 十字高亮。
-- [ ] SHEET-21 形状及绘图（Pro 目标）；[组合/混合层级与 45 条草稿](SHEET-21-drawing-groups-and-mixed-order.md)、[选区/对齐/移动/Canvas/Facade、作者 affine 与 82 条草稿](SHEET-21-drawing-workbench-affine.md)，未验收；[slicer/timeline affine、五类叶/组与 Ant 控件](SHEET-25-slicer-timeline-affine.md)及 [Pro 多目标连接](SHEET-25-slicer-connections.md)已另批落盘但未运行。完整 shape 作者、交叉筛选成员状态/Pro API 和组 clipboard/Office 仍缺。
-- [ ] SHEET-22 可编辑图表（Pro 目标）；[逐型审计](SHEET-22-chart-type-audit.md)、[Relation/词云资源](SHEET-22-relation-word-cloud-resources.md)、[图例](SHEET-22-legend-selection-wrap.md)、[标题配置](SHEET-22-title-subtitle-contract.md)、[标题直接编辑](SHEET-22-title-direct-editing.md)、[绘图区大小/恢复](SHEET-22-plot-area-direct-editing.md)、[层级图 Ant Tooltip](SHEET-22-hierarchy-ant-tooltip.md)、[四个对象上下文根/剪贴板/PNG/删除与 34 个草稿](SHEET-22-chart-object-context-actions.md)、[真实 Drawer 路由/草稿保护与 33 个草稿](SHEET-22-chart-edit-panel-routing.md)、[Line/Smooth/Step 二维/3D 与 34 个新草稿](SHEET-22-line-and-area-styles.md)，均未验收。27 route 分组是导航分类，不是完成数量；本批线型常规根增量为 0。
-- [ ] SHEET-23 数据透视表（Pro 目标）；[固定 15 项值显示方式](SHEET-23-24-pivot-show-data-as.md)与 [命令/Facade/linked 图格式](SHEET-23-24-pivot-show-data-as-facade.md)已落盘，枚举不计 Ribbon 根，所有草稿未运行；完整 UI/展开折叠/日期条件/Office/大样本继续闭环。
-- [ ] SHEET-24 透视图（Pro 目标）；[owned/linked 创建与一次作者配置](SHEET-24-owned-pivot-charts.md)、[字段引擎](SHEET-24-pivot-chart-engine.md)及 [四字段区/11 汇总/标签筛选 UI](SHEET-24-pivot-chart-ui.md)已落盘；上游两条互斥根、两个创建子项、四个轴子项与动态层级单列，本地常规根增量 0；全部草稿未运行，同时创建表图/展开折叠/全部 Pro API/Office/真实 UI/性能继续闭环。
-- [ ] SHEET-25 切片器和时间线（Pro 目标）；[原 affine/Ant 与 98/182 草稿](SHEET-25-slicer-timeline-affine.md)、[共享多目标连接/Facade/历史](SHEET-25-slicer-connections.md)、[四格式根与连接 UI](SHEET-25-slicer-connections-ui.md)、[复制/结构生命周期](SHEET-25-slicer-connections-lifecycle.md)已落盘，常规根增量 0、上下文四根分开统计；全部新草稿未运行，完整交叉筛选成员状态、日期/Pro API、缺依赖跨 workbook、Office 与真实 UI/性能仍缺。
-- [ ] SHEET-26 迷你图（Pro 目标）；[一个媒体根、三个上下文挂载、四图型与删除默认范围修复](SHEET-26-sparkline-settings-and-groups.md#media-sparkline-entry-review-2026-11-27)，API/右键/搜索仅删选中成员、显式整组删除保留，全部草稿未运行。
-- [ ] SHEET-27 大纲分组（Pro 目标）；[三个 Organization 根、真实候选/权限、无变化状态与 Mac Shift 快捷键](SHEET-27-outline.md)已接线，草稿未运行，文件/界面未验收。
+- [ ] SHEET-21 形状及绘图（Pro 目标）；[组合/混合层级与 45 条草稿](SHEET-21-drawing-groups.md#sheet-21-drawing-groups-and-mixed-order)、[选区/对齐/移动/Canvas/Facade、作者 affine 与 82 条草稿](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine)，未验收；[slicer/timeline affine、五类叶/组与 Ant 控件](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)及 [Pro 多目标连接](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)已另批落盘但未运行。完整 shape 作者、交叉筛选成员状态/Pro API 和组 clipboard/Office 仍缺。
+- [ ] SHEET-22 可编辑图表（Pro 目标）；[逐型审计](SHEET-22-chart-type-audit.md)、[Relation/词云资源](SHEET-22-chart-editing.md#sheet-22-relation-word-cloud-resources)、[图例](SHEET-22-chart-text-layout.md#sheet-22-legend-selection-wrap)、[标题配置](SHEET-22-chart-text-layout.md#sheet-22-title-subtitle-contract)、[标题直接编辑](SHEET-22-chart-text-layout.md#sheet-22-title-direct-editing)、[绘图区大小/恢复](SHEET-22-chart-editing.md#sheet-22-plot-area-direct-editing)、[层级图 Ant Tooltip](SHEET-22-chart-editing.md#sheet-22-hierarchy-ant-tooltip)、[四个对象上下文根/剪贴板/PNG/删除与 34 个草稿](SHEET-22-chart-editing.md#sheet-22-chart-object-context-actions)、[真实 Drawer 路由/草稿保护与 33 个草稿](SHEET-22-chart-editing.md#sheet-22-chart-edit-panel-routing)、[Line/Smooth/Step 二维/3D 与 34 个新草稿](SHEET-22-chart-text-layout.md#sheet-22-line-and-area-styles)，均未验收。27 route 分组是导航分类，不是完成数量；本批线型常规根增量为 0。
+- [ ] SHEET-23 数据透视表（Pro 目标）；[固定 15 项值显示方式](SHEET-23-24-pivot-values.md#sheet-23-24-pivot-show-data-as)与 [命令/Facade/linked 图格式](SHEET-23-24-pivot-values.md#sheet-23-24-pivot-show-data-as-facade)已落盘，枚举不计 Ribbon 根，所有草稿未运行；完整 UI/展开折叠/日期条件/Office/大样本继续闭环。
+- [ ] SHEET-24 透视图（Pro 目标）；[owned/linked 创建与一次作者配置](SHEET-24-pivot-charts.md#sheet-24-owned-pivot-charts)、[字段引擎](SHEET-24-pivot-charts.md#sheet-24-pivot-chart-engine)及 [四字段区/11 汇总/标签筛选 UI](SHEET-24-pivot-charts.md#sheet-24-pivot-chart-ui)已落盘；上游两条互斥根、两个创建子项、四个轴子项与动态层级单列，本地常规根增量 0；全部草稿未运行，同时创建表图/展开折叠/全部 Pro API/Office/真实 UI/性能继续闭环。
+- [ ] SHEET-25 切片器和时间线（Pro 目标）；[原 affine/Ant 与 98/182 草稿](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)、[共享多目标连接/Facade/历史](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)、[四格式根与连接 UI](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections-ui)、[复制/结构生命周期](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections-lifecycle)已落盘，常规根增量 0、上下文四根分开统计；全部新草稿未运行，完整交叉筛选成员状态、日期/Pro API、缺依赖跨 workbook、Office 与真实 UI/性能仍缺。
+- [ ] SHEET-26 迷你图（Pro 目标）；[一个媒体根、三个上下文挂载、四图型与删除默认范围修复](SHEET-26-sparklines.md#sheet-26-sparkline-settings-and-groups--media-sparkline-entry-review-2026-11-27)，API/右键/搜索仅删选中成员、显式整组删除保留，全部草稿未运行。
+- [ ] SHEET-27 大纲分组（Pro 目标）；[三个 Organization 根、真实候选/权限、无变化状态与 Mac Shift 快捷键](SHEET-27-outlines.md#sheet-27-outline)已接线，草稿未运行，文件/界面未验收。
 - [ ] SHEET-28 打印和 PDF（Pro 目标）。
 - [ ] SHEET-29 Office 导入与导出。
 - [ ] SHEET-30 工作簿、工作表和范围保护。
@@ -279,7 +279,7 @@ Microsoft 的标签和可用项会随桌面/Web、版本、许可、视口和当
 
 官方来源：[Excel Ribbon 标签和功能说明](https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel)、[Excel 数据导入与 Power Query](https://support.microsoft.com/en-us/excel/power-query-for-excel-help)、[Excel Office Scripts / Automate](https://support.microsoft.com/en-us/excel/office-scripts/introduction-to-office-scripts-in-excel)、[Excel 记录 Office Scripts](https://support.microsoft.com/en-us/excel/office-scripts/record-your-actions-as-office-scripts)、[Excel Analyze Data](https://support.microsoft.com/en-us/excel/analyze-data-in-excel)、[Excel 页面设置](https://support.microsoft.com/en-us/excel/page-setup)、[Excel 批注与 Note](https://support.microsoft.com/en-us/accessibility/excel/use-a-screen-reader-to-work-with-comments-in-excel)、[Excel 工作簿保护](https://support.microsoft.com/en-us/excel/protect-a-workbook)、[Excel 排序与筛选](https://support.microsoft.com/en-gb/excel/sort-data-in-a-range-or-table-in-excel)。
 
-本次续批[罗马/进制转换](SHEET-09-formulas-entry-review.md#roman-radix-conversion-continuation)和[随机函数](SHEET-09-formulas-entry-review.md#rand-randbetween-continuation)增加六个数学目录子项和实际求值分支；[清除内容](SHEET-02-merge-clear.md#sheets-clear-content-input-session-review)、[保护范围新建](SHEET-30-range-protection-toolbar.md#range-protection-toolbar-create-intent-review)及[链接弹窗组合输入](DOC-08-document-hyperlinks.md#hyperlink-popup-composition)沿原根/命令修正草稿和目标状态。常驻、扩展、上下文与溢出新增根均为0，Sheets71/Docs54和65组未验收状态保持。模型/历史/native重开及真实Ant交互草稿未运行；目录计数、静态语法与运行验收分别记录。
+本次续批[罗马/进制转换](SHEET-09-formulas-entry-review.md#roman-radix-conversion-continuation)和[随机函数](SHEET-09-formulas-entry-review.md#rand-randbetween-continuation)增加六个数学目录子项和实际求值分支；[清除内容](SHEET-02-selection-editing.md#sheet-02-merge-clear--sheets-clear-content-input-session-review)、[保护范围新建](SHEET-30-range-protection-toolbar.md#range-protection-toolbar-create-intent-review)及[链接弹窗组合输入](DOC-08-document-hyperlinks.md#hyperlink-popup-composition)沿原根/命令修正草稿和目标状态。常驻、扩展、上下文与溢出新增根均为0，Sheets71/Docs54和65组未验收状态保持。模型/历史/native重开及真实Ant交互草稿未运行；目录计数、静态语法与运行验收分别记录。
 
 ## 后续 Microsoft 365 补充项
 

@@ -2,7 +2,7 @@
 
 参考源码固定为 Univer `eaf4cfa04fabdbcfc922c692f3450459f8a29546`，本地固定检出位于 `E:\rust_test\univer`。本清点只追踪 desktop Sheets preset 的 Ribbon、上下文菜单注册和本地 command dispatcher，不包含浏览器或像素验收。
 
-2026-11-22 使用 `scripts/audit-univer-oss-ribbon.mjs` 重新读取固定 v1.6.0 的 OSS 注册 schema：常规根声明为 `30/9/12/6/6`，共 63 项。2026-11-27 静态解析当前 `createSheetRibbon` 的 tabs/groups/items、outlineItems 与 catalog 分类，按 START/INSERT/FORMULAS/DATA/VIEW 得到 `32/9/11/12/6`，共 70 项；HEAD 的同口径结果为 69 项，本批新增共享快捷键面板根。此前 71 项及分组快照与真实根数组不一致，现已纠正。[局部移位](SHEET-02-cell-shift-transactions.md)、[九区段编辑](SHEET-04-range-theme-editor.md)、[图表面板 route](SHEET-22-chart-edit-panel-routing.md)、[P18 线型](SHEET-22-line-and-area-styles.md)与[共享绘图工作台](SHEET-21-drawing-workbench-affine.md)不新增常规根。factory、动态显隐与实际装配尚未执行，不作为完整运行态入口数或验收结论。
+2026-11-22 使用 `scripts/audit-univer-oss-ribbon.mjs` 重新读取固定 v1.6.0 的 OSS 注册 schema：常规根声明为 `30/9/12/6/6`，共 63 项。2026-11-27 静态解析当前 `createSheetRibbon` 的 tabs/groups/items、outlineItems 与 catalog 分类，按 START/INSERT/FORMULAS/DATA/VIEW 得到 `32/9/11/12/6`，共 70 项；HEAD 的同口径结果为 69 项，本批新增共享快捷键面板根。此前 71 项及分组快照与真实根数组不一致，现已纠正。[局部移位](SHEET-02-selection-editing.md#sheet-02-cell-shift-transactions)、[九区段编辑](SHEET-04-range-theme.md#sheet-04-range-theme-editor)、[图表面板 route](SHEET-22-chart-editing.md#sheet-22-chart-edit-panel-routing)、[P18 线型](SHEET-22-chart-text-layout.md#sheet-22-line-and-area-styles)与[共享绘图工作台](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine)不新增常规根。factory、动态显隐与实际装配尚未执行，不作为完整运行态入口数或验收结论。
 
 ## 口径
 
@@ -17,7 +17,7 @@
 | 标签 | Univer 根入口与来源顺序 | 本地根入口与现状 | 主要差异 |
 | --- | --- | --- | --- |
 | START / 开始 | 30。HISTORY 5、FORMAT 11、LAYOUT 6、NUMBER 5、OTHERS 3。入口来自共享 ui、sheets-ui、sheets-numfmt-ui 的 `menu/schema.ts`，组顺序来自 `menu-manager.service.ts`。 | 32。clipboard 5、font 11、layout 6、number 5、tools 5。 | 格式与数字控件复用现有命令和选区状态。tools 包括保护范围、快捷键面板、功能搜索、本地清内容和范围主题；快捷键/搜索位于 r1c2/r2c2，范围主题在 r1c4 跨两行。上下文搜索及真实编辑器快捷键清单已接，运行验证后置。 |
-| INSERT / 插入 | 9。MEDIA 4：图片、超链接、评论面板、添加评论；CELL 5：复选框、下拉、日期、快捷数据条/图标集。 | 9。media 4：图片、超链接、图表、迷你图；cells 5：复选框、下拉、日期、数据条与图标集。 | 图片根 order 0、r1c1 跨两行，有浮动/单元格图片两个子项；超链接 r1c2。日期时间归日期子项。[快捷条件格式](SHEET-14-quick-formatting.md)沿用规则命令、选区与权限，不增加子项根计数；线程评论、全部 Pro/Office 与真实 UI 闭环仍未验收。行列结构编辑由上下文承载。 |
+| INSERT / 插入 | 9。MEDIA 4：图片、超链接、评论面板、添加评论；CELL 5：复选框、下拉、日期、快捷数据条/图标集。 | 9。media 4：图片、超链接、图表、迷你图；cells 5：复选框、下拉、日期、数据条与图标集。 | 图片根 order 0、r1c1 跨两行，有浮动/单元格图片两个子项；超链接 r1c2。日期时间归日期子项。[快捷条件格式](SHEET-14-conditional-formatting.md#sheet-14-quick-formatting)沿用规则命令、选区与权限，不增加子项根计数；线程评论、全部 Pro/Office 与真实 UI 闭环仍未验收。行列结构编辑由上下文承载。 |
 | FORMULAS / 公式 | 12。BASIC 为常用加十类函数菜单，OTHERS 为计算选项；来源 `sheets-formula-ui/src/menu/schema.ts`。 | 11。formula-edit 8 个 catalog 分类，calculation-options 3 项：模式、编辑公式、重算。 | 插入函数已收进常用菜单；完整函数目录、分类、参数/返回类型和求值契约仍未齐。仅复制/粘贴公式已在本地选择性复制/粘贴菜单，仍须按固定命令与历史核对。 |
 | DATA / 数据 | 6。RULES 2、ORGANIZATION 3、OTHERS 1；来源 validation、conditional-formatting、sort、filter、table、find-replace 的 schema。 | 12。organization 5、rules 2、pivot 4、data-tools 1。organization 内含 3 个大纲根。 | 排序父菜单、筛选 split、规则及查找已有入口；筛选复用切换/清条件/重应用命令。条件格式菜单六类编辑及区域/整表清除已接既有面板与规则命令。结构化表格选择器及全部 Pro 分组/分析语义仍待闭环；透视表、透视图、切片器与时间线不重复于 Insert。 |
 | VIEW / 视图 | 6。DISPLAY 4：冻结、缩放、背景图、十字高亮；VISIBILITY 2：网格线、全屏。 | 6。display 4：冻结、背景图、缩放、十字高亮；visibility 2。 | 背景根 order 0.5、r1c2 跨两行，设置/删除两子项接图片资源与命令；缩放/十字高亮在 c3。背景历史/Office 未验收；十字高亮颜色、冻结/缩放与视图历史按 SHEET-20 继续验收。 |
@@ -28,7 +28,7 @@
 
 此前的三水平对齐根项、Home 查找、Insert/Data 重复透视入口、日期时间独立根项已经调整。大纲与分析属于 Pro 扩展，须按 v1.6.0 发布包再核对位置与行为，不能只按 OSS schema 判为无对应功能。图片和背景已有真实入口/命令，见[图片证据](SHEET-19-images.md)；评论、表格选择器与打印仍缺完整顶部编辑闭环。超链接和十字高亮不再列为无 handler；所有功能仍未验收。
 
-本地 `sheet.command.clear-content`、`clear-format`、`clear-all` 在右键清除父菜单中分开派发，开始仍保留独立清格式和扩展清内容；[合并/清除证据](SHEET-02-merge-clear.md)追踪共享命令、确认、权限、历史和旧模型适配。文字色/底色有独立重置及完整选择器。筛选已有切换、清条件、重应用及条件面板。上述各入口的成功/失败原子性、所有权限和历史闭环仍未统一验证。
+本地 `sheet.command.clear-content`、`clear-format`、`clear-all` 在右键清除父菜单中分开派发，开始仍保留独立清格式和扩展清内容；[合并/清除证据](SHEET-02-selection-editing.md#sheet-02-merge-clear)追踪共享命令、确认、权限、历史和旧模型适配。文字色/底色有独立重置及完整选择器。筛选已有切换、清条件、重应用及条件面板。上述各入口的成功/失败原子性、所有权限和历史闭环仍未统一验证。
 
 | 入口组 | Univer 菜单注册/调用 ID | 本地 ID / 处理器核对 |
 | --- | --- | --- |
@@ -48,11 +48,11 @@ MAIN_AREA 源核心 IDs 包括 `SheetCopyCommand`/`SheetCutCommand`/`SheetPasteC
 
 | 上下文位置 | Univer 可见操作类别 | 本地实现与差异 |
 | --- | --- | --- |
-| MAIN_AREA | 快速复制/剪切/粘贴；仅复制/粘贴特殊类型；清内容/格式/全部；文本转数字；插入/删除单元格并可移动邻格；冻结；范围权限；插件注入排序、评论、超链接等。 | [共享移位](SHEET-02-cell-shift-transactions.md)接四 confirm ID/固定子项顺序、部分合并/筛选尾部、候选/资源/权限/历史；清除、特殊剪贴板、冻结/保护及已有链接有接线。排序/筛选、评论、链接编辑/删除与完整 table context 仍缺，所有行为未验收。 |
+| MAIN_AREA | 快速复制/剪切/粘贴；仅复制/粘贴特殊类型；清内容/格式/全部；文本转数字；插入/删除单元格并可移动邻格；冻结；范围权限；插件注入排序、评论、超链接等。 | [共享移位](SHEET-02-selection-editing.md#sheet-02-cell-shift-transactions)接四 confirm ID/固定子项顺序、部分合并/筛选尾部、候选/资源/权限/历史；清除、特殊剪贴板、冻结/保护及已有链接有接线。排序/筛选、评论、链接编辑/删除与完整 table context 仍缺，所有行为未验收。 |
 | COL_HEADER | 剪贴板/特殊粘贴；插入多列、隐藏/显示列、删除列、列宽/自动列宽、列冻结、范围权限。 | 结构/显隐入口传 sheetId/ranges，尺寸入口传 sheetId/index；命中选区、批量结构、spans/过滤/折叠隐藏组合与宿主保护见[轴事务](COMMON-03-input-selection-axis-history.md#3-行列命令与-ui)。完整剪贴板、字体/auto-height/Office 和性能未验收。 |
-| ROW_HEADER | 剪贴板/特殊粘贴；插入多行、隐藏/显示行、删除行、行高/适应内容、行冻结、范围权限。 | 同列头按实际命中轴/选区传参，共享结构、显隐和尺寸命令/候选；[公开 h/ah/ia/w/hd 导入](SHEET-03-public-axis-import.md)及来源变换已落盘，真实组合场景和 Office/性能未验收。 |
-| FOOTER_TABS | 删除/复制/重命名/标签色/隐藏/显示列表/工作表权限等。 | 生命周期/标签/保护和普通隐藏列表已有接线；[复制资源](SHEET-01-worksheet-copy.md)已处理可识别 chart/pivot/table 等依赖及身份重映射，不能继续记为仅复制 cells。全部未知资源/veryHidden/权限/文件重开仍未验收，详见[生命周期](SHEET-01-worksheet-lifecycle.md)。 |
-| Drawing / 浮动对象 | 图片保存、绘图评论、组合/排列/对齐和对象上下文工具。商业图表/形状上下文需按公开规格核验。 | [图片入口/浮条](SHEET-19-images.md)、[图表四根](SHEET-22-chart-object-context-actions.md)、标题/绘图区和[Drawer route](SHEET-22-chart-edit-panel-routing.md)已有接线；[共享绘图](SHEET-21-drawing-workbench-affine.md)接 typed 选区、组合/排列/对齐三父项及 14 叶、另一本地删除、四控件浮条和真实 Canvas/native owner 命中。八个对齐 operation 前缀已修正；[切片器/时间线 affine 与 Ant 控件](SHEET-25-slicer-timeline-affine.md)和 [Pro 多目标连接](SHEET-25-slicer-connections.md)已接未验收；shape 完整作者/渲染、组 clipboard、交叉筛选成员状态/Pro API 和完整直接编辑仍缺。 |
+| ROW_HEADER | 剪贴板/特殊粘贴；插入多行、隐藏/显示行、删除行、行高/适应内容、行冻结、范围权限。 | 同列头按实际命中轴/选区传参，共享结构、显隐和尺寸命令/候选；[公开 h/ah/ia/w/hd 导入](SHEET-03-axis-structure.md#sheet-03-public-axis-import)及来源变换已落盘，真实组合场景和 Office/性能未验收。 |
+| FOOTER_TABS | 删除/复制/重命名/标签色/隐藏/显示列表/工作表权限等。 | 生命周期/标签/保护和普通隐藏列表已有接线；[复制资源](SHEET-01-worksheets.md#sheet-01-worksheet-copy)已处理可识别 chart/pivot/table 等依赖及身份重映射，不能继续记为仅复制 cells。全部未知资源/veryHidden/权限/文件重开仍未验收，详见[生命周期](SHEET-01-worksheets.md#sheet-01-worksheet-lifecycle)。 |
+| Drawing / 浮动对象 | 图片保存、绘图评论、组合/排列/对齐和对象上下文工具。商业图表/形状上下文需按公开规格核验。 | [图片入口/浮条](SHEET-19-images.md)、[图表四根](SHEET-22-chart-editing.md#sheet-22-chart-object-context-actions)、标题/绘图区和[Drawer route](SHEET-22-chart-editing.md#sheet-22-chart-edit-panel-routing)已有接线；[共享绘图](SHEET-21-drawing-groups.md#sheet-21-drawing-workbench-affine)接 typed 选区、组合/排列/对齐三父项及 14 叶、另一本地删除、四控件浮条和真实 Canvas/native owner 命中。八个对齐 operation 前缀已修正；[切片器/时间线 affine 与 Ant 控件](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)和 [Pro 多目标连接](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)已接未验收；shape 完整作者/渲染、组 clipboard、交叉筛选成员状态/Pro API 和完整直接编辑仍缺。 |
 
 2026-11-26 静态现状：行列插删与显隐按命中或已有合法整轴选区传 sheetId/ranges，尺寸/适应按 sheetId/index；共享命令、候选、资源和内容/选择历史接线见[轴事务](COMMON-03-input-selection-axis-history.md#3-行列命令与-ui)。隐藏使用点与 spans，手动、筛选、outline、零尺寸原因分别保留，不再把显示描述成无条件清除整轴。Canvas 字体度量、实际右键选区/焦点、全部资源/样本、Worker/Rust/WASM 大表路径及 Office 保真仍需统一验证；当前没有新增执行结果。
 
@@ -69,9 +69,9 @@ MAIN_AREA 源核心 IDs 包括 `SheetCopyCommand`/`SheetCutCommand`/`SheetPasteC
 | 目标 | 当前入口/handler 状态 | 入口缺口或已知范围 |
 | --- | --- | --- |
 | SHEET-10 高级公式 | Formula catalog 入口和插入 handler 存在。 | 117 项本地 catalog、有限求值支持；完整函数、数组传播等未实现/未验收。 |
-| SHEET-21 形状及绘图 | Insert 有图片/图表入口；共享选区、组合/取消组合、混合排列/对齐/transform/Delete、Canvas 浮条/右键和七项 FWorksheet wrappers 已接；后续方向键/API move-drawing 共用实际 skeleton 边界和 1000ms 连续内容历史。 | [slicer/timeline affine、五类叶/组、Ant 控件与 98/182 草稿](SHEET-25-slicer-timeline-affine.md)及 [Pro 多目标连接](SHEET-25-slicer-connections.md)已补入但未运行；shape/connector 完整作者和渲染、组 clipboard、交叉筛选成员状态/Pro API、Office affine/嵌套组、极端边界及大样本仍缺；原 82/98 主任务草稿仍独立保留。 |
+| SHEET-21 形状及绘图 | Insert 有图片/图表入口；共享选区、组合/取消组合、混合排列/对齐/transform/Delete、Canvas 浮条/右键和七项 FWorksheet wrappers 已接；后续方向键/API move-drawing 共用实际 skeleton 边界和 1000ms 连续内容历史。 | [slicer/timeline affine、五类叶/组、Ant 控件与 98/182 草稿](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)及 [Pro 多目标连接](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)已补入但未运行；shape/connector 完整作者和渲染、组 clipboard、交叉筛选成员状态/Pro API、Office affine/嵌套组、极端边界及大样本仍缺；原 82/98 主任务草稿仍独立保留。 |
 | SHEET-22/23/24 图表、透视表、透视图 | 对应 Ribbon 入口与面板 handler 存在。 | 入口连接不等于范围绑定、编辑能力、刷新、持久化和 Office 往返完整；均未验收。 |
-| SHEET-25 切片器和时间线 | Data 两个既有根保持；[连接批](SHEET-25-slicer-connections.md)已接格式四条件根、Ant 快速样式/设置/报表连接、shared cache 与 linked/owned 多目标筛选，常规根增量 0。 | [原 98/182 草稿](SHEET-25-slicer-timeline-affine.md)、[连接 UI](SHEET-25-slicer-connections-ui.md)、[复制/结构生命周期](SHEET-25-slicer-connections-lifecycle.md)及核心新草稿未运行；完整交叉筛选成员状态、日期/Pro API、缺依赖跨 workbook、Office 与真实 UI/性能仍未验收。 |
+| SHEET-25 切片器和时间线 | Data 两个既有根保持；[连接批](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections)已接格式四条件根、Ant 快速样式/设置/报表连接、shared cache 与 linked/owned 多目标筛选，常规根增量 0。 | [原 98/182 草稿](SHEET-25-slicer-interaction.md#sheet-25-slicer-timeline-affine)、[连接 UI](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections-ui)、[复制/结构生命周期](SHEET-25-slicer-connectivity.md#sheet-25-slicer-connections-lifecycle)及核心新草稿未运行；完整交叉筛选成员状态、日期/Pro API、缺依赖跨 workbook、Office 与真实 UI/性能仍未验收。 |
 | SHEET-26 迷你图 | Insert 入口映射到 SparklinePanel。 | 完整图型/组行为/引用变换/导出未验收。 |
 | SHEET-27 大纲分组 | Data 中有行列组合、折叠和汇总位置 handler。 | 与源 Data 分组位置不同；嵌套/筛选/手动隐藏组合未验收。 |
 | SHEET-28 打印与 PDF | 无 Ribbon 入口及本地 print command handler。 | 完整缺失。 |

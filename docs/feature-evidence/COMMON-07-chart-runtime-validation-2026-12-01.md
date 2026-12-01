@@ -2,8 +2,8 @@
 
 状态：以下真实测试通过；完整功能组及全部 Office 互操作、主题/输入法矩阵和大样本性能仍未验收。
 
-来源沿用 [图表对象菜单](SHEET-22-chart-object-context-actions.md)、[元素编辑](SHEET-22-chart-element-direct-editing.md)
-和 [透视图字段](SHEET-24-pivot-chart-engine.md) 的固定 Univer v1.6.0 证据。
+来源沿用 [图表对象菜单](SHEET-22-chart-editing.md#sheet-22-chart-object-context-actions)、[元素编辑](SHEET-22-chart-editing.md#sheet-22-chart-element-direct-editing)
+和 [透视图字段](SHEET-24-pivot-charts.md#sheet-24-pivot-chart-engine) 的固定 Univer v1.6.0 证据。
 固定提交为 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`，并核对了
 `E:/rust_test/univer/packages/sheets-drawing-ui/src/controllers/sheet-drawing-update.controller.ts`。
 本地 Canvas/ECharts 路径按项目架构独立实现，没有引入上游商业运行时。

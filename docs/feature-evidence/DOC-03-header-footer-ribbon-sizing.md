@@ -63,7 +63,7 @@
 | [DocumentLatexTemplateGallery.vue](../../packages/office-studio/src/components/document/DocumentLatexTemplateGallery.vue) | `document-latex-ribbon.ts` 注册十一类上下文菜单，均转发 `docs-latex.operation.insert-formula-template`。gallery 宽 440px、max-width 100%，桌面三列、≤640px 两列；标签有省略约束。已读 `DocumentLatexPreview.vue`，Canvas 使用 width / max-width 100%、height auto |
 | [DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 的 tab-extra | 只读查找替换浮层：查找 Input 可收缩，图标按钮 24px，替换行 ≤650px 换行。示例 `main.ts` 已导入 `antdv-next/dist/reset.css`；已核对其通配 border-box，不能据未局部声明 box-sizing 就认定 padding / border 导致宽度越界 |
 
-固定 OSS 另核对了 `packages/docs-ui/src/menu/schema.ts`、`menu.ts` 的 OrderList / BulletList / EmojiPicker / SymbolPicker 注册与 factory，以及 `views/list-type-picker/Picker.tsx` 的三列预览。LaTeX 十一类发布来源沿用 [既有模板证据](DOC-15-latex-templates-ribbon.md)。表格、note、structure 子 Ribbon 没有发现其他本地自定义 inline / popup 组件；共享 Ribbon 与颜色控件仅核对注册归属，不在本节修改。
+固定 OSS 另核对了 `packages/docs-ui/src/menu/schema.ts`、`menu.ts` 的 OrderList / BulletList / EmojiPicker / SymbolPicker 注册与 factory，以及 `views/list-type-picker/Picker.tsx` 的三列预览。LaTeX 十一类发布来源沿用 [既有模板证据](DOC-15-formulas.md#doc-15-latex-templates-ribbon)。表格、note、structure 子 Ribbon 没有发现其他本地自定义 inline / popup 组件；共享 Ribbon 与颜色控件仅核对注册归属，不在本节修改。
 
 仍未核实：实际弹层宽度和滚动、中文/英文及长标签在不同字体下的边界、字符与组合 emoji 显示、模板预览在两列布局下的实际尺寸、触发按钮箭头及 hover 命中、明暗主题、键盘焦点恢复与 IME。这些静态约束不构成浏览器验收证据。
 

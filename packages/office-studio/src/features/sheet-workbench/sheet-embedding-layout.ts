@@ -1,12 +1,13 @@
 import type { SpreadsheetSheet } from '../../domain/model'
 import { readOfficeEmbeddedSheetDrawing, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings'
-import { drawingAffinePoint, multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine'
+import { multiplyDrawingAffine, normalizeDrawingAffineGeometry } from '../../domain/drawing-affine'
 import { drawingPaintOrder, drawingRefKey, drawingGroupFrame, type SheetDrawingScene } from '../drawing-groups/index'
 import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties'
 import { sheetDrawingGeometryRange, sheetDrawingPaneLayouts } from '../sheet-drawings/sheet-drawing-viewport'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { intersectRect } from '../../rendering/geometry'
+import { clipRenderTexturePolygon, renderRectPoints } from '../../rendering/affine-command-geometry'
 import type { RenderRect } from '../../rendering/contracts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
 import { sheetEmbeddingHostPolicy, type SheetEmbeddingHostPolicy } from './sheet-embedding-host-policy'
@@ -139,11 +140,15 @@ export function sheetEmbeddingToolbarPane(panes: readonly SheetEmbeddingPaneLayo
   const live = (group: SheetEmbeddingToolbarPane) => liveKey !== undefined && group.keys.includes(liveKey)
   let best: SheetEmbeddingToolbarPane | undefined, bestArea = 0
   for (const group of groups.values()) {
-    const corners = [[0, 0], [group.frame.width, 0], [group.frame.width, height], [0, height]]
-      .map(([x, y]) => drawingAffinePoint(group.frame.matrix, x!, y!))
-    const left = Math.min(...corners.map(point => point.x)), top = Math.min(...corners.map(point => point.y))
-    const visible = intersectRect({ x: left, y: top, width: Math.max(...corners.map(point => point.x)) - left,
-      height: Math.max(...corners.map(point => point.y)) - top }, group.clip), area = visible.width * visible.height
+    // A rotated strip's bounding box can overlap a pane without a single
+    // toolbar pixel inside it. Score the clipped strip itself, as Canvas does.
+    const strip = renderRectPoints({ x: 0, y: 0, width: group.frame.width, height }, group.frame.matrix)
+    const visible = clipRenderTexturePolygon(strip.map(point => ({ ...point, u: 0, v: 0 })), renderRectPoints(group.clip))
+    const origin = visible[0]
+    const area = origin ? Math.abs(visible.reduce((sum, point, index) => {
+      const next = visible[(index + 1) % visible.length]!
+      return sum + (point.x - origin.x) * (next.y - origin.y) - (next.x - origin.x) * (point.y - origin.y)
+    }, 0)) / 2 : 0
     if (area > bestArea || area > 0 && area === bestArea && live(group) && !(best && live(best))) { best = group; bestArea = area }
   }
   return best ?? [...groups.values()].find(live) ?? groups.values().next().value

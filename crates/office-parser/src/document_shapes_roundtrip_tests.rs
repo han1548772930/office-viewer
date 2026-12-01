@@ -333,7 +333,11 @@ fn parser_generated_shape_source_is_not_reported_as_user_custom_xml_data() {
 }
 #[test]
 fn authored_word_groups_are_real_wpg_with_distinct_nested_group_element_and_exact_graph() {
-    let model = grouped_model();
+    let mut model = grouped_model();
+    model["drawingState"]["groups"][0]["name"] = json!("Nested & editable group");
+    model["drawingState"]["groups"][0]["description"] = json!("Nested group description");
+    model["drawingState"]["groups"][0]["visible"] = json!(false);
+    model["drawingState"]["groups"][0]["selectable"] = json!(false);
     let bytes = encode(&model);
     let word = text(&bytes, "word/document.xml");
     let root = office_io_common::conditional_format_xml::parse(&word).unwrap();
@@ -342,6 +346,30 @@ fn authored_word_groups_are_real_wpg_with_distinct_nested_group_element_and_exac
     assert_eq!(root.descendants("wsp").len(), 2);
     let top = &root.descendants("wgp")[0];
     assert!(top.children.iter().all(|node| node.name != "cNvPr"));
+    let nested = &root.descendants("grpSp")[0];
+    let properties = nested
+        .children
+        .iter()
+        .find(|node| node.name == "cNvPr")
+        .expect("the nested group owns an actual identity");
+    assert_eq!(
+        properties.attribute_ns("", "name"),
+        Some("Nested & editable group")
+    );
+    assert_eq!(
+        properties.attribute_ns("", "descr"),
+        Some("Nested group description")
+    );
+    assert_eq!(properties.attribute_ns("", "hidden"), Some("1"));
+    let nonvisual = nested
+        .children
+        .iter()
+        .find(|node| node.name == "cNvGrpSpPr")
+        .expect("the nested group owns its selection locks");
+    assert_eq!(
+        nonvisual.descendants("grpSpLocks")[0].attribute_ns("", "noSelect"),
+        Some("1")
+    );
     let parsed = payload(&bytes);
     assert_eq!(parsed["documentShapes"].as_array().unwrap().len(), 2);
     assert_eq!(parsed["documentDrawingState"], model["drawingState"]);
@@ -601,7 +629,7 @@ fn authored_group_placement_exports_one_native_group_across_member_positioning_b
         1,
         "members do not keep independent floating drawings"
     );
-    let anchor = anchors[0];
+    let anchor = &anchors[0];
     assert_eq!(anchor.attribute_ns("", "relativeHeight"), Some("25"));
     assert_eq!(anchor.attribute_ns("", "locked"), Some("1"));
     assert_eq!(anchor.attribute_ns("", "allowOverlap"), Some("0"));
@@ -809,5 +837,228 @@ fn mixed_picture_shape_group_can_choose_the_picture_as_its_native_anchor() {
     assert_eq!(
         payload(&bytes)["documentDrawingState"],
         document["drawingState"]
+    );
+}
+
+#[test]
+fn grouped_block_picture_accepts_its_editor_anchor_without_moving_to_the_first_shape() {
+    use office_io_common::conditional_format_xml as xml;
+
+    let mut document = model("wrapSquare");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+    document["blocks"]
+        .as_array_mut()
+        .expect("fixture document blocks")
+        .push(json!({
+            "id": "picture", "type": "image", "runs": [], "metadata": {"image": {
+                "src": format!("data:image/png;base64,{png}"), "width": 40, "height": 30,
+                "wrappingStyle": "inline", "drawingGeometry": {"width": 40, "height": 30,
+                    "matrix": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 160, "f": 20}}
+            }}
+        }));
+    document["drawingState"] = json!({"version": 1, "revision": 1,
+        "groups": [{"id": "mixed", "placement": {
+            "anchor": {"paragraphId": "picture", "runId": "block:picture"},
+            "wrappingStyle": "inline"
+        }, "members": [{"kind": "shape", "id": "shape"}, {"kind": "image", "id": "picture"}],
+            "frame": {"width": 200, "height": 80, "matrix": {"a": 1, "b": 0, "c": 0, "d": 1, "e": 0, "f": 0}}
+        }], "rootOrder": [{"kind": "group", "id": "mixed"}]
+    });
+    let bytes = encode(&document);
+    let root = xml::parse(&text(&bytes, "word/document.xml"))
+        .expect("grouped block picture keeps valid WordprocessingML");
+    let body = root
+        .children
+        .iter()
+        .find(|node| node.name == "body")
+        .expect("Word document body");
+    let paragraphs = body
+        .children
+        .iter()
+        .filter(|node| node.name == "p")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paragraphs.len(),
+        2,
+        "each real block retains its paragraph owner"
+    );
+    assert!(
+        paragraphs[0].descendants("drawing").is_empty(),
+        "the first shape does not steal the block picture's anchor"
+    );
+    assert_eq!(paragraphs[1].descendants("wgp").len(), 1);
+    assert_eq!(paragraphs[1].descendants("pic").len(), 1);
+    assert_eq!(
+        payload(&bytes)["documentDrawingState"],
+        document["drawingState"]
+    );
+}
+
+#[test]
+fn native_group_identity_and_locks_use_the_group_author_instead_of_its_first_child() {
+    use office_io_common::conditional_format_xml as xml;
+
+    let mut document = placed_group_model();
+    document["shapes"][0]["description"] = json!("Child-only description");
+    document["shapes"][0]["visible"] = json!(false);
+    document["shapes"][0]["selectable"] = json!(false);
+    let original = xml::parse(&text(&encode(&document), "word/document.xml"))
+        .expect("default root group has valid XML");
+    let original_properties = original.descendants("docPr");
+    assert_eq!(
+        original_properties[0].attribute_ns("", "name"),
+        Some("outer")
+    );
+    assert_eq!(original_properties[0].attribute_ns("", "descr"), Some(""));
+    assert_eq!(original_properties[0].attribute_ns("", "hidden"), Some("0"));
+    assert_eq!(
+        original.descendants("graphicFrameLocks")[0].attribute_ns("", "noSelect"),
+        Some("0")
+    );
+
+    let group = &mut document["drawingState"]["groups"][1];
+    group["name"] = json!("Named & grouped objects");
+    group["description"] = json!("Group description");
+    group["visible"] = json!(false);
+    group["selectable"] = json!(false);
+    let bytes = encode(&document);
+    let edited = xml::parse(&text(&bytes, "word/document.xml"))
+        .expect("authored root group properties have valid XML");
+    let properties = edited.descendants("docPr");
+    assert_eq!(
+        properties[0].attribute_ns("", "name"),
+        Some("Named & grouped objects")
+    );
+    assert_eq!(
+        properties[0].attribute_ns("", "descr"),
+        Some("Group description")
+    );
+    assert_eq!(properties[0].attribute_ns("", "hidden"), Some("1"));
+    assert_eq!(
+        edited.descendants("graphicFrameLocks")[0].attribute_ns("", "noSelect"),
+        Some("1")
+    );
+    assert_eq!(
+        payload(&bytes)["documentDrawingState"],
+        document["drawingState"]
+    );
+}
+
+#[test]
+fn nested_group_properties_recover_from_native_xml_and_override_stale_private_metadata() {
+    use office_io_common::conditional_format_xml as xml;
+    use office_io_common::document_shape as contract;
+
+    let mut document = grouped_model();
+    let nested = &mut document["drawingState"]["groups"][0];
+    nested["name"] = json!("Nested native group");
+    nested["description"] = json!("Nested native description");
+    nested["visible"] = json!(false);
+    nested["selectable"] = json!(false);
+    let bytes = encode(&document);
+    let native_only = payload(&remove_source(&bytes));
+    let recovered = native_only["documentDrawingState"]["groups"]
+        .as_array()
+        .expect("the physical nested hierarchy is recovered")
+        .iter()
+        .find(|group| group["name"] == "Nested native group")
+        .expect("the nested native identity remains distinct from its root");
+    assert_eq!(recovered["description"], "Nested native description");
+    assert_eq!(recovered["visible"], false);
+    assert_eq!(recovered["selectable"], false);
+
+    let edited = edit_text(&bytes, "word/document.xml", |word| {
+        let mut root = xml::parse(&word).expect("editable native document");
+        fn edit(node: &mut xml::Element) {
+            if node.is(contract::WPG_NS, "grpSp") {
+                if let Some(identity) = node
+                    .children
+                    .iter_mut()
+                    .find(|child| child.is(contract::WPG_NS, "cNvPr"))
+                {
+                    identity.set_attr("name", "Renamed in Word");
+                    identity.set_attr("descr", "Description from Word");
+                    identity.set_attr("hidden", "0");
+                }
+                if let Some(properties) = node
+                    .children
+                    .iter_mut()
+                    .find(|child| child.is(contract::WPG_NS, "cNvGrpSpPr"))
+                {
+                    for locks in &mut properties.children {
+                        if locks.name == "grpSpLocks" {
+                            locks.set_attr("noSelect", "0");
+                        }
+                    }
+                }
+            }
+            for child in &mut node.children {
+                edit(child);
+            }
+        }
+        edit(&mut root);
+        root.render()
+    });
+    let parsed = payload(&edited);
+    let groups = parsed["documentDrawingState"]["groups"]
+        .as_array()
+        .expect("native property edits preserve the actual group graph");
+    let current = groups
+        .iter()
+        .find(|group| group["name"] == "Renamed in Word")
+        .expect("current Word XML overrides the old private group author");
+    assert_eq!(current["description"], "Description from Word");
+    assert_eq!(current["visible"], true);
+    assert_eq!(current["selectable"], true);
+    assert!(
+        groups
+            .iter()
+            .all(|group| group["name"] != "Nested native group"),
+        "stale private metadata must not restore the previous native properties"
+    );
+}
+
+#[test]
+fn native_root_group_selection_lock_is_read_from_the_word_drawing_frame() {
+    use office_io_common::conditional_format_xml as xml;
+    use office_io_common::document_shape as contract;
+
+    let bytes = remove_source(&encode(&grouped_model()));
+    let bytes = edit_text(&bytes, "word/document.xml", |word| {
+        let mut root = xml::parse(&word).expect("editable native document");
+        fn lock_root(node: &mut xml::Element) {
+            if node.is(contract::WP_NS, "cNvGraphicFramePr") {
+                for locks in &mut node.children {
+                    if locks.name == "graphicFrameLocks" {
+                        locks.set_attr("noSelect", "1");
+                    }
+                }
+            }
+            if node.is(contract::WPG_NS, "wgp") {
+                node.replace_children(|child| child.is(contract::WPG_NS, "cNvGrpSpPr"), Vec::new());
+            }
+            for child in &mut node.children {
+                lock_root(child);
+            }
+        }
+        lock_root(&mut root);
+        root.render()
+    });
+    let parsed = payload(&bytes);
+    let state = &parsed["documentDrawingState"];
+    let root_id = &state["rootOrder"][0]["id"];
+    let groups = state["groups"].as_array().expect("native group hierarchy");
+    let parent = groups
+        .iter()
+        .find(|group| &group["id"] == root_id)
+        .expect("the drawing frame belongs to the actual root group");
+    assert_eq!(parent["selectable"], false);
+    let nested = groups
+        .iter()
+        .find(|group| &group["id"] != root_id)
+        .expect("nested group retains its own author properties");
+    assert_eq!(
+        nested["selectable"], true,
+        "the parent lock must not overwrite the child's own property used by ungrouping"
     );
 }

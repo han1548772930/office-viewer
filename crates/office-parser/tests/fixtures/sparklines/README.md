@@ -6,4 +6,4 @@
 - `theme.xml`、`indexed-colors.xml`：小型颜色依赖合同片段；主题仅列需要的颜色结构，不能宣称通过完整主题 schema 验证。
 - `sparkline_sidecar_tests.rs` 中的未运行 helper 将这些片段写入 relocated OPC ZIP；读写重开草稿另用真实 office-writer 构建主链路文件。
 
-格式依据与差异：[Office 读写证据](../../../../../docs/feature-evidence/SHEET-26-sparkline-office-roundtrip.md)。固定 Univer 配置基线为 v1.6.0；OSS commit `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。
+格式依据与差异：[Office 读写证据](../../../../../docs/feature-evidence/SHEET-26-sparklines.md#sheet-26-sparkline-office-roundtrip)。固定 Univer 配置基线为 v1.6.0；OSS commit `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。

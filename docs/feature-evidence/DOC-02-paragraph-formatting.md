@@ -1,0 +1,318 @@
+# Docs 段落、命名样式、上下标与分隔线
+
+合并日期：2026-12-01。按功能归并原批次证据；各节日期、来源、实现差异、测试结果及未验收项保留。历史阶段描述仅代表该节记录时点，当前状态以代码和最新专项记录为准。后续同功能进展追加到本专题，不再按日期另建文件。
+
+[返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
+
+- [DOC-02 分隔线命令、边框与保存](#doc-02-horizontal-line)
+- [DOC-02 段落缩进、行距与段前后间距](#doc-02-paragraph-spacing-indent)
+- [DOC-02 Vertical Alignment Evidence](#doc-02-vertical-align)
+- [Docs 命名段落样式](#doc-named-paragraph-styles)
+
+<a id="doc-02-horizontal-line"></a>
+
+<a id="doc-02-horizontal-line--doc-02-分隔线命令边框与保存"></a>
+
+## DOC-02 分隔线命令、边框与保存
+
+记录日期：2026-11-27。状态：**已落盘、未验收**。关联 DOC-02 段落格式、DOC-03 story 和 DOC-22 读写。本批补生产实现与契约草稿，只做静态阅读、限定 diff 和路径核对；未运行测试、类型检查、构建、浏览器/dev、Rust/WASM 或基准。
+
+<a id="doc-02-horizontal-line--固定来源与入口"></a>
+
+### 固定来源与入口
+
+参考只读仓库 `E:\rust_test\univer`，Univer v1.6.0，固定提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。没有新增线上演示或 Office 文件样本证据。
+
+| 固定来源 | 已读契约 |
+| --- | --- |
+| [menu/schema.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/schema.ts) | INSERT → MEDIA 的分隔线为 order 4、grid r2c5；classic 按组内 order 排序。正文段落、内容 gap、空段落、表格块和段落工具菜单另有上下文挂载。 |
+| [menu/menu.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/menu.ts) | `HorizontalLineFactory` 为 Button、ReduceIcon、`docs-ui.toolbar.horizontalLine`；无有效 Docs range 时禁用，非 Docs 单元时隐藏。 |
+| [menu/paragraph-menu.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/paragraph-menu.ts) | 空段落的 `EmptyParagraphHorizontalLineMenuItemFactory` 执行 horizontal-line；`InsertHorizontalLineBellowMenuItemFactory` 执行 bellow。两个 factory 本身没有额外 disabled/hidden observable；实际位置由父菜单上下文决定。 |
+| [doc-horizontal-line.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/doc-horizontal-line.command.ts) | `doc.command.horizontal-line` 转发 BreakLineCommand，默认 width 1、padding 5、RGB #CDD0D8、SOLID。`doc.command.insert-horizontal-line-bellow` 优先消费 DocContentInsertService 的结构 gap，否则使用当前 paragraph.startIndex + 1。 |
+| [break-line.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/break-line.command.ts) | 复用 RichTextEditingMutation 和既有选区/段落拆分；水平线参数进入段落生成。InsertGap 与文字插入是不同路径。 |
+| [docs/utils/paragraphs.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs/src/utils/paragraphs.ts) | 参数最终写入 `paragraphStyle.borderBottom`，并设置 `spaceBelow: { v: 10 }`；没有独立的 horizontalLine 段落字段。新段继承原 styleId、bullet 和段落属性，先删除旧 borderBottom。 |
+
+按 schema 的静态挂载分别记录，不能把这些数量解释为功能验收或运行态可见总数：
+
+| 分类 / 标签 | 父位置与顺序 | 命令 | 当前本地接线 |
+| --- | --- | --- | --- |
+| 常驻顶部 / 分隔线 | INSERT → MEDIA，order 4，r2c5 | horizontal-line | [document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的 `doc-divider` 已由主任务改为真实 ID；根、分组和位置保留 |
+| 段落右键 / 下方插入 → 分隔线 | PARAGRAPH → LAYOUT → INSERT_BELLOW_MENU_ID，子项 order 3 | bellow | 命令已注册；对应完整右键子项仍待接线 |
+| 内容 gap / 分隔线 | DOC_CONTENT_INSERT_MENU_ID → LAYOUT，order 3 | bellow | 结构 gap 的 consumeInsertRange 路径待接线 |
+| 空段落菜单 / 分隔线 | EMPTY_PARAGRAPH_MENU_ID → LAYOUT，order 4 | horizontal-line | 命令已注册；专用菜单待接线 |
+| 表格块右键 / 下方插入 → 分隔线 | DOC_TABLE_BLOCK_MENU_ID → LAYOUT → INSERT_BELLOW_MENU_ID，子项 order 3 | bellow | 表格结构 gap 和专用入口待接线 |
+| 段落浮动插入 / 分隔线 | DOC_PARAGRAPH_T_INSERT_MENU_ID → quickBottom，order 5 | horizontal-line | 专用浮动入口待接线 |
+| 段落浮动下方插入 / 分隔线 | DOC_PARAGRAPH_T_INSERT_BELOW_MENU_ID → quickBottom，order 5 | bellow | 专用浮动入口待接线 |
+
+本切片为 **1 个常驻顶部根、0 个插件扩展顶部根、0 个独立溢出根、6 个上下文子项挂载**。同一根的 classic/grid 和共享 More 呈现不重复计数。当前三个本地命令 ID 包括一个保留的旧别名，不代表三个功能。完整顶部与 Pro 范围继续按[工具栏台账](../UNIVER_TOOLBAR_PARITY.md)和[完整功能清单](../UNIVER_FEATURE_PARITY.md)核对。
+
+<a id="doc-02-horizontal-line--本地模型事务与数据"></a>
+
+### 本地模型、事务与数据
+
+[document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 保留 `doc.command.insert-divider`，新增真实 `doc.command.horizontal-line` 和 `doc.command.insert-horizontal-line-bellow`；[document-editor-commands.ts](../../packages/office-studio/src/api/document-editor-commands.ts) 统一注册，Facade 和顶部复用同一文档候选与内容历史。
+
+horizontal-line 复用既有 `insertBlocks`，分隔线置于拆分后的 head 与可编辑 tail 之间，作者文字、样式、字段和内容控件走既有变换。bellow 在公开命令入口将 focus 转为当前作用域段落结尾的折叠范围，再执行 horizontal-line；权限、内容锁和控件 affinity 检查使用这个实际插入范围。API 事件与单次内容历史保留调用的 bellow ID。结构表格选区需要合法文字位置，当前明确拒绝；没有用空操作代替结构 gap。
+
+主任务同步补齐 [document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的 `documentCommandFromRibbon`，适配 horizontal-line、bellow 和原别名；顶部按钮同步 `editingDisabled`。这保证真实 Ribbon ID 能进入既有执行路径，不能仅以 schema 中的 ID 更新判断接线完成。
+
+[document-horizontal-line.ts](../../packages/office-studio/src/features/document/model/document-horizontal-line.ts) 提供 `DocumentHorizontalLineBorder` 和默认边框。沿用已有 `DocumentBlock.type = 'divider'` 与 `metadata.documentDividerBorder`，没有第二套领域树。border getter 供解析、写出和两条布局路径复用；新增 `LayoutDivider.style` 为可选的 solid/dot/dash，没有更改 DrawCommand 或 Worker/WASM 协议。段后 10 在本地 CSS px 模型中记为 `10 × 4/3`，写回公开默认 NumberUnit 仍为 `{ v: 10 }`。
+
+[document-body-paragraph.ts](../../packages/office-studio/src/api/document-body-paragraph.ts) 将空 borderBottom 段落归一为 divider，保留 width、padding、color、dashStyle 和来源未知属性。归一发生在标题/列表解析之后，避免继承状态覆盖分隔线；列表的公开来源保留，divider 不新增列表求值引擎。非空 borderBottom 段落保持真实文字；即使旧 Office 来源扩展声明 divider，也按当前段落文字与类型恢复，避免写出时丢弃新文字。入口拒绝负 width/padding 和非 0–3 的 dashStyle；内部不重复校验。
+
+[document-body-write.ts](../../packages/office-studio/src/api/document-body-write.ts) 的 divider 分支复用 paragraph writer，写当前 borderBottom，并保留源边框未知字段。默认 SOLID=1、DOT=2、DASH=3；公开 UNSPECIFIED=0 在本地渲染为 solid，写出归一为 1，这项枚举差异尚未用独立 Office 样本核实。[document-body-source.ts](../../packages/office-studio/src/api/document-body-source.ts) 将 documentDividerBorder 列为派生字段，不在公开 Office 来源扩展中另存一份边框状态。
+
+<a id="doc-02-horizontal-line--布局canvas-与界面"></a>
+
+### 布局、Canvas 与界面
+
+[document-block-layout.ts](../../packages/office-studio/src/features/document/layout/document-block-layout.ts) 与 [document-block-measurement.ts](../../packages/office-studio/src/features/document/layout/document-block-measurement.ts) 共用边框，线条厚度来自 width，纵向位置来自 padding，占位高度为 `max(18, padding × 2 + width)`。正文/story 分页与表格测量使用同一数据；已有 note separator 的宽度比例、位置和颜色规则保留。
+
+[document-scene.ts](../../packages/office-studio/src/features/document/rendering/document-scene.ts) 按缩放后的厚度绘制实线，按同一 DrawCommand 分段绘制点线和虚线；width 0 不绘制。Canvas2D/WebGPU 继续消费同一场景，没有新增渲染后端、传输或性能声明。
+
+本批没有新增 UI 控件。主任务的顶部按钮仍使用统一 Ribbon/`antdv-next` 路径和 ConfigProvider 主题。明暗主题、classic/grid 溢出、点击后的焦点恢复、真实输入法与画布交互尚未执行验收。
+
+<a id="doc-02-horizontal-line--契约草稿与剩余验收"></a>
+
+### 契约草稿与剩余验收
+
+[document-horizontal-line.contract.test.js](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 新增 **9 个 test 声明，全部未运行**。草稿调用真实 OfficeStudio/FDocument、codec、content controls、story host、布局与场景；覆盖两个插入模式及旧别名、作者文字和样式、单次历史/undo/redo/save、默认边框、非默认边框和未知字段、标题/列表继承、非空段落来源恢复、边界拒绝、正文/单元格线型与厚度、内容锁/权限拒绝和 header story 隔离。主任务在 [document-toolbar-state.contract.test.js](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 另补真实 Ribbon → 适配 → 领域插入、旧别名/bellow 和禁用态草稿，也未运行。
+
+以下保留为缺口和未验收项：
+
+- 上下文右键、空段落、浮动工具和结构 gap 仍需完整接线。bellow 的段落结尾路径不能作为 DocContentInsertService.consumeInsertRange 的验收。
+- 本地显式 divider 加可编辑 tail 与固定版带 borderBottom 的段落拆分、继承样式/列表以及 InsertGap 语义存在结构差异；所有位置、编号标记与编辑体验仍需浏览器及公开样本核对。
+- 非空段落的下边框当前保留数据，完整段落边框绘制与编辑仍待实现；不以数据保留宣称渲染完成。
+- 本批只补公开 body 和快照路径，真实 DOCX 解析/写出、独立 Office 重开、段落边框未知属性和线型保真尚未验收。
+- 正文、表格、story、note 的生产输入闭环、主题、焦点、Windows IME 与大样本性能/内存未测量。没有运行结果，不能把契约草稿或静态接线标为已验收。
+
+限定 `git diff --check` 通过；新增文件无尾随空白。静态核对 15 个文档本地链接、6 个固定源码链接、两个新源文件的 8 个相对 import 和两个契约的 19 个 SSR 模块路径，均存在。静态检查只证明本批 diff、导入和引用路径可复查；整个 DOC-02、Docs/Sheets 及 Pro 功能的完整交付目标保持不变。
+
+<a id="doc-02-horizontal-line--doc-horizontal-line-code-input"></a>
+
+<a id="doc-02-horizontal-line--code-选区禁用与迟到输入命令续修2026-11-27"></a>
+
+### CODE 选区禁用与迟到输入命令续修（2026-11-27）
+
+状态：**已落盘、未验收**。本批继续 INSERT / MEDIA 的既有分隔线根；常驻、插件扩展、独立溢出和上下文入口增量均为零，原 1 个顶部根与 6 处上下文挂载继续保留。固定版本、命令 ID、order 4、grid r2c5 和三个既有命令/别名没有变化。
+
+固定 [HorizontalLineFactory](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/menu.ts#L1412) 使用 [disableMenuWhenNoDocRange](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/menu.ts#L331)，除无范围、文档 Edit 权限外，会检查所有相交的 CODE text ranges，交集使用包含边界的 `<=`。只读取 focus 的代码块祖先会漏过跨块和反向范围，不能据此认定对齐。固定 [horizontal-line / bellow](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/doc-horizontal-line.command.ts) 仍复用 BreakLineCommand；bellow 的结构 gap 语义保持原待实现项。
+
+[document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 的同步 `documentRibbonSelectionHasCode` 复用现有 orderedSelection / textTargets、表格选区目标和 documentBlockChildContainers，按整个选区的目标身份遍历 CODE 及其子内容，包含正反向跨块、零偏移边界、引用中的 CODE 和表格范围。可选内部 `DocumentRibbonContext.selectionHasCode` 驱动既有分隔线根；旧调用方继续支持原 structuredBlock/code 状态。[DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 缓存此派生结果，使用当前 editingModel 和 selection；传统独立 story 不误读正文 CODE。原输入、权限和主题禁用继续生效，没有增加模型字段或第二套范围引擎。
+
+Workbench 的原 inactive/composition 守卫增加 `doc.command.horizontal-line`、`doc.command.insert-divider` 和 `doc.command.insert-horizontal-line-bellow`，在迟到 Ribbon 回调进入 mutation 前返回。正常插入、别名、内容权限、Facade 命令、文档历史和保存路径继续复用既有实现；公共 API、领域模型、Worker/WASM 及跨边界协议未变。
+
+既有 [toolbar-state 契约草稿](../../packages/office-studio/tests/document-toolbar-state.contract.test.js) 增加两处 each 声明、十个计划案例，使用真实 wrap-structured-block 创建 CODE / quote 和真实表格范围，覆盖七种正文/嵌套/边界方向及三个表格范围；原七场景另核对旧上下文禁用判定。[Home 浏览器草稿](../../packages/office-studio/tests/document-home-colors.browser.test.js) 增加两个正反向范围案例，使用真实 FDocument 生成 CODE，实际 Ribbon 禁用分隔线，移出 CODE 后实际插入并撤销，核对代码内容、历史与焦点。原 Home/Story 的六个合成 composition 案例和 Home 两个 KeepAlive 失活案例追加三个迟到命令，核对模型、命令事件和历史保持；没有新增这些案例的数量。[Story 草稿](../../packages/office-studio/tests/document-story-input.browser.test.js) 的四个场景覆盖 flat/rich 及 classic/grid 和初始主题。合成 DOM composition 不作为真实 Windows IME 证据。
+
+按 AST 读取全部 test 声明并展开 each 与显式外层 for，当前 toolbar-state 为 **22 声明 / 36 计划**，Home 为 **31 / 43**，Story 为 **27 / 57**。本批增量分别为 2/10、1/2、0/0；此前 20/26 与 30/41 属上一批快照。未修改的 [horizontal-line 契约](../../packages/office-studio/tests/document-horizontal-line.contract.test.js) 保持 9/9，[toolbar 浏览器草稿](../../packages/office-studio/tests/document-toolbar.browser.test.js) 保持 24/29。AST 只作计数；本批测试、类型检查、构建、dev、浏览器、Rust/WASM、服务及基准执行均为 **0**，统一生产语法、引用、链接和 diff 收尾由主线完成。
+
+本批没有新增产品 UI；既有 Ribbon、输入桥与主题继续沿 Vue / `antdv-next` / ConfigProvider。完整浏览器运行、主题/RTL、焦点与原生 IME、性能/内存均未验收。前述六处上下文/gap、非空段落下边框绘制、完整继承及 Office 文件往返缺口保持原范围，未以本批禁用与输入守卫标为完成。
+
+---
+
+<a id="doc-02-paragraph-spacing-indent"></a>
+
+<a id="doc-02-paragraph-spacing-indent--doc-02-段落缩进行距与段前后间距"></a>
+
+## DOC-02 段落缩进、行距与段前后间距
+
+记录日期：2026-11-27。状态：**已落盘、未验收**。关联 DOC-02 格式、DOC-05 列表缩进和 DOC-03 页眉页脚宿主。本批只实现、编写契约草稿及静态核对；未运行测试、类型检查、构建、浏览器/dev、Rust/WASM 或性能基准。
+
+<a id="doc-02-paragraph-spacing-indent--固定来源与入口清点"></a>
+
+### 固定来源与入口清点
+
+参考仓库 `E:\rust_test\univer`，Univer v1.6.0 固定提交 `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。本批没有新增线上演示或 Office 文件证据。
+
+| 固定来源 | 已读契约 |
+| --- | --- |
+| [menu/schema.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/schema.ts) | START → LAYOUT 只有对齐、三种列表、页眉页脚五根；本地直接缩进、行距和段距不是固定顶部同形入口。段落设置挂 MAIN_AREA → LAYOUT order 0、PARAGRAPH → LAYOUT order 0、EMPTY_PARAGRAPH → LAYOUT order 0；后者组 order 1。 |
+| [menu/context-menu.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/context-menu.ts)、[段落设置 operation](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/operations/doc-paragraph-setting-panel.operation.ts) | `sidebar.operation.doc-paragraph-setting-panel` 打开面板；Docs 上下文可见，Edit 权限决定禁用。 |
+| [menu/menu.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/menu.ts) | `AlignMenuItemFactory.value$` 与四个对齐按钮 `activated$` 共用 `getParagraphStyleAtCursor`：取 active range 或首个 range，按 startOffset、segmentId 找段，未求全选区共同值。 |
+| [menu/paragraph-menu.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/menu/paragraph-menu.ts)、[ParagraphMenu.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/ParagraphMenu.tsx) | `doc.menu.paragraph-t.align` 下的 indent 组 order 1；增加/减少顺序 0/1，ID 为 `doc.menu.paragraph-t.indent.increase/decrease`。执行转发段落设置命令，将当前段 indentFirstLine 加减 20，最小 0。 |
+| [paragraph-setting/Setting.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/paragraph-setting/Setting.tsx)、[hook/utils.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/paragraph-setting/hook/utils.ts) | 面板按 segmentId 取正文或 header/footer，再取范围中的段落；对齐、缩进、段距、行距字段均读 paragraph[0]。行距 metrics 也取首段。 |
+| [paragraph-setting/line-spacing.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/paragraph-setting/line-spacing.ts)、[ParagraphWordWrapSetting.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/views/paragraph-setting/ParagraphWordWrapSetting.tsx) | auto 倍率 1–5；atLeast/exact 数值 1–100；换规则优先实际 glyph/line metrics。wordWrap 为独立字段。 |
+| [doc-paragraph-setting.command.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/docs-ui/src/commands/commands/doc-paragraph-setting.command.ts) | `doc-paragraph-setting.command` 支持 segmentId，保留 paragraph 后 patch，进入 RichTextEditingMutation；historyAction 为 FormatParagraph。snapToGrid 在参数中，本批读取的两边面板都没有对应可见控件。 |
+| [core const.ts](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/core/src/types/const/const.ts) | 默认 lineSpacing 1.5、spaceAbove 0、spaceBelow 12。 |
+
+以下是 [document-ribbon.ts](../../packages/office-studio/src/components/document/document-ribbon.ts) 中本批四个根的清点，归本地 Home → `doc-layout-extensions`（段落工具，group order 4）。classic 顺序由 [ribbon-schema.ts](../../packages/office-studio/src/platform/ribbon/ribbon-schema.ts) 的稳定 order 排序决定；四项默认 order 0，更多样式 order 10。
+
+| 标签 / ID | grid | classic 顺序 | 命令与参数 | 状态 |
+| --- | --- | --- | --- | --- |
+| 减少缩进 / doc-indent-less | r1c1 | 1 | `doc.command.change-paragraph-indent`，direction -1 | 编辑上下文及实际变化段落 capability 决定禁用 |
+| 增加缩进 / doc-indent-more | r2c1 | 2 | 同命令，direction 1 | 同上 |
+| 行距 / doc-line-height | r1c2 | 3 | `doc.command.format-paragraph`，spacingRule auto、lineHeight | 六个倍率：1、1.15、1.5、2、2.5、3；exact/atLeast 显示规则与数值 |
+| 段落间距 / doc-paragraph-spacing | r2c2 | 4 | 同命令，spaceBefore 或 spaceAfter | 段前/段后两个子菜单；各七项 0、6、8、12、18、24、36，显示当前值选中态 |
+
+分类计数：本批 **0 个固定常驻顶部根、4 个本地扩展顶部根**，加上上批更多样式，该组共 5 根；行距 6 个选项，段距 2 个子菜单/14 个叶，不能把选项当根。没有新增独立溢出功能；宽度不足时仍由共享 Ribbon 对同一根做溢出。固定相关上下文为段落设置 1 个唯一根/3 个挂载，以及对齐缩进子菜单 1 根，其中本批相关缩进叶 2 个。没有把固定上下文缩进叶算作顶部常驻根。
+
+固定基础段落面板有 10 个逻辑字段、13 个业务交互控件。本地 [DocumentParagraphSettingsPanel.vue](../../packages/office-studio/src/components/document/DocumentParagraphSettingsPanel.vue) 有 14 个逻辑字段、17 个业务交互控件：四个对齐按钮、四个缩进数字、两个段距数字、行距规则 Select、行距数字、wordWrap 和四个分页 Checkbox。关闭按钮另计。四个分页字段为 [DOC-16 已有扩展](DOC-13-14-16-17-office-layout.md#doc-16-quote-pagination)，不是新增的四个固定根。
+
+<a id="doc-02-paragraph-spacing-indent--模块命令及本批修正"></a>
+
+### 模块、命令及本批修正
+
+按 [完整工作台架构](../../PROJECT_EXECUTION_STANDARD.md#workbench-architecture)，能力归 `features/document` 的模型、命令与服务。Vue 只读当前状态和发命令；计算仍是现有同步 TypeScript 小型交互，没有新 Worker/WASM 控制 DTO、缓冲区或内存协议。后续重计算迁移继续遵守 [WASM 平台与内存契约](../RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract)。
+
+[document-commands.ts](../../packages/office-studio/src/features/document/commands/document-commands.ts) 本批新增内部复用 `prepareDocumentParagraphIndent`。按钮 capability 和真实执行都先计算实际变化段落，再检查其编辑权限和整段内容锁；所有检查完成后才移除导入编号缓存和修改缩进。检查复用 [document-text-formatting.ts](../../packages/office-studio/src/features/document/services/document-text-formatting.ts)，没有复制锁规则或引入新命令协议。
+
+正文普通段缩进继续修改 indentFirstLine，步长 20、范围 0–100；带编号段继续修改自己的列表深度，并保留相对编号定义的有符号偏移。已到边界、不发生变化的锁定段不阻止其他段变化。跨段任何实际变化目标被锁时，前段样式、编号深度、导入 marker 缓存、runs 和选区都保持原值。范围继续采用现有半开段落语义，末点为后一段 offset 0 时不修改后一段。
+
+行距和段距沿用真实 `doc.command.format-paragraph`。已有实现先检查每个整段内容锁，准备全部 style/metadata，并通过 [document-settings.ts](../../packages/office-studio/src/features/document/services/document-settings.ts) 应用 patch，随后统一提交；本批没有重造服务或改动该算法。规则切换复用 [document-paragraph-settings-state.ts](../../packages/office-studio/src/components/document/document-paragraph-settings-state.ts)，具体行高仍由现有 Canvas 布局消费。
+
+<a id="doc-02-paragraph-spacing-indent--首段状态宿主与界面"></a>
+
+### 首段状态、宿主与界面
+
+固定顶部对齐读选区起始段；固定段落设置面板读 paragraph[0]。原本地面板基准取 selection.focus，跨段前向选择会显示末段；legacy header/footer 时还会读取休眠正文范围，并因 legacyStoryActive 禁用面板。[DocumentWorkbench.vue](../../packages/office-studio/src/components/DocumentWorkbench.vue) 已统一 `paragraphContext`，从当前编辑 host 的首个选中段读取段落样式、行距和字号；表格选区读取首个实际文字目标。打开 legacy 段落设置时通过已有 `activateStoryBlockEditing` 迁移至 block host。面板和顶部对齐共用该起点，命令仍通过原执行路径；[document-toolbar.browser.test.js](../../packages/office-studio/tests/document-toolbar.browser.test.js) 与 [document-story-input.browser.test.js](../../packages/office-studio/tests/document-story-input.browser.test.js) 已补对应草稿，全部未运行。
+
+命令早已支持既有 host。`documentModelForBlockHost` 将 legacy story locks 投影为当前内容区的 content control；本批缩进预备因此复用相同整段锁判断。链接到前节、权限和输入法限制仍由已有宿主/输入路径负责，没有另建 legacy 执行协议。
+
+面板 Form/FormItem、Button、InputNumber、Select、Checkbox、Tooltip/反馈全部来自 `antdv-next`；本批没有新增或改写 UI 控件。共享 ConfigProvider 和主题 token 路径保留，明暗主题、禁用状态、焦点恢复和真实 IME 尚未运行验收。
+
+<a id="doc-02-paragraph-spacing-indent--数据历史与保存差异"></a>
+
+### 数据、历史与保存差异
+
+[document-editor-commands.ts](../../packages/office-studio/src/api/document-editor-commands.ts) 已注册缩进和段落格式命令；工作台与 [FDocument.formatParagraph](../../packages/office-studio/src/api/facade.ts) 都进入这一路径。公共 API 的 paragraphId/segmentId 转成现有 host/range；[OfficeStudio](../../packages/office-studio/src/api/office-studio.ts) 使用候选文档和按文档隔离的历史。FDocument.undo/redo 复用同一历史，save 输出公开快照并记录 savepoint；本批只追踪源码，不能视为生产历史、保存/重开或 Office 文件验收。
+
+本批记录以下真实实现差异与未核实项：
+
+- 固定上下文缩进取当前段数值并以一个 patch 应用；本地多段从各段自己的数值加减。固定 handler 只截断到最小 0，本地同时遵守设置面板的 100 上限。
+- 固定默认段后间距为 12，本地段落设置默认状态为 8；倍率 1.5、段前 0 一致。保留既有本地默认，本批没有擅自修改所有新文档样式。
+- 规则转换均优先真实 metrics；无 metrics 时固定源码使用 DEFAULT_STYLES/default spacing，本地使用当前字号 ×4/3，并截断到输入范围，精度也有差异。
+- [document-body-style.ts](../../packages/office-studio/src/api/document-body-style.ts) 将公开非 auto lineSpacing 导入时乘 4/3、写出时乘 3/4；本地领域/UI 为 px。固定设置 hooks 直接读写 scalar。该公开 DTO/排版单位差异尚未用浏览器或独立 Office 样本核实，本批不声称完全一致。
+- snapToGrid 参数的可见入口、完整继承、signed 导入缩进和低于 1 的导入 auto 倍率，需按来源另行验收；不能仅凭导入值绕过固定面板的现有范围。
+
+<a id="doc-02-paragraph-spacing-indent--草稿静态核对与未验收"></a>
+
+### 草稿、静态核对与未验收
+
+[document-paragraph-indent.contract.test.js](../../packages/office-studio/tests/document-paragraph-indent.contract.test.js) 原有 7 个 test 声明，本批新增 5 个，共 12 个，全部未运行。新增覆盖锁外 caret/部分选区、后段锁的原子拒绝及前段导入编号缓存、缩进边界的锁段不变化、正反向半开范围、真实 story host 的锁/正文与其他段隔离。草稿直接调用生产实现，没有 Mock。
+
+本批限定 diff 检查通过；核对 12 个 test 声明、16 个本地链接和 12 个固定源路径，链接/源文件均存在，新增文档无尾随空白。尚需统一运行契约、跨模块历史/save/reopen、classic/grid 浏览器、主题/焦点/Windows IME、真实 Office 读写样本，以及普通/大样本性能和内存指标。未完成实测继续保留**未验收**，本记录不缩减 Docs 或 Pro 的完整交付范围。
+
+---
+
+<a id="doc-02-vertical-align"></a>
+
+<a id="doc-02-vertical-align--doc-02-vertical-alignment-evidence"></a>
+
+## DOC-02 Vertical Alignment Evidence
+
+Status: **Not accepted**. This evidence covers superscript and subscript only. It does not establish complete DOC-02 parity.
+
+<a id="doc-02-vertical-align--reference"></a>
+
+### Reference
+
+- Fixed Univer commit: `eaf4cfa04fabdbcfc922c692f3450459f8a29546`.
+- `packages/docs-ui/src/menu/schema.ts` registers `SetInlineFormatSubscriptCommand` and `SetInlineFormatSuperscriptCommand` in the Docs START/FORMAT group.
+
+<a id="doc-02-vertical-align--local-behavior"></a>
+
+### Local behavior
+
+- Inline runs use `verticalAlign: 'subscript' | 'superscript'`. Normal baseline is stored without a vertical-alignment value. A `baseline` patch clears the direct field and legacy metadata field, then adjacent equivalent runs compact together.
+- Ribbon commands use `doc.command.format-text`. Selected text is persisted through document history. At a collapsed caret the format remains pending until text is inserted.
+- HTML snapshots use `<sub>` and `<sup>`, and browser DOM import restores their run formatting.
+- Canvas layout measures superscript and subscript glyphs at 65 percent size. Canvas rendering offsets their baselines while preserving the line height.
+- DOCX writes native `w:vertAlign` values. The first-class run field takes precedence over the legacy `metadata.verticalAlign` value.
+
+<a id="doc-02-vertical-align--verification"></a>
+
+### Verification
+
+- Vertical-alignment, document-command, toolbar-state, Canvas, and Facade contract tests passed, 39/39.
+- `document-toolbar.browser.test.js` passed, 9/9. It covers selected-range formatting, toggling back to baseline, undo/redo, collapsed-caret pending formatting, and browser DOM HTML roundtrip.
+- `pnpm.cmd exec vue-tsc -b` passed.
+- `pnpm.cmd build` passed.
+- `cargo fmt --check --manifest-path crates/office-writer/Cargo.toml` passed.
+- `cargo test --manifest-path crates/office-writer/Cargo.toml` passed, 39/39.
+
+<a id="doc-02-vertical-align--unverified"></a>
+
+### Unverified
+
+- Production Writer WASM build and writer-to-parser browser roundtrip are unverified. `pnpm.cmd build:writer` could not start because `wasm-pack` is not installed in this environment.
+- Reopening the generated DOCX in a desktop Office application has not been tested.
+- Full DOC-02 parity remains unaccepted. Font families, sizes, colors, highlighting, paragraph formatting, mixed ranges, and their Office import/export behavior require their own evidence.
+
+---
+
+<a id="doc-named-paragraph-styles"></a>
+
+<a id="doc-named-paragraph-styles--docs-命名段落样式"></a>
+
+## Docs 命名段落样式
+
+功能：DOC-02，关联 DOC-04 / DOC-05 / DOC-22。更新日期：2026-11-27。
+固定基线：`dream-num/univer@eaf4cfa04fabdbcfc922c692f3450459f8a29546`，本地 `E:\rust_test\univer`。
+状态：未验收；本轮实现与测试草稿已落盘，运行验证统一后置。
+
+<a id="doc-named-paragraph-styles--固定源码与入口"></a>
+
+### 固定源码与入口
+
+| 来源 | 可复查契约 |
+| --- | --- |
+| `packages/ui/src/views/font-size/interface.ts` 的 `HEADING_LIST` | 依次为 Normal、Title、Subtitle、Heading 1–5，共八项 |
+| `packages/docs-ui/src/menu/schema.ts` 的 `SetParagraphNamedStyleCommand.id` | START 字体组，order 5.5；grid row 1 / column 1 / columnSpan 2 / width 80 / minWidth 72 |
+| `packages/docs-ui/src/menu/menu.ts` 的 `HeadingSelectorMenuItemFactory`、`getParagraphStyleAtCursor` | 选择器执行命名样式命令；当前值取 active range 的 startOffset 所在段落，缺少命名样式时取 Normal；显隐按文档类型、禁用按可用范围 |
+| `packages/docs-ui/src/commands/commands/set-heading.command.ts` 的 `SetParagraphNamedStyleCommand` | 命名样式与 outlineLevel 分开存储，重设段落间距/行距；段落样式 patch 不清除 bullet，编辑进入 RichTextEditingMutation；通过 segmentId 作用于 header/footer |
+| `packages/docs-ui/src/commands/commands/list.command.ts` 的 `ListOperationCommand` / `ChangeListTypeCommand`；`packages/core/src/docs/data-model/text-x/build-utils/paragraph.ts` 的 bullet switch/set | 设置、切换及取消列表保留 paragraph / paragraphStyle，沿用独立的 bullet.nestingLevel；标题与命名样式不会被列表操作清除 |
+| `packages/core/src/types/const/const.ts` 的 `NAMED_STYLE_MAP`、`NAMED_STYLE_SPACE_MAP` | Title 26 pt 加粗、Subtitle 15 pt 灰色、Heading 1–5 为 20/18/16/14/12 pt 加粗；正文使用全局默认样式 |
+
+本地 `doc-block-style` 是一个常驻根入口，八个选择项均执行 `doc.command.set-paragraph-named-style`，参数为 `namedStyle`。classic 保持 120px 选择器，grid 使用以上布局元数据。标题 6 与引用保留在更多段落样式扩展入口。本轮调整既有入口的状态和行为，不新增根入口；完整分类仍见[顶部清单](TOP-RIBBON-PARITY-CHECKLIST-2026-11-21.md)。
+
+<a id="doc-named-paragraph-styles--本轮实际实现"></a>
+
+### 本轮实际实现
+
+- `document-model.ts` 在 `metadata.namedStyleType` 保存稳定样式键，保留段落 ID、文本、运行 ID、缩进、对齐以及无关字符属性。Normal / Title / Subtitle 保持普通段落，Heading 1–5 更新标题级别。
+- 应用命名样式时，编号和项目符号保留 listId、preset、自定义 numbering definition，并将列表深度保存在独立的 `metadata.numberingLevel`，避免标题级别覆盖列表层级。旧式列表缺少列表资源时补默认 preset 身份。清单保留 `checklist` 类型、列表层级、listId 和 checked 状态。
+- 设置列表、切换预设及取消列表同样保留 `metadata.namedStyleType` 和字符/段落格式。标题首次启用列表从深度 0 开始，即使共享相邻标题列表实例；已有编号标题切换预设沿用独立的 `metadata.numberingLevel`，标题 `level` 保留。取消仅移除列表属性，恢复原有标题类型/级别；普通列表继续以 `level` 表示列表深度，清单沿用现有类型并在取消时恢复命名标题。复用 `blockHasNumbering`、`blockNumberingLevelIndex`、`blockListLevel` 和已有编号复制/清理逻辑，不新增模型或协议。
+- `document-commands.ts` 先收集全部可设置样式的目标段落，对每个整段检查编辑权限与内容锁，全部通过后再修改，避免最后一段拒绝时已改动前面的段落。沿用半开文本范围与真实表格结构选区。
+- 导出 `documentNamedParagraphStyleState(model, selection, permissionContext?)`，返回 `{ available, reason? }`；菜单状态和命令复用同一个目标收集及整段权限/锁判断。Ribbon context 的对接字段为 `namedStyleDisabled` / `namedStyleDisabledReason`，工作台接线与共享工具区一并完成。
+- `document-toolbar-state.ts` 新增 `namedStyle`，按排序后范围的起始段落显示样式；`blockStyle` 的混合态、字符混合态及清单状态保持独立。
+- `document-story-formatting.ts` 在现有选区格式结果中返回 `namedStyle`，复用归一化选区和 `storyBuffer.literalOffsets`，读取起始段落的 `metadata.namedStyleType`，缺省取 Normal；`documentStoryToolbarState` 将该值传给 Ribbon。六种 header/footer story 使用同一读取路径，PAGE 缓存仍在输入桥中占一个对象位置。
+- `DocumentWorkbench.vue` 对 legacy story 复用 `documentBlockHostSelectionFromLegacyRange`、`documentModelForBlockHost` 和 `documentNamedParagraphStyleState` 判断整段权限/锁；选择器不再因 legacy story 永久禁用，仍受当前可编辑状态、IME composing 和前节链接约束。执行沿用 `execute()` 已有的 `activateStoryBlockEditing()` 与同一命名样式命令。新 story block host 原本已支持该命令；首次 legacy 块编辑沿用现有迁移和兼容投影，不新增模型、命令 ID 或跨边界协议。
+- `document-ribbon.ts` 读取 `namedStyle`，将 heading1–5 映射到既有 H1–H5 选项值；有序/无序列表按真实 listPreset 显示激活态，编号标题继续显示编号按钮状态。
+
+样式选择器继续使用共享 `RibbonItem.vue` 中的 `antdv-next Select / Tooltip`，不新增原生表单或 Canvas 输入桥。主题、焦点恢复、输入法与两种渲染后端的实际交互仍待统一验证。
+
+<a id="doc-named-paragraph-styles--已有导入与写出边界"></a>
+
+### 已有导入与写出边界
+
+旧记录中的“Ribbon 未接命名样式”和“Title / Subtitle 无导入或写出”已过时：
+
+- `packages/office-studio/src/parser/documentNormalizer.ts` 已按 styleId 识别 Title / Subtitle，存入 `metadata.namedStyleType`；普通标题级别仍由 headingLevel 映射。
+- `crates/office-writer/src/docx.rs` 的 `paragraph` 已写出 Title / Subtitle 的 `w:pStyle`，并按 heading block 写出 Heading1–6；列表编号属性独立写出。
+- `crates/office-parser/src/parser.rs` 已有 `writer_title_subtitle_and_east_asian_font_reopen_as_independent_properties` 草稿，检查写出重读后的 styleId 与中西文字体槽。本轮未执行该测试。
+
+这些已有适配不代表任意自定义命名样式、继承链或清单标题均能保真往返。
+
+<a id="doc-named-paragraph-styles--草稿验证与剩余项"></a>
+
+### 草稿、验证与剩余项
+
+本轮脚本声明数为：`document-named-paragraph-style.contract.test.js` 16 条、`document-toolbar-state.contract.test.js` 15 条、`document-toolbar.browser.test.js` 14 条。新增内容覆盖八种样式、列表身份和层级、清单状态、整段锁/权限原子性、半开范围、表格选区、反向混合选区、撤销重做、JSON 重载及 Canvas 清单切换。legacy story 新增三个合同草稿，覆盖六种 story 的反向选区/PAGE 对象偏移和第二段 caret 回读、八种样式的既有 host 命令复用及字段/正文/其他 story/末段保留，以及整段内容锁、段落权限和真实分节链接的原子拒绝。列表反向操作另新增三个合同草稿，覆盖八种命名样式在三种列表按钮下的启用/取消、共享相邻标题列表而新段从深度 0 开始、半开末段保留、十二种预设的独立深度、导入/无命名键标题取消，以及 story host 命名标题/字段缓存/正文/其他 story 保留。
+
+`document-toolbar.browser.test.js` 夹具沿用已有的外部 history 数组；它只为组件交互编写草稿，不作为生产统一历史、持久保存或 Office 互操作已通过的证据。所有测试、类型检查、构建、Rust/WASM、浏览器和性能基准本轮均未运行，未启动 dev。
+
+`document-story-input.browser.test.js` 补充三个命名样式计划用例：classic/grid 各一个真实 Studio 场景，覆盖选区值回读、命令迁移、正文/字段保留、生产历史撤销重做、`FDocument.save()` 后新 Studio 重开；另一个 synthetic composition 场景检查选择器禁用且不增加历史。草稿均未运行，真实 Windows IME、列表按钮与命名样式交互、生产保存闭环和 Office 独立重开仍未验收；合同中的 JSON 重载不作为保存或 Office 独立重开的验收证据。
+
+本轮已阅读限定实现与测试 diff、复核真实 Table 构造函数和 Select/选项文案；legacy 补充复核真实分节构造、story 块迁移、字段投影和既有工作台执行路径。上述七个实现/测试文件及本记录已有 `git diff --check` 退出码 0；legacy 补充的 story formatting、toolbar state、named-style 合同和本记录四个文件的限定 `git diff --check` 及本地文档链接检查均通过。测试声明数仅作草稿统计。
+
+列表反向操作补充阅读固定版 bullet switch/set、既有 numbering/list 模型与 scoped host 调用；命令、合同草稿及本记录三个文件的限定 `git diff --check` 与本地文档链接检查通过。运行验证仍统一后置。
+
+历史旧文档记录过命名样式合同 3/3、Studio 类型检查及限定 diff 检查通过。测试脚本及实现已变化，该记录仅保留历史来源，不作为本轮结果。
+
+剩余项：
+
+- 当前运行模型未区分继承样式与显式字符格式，应用命名样式仍会写入字号/加粗，并按样式设置颜色；Normal 使用本地固定正文默认值。默认样式继承与真实字号/间距单位效果继续核实。
+- 清单标题保留清单类型，其大纲/目录语义及原生 DOCX 写出尚未闭环；自定义编号标题的完整控件状态继续核实。
+- 列表与命名样式的双向命令修正已落盘；编号/标题混合选区、完整增强列表模式、真实工具栏交互、生产历史和 Office 编号往返仍需运行验收。
+- 上游 header/footer segment 对应的本地 story 命名样式状态与 legacy 接线已落盘；真实工作台的选区迁移、IME/焦点恢复、撤销重做、保存重开和 Office 文件往返仍未验收。
+- 自定义 OOXML 样式、源样式继承、独立 Office 重开、生产历史与保存闭环、明暗主题、Windows IME、Canvas2D/WebGPU 和大样本性能保持未验收。

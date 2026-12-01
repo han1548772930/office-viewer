@@ -2,7 +2,7 @@
 
 状态：**未验收**。更新日期：2026-11-27。本记录覆盖已有实现、本批契约草稿与仍须完成的边界，不能证明 Docs、DOC-12 或 Pro 能力整体完成。本轮按用户已确认的“先实现，后统一检查”顺序编写，未运行测试、类型检查、前端构建、Rust/WASM、dev、浏览器、Office 文件重开或基准。
 
-关联：[功能清单](../UNIVER_FEATURE_PARITY.md)、[引用规则](../UNIVER_REFERENCE_RULES.md)、[执行标准](../../PROJECT_EXECUTION_STANDARD.md)、[渲染与计算标准](../RENDERING_AND_COMPUTE_STANDARD.md)、[DOC-11 控件证据](DOC-11-content-controls.md)。
+关联：[功能清单](../UNIVER_FEATURE_PARITY.md)、[引用规则](../UNIVER_REFERENCE_RULES.md)、[执行标准](../../PROJECT_EXECUTION_STANDARD.md)、[渲染与计算标准](../RENDERING_AND_COMPUTE_STANDARD.md)、[DOC-11 控件证据](DOC-11-controls.md#doc-11-content-controls)。
 
 ## 固定来源与入口清点
 
