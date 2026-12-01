@@ -68,7 +68,7 @@ const props = withDefaults(defineProps<{
 const forwardEvent = defineEmits<{
   (event: 'update-chart', payload: { chartId: string; patch: Partial<Pick<ChartModel, 'position' | 'size'>> }): void
   (event: 'remove-chart', chartId: string): void
-  (event: 'overlay-commands', commands: DrawCommand[]): void
+  (event: 'overlay-commands', commands: DrawCommand[], frameReady?: boolean): void
   (event: 'select-chart', chartId: string | null): void
   (event: 'object-change', change: ChartObjectChange): void
   (event: 'drawing-command', id: string, input: SheetDrawingCommandInput): void
@@ -156,6 +156,7 @@ let frameRequest: number | undefined
 let pixelRatioQuery: MediaQueryList | undefined
 let mounted = false
 let contentDirty = true
+let placementDirty = false
 let pointerDirty = false
 let desiredPointer: { chartId: string; point: ChartVector } | undefined
 let desiredContentDrag: { chartId: string; pointerId: number; point: ChartVector } | undefined
@@ -202,6 +203,8 @@ const objectActions = useChartObjectActions({
 
 const sheetCharts = computed(() => (props.workbook.charts ?? []).filter(chart => chart.visible !== false && chart.sheetId === props.activeSheetId
   && (props.drawingVisible?.({ kind: 'chart', id: chart.id }) ?? true)))
+// Author changes invalidate these guards; pointer movement does not serialize the model.
+const chartSnapshots = computed(() => new Map(sheetCharts.value.map(chart => [chart.id, JSON.stringify(chart)])))
 const chartSelectable = (chart: ChartModel) => chart.selectable !== false && (props.drawingSelectable?.({ kind:'chart',id:chart.id }) ?? true)
 const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : toChartWorkbook(props.workbook))
 const { statistics, snapshots, pending, errors: computeErrors, diagnostics } = useChartStatistics({
@@ -359,7 +362,7 @@ function plotAreaHandles(item: ChartDisplay): { handle: ChartPlotAreaResizeHandl
   }) : []
 }
 
-function renderCommands(): DrawCommand[] {
+function renderCommands(reuseFrames = false): DrawCommand[] {
   const host = root.value
   commandIndexes.clear()
   if (!host || host.clientWidth <= 0 || host.clientHeight <= 0) {
@@ -379,17 +382,22 @@ function renderCommands(): DrawCommand[] {
     const computed = statistics.value[item.chart.id]
     if (!computed || !workbook) continue
     try {
-      const draft = drafts.value[item.chart.id], titleDraft = titleDrafts.value[item.chart.id], plotAreaDraft = plotAreaDrafts.value[item.chart.id]
-      let options = item.chart.options
-      if (titleDraft) options = mergeChartOptions(options, chartTitlePatch(titleDraft.value, titleDraft.kind).options)
-      if (plotAreaDraft) options = mergeChartOptions(options, { plotArea: plotAreaDraft })
-      const model = draft || titleDraft || plotAreaDraft ? { ...cloneChart(item.chart), position: { ...item.position }, size: { ...item.size }, options } : item.chart
-      const option = chartEChartsOption(workbook, model, chartTheme.value, computed)
-      const frame = chartRenderer.render(item.chart.id, option, {
+      const size = {
         width: Math.max(1, item.size.width),
         height: Math.max(1, item.size.height),
         devicePixelRatio: dpr,
-      }, chartTheme.value)
+      }
+      // Translation and affine placement reuse the raster and native hit indexes.
+      // A resize still rebuilds content, even when only the placement watcher ran.
+      let frame = reuseFrames ? chartRenderer.getImageFrame(item.chart.id, size) : undefined
+      if (!frame) {
+        const draft = drafts.value[item.chart.id], titleDraft = titleDrafts.value[item.chart.id], plotAreaDraft = plotAreaDrafts.value[item.chart.id]
+        let options = item.chart.options
+        if (titleDraft) options = mergeChartOptions(options, chartTitlePatch(titleDraft.value, titleDraft.kind).options)
+        if (plotAreaDraft) options = mergeChartOptions(options, { plotArea: plotAreaDraft })
+        const model = draft || titleDraft || plotAreaDraft ? { ...cloneChart(item.chart), position: { ...item.position }, size: { ...item.size }, options } : item.chart
+        frame = chartRenderer.render(item.chart.id, chartEChartsOption(workbook, model, chartTheme.value, computed), size, chartTheme.value)
+      }
       frames[item.chart.id] = { version: frame.sourceVersion, width: frame.source.width, height: frame.source.height }
       commandIndexes.set(item.chart.id, commands.length)
       const affine = item.drawingGeometry
@@ -408,7 +416,10 @@ function renderCommands(): DrawCommand[] {
       errorMessage = error instanceof Error ? error.message : '图表绘制失败'
     }
   }
-  renderedFrames.value = frames
+  const previousFrames = renderedFrames.value
+  if (!reuseFrames || Object.keys(previousFrames).length !== Object.keys(frames).length
+    || Object.entries(frames).some(([id, frame]) => frame.version !== previousFrames[id]?.version
+      || frame.width !== previousFrames[id]?.width || frame.height !== previousFrames[id]?.height)) renderedFrames.value = frames
   renderError.value = errorMessage
   const validFrames = new Set(Object.keys(frames))
   chartRenderer.retain(validFrames)
@@ -935,7 +946,7 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
     studio: props.studio,
     sheetId: props.activeSheetId,
     ...(props.studio && workbookId ? { modelRevision: props.studio.getWorkbookRevision(workbookId) } : {}),
-    chartSnapshot: JSON.stringify(item.chart),
+    chartSnapshot: chartSnapshots.value.get(item.chart.id)!,
     originX: point.x,
     originY: point.y,
     position: frame ? { x: GRID_HEADER_WIDTH + frame.left, y: GRID_HEADER_HEIGHT + frame.top } : { ...item.position },
@@ -957,7 +968,7 @@ function dragIsCurrent(active: DragState): boolean {
   if (active.modelRevision !== undefined && (!props.studio || !active.workbookId || !props.studio.getWorkbookModel(active.workbookId))) return false
   return props.active && active.studio === props.studio && active.workbookId === props.workbook.id && active.sheetId === props.activeSheetId
     && (active.modelRevision === undefined || !props.studio || !active.workbookId || props.studio.getWorkbookRevision(active.workbookId) === active.modelRevision)
-    && JSON.stringify(chart) === active.chartSnapshot
+    && chartSnapshots.value.get(active.chartId) === active.chartSnapshot
     && !!chart && (active.mode === 'sankey-node' || active.mode === 'legend' || active.mode === 'element' || canEditChart(chart))
 }
 
@@ -1321,8 +1332,10 @@ function queueOverlayFrame(): void {
     frameRequest = undefined
     if (!mounted) return
     const renderContent = contentDirty
+    const placeContent = placementDirty
     contentDirty = false
-    if (renderContent) contentCommands = renderCommands()
+    placementDirty = false
+    if (renderContent || placeContent) contentCommands = renderCommands(!renderContent)
     try { flushContentDrag() }
     catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败' }
     if (pointerDirty || renderContent) {
@@ -1340,7 +1353,7 @@ function queueOverlayFrame(): void {
     if (selectedElement.value && !elementEditing.busy.value && !pending.value[selectedElement.value.chartId]
       && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
     pivotAxis.reconcile()
-    emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()])
+    emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()], true)
   })
 }
 function watchPixelRatio(): void {
@@ -1365,7 +1378,8 @@ function fontsChanged(): void {
   publishOverlayCommands()
 }
 
-watch([displayCharts, titleDrafts, plotAreaDrafts, chartTheme, () => props.zoom], publishOverlayCommands, { deep: true, flush: 'post' })
+watch([sheetCharts, titleDrafts, plotAreaDrafts, chartTheme, () => props.zoom], publishOverlayCommands, { deep: true, flush: 'post' })
+watch(drafts, () => { placementDirty = true; queueOverlayFrame() }, { deep: true, flush: 'post' })
 watch(statistics, publishOverlayCommands, { flush: 'post' })
 watch([() => props.workbook, () => props.studio, () => props.zoom, chartTheme, statistics], () => {
   if (drag.value) onPointerCancel()

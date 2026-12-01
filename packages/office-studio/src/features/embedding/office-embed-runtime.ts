@@ -12,6 +12,8 @@ import { sheetClipboardObjectRange } from '../sheet-workbench/sheet-clipboard-ob
 import { resolveOfficeEmbedContext } from './office-embed-host'
 import { readOfficeEmbedResource } from './office-embed-model'
 import { normalizeOfficeResourceRef, officeResourceRefUnitType } from './office-resource-ref'
+import { officeEmbedStoredAnchor, captureOfficeEmbedModel, type OfficeEmbedSnapshotPurpose, type OfficeEmbedSnapshotCapture } from './office-embed-storage'
+import type { OfficeEmbedHostModel } from './office-embed-model'
 
 export interface OfficeLoadUnitOptions {
   unitType?: 1 | 2
@@ -64,6 +66,11 @@ export function officeEmbedRuntimeFor(studio: OfficeStudio): OfficeEmbedRuntime 
   let runtime = runtimes.get(authority)
   if (!runtime) { runtime = new OfficeEmbedRuntime(authority); runtimes.set(authority, runtime) }
   return runtime
+}
+export function captureOfficeEmbedSnapshot<T extends OfficeEmbedHostModel>(studio: OfficeStudio, model: T,
+  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>): OfficeEmbedSnapshotCapture<T> {
+  const runtime = officeEmbedRuntimeFor(studio)
+  return captureOfficeEmbedModel(studio, model, (hostId, descriptor) => runtime.snapshotChild(hostId, descriptor), purpose, selectedEmbedIds)
 }
 export function officeEmbedSourceIdentity(source: OfficeEmbedDescriptor['source']): string {
   return JSON.stringify([normalizeOfficeResourceRef(source.ref), source.unitType, source.creationConfig ?? null], (_key, value: unknown) =>
@@ -170,6 +177,17 @@ export class OfficeEmbedRuntime implements Disposable {
     if (entry && entry.fingerprint !== fingerprint) { this.release(entry); entry = undefined }
     if (!entry) {
       const controller = new AbortController()
+      // Only the built-in local provider may restore a parent-owned snapshot.
+      // Registered providers retain their own authorization and load contract.
+      const ref = normalizeOfficeResourceRef(descriptor.source.ref)
+      if (ref.file.kind === 'self' && !this.model(ref.unit.selector)
+        && this.getUnitProvider(ref)?.registrationId === 'local-runtime-resource-ref-unit-provider') {
+        const host = this.model(hostUnitId), snapshot = host && officeEmbedStoredAnchor(host, descriptor)?.snapshot
+        if (snapshot && snapshot.model.id === ref.unit.selector && (snapshot.model.kind === 'document' ? 1 : 2) === descriptor.childType) {
+          if (snapshot.model.kind === 'workbook') this.studio.createWorkbook(cloneModel(snapshot.model), false)
+          else this.studio.createDocument(cloneModel(snapshot.model), false)
+        }
+      }
       const loading = this.loadUnit(descriptor.source.ref, { signal: controller.signal, unitType: descriptor.childType,
         creationConfig: descriptor.source.creationConfig })
       const created: Materialization = { hostUnitId, embedId, fingerprint, controller, waiters: new Set(), leases: new Set(),
@@ -204,6 +222,19 @@ export class OfficeEmbedRuntime implements Disposable {
       if (entry.result) this.assertUnitReadable(this.model(entry.result.unitId)!)
       return entry.result?.unitId
     } catch { this.release(entry); return }
+  }
+  snapshotChild(hostUnitId: string, input: OfficeEmbedDescriptor): string | undefined {
+    if (!this.model(hostUnitId)) return
+    const descriptor = this.descriptor(hostUnitId, input.embedId)
+    const loaded = this.resolvedChild(hostUnitId, descriptor.embedId)
+    if (loaded) return loaded
+    const ref = normalizeOfficeResourceRef(descriptor.source.ref)
+    if (ref.file.kind !== 'self' || this.getUnitProvider(ref)?.registrationId !== 'local-runtime-resource-ref-unit-provider') return
+    const child = this.model(ref.unit.selector)
+    if (!child) return
+    if ((child.kind === 'document' ? 1 : 2) !== descriptor.childType) throw new EmbedError(EmbedErrorCode.LocalRuntimeResourceRefUnitTypeMismatch)
+    this.assertUnitReadable(child)
+    return child.id
   }
   async acquireView(hostUnitId: string, embedId: string, signal?: AbortSignal): Promise<OfficeEmbedRuntimeLease> {
     const loaded = await this.loadEmbed(hostUnitId, embedId, { signal })

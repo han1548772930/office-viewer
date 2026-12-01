@@ -1,6 +1,6 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  cloneModel,
+  captureOfficeEmbedSnapshot,
   ContentHistoryCanceledError,
   downloadOfficeBytes,
   exportOfficeModel,
@@ -44,7 +44,7 @@ export function useWorkspaceController() {
   })
   const modified = computed(() => activeModel.value.modified)
   const workbookExportPresentations = new WeakMap<WorkbookModel | DocumentModel, {
-    generation: number; userId: string; permissionGeneration: number; historyOwner: object
+    generation: number; userId: string; permissionGeneration: number; historyOwner: object; childrenCurrent(): boolean
   }>()
 
   function showNotice(type: NoticeType, message: string): void {
@@ -73,7 +73,7 @@ export function useWorkspaceController() {
     if (!model || model.id !== snapshot.model.id || !editor.history.units[id]) return false
     const revision = snapshot.kind === 'workbook' ? studio.getWorkbookRevision(id) : studio.getDocumentRevision(id)
     const presentation = workbookExportPresentations.get(snapshot.model)
-    return (!presentation || presentation.historyOwner === editor.history.units[id]
+    return (!presentation || presentation.childrenCurrent() && presentation.historyOwner === editor.history.units[id]
       && presentation.generation === studio.instanceSheetWatermarkGeneration && presentation.userId === studio.currentUserId
       && presentation.permissionGeneration === (snapshot.kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(id) : studio.getDocumentOutputPermissionGeneration(id)))
       && !!model && model.id === snapshot.model.id && revision === snapshot.modelRevision
@@ -105,9 +105,9 @@ export function useWorkspaceController() {
         options?.onProgress({ message: '正在等待最新公式结果', fileName: officeDownloadName(initial, kind) })
         await studio.waitForWorkbookFormulas(id, { signal: options?.signal })
       }
-      const author = cloneModel(assertTarget())
+      const captured = captureOfficeEmbedSnapshot(studio, assertTarget(), 'export'), author = captured.model
       const model = author.kind === 'workbook' ? studio.applyInstanceSheetWatermark(author) : author
-      workbookExportPresentations.set(model, { generation: studio.instanceSheetWatermarkGeneration, userId, permissionGeneration, historyOwner })
+      workbookExportPresentations.set(model, { generation: studio.instanceSheetWatermarkGeneration, userId, permissionGeneration, historyOwner, childrenCurrent: captured.isCurrent })
       const modelRevision = kind === 'workbook' ? studio.getWorkbookRevision(id) : studio.getDocumentRevision(id)
       return { kind, model, modelRevision, fileName: officeDownloadName(model, kind),
         savepoint: { kind, ...studio.editor.history.captureSavepoint(id) } }
@@ -122,6 +122,7 @@ export function useWorkspaceController() {
         && fileSnapshotCurrent(snapshot),
     }),
     download: (bytes, snapshot) => {
+      if (!fileSnapshotCurrent(snapshot)) throw new Error('文档或嵌入内容在写出期间已变化，请重新保存。')
       if (snapshot.kind === 'workbook') studio.assertCanExportWorkbook(snapshot.savepoint.unitId)
       else studio.assertCanExportDocument(snapshot.savepoint.unitId)
       downloadOfficeBytes(bytes, snapshot.fileName, snapshot.kind)

@@ -47,7 +47,7 @@ export function applyPublicDocumentStories(model: DocumentModel, input: UniverBo
       previous.set(story, id)
       if (linked || id === undefined) continue
       const raw = publicDocumentRecord((kind === 'headers' ? headers : footers)[id], `页眉页脚资源 ${id}`)
-      const decoded = claimPublicDocumentBody(decodeDocumentBody(raw.body, publicDocumentResources(raw, resources), { ...options, allowSections: false }), claimed)
+      const decoded = claimPublicDocumentBody(decodeDocumentBody(raw.body, publicDocumentResources(raw, resources), { ...options, allowSections: false }), claimed, model)
       decoded.content.metadata = { ...decoded.content.metadata, univerHeaderFooterSource: { version: 1, id, kind } }
       const projection = projectDocumentStoryBlocks(decoded.content)
       section[story] = projection.text; section.storyContent![story] = projection.content

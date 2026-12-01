@@ -1,12 +1,11 @@
 import { shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
-import { cloneModel } from '../../domain/serialization'
 import type { OfficeEmbeddedView } from '../collaboration/office-server-plugin'
 import { exportOfficeModel, downloadOfficeBytes, officeDownloadName } from '../../services/exportService'
 import { historyDefaultWorksheetId } from '../history/office-history-access'
 import { readOfficeEmbedResource } from './office-embed-model'
-import { officeEmbedRuntimeFor } from './office-embed-runtime'
+import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor } from './office-embed-runtime'
 
 /** A local reference has the same live model and content history as its root.
  * The disposable UI context owns only panels, inputs and navigation defaults. */
@@ -67,14 +66,14 @@ export async function saveLocalOfficeEmbedding(studio: OfficeStudio, unitId: str
   if (!model || !active()) throw new Error('嵌入来源已关闭。')
   const kind = model.kind, revision = kind === 'workbook' ? studio.getWorkbookRevision(unitId) : studio.getDocumentRevision(unitId)
   const history = studio.editor.history, savepoint = history.captureSavepoint(unitId)
-  const userId = studio.currentUserId, snapshot = cloneModel(model)
+  const userId = studio.currentUserId, captured = captureOfficeEmbedSnapshot(studio, model, 'export'), snapshot = captured.model
   const permissions = kind === 'workbook' ? studio.getWorkbookOutputPermissionGeneration(unitId) : studio.getDocumentOutputPermissionGeneration(unitId)
   const allowed = () => {
     if (kind === 'workbook') studio.assertCanExportWorkbook(unitId)
     else studio.assertCanExportDocument(unitId)
   }
   const current = () => {
-    if (studio.isDisposed || !active() || studio.currentUserId !== userId) return false
+    if (studio.isDisposed || !active() || studio.currentUserId !== userId || !captured.isCurrent()) return false
     const next = kind === 'workbook' ? studio.getWorkbookModel(unitId) : studio.getDocumentModel(unitId)
     return !!next && (kind === 'workbook' ? studio.getWorkbookRevision(unitId) : studio.getDocumentRevision(unitId)) === revision
       && history.units[unitId]?.revision === savepoint.revision && history.units[unitId]?.generation === savepoint.generation

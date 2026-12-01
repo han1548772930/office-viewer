@@ -4,6 +4,9 @@ import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockRangeEd
 import { transformDocumentCommentAnchorsForBodyRangeEdit } from '../comments/document-comment-anchors'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { applyDocumentParagraphStylePatch } from './document-settings'
+import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
+import { clearDocumentEmbeddedCarrier, documentEmbeddedTextInsertionPoint, documentEmbeddedTextSelection,
+  reconcileDocumentEmbeddedEdits } from './document-embedded-edits'
 import {
   applyRunPatch,
   compactRuns,
@@ -257,9 +260,14 @@ export function replaceDocumentRange(
     return next
   }
 
-  const start = pointAtOffset(nextBody, startOffset)
-  const end = pointAtOffset(nextBody, endOffset)
-  if (!start || !end) return next
+  const initialStart = pointAtOffset(nextBody, startOffset), initialEnd = pointAtOffset(nextBody, endOffset)
+  if (!initialStart || !initialEnd) return next
+  const selected = documentEmbeddedTextSelection(next, { anchor: initialStart, focus: initialEnd })
+  let start = selected.anchor, end = selected.focus
+  if (sameTarget(start, end) && start.offset === end.offset && text) {
+    start = documentEmbeddedTextInsertionPoint(next, start)
+    end = start
+  }
 
   const startRef = locateTarget(next, start)
   const endRef = locateTarget(next, end)
@@ -270,6 +278,11 @@ export function replaceDocumentRange(
   }
   if (!sameTarget(start, end) && hasUnaddressableBlocksBetween(startRef, endRef)) {
     throw new RangeError('A document text range cannot cross non-text blocks.')
+  }
+  if (!sameTarget(start, end) || start.offset !== end.offset) {
+    for (const block of startRef.container.slice(startRef.index, endRef.index + 1)) {
+      if (readOfficeEmbeddedDocBlock(block.metadata)) clearDocumentEmbeddedCarrier(block)
+    }
   }
   const sourceParagraphs = documentTextFieldParagraphs(next)
   const sourceStart = sourceParagraphs.find(paragraph => paragraph.block.id === (start.cellBlockId ?? start.blockId))!
@@ -282,6 +295,7 @@ export function replaceDocumentRange(
   }
   transformDocumentCommentAnchorsForBodyRangeEdit(next, sourceParagraphs, documentTextFieldParagraphs(next),
     sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, text.replace(/\r\n?/g, '\n'))
+  reconcileDocumentEmbeddedEdits(model, next)
   updateDocumentStats(next)
   next.modified = true
   return next

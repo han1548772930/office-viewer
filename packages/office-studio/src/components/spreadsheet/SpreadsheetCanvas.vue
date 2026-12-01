@@ -11,7 +11,7 @@ import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
 import { cellAddress, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, parseAddress, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout'
-import { createSpreadsheetScene, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
+import { composeSpreadsheetScene, createSpreadsheetSceneLayers, displayCell, sheetNumberFormatPreviewPatternAt } from '../../rendering/spreadsheet/scene'
 import { hitsSheetCellTextHyperlink } from '../../rendering/spreadsheet/cell-text.ts'
 import { sheetRichTextHyperlinks } from '../../features/sheet-workbench/sheet-cell-rich-text-hyperlinks.ts'
 import { canSetSheetHyperlink, readSheetHyperlinkTooltip } from '../../features/sheet-workbench/sheet-hyperlink.ts'
@@ -215,21 +215,8 @@ const slicerMenuPaneKey = ref('')
 const slicerContentId = ref('')
 const focusedSlicerItems = ref(new Map<string, number>())
 const focusedTimelinePeriods = ref(new Map<string, number>())
-const scene = computed(() => {
-  const selectionCommands: DrawCommand[] = []
-  const selected = slicerLayouts.value.find(({ id }) => id === props.selectedSlicerId)
-  if (selected && !drawingCanvas.sharedControls.value) selectionCommands.push({ kind: 'rect', ...selected.rect,
-    matrix: selected.matrix, localClip: selected.rect, drawingRef: { kind: selected.model.type, id: selected.id },
-    fill: 'transparent', stroke: token.value.colorPrimary, strokeWidth: 2 })
-  const overlays = (props.overlayCommands ?? []).flatMap(command => {
-    if (!command.drawingRef) return [command]
-    const object = props.drawingScene?.objects.find(object => object.ref.kind === command.drawingRef?.kind && object.ref.id === command.drawingRef.id)
-    if (object && !drawingVisible(object.ref, object.geometry)) return []
-    const preview = drawingCanvas.previewGeometry.value.get(`${command.drawingRef.kind}:${command.drawingRef.id}`)
-    return command.kind === 'image' && command.drawingRef.kind === 'chart' && preview ? [{ ...command, x: 0, y: 0,
-      width: preview.width, height: preview.height, matrix: { ...preview.matrix, e: preview.matrix.e + GRID_HEADER_WIDTH, f: preview.matrix.f + GRID_HEADER_HEIGHT } }] : [command]
-  })
-  const result = createSpreadsheetScene(geometry.value, viewport.value, {
+const sceneLayers = computed(() => {
+  const result = createSpreadsheetSceneLayers(geometry.value, viewport.value, {
     region: region.value, activeCell: props.selectedKey, editing: !props.readOnly && Boolean(props.editingKey), selectedCells: props.selectedRange,
     selectedRanges: props.selectedRanges, fillPreviewRange: fillPreview.value,
     formatPainterSource: props.formatPainter?.sourceSheetId === props.sheet.id ? props.formatPainter.sourceRange : undefined,
@@ -253,13 +240,9 @@ const scene = computed(() => {
     canViewPresenceRange: range => canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
       && canViewProtectedRanges(props.sheet, [range], props.currentUserId ?? 'local-user'),
     formatPainterColor: token.value.colorPrimary, suppressFillHandle: Boolean(props.readOnly || props.formatPainter || props.selectedImageId || props.selectedDrawingRefs?.length),
-    searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview, drawingOrder: drawingOrder.value,
+    searchMatchAt: props.searchMatchAt, numberFormatPreview: props.numberFormatPreview,
     sparklineContext: { sheets: props.sparklineSheets, metadata: props.sparklineMetadata, canReadSource: (sheet, range) =>
       canViewWorksheetProtection(sheet, props.currentUserId ?? 'local-user') && canViewProtectedRanges(sheet, [range], props.currentUserId ?? 'local-user') },
-    overlayCommands: [...overlays, ...shapeCanvas.commands.value, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
-      drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)), { controlUI: 'antd', theme: slicerTheme.value,
-      styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
-      focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
     crosshairHighlight: props.crosshairHighlight, ...imageCanvas.sceneOptions.value, ...watermarkCanvas.sceneOptions.value,
   })
   if (props.printPages?.length) {
@@ -267,6 +250,29 @@ const scene = computed(() => {
     const watermark = watermarkCanvas.sceneOptions.value.watermarkImageSource
     result.commands.splice(watermark ? result.commands.length - 1 : result.commands.length, 0, ...grid)
   }
+  return result
+})
+const scene = computed(() => {
+  const selectionCommands: DrawCommand[] = []
+  const selected = slicerLayouts.value.find(({ id }) => id === props.selectedSlicerId)
+  if (selected && !drawingCanvas.sharedControls.value) selectionCommands.push({ kind: 'rect', ...selected.rect,
+    matrix: selected.matrix, localClip: selected.rect, drawingRef: { kind: selected.model.type, id: selected.id },
+    fill: 'transparent', stroke: token.value.colorPrimary, strokeWidth: 2 })
+  const overlays = (props.overlayCommands ?? []).flatMap(command => {
+    if (!command.drawingRef) return [command]
+    const object = props.drawingScene?.objects.find(object => object.ref.kind === command.drawingRef?.kind && object.ref.id === command.drawingRef.id)
+    if (object && !drawingVisible(object.ref, object.geometry)) return []
+    const preview = drawingCanvas.previewGeometry.value.get(`${command.drawingRef.kind}:${command.drawingRef.id}`)
+    return command.kind === 'image' && command.drawingRef.kind === 'chart' && preview ? [{ ...command, x: 0, y: 0,
+      width: preview.width, height: preview.height, matrix: { ...preview.matrix, e: preview.matrix.e + GRID_HEADER_WIDTH, f: preview.matrix.f + GRID_HEADER_HEIGHT } }] : [command]
+  })
+  const result = composeSpreadsheetScene(sceneLayers.value, geometry.value, viewport.value, {
+    drawingOrder: drawingOrder.value, imageCommands: imageCanvas.sceneOptions.value.imageCommands,
+    overlayCommands: [...overlays, ...shapeCanvas.commands.value, ...slicerObjectDrawCommands(slicerLayouts.value.filter(layout =>
+      drawingVisible({ kind: layout.model.type, id: layout.id }, layout.geometry)), { controlUI: 'antd', theme: slicerTheme.value,
+      styleProfiles: slicerStyleProfiles.value, selectedSlicerId: props.selectedSlicerId, multiSelect: multiSelect.value,
+      focusedItems: focusedSlicerItems.value, focusedPeriods: focusedTimelinePeriods.value }), ...selectionCommands],
+  })
   result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
   const drag = headerDrag.value
   result.commands.push(...sheetHeaderDragCommands(geometry.value, viewport.value, drag?.moved ? {
@@ -875,6 +881,10 @@ const multiSelect = ref(new Set<string>())
 let lastPointer: { x: number; y: number } | undefined
 let swappingEditor = false, editorHasPendingFocus = false, editorFocusRequest = 0, editorSwapRequest = 0
 function queueRender() { if (active && !disposed && !frame) frame = requestAnimationFrame(draw) }
+function renderOverlayFrame(): void {
+  if (frame) cancelAnimationFrame(frame)
+  draw()
+}
 function draw() {
   frame = 0
   if (disposed || !active || !surface) return
@@ -2207,7 +2217,7 @@ function beginEmbeddingHostGesture(event: PointerEvent): void {
 }
 defineSlots<{ overlay(props: { geometry: SpreadsheetGeometry; viewport: GridViewport; scrollHost: typeof scrollEmbeddedHost;
   cancelGesture: typeof clearPointerGesture; focusGrid: typeof focus; hostPointer: typeof beginEmbeddingHostGesture }): unknown }>()
-defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, getBackend: () => surface?.backend,
+defineExpose({ focusEditor, insertEditorText, ensureVisible, focus, featureSearchContext, getScreenshot, renderOverlayFrame, getBackend: () => surface?.backend,
   operateImageCrop: (...args: Parameters<typeof imageCanvas.operateImageCrop>) => props.readOnly
     ? { handled: true } : imageCanvas.operateImageCrop(...args),
   routeDrawingEvent, isShapeTextEditing:()=>!props.readOnly && !!smartArtCanvas.textEdit.value })

@@ -218,8 +218,9 @@ export class EChartsCanvasRenderer {
   getPivotAxisTargets(chartId: string): PivotChartCanvasAxisTarget[] { return this.charts.get(chartId)?.pivotAxis?.list() ?? [] }
 
   /** Borrowed surface: copy synchronously before any await, resize or disposal. */
-  getImageFrame(chartId: string): EChartsCanvasFrame | undefined {
+  getImageFrame(chartId: string, size?: EChartsCanvasSize): EChartsCanvasFrame | undefined {
     const entry = this.charts.get(chartId)
+    if (size && (!entry?.signature || entry.width !== size.width || entry.height !== size.height || entry.devicePixelRatio !== size.devicePixelRatio)) return undefined
     return entry ? { source: entry.canvas, sourceVersion: entry.sourceVersion } : undefined
   }
 

@@ -1,4 +1,5 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
+import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
 import {
   blockAtPoint, clampPoint, collapsedSelection, createParagraph, findDocumentBlockContainer, runText, setTargetRuns,
   sliceRuns, textTargets, type DocumentPoint, type DocumentSelection,
@@ -34,6 +35,19 @@ export function insertDocumentBlocksAtPoint(model: DocumentModel, requested: Doc
   assertDocumentTextSelectionEditable(model, selection)
   const block = blockAtPoint(model, point), container = block && findDocumentBlockContainer(model, block.id)
   if (!block || !container) throw new RangeError('插入块的目标段落已不存在')
+  if (readOfficeEmbeddedDocBlock(block.metadata)) {
+    if (movingBlock) {
+      const source = findDocumentBlockContainer(model, movingBlock.id)
+      if (!source || movingBlock.id === block.id) throw new RangeError('移动块的源位置无效')
+      source.splice(source.indexOf(movingBlock), 1)
+      if (!documentTextFieldParagraphs({ blocks: source }).length) source.push(createParagraph())
+    }
+    const tail = createParagraph()
+    container.splice(container.indexOf(block) + (point.offset > 0 ? 1 : 0), 0, ...blocks, tail)
+    const target = point.row === undefined ? { blockId: tail.id, offset: 0, pageAffinity: point.pageAffinity }
+      : { ...point, cellBlockId: tail.id, offset: 0 }
+    return { selection: collapsedSelection(target), transformedFieldIds: new Set() }
+  }
   const oldText = runText(block.runs), tail = createParagraph()
   tail.style = { ...block.style }
   tail.runs = sliceRuns(block.runs, point.offset)

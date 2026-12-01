@@ -4,7 +4,7 @@ import { FEmbedHostSurface, UniverInstanceType, EmbedError, EmbedErrorCode, type
 import { OFFICE_EMBED_COMMANDS, officeEmbedDescriptor } from '../features/embedding/office-embed-commands'
 import { readOfficeEmbedResource } from '../features/embedding/office-embed-model'
 import { writeOfficeEmbedPublicResources, writeOfficeEmbedPublicWorkbookTabs } from '../features/embedding/office-embed-public'
-import { officeEmbedRuntimeFor, type OfficeLoadUnitOptions } from '../features/embedding/office-embed-runtime'
+import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor, type OfficeLoadUnitOptions } from '../features/embedding/office-embed-runtime'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model'
 import type { ApiRange } from './events'
 import { getPivotGroupedFieldItems } from '../features/pivot/services/pivot-engine'
@@ -636,14 +636,14 @@ export class FWorkbook {
   }
   save(): WorkbookModel {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const snapshot = this.api.applyInstanceSheetWatermark(cloneModel(this.model()))
+    const snapshot = this.api.applyInstanceSheetWatermark(captureOfficeEmbedSnapshot(this.api, this.model()).model)
     snapshot.modified = false
     this.api.markSaved('workbook', this.id)
     return snapshot
   }
   getSnapshot(): UniverWorkbookData {
     for (const sheet of this.model().sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
-    const workbook = this.model(), snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook,
+    const workbook = captureOfficeEmbedSnapshot(this.api, this.model()).model, snapshot = this.api.applyInstanceSheetWatermark(workbookWithPublicSheetImages(workbook,
       { encodeDocument: document => documentToPublicSnapshot(document, 0) }))
     for (const sheet of workbook.sheets) assertSparklineReadPermission(sheet, readSparklineGroups(sheet).flatMap(group => group.targetRanges), this.api.currentUserId)
     for (const sheet of workbook.sheets) new FWorksheet(this.api, this.id, sheet.id).getDimensionOutlines()
@@ -3252,7 +3252,7 @@ export class FDocument {
     const model = this.model()
     assertDocumentSnapshotViewPermission(model, this.getCurrentUserId())
     for (const shape of model.shapes ?? []) assertDocumentPermission(model.permissionRules ?? [], { documentId: this.id, userId: this.getCurrentUserId() }, 'view', documentShapePermissionTargets(model, shape.id))
-    return documentToPublicSnapshot(model, this.getModelRevision())
+    return documentToPublicSnapshot(captureOfficeEmbedSnapshot(this.api, model).model, this.getModelRevision())
   }
   save(): UniverDocumentData {
     const snapshot = this.getSnapshot()
@@ -3262,7 +3262,7 @@ export class FDocument {
   /** Project model snapshot for internal persistence and native Office writing. */
   saveModel(): DocumentModel {
     assertDocumentSnapshotViewPermission(this.model(), this.getCurrentUserId())
-    const snapshot = saveDocumentSnapshot(this.model())
+    const snapshot = saveDocumentSnapshot(captureOfficeEmbedSnapshot(this.api, this.model()).model)
     this.api.markSaved('document', this.id)
     return snapshot
   }

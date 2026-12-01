@@ -15,6 +15,7 @@ import { defaultDocumentNoteDecoration } from '../notes/document-note-decoration
 import { documentEffectiveSectionSetup } from './document-settings'
 import { documentHostContentGeometry } from './document-content-geometry'
 import { documentDrawingStateForHost, mergeDocumentDrawingHostState } from '../shapes/document-drawing-state'
+import { mergeDocumentEmbeddedHostCopies } from './document-embedded-copy'
 
 export interface DocumentBlockHostView {
   host: DocumentAuxiliaryBlockHost
@@ -220,6 +221,7 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   if (drawingState) model.drawingState = drawingState
   if(model.charts!==undefined||scoped.charts?.length)model.charts=[...(model.charts??[]).filter(chart=>!sameDocumentBlockHost(chart.placement.host,previous.sourceHost)),...(scoped.charts??[])]
   mergeDocumentBookmarkHostModel(model, scoped, previous.sourceHost)
+  mergeDocumentEmbeddedHostCopies(model, scoped)
 }
 
 export function cloneDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {

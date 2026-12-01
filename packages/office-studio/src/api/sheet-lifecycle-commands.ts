@@ -2,7 +2,8 @@ import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
 import { pruneChartImageResources } from '../features/charts/chart-image-resources.ts'
-import { COPY_WORKSHEET_COMMAND, planWorksheetCopy, type CopyWorksheetCommandInput } from '../features/sheet-workbench/sheet-worksheet-copy.ts'
+import { COPY_WORKSHEET_COMMAND, planWorksheetCopy, worksheetCopyEmbeddingIds, type CopyWorksheetCommandInput } from '../features/sheet-workbench/sheet-worksheet-copy.ts'
+import { captureOfficeEmbedSnapshot } from '../features/embedding/office-embed-runtime'
 import { WORKSHEET_LIFECYCLE_COMMANDS, planWorksheetLifecycle, type WorksheetLifecycleCommandInput } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 
 export function copyWorksheetCommandInput(params: unknown): CopyWorksheetCommandInput {
@@ -41,11 +42,15 @@ export function registerSheetLifecycleCommands(api: OfficeStudio): Disposable {
     if (input.host && (api.editor.state.activeKind !== 'workbook' || api.activeWorkbookId !== input.host.unitId
       || unitId !== input.host.unitId || workbook.activeSheetId !== input.host.sheetId)) return false
     api.assertCanViewWorksheet(unitId, sheetId)
+    api.assertCanCopyContent(unitId)
     const revision = api.getWorkbookRevision(unitId), history = api.editor.history.captureSavepoint(unitId)
     if (input.expectedRevision !== undefined && input.expectedRevision !== revision
       || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== history.generation) throw new Error('工作簿已更改，请重新复制。')
-    const plan = planWorksheetCopy(workbook, sheetId, { userId: api.currentUserId,
+    const embedIds = worksheetCopyEmbeddingIds(workbook, sheetId)
+    const capture = embedIds.length ? captureOfficeEmbedSnapshot(api, workbook, 'copy', new Set(embedIds)) : undefined
+    const plan = planWorksheetCopy(capture?.model ?? workbook, sheetId, { userId: api.currentUserId,
       targetSheetId: input.targetSheetId, targetSheetName: input.targetSheetName })
+    if (capture && !capture.isCurrent()) throw new Error('复制期间嵌入内容或权限已变化。')
     return api.commitWorkbook(unitId, '复制工作表', model => Object.assign(model, plan.workbook), {
       expectedRevision: revision, expectedHistoryGeneration: history.generation,
       prepareView: model => { toExcelWorkbookView(model) },

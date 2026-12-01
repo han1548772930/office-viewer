@@ -22,6 +22,7 @@ import type { DocumentNoteInsertOptions, DocumentNoteKind, DocumentNotePatch } f
 import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
 import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
 import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
+import { documentEmbeddedTextInsertionPoint, reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
 
 export function documentSupportsNotes(model: DocumentModel): boolean {
   const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -68,6 +69,7 @@ function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel
   if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
   reconcileDocumentDrawingOwners(model, candidate)
+  reconcileDocumentEmbeddedEdits(model, candidate)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)
   return result
@@ -114,7 +116,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
   assertDocumentNoteInsertion(model, selection)
   return atomicNoteEdit(model, candidate => {
     // Upstream inserts at the logical end of a nonempty selection without replacing it.
-    const point = orderedSelection(candidate, selection).end, block = blockAtPoint(candidate, point)!
+    const point = documentEmbeddedTextInsertionPoint(candidate, orderedSelection(candidate, selection).end), block = blockAtPoint(candidate, point)!
     const id = noteId ?? documentId(kind)
     if (typeof id !== 'string' || !id.trim() || id.length > 4096 || Object.hasOwn(kind === 'footnote' ? candidate.footnotes ?? {} : candidate.endnotes ?? {}, id)) throw new RangeError('注释标识为空、重复或超过预算。')
     const prepared = prepareDocumentNoteContentWithControls(candidate, kind, id, properties.content, properties.text ?? '', true, properties.contentControls)

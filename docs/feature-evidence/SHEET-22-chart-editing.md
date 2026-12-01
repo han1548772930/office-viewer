@@ -955,3 +955,14 @@ P19 的专属 mark 缺口是该历史批次的状态，本批只更新下述 4 �
 - [chart-word-cloud-settings.browser.test.js](../../packages/office-studio/tests/chart-word-cloud-settings.browser.test.js)：草稿计划覆盖真实 antdv-next Upload、真实 Canvas PNG/bitmap 解码、关闭/替换取消、统一主题和输入焦点。文件仅写入，没有启动测试或浏览器。
 - 全部草稿未运行。仍缺真实 Worker/Rust 结果对照、上游运行/商业遮罩效果、完整侧栏入口清点、跨宿主 Docs 图表资源适配、ACL/协作/共享/异步取消全场景，以及 XLSX/DOCX/native Office 保存重开与视觉样本；不将 JSON 保留称为原生 Office 渲染等价。
 - Sheets / Docs / Pro 完整工作台范围持续有效；后端后置、未验收项和本轮局部前端工作均不构成最终范围缩减。
+
+<a id="chart-drag-retained-frame-2026-12-01"></a>
+
+## 2026-12-01 图表拖动高频路径
+
+- 用户反馈插入后的图表拖动不跟手。静态追踪发现：位置草稿触发所有图表 option 生成、renderer signature 序列化；浮层输出又使工作表重新枚举稀疏单元格、计算格式和文本布局。图表与工作表分别排入 RAF，额外等待一次浏览器帧。
+- 固定版来源：`E:/rust_test/univer/packages/drawing-ui/src/controllers/drawing-update.controller.ts` 的位置更新分支使用 `object.transformByState({ left, top })`（298、431 行附近），保留已有绘图对象。本项目沿用位置与内容分离的行为，用已有 ECharts 栅格和统一 Canvas 场景实现，没有引入另一套 DOM 图表层。
+- [ChartOverlay.vue](../../packages/office-studio/src/components/ChartOverlay.vue) 分开作者内容与位置草稿失效。平移复用画面、版本及命中索引；尺寸变化仍重绘。作者指纹按响应式模型缓存，避免每个 pointermove 序列化完整 chart。数据、主题、DPR、缩放及字体变化仍走内容失效；切换宿主、权限、取消和 pointerup 的单次命令提交保持原有检查。
+- [scene.ts](../../packages/office-studio/src/rendering/spreadsheet/scene.ts) 提供保留单元格场景和组合绘图层两个阶段；[SpreadsheetCanvas.vue](../../packages/office-studio/src/components/spreadsheet/SpreadsheetCanvas.vue) 缓存前者。绘图层继续遵循四个冻结分区、共同 z-order、presence、行列头及水印顺序。[ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 接收已在 RAF 内合并的输出后，经 Vue nextTick 直接刷新主画布，并取消重复排帧。
+- 回归草稿补入现有 [chart-overlay-scene.contract.test.js](../../packages/office-studio/tests/rendering/chart-overlay-scene.contract.test.js)、[echarts-renderer.browser.test.js](../../packages/office-studio/tests/echarts-renderer.browser.test.js)、[sheet-drawing-workbench.browser.test.js](../../packages/office-studio/tests/sheet-drawing-workbench.browser.test.js)：位置更新不重扫单元格、冻结分区和层级、缓存尺寸/DPR/失效边界、主画布同帧呈现、拖动期间不产生历史、提交一次及撤销重做/取消。
+- 已执行仅语法、Vue 模板/样式解析、相对引用与 diff 空白检查；未执行测试、类型检查、构建或浏览器。真实帧延迟、长任务、内存和同数据集前后性能比较仍未验收，不能据代码路径变化宣称拖动性能已达标。统一验证需覆盖多图表/大稀疏表、Canvas2D/WebGPU、缩放、冻结、尺寸拖动、切换宿主和权限撤销。

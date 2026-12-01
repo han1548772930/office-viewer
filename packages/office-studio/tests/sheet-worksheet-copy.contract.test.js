@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook, defaultCellStyle } from '../src/domain/model.ts'
-import { createWorksheetCopyName, planWorksheetCopy, remapWorksheetCopyFormula } from '../src/features/sheet-workbench/sheet-worksheet-copy.ts'
+import { createWorksheetCopyName, planWorksheetCopy, remapWorksheetCopyFormula, worksheetCopyEmbeddingIds } from '../src/features/sheet-workbench/sheet-worksheet-copy.ts'
 import { copyWorksheetCommandInput } from '../src/api/sheet-lifecycle-commands.ts'
+import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
+import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB } from '../src/domain/office-embedded-anchor.ts'
+import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
+import { createSheetShape } from '../src/features/sheet-shapes/sheet-shape-authoring.ts'
 
 function fixture() {
   const workbook = createBlankWorkbook()
@@ -103,4 +107,67 @@ test('copy command accepts fixed subUnitId and rejects conflicting or stale para
   for (const input of [null, [], { sheetId: 's', subUnitId: 'x' }, { expectedRevision: -1 }, { expectedHistoryGeneration: 0 }, { host: { unitId: 'u' } }]) {
     assert.throws(() => copyWorksheetCommandInput(input))
   }
+})
+
+function embeddedWorksheet(surface = FEmbedHostSurface.SheetFloating) {
+  const workbook = createBlankWorkbook(); workbook.id = 'embedded-copy-host'
+  const sheet = workbook.sheets[0], child = JSON.parse(JSON.stringify(createBlankWorkbook()))
+  child.id = 'embedded-child'; child.sheets[0].cells['0:0'] = { id: '0:0', row: 0, col: 0, value: 'pinned', formula: null,
+    display: 'pinned', style: defaultCellStyle() }
+  const source = { ref: { file: { kind: 'uri', uri: 'fixture://original-author' }, unit: { type: 'sheet', selector: 'original-child' } },
+    unitType: 2, creationConfig: { locale: 'zh-CN' } }
+  const anchor = { version: 1, embeddingId: 'original-embed', childId: child.id, parentUnitId: workbook.id,
+    source, snapshot: { revision: 7, model: child }, interaction: 'readonly', displayTarget: { subUnitId: child.sheets[0].id },
+    sourceMeta: { verticalWheelMode: 'host' } }
+  const key = surface === FEmbedHostSurface.SheetTab ? OFFICE_EMBEDDED_SHEET_TAB : OFFICE_EMBEDDED_SHEET_DRAWING
+  const shape = createSheetShape(sheet.id, { id: 'original-carrier', preset: 'rect', width: 120, height: 80 })
+  const owner = surface === FEmbedHostSurface.SheetTab ? sheet : shape
+  owner.metadata = { [key]: anchor, officeEmbedHostContext: { subUnitId: sheet.id, runtimeMountMode: 'stage2' }, untouched: { keep: true } }
+  if (surface === FEmbedHostSurface.SheetFloating) sheet.shapes = [shape]
+  writeOfficeEmbedResource(workbook, { version: 1, embeds: { 'original-embed': { embedId: 'original-embed', hostUnitId: workbook.id,
+    hostType: 2, entry: surface, hostAnchorId: owner.id, source, childType: 2, childUnitId: 'runtime-session-child', lifecycle: 'active',
+    mode: anchor.interaction, displayTarget: anchor.displayTarget, sourceMeta: anchor.sourceMeta, createdAt: 10, updatedAt: 20 } } })
+  return { workbook, sheet, child, owner, key, anchor }
+}
+
+test.each([FEmbedHostSurface.SheetFloating, FEmbedHostSurface.SheetTab])('worksheet copy remaps %s carriers and keeps the authored source', surface => {
+  const { workbook, sheet, owner, key, anchor } = embeddedWorksheet(surface), before = structuredClone(workbook)
+  const next = planWorksheetCopy(workbook, sheet.id, { userId: 'owner', targetSheetId: 'copied-embed-sheet' }).workbook
+  assert.deepEqual(worksheetCopyEmbeddingIds(workbook, sheet.id), ['original-embed'])
+  const copiedSheet = next.sheets[1], copiedOwner = surface === FEmbedHostSurface.SheetTab ? copiedSheet : copiedSheet.shapes[0]
+  const copiedAnchor = copiedOwner.metadata[key], resource = readOfficeEmbedResource(next), descriptor = resource.embeds[copiedAnchor.embeddingId]
+  assert.deepEqual(workbook, before)
+  assert.notEqual(copiedOwner.id, owner.id); assert.notEqual(copiedAnchor.embeddingId, anchor.embeddingId)
+  assert.equal(copiedAnchor.parentUnitId, workbook.id); assert.equal(copiedOwner.metadata.officeEmbedHostContext.subUnitId, copiedSheet.id)
+  assert.deepEqual(copiedAnchor.source, anchor.source); assert.deepEqual(copiedAnchor.snapshot, anchor.snapshot)
+  assert.deepEqual(copiedAnchor.displayTarget, anchor.displayTarget); assert.equal(copiedAnchor.interaction, 'readonly')
+  assert.equal(descriptor.hostAnchorId, copiedOwner.id); assert.equal(descriptor.entry, surface)
+  assert.deepEqual(descriptor.source, anchor.source); assert.equal(descriptor.childUnitId, undefined)
+  assert.equal(descriptor.createdAt, undefined); assert.equal(descriptor.updatedAt, undefined)
+  assert.equal(Object.keys(resource.embeds).length, 2)
+  copiedAnchor.snapshot.model.sheets[0].cells['0:0'].value = 'copy-only'
+  copiedOwner.metadata.untouched.keep = false
+  assert.equal(owner.metadata[key].snapshot.model.sheets[0].cells['0:0'].value, 'pinned')
+  assert.equal(owner.metadata.untouched.keep, true)
+})
+
+test('worksheet copy detaches a pinned embedding without inventing a service relationship', () => {
+  const { workbook, sheet, owner, key } = embeddedWorksheet()
+  delete owner.metadata[key].source; delete workbook.metadata.officeEmbedResource
+  const next = planWorksheetCopy(workbook, sheet.id, { userId: 'owner' }).workbook
+  const anchor = next.sheets[1].shapes[0].metadata[key]
+  assert.notEqual(anchor.embeddingId, owner.metadata[key].embeddingId)
+  assert.deepEqual(anchor.snapshot, owner.metadata[key].snapshot)
+  assert.deepEqual(Object.keys(readOfficeEmbedResource(next).embeds), [])
+})
+
+test.each(['server-only', 'soft-deleted', 'wrong-anchor'])('worksheet copy rejects %s embeddings atomically', failure => {
+  const { workbook, sheet, owner, key } = embeddedWorksheet()
+  if (failure === 'server-only') {
+    delete owner.metadata[key].source; delete owner.metadata[key].snapshot; delete workbook.metadata.officeEmbedResource
+  } else if (failure === 'soft-deleted') workbook.metadata.officeEmbedResource.embeds['original-embed'].lifecycle = 'soft-deleted'
+  else workbook.metadata.officeEmbedResource.embeds['original-embed'].hostAnchorId = 'missing-carrier'
+  const before = structuredClone(workbook)
+  assert.throws(() => planWorksheetCopy(workbook, sheet.id, { userId: 'owner' }))
+  assert.deepEqual(workbook, before)
 })

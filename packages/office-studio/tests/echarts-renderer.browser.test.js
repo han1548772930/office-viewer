@@ -106,6 +106,25 @@ afterAll(async () => {
   await server?.close()
 })
 
+test('retained chart frames require matching local size and DPR, and explicit invalidation rejects reuse', async () => {
+  const result = await page.evaluate(() => {
+    const { renderer, size, model, chartEChartsOption } = window.rendererFixture
+    const { workbook, chart } = model('line'), option = chartEChartsOption(workbook, chart)
+    const initial = renderer.render(chart.id, option, size), retained = renderer.getImageFrame(chart.id, size)
+    const matches = retained.source === initial.source && retained.sourceVersion === initial.sourceVersion
+    const mismatches = [renderer.getImageFrame(chart.id, { ...size, width: size.width + 1 }),
+      renderer.getImageFrame(chart.id, { ...size, height: size.height + 1 }),
+      renderer.getImageFrame(chart.id, { ...size, devicePixelRatio: 2 })].every(frame => frame === undefined)
+    renderer.invalidate()
+    const invalidated = renderer.getImageFrame(chart.id, size) === undefined
+    const refreshed = renderer.render(chart.id, option, size)
+    const fresh = renderer.getImageFrame(chart.id, size)?.sourceVersion === refreshed.sourceVersion && refreshed.sourceVersion > initial.sourceVersion
+    renderer.retain(new Set())
+    return { matches, mismatches, invalidated, fresh, removed: renderer.getImageFrame(chart.id, size) === undefined }
+  })
+  assert.deepEqual(result, { matches: true, mismatches: true, invalidated: true, fresh: true, removed: true })
+})
+
 // P14 real-pixel draft for the unified verification phase; it has not run in this implementation phase.
 test('pattern foreground and background paint real pixels for Scatter, Heatmap, Boxplot, Area and Pie, and null restores solid fills', async () => {
   const results = await page.evaluate(() => {

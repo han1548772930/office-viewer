@@ -30,6 +30,9 @@ import { sheetImagePng } from './sheet-image-fixture.js'
 // Draft fixture: real Workbench/Pinia/Ant/Canvas/ECharts/native commands. It has not been opened in a browser.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
 const renderers = new Map(), commands = [], notices = [], originalRender = EChartsCanvasRenderer.prototype.render
+const chartRenderCalls = new Map()
+let canvasPaints = 0
+document.addEventListener('office-canvas-rendered', () => { canvasPaints++ })
 let app, stopView
 const json = value => JSON.parse(JSON.stringify(value))
 const studio = () => slot.value, facade = () => FOffice.newAPI(studio()), book = () => facade().getActiveWorkbook(), sheet = () => book().getActiveSheet()
@@ -38,6 +41,7 @@ const selected = () => getSheetDrawingSelection(studio(), book().getId(), model(
 const refs = (kind, id) => ({ kind, id })
 async function settled() { await nextTick(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); await nextTick() }
 EChartsCanvasRenderer.prototype.render = function(id, option, size, colors) {
+  chartRenderCalls.set(id, (chartRenderCalls.get(id) ?? 0) + 1)
   const result = originalRender.call(this, id, option, size, colors); renderers.set(id, this); return result
 }
 function seed({ readonly = false, withSlicers = false, affine = true, scrollable = true } = {}) {
@@ -68,11 +72,15 @@ function state() {
   return { model: json({ ...value, modified: false }), selection: json(selected()), scene: json(scene()), order: json(drawingPaintOrder(scene())),
     controls: json(slicerDrawingControls(value)), userId: studio().currentUserId,
     revision: studio().getWorkbookRevision(value.id), history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0,
-      dirty: studio().editor.history.isDirty(value.id) }, commands: json(commands), notices: json(notices) }
+      dirty: studio().editor.history.isDirty(value.id) }, commands: json(commands), notices: json(notices),
+    paint: { canvas: canvasPaints, charts: Object.fromEntries([...renderers].map(([id, renderer]) => [id, {
+      renders: chartRenderCalls.get(id) ?? 0, version: renderer.getImageFrame(id)?.sourceVersion,
+    }])) } }
 }
 async function release() { app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled() }
 async function mount(options = {}) {
   await release(); commands.length = notices.length = 0; renderers.clear(); dark.value = false; variant.value = 'classic'; display.value = { chrome: 'full', zoom: 100 }
+  chartRenderCalls.clear(); canvasPaints = 0
   slot.value = new OfficeStudio({ workbook: options.model ?? seed(options), currentUserId: options.currentUserId }); view.value = toExcelWorkbookView(model())
   stopView = watch(() => slot.value?.editor.workbook.model, value => { if (value) view.value = toExcelWorkbookView(value) }, { flush: 'sync' })
   studio().events.addEvent('CommandExecuted', event => commands.push({ id: event.id, params: json(event.params ?? {}) }))
@@ -155,6 +163,12 @@ const drawingFixture = { mount, state, point, authorPoint, slicerControlPoint,
   async freeze(rows, columns) { sheet().setFreeze({ rows, columns }); await settled(); return state() },
   async switchSheet(id) { book().setActiveSheet(id); await settled(); return state() },
   async zoom(value) { display.value = { ...display.value, zoom: value }; await settled(); return state() },
+  async previewChartMove(point, pointerId) {
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId, clientX: point.x, clientY: point.y, buttons: 1 }))
+    await nextTick()
+    // This callback follows ChartOverlay's queued callback in the same browser frame.
+    return new Promise(resolve => requestAnimationFrame(() => resolve(state())))
+  },
   async appearance(value, layout) { dark.value = value; variant.value = layout; await settled(); return state() },
   async scroll(left, top) { const scroller = document.querySelector('.canvas-scroll'); scroller.scrollLeft = left; scroller.scrollTop = top; await settled(); return state() },
   async overlapImage() { studio().commitWorkbook(book().getId(), 'fixture overlap', value => {

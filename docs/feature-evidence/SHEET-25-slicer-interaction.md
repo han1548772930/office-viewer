@@ -138,7 +138,7 @@ fresh Worker 不是保证磁盘冷启动。JS heap 和 admission estimate 不是
 - 计算新增：`compute/slicer-member-{protocol,tasks,results}.ts`、`compute/slicer-member.worker.ts`；修改 `compute/{protocol,tasks,guards,compute.worker,wasm.worker,index}.ts`。
 - feature 新增：`features/slicer/slicer-member-{order,input,transport}.ts`；修改 `slicer-member-query.ts`、`slicer-cache-options.ts`。
 - 平台/Rust：`platform/wasm/task-protocol.ts`、`office-wasm-bridge/src/control.rs`、`office-compute/src/lib.rs`，新增 `src/slicer.rs`、`src/slicer_wasm.rs`、`src/slicer/tests.rs`、`tests/wasm_slicer.rs`。
-- 前端新增：`tests/slicer-member-compute.contract.test.js`、`tests/slicer-member-worker.browser.test.js`、`tests/fixtures/slicer-member-{compute-fixture,worker-data,worker-runtime}.mjs`、`tests/fixtures/slicer-member-worker.html`；修改 `slicer-member-query.contract.test.js`、`slicer-cache-options.contract.test.js`、`wasm-protocol-v2.contract.test.js`。
+- 前端新增：`tests/slicer-member-compute.contract.test.js`、`tests/slicer-member-worker.browser.test.js`、`tests/fixtures/slicer-member-{compute-fixture,worker-data,worker-runtime}.js`、`tests/fixtures/slicer-member-worker.html`；修改 `slicer-member-query.contract.test.js`、`slicer-cache-options.contract.test.js`、`wasm-protocol-v2.contract.test.js`。
 - 基准新增：`tests/benchmarks/slicer-member-benchmark.{html,mjs}`、`scripts/benchmarks/slicer-member-benchmark.mjs`；证据新增本文件，并补录 `SHEET-25-slicer-connectivity.md#sheet-25-slicer-cache-options`。
 
 仍需统一类型/前端/Rust/binding/浏览器验证、重建产物，以及同一数据集真实大样本测量；在此之前保持未验收。Table/Pivot availability、native/retained selection 编译与源模型读取仍在主线程，Pivot 的既有 availability 可能同步重扫多个报告；没有将这些工作宣称为 WASM 化。旧 synchronous member helper 的其他消费者也需由 Root 完成核对。

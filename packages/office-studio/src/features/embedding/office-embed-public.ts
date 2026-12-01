@@ -1,7 +1,7 @@
 import type { WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
 import { FEmbedHostSurface, OFFICE_EMBED_PUBLIC_RESOURCE, type OfficeEmbedDescriptor } from '../../domain/office-embed'
-import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, OFFICE_EMBEDDED_SHEET_DRAWING } from '../../domain/office-embedded-anchor'
+import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_TAB, OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { readOfficeEmbedResource, publicOfficeEmbedResource } from './office-embed-model'
 import { normalizeOfficeResourceRef } from './office-resource-ref'
 import type { OfficeEmbedHostModel } from './office-embed-model'
@@ -10,11 +10,16 @@ export const OFFICE_EMBED_PUBLIC_SHEET_TAB = 'UNIVER_EMBED_SHEETS_TAB'
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
-function anchor(descriptor: OfficeEmbedDescriptor) {
+function anchor(descriptor: OfficeEmbedDescriptor, prior?: unknown) {
+  const previous = readOfficeEmbeddedAnchor(prior)
+  const snapshot = previous?.embeddingId === descriptor.embedId && previous.source
+    && JSON.stringify(normalizeOfficeResourceRef(previous.source.ref)) === JSON.stringify(normalizeOfficeResourceRef(descriptor.source.ref))
+    && previous.source.unitType === descriptor.childType ? previous.snapshot : undefined
   return { version: 1, embeddingId: descriptor.embedId, childId: normalizeOfficeResourceRef(descriptor.source.ref).unit.selector,
     source: cloneModel(descriptor.source), interaction: descriptor.mode ?? 'interactive',
     ...(descriptor.displayTarget ? { displayTarget: cloneModel(descriptor.displayTarget) } : {}),
-    ...(descriptor.sourceMeta ? { sourceMeta: cloneModel(descriptor.sourceMeta) } : {}) }
+    ...(descriptor.sourceMeta ? { sourceMeta: cloneModel(descriptor.sourceMeta) } : {}),
+    ...(snapshot ? { snapshot: cloneModel(snapshot), childId: snapshot.model.id } : {}) }
 }
 /** Fixed public customBlock/tab markers are hydrated before the body decoder.
  * They use the same descriptor as local metadata and never trigger loading. */
@@ -26,7 +31,7 @@ export function hydrateOfficeEmbedPublicDocument(input: Record<string, unknown>,
     const block = blocks.find(value => value.blockId === descriptor.hostAnchorId)
     if (!block) continue
     const extension = record(block.officeStudio)
-    block.officeStudio = { ...extension, version: 1, metadata: { ...record(extension.metadata), [OFFICE_EMBEDDED_DOC_BLOCK]: anchor(descriptor) } }
+    block.officeStudio = { ...extension, version: 1, metadata: { ...record(extension.metadata), [OFFICE_EMBEDDED_DOC_BLOCK]: anchor(descriptor, record(extension.metadata)[OFFICE_EMBEDDED_DOC_BLOCK]) } }
   }
   return next
 }
@@ -40,10 +45,10 @@ export function hydrateOfficeEmbedWorkbook(model: WorkbookModel, publicSheets?: 
       const custom = record(record(record(sheets[sheet.id]).custom)[OFFICE_EMBED_PUBLIC_SHEET_TAB])
       if (Object.keys(custom).length && (custom.version !== 1 || custom.embedId !== descriptor.embedId || custom.hostAnchorId !== descriptor.hostAnchorId
         || custom.childType !== undefined && custom.childType !== descriptor.childType)) throw new TypeError('工作表嵌入标记与宿主资源不一致。')
-      sheet.metadata = { ...sheet.metadata, [OFFICE_EMBEDDED_SHEET_TAB]: anchor(descriptor) }
+      sheet.metadata = { ...sheet.metadata, [OFFICE_EMBEDDED_SHEET_TAB]: anchor(descriptor, sheet.metadata?.[OFFICE_EMBEDDED_SHEET_TAB]) }
     } else if (descriptor.entry === FEmbedHostSurface.SheetFloating) {
       const shape = model.sheets.flatMap(value => value.shapes ?? []).find(value => value.id === descriptor.hostAnchorId)
-      if (shape) shape.metadata = { ...shape.metadata, [OFFICE_EMBEDDED_SHEET_DRAWING]: anchor(descriptor) }
+      if (shape) shape.metadata = { ...shape.metadata, [OFFICE_EMBEDDED_SHEET_DRAWING]: anchor(descriptor, shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING]) }
     }
   }
 }

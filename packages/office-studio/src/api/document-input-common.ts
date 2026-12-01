@@ -1,7 +1,8 @@
-import type { DocumentContentControl, DocumentStoryContent } from '../domain/model'
+import type { DocumentContentControl, DocumentModel, DocumentStoryContent } from '../domain/model'
 import { documentId } from '../features/document/model/document-model'
 import { projectDocumentStoryBlocks } from '../features/document/model/document-story-blocks'
 import { copyDocumentBlocksForPaste } from '../features/document/services/document-block-paste'
+import { copyDocumentEmbeddedBlocks } from '../features/document/services/document-embedded-copy'
 import { createDocumentRepeatingContentControlCopyIds, indexDocumentRepeatingContentControlCopies,
   remapDocumentRepeatingContentControlMetadata, visitDocumentRepeatingContentControlBlocks } from '../features/document/services/repeating-content-control-copy'
 import { bodyRecord, type UniverBodyRecord } from './document-body-style'
@@ -45,7 +46,7 @@ export function reservePublicDocumentContent(content: DocumentStoryContent, cont
 
 /** Shared source parts keep their public IDs at first use; copied hosts obtain
  * one real ID map for blocks, fields, table owners and SDT wrappers. */
-export function claimPublicDocumentBody(decoded: DocumentBodyDecodeResult, claimed: Set<string>): DocumentBodyDecodeResult {
+export function claimPublicDocumentBody(decoded: DocumentBodyDecodeResult, claimed: Set<string>, model?: DocumentModel): DocumentBodyDecodeResult {
   const sourceBlocks = decoded.content.blocks ?? []
   if (![...documentBodyContentIdentities(sourceBlocks, decoded.contentControls), ...documentBookmarkContentIdentities(decoded.content.metadata)].some(id => claimed.has(id))) {
     reservePublicDocumentContent(decoded.content, decoded.contentControls, claimed)
@@ -53,6 +54,7 @@ export function claimPublicDocumentBody(decoded: DocumentBodyDecodeResult, claim
   }
   const blocks = copyDocumentBlocksForPaste(sourceBlocks), ids = createDocumentRepeatingContentControlCopyIds()
   indexDocumentRepeatingContentControlCopies(sourceBlocks, blocks, ids)
+  if (model) copyDocumentEmbeddedBlocks(blocks, ids.block, model, model)
   for (const control of decoded.contentControls) ids.control.set(control.id, documentId('content-control'))
   const mapped = (mapping: ReadonlyMap<string, string>, id: string, label: string) => {
     const result = mapping.get(id)

@@ -14,6 +14,7 @@ import {documentChartAtom,setDocumentChartAtom} from '../charts/document-chart-m
 import {rebindDocumentImageNativeSource} from '../shapes/document-shape-native-source'
 import { prepareDocumentClipboardBookmarks } from './document-bookmark-paste'
 import { rebindDocumentClipboardBoundarySources } from './document-clipboard-token-source'
+import { copyDocumentEmbeddedBlocks } from './document-embedded-copy'
 
 /** Clipboard blocks are borrowed input; IDs and continuation bindings belong to each new paste. */
 export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], shapeContext?: DocumentShapeCopyContext,
@@ -132,5 +133,6 @@ export function copyDocumentBlocksForPaste(blocks: readonly DocumentBlock[], sha
   prepareDocumentClipboardBookmarks(blocks, copies, blockIds, shapeContext?.destination)
   rebindDocumentClipboardBoundarySources(copies)
   if(shapeContext)copyDocumentShapeAuthors(shapeContext,copies,shapeIds,copiedImageIds,chartIds)
+  if (shapeContext) copyDocumentEmbeddedBlocks(copies, blockIds, shapeContext.source, shapeContext.destination)
   return copies
 }

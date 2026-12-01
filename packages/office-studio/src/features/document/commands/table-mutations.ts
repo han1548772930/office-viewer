@@ -1,5 +1,7 @@
 import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
+import { readOfficeEmbeddedDocBlock } from '../../../domain/office-embedded-anchor'
+import { clearDocumentEmbeddedCarrier, reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
 import {
   clampPoint, collapsedSelection, createParagraph, createRun, documentBlockAncestry, documentId,
   findDocumentBlock, findDocumentBlockContainer, runText, sliceRuns, tableForBlock, textTargets,
@@ -395,7 +397,8 @@ function deleteTable(model: DocumentModel, block: DocumentBlock): DocumentSelect
 
 function isTableCellTextNoop(cell: DocumentCell, paragraphs: readonly { text: string }[], normalized: string): boolean {
   return paragraphs.length > 0 && paragraphs.map(paragraph => paragraph.text).join('\n') === normalized
-    && allBlocks(documentTableCellBlocks(cell)).every(block => isDocumentTextBlock(block) || isDocumentStructuredBlock(block))
+    && allBlocks(documentTableCellBlocks(cell)).every(block => !readOfficeEmbeddedDocBlock(block.metadata)
+      && (isDocumentTextBlock(block) || isDocumentStructuredBlock(block)))
 }
 
 function assertCellTextEditable(model: DocumentModel, owner: DocumentTableGridCell, text: string): void {
@@ -488,6 +491,7 @@ function setCellText(model: DocumentModel, blockId: string, grid: DocumentTableG
     delete output.metadata.html
     delete output.metadata.codeBlock
     delete output.metadata.latexFormulaBlock
+    if (readOfficeEmbeddedDocBlock(output.metadata)) clearDocumentEmbeddedCarrier(output)
   }
   if (first && last) {
     assertTextRangeEditable(model, first.absoluteStart, last.absoluteEnd)
@@ -915,6 +919,7 @@ export function prepareDocumentTableMutation(before: DocumentModel, selection: D
     reconcileDocumentTableAnchors(before, model, result.selection, result.transformedFieldIds,
       command.id === 'doc.command.table-set-cell-text' || command.id === 'doc.command.table-set-range-text')
   }
+  reconcileDocumentEmbeddedEdits(before, model)
   const afterBlock = findDocumentBlock(model, target.blockId), afterGrid = afterBlock && tableForBlock(afterBlock) && documentTableGrid(tableForBlock(afterBlock)!)
   const afterTargets = afterGrid ? documentTablePermissionTargets(model, afterGrid, { blockId: target.blockId,
     range: selectedCellsOnly(command) ? target.range : documentTableWholeRange(afterGrid) }, command) : []
@@ -1047,6 +1052,7 @@ export function prepareDocumentTablePasteMutation(before: DocumentModel, selecti
   reconcileDocumentContentControlTableRows(before, model)
   reconcileDocumentContentControlBlockEdits(before, model, { selection, absorbAdjacentInsertions: false })
   reconcileDocumentTableAnchors(before, model, collapsedSelection(next.anchor))
+  reconcileDocumentEmbeddedEdits(before, model)
   publishDocumentPasteBookmarks(model, pastedBookmarks)
   for (const ancestor of documentBlockAncestry(model, view.tableId) ?? []) delete ancestor.metadata.html
   const previousCells = new Map(grid.anchors.map(owner => [owner.cell.id, owner.cell]))

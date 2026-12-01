@@ -17,3 +17,42 @@
 - 新增 4 条前端契约和 2 条 Rust 文件往返草稿，覆盖插入、撤销重做、书签关系、工作表重绑定、授权目录、Unicode 和损坏片段。常规 Ribbon 根增量为 0。 [前端草稿](../../packages/office-studio/tests/office-embedding.contract.test.js) · [文件草稿](../../crates/office-parser/src/office_embed_roundtrip_tests.rs)
 
 嵌入来自工作簿时，作者可以从已授权来源选择默认工作表。目录接口返回可见工作表的名称和稳定 subUnitId。该设置随正文块、绘图和标签保存在快照及 Office 锚点中，查看者临时切换子工作表不会改写作者设置。固定版就地显示、完整 FEmbed 增删改接口、Office OLE 自包含快照及独立 Office 重开后的交互仍待补齐或验证。本批未执行运行测试。 [目录路由](../../services/office-server/README.md) · [目标类型](https://cdn.jsdelivr.net/npm/@univerjs-pro/embed@1.6.0/lib/types/types/embed.d.ts)
+
+<a id="continuation-2026-12-01"></a>
+
+## 2026-12-01：Sheets 预览生命周期与冻结窗格工具栏
+
+固定依据仍为 Univer v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。补充核对研究缓存 `.research.local/univer-1.6.0/packages/embed/lib/types/services/{embed-unit-lease.service,embed-unit-lease-policy.service,embed-host-lifecycle.service}.d.ts` 和 `types/host-context.d.ts` 的租约、宿主及权限契约。本次不新增 Ribbon 根入口，未修改共享协议或 snapshot/source 的既有优先级。
+
+- [预览适配](../../packages/office-studio/src/features/sheet-workbench/sheet-embedding-preview.ts) 的内部 `SheetEmbeddingPreview` 增加 `active: Readonly<Ref<boolean>>`。本地 source 预览通过 `officeEmbedRuntimeFor(studio).acquireView()` 持有租约，dispose 释放；snapshot/server 复用已有 view.active。权限撤销、provider 注销、宿主锚点删除、源关闭和 abort 后不再返回可绘制模型；单个预览释放不关闭其他 reader 或应用持有的 child。
+- [嵌入宿主](../../packages/office-studio/src/components/spreadsheet/SpreadsheetEmbeddingHost.vue) 在预览失效时显示状态并保留重试，现有 watcher 清理旧画布。
+- [布局](../../packages/office-studio/src/features/sheet-workbench/sheet-embedding-layout.ts) 用 `renderRectPoints` 与 `clipRenderTexturePolygon` 计算工具栏在窗格中的真实多边形裁剪面积，替换旋转矩形 AABB 重叠面积。保留同投影合并、同面积时 live pane 优先及 fallback。
+
+生命周期的独立文件已合并进 [preview 契约](../../packages/office-studio/tests/sheet-embedding-preview.contract.test.js)，合计 12 个展开用例（原 3 + 新 9）；[layout 契约](../../packages/office-studio/tests/sheet-embedding-layout.contract.test.js) 合计 16 个（原 13 + 新 3），覆盖投影合并、旋转区域和 tie/fallback。使用 Vitest `.js`；仅 `node --check` 与定向 diff 检查通过，草稿未执行。
+
+持久依赖 bundle 与独立复制、真实 Office 保存/重开、IME、复杂几何、WebGPU 和性能仍未验收。本节实现及静态检查不代表嵌入能力完整验收。
+
+## 2026-12-01：Docs 普通编辑、复制与辅助内容区的嵌入关系
+
+固定依据：`E:/rust_test/univer/packages/docs/src/embed-host-anchor.ts:60`、`:87` 将单个 customBlock 字符与 drawing 的插入/删除组合为同一操作；`packages/docs-ui/src/services/clipboard/internal-fragment.ts:96`、`:224` 为正文和 note 中复制的 customBlock/drawing 生成新身份。基线仍为 v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`。本地保留这些可观察边界，使用现有段落载体、关系资源和父文档内容历史实现；复制关系继续指向同一来源，子文档不因父载体删除而被删除。未新增 Ribbon 根入口。
+
+- [嵌入编辑服务](../../packages/office-studio/src/features/document/services/document-embedded-edits.ts) 将被选中的旧多字符标签整体作为一个对象编辑，并排除半开选区边界处未选中的相邻对象。普通删除、跨段替换、表格内容清除和辅助内容区删除同步清理实际载体并软删除其匹配关系。将对象替换为与原标签完全相同的文本也会移除关系；仅设置文字格式仍保留对象。
+- [文档命令](../../packages/office-studio/src/features/document/commands/document-commands.ts)、[独立范围 API](../../packages/office-studio/src/features/document/services/document-facade.ts) 和 [表格候选事务](../../packages/office-studio/src/features/document/commands/table-mutations.ts) 使用同一清理规则；相邻 Delete/Backspace 的最终候选仍检查被删除段落的权限。嵌入边缘的文字、多块内容、表格和注释插入保留原载体，将新内容放到相邻位置。
+- [复制服务](../../packages/office-studio/src/features/document/services/document-embedded-copy.ts) 随富文本剪贴板只携带所选真实载体的关系，粘贴通过共享 `copyOfficeEmbedCarrier` 生成新关系并绑定新段落 ID，保留来源、清除运行时 child ID 与旧时间戳。正文、跨文档、嵌套表格和页眉页脚使用同一正常复制流程；辅助内容区提交只合入其真实载体新增的关系。
+- [注释内容准备](../../packages/office-studio/src/features/document/notes/document-note-content.ts) 显式返回新关系并与 note 内容一起提交，避免临时绘图候选中的资源丢失。脚注/尾注及分隔内容替换、删除通过同一关系协调；父载体移除保留来源和其他载体。公开快照复用同一内容区时的 ID 冲突重绑定由共享输入适配继续处理，不能把未提供目标模型的临时块复制当作已完成的宿主关系提交。
+- 新增 17 个草稿合入现有 [Docs 嵌入契约](../../packages/office-studio/tests/document-embedded-layout.contract.test.js)，统一使用 Vitest `.js`，未新增独立测试文件。覆盖删除/撤销/重做、保存重开草稿、旧标签、边缘输入、同源复制、跨文档、表格与页眉宿主、权限拒绝、相同文字替换、正反向半开选区、嵌套表格复制、note/分隔内容生命周期、独立范围 API 和直接表格候选事务。测试快照通过 `cloneModel` 处理响应式模型。
+
+本批执行了纯语法解析、来源/调用引用核对和定向 diff 检查；未执行测试、类型检查、前端/Rust/WASM 构建、浏览器、真实 Office 往返或性能验证，新增行为均为**未验收**。既有嵌入运行验收记录仍保留，本批静态检查不替代新的运行验收。跨工作台 `self` 来源依赖捕获、共享运行租约和辅助宿主解析由共享模块另行记录。
+
+## 2026-12-01：Sheets 工作表与区域复制的嵌入关系
+
+固定发布缓存 `.research.local/univer-1.6.0/packages/embed/lib/es/index.js` 的 `EmbedCreationService.prepareCopyEmbed` 保留原 `source/ref`，更换 `embedId/hostAnchorId`，清除 `childUnitId/createdAt/updatedAt`；`EmbedHostLifecycleService.copyEmbed` 将锚点和关系放入同一正向/逆向事务。对应声明在 `embed/lib/types/services/embed-creation.service.d.ts` 和 `embed-host-lifecycle.service.d.ts`。这证明普通复制的引用语义，不将其解释为独立克隆子文档。Sheets 图像范围复制的包含/特殊粘贴规则另参考固定源码 `packages/sheets-drawing-ui/src/controllers/sheet-drawing-copy-paste.controller.ts`；它不是 Pro 嵌入完整范围复制的证据。
+
+- [共享复制函数](../../packages/office-studio/src/features/embedding/office-embed-copy.ts) 返回独立 carrier 和 descriptor，保留来源、模式、显示目标、源元数据及已捕获快照，拒绝失效关系与类型不一致。仅有固定快照的锚点可独立复制；既无本地 source 又无快照的服务关系需要先捕获，不能伪造服务关系 ID。
+- [工作表复制](../../packages/office-studio/src/features/sheet-workbench/sheet-worksheet-copy.ts) 为 SheetTab 和浮动嵌入重建关系与宿主锚点，并更新宿主 `subUnitId`。`worksheetCopyEmbeddingIds` 只选择被复制工作表的子对象，供上层捕获和权限检查。原工作表、引用来源与 snapshot 作者数据保持独立。
+- [区域嵌入剪贴板](../../packages/office-studio/src/features/sheet-workbench/sheet-embedding-clipboard.ts) 将完整包含的浮动嵌入加入 `SheetClipboardSnapshot.embeddings`，捕获投影后的仿射几何，排除绝对放置、部分选中和缺失筛选行。普通与除边框粘贴创建新对象/关系；值、格式、公式、列宽及单格合并内容粘贴不增加宿主。剪切保持原关系身份，来源指纹包含嵌入变化，重新捕获真实源后才移除。
+- [粘贴 planner](../../packages/office-studio/src/features/sheet-workbench/sheet-clipboard.ts) 返回最终 candidate metadata，使锚点和新 descriptor 随同一内容历史保存、撤回和替换粘贴模式。[资源变化范围](../../packages/office-studio/src/features/sheet-workbench/sheet-clipboard-workbook-resources.ts) 使用形状的实际仿射 footprint 校验新旧区域权限，包含超出单元格写入矩形的对象尾部。
+
+测试归入现有 [工作表复制契约](../../packages/office-studio/tests/sheet-worksheet-copy.contract.test.js) 和 [portable 剪贴板契约](../../packages/office-studio/tests/sheet-clipboard-portable.contract.test.js)，均使用 Vitest `.js`，没有新增按修复拆分的测试文件。覆盖引用保留、新身份、快照独立、服务关系拒绝、跨簿 portable、剪切过期、特殊粘贴、筛选行、重复平铺、损坏关系、反射/剪切变换与实际 footprint 权限。仅做语法、相对引用及 diff 检查，草稿未执行。
+
+上层复制动作的实时子文档捕获/权限、同源重复物化、完整混合绘图组跨表保组、真实历史/离线重开、Office 原生嵌入独立重开及大样本预算继续按共享后续批次核对；当前实现不代表上述场景或 COMMON-10 全量验收。

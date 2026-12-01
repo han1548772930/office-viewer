@@ -10,7 +10,9 @@ import { documentPointAtClampedBodyOffset, insertDocumentBlocksAtPoint } from '.
 import { reconcileDocumentTableAnchors } from '../services/document-table-anchors'
 import { documentTableSelectionForCell, prepareDocumentTablePasteMutation } from './table-mutations'
 import { copyDocumentBlocksForPaste } from '../services/document-block-paste'
-import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../../domain/office-embedded-anchor'
+import { OFFICE_EMBEDDED_DOC_BLOCK, readOfficeEmbeddedAnchor, readOfficeEmbeddedDocBlock, type OfficeEmbeddedAnchor } from '../../../domain/office-embedded-anchor'
+import { clearDocumentEmbeddedCarrier, documentEmbeddedTextInsertionPoint, documentEmbeddedTextSelection,
+  hasDocumentEmbeddedBlocks, reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
@@ -447,7 +449,9 @@ export function executeDocumentCommand(
   const shapeOwners = !!model.shapes?.length || !!model.charts?.length
     || command.id === 'doc.command.paste-blocks' && pastedDrawingOwners(command.blocks)
   const bookmarkOwners = documentBookmarkMetadata(model.metadata).length > 0
-  if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !bookmarkOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
+  const embeddedOwners = hasDocumentEmbeddedBlocks(model)
+    || command.id === 'doc.command.paste-blocks' && hasDocumentEmbeddedBlocks({ ...model, blocks: command.blocks })
+  if (!blockControls && !pictureControls && !sectionWatermarks && !shapeOwners && !bookmarkOwners && !embeddedOwners && !hasManagedDocumentQuotePagination(model)) return executeDocumentCommandMutation(model, selection, command, permissionContext, sourceModel)
   const candidate = cloneModel(model)
   const result = executeDocumentCommandMutation(candidate, selection, command, permissionContext, sourceModel)
   if (sectionWatermarks) reconcileDocumentWatermarkSections(model, candidate)
@@ -455,6 +459,7 @@ export function executeDocumentCommand(
   if (shapeOwners) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if(model.charts?.length||candidate.charts?.length)reconcileDocumentChartsAfterTextEdit(model,candidate)
   if (bookmarkOwners) reconcileDocumentBookmarkStructures(model, candidate)
+  if (embeddedOwners) reconcileDocumentEmbeddedEdits(model, candidate)
   reconcileDocumentQuotePagination(candidate)
   assertDocumentParagraphPaginationChangesEditable(model, candidate)
   if (blockControls) reconcileDocumentContentControlBlockEdits(model, candidate, { selection, activeControlId: command.activeContentControlId,
@@ -950,10 +955,16 @@ function targetsForSelection(model: DocumentModel, selection: DocumentSelection,
 
 export function replaceSelectionText(model: DocumentModel, selection: DocumentSelection, text: string, marks?: RunPatch, controlEdit: ContentControlRangeEditOptions = {}, insertedRuns?: readonly DocumentRun[]): DocumentSelection {
   if (selection.tableSelection) throw new RangeError('表格结构选区需要通过表格内容命令编辑')
+  selection = documentEmbeddedTextSelection(model, selection)
   if (marks) validateDocumentRunPatch(marks)
-  assertDocumentTextSelectionEditable(model, selection)
-  const { start, end } = orderedSelection(model, selection)
   if (insertedRuns && (runText(insertedRuns) !== text || /[\r\n]/.test(text))) throw new TypeError('行内复制运行必须匹配无换行的替换文本。')
+  assertDocumentTextSelectionEditable(model, selection)
+  const embeddedCaret = selectionCollapsed(selection) && blockAtPoint(model, selection.focus)
+  if (embeddedCaret && text && readOfficeEmbeddedDocBlock(embeddedCaret.metadata)) {
+    const point = documentEmbeddedTextInsertionPoint(model, selection.focus)
+    return replaceSelectionText(model, collapsedSelection(point), text, marks, controlEdit, insertedRuns)
+  }
+  const { start, end } = orderedSelection(model, selection)
   if (!text && sameTarget(start, end) && start.offset === end.offset && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
   const startTargetId = start.cellBlockId ?? start.blockId
   const endTargetId = end.cellBlockId ?? end.blockId
@@ -973,6 +984,12 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const inherited = { ...documentRunStyleAt(runsForTarget(model, start), start.offset, sameTarget(start, end) ? end.offset : start.offset + 1), ...marks }
   const startBlock = blockAtPoint(model, start)
   if (!startBlock) return selection
+  // Replacing an object is an ownership edit even when its replacement text
+  // happens to equal the old visible caption or object character.
+  if (!sameTarget(start, end) || start.offset !== end.offset) for (const target of targetsForSelection(model, selection, true)) {
+    const selected = blockAtPoint(model, target)
+    if (selected && readOfficeEmbeddedDocBlock(selected.metadata)) clearDocumentEmbeddedCarrier(selected)
+  }
   const normalizedText = text.replace(/\r\n?/g, '\n')
   const replacementRuns = insertedRuns ? [...insertedRuns] : undefined
   const projectedReferences = replacementRuns ? documentNoteReferenceOffsets([...before, ...replacementRuns, ...after]) : undefined
@@ -1077,7 +1094,7 @@ function deleteContent(model: DocumentModel, selection: DocumentSelection, direc
   const block = blockAtPoint(model, point)
   const index = container.findIndex((candidate) => candidate.id === block?.id)
   const neighbor = container[index + direction]
-  if (neighbor && ['image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type)) {
+  if (neighbor && (readOfficeEmbeddedDocBlock(neighbor.metadata) || ['image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type))) {
     container.splice(index + direction, 1)
     return collapsedSelection(point)
   }
@@ -1130,6 +1147,14 @@ function formatText(model: DocumentModel, selection: DocumentSelection, patch: R
 
 function insertBlocks(model: DocumentModel, selection: DocumentSelection, blocks: DocumentBlock[], controlEdit: ContentControlRangeEditOptions = {}): DocumentSelection {
   if (!blocks.length) return selection
+  selection = documentEmbeddedTextSelection(model, selection)
+  const selectedBlock = selectionCollapsed(selection) && blockAtPoint(model, selection.focus)
+  if (selectedBlock && readOfficeEmbeddedDocBlock(selectedBlock.metadata)) {
+    assertDocumentTextSelectionEditable(model, selection)
+    const point = clampPoint(model, selection.focus), container = blockContainer(model, point), tail = createParagraph()
+    container.splice(container.indexOf(selectedBlock) + (point.offset > 0 ? 1 : 0), 0, ...blocks, tail)
+    return collapsedSelection(pointForBlock(point, tail, 0))
+  }
   const { start, end } = orderedSelection(model, selection)
   const tail = createParagraph()
   const controlPlan = { ...model, contentControls: getDocumentContentControls(model) }

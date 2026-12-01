@@ -14,6 +14,8 @@ import { createDocumentRepeatingContentControlCopyIds, indexDocumentRepeatingCon
 import type { DocumentNoteKind } from './document-note-types'
 import type { DocumentDrawingHost, DocumentDrawingShapeDTO, DocumentDrawingState } from '../../../domain/document-shapes'
 import type {DocumentDrawingChartDTO} from '../../../domain/document-charts'
+import type { OfficeEmbedDescriptor } from '../../../domain/office-embed'
+import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../../embedding/office-embed-model'
 
 /** Runtime requests and snapshots contain JSON data, never functions or browser handles. */
 export function assertDocumentNoteSerializable(value: unknown): void {
@@ -68,8 +70,17 @@ export interface PreparedDocumentNoteContent {
   shapes?:DocumentDrawingShapeDTO[]
   charts?:DocumentDrawingChartDTO[]
   drawingState?:DocumentDrawingState
+  embeds?: OfficeEmbedDescriptor[]
 }
 export function appendDocumentNoteDrawingContent(model:DocumentModel,prepared:PreparedDocumentNoteContent):void{
+  if (prepared.embeds?.length) {
+    const resource = readOfficeEmbedResource(model)
+    for (const descriptor of prepared.embeds) {
+      if (resource.embeds[descriptor.embedId]) throw new TypeError('注释复制的嵌入标识与目标文档冲突。')
+      resource.embeds[descriptor.embedId] = cloneModel(descriptor)
+    }
+    writeOfficeEmbedResource(model, resource)
+  }
   if(prepared.shapes?.length)model.shapes=[...(model.shapes??[]),...cloneModel(prepared.shapes)]
   if(prepared.charts?.length)model.charts=[...(model.charts??[]),...cloneModel(prepared.charts)]
   if(prepared.drawingState)model.drawingState=cloneModel(prepared.drawingState)
@@ -158,8 +169,11 @@ export function prepareDocumentNoteContentWithControls(model: DocumentModel, kin
   })
   validateDocumentContentControlRanges(noteControlModel(model, blocks, controls))
   const existing=new Set((model.shapes??[]).map(shape=>shape.id)),added=(drawings.shapes??[]).filter(shape=>!existing.has(shape.id)),oldCharts=new Set((model.charts??[]).map(chart=>chart.id)),newCharts=(drawings.charts??[]).filter(chart=>!oldCharts.has(chart.id))
+  const priorEmbeds = readOfficeEmbedResource(model).embeds
+  const embeds = Object.values(readOfficeEmbedResource(drawings).embeds).filter(descriptor => !priorEmbeds[descriptor.embedId])
   return { content: projectDocumentStoryBlocks({ ...migrated, blocks }, 'display').content, contentControls: controls,
-    ...(added.length?{shapes:added}:{}),...(newCharts.length?{charts:newCharts}:{}),...(drawings.drawingState?{drawingState:drawings.drawingState}:{}) }
+    ...(added.length?{shapes:added}:{}),...(newCharts.length?{charts:newCharts}:{}),...(drawings.drawingState?{drawingState:drawings.drawingState}:{}),
+    ...(embeds.length ? { embeds } : {}) }
 }
 
 /** Compatibility wrapper for callers whose story contains no separate SDT ownership payload. */

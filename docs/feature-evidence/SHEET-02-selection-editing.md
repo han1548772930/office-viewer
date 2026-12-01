@@ -15,7 +15,7 @@
 
 ## SHEET-02 Auto-Fill Evidence
 
-Review date: 2026-11-25（代码续作；未执行本批验证）  
+Review date: 2026-11-25（代码续作；未执行本批验证）
 Reference revision: `dream-num/univer@eaf4cfa04fabdbcfc922c692f3450459f8a29546`
 
 <a id="sheet-02-auto-fill--fixed-source-contract"></a>

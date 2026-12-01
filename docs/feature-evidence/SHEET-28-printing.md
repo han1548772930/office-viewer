@@ -190,7 +190,7 @@ PNG编码、base64/Clipboard字节重建和iframe图像解码包含复制；页�
 
 本方未运行草稿：model12、layout13、editors8、commands5、controller8、scene6、raster7、output6、preparation7，共72条；browser6条。主任务的shared/import/resources/native草稿另计，不混入本方数量。
 
-覆盖真实规则的草稿文件：`packages/office-studio/tests/sheet-print-{model,layout,editors,commands,controller,scene,raster,output,preparation}.contract.test.mjs`；[browser suite](../../tests/browser/sheet-print.spec.ts)、[browser config](../../tests/browser/sheet-print.playwright.config.ts)、[真实Ant/Canvas fixture](../../packages/office-studio/tests/fixtures/sheet-print.html)。均未执行，mock几何/生命周期不证明像素、IME、WebGPU、系统打印或Office正确。
+覆盖真实规则的草稿文件：`packages/office-studio/tests/sheet-print-{model,layout,editors,commands,controller,scene,raster,output,preparation}.contract.test.js`；[browser suite](../../tests/browser/sheet-print.spec.ts)、[browser config](../../tests/browser/sheet-print.playwright.config.ts)、[真实Ant/Canvas fixture](../../packages/office-studio/tests/fixtures/sheet-print.html)。均未执行，mock几何/生命周期不证明像素、IME、WebGPU、系统打印或Office正确。
 
 没有执行测试、类型检查、前端构建、Rust/WASM检查/生成、dev、浏览器、Office往返或性能基准，符合本阶段“先实现、统一验证后置”的安排。
 

@@ -24,6 +24,7 @@ import { pasteSheetClipboardImages } from '../sheet-images/sheet-image-clipboard
 import { hiddenSheetColumns, isSheetColumnVisible } from './sheet-row-visibility.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { sheetClipboardSpillProjection } from './sheet-formula-clipboard.ts'
+import { pasteSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -180,10 +181,10 @@ export function createSheetClipboardPastePlan(
   if (targetDraft.columnCount !== undefined) targetDraft.columnCount = Math.max(targetDraft.columnCount, geometry.columns.at(-1)! + 1)
   if (actualMode !== 'columnWidths' && targetDraft.rowCount !== undefined) targetDraft.rowCount = Math.max(targetDraft.rowCount, geometry.rows.at(-1)! + 1)
   const metadata = move ? moveSheetClipboardDefinedNames(workbook.metadata, workbook, move) : workbook.metadata
-  const metadataChanged = JSON.stringify(metadata) !== JSON.stringify(workbook.metadata)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets: workbook.sheets.map(sheet => drafts.get(sheet.id) ?? sheet), metadata })
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
+  pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   if (snapshot.copyType !== 'cut' && actualMode !== 'formats' && actualMode !== 'columnWidths') {
     // Geometry describes actual writes, including explicit empty cells and
     // filtered gaps. Diff-only discovery would allow formula fill to replace
@@ -193,6 +194,7 @@ export function createSheetClipboardPastePlan(
     for (const tableId of expansion.tableIds) applyWorkbookTableConfigResources(candidate, workbook, tableId)
   }
   const finalResources = cloneSheetClipboardWorkbookResources(candidate)
+  const metadataChanged = JSON.stringify(candidate.metadata) !== JSON.stringify(workbook.metadata)
   const workbookResources = JSON.stringify(finalResources) === JSON.stringify(cloneSheetClipboardWorkbookResources(workbook)) ? undefined : finalResources
   const changes = candidate.sheets.filter(sheet => JSON.stringify(sheet) !== JSON.stringify(workbook.sheets.find(original => original.id === sheet.id)))
   for (const after of changes) {
@@ -211,7 +213,7 @@ export function createSheetClipboardPastePlan(
   const issues = validations.flatMap(result => result.issues)
   if (validations.some(result => result.blocked)) return { ...failed('validation'), result: { accepted: false, changed: false,
     ranges: geometry.ranges.map(range => ({ ...range })), issues, reason: 'validation' } }
-  return { sheetChanges: changes.map(sheet => cloneModel(sheet)), changedRanges, workbookMetadata: metadata ? cloneModel(metadata) : undefined, metadataChanged,
+  return { sheetChanges: changes.map(sheet => cloneModel(sheet)), changedRanges, workbookMetadata: candidate.metadata ? cloneModel(candidate.metadata) : undefined, metadataChanged,
     workbookResources,
     result: { accepted: true, changed: changes.length > 0 || metadataChanged || workbookResources !== undefined, ranges: geometry.ranges.map(range => ({ ...range })), issues } }
 }

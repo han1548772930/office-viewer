@@ -5,6 +5,7 @@ import { appendDocumentNoteContentControls, appendDocumentNoteDrawingContent, as
 import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-anchors'
 import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
 import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
+import { reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
 import type { DocumentNoteDecorationControls, DocumentNoteKind } from './document-note-types'
 import { documentDormantNoteDecorationHost, documentDormantNoteDecorations, documentNoteDecorationSourceIdentity,
   DOCUMENT_NOTE_DECORATION_HOST_KEYS } from '../model/document-note-decoration-host'
@@ -141,6 +142,7 @@ export function setDocumentNoteSettings(model: DocumentModel, kind: DocumentNote
   if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
   reconcileDocumentDrawingOwners(model, candidate)
+  reconcileDocumentEmbeddedEdits(model, candidate)
   validateDocumentContentControlRanges(candidate)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)

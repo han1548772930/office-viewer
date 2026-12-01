@@ -27,6 +27,7 @@ export { officeEmbedRuntimeFor, type OfficeLoadUnitOptions, type OfficeEmbedReso
 export { OFFICE_EMBED_COMMANDS } from './features/embedding/office-embed-commands'
 export type { OfficeStudioContextOptions } from './api/office-studio-context'
 export { openLocalOfficeEmbedding } from './features/embedding/office-embed-view'
+export { captureOfficeEmbedSnapshot } from './features/embedding/office-embed-runtime'
 export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPreview, type OfficeHistoryProgress,

@@ -19,6 +19,10 @@ import { prepareCopiedPivotSourceReport, refreshPivotSourceWorksheetOutputs } fr
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
 import { sheetTableTotalsSourceCells, reconcileSheetTableTotalsRowSources } from '../sheet-tables/sheet-table-totals-source.ts'
 import { copyWorksheetPrintSettings, rewriteWorksheetNativePrintReferences } from '../sheet-print/sheet-print-resources.ts'
+import { FEmbedHostSurface } from '../../domain/office-embed.ts'
+import { OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB, readOfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor.ts'
+import { copyOfficeEmbedCarrier } from '../embedding/office-embed-copy.ts'
+import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../embedding/office-embed-model.ts'
 
 export const COPY_WORKSHEET_COMMAND = 'sheet.command.copy-sheet'
 const fullSheet = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
@@ -45,6 +49,21 @@ export interface WorksheetCopyPlan {
   targetSheetName: string
   index: number
   resources: { tables: number; pivotTables: number; charts: number; slicers: number }
+}
+
+/** Select only this worksheet's child captures before preparing its copy. */
+export function worksheetCopyEmbeddingIds(workbook: WorkbookModel, sheetId: string): string[] {
+  const sheet = workbook.sheets.find(candidate => candidate.id === sheetId)
+  if (!sheet) throw new Error('待复制的工作表已移除。')
+  const ids = new Set<string>()
+  for (const value of [sheet.metadata?.[OFFICE_EMBEDDED_SHEET_TAB],
+    ...(sheet.shapes ?? []).map(shape => shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING])]) {
+    if (value === undefined) continue
+    const anchor = readOfficeEmbeddedAnchor(value)
+    if (!anchor) throw new TypeError('待复制的嵌入锚点无效。')
+    ids.add(anchor.embeddingId)
+  }
+  return [...ids]
 }
 
 /** Keep the Office 31 UTF-16 limit, including long names and surrogate pairs. */
@@ -286,6 +305,27 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
     const formula = column[key]; if (typeof formula === 'string') column[key] = remap(formula)
   }
   reconcileSheetTableTotalsRowSources(workbook, original, new Map([...tableIds].map(([before, after]) => [after.id, before])))
+  const embeds = readOfficeEmbedResource(workbook)
+  let copiedEmbeds = false
+  const copyEmbed = (metadata: Record<string, unknown> | undefined, key: string, sourceAnchorId: string, targetAnchorId: string,
+    entry: typeof FEmbedHostSurface.SheetFloating | typeof FEmbedHostSurface.SheetTab): void => {
+    if (!metadata || metadata[key] === undefined) return
+    const anchor = readOfficeEmbeddedAnchor(metadata[key])
+    if (!anchor) throw new TypeError('待复制的嵌入锚点无效。')
+    const descriptor = embeds.embeds[anchor.embeddingId]
+    if (descriptor && (descriptor.hostAnchorId !== sourceAnchorId || descriptor.entry !== entry)) throw new TypeError('嵌入关系与待复制的工作表对象不一致。')
+    const copied = copyOfficeEmbedCarrier(anchor, { hostUnitId: workbook.id!, hostType: 2, hostAnchorId: targetAnchorId, entry, descriptor })
+    metadata[key] = copied.anchor
+    const context = metadata.officeEmbedHostContext
+    if (context && typeof context === 'object' && !Array.isArray(context)) metadata.officeEmbedHostContext = { ...context, subUnitId: target.id }
+    if (copied.descriptor) { embeds.embeds[copied.descriptor.embedId] = copied.descriptor; copiedEmbeds = true }
+  }
+  copyEmbed(target.metadata, OFFICE_EMBEDDED_SHEET_TAB, source.id, target.id, FEmbedHostSurface.SheetTab)
+  for (const shape of source.shapes ?? []) {
+    const id = drawingIds.get(drawingRefKey({ kind: 'shape', id: shape.id }))!.id
+    copyEmbed(target.shapes!.find(item => item.id === id)!.metadata, OFFICE_EMBEDDED_SHEET_DRAWING, shape.id, id, FEmbedHostSurface.SheetFloating)
+  }
+  if (copiedEmbeds) writeOfficeEmbedResource(workbook, embeds)
   return { workbook, sourceSheetId: source.id, targetSheetId: target.id, targetSheetName: target.name, index: sourceIndex + 1,
     resources: { tables: copiedTables.length, pivotTables: copiedPivots.length, charts: copiedCharts.length, slicers: copiedSlicers.length } }
 }

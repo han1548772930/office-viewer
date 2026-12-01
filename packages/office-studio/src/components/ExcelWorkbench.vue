@@ -379,7 +379,17 @@ watch(() => displayPreference?.value.zoom, value => {
   for (const [id, session] of viewSessions) viewSessions.set(id, { ...session, zoom: value })
   zoom.value = value
 })
-const chartCommands = ref<DrawCommand[]>([])
+const chartCommands = shallowRef<DrawCommand[]>([])
+function publishChartCommands(commands: DrawCommand[], frameReady = false): void {
+  chartCommands.value = commands
+  if (!frameReady) return
+  const canvas = spreadsheetCanvas.value, sheetId = activeSheet.value?.id
+  // ChartOverlay has already coalesced this preview in requestAnimationFrame.
+  // Flush Vue's prop update, then paint in that frame instead of queuing another.
+  void nextTick(() => {
+    if (canvas && canvas === spreadsheetCanvas.value && chartCommands.value === commands && activeSheet.value?.id === sheetId) canvas.renderOverlayFrame()
+  })
+}
 const focusedChartId = ref<string | null>(null)
 const hyperlinkDialogOpen = ref(false)
 const hyperlinkTarget = ref('')
@@ -3857,7 +3867,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :drawing-selectable="ref=>!!drawingScene&&effectiveSheetDrawingProperties(drawingScene,ref).selectable!==false" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"
-          @overlay-commands="chartCommands = $event" @update-chart="updateChartLayout" @remove-chart="removeChart" />
+          @overlay-commands="publishChartCommands" @update-chart="updateChartLayout" @remove-chart="removeChart" />
       </SplitterPanel>
       <SplitterPanel class="sheet-context-panel" :size="sheetSidebarOpen ? sheetSidebarWidth : 0" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
         <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canFormatSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />

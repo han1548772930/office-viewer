@@ -95,9 +95,19 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
   return presentSheetCellNumber(cell, date1904, region, previewPattern).text
 }
 
+export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> }
+export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
+export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number }
+
 /** Layout and hit-testing share the same sparse axes and frozen-pane transforms. */
 export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: GridViewport,
-  options: SpreadsheetSceneOptions): RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> } {
+  options: SpreadsheetSceneOptions): SpreadsheetScene {
+  return composeSpreadsheetScene(createSpreadsheetSceneLayers(geometry, viewport, options), geometry, viewport, options)
+}
+
+/** Retain cell layout and headers while floating drawings change placement. */
+export function createSpreadsheetSceneLayers(geometry: SpreadsheetGeometry, viewport: GridViewport,
+  options: Omit<SpreadsheetSceneOptions, keyof SpreadsheetDrawingSceneOptions>): SpreadsheetSceneLayers {
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   viewport = { ...viewport, headerWidth, headerHeight }
   const sparklineContext: SparklineRenderContext = { ...options.sparklineContext, groupCache: new Map(), sampleCache: new Map() }
@@ -340,22 +350,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   }
   for (const range of options.conditionalFormatPreviewRanges ?? []) commands.push(...sheetRangeDashedOutlineCommands(geometry, range, viewport, options.conditionalFormatPreviewColor))
   if (options.formatPainterSource) commands.push(...sheetRangeDashedOutlineCommands(geometry, options.formatPainterSource, viewport, options.formatPainterColor))
-  // Overlay drawing objects share the same scroll/zoom transform as the sheet;
-  // headers are painted afterwards and therefore stay above floating objects.
-  const drawingCommands: DrawCommand[] = []
-  for (const command of options.overlayCommands ?? []) {
-    if (!command.drawingRef) { drawingCommands.push(transformOverlayCommand(command, viewport)); continue }
-    for (const pane of geometry.panes(viewport)) {
-      if (!pane.clip.width || !pane.clip.height) continue
-      const frozenX = geometry.frozenColumns > 0 && pane.clip.x === headerWidth,
-        frozenY = geometry.frozenRows > 0 && pane.clip.y === headerHeight,
-        projected = transformOverlayCommand(command, { ...viewport, scrollLeft: frozenX ? 0 : viewport.scrollLeft, scrollTop: frozenY ? 0 : viewport.scrollTop })
-      projected.clip = projected.clip ? intersectRect(projected.clip, pane.clip) : pane.clip
-      if (projected.clip.width > 0 && projected.clip.height > 0) drawingCommands.push(projected)
-    }
-  }
-  drawingCommands.push(...(options.imageCommands ?? []))
-  commands.push(...orderSheetDrawingCommands(drawingCommands, options.drawingOrder))
+  const drawingOffset = commands.length
   if (options.remotePresence && options.canViewPresenceRange) {
     appendSheetPresence(commands, geometry, viewport, options.remotePresence, options.canViewPresenceRange)
   }
@@ -381,7 +376,31 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
   if (geometry.frozenColumns) { const x = headerWidth + geometry.columns.offset(geometry.frozenColumns) * z; commands.push({ kind: 'line', x1: x, y1: headerHeight, x2: x, y2: viewport.height, color: '#9eacbf', width: 2 }) }
   if (options.watermarkImageSource) commands.push({ kind: 'image', x: 0, y: 0, width: viewport.width, height: viewport.height,
     source: options.watermarkImageSource, sourceVersion: options.watermarkImageVersion })
-  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits }
+  return { width: viewport.width, height: viewport.height, background: '#ffffff', commands, hyperlinkHits, drawingOffset }
+}
+
+/** Compose a new command array without revisiting cells, formats or text layout. */
+export function composeSpreadsheetScene(layers: SpreadsheetSceneLayers, geometry: SpreadsheetGeometry, viewport: GridViewport,
+  options: SpreadsheetDrawingSceneOptions): SpreadsheetScene {
+  const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
+  viewport = { ...viewport, headerWidth, headerHeight }
+  const drawingCommands: DrawCommand[] = [], panes = geometry.panes(viewport)
+  for (const command of options.overlayCommands ?? []) {
+    if (!command.drawingRef) { drawingCommands.push(transformOverlayCommand(command, viewport)); continue }
+    for (const pane of panes) {
+      if (!pane.clip.width || !pane.clip.height) continue
+      const frozenX = geometry.frozenColumns > 0 && pane.clip.x === headerWidth,
+        frozenY = geometry.frozenRows > 0 && pane.clip.y === headerHeight,
+        projected = transformOverlayCommand(command, { ...viewport, scrollLeft: frozenX ? 0 : viewport.scrollLeft, scrollTop: frozenY ? 0 : viewport.scrollTop })
+      projected.clip = projected.clip ? intersectRect(projected.clip, pane.clip) : pane.clip
+      if (projected.clip.width > 0 && projected.clip.height > 0) drawingCommands.push(projected)
+    }
+  }
+  drawingCommands.push(...(options.imageCommands ?? []))
+  const { drawingOffset, ...scene } = layers
+  // Presence, headers and watermark retain their original order above drawings.
+  return { ...scene, commands: [...layers.commands.slice(0, drawingOffset),
+    ...orderSheetDrawingCommands(drawingCommands, options.drawingOrder), ...layers.commands.slice(drawingOffset)] }
 }
 
 const compoundDiagonalSegments = [

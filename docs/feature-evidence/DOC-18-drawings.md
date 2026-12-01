@@ -1,5 +1,7 @@
 # Docs 形状、组合与原生 DrawingML
 
+[2026-12-01 组合定位及嵌套属性保真](#continuation-2026-12-01)
+
 合并日期：2026-12-01。按功能归并原批次证据；各节日期、来源、实现差异、测试结果及未验收项保留。历史阶段描述仅代表该节记录时点，当前状态以代码和最新专项记录为准。后续同功能进展追加到本专题，不再按日期另建文件。
 
 [返回功能证据索引](README.md) · [完整功能清单](../UNIVER_FEATURE_PARITY.md)
@@ -179,3 +181,17 @@ SmartArt共享控件和 FShape 类型中存在真实API，但当前Docs包未定
 ### 当前验收状态
 
 在途代码尚未冻结。画布、所有入口、权限/Before、文字/连接点/组合、公共保存重开、原生文件、焦点/IME/主题、打印与性能均须继续接通并补草稿。当前没有第十五批测试通过结论，运行数为0。静态检查、未运行草稿和真实验收将在本批完成时分别记录。
+
+<a id="continuation-2026-12-01"></a>
+
+## 2026-12-01：组合定位与根/嵌套属性的原生 DOCX 保真
+
+固定源码仍为 Univer v1.6.0 / `eaf4cfa04fabdbcfc922c692f3450459f8a29546`：`packages/docs-drawing-ui/src/commands/commands/group-doc-drawing.command.ts:23` 的 `doc.command.group-doc-image`、对应 ungroup 命令，`doc-drawing-group.ts:117–152` 的锚点与相对几何，以及 `__tests__/drawing-commands.spec.ts:410` 起的命令用例。本项目对照实际组合锚点与子对象相对布局，复用 `document-drawing-commands.ts`、`document-drawing-state.ts`、`document-drawing-group-layout.ts` 和 `document-shape-layout.ts` 的模型及命令链。原生 DOCX 的独立互操作效果仍待文件样本验收。
+
+- [组合定位](../../crates/office-writer/src/docx_group_placement.rs) 以作者 `group.placement` 为原生 WPG 定位来源，验证成员处于同一宿主且目标锚点唯一、真实存在。形状、图片、图表在选定成员处输出一次组合，保留其他成员的书签；结束时检测未输出组合。成员自身 placement 保留用于解组，图片同时接受 UI 的 `block:<id>` 别名及 writer 的 block ID。
+- [组合写出](../../crates/office-writer/src/docx_shape_groups.rs) 为根及每层嵌套组合写作者的 name、description、hidden 与 `a:grpSpLocks/noSelect`，父组的锁不改写成子组自己的锁。
+- [XDR→WPG](../../crates/office-writer/src/docx_shapes.rs) 与 [WPG→XDR 解析](../../crates/office-parser/src/document_shapes.rs) 均保留完整 `cNvGrpSpPr`。解析器在生成基线前从外层 `wp:docPr` / `cNvGraphicFramePr` 读取根组状态，使无私有 metadata 的文件也能恢复 Word frame 的选择锁；原生 XML 外部改名、显示和解锁可覆盖旧作者缓存。
+
+[往返草稿](../../crates/office-parser/src/document_shapes_roundtrip_tests.rs) 新增 9 项并增强 1 项既有测试，覆盖混合定位基准、第二段落锚点与前段书签、inline/百分比/对齐、悬空/跨宿主/歧义锚点、图片锚点及 block 别名、根组合状态、嵌套属性在去除私有 metadata 后恢复、原生外部修改，以及仅 Word 外层锁存在时子组自身仍可选。
+
+仅执行 Rust 格式整理和定向 `git diff --check`，草稿未运行；未执行 Rust 编译、WASM、浏览器或 Office 验收。复杂混合图表锚点、故事区/脚注组合及真实 Word 重开与外部编辑样本仍待统一验收，DOC-18 / DOC-22 保持未验收。

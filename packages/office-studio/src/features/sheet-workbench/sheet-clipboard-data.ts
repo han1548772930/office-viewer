@@ -12,6 +12,7 @@ import { normalizeSheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import { assertSheetClipboardTableFormulaScope, captureSheetClipboardTableFormulaScope } from './sheet-clipboard-table-bindings.ts'
 import { formulaAuthorCell } from '../formula/formula-spill.ts'
 import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
+import { assertSheetClipboardEmbeddings, captureSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -75,6 +76,7 @@ export function sheetClipboardSourceFingerprint(sheet: SpreadsheetSheet, range: 
     dataValidations: (sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range))),
     rangeThemeRules: (sheet.rangeThemeRules ?? []).filter(rule => sheetRangesIntersect(rule.range, range)),
     ...(resourceCapture ? { workbookResources: resourceCapture.resources, sourceOrigin: resourceCapture.origin,
+      embeddings: captureSheetClipboardEmbeddings(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)),
       images: captureSheetClipboardImages(workbook!, sheet, range, Array.from({ length: range.endRow - range.startRow + 1 }, (_, offset) => range.startRow + offset)) } : {}) })
   assertSheetClipboardBytes(fingerprint)
   return fingerprint
@@ -126,6 +128,7 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     dataValidations: options.formulaOnly ? undefined : cloneModel((sheet.dataValidations ?? []).filter(rule => rule.ranges.some(item => sheetRangesIntersect(item, range)))),
     ...(resources ? { workbookResources: resources.resources, sourceOrigin: resources.origin, sourceBounds: resources.bounds } : {}),
     ...(resources ? { images: captureSheetClipboardImages(workbook, sheet, range, rows) } : {}),
+    ...(resources ? { embeddings: captureSheetClipboardEmbeddings(workbook, sheet, range, rows) } : {}),
     source: { ...location, range, sheetName: sheet.name, revision: options.revision, historyGeneration: options.historyGeneration,
       tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
       fingerprint: sheetClipboardSourceFingerprint(sheet, range, workbook) },
@@ -206,4 +209,5 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   }
   assertSheetClipboardBytes(JSON.stringify(value))
   assertSheetClipboardImages(value)
+  assertSheetClipboardEmbeddings(value)
 }

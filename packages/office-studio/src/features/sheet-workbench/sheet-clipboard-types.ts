@@ -5,6 +5,7 @@ import type { SheetPasteMode } from './sheet-paste.ts'
 import type { SheetClipboardPasteType } from './sheet-clipboard-command.ts'
 import type { SheetStyleRegionSnapshot } from './sheet-style-region.ts'
 import type { SheetImageClipboardEntry } from '../sheet-images/sheet-image-clipboard.ts'
+import type { SheetEmbeddingClipboardEntry } from './sheet-embedding-clipboard.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -38,6 +39,8 @@ export interface SheetClipboardSnapshot {
   workbookResources?: SheetClipboardWorkbookResources
   /** Fully selected floating images and their original worksheet bounds. */
   images?: SheetImageClipboardEntry[]
+  /** Embedded carriers and authored relationships share the paste transaction. */
+  embeddings?: SheetEmbeddingClipboardEntry[]
   /** Header-inclusive, unzoomed source corner used for drawing placement after source closure. */
   sourceOrigin?: { left: number; top: number }
   /** Captured source viewport geometry, used to verify that copied drawings were fully selected. */

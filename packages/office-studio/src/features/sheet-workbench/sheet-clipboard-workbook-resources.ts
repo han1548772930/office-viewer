@@ -5,6 +5,9 @@ import { assertCopiedTableThemeBinding, captureTableThemeDependencies, importTab
 import type { CellRange, PivotTableModel, SheetAutoFilter, SheetTableModel, SlicerModel, WorkbookModel } from '../../domain/model.ts'
 import { sheetImageClipboardBounds } from '../sheet-images/sheet-image-clipboard.ts'
 import { cloneModel } from '../../domain/serialization.ts'
+import { drawingAffineBounds } from '../../domain/drawing-affine.ts'
+import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout.ts'
+import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
 import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
 import { translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
 import { moveSheetClipboardCellReferences, moveSheetClipboardFormulaReferences } from './sheet-clipboard-references.ts'
@@ -474,6 +477,13 @@ export function sheetClipboardWorkbookResourceChangedRanges(before: WorkbookMode
     track(sheet.images ?? [], next.images ?? [], (workbook, image) => {
       const owner = workbook.sheets.find(item => item.id === sheet.id)
       return owner ? { sheetId: owner.id, range: sheetClipboardObjectRange(workbook, owner.id, sheetImageClipboardBounds(workbook, owner, image)) } : undefined
+    })
+    track(sheet.shapes ?? [], next.shapes ?? [], (workbook, shape) => {
+      const owner = workbook.sheets.find(item => item.id === sheet.id)
+      if (!owner) return
+      const bounds = drawingAffineBounds(sheetShapeDrawingGeometry(shape, sheetClipboardObjectAxes(workbook, owner)))
+      return { sheetId: owner.id, range: sheetClipboardObjectRange(workbook, owner.id,
+        { ...bounds, left: bounds.left + GRID_HEADER_WIDTH, top: bounds.top + GRID_HEADER_HEIGHT }) }
     })
   }
   return result

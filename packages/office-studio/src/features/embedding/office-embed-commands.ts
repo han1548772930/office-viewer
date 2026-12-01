@@ -10,6 +10,9 @@ import { normalizeOfficeResourceRef, officeResourceRefUnitType } from './office-
 import { readOfficeEmbedResource, writeOfficeEmbedResource, type OfficeEmbedHostModel } from './office-embed-model'
 import { createOfficeEmbedAnchor, normalizeEmbedHostContext, removeOfficeEmbedAnchor, setOfficeEmbedBounds,
   setOfficeEmbedPlacement, updateOfficeEmbedAnchor, type OfficeEmbedHostContextInput } from './office-embed-host'
+import { captureOfficeEmbedSnapshot } from './office-embed-runtime'
+import { officeEmbedStoredAnchor, setOfficeEmbedStoredAnchor } from './office-embed-storage'
+import { copyOfficeEmbedCarrier } from './office-embed-copy'
 
 export const OFFICE_EMBED_COMMANDS = Object.freeze({
   create: 'embed.command.create', copy: 'embed.command.copy', remove: 'embed.command.remove',
@@ -115,19 +118,24 @@ export function registerOfficeEmbedCommands(studio: OfficeStudio): void {
     const input = cloneCommandPayload(raw), source = officeEmbedDescriptor(studio, input.hostUnitId, input.sourceEmbedId)
     if (!source || source.lifecycle === 'soft-deleted') throw new EmbedError(EmbedErrorCode.DescriptorNotFound)
     studio.assertCanCopyContent(input.hostUnitId)
-    const ref = normalizeOfficeResourceRef(source.source.ref), childId = source.childUnitId ?? ref.unit.selector
-    const child = studio.getWorkbookModel(childId) ?? studio.getDocumentModel(childId)
-    if (!child) throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, { childId })
-    studio.assertCanCopyContent(childId)
-    const copy = cloneModel(child); copy.id = crypto.randomUUID(); copy.name += ' 副本'
-    const authority = studio.authority
-    if (copy.kind === 'workbook') authority.createWorkbook({ ...copy, kind: 'workbook' }, false)
-    else authority.createDocument({ ...copy }, false)
-    try {
-      return create(studio, { embedId: input.nextEmbedId, hostUnitId: input.hostUnitId, entry: source.entry,
-        source: { ref: { file: { kind: 'self' }, unit: { selector: copy.id, type: copy.kind === 'workbook' ? 'sheet' : 'doc' } }, unitType: source.childType },
-        requestedHostAnchorId: input.requestedHostAnchorId, mode: source.mode, sourceMeta: source.sourceMeta,
-        displayTarget: source.displayTarget, hostContext: input.hostContext })
-    } catch (error) { authority.disposeUnit(copy.id!); throw error }
+    const captured = captureOfficeEmbedSnapshot(studio, officeEmbedHostModel(studio, input.hostUnitId), 'copy', new Set([source.embedId]))
+    const anchor = officeEmbedStoredAnchor(captured.model, source)
+    if (!anchor) throw new EmbedError(EmbedErrorCode.HostContextInvalid)
+    const copied = copyOfficeEmbedCarrier(anchor, { hostUnitId: input.hostUnitId, hostType: source.hostType,
+      hostAnchorId: input.requestedHostAnchorId ?? `${source.entry}:${input.nextEmbedId}`, entry: source.entry,
+      embedId: input.nextEmbedId, descriptor: source })
+    const descriptor = copied.descriptor!
+    const context = normalizeEmbedHostContext(source.entry, input.hostContext)
+    if (!captured.isCurrent()) throw new Error('复制期间嵌入内容或权限已变化。')
+    const changed = commitHost(studio, input.hostUnitId, '复制嵌入文档', candidate => {
+      const resource = readOfficeEmbedResource(candidate)
+      if (resource.embeds[descriptor.embedId]) throw new EmbedError(EmbedErrorCode.CreateFailed, { reason: 'duplicate embed id' })
+      createOfficeEmbedAnchor(studio, candidate, descriptor, context)
+      setOfficeEmbedStoredAnchor(candidate, descriptor, copied.anchor)
+      resource.embeds[descriptor.embedId] = descriptor
+      writeOfficeEmbedResource(candidate, resource)
+    })
+    if (!changed) throw new EmbedError(EmbedErrorCode.CreateFailed)
+    return cloneModel(descriptor)
   })
 }

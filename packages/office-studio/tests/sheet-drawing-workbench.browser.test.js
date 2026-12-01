@@ -54,6 +54,31 @@ async function drag(start, dx, dy, cancel = false) {
   await page.mouse.up()
 }
 
+test('single chart movement paints in the preview frame without rebuilding ECharts, then commits once', async () => {
+  await page.evaluate(() => window.sheetDrawingFixture.select([{ kind: 'chart', id: 'c' }]))
+  const before = await state(), start = await page.evaluate(() => window.sheetDrawingFixture.point('chart', 'c', { x: 0.03, y: 0.03 }))
+  await page.evaluate(() => document.addEventListener('pointerdown', event => { window.dragPointerId = event.pointerId }, { once: true }))
+  await page.mouse.move(start.x, start.y); await page.mouse.down()
+  // Let selection and pointer clearing settle before measuring placement-only work.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  const pressed = await state()
+  const preview = await page.evaluate(start => window.sheetDrawingFixture.previewChartMove({ x: start.x + 75, y: start.y + 35 }, window.dragPointerId), start)
+  assert.equal(preview.paint.charts.c.renders, pressed.paint.charts.c.renders)
+  assert.equal(preview.paint.charts.c.version, pressed.paint.charts.c.version)
+  assert.equal(preview.paint.canvas, pressed.paint.canvas + 1, 'chart preview must reach the main canvas in the same animation frame')
+  assert.deepEqual(preview.model, before.model); assert.equal(preview.history.undo, before.history.undo)
+  await page.mouse.move(start.x + 75, start.y + 35); await page.mouse.up()
+  await waitHistory(before.history.undo + 1)
+  const committed = await state()
+  near(object(committed, 'chart', 'c').geometry.matrix.e - object(before, 'chart', 'c').geometry.matrix.e, 75)
+  near(object(committed, 'chart', 'c').geometry.matrix.f - object(before, 'chart', 'c').geometry.matrix.f, 35)
+  await page.evaluate(() => window.sheetDrawingFixture.undo()); assert.deepEqual((await state()).model, before.model)
+  await page.evaluate(() => window.sheetDrawingFixture.redo()); assert.deepEqual((await state()).model, committed.model)
+  const cancelStart = await page.evaluate(() => window.sheetDrawingFixture.point('chart', 'c', { x: 0.03, y: 0.03 }))
+  await drag(cancelStart, 40, 20, true)
+  assert.deepEqual((await state()).model, committed.model); assert.equal((await state()).history.undo, committed.history.undo)
+})
+
 for (const variant of ['classic', 'grid']) test(variant + ' native drawing focus hides cell layout menus and clearing it restores them without content history', async () => {
   await page.setViewportSize({ width: 1800, height: 1000 })
   await page.evaluate(variant => window.sheetDrawingFixture.appearance(false, variant), variant)

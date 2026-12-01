@@ -2,6 +2,9 @@ import type { OfficeStudio } from './office-studio.ts'
 import type { ApiSheetSelection, Disposable } from './events.ts'
 import type { CellRange, WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
+import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../domain/office-embedded-anchor'
+import { captureOfficeEmbedSnapshot } from '../features/embedding/office-embed-runtime'
+import { officeEmbedStoredAnchor } from '../features/embedding/office-embed-storage'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
 import type { HistorySavepoint } from '../platform/history/history-types.ts'
 import { toExcelWorkbookView } from '../services/excelViewAdapter.ts'
@@ -158,6 +161,15 @@ export function registerSheetClipboardCommands(api: OfficeStudio): Disposable {
     if (copying) {
       const clipboard = captureSheetClipboard(current, target, { copyType: action.action === 'cut' ? 'cut' : 'copy', formulaOnly: !!action.formulaOnly,
         revision: baseRevision, historyGeneration: baseSavepoint.generation, userId: api.currentUserId })
+      if (action.action === 'copy' && clipboard.embeddings?.length) {
+        const ids = new Set(clipboard.embeddings.map(entry => readOfficeEmbeddedSheetDrawing(entry.shape.metadata)!.embeddingId))
+        const captured = captureOfficeEmbedSnapshot(api, current, 'copy', ids)
+        for (const entry of clipboard.embeddings) {
+          const anchor = entry.descriptor && officeEmbedStoredAnchor(captured.model, entry.descriptor)
+          if (anchor) entry.shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = cloneModel(anchor)
+        }
+        if (!captured.isCurrent()) return copyFailure()
+      }
       const content = sheetClipboardContent(clipboard)
       if (!currentTarget(api, input, target) || api.getWorkbookRevision(target.unitId) !== baseRevision) return copyFailure()
       api.sheetClipboard.setClipboard(clipboard)

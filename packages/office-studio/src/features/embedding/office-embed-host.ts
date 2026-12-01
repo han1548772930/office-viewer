@@ -7,6 +7,8 @@ import { EmbedError, EmbedErrorCode, FEmbedHostSurface, type EmbedHostContext, t
 import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDDED_SHEET_TAB,
   readOfficeEmbeddedDocBlock, readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { findDocumentBlock, findDocumentBlockContainer, createParagraph, runText, textTargets } from '../document/model/document-model'
+import { documentBlockHostForId } from '../document/model/document-block-host'
+import { applyDocumentBlockHostModel, documentModelForBlockHost } from '../document/services/document-block-host'
 import { replaceSelectionText } from '../document/commands/document-commands'
 import { documentPublicBodyIndex, documentSelectionAtPublicBodyRange } from '../../api/document-public-body'
 import { insertDocumentBlocksAtPoint } from '../document/services/document-block-insertion'
@@ -65,10 +67,11 @@ export function resolveOfficeEmbedContext(model: OfficeEmbedHostModel, descripto
   const unresolved: EmbedHostContext = { resolved: false, entry: descriptor.entry }
   if (descriptor.lifecycle === 'soft-deleted') return unresolved
   if (model.kind === 'document' && descriptor.entry === FEmbedHostSurface.DocBlock) {
-    const block = findDocumentBlock(model, descriptor.hostAnchorId)
+    const index = documentPublicBodyIndex(model, documentBlockHostForId(model, descriptor.hostAnchorId))
+    const block = findDocumentBlock(index.model, descriptor.hostAnchorId)
     if (!block || readOfficeEmbeddedDocBlock(block.metadata)?.embeddingId !== descriptor.embedId) return unresolved
-    const marker = documentPublicBodyIndex(model).data.body.customBlocks?.find(value => value.blockId === block.id)
-    const container = findDocumentBlockContainer(model, block.id)
+    const marker = index.data.body.customBlocks?.find(value => value.blockId === block.id)
+    const container = findDocumentBlockContainer(index.model, block.id)
     return marker && container ? { resolved: true, entry: descriptor.entry, blockId: block.id, startIndex: marker.startIndex, index: container.indexOf(block) } : unresolved
   }
   if (model.kind === 'workbook' && descriptor.entry === FEmbedHostSurface.SheetTab) {
@@ -168,6 +171,15 @@ export function assertEmbedSheetEdit(studio: OfficeStudio, model: WorkbookModel,
 }
 export function updateOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor,
   update: (anchor: OfficeEmbeddedAnchor) => OfficeEmbeddedAnchor): void {
+  if (model.kind === 'document') {
+    const host = documentBlockHostForId(model, descriptor.hostAnchorId)
+    if (host) {
+      const scoped = documentModelForBlockHost(model, host, true)
+      updateOfficeEmbedAnchor(studio, scoped, descriptor, update)
+      applyDocumentBlockHostModel(model, host, scoped)
+      return
+    }
+  }
   const context = resolveOfficeEmbedContext(model, descriptor)
   if (!context.resolved) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { embedId: descriptor.embedId })
   if (model.kind === 'document' && context.entry === FEmbedHostSurface.DocBlock) {
@@ -185,6 +197,15 @@ export function updateOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbed
   }
 }
 export function removeOfficeEmbedAnchor(studio: OfficeStudio, model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor): void {
+  if (model.kind === 'document') {
+    const host = documentBlockHostForId(model, descriptor.hostAnchorId)
+    if (host) {
+      const scoped = documentModelForBlockHost(model, host, true)
+      removeOfficeEmbedAnchor(studio, scoped, descriptor)
+      applyDocumentBlockHostModel(model, host, scoped)
+      return
+    }
+  }
   const context = resolveOfficeEmbedContext(model, descriptor)
   if (!context.resolved) return
   updateOfficeEmbedAnchor(studio, model, descriptor, anchor => anchor)

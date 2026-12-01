@@ -8,6 +8,7 @@ import { OFFICE_EMBEDDED_DOC_BLOCK, OFFICE_EMBEDDED_SHEET_DRAWING, OFFICE_EMBEDD
   readOfficeEmbeddedAnchor, type OfficeEmbeddedAnchor } from '../../domain/office-embedded-anchor'
 import { readOfficeEmbeddedSnapshot, type OfficeEmbeddedSnapshot } from '../../domain/office-embedded-snapshot'
 import { findDocumentBlock } from '../document/model/document-model'
+import { documentStoredBlockHosts } from '../document/model/document-block-host'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
 import { readOfficeEmbedResource, writeOfficeEmbedResource, publicOfficeEmbedResource, type OfficeEmbedHostModel } from './office-embed-model'
 
@@ -23,7 +24,8 @@ interface Carrier { metadata: Record<string, unknown>; key: string }
 
 function carrier(model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor): Carrier | undefined {
   if (model.kind === 'document' && descriptor.entry === FEmbedHostSurface.DocBlock) {
-    const block = findDocumentBlock(model, descriptor.hostAnchorId)
+    const block = findDocumentBlock(model, descriptor.hostAnchorId) ?? documentStoredBlockHosts(model)
+      .map(entry => findDocumentBlock({ ...model, blocks: entry.blocks }, descriptor.hostAnchorId)).find(Boolean)
     if (block) return { metadata: block.metadata, key: OFFICE_EMBEDDED_DOC_BLOCK }
   } else if (model.kind === 'workbook') {
     if (descriptor.entry === FEmbedHostSurface.SheetTab) {
@@ -40,7 +42,7 @@ export function officeEmbedStoredAnchor(model: OfficeEmbedHostModel, descriptor:
   const anchor = host && readOfficeEmbeddedAnchor(host.metadata[host.key])
   return anchor?.embeddingId === descriptor.embedId ? anchor : undefined
 }
-function setAnchor(model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor, anchor: OfficeEmbeddedAnchor): void {
+export function setOfficeEmbedStoredAnchor(model: OfficeEmbedHostModel, descriptor: OfficeEmbedDescriptor, anchor: OfficeEmbeddedAnchor): void {
   const host = carrier(model, descriptor)
   if (!host || readOfficeEmbeddedAnchor(host.metadata[host.key])?.embeddingId !== descriptor.embedId) {
     throw new EmbedError(EmbedErrorCode.HostContextInvalid, { embedId: descriptor.embedId })
@@ -78,13 +80,16 @@ function assertReadable(studio: OfficeStudio, model: OfficeEmbedHostModel, purpo
  * intact; taking a snapshot never edits the host or marks child history saved. */
 export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: OfficeStudio, input: T,
   resolveChild: (hostId: string, descriptor: OfficeEmbedDescriptor) => string | undefined,
-  purpose: OfficeEmbedSnapshotPurpose = 'snapshot'): OfficeEmbedSnapshotCapture<T> {
+  purpose: OfficeEmbedSnapshotPurpose = 'snapshot', selectedEmbedIds?: ReadonlySet<string>): OfficeEmbedSnapshotCapture<T> {
   const authority = studio.authority, userId = studio.currentUserId
   const states = new Map<string, { model: OfficeEmbedHostModel; revision: number; generation: number; permissionGeneration: number }>()
   const archived: OfficeEmbedHostModel[] = []
   const capture = <M extends OfficeEmbedHostModel>(model: M, path: ReadonlySet<string>): M => {
     if (!model.id || path.has(model.id)) throw new EmbedError(EmbedErrorCode.HostContextInvalid, { reason: 'cyclic snapshot' })
-    assertReadable(studio, model, purpose)
+    // Range/worksheet copy has already checked its exact host footprint. Child
+    // snapshots still require complete read/copy permission, including nesting.
+    if (path.size === 0 && selectedEmbedIds) { studio.assertContentReadAllowed(model.id); studio.assertCanCopyContent(model.id) }
+    else assertReadable(studio, model, purpose)
     const live = authority.getWorkbookModel(model.id) ?? authority.getDocumentModel(model.id)
     if (live) {
       const revision = live.kind === 'workbook' ? authority.getWorkbookRevision(model.id) : authority.getDocumentRevision(model.id)
@@ -95,6 +100,7 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
     const next = cloneModel(model), nested = new Set(path); nested.add(model.id)
     for (const descriptor of Object.values(readOfficeEmbedResource(next).embeds)) {
       if (descriptor.lifecycle === 'soft-deleted') continue
+      if (path.size === 0 && selectedEmbedIds && !selectedEmbedIds.has(descriptor.embedId)) continue
       const anchor = officeEmbedStoredAnchor(next, descriptor)
       if (!anchor?.source) continue
       const childId = resolveChild(model.id, descriptor)
@@ -110,18 +116,20 @@ export function captureOfficeEmbedModel<T extends OfficeEmbedHostModel>(studio: 
         // An owned archived copy can be retained offline. A registered provider
         // still controls live loading; this copy never supplies its authorization.
         const prior = storedModel(anchor.snapshot), candidate = capture(prior, nested)
-        snapshot = readOfficeEmbeddedSnapshot({ revision: anchor.snapshot.revision, model: candidate }, prior.id!)
+        snapshot = readOfficeEmbeddedSnapshot({ revision: anchor.snapshot.revision, model: cloneModel(candidate) }, prior.id!)
         if (!snapshot) throw new RangeError('已有嵌入快照不符合可移植 JSON 契约。')
       } else if (purpose === 'copy') throw new EmbedError(EmbedErrorCode.MaterializedChildUnitNotLoaded, { embedId: descriptor.embedId })
-      if (snapshot) setAnchor(next, descriptor, { ...anchor, childId: snapshot.model.id, snapshot })
+      if (snapshot) setOfficeEmbedStoredAnchor(next, descriptor, { ...anchor, childId: snapshot.model.id, snapshot })
     }
     return next
   }
   const model = capture(input, new Set())
   const assertAllowed = () => {
     if (studio.isDisposed || authority.isDisposed || studio.currentUserId !== userId) throw new Error('快照的工作台或用户已变化。')
-    for (const state of states.values()) assertReadable(studio, authority.getWorkbookModel(state.model.id!)
-      ?? authority.getDocumentModel(state.model.id!) ?? state.model, purpose)
+    for (const state of states.values()) {
+      if (selectedEmbedIds && state.model.id === input.id) { studio.assertContentReadAllowed(input.id!); studio.assertCanCopyContent(input.id!); continue }
+      assertReadable(studio, authority.getWorkbookModel(state.model.id!) ?? authority.getDocumentModel(state.model.id!) ?? state.model, purpose)
+    }
     for (const saved of archived) assertReadable(studio, saved, purpose)
   }
   return { model, unitIds: [...states.keys()], assertAllowed, isCurrent: () => {
@@ -176,7 +184,7 @@ export function cloneOfficeEmbedDependencyGraph(captured: OfficeEmbedHostModel):
       const priorCopy = officeEmbedStoredAnchor(copy, descriptor)!
       const snapshot = readOfficeEmbeddedSnapshot({ revision: 0, model: child }, nextId)
       if (!snapshot) throw new RangeError('复制后的嵌入依赖超过可移植 JSON 预算。')
-      setAnchor(copy, descriptor, { ...priorCopy, childId: nextId, source: cloneModel(source), snapshot })
+      setOfficeEmbedStoredAnchor(copy, descriptor, { ...priorCopy, childId: nextId, source: cloneModel(source), snapshot })
     }
     writeOfficeEmbedResource(copy, resource)
     const publicResource = publicOfficeEmbedResource(copy)

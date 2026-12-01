@@ -15,6 +15,8 @@ import { documentRichClipboardHtml } from './document-clipboard-payload'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { projectDocumentClipboardTokenSources } from './document-clipboard-source'
 import { documentDrawingClipboardData, documentDrawingClipboardPermissions } from './document-drawing-clipboard'
+import { documentEmbeddedTextSelection } from './document-embedded-edits'
+import { projectDocumentClipboardEmbeds } from './document-embedded-copy'
 
 export interface DocumentClipboardData { text: string; html?: string; files?: File[]; imageBlocks?: DocumentBlock[] }
 
@@ -60,6 +62,7 @@ export function documentClipboardPermissions(model: DocumentModel, selection: Do
 export function documentSelectionClipboardData(model: DocumentModel, selection: DocumentSelection, imageIds: readonly string[] = []): DocumentClipboardData {
   if (imageIds.length) return documentImagesClipboardData(model, imageIds)
   if (selection.tableSelection) return documentTableClipboardData(model, selection.tableSelection)
+  selection = documentEmbeddedTextSelection(model, selection)
   const { start, end } = orderedSelection(model, selection), targets = textTargets(model)
   const first = targets.findIndex(target => sameTarget(target, start)), last = targets.findIndex(target => sameTarget(target, end))
   if (first < 0 || last < first) throw new RangeError('复制选区的文字宿主已不存在。')
@@ -82,6 +85,7 @@ export function documentSelectionClipboardData(model: DocumentModel, selection: 
   })
   const bookmarks = projectDocumentClipboardTextRanges(model, slices)
   projectDocumentClipboardTokenSources(model, slices)
+  projectDocumentClipboardEmbeds(model, selected)
   return { text: selected.map(block => clipboardRunText(block.runs)).join('\n'),
     html: documentRichClipboardHtml(documentHtml({ ...model, blocks: selected }), selected, bookmarks) }
 }
@@ -131,6 +135,7 @@ export function documentTableClipboardData(model: DocumentModel, selection: Docu
   })
   const bookmarks = projectDocumentClipboardTextRanges(model, slices)
   projectDocumentClipboardTokenSources(model, slices)
+  projectDocumentClipboardEmbeds(model, [copied])
   return { text: documentTableValuesToTsv(documentTableTextMatrix(table, range, blockPlainText)),
     html: documentRichClipboardHtml(documentHtml({ ...model, blocks: [copied] }), [copied], bookmarks) }
 }

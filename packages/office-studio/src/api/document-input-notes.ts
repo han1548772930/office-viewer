@@ -20,7 +20,7 @@ function referenceBlocks(model: DocumentModel): DocumentBlock[] {
 }
 
 function prepareBody(model: DocumentModel, kind: NoteKind, id: string, decoded: DocumentBodyDecodeResult, claimed: Set<string>): DocumentStoryContent {
-  const owned = claimPublicDocumentBody(decoded, claimed)
+  const owned = claimPublicDocumentBody(decoded, claimed, model)
   const prepared = prepareDocumentNoteContentWithControls(model, kind, id, owned.content, '', false, owned.contentControls)
   appendDocumentNoteContentControls(model, prepared.contentControls)
   return prepared.content
