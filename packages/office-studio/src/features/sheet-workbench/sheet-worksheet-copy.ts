@@ -11,6 +11,7 @@ import { moveSheetClipboardHyperlink } from './sheet-clipboard-references.ts'
 import { validateSheetName } from './sheet-workbench.ts'
 import { copySheetCellImage } from '../sheet-images/sheet-image-model.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
+import type { SheetShapeData } from '../../domain/sheet-shapes.ts'
 import { drawingRefKey } from '../drawing-groups/index.ts'
 import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts'
 import { normalizeSlicerCaches } from '../slicer/slicer-connections.ts'
@@ -55,12 +56,18 @@ export interface WorksheetCopyPlan {
 export function worksheetCopyEmbeddingIds(workbook: WorkbookModel, sheetId: string): string[] {
   const sheet = workbook.sheets.find(candidate => candidate.id === sheetId)
   if (!sheet) throw new Error('待复制的工作表已移除。')
-  const ids = new Set<string>()
-  for (const value of [sheet.metadata?.[OFFICE_EMBEDDED_SHEET_TAB],
-    ...(sheet.shapes ?? []).map(shape => shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING])]) {
+  const ids = new Set<string>(), resource = readOfficeEmbedResource(workbook)
+  const carriers = [{ value: sheet.metadata?.[OFFICE_EMBEDDED_SHEET_TAB], anchorId: sheet.id, entry: FEmbedHostSurface.SheetTab },
+    ...(sheet.shapes ?? []).map(shape => ({ value: shape.metadata?.[OFFICE_EMBEDDED_SHEET_DRAWING],
+      anchorId: shape.id, entry: FEmbedHostSurface.SheetFloating }))]
+  for (const { value, anchorId, entry } of carriers) {
     if (value === undefined) continue
     const anchor = readOfficeEmbeddedAnchor(value)
-    if (!anchor) throw new TypeError('待复制的嵌入锚点无效。')
+    if (!anchor || anchor.parentUnitId !== undefined && anchor.parentUnitId !== workbook.id
+      || ids.has(anchor.embeddingId)) throw new TypeError('待复制的嵌入锚点身份或宿主无效。')
+    const descriptor = resource.embeds[anchor.embeddingId]
+    if (descriptor && (descriptor.hostAnchorId !== anchorId || descriptor.entry !== entry
+      || descriptor.lifecycle === 'soft-deleted')) throw new TypeError('嵌入关系与待复制的工作表对象不一致。')
     ids.add(anchor.embeddingId)
   }
   return [...ids]
@@ -95,6 +102,15 @@ function uniqueResourceName(name: string, used: Set<string>): string {
   while (used.has(candidate.toLowerCase())) candidate = `${name.slice(0, 240)}_${suffix++}`
   used.add(candidate.toLowerCase())
   return candidate
+}
+
+/** SmartArt presentation IDs remain local to their copied host. Formula
+ * bindings in both the host and its presentation still follow sheet names. */
+function remapShapeFormulaBindings(data: SheetShapeData | undefined, remap: (formula: string) => string): void {
+  if (!data) return
+  if (data.formulaBinding) data.formulaBinding.formula = remap(data.formulaBinding.formula)
+  for (const shape of Object.values(data.smartArt?.presentationShapes ?? {})) remapShapeFormulaBindings(shape.data, remap)
+  for (const point of Object.values(data.smartArt?.topology?.points ?? {})) remapShapeFormulaBindings(point.data, remap)
 }
 
 function copyLocalNames(metadata: Record<string, unknown> | undefined, source: SpreadsheetSheet, target: SpreadsheetSheet,
@@ -140,6 +156,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   if (!canViewWorksheetProtection(source, options.userId) || !canViewProtectedRanges(source, [fullSheet], options.userId)) {
     throw new Error('当前用户没有查看或复制整个工作表的权限。')
   }
+  worksheetCopyEmbeddingIds(original, source.id)
   const targetSheetId = options.targetSheetId ?? newId('sheet')
   if (!targetSheetId.trim() || original.sheets.some(sheet => sheet.id === targetSheetId)) throw new Error('副本工作表 ID 必须唯一。')
   const targetSheetName = options.targetSheetName ?? createWorksheetCopyName(original.sheets, source.name)
@@ -160,6 +177,16 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
     const id = newId('shape'); drawingIds.set(drawingRefKey({ kind: 'shape', id: shape.id }), { kind: 'shape', id })
     return { ...cloneModel(shape), id, sheetId: targetSheetId }
   })
+  for (const shape of target.shapes ?? []) {
+    const connector = shape.shapeData?.connector
+    if (!connector) continue
+    for (const endpoint of [connector.start, connector.end]) {
+      if (endpoint.shapeId === undefined) continue
+      const mapped = drawingIds.get(drawingRefKey({ kind: 'shape', id: endpoint.shapeId }))
+      if (!mapped) throw new Error('连接线的完整目标映射缺失，无法复制工作表。')
+      endpoint.shapeId = mapped.id
+    }
+  }
   if (target.metadata && Object.hasOwn(target.metadata, 'hiddenState')) target.metadata.hiddenState = 'visible'
   workbook.sheets.splice(sourceIndex + 1, 0, target)
   workbook.activeSheetId = target.id
@@ -249,6 +276,7 @@ export function planWorksheetCopy(original: WorkbookModel, sourceSheetId: string
   })
   const move = { sourceSheetId: source.id, targetSheetId: target.id, sourceSheetName: source.name, targetSheetName: target.name,
     sourceRange: fullSheet, targetRange: fullSheet }
+  for (const shape of target.shapes ?? []) remapShapeFormulaBindings(shape.shapeData, remap)
   for (const cell of [...Object.values(target.cells), ...sheetTableTotalsSourceCells(workbook, target.id)]) {
     // Cell IDs are sheet-local coordinates; only workbook-level resource identities are regenerated.
     cell.id = `${cell.row}:${cell.col}`

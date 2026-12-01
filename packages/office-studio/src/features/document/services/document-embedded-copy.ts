@@ -5,6 +5,7 @@ import { cloneModel } from '../../../domain/serialization'
 import { copyOfficeEmbedCarrier } from '../../embedding/office-embed-copy'
 import { readOfficeEmbedResource, writeOfficeEmbedResource } from '../../embedding/office-embed-model'
 import { visitDocumentBlocks } from '../model/document-structural-blocks'
+import { assertDocumentPermission, permissionTargetsForBlock, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 const CLIPBOARD_EMBED = 'documentClipboardEmbed'
 
@@ -22,7 +23,7 @@ export function projectDocumentClipboardEmbeds(model: DocumentModel, blocks: Doc
 
 /** Runs on a detached candidate alongside normal paragraph ID rebinding. */
 export function copyDocumentEmbeddedBlocks(copies: DocumentBlock[], blockIds: ReadonlyMap<string, string>,
-  source: DocumentModel, destination: DocumentModel): void {
+  source: DocumentModel, destination: DocumentModel, permission?: DocumentPermissionContext): void {
   const sourceResource = readOfficeEmbedResource(source), resource = readOfficeEmbedResource(destination)
   const previousIds = new Map([...blockIds].map(([before, after]) => [after, before]))
   let changed = false
@@ -33,6 +34,13 @@ export function copyDocumentEmbeddedBlocks(copies: DocumentBlock[], blockIds: Re
     const descriptor = (raw ?? sourceResource.embeds[anchor.embeddingId]) as OfficeEmbedDescriptor | undefined
     if (descriptor && (descriptor.embedId !== anchor.embeddingId || descriptor.hostAnchorId !== previousIds.get(block.id)
       || descriptor.entry !== FEmbedHostSurface.DocBlock || descriptor.lifecycle === 'soft-deleted')) throw new TypeError('复制嵌入关系与实际文档块不匹配。')
+    if (permission) {
+      const sourceId = previousIds.get(block.id)
+      if (!sourceId) throw new RangeError('复制嵌入对象缺少真实的来源块映射。')
+      const targets = permissionTargetsForBlock(source, sourceId)
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', targets)
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'copy', targets)
+    }
     const copied = copyOfficeEmbedCarrier(anchor, { hostUnitId: destination.id!, hostType: 1,
       hostAnchorId: block.id, entry: FEmbedHostSurface.DocBlock, descriptor })
     block.metadata[OFFICE_EMBEDDED_DOC_BLOCK] = copied.anchor
