@@ -216,6 +216,44 @@ test('dark/light and classic/grid transitions preserve Ant editor focus, draft, 
   await input.press('Escape'); await expect(grid()).toBeFocused()
 })
 
+test('formula and name inputs share one theme focus frame without nested Ant borders in light, dark and custom accents', async () => {
+  const before = await snapshot(), depth = await history()
+  const frame = page.locator('.formula-editor-frame')
+  const nameFrame = page.locator('.name-box-frame')
+  const readInput = target => target.evaluate(element => {
+    const style = getComputedStyle(element)
+    return { borders: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+      shadow: style.boxShadow, outline: style.outlineStyle, height: element.getBoundingClientRect().height }
+  })
+  let previousFocus
+  for (const [dark, accent] of [[false, '#3064c7'], [true, '#3064c7'], [true, '#b33882']]) {
+    await page.evaluate(({ dark, accent }) => {
+      window.selectionInputFixture.appearance(dark)
+      window.selectionInputFixture.accent(accent)
+    }, { dark, accent })
+    await nameBox().focus()
+    const nameStyle = await readInput(nameBox())
+    assert.deepEqual(nameStyle.borders, ['0px', '0px', '0px', '0px'])
+    assert.equal(nameStyle.shadow, 'none'); assert.equal(nameStyle.outline, 'none')
+    assert.notEqual(await nameFrame.evaluate(element => getComputedStyle(element).boxShadow), 'none')
+    await formula().focus()
+    const inputStyle = await readInput(formula())
+    assert.deepEqual(inputStyle.borders, ['0px', '0px', '0px', '0px'])
+    assert.equal(inputStyle.shadow, 'none'); assert.equal(inputStyle.outline, 'none')
+    assert.ok(inputStyle.height <= 28, 'collapsed formula TextArea must fit the source 28px bar')
+    const focus = await frame.evaluate(element => getComputedStyle(element).boxShadow)
+    assert.notEqual(focus, 'none')
+    if (previousFocus) assert.notEqual(focus, previousFocus, 'dark or custom accent changes the actual focus token')
+    previousFocus = focus
+    await expect(formula()).toBeFocused(); await expect(formula()).toHaveValue('abcdef')
+    assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
+  }
+  await page.getByRole('button', { name: '展开公式栏', exact: true }).click()
+  assert.equal(await page.locator('[data-testid="sheet-formula-bar"]').evaluate(element => element.getBoundingClientRect().height), 80)
+  await expect(formula()).toBeFocused()
+  await formula().press('Escape'); await expect(grid()).toBeFocused()
+})
+
 test('standalone input uses the same typed mapping and emits one authoritative workbook update', async () => {
   await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
   const input = await edit('B1'); await input.fill('12.5%'); await input.press('Enter')

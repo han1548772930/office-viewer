@@ -41,12 +41,12 @@
 
 ## 图表当前确认的开发收口
 
-1. `chart-native-source.ts` 从 canonical helper 的**当前公式**编译引用足迹，复用既有解析/名称/结构化引用绑定，不信导入时 bindings 坐标。service 每版准备一次 trace，budget 计入其驻留大小；当前需要收口旧 cache trace 的 revision/signature 复用条件与外部高频 ACL guard。
-2. `chart-record-visibility.ts` / source reader 保留逐单元格隐藏位；当前必须将每系列的隐藏点 lineage 传到 projection、zero normalization、aggregation/Top-N、统计与 native helper/cache，避免把隐藏点重新变成 0。
-3. 原生逐系列类别/typed `nameField`、23 类组合 type、趋势/误差 source selector 已有增量。`rightXAxis` 已增 TS/Rust 字段与 parser/writer 入口，尚需 layout/draw/pointer/UI/public config 全链以及混合 category/scatter 的独立 `catAx`/`valAx` 轴分组。
-4. `chart-date-axis.ts` 仍需保留各系列独立日期 lineage 并按全系列范围定位；不能将所有系列 X 坐标替换成第一类别列。
-5. 混合 2D/3D combo 及 path/radial gradients、部分 fill bounds、patterned line/marker、原生专属参数仍有真实开发差项；原始 XML/manifest 保留不替代可观察绘制和 Office 语义。
-6. 用既有公式引擎和 workbook transaction 补 helper→源编辑→重算→chart→一次历史→undo/redo→保存重开草稿；native 真实样本覆盖无表头、行/列/disjoint、重复 Y、多级类别、多 bubble/custom-error/book-qualified cache。草稿先补齐，执行后置。
+1. `chart-native-source.ts` 从 canonical helper 的**当前公式**编译引用足迹，复用既有解析/名称/结构化引用绑定。2026-12-02 已重新核对 `ChartStatisticsService.getCached/request` 的 revision/signature/user 兼容判断；`prepareChartReadPermissionGuard` 已接 ExcelWorkbench、Studio、Facade 与打印来源准备，trace 驻留计入预算。这些属于已接实现、待验收；动态引用的完整足迹及真实权限变更继续按场景核对。
+2. `chart-record-visibility.ts` 的逐系列 `hiddenPoints` 已进入 projection、zero normalization、aggregation/Top-N 与统计准备；`chart-input-preparation.ts` 显式阻止隐藏点被零值策略恢复。原生 helper/cache 的完整 Office 样本与结构变换仍待验收，不再将上述生产链路记为尚未实现。
+3. `rightXAxis` 已接 TS/Rust、parser/writer、layout/draw/pointer、Ant 设置面板与 public config；`chart-x-axis.ts` 有混合 category/scatter 轴选择。各系列类别/typed `nameField`、23 类组合 type、趋势/误差 source selector 同属已有生产实现；独立 `catAx`/`valAx` 的复杂组合与 Office 轴交叉语义仍需实际文件验收。
+4. `chart-date-axis.ts` 已保存各系列独立 `categoryDateValues`，并从全系列日期联合范围确定轴边界，未将所有 X 值替换为第一类别列。该链路与日期系统、隐藏点和逆序组合待验收。
+5. `chart-3d.ts` 已按系列 descriptor 区分真实挤出与 depth=0 的平面系列，混合 2D/3D 已有实现、待验收。当前明确开发差项为原生 path/radial gradient 与 patterned line 的可观察绘制及完整读写；部分填充几何、专属参数需按来源继续细分，不能以 XML 保留替代绘制。
+6. `chart-candidate-transaction` 已有单次发布、undo/redo 与源变更拒绝草稿，`chart-source-import` 已有 ACL/依赖合同；canonical native helper→源编辑→重算→chart→历史→Office 保存重开的专属完整样本仍需补齐并验收。无表头、行/列/disjoint、重复 Y、多级类别、多 bubble/custom-error/book-qualified cache 按各自来源合同验证，不将已有普通候选草稿当完整原生闭环。
 
 ## 持有文件与接口
 

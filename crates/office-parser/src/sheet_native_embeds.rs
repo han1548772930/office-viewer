@@ -181,8 +181,16 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
     for part in parts.sheets {
         let Some(index) = workbook.sheets.iter().position(|sheet| sheet.name == part.name) else { continue; };
         let input = archive.by_name(&part.path).map_err(|error| error.to_string())?;
-        let selected = xml::extract(BufReader::new(input), XmlSelectionLimits::default(), |path, node|
-            Ok(path.len() == 2 && sheet(&path[0], "worksheet") && (sheet(node, "oleObjects") || sheet(node, "legacyDrawing"))))?;
+        let selected = xml::extract(
+            BufReader::new(input),
+            XmlSelectionLimits::default(),
+            |path, node| {
+                Ok(path.len() == 2
+                    && path[0].name == "worksheet"
+                    && matches!(path[0].namespace.as_str(), SHEET_NS | STRICT_SHEET_NS)
+                    && (sheet(node, "oleObjects") || sheet(node, "legacyDrawing")))
+            },
+        )?;
         if selected.fragments.iter().filter(|node| sheet(node, "oleObjects")).count() > 1 { return Err("OFFICE_NATIVE_EMBED_INVALID: worksheet has multiple OLE object collections".into()); }
         let Some(objects) = selected.fragments.iter().find(|node| sheet(node, "oleObjects")) else { continue; };
         let owner = opc::canonical_part_name(&part.path)?;

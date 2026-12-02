@@ -5,6 +5,7 @@ import { sheetImageClipboardBounds } from '../features/sheet-images/sheet-image-
 import { sheetClipboardObjectRange } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { canViewProtectedRanges } from '../features/sheet-protection/range-protection.ts'
 import { SHEET_IMAGE_COMMANDS } from '../features/sheet-images/sheet-image-commands.ts'
+import { sheetClipboardChangeEvent } from './sheet-clipboard-events'
 
 export function copySheetImageObjects(api: OfficeStudio, input: SheetClipboardCommandInput, target: SheetClipboardLocation, cut: boolean): SheetClipboardCopyResult {
   const workbook = api.getWorkbookModel(target.unitId), sheet = workbook?.sheets.find(sheet => sheet.id === target.sheetId)
@@ -21,13 +22,22 @@ export function copySheetImageObjects(api: OfficeStudio, input: SheetClipboardCo
   if (!canViewProtectedRanges(sheet, ranges, api.currentUserId)) throw new Error('没有复制目标图片的权限。')
   if (cut) for (const range of ranges) api.assertCanEditRange(target.unitId, target.sheetId, range)
   const content = sheetImageObjectClipboardContent(snapshot), generation = api.sheetClipboard.clipboardGeneration
+  const before = sheetClipboardChangeEvent(api, target, content)
+  api.events.emit('BeforeClipboardChange', before)
+  if (before.cancel) return { accepted: false, plain: '', html: '' }
+  api.assertCanViewWorksheet(target.unitId, target.sheetId)
+  api.assertCanCopyContent(target.unitId)
+  if (!canViewProtectedRanges(sheet, ranges, api.currentUserId)) throw new Error('没有复制目标图片的权限。')
   if (!current()) return { accepted: false, plain: '', html: '' }
   const changed = cut && api.executeCommandSync<unknown, boolean>(SHEET_IMAGE_COMMANDS.remove, { ...input, unitId: target.unitId, sheetId: target.sheetId,
     imageIds: snapshot.entries.map(entry => entry.image.id), expectedRevision: revision, expectedHistoryGeneration: historyGeneration })
   if (cut && !changed) return { accepted: false, plain: '', html: '' }
   const published = api.getWorkbookModel(target.unitId)
   if (published && api.currentUserId === userId && api.getWorkbookRevision(target.unitId) === revision + (changed ? 1 : 0) && api.sheetClipboard.clipboardGeneration === generation
-    && api.editor.history.captureSavepoint(target.unitId).generation === historyGeneration) api.sheetClipboard.setImageClipboard(snapshot)
+    && api.editor.history.captureSavepoint(target.unitId).generation === historyGeneration) {
+    api.sheetClipboard.setImageClipboard(snapshot)
+    api.publishObserverEvent('ClipboardChanged', () => sheetClipboardChangeEvent(api, target, content))
+  }
   return { accepted: true, changed, imageClipboard: snapshot, ...content }
 }
 

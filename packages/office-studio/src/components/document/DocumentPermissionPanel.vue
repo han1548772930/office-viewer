@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
-import { Button, Form, FormItem, Modal, Select , TextArea } from 'antdv-next'
+import { Button, Form, FormItem, Modal, Select, TextArea, theme } from 'antdv-next'
 import type { DocumentPermissionRule, DocumentPermissionScope } from '../../domain/model.ts'
 import { validateDocumentPermissionRules } from '../../features/document/permissions/document-permissions.ts'
 import { createDocumentPermissionRule, removeDocumentPermissionRule, upsertDocumentPermissionRule, type DocumentPermissionTargetOption } from '../../features/document/permissions/permission-rules.ts'
@@ -19,6 +19,15 @@ const emit = defineEmits<{
 }>()
 
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
+const { token } = theme.useToken()
+const panelStyle = computed(() => ({
+  '--permission-text': token.value.colorText,
+  '--permission-secondary-text': token.value.colorTextSecondary,
+  '--permission-border': token.value.colorBorderSecondary,
+  '--permission-selected-background': token.value.controlItemBgActive,
+  '--permission-selected-text': token.value.colorPrimaryText,
+  '--permission-error': token.value.colorErrorText,
+}))
 const rules = ref<DocumentPermissionRule[]>([])
 const selectedId = ref<string>()
 const scope = ref<DocumentPermissionScope>('document')
@@ -122,7 +131,7 @@ function ruleLabel(rule: DocumentPermissionRule): string {
 
 <template>
   <Modal :open="open" :title="t('doc.permissions.title', 'Document permissions')" :cancel-text="t('common.close', 'Close')" :footer="null" :width="700" @cancel="emit('update:open', false)">
-    <div class="permission-panel">
+    <div class="permission-panel" :style="panelStyle">
       <aside class="permission-list" :aria-label="t('doc.permissions.rules', 'Permission rules')">
         <Button type="text" block :disabled="readOnly" :class="{ 'is-selected': !selectedRule }" @click="beginNewRule">{{ t('doc.permissions.add-rule', 'Add rule') }}</Button>
         <Button v-for="rule in rules" :key="rule.id" type="text" block :aria-pressed="rule.id === selectedId" :class="{ 'is-selected': rule.id === selectedId }" @click="loadRule(rule)">
@@ -165,15 +174,15 @@ function ruleLabel(rule: DocumentPermissionRule): string {
 </template>
 
 <style scoped>
-.permission-panel { display: grid; grid-template-columns: minmax(220px, .85fr) minmax(280px, 1.15fr); gap: 16px; min-height: 320px; }
-.permission-list { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; max-height: 430px; overflow: auto; padding-inline-end: 10px; border-inline-end: 1px solid #e5e8ed; }
+.permission-panel { display: grid; grid-template-columns: minmax(220px, .85fr) minmax(280px, 1.15fr); gap: 16px; min-height: 320px; color: var(--permission-text); }
+.permission-list { display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 4px; max-height: 430px; overflow: auto; padding-inline-end: 10px; border-inline-end: 1px solid var(--permission-border); }
 .permission-list :deep(.ant-btn) { justify-content: flex-start; min-height: 34px; height: auto; padding: 6px 8px; text-align: start; white-space: normal; }
-.permission-list :deep(.ant-btn.is-selected) { background: #edf3ff; color: #2459c4; }
+.permission-list :deep(.ant-btn.is-selected:not(:disabled)) { background: var(--permission-selected-background); color: var(--permission-selected-text); }
 .permission-list :deep(.ant-btn span) { overflow-wrap: anywhere; }
-.permission-empty { margin: 8px 4px; color: #687586; font-size: 12px; }
+.permission-empty { margin: 8px 4px; color: var(--permission-secondary-text); font-size: 12px; }
 .permission-form { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
 .permission-form :deep(.ant-form-item) { margin-bottom: 0; }
-.permission-error { margin: 0; color: #b42318; font-size: 12px; overflow-wrap: anywhere; }
+.permission-error { margin: 0; color: var(--permission-error); font-size: 12px; overflow-wrap: anywhere; }
 .permission-actions { display: flex; gap: 8px; }
-@media (max-width: 600px) { .permission-panel { grid-template-columns: minmax(0, 1fr); } .permission-list { max-height: 150px; padding: 0 0 10px; border-inline-end: 0; border-bottom: 1px solid #e5e8ed; } }
+@media (max-width: 600px) { .permission-panel { grid-template-columns: minmax(0, 1fr); } .permission-list { max-height: 150px; padding: 0 0 10px; border-inline-end: 0; border-bottom: 1px solid var(--permission-border); } }
 </style>

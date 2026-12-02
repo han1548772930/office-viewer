@@ -433,3 +433,15 @@ Canvas 另在处理 `lostpointercapture` 前核对真实事件目标，子输入
 本批五文件：上述两份生产文件、[原 Ribbon 合同草稿](../../packages/office-studio/tests/sheet-ui-ribbon.contract.test.js)、[原范围编辑浏览器草稿](../../packages/office-studio/tests/sheet-range-editor.browser.test.js) 和本页。生产增量 Excel +2/-1、Ribbon +2/-1，合计 +4/-2。合同新增 1 声明，检查可选状态、独立字体能力、缺表、五根顺序、位置及真实 invocation；浏览器新增 1 声明，在 production/standalone × cell/formula × classic/grid 八个循环样本中覆盖全部 7 个 ID 与 clear-range 的两种显式选项，断言普通输入、合成 composition、明转暗及组字结束仍编辑时不写内容/历史，Esc 后真实清值、样式与邻格保留、一次生产历史/standalone 发布、生产 undo/redo/内部 JSON 重开和 standalone JSON 读回。没有新增产品测试接口。当前 rg 计数为 Ribbon 29 声明/29 计划、范围编辑浏览器 14 声明/15 计划（其中 1 个外层 for 注册 classic/grid 两例）；八个输入循环样本不另计声明，全部运行 0。
 
 本批可替换 UI 仍由既有 antdv-next Button/Input/TextArea/Modal 与统一 ConfigProvider 承载，没有新增表单或原生输入桥。只做源码/diff 阅读与 rg 计数；静态语法/引用收尾由主线统一，未运行测试、类型检查、构建、dev、浏览器、Rust/WASM、Office 或基准。合成组字不代表原生 Windows IME；内部 JSON 不代表 Office 文件往返。真实明暗主题/焦点、IME、WebGPU/Canvas2D、Office 重开及性能均保留 **未验收**，SHEET-02/04 总状态不变。
+
+<a id="formula-bar-theme-border-2026-12-02"></a>
+
+### 2026-12-02 公式栏边框与 Sheets 主题续修
+
+按用户报告修复列头上方名称框及公式编辑区的边框。固定版 [FormulaBar.tsx](https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-ui/src/views/formula-bar/FormulaBar.tsx#L314) 保持名称框 100px、折叠 28px、展开 80px 和 borderless 公式编辑区；本地 [SheetFormulaBar.vue](../../packages/office-studio/src/components/spreadsheet/SheetFormulaBar.vue) 将布局边界和焦点反馈交给一个稳定外框，使用 `Input.styles.root/input`、`TextArea.styles.root/textarea` 明确清除内部 border、outline、boxShadow 和默认最小高度，避免普通 textarea 选择器漏掉组件包装及叠加键盘焦点轮廓。外框用当前 `lineWidth/controlOutlineWidth/controlOutline/colorPrimaryHover`，错误状态用 `lineWidthFocus/colorError`，不改变输入会话、快捷键、组字、提交或内容历史。
+
+依据为 [本地组件文档](../llm.md) 的主题及 Input 语义样式章节，并实际核对本地 `antdv-next@1.8.3` 的 `dist/input/Input.d.ts`、`TextArea.d.ts`、`Input.js`、`TextArea.js` 和 `style/variants.js`。Context7 查询请求 1.8.3、返回最近的 1.8.0 文档，接口最终以本地 1.8.3 为准。
+
+同步将 [ExcelWorkbench.vue](../../packages/office-studio/src/components/ExcelWorkbench.vue) 的壳、标题、状态与错误/提示色改为本地 `theme.useToken()`；打印/水印预览用直接 token 桥；Canvas 格式刷光标及大纲活动按钮对比色消费主题；切片器部分选中与焦点消费同一作者样式调色板，不依赖外层不一定存在的 Ant CSS 作用域。文档内容的单元格、条件格式、形状及表主题颜色保持作者值，打印纸张白底属于输出内容。
+
+在 [原输入浏览器专项](../../packages/office-studio/tests/sheet-selection-input.browser.test.js) 和 [原夹具](../../packages/office-studio/tests/fixtures/sheet-selection-input.html) 补一条真实交互草稿，覆盖 light/dark/custom accent、名称框/公式焦点、内层零边框与单外框焦点、28/80px、草稿与模型/历史不变。草稿未运行。只读检查 75 Vue、75 script、75 template、57 style、678 相对引用均无错误，未运行测试、类型、构建、dev、浏览器、Office 或性能。新增入口为 0，SHEET-02 与全部 65 组仍 **未验收**。

@@ -14,5 +14,7 @@ export function useRibbonTheme() {
     '--ribbon-primary': token.value.colorPrimary,
     '--ribbon-active-background': token.value.colorPrimaryBg,
     '--ribbon-hover-background': token.value.colorFillTertiary,
+    '--ribbon-contextual': token.value.colorPrimaryText,
+    '--ribbon-shadow': token.value.boxShadowTertiary,
   }))
 }

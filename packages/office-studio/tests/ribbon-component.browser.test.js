@@ -30,6 +30,7 @@ const bold = ref(false)
 const longTabTitles = ref(false)
 const popupTools = ref(false)
 const dark = ref(false)
+const customTokens = ref({})
 const customSlot = ref(false)
 const geometryTools = ref(false)
 const longCaptions = ref(false)
@@ -40,7 +41,7 @@ const PopupPicker = {
   },
 }
 window.ribbonInvocations = []
-window.ribbonFixture = { active, variant, locked, showContext, menusVisible, direction, family, bold, longTabTitles, popupTools, dark, customSlot, geometryTools, longCaptions }
+window.ribbonFixture = { active, variant, locked, showContext, menusVisible, direction, family, bold, longTabTitles, popupTools, dark, customTokens, customSlot, geometryTools, longCaptions }
 window.ribbonContextInvocations = []
 const tabs = computed(() => menusVisible.value ? [
   { id: 'home', title: longTabTitles.value ? '开始与格式编辑' : '开始', order: 0, groups: [
@@ -134,7 +135,7 @@ const gridLayoutById = {
   'caption-dropdown': { row: 2, column: 1, width: 112, minWidth: 88, showLabel: true },
 }
 const gridTabs = computed(() => tabs.value.map((tab) => ({ ...tab, groups: tab.groups.map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, gridLayout: gridLayoutById[item.id] })) })) })))
-createApp({ render() { return h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#315bc2' } }, direction: direction.value }, { default: () => h(WorkbenchRibbon, {
+createApp({ render() { return h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#315bc2', ...customTokens.value } }, direction: direction.value }, { default: () => h(WorkbenchRibbon, {
   tabs: gridTabs.value, variant: variant.value, modelValue: active.value, direction: direction.value,
   featureSearchScope: document.getElementById('app'),
   shortcuts: [{ title: '重做', shortcut: 'Ctrl+Shift+Z' }, { title: '切换工作表', shortcut: 'Control+PageDown' }],
@@ -632,6 +633,36 @@ test('ConfigProvider theme and direction reach Ribbon controls and portaled comm
   assert.equal(await red.evaluate(element => getComputedStyle(element).color), darkText)
   await page.evaluate(() => { window.ribbonFixture.dark.value = false })
   await expect.poll(() => red.evaluate(element => getComputedStyle(element).color)).toBe(light.text)
+  assert.deepEqual(errors, [])
+})
+
+test('custom Ant tokens update contextual tabs, selection and open menus without recreating editor state', async () => {
+  const root = page.getByTestId('workbench-ribbon')
+  const selected = page.getByRole('tab', { name: '开始', exact: true })
+  const context = page.getByRole('tab', { name: '表格', exact: true })
+  await page.evaluate(() => {
+    window.ribbonFixture.customTokens.value = {
+      colorText: '#123456', colorBgContainer: '#eef4fa', colorPrimary: '#5a2378',
+      colorPrimaryText: '#542468', colorPrimaryBg: '#e6d8ef',
+      boxShadowTertiary: '0 2px 3px rgba(18, 52, 86, 0.3)',
+    }
+  })
+  await expect(root).toHaveCSS('color', 'rgb(18, 52, 86)')
+  await expect(root).toHaveCSS('background-color', 'rgb(238, 244, 250)')
+  await expect(context).toHaveCSS('color', 'rgb(84, 36, 104)')
+  await expect(selected).toHaveCSS('background-color', 'rgb(230, 216, 239)')
+  await expect(selected).toHaveCSS('box-shadow', 'rgba(18, 52, 86, 0.3) 0px 2px 3px 0px')
+  await page.getByRole('button', { name: '字体颜色', exact: true }).click()
+  const red = page.getByRole('menu', { name: '字体颜色', exact: true }).getByRole('menuitem', { name: '红色', exact: true })
+  await expect(red).toHaveCSS('color', 'rgb(18, 52, 86)')
+  await page.evaluate(() => {
+    window.ribbonFixture.customTokens.value = { colorText: '#dbeafe', colorBgContainer: '#182333' }
+    window.ribbonFixture.dark.value = true
+  })
+  await expect(red).toHaveCSS('color', 'rgb(219, 234, 254)')
+  await expect(root).toHaveCSS('background-color', 'rgb(24, 35, 51)')
+  assert.equal(await selected.getAttribute('aria-selected'), 'true')
+  assert.deepEqual(await page.evaluate(() => window.ribbonInvocations), [])
   assert.deepEqual(errors, [])
 })
 

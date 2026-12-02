@@ -627,7 +627,8 @@ export type { ChartPlotAreaOptions } from './domain/model'
 export { describeChartConfiguration, chartDescriptionFieldIndexes,
   type ChartDescription, type ChartDescriptionType, type ChartDescriptionContext, type ChartDescriptionConfig,
   type ChartSeriesDescription, type ChartAxisBindingDescription, type ChartDescriptionAxis } from './features/charts/chart-description.ts'
-export { CHART_LINEAR_GRADIENT_TYPE, CHART_GRADIENT_MAX_STOPS, chartLinearGradient, isChartLinearGradient,
+export type { ChartPathGradient, ChartGradient } from './domain/model'
+export { CHART_LINEAR_GRADIENT_TYPE, CHART_PATH_GRADIENT_TYPE, CHART_GRADIENT_MAX_STOPS, chartLinearGradient, chartPathGradient, isChartLinearGradient, isChartPathGradient, isChartGradient,
   validateChartColor, chartColorRepresentative, type ChartLinearGradientInput } from './features/charts/chart-color.ts'
 export { supportsChartExplicitGradient } from './features/charts/chart-gradient.ts'
 export { ChartGaugeModes, ChartGaugePointerShapes, CHART_GAUGE_PRESETS, chartGaugePresetOptions,

@@ -4,7 +4,7 @@
 .workspace-header .workspace-tablist { gap: 2px; }
 .workspace-header .workspace-tabs .workspace-tab { min-width: 0; height: 35px; padding-inline: 10px; border: 0; border-radius: 4px 4px 0 0; color: var(--shell-muted); background: transparent; line-height: 1; font-size: 13px; font-weight: 500; }
 .workspace-header .workspace-tabs .workspace-tab:hover { color: var(--shell-text); background: var(--shell-hover); }
-.workspace-header .workspace-tabs .workspace-tab.active { color: var(--shell-accent); background: color-mix(in srgb, var(--shell-accent) 7%, transparent); box-shadow: inset 0 -2px var(--shell-accent); font-weight: 600; }
+.workspace-header .workspace-tabs .workspace-tab.active { color: var(--shell-accent); background: var(--shell-active-background); box-shadow: inset 0 -2px var(--shell-accent); font-weight: 600; }
 .workspace-header .workspace-tab:focus-visible { outline: 2px solid var(--shell-accent); outline-offset: -2px; }
 .workspace-header .workspace-settings-trigger { flex: none; gap: 4px; height: 30px; padding-inline: 8px; }
 .workspace-header .workspace-file-menu, .workspace-header .workspace-settings-trigger { box-sizing: border-box; align-items: center; padding-block: 0; line-height: 20px; }

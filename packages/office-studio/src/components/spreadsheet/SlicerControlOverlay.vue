@@ -67,7 +67,9 @@ const headerControlTheme = computed(() => ({ token: { colorText: props.colors.he
   components: { Button: { textTextColor: props.colors.headerText, textTextHoverColor: props.colors.headerText,
     textTextActiveColor: props.colors.headerText } } }))
 const outerStyle = computed<CSSProperties>(() => ({ position: 'absolute', left: `${props.pane.pane.clip.x}px`, top: `${props.pane.pane.clip.y}px`,
-  width: `${props.pane.pane.clip.width}px`, height: `${props.pane.pane.clip.height}px`, clipPath: props.pane.clipPath }))
+  width: `${props.pane.pane.clip.width}px`, height: `${props.pane.pane.clip.height}px`, clipPath: props.pane.clipPath,
+  '--slicer-overlay-accent': props.colors.selected,
+  '--slicer-overlay-partial-background': mixSlicerColor(props.colors.item, props.colors.selected, .24) }))
 const innerStyle = computed<CSSProperties>(() => {
   const matrix = props.pane.pane.frame.matrix, clip = props.pane.pane.clip
   return { width: `${layout.value.geometry.width}px`, height: `${layout.value.geometry.height}px`,
@@ -215,11 +217,11 @@ function keydown(event: KeyboardEvent) {
 .slicer-item-control :deep(span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slicer-item-label { display: inline-block; max-width: 100%; }
 .slicer-item-label-distributed { display: flex; flex: 1; justify-content: space-between; width: 100%; }
-.slicer-item-partial { border-color: var(--ant-color-primary, var(--sheet-canvas-primary)); background: var(--ant-color-primary-bg, var(--sheet-canvas-background)); }
-.slicer-item-partial-icon { flex: none; margin-left: auto; color: var(--ant-color-primary, var(--sheet-canvas-primary)); }
+.slicer-item-partial { border-color: var(--slicer-overlay-accent); background: var(--slicer-overlay-partial-background); }
+.slicer-item-partial-icon { flex: none; margin-inline-start: auto; color: var(--slicer-overlay-accent); }
 .slicer-level-control { display: flex; gap: 3px; justify-content: space-between; padding: 0 4px; }
 .slicer-period-control { border-radius: 0; padding: 0; }
-.slicer-content-focused { outline: 2px solid var(--sheet-canvas-primary); outline-offset: -2px; }
+.slicer-content-focused { outline: 2px solid var(--slicer-overlay-accent); outline-offset: -2px; }
 .slicer-scroll-control { position: absolute; }
 .slicer-data-feedback { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; overflow: auto; }
 .slicer-data-feedback :deep(.ant-alert) { padding: 4px 6px; font-size: 12px; }

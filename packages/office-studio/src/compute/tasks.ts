@@ -16,8 +16,10 @@ import { sheetRangeTaskViews } from './sheet-range-protocol.ts'
 import { pivotTaskViews } from './pivot-protocol.ts'
 import { estimatePivotMemory, validatePivotTask } from './pivot-tasks.ts'
 import { estimateSheetRangeMemory, validateSheetRangeTask } from './sheet-range-tasks.ts'
+import { estimateDrawingMLEffectMemory, validateDrawingMLEffectTask } from './drawingml-effect-tasks'
 
 export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | Uint16Array | Uint32Array> {
+  if (task.kind === 'drawingmlEffects') return [task.layers]
   if (task.kind === 'pivotReport') return pivotTaskViews(task)
   if (task.kind === 'sheetRange') return sheetRangeTaskViews(task)
   if (task.kind === 'formulaBatch') return [...formulaWorkbookViews(task.snapshot), ...formulaValueBufferViews(task.formulas), task.positions]
@@ -35,6 +37,7 @@ export function taskViews(task: ComputeTask): Array<Float64Array | Uint8Array | 
 }
 
 export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; estimatedPeakBytes: number } {
+  if (task.kind === 'drawingmlEffects') return estimateDrawingMLEffectMemory(task.params)
   if (task.kind === 'pivotReport') return estimatePivotMemory(task)
   if (task.kind === 'sheetRange') return estimateSheetRangeMemory(task)
   if (task.kind === 'formulaBatch') return estimateFormulaBatchMemory(task)
@@ -67,6 +70,13 @@ export function estimateTaskMemory(task: ComputeTask): { inputBytes: number; est
 }
 
 export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_LIMITS.defaultMemoryBudget): asserts task is ComputeTask {
+  if (isRecord(task) && task.kind === 'drawingmlEffects') {
+    validateDrawingMLEffectTask(task)
+    const memory = estimateDrawingMLEffectMemory(task.params)
+    if (!Number.isSafeInteger(memoryBudgetBytes) || memoryBudgetBytes < 1 || memoryBudgetBytes > 0xffff_ffff
+      || !Number.isSafeInteger(memory.estimatedPeakBytes) || memory.estimatedPeakBytes > memoryBudgetBytes) throw new ComputeError('COMPUTE_MEMORY_LIMIT', 'DrawingML 效果工作内存超过配置预算。')
+    return
+  }
   if (isRecord(task) && task.kind === 'pivotReport') {
     validatePivotTask(task)
     const memory = estimatePivotMemory(task)
@@ -212,6 +222,7 @@ export function validateTask(task: unknown, memoryBudgetBytes: number = COMPUTE_
 }
 
 export function cloneTask(task: ComputeTask): ComputeTask {
+  if (task.kind === 'drawingmlEffects') return { kind: task.kind, layers: task.layers.slice(), params: structuredClone(task.params) }
   if (task.kind === 'pivotReport') return { kind: 'pivotReport', snapshot: cloneFormulaSnapshot(task.snapshot), params: structuredClone(task.params) }
   if (task.kind === 'sheetRange') return { kind: 'sheetRange', snapshot: cloneFormulaSnapshot(task.snapshot),
     ...(task.comparison ? { comparison: cloneFormulaSnapshot(task.comparison) } : {}),

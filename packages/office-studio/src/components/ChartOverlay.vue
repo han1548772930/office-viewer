@@ -1680,7 +1680,7 @@ defineExpose({ routeCanvasEvent, routeCanvasKeydown })
 .chart-hitbox.chart-element-hover { cursor: pointer; }
 .chart-hitbox.chart-view-only.chart-element-hover { cursor: default; }
 .chart-hitbox.chart-pivot-axis-hover, .chart-hitbox.chart-view-only.chart-pivot-axis-hover { cursor: pointer; }
-.chart-hitbox:hover, .chart-hitbox.selected { border-color: var(--chart-primary); box-shadow: 0 0 0 1px var(--chart-focus-ring); }
+.chart-hitbox:hover, .chart-hitbox:focus-visible, .chart-hitbox.selected { border-color: var(--chart-primary); box-shadow: 0 0 0 1px var(--chart-focus-ring); }
 .chart-render-error { position: absolute; z-index: var(--chart-author-layer); inset: 30px 4px auto 48px; pointer-events: auto; }
 .chart-compute-spinner { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); pointer-events: none; }
 .chart-resize-handle { position: absolute; right: -5px; bottom: -5px; width: 9px; min-width: 9px; height: 9px; padding: 0; border: 1px solid var(--chart-surface); border-radius: 2px; background: var(--chart-primary); pointer-events: auto; cursor: nwse-resize; }

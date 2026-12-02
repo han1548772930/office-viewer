@@ -280,20 +280,20 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
 </template>
 
 <style scoped>
-.workbench-ribbon { position: relative; flex: 0 0 auto; min-width: 0; background: var(--ribbon-background, #fff); color: var(--ribbon-text, #334155); border-bottom: 1px solid var(--ribbon-border, #e2e8f0); }
-.workbench-ribbon-tabs { display: flex; height: var(--ribbon-tab-height); min-width: 0; gap: 4px; align-items: center; justify-content: safe center; padding: 0 var(--ribbon-horizontal-padding); overflow-x: auto; scrollbar-width: none; border-radius: 6px; background: var(--ribbon-surface, #f8fafc); box-sizing: border-box; }
+.workbench-ribbon { position: relative; flex: 0 0 auto; min-width: 0; background: var(--ribbon-background); color: var(--ribbon-text); border-bottom: 1px solid var(--ribbon-border); }
+.workbench-ribbon-tabs { display: flex; height: var(--ribbon-tab-height); min-width: 0; gap: 4px; align-items: center; justify-content: safe center; padding: 0 var(--ribbon-horizontal-padding); overflow-x: auto; scrollbar-width: none; border-radius: 6px; background: var(--ribbon-surface); box-sizing: border-box; }
 .workbench-ribbon-tabs::-webkit-scrollbar { display: none; }
 .workbench-ribbon-tabs.is-grid { align-items: flex-end; justify-content: flex-start; gap: 0; padding-inline: 8px; border-radius: 0; }
-.workbench-ribbon-tab { position: relative; box-sizing: border-box; flex: 0 0 auto; height: var(--ribbon-tab-button-height); min-width: 0; padding: 0 8px; border-radius: 2px; color: var(--ribbon-text-secondary, #475569); font-size: 14px; line-height: 20px; }
+.workbench-ribbon-tab { position: relative; box-sizing: border-box; flex: 0 0 auto; height: var(--ribbon-tab-button-height); min-width: 0; padding: 0 8px; border-radius: 2px; color: var(--ribbon-text-secondary); font-size: 14px; line-height: 20px; }
 .workbench-ribbon-tab.is-selected,
 .workbench-ribbon-tab.is-selected:not(:disabled):hover,
-.workbench-ribbon-tab.is-selected:not(:disabled):active { color: var(--ribbon-primary, #315bc2); background: var(--ribbon-active-background, #e7edfa); font-weight: 600; box-shadow: 0 1px 2px #1d2c4914; }
-.workbench-ribbon-tab.is-contextual { color: #7450af; }
-.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab { border-radius: 0; background: transparent; color: var(--ribbon-text-secondary, #475569); font-weight: 600; }
+.workbench-ribbon-tab.is-selected:not(:disabled):active { color: var(--ribbon-primary); background: var(--ribbon-active-background); font-weight: 600; box-shadow: var(--ribbon-shadow); }
+.workbench-ribbon-tab.is-contextual { color: var(--ribbon-contextual); }
+.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab { border-radius: 0; background: transparent; color: var(--ribbon-text-secondary); font-weight: 600; }
 .workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab::after { position: absolute; inset-inline: 0; bottom: 0; height: 3px; background: transparent; content: ''; }
-.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab.is-selected { background: transparent; color: var(--ribbon-primary, #315bc2); box-shadow: none; }
-.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab.is-selected::after { background: var(--ribbon-primary, #315bc2); }
-.workbench-ribbon-tab:focus-visible { outline: 2px solid var(--ribbon-primary, #5274d7); outline-offset: -3px; }
+.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab.is-selected { background: transparent; color: var(--ribbon-primary); box-shadow: none; }
+.workbench-ribbon-tabs.is-grid .workbench-ribbon-tab.is-grid-tab.is-selected::after { background: var(--ribbon-primary); }
+.workbench-ribbon-tab:focus-visible { outline: 2px solid var(--ribbon-primary); outline-offset: -3px; }
 .ribbon-tab-extra { display: flex; flex: 0 0 auto; align-items: center; margin-inline-start: auto; }
 .ribbon-tab-extra:empty { display: none; }
 .workbench-ribbon-toolbar { display: flex; min-width: 0; height: var(--ribbon-toolbar-height); align-items: center; justify-content: center; padding: 0 var(--ribbon-horizontal-padding); box-sizing: border-box; }
@@ -305,9 +305,9 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
 .ribbon-single-row-extra { justify-content: flex-end; }
 .ribbon-visible-groups { display: flex; min-width: 0; align-items: center; }
 .workbench-ribbon-group { display: flex; flex: 0 0 auto; gap: var(--ribbon-item-gap); align-items: center; padding: 0 var(--ribbon-group-padding); box-sizing: border-box; }
-.workbench-ribbon-group + .workbench-ribbon-group { border-inline-start: var(--ribbon-separator-width) solid var(--ribbon-border, #e2e8f0); }
+.workbench-ribbon-group + .workbench-ribbon-group { border-inline-start: var(--ribbon-separator-width) solid var(--ribbon-border); }
 .ribbon-more-anchor { display: flex; flex: 0 0 auto; padding-inline-start: var(--ribbon-group-padding); }
-.ribbon-more-anchor.has-visible-groups { border-inline-start: var(--ribbon-separator-width) solid var(--ribbon-border, #e2e8f0); }
+.ribbon-more-anchor.has-visible-groups { border-inline-start: var(--ribbon-separator-width) solid var(--ribbon-border); }
 .ribbon-more-button { display: inline-flex; box-sizing: border-box; height: var(--ribbon-button-height); width: var(--ribbon-button-height); min-width: var(--ribbon-button-height); align-items: center; justify-content: center; padding: 0; }
 .ribbon-more-button :deep(svg) { display: block; flex: 0 0 auto; }
 .ribbon-more-button:not(:disabled):hover { background: var(--ribbon-hover-background); }

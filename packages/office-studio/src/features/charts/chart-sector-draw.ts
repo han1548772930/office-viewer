@@ -7,6 +7,16 @@ export function drawChartSector(commands: DrawCommand[], center: ChartVector, in
   border?: ChartSeriesOptions['border'], clip?: RenderRect, pattern?: ChartSeriesFillPattern, gradient?: ChartAutomaticGradient): void {
   const count = Math.max(2, Math.ceil(Math.abs(end - start) / (Math.PI / 48)))
   const paint = gradient && { ...gradient, bounds: gradient.bounds ?? { x: center.x - outer, y: center.y - outer, width: outer * 2, height: outer * 2 } }
+  if (paint?.path === 'shape') {
+    const triangles: ChartVector[][] = []
+    for (let index = 0; index < count; index++) {
+      const a = start + (end - start) * index / count, b = start + (end - start) * (index + 1) / count
+      const p = chartPolar(center, outer, a), q = chartPolar(center, outer, b)
+      if (inner > 0) { const r = chartPolar(center, inner, b), s = chartPolar(center, inner, a); triangles.push([s, p, q], [s, q, r]) }
+      else triangles.push([center, p, q])
+    }
+    paint.shapeTriangles = triangles
+  }
   for (let index = 0; index < count; index++) {
     const a = start + (end - start) * index / count, b = start + (end - start) * (index + 1) / count
     chartPolygon(commands, inner > 0 ? [chartPolar(center, inner, a), chartPolar(center, outer, a), chartPolar(center, outer, b), chartPolar(center, inner, b)]

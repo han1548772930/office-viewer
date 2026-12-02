@@ -6,6 +6,21 @@
 
 - [COMMON-01 Sheets 宿主初始化顺序](#common-01-sheet-host-initialization-2026-11-28)
 - [Sheets 右键菜单接入功能搜索](#common-02-sheet-context-feature-search)
+- [2026-12-02：统一 Ant 主题与公式栏边框](#workbench-ant-theme-2026-12-02)
+
+<a id="workbench-ant-theme-2026-12-02"></a>
+
+## 2026-12-02：统一 Ant 主题与公式栏边框
+
+用户报告 Excel 列头上方输入框边框异常，并要求重新审核 `style.css` 与 Vue 中固定界面样式。依据项目 [组件资料](../llm.md) 的 ConfigProvider / Design Token / useToken、实际 `antdv-next 1.8.3` 的 Layout、Input/TextArea 与 theme 作用域源码执行；Context7 提供的最近索引版本为 1.8.0，未用其替代本地 1.8.3 签名核对。固定 Univer 公式栏结构和尺寸来源沿用 [Sheets 输入证据](SHEET-02-selection-editing.md#formula-bar-theme-border-2026-12-02)。
+
+根 `style.css` 的界面固定颜色、全局按钮 focus 覆盖和品牌色迁移到 Ant 语义 token；应用根改为 Ant `Layout`，由库把当前 ConfigProvider 的 CSS 变量作用域放到实际容器上，不从 provider 之外读取默认主题。Header 选中背景使用 `colorPrimaryBg`；Ribbon 消费统一 `useToken` 桥，去掉浅色 hex fallback、固定上下文紫色和固定阴影，选中、禁用、hover、focus、弹出菜单和 overflow 使用同一主题。ChartOverlay 的键盘焦点补与选中相同的主题边界。
+
+Sheets 公式栏对 Input root/input 与 TextArea root/textarea 显式清除内部 border/outline/shadow，由单一外框提供 Ant 线宽、hover、focus 和错误反馈；展开与名称框尺寸保留。Excel 壳、打印/水印预览、切片器及格式刷光标的 UI 色已迁移。Docs 权限弹窗、页眉页脚/列表/表格属性的 Teleport 内容改为在实际内容根提供当前 token；Canvas 交互色通过纯 DTO 从宿主传入，领域与渲染内核不依赖 Ant。字体、对象作者色、单元格色、图表调色板和打印纸张属于内容，未改写成应用主题。
+
+只读扫描范围为 `packages/office-studio/src` 与 `examples/workbench/src` 的 191 个 Vue/CSS 文件。该冻结点 style 块的颜色字面量只剩两个有注释的打印纸张白底；完整 Canvas/TS 作者与交互色按各领域再分辨，不能仅凭无 hex 宣称主题完整。新增 Ribbon 自定义 token / 开放弹层、应用壳两编辑器切换、公式栏边框与 Docs scene 草稿均未运行。统一静态检查结果在收尾补记；真实明暗/强调色/焦点/输入法/两渲染后端仍保持未验收。
+
+同批修复 `workbook-snapshot.ts` 从真实 `sheet-outline-types.ts` 导入 `SHEET_OUTLINE_PLUGIN`；静态命名导出核对另找到并修复文档水印 `DocumentBlock` 的 type 来源。没有通过给错误模块添加无关 re-export 隐藏依赖问题。
 
 <a id="common-01-sheet-host-initialization-2026-11-28"></a>
 

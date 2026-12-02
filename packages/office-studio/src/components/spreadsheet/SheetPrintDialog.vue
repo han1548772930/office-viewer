@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Alert, Button, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin } from 'antdv-next'
+import { Alert, Button, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin, theme } from 'antdv-next'
 import type { SheetPrintSettings as Settings } from '../../domain/sheet-print.ts'
 import type { PreparedSheetPrint } from '../../features/sheet-print/sheet-print-preparation.ts'
 import SheetPrintSettings from './SheetPrintSettings.vue'
@@ -8,6 +8,7 @@ import SheetPrintPagePreview from './SheetPrintPagePreview.vue'
 const props = defineProps<{ open: boolean; settings: Settings; prepared?: PreparedSheetPrint; pageIndex: number; busy: boolean; printing: boolean; error: string;
   progress?: { stage: string; completed: number; total: number }; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; canSave: boolean }>()
 const emit = defineEmits<{ change: [settings: Settings]; cancel: []; confirm: []; save: []; closed: []; 'update:pageIndex': [value: number]; retry: [] }>()
+const { token } = theme.useToken()
 const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props.pageIndex]), pages = computed(() => props.prepared?.plan.pages.length ?? 0),
   percent = computed(() => props.progress?.total ? Math.round(props.progress.completed * 100 / props.progress.total) : 0),
   stage = computed(() => props.progress?.stage === 'layout' ? '计算分页' : props.progress?.stage === 'media' ? '准备字体与媒体' : '绘制打印页面')
@@ -29,10 +30,10 @@ const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props
 </template>
 <style scoped>
 .sheet-print-dialog { display: grid; grid-template-columns: minmax(0, 1fr) 370px; height: min(78vh, 1000px); min-height: 380px; }
-.print-preview-column { display: flex; flex-direction: column; min-width: 0; background: var(--ant-color-fill-tertiary); }
-.print-preview-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px; background: var(--ant-color-bg-container); border-bottom: 1px solid var(--ant-color-border-secondary); }
+.print-preview-column { display: flex; flex-direction: column; min-width: 0; background: v-bind('token.colorFillTertiary'); }
+.print-preview-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px; background: v-bind('token.colorBgContainer'); border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
 .print-preview-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 16px; }
 .print-preview-scroll :deep(.ant-spin) { display: block; margin: 80px auto; }
-.print-options-column { overflow: auto; padding: 0 16px 16px; border-left: 1px solid var(--ant-color-border-secondary); }
+.print-options-column { overflow: auto; padding: 0 16px 16px; border-inline-start: 1px solid v-bind('token.colorBorderSecondary'); }
 @media (max-width: 800px) { .sheet-print-dialog { grid-template-columns: minmax(0, 1fr) 300px; } }
 </style>

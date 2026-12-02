@@ -137,6 +137,7 @@ export class OfficeComputeClient {
       })
       const job: PendingJob = { requestId, documentId: options.documentId, modelRevision: options.modelRevision, control, task: ownedTask,
         options: { ...options }, resolve, reject, settled: false, memory, inputLength: ownedTask.kind === 'documentBidi' || ownedTask.kind === 'documentShaping' ? ownedTask.params.textUnits
+          : ownedTask.kind === 'drawingmlEffects' ? ownedTask.params.width * ownedTask.params.height
           : ownedTask.kind === 'validationListQuery' ? ownedTask.params.rowCount
           : ownedTask.kind === 'checkboxCells' ? ownedTask.params.existingCount : ownedTask.kind === 'formulaBatch' ? ownedTask.params.expressionCount
           : ownedTask.kind === 'formulaRecalculation' || ownedTask.kind === 'sheetRange' || ownedTask.kind === 'pivotReport' ? ownedTask.params.sourceCells

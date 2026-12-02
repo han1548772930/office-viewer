@@ -1,3 +1,4 @@
+import { chartOfficePathPaint } from './chart-gradient.ts'
 import type { ChartRenderInput } from '../../domain/chart-render'
 
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
@@ -19,7 +20,7 @@ export function drawChartTreemap(commands: DrawCommand[], data: ChartData, chart
     const style = chartHierarchyPointStyle(chart, source.field, rect, palette, source.sourceName ?? source.name)
     chartRect(commands, rect, chartColorOpacity(style.color!, style.fillOpacity ?? 1),
       { ...style.border, color: style.border?.color ?? chart.options?.appearance?.background ?? background, width: style.border?.width ?? (rect.depth === 0 ? 2 : 1) },
-      layout.plot, chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1))
+      layout.plot, chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1), chartOfficePathPaint(style, rect))
   }
   // Parent text in overlapping mode must paint above every descendant label.
   const labelRectangles = [...rectangles].sort((left, right) => right.depth - left.depth)

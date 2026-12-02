@@ -24,6 +24,7 @@ import { planSheetRangeInWorker, sheetRangeAsyncOptions, type SheetRangePlanOutc
 import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock.ts'
 import { OfficeOleError } from '../domain/office-ole-attachment'
 import { officeOleClipboardIo, prepareSheetClipboardOle, sheetClipboardOleNeedsPreparation } from '../features/attachments/office-ole-clipboard-transport'
+import { sheetClipboardChangeEvent, sheetClipboardPasteEvent } from './sheet-clipboard-events'
 
 const failure = (reason: NonNullable<SheetClipboardPasteResult['reason']>): SheetClipboardPasteResult => ({ accepted: false, changed: false, ranges: [], issues: [], reason })
 const copyFailure = (): SheetClipboardCopyResult => ({ accepted: false, plain: '', html: '' })
@@ -227,7 +228,12 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
       if (!compute) content = sheetClipboardContent(clipboard)
       if (!currentTarget(api, input, target) || api.getWorkbookRevision(target.unitId) !== baseRevision) return copyFailure()
       assertCurrent()
+      const before = sheetClipboardChangeEvent(api, target, content)
+      api.events.emit('BeforeClipboardChange', before)
+      if (before.cancel) return copyFailure()
+      assertCurrent()
       api.sheetClipboard.setClipboard(clipboard)
+      api.publishObserverEvent('ClipboardChanged', () => sheetClipboardChangeEvent(api, target, content))
       return { accepted: true, clipboard, ...content }
     }
     if (recent && (recent.target.unitId !== target.unitId || recent.target.sheetId !== target.sheetId
@@ -236,12 +242,25 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
       || input.unitId !== undefined && input.unitId !== target.unitId || (input.sheetId ?? input.subUnitId) !== undefined
       && (input.sheetId ?? input.subUnitId) !== target.sheetId)) return failure('stale-paste')
     const supplied = input.text !== undefined || input.html !== undefined, objectToken = input.html ? sheetImageObjectClipboardIdFromHtml(input.html) : undefined
+    const eventContent = { text: input.text, html: input.html }
+    if (!supplied && (api.events.hasListeners('BeforeClipboardPaste') || api.events.hasListeners('ClipboardPasted'))) {
+      const source = api.sheetClipboard.getClipboard(input.clipboardId)
+      const content = source ? sheetClipboardContent(source) : undefined
+      eventContent.text = content?.plain; eventContent.html = content?.html
+    }
+    const beforePaste = sheetClipboardPasteEvent(api, target, eventContent)
+    api.events.emit('BeforeClipboardPaste', beforePaste)
+    if (beforePaste.cancel) return { accepted: false, changed: false, ranges: [], issues: [] }
+    assertCurrent()
+    const publishPaste = () => api.publishObserverEvent('ClipboardPasted', () => sheetClipboardPasteEvent(api, target, eventContent))
     const imageClipboard = action.action === 'paste' && (!supplied || objectToken && (input.clipboardId === undefined || input.clipboardId === objectToken))
       ? api.sheetClipboard.getImageClipboard(supplied ? objectToken : input.clipboardId)
         ?? (input.html ? sheetImageObjectClipboardFromHtml(input.html) : undefined) : undefined
     if (imageClipboard) {
       const mode = sheetClipboardPasteMode(input.mode, input.value, action.mode, input.type)
-      return mode === 'all' || mode === 'exceptBorders' ? pasteSheetImageObjects(api, input, target, imageClipboard) : failure('empty-clipboard')
+      const result = mode === 'all' || mode === 'exceptBorders' ? pasteSheetImageObjects(api, input, target, imageClipboard) : failure('empty-clipboard')
+      if (result.accepted) publishPaste()
+      return result
     }
     let clipboard = recent?.clipboard ?? pasteSource(api, input, !!compute)
     if (!clipboard) return failure('empty-clipboard')
@@ -287,6 +306,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
     if (!differs) {
       if (recent) api.sheetClipboard.setRecentPaste({ ...recent, mode, ranges: cloneModel(plan.result.ranges) })
       if (clipboard.copyType === 'cut') api.sheetClipboard.consumeCut(clipboard.id)
+      publishPaste()
       return { ...cloneModel(plan.result), changed: false }
     }
     const originals = new Map((recent?.originalSheets ?? []).map(sheet => [sheet.id, cloneModel(sheet)]))
@@ -334,6 +354,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
             startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }))
       }
     }
+    publishPaste()
     return { ...cloneModel(plan.result), changed }
 }
 

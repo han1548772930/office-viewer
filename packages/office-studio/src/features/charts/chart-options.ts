@@ -1,7 +1,7 @@
 import type { ChartLineOptions, ChartModel, ChartSemanticOptions, ChartSeriesOptions } from '../../domain/model'
 import { validateChartOptions } from './chart-option-validation'
 import { chartNamedSeriesStyle } from './chart-series-selector'
-import { isChartLinearGradient } from './chart-color'
+import { isChartGradient } from './chart-color'
 export { validateChartOptions, validateChartPalette, validateChartAxis, validateChartFont } from './chart-option-validation'
 
 const DEFAULT_COLORS = ['#2563eb', '#dc2626', '#059669', '#d97706', '#7c3aed', '#0891b2']
@@ -47,7 +47,7 @@ function mergeOptionGroup(current: unknown, patch: unknown): unknown {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !current || typeof current !== 'object' || Array.isArray(current)) return cloneOptionValue(patch)
   const merged: Record<string, unknown> = { ...current, ...patch }
   for (const [key, value] of Object.entries(patch)) if (key !== 'fillPattern' && key !== 'backgroundColor'
-    && value && typeof value === 'object' && !Array.isArray(value) && !isChartLinearGradient(value)) merged[key] = mergeOptionGroup(Reflect.get(current, key), value)
+    && value && typeof value === 'object' && !Array.isArray(value) && !isChartGradient(value)) merged[key] = mergeOptionGroup(Reflect.get(current, key), value)
   return merged
 }
 

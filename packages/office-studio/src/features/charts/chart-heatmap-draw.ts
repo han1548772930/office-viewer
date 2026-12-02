@@ -1,3 +1,4 @@
+import { chartOfficePathPaint } from './chart-gradient.ts'
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { ChartAxisOptions, ChartFontOptions, ChartModel } from '../../domain/model'
 import type { DrawCommand, RenderRect, TextCommand } from '../../rendering/contracts'
@@ -72,7 +73,7 @@ export function drawChartHeatmapCells(commands: DrawCommand[], data: ChartData, 
     if (!rect) return
     const style = chartHeatmapPointStyle(chart, series.field, seriesPosition, categoryIndex, value, scale.extent, palette, series.sourceName ?? series.name, scale)
     const binding = bindings[seriesPosition], first = commands.length
-    chartRect(commands, rect, chartColorOpacity(style.color!, style.fillOpacity ?? 1), style.border, layout.plot, chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1))
+    chartRect(commands, rect, chartColorOpacity(style.color!, style.fillOpacity ?? 1), style.border, layout.plot, chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1), chartOfficePathPaint(style, rect))
     tagChartCanvasElementCommands(commands, first, binding ? { kind: 'dataPoint', binding, dataIndex: categoryIndex } : undefined)
     const label = resolveChartHeatmapLabel(chart, style.label, color)
     const text = chartHeatmapLabelText(value, series.formattedValues?.[categoryIndex], label)

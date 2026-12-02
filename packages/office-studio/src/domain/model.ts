@@ -604,7 +604,7 @@ export type ChartTextAlignment = 'left' | 'center' | 'right'
 export interface ChartTitleManualLayout { left: number; top: number }
 export interface ChartTitleStyleOptions extends ChartFontOptions { visible?: boolean; position?: ChartTitlePosition; alignment?: ChartTextAlignment; manualLayout?: ChartTitleManualLayout; rotate?: number }
 export interface ChartSubtitleStyleOptions extends ChartFontOptions { alignment?: ChartTextAlignment; manualLayout?: ChartTitleManualLayout; rotate?: number }
-export interface ChartLineOptions { visible?: boolean; color?: string; width?: number; opacity?: number; dashType?: 'solid' | 'dashed' | 'dotted' }
+export interface ChartLineOptions { visible?: boolean; color?: string; width?: number; opacity?: number; dashType?: 'solid' | 'dashed' | 'dotted'; fillPattern?: ChartSeriesFillPattern | null }
 export interface ChartLabelOptions extends ChartFontOptions {
   visible?: boolean
   position?: 'auto' | 'inside' | 'insideBase' | 'insideEnd' | 'outside' | 'top' | 'bottom' | 'left' | 'right' | 'center'
@@ -626,7 +626,15 @@ export interface ChartLinearGradient {
   end: { x: number; y: number }
   stops: Array<{ offset: number; color: string; opacity?: number }>
 }
-export type ChartColor = string | ChartLinearGradient
+/** Office DrawingML extension. Stop zero is the outer shade; one is the focus shade. */
+export interface ChartPathGradient {
+  type: 'path-gradient'
+  path: 'circle' | 'rect' | 'shape'
+  focus: { left: number; top: number; right: number; bottom: number }
+  stops: ChartLinearGradient['stops']
+}
+export type ChartGradient = ChartLinearGradient | ChartPathGradient
+export type ChartColor = string | ChartGradient
 /** Label-local pattern follows the v1.6.0 Treemap label contract. */
 export interface ChartLabelPattern { type: 'pattern'; preset: string; foregroundColor: string; backgroundColor: string }
 export interface ChartTreemapLabelOptions extends ChartLabelOptions { backgroundColor?: ChartColor | ChartLabelPattern }
@@ -703,7 +711,7 @@ export interface ChartPieSliceStyleOptions extends Pick<ChartDataPointOptions, '
 }
 export type ChartPieAggregateStyleOptions = ChartPieSliceStyleOptions
 /** Public null patches reset authored fields, except fillPattern:null disables the inherited pattern. */
-export type ChartNullablePatch<T> = T extends ChartSeriesFillPattern | ChartLinearGradient ? T : T extends readonly unknown[] ? T : T extends object
+export type ChartNullablePatch<T> = T extends ChartSeriesFillPattern | ChartGradient ? T : T extends readonly unknown[] ? T : T extends object
   ? { [K in keyof T]?: ChartNullablePatch<T[K]> | null } : T
 export type ChartRadarShape = 'polygon' | 'circle'
 export interface ChartRadarAxisLabelOptions extends ChartFontOptions { visible?: boolean; format?: string }

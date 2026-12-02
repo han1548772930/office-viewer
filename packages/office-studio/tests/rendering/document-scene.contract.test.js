@@ -70,6 +70,49 @@ test('document scene highlights every search match on visible lines', () => {
   assert.equal(scene.commands.filter(command => command.kind === 'rect' && command.fill === '#ffe58f').length, 9)
 })
 
+const interactionTheme = {
+  background: '#131521', pageBorder: '#31354a', pageShadow: '#24283c', primary: '#c991e7', handle: '#292239',
+  selection: '#473356', inactiveSelection: '#34323f', caret: '#d7a3ef', search: '#665322', composing: '#b37bcc', error: '#f08299',
+  placeholderBackground: '#272936', placeholderBorder: '#4a4c62', placeholderText: '#b1b3c8', fontFamily: 'Inter, sans-serif',
+}
+
+test('resolved host tokens repaint body selection, search, composition and viewport without changing author text or paper', () => {
+  const documentModel = model()
+  const layout = layoutDocument(documentModel, { measure: text => text.length * 8 })
+  const selection = { anchor: { blockId: 'first', offset: 0 }, focus: { blockId: 'first', offset: 5 } }
+  for (const focused of [true, false]) {
+    const scene = sceneFromDocument(documentModel, layout, { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }, {
+      selection, focused, caretVisible: false, composing: true, images: new Map(), interactionTheme,
+      searchMatches: [{ target: { blockId: 'first' }, start: 6, end: 10 }],
+    })
+    assert.equal(scene.background, interactionTheme.background)
+    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.pageShadow))
+    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#ffffff' && command.stroke === interactionTheme.pageBorder))
+    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === (focused ? interactionTheme.selection : interactionTheme.inactiveSelection)))
+    assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.search))
+    assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.composing))
+    assert.ok(scene.commands.some(command => command.kind === 'text' && command.color === '#172033'))
+  }
+})
+
+test('host caret, drawing handles and rejected table guides use independent theme tokens', () => {
+  const documentModel = model()
+  const layout = layoutDocument(documentModel, { measure: text => text.length * 8 })
+  const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'first', offset: 2 } }
+  const viewport = { width: 900, height: 700, scrollLeft: 0, scrollTop: 0, zoom: 100 }
+  const options = { selection, focused: true, caretVisible: true, composing: false, images: new Map(), interactionTheme }
+  const scene = sceneFromDocument(documentModel, layout, viewport, { ...options,
+    tableGesture: { available: false, guide: { x1: 72, y1: 90, x2: 144, y2: 90 } },
+  })
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.caret))
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === interactionTheme.error))
+
+  const imageScene = sceneFromDocument(documentModel, layout, viewport, { ...options,
+    imageSelection: { blockId: 'image', x: 80, y: 90, width: 100, height: 60, page: 0 }, imageHandles: true,
+  })
+  assert.ok(imageScene.commands.some(command => command.kind === 'rect' && command.fill === interactionTheme.handle && command.stroke))
+})
+
 test('document scene switches page content with scroll without changing the model', () => {
   const documentModel = model()
   const before = JSON.stringify(documentModel)

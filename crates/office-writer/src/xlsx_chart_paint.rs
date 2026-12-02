@@ -2,7 +2,7 @@
 //! signature-bound manifest; native angle quantization is reported separately.
 
 use crate::ExportError;
-use office_io_common::chart_color::{ChartColor, ChartLinearGradient, GradientKind, GradientPoint, GradientStop, rgba};
+use office_io_common::chart_color::{ChartColor, ChartLinearGradient, ChartPathGradient, GradientKind, GradientPath, GradientPoint, GradientStop, rgba};
 use office_io_common::chart_options::{FillPattern, PlotArea, Series};
 use super::{ChartInput, SeriesSpec, style};
 
@@ -16,7 +16,25 @@ pub(super) fn fill(color: &ChartColor, opacity: Option<f64>, pattern: Option<&Fi
     match color {
         ChartColor::Solid(color) => Ok(format!("<a:solidFill>{}</a:solidFill>", style::color(color, Some(opacity))?)),
         ChartColor::LinearGradient(gradient) => linear_fill(gradient, opacity),
+        ChartColor::PathGradient(gradient) => path_fill(gradient, opacity),
     }
+}
+
+fn path_fill(gradient: &ChartPathGradient, opacity: f64) -> Result<String, ExportError> {
+    gradient.validate().map_err(ExportError::invalid)?;
+    let path = match gradient.path { GradientPath::Circle => "circle", GradientPath::Rect => "rect", GradientPath::Shape => "shape" };
+    let mut out = "<a:gradFill rotWithShape=\"1\"><a:gsLst>".to_owned();
+    let mut stops = gradient.stops.iter().collect::<Vec<_>>();
+    stops.sort_by(|left, right| left.offset.total_cmp(&right.offset));
+    for stop in stops {
+        out.push_str(&format!("<a:gs pos=\"{}\">{}</a:gs>", (stop.offset * 100_000.0).round() as u32,
+            style::color(&stop.color, Some(stop.opacity.unwrap_or(1.0) * opacity))?));
+    }
+    let focus = gradient.focus;
+    out.push_str(&format!("</a:gsLst><a:path path=\"{path}\"><a:fillToRect l=\"{}\" t=\"{}\" r=\"{}\" b=\"{}\"/></a:path><a:tileRect/></a:gradFill>",
+        (focus.left * 100_000.0).round() as i32, (focus.top * 100_000.0).round() as i32,
+        (focus.right * 100_000.0).round() as i32, (focus.bottom * 100_000.0).round() as i32));
+    Ok(out)
 }
 
 struct NativeStop { position: f64, rgb: [u8; 3], alpha: f64 }

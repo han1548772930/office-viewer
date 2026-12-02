@@ -1,6 +1,6 @@
 //! DrawingML paints enter the same typed author model as editor colors.
 
-use office_io_common::chart_color::{ChartColor, ChartLinearGradient, GradientKind, GradientPoint, GradientStop};
+use office_io_common::chart_color::{ChartColor, ChartLinearGradient, ChartPathGradient, GradientFocus, GradientKind, GradientPath, GradientPoint, GradientStop, PathGradientKind};
 use office_io_common::chart_options::{FillPattern, PlotArea};
 use office_io_common::chart_xml::{CHART_NS, DRAWING_NS, Node};
 use super::{boolean, color, css_color, number};
@@ -21,6 +21,10 @@ fn chart_child<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
 fn chart_value<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
     chart_child(node, name)?.attrs.get("val").map(String::as_str)
 }
+fn percentage(value: &str) -> Option<f64> {
+    value.strip_suffix('%').and_then(|value| number(Some(value)).map(|value| value / 100.0))
+        .or_else(|| number(Some(value)).map(|value| value / 100_000.0))
+}
 
 pub(super) fn read(shape: Option<&Node>, theme: &super::theme::Theme<'_>) -> Result<NativePaint, String> {
     let Some(shape) = shape else { return Ok(NativePaint::default()); };
@@ -37,7 +41,30 @@ pub(super) fn read(shape: Option<&Node>, theme: &super::theme::Theme<'_>) -> Res
         return Ok(NativePaint { color: Some(ChartColor::from(pattern.foreground_color.clone())), pattern: Some(pattern), opacity: None });
     }
     if let Some(gradient) = drawing_child(shape, "gradFill") {
-        let linear = drawing_child(gradient, "lin").ok_or("CHART_NATIVE_GRADIENT_PATH_UNMAPPED")?;
+        let list = drawing_child(gradient, "gsLst").ok_or("chart gradient is missing its stops")?;
+        let stops = list.children.iter().filter(|stop| stop.name == "gs" && stop.namespace.as_deref() == Some(DRAWING_NS)).map(|stop| {
+            Ok(GradientStop {
+                offset: stop.attrs.get("pos").and_then(|value| percentage(value)).ok_or("chart gradient is missing its stop offset")?,
+                color: css_color(color(Some(stop), theme)).ok_or("chart gradient stop color could not be resolved")?,
+                opacity: None,
+            })
+        }).collect::<Result<Vec<_>, String>>()?;
+        if let Some(path) = drawing_child(gradient, "path") {
+            if drawing_child(gradient, "lin").is_some() { return Err("chart gradient has competing path and linear geometry".into()); }
+            let focus = drawing_child(path, "fillToRect");
+            let inset = |name: &str| -> Result<f64, String> {
+                focus.and_then(|focus| focus.attrs.get(name)).map(|value| percentage(value)
+                    .ok_or_else(|| "chart gradient focus offset is invalid".to_owned())).unwrap_or(Ok(0.0))
+            };
+            let gradient = ChartPathGradient { kind: PathGradientKind::Path,
+                path: match path.attrs.get("path").map(String::as_str).unwrap_or("shape") {
+                    "circle" => GradientPath::Circle, "rect" => GradientPath::Rect, "shape" => GradientPath::Shape,
+                    _ => return Err("chart gradient path is invalid".into()),
+                }, focus: GradientFocus { left: inset("l")?, top: inset("t")?, right: inset("r")?, bottom: inset("b")? }, stops };
+            gradient.validate()?;
+            return Ok(NativePaint { color: Some(ChartColor::PathGradient(gradient)), ..Default::default() });
+        }
+        let linear = drawing_child(gradient, "lin").ok_or("chart gradient has no supported geometry")?;
         let angle = match linear.attrs.get("ang") {
             Some(value) => number(Some(value)).filter(|value| (0.0..21_600_000.0).contains(value)).ok_or("chart gradient angle is invalid")?,
             None => 0.0,
@@ -47,14 +74,6 @@ pub(super) fn read(shape: Option<&Node>, theme: &super::theme::Theme<'_>) -> Res
         let dx = snap(angle.cos());
         let dy = snap(angle.sin());
         let extent = dx.abs() + dy.abs();
-        let list = drawing_child(gradient, "gsLst").ok_or("chart gradient is missing its stops")?;
-        let stops = list.children.iter().filter(|stop| stop.name == "gs" && stop.namespace.as_deref() == Some(DRAWING_NS)).map(|stop| {
-            Ok(GradientStop {
-                offset: number(stop.attrs.get("pos").map(String::as_str)).ok_or("chart gradient is missing its stop offset")? / 100_000.0,
-                color: css_color(color(Some(stop), theme)).ok_or("chart gradient stop color could not be resolved")?,
-                opacity: None,
-            })
-        }).collect::<Result<Vec<_>, String>>()?;
         let gradient = ChartLinearGradient { kind: GradientKind::Linear,
             start: GradientPoint { x: 0.5 - dx * extent / 2.0, y: 0.5 - dy * extent / 2.0 },
             end: GradientPoint { x: 0.5 + dx * extent / 2.0, y: 0.5 + dy * extent / 2.0 }, stops };
@@ -91,9 +110,6 @@ pub(super) fn source_differences(root: &Node, mapped_area: bool) -> Vec<String> 
         if drawing_child(gradient, "tileRect").is_some_and(|rect| ["l", "t", "r", "b"].iter().any(|key| number(rect.attrs.get(*key).map(String::as_str)).is_some_and(|value| value != 0.0))) {
             differences.push("CHART_NATIVE_GRADIENT_TILE_GEOMETRY".into());
         }
-    }
-    if root.descendants("ln").into_iter().any(|line| line.namespace.as_deref() == Some(DRAWING_NS) && drawing_child(line, "pattFill").is_some()) {
-        differences.push("CHART_NATIVE_PATTERNED_LINE_STROKE".into());
     }
     if !mapped_area && chart_child(root, "chart").and_then(|chart| chart_child(chart, "plotArea")).and_then(|plot| chart_child(plot, "layout")).and_then(|layout| chart_child(layout, "manualLayout")).is_some() {
         differences.push("CHART_NATIVE_DEFAULT_RELATIVE_OR_OUTER_LAYOUT".into());

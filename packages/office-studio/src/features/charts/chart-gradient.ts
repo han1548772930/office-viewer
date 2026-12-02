@@ -1,8 +1,8 @@
-import type { ChartColor, ChartLinearGradient, ChartSemanticOptions, ChartSeriesOptions, ChartType } from '../../domain/model'
+import type { ChartColor, ChartGradient, ChartSemanticOptions, ChartSeriesOptions, ChartType } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartSeriesLayout } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
-import { chartColorChannels, chartSolidColorOpacity, isChartLinearGradient, validateChartColor } from './chart-color'
+import { chartColorChannels, chartSolidColorOpacity, isChartGradient, isChartLinearGradient, isChartPathGradient, validateChartColor } from './chart-color'
 import { createChartAutomaticGradient, type ChartAutomaticGradient, type ChartAutomaticGradientMark } from './chart-auto-gradient'
 
 const FILL_FAMILIES = ['column', 'bar', 'line', 'area', 'combination', 'pie', 'waterfall', 'histogram', 'pareto']
@@ -35,8 +35,8 @@ export function validateChartGradientAuthoring(type: ChartType, options: ChartSe
   const changed = (style: ChartSeriesOptions | undefined, before: ChartSeriesOptions | undefined): ChartSeriesOptions | undefined => {
     if (!style) return undefined
     const patch: ChartSeriesOptions = {}
-    if (isChartLinearGradient(style.color) && !sameGradient(style.color, before?.color)) patch.color = style.color
-    for (const [key, point] of Object.entries(style.dataPoints ?? {})) if (isChartLinearGradient(point?.color) && !sameGradient(point.color, before?.dataPoints?.[Number(key)]?.color)) {
+    if (isChartGradient(style.color) && !sameGradient(style.color, before?.color)) patch.color = style.color
+    for (const [key, point] of Object.entries(style.dataPoints ?? {})) if (isChartGradient(point?.color) && !sameGradient(point.color, before?.dataPoints?.[Number(key)]?.color)) {
       ;(patch.dataPoints ??= {})[Number(key)] = { color: point.color }
     }
     for (const target of ['positive', 'negative', 'subtotal'] as const) if (style.waterfallStyles?.[target]) {
@@ -54,14 +54,26 @@ export function validateChartGradientAuthoring(type: ChartType, options: ChartSe
     validateChartGradientSeriesPatch(type, changed(slice, previous?.pie?.sliceStyles?.[Number(index)]), `饼图来源扇区 ${index}`)
 }
 
-function sameGradient(color: ChartLinearGradient, previous: ChartColor | undefined): boolean {
-  return isChartLinearGradient(previous) && color.start.x === previous.start.x && color.start.y === previous.start.y
-    && color.end.x === previous.end.x && color.end.y === previous.end.y && color.stops.length === previous.stops.length
-    && color.stops.every((stop, index) => { const before = previous.stops[index]!; return stop.offset === before.offset && stop.color === before.color && stop.opacity === before.opacity })
+function sameGradient(color: ChartGradient, previous: ChartColor | undefined): boolean {
+  return isChartGradient(previous) && JSON.stringify(color) === JSON.stringify(previous)
 }
 
 /** Explicit semantic colors take precedence over the automatic switch. Real
  * patterns retain the existing local precedence; symbols use solid fallbacks. */
+export function createChartColorPaint(color: ChartGradient, opacity = 1, bounds?: RenderRect, shade = 1): ChartAutomaticGradient {
+  validateChartColor(color)
+  const stops = color.stops.map(stop => ({ offset: stop.offset, color: shadeColor(chartSolidColorOpacity(stop.color, (stop.opacity ?? 1) * opacity), shade) }))
+    .sort((first, second) => first.offset - second.offset)
+  return { authored: true, ...(isChartPathGradient(color)
+    ? { path: color.path, focus: { ...color.focus }, start: { x: 0, y: 0 }, end: { x: 1, y: 1 } }
+    : { start: { ...color.start }, end: { ...color.end } }), stops, ...(bounds ? { bounds: { ...bounds } } : {}) }
+}
+
+/** Office extension used by marks whose fixed public API accepts solid colors. */
+export function chartOfficePathPaint(style: Pick<ChartSeriesOptions, 'color' | 'fillOpacity' | 'fillPattern'>, bounds?: RenderRect): ChartAutomaticGradient | undefined {
+  return isChartPathGradient(style.color) && !style.fillPattern ? createChartColorPaint(style.color, style.fillOpacity ?? 1, bounds) : undefined
+}
+
 export function createChartMarkGradient(
   chart: { type: ChartType; options?: ChartSemanticOptions },
   style: Pick<ChartSeriesOptions, 'color' | 'fillOpacity' | 'fillPattern'>,
@@ -70,13 +82,10 @@ export function createChartMarkGradient(
   bounds?: RenderRect,
 ): ChartAutomaticGradient | undefined {
   if (style.fillPattern) return undefined
-  if (isChartLinearGradient(style.color)) {
-    if (!supportsChartExplicitGradient(chart.type, direction.symbol ? 'symbol' : 'series')) return undefined
+  if (isChartGradient(style.color)) {
+    if (!isChartPathGradient(style.color) && !supportsChartExplicitGradient(chart.type, direction.symbol ? 'symbol' : 'series')) return undefined
     validateChartColor(style.color)
-    const opacity = style.fillOpacity ?? 1, shade = direction.shade ?? 1
-    const stops = style.color.stops.map(stop => ({ offset: stop.offset, color: shadeColor(chartSolidColorOpacity(stop.color, (stop.opacity ?? 1) * opacity), shade) }))
-      .sort((first, second) => first.offset - second.offset)
-    return { authored: true, start: { ...style.color.start }, end: { ...style.color.end }, stops, ...(bounds ? { bounds: { ...bounds } } : {}) }
+    return createChartColorPaint(style.color, style.fillOpacity ?? 1, bounds, direction.shade ?? 1)
   }
   const color = style.color === undefined ? undefined : shadeColor(style.color, direction.shade ?? 1)
   return createChartAutomaticGradient(chart, { ...style, color }, mark, direction, bounds)

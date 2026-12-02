@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Alert, Button, ColorPicker, FormItem, InputNumber, Select } from 'antdv-next'
-import type { ChartColor, ChartLinearGradient } from '../../../domain/model'
-import { CHART_GRADIENT_MAX_STOPS, isChartLinearGradient, validateChartColor } from '../chart-color'
+import type { ChartColor, ChartGradient } from '../../../domain/model'
+import { CHART_GRADIENT_MAX_STOPS, isChartGradient, isChartLinearGradient, isChartPathGradient, chartPathGradient, validateChartColor } from '../chart-color'
 import { appendChartGradientStop, chartColorForMode, chartColorMode, patchChartGradientCoordinate, patchChartGradientStop, removeChartGradientStop, type ChartColorMode } from '../chart-color-editing'
 
 const props = defineProps<{ value?: ChartColor; fallback?: ChartColor; label: string; gradientAllowed: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:value': [value: ChartColor | undefined] }>()
 const error = ref('')
 const mode = computed(() => chartColorMode(props.value))
-const gradient = computed(() => isChartLinearGradient(props.value) ? props.value : undefined)
+const gradient = computed(() => isChartGradient(props.value) ? props.value : undefined)
 const modes = computed(() => [{ label: '继承颜色', value: 'inherit' }, { label: '纯色', value: 'solid' },
-  { label: '线性渐变', value: 'gradient', disabled: !props.gradientAllowed }])
-const gradientDisabled = computed(() => props.disabled || !props.gradientAllowed)
+  { label: '线性渐变', value: 'gradient', disabled: !props.gradientAllowed },
+  ...([['circle', '径向渐变'], ['rect', '矩形路径渐变'], ['shape', '形状路径渐变']] as const)
+    .map(([value, label]) => ({ value, label }))])
+const gradientDisabled = computed(() => props.disabled || !props.gradientAllowed && isChartLinearGradient(gradient.value))
 const endpoints = ['start', 'end'] as const
 const coordinates = ['x', 'y'] as const
 
@@ -27,13 +29,13 @@ function update(edit: () => ChartColor | undefined): void {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '无法更新图表颜色。' }
 }
 function setMode(value: unknown): void {
-  if (value !== 'inherit' && value !== 'solid' && value !== 'gradient') return
+  if (value !== 'inherit' && value !== 'solid' && value !== 'gradient' && value !== 'circle' && value !== 'rect' && value !== 'shape') return
   update(() => chartColorForMode(props.value, value as ChartColorMode, props.fallback))
 }
 function setSolid(value: unknown): void {
   update(() => typeof value === 'string' && value !== '' ? value : undefined)
 }
-function editGradient(edit: (value: ChartLinearGradient) => ChartLinearGradient): void {
+function editGradient(edit: (value: ChartGradient) => ChartGradient): void {
   if (gradientDisabled.value || !gradient.value) return
   update(() => edit(gradient.value!))
 }
@@ -43,7 +45,10 @@ function finite(value: unknown): number {
   return parsed
 }
 function setCoordinate(endpoint: 'start' | 'end', coordinate: 'x' | 'y', value: unknown): void {
-  editGradient(color => patchChartGradientCoordinate(color, endpoint, coordinate, finite(value)))
+  editGradient(color => isChartLinearGradient(color) ? patchChartGradientCoordinate(color, endpoint, coordinate, finite(value)) : color)
+}
+function setFocus(side: 'left' | 'top' | 'right' | 'bottom', value: unknown): void {
+  editGradient(color => isChartPathGradient(color) ? chartPathGradient({ ...color, focus: { ...color.focus, [side]: finite(value) } }) : color)
 }
 function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: unknown): void {
   editGradient(color => {
@@ -62,12 +67,17 @@ function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: un
     <Select :value="mode" :options="modes" :aria-label="`${label}填充方式`" :disabled="disabled" @update:value="setMode" />
     <ColorPicker v-if="mode === 'solid'" :value="typeof value === 'string' ? value : undefined" value-format="rgb" format="rgb" allow-clear show-text :aria-label="label" :disabled="disabled" @update:value="setSolid" @clear="setSolid(undefined)" />
     <template v-if="gradient">
-      <div class="chart-gradient-coordinates">
+      <div v-if="isChartLinearGradient(gradient)" class="chart-gradient-coordinates">
         <template v-for="endpoint in endpoints" :key="endpoint">
           <FormItem v-for="coordinate in coordinates" :key="coordinate" :label="`${endpoint === 'start' ? '起点' : '终点'} ${coordinate.toUpperCase()}`">
             <InputNumber :value="gradient[endpoint][coordinate]" :step="0.05" :aria-label="`${label}渐变${endpoint === 'start' ? '起点' : '终点'} ${coordinate.toUpperCase()}`" :disabled="gradientDisabled" @update:value="setCoordinate(endpoint, coordinate, $event)" />
           </FormItem>
         </template>
+      </div>
+      <div v-else-if="isChartPathGradient(gradient)" class="chart-gradient-coordinates">
+        <FormItem v-for="side in (['left', 'top', 'right', 'bottom'] as const)" :key="side" :label="`焦点 ${side}`">
+          <InputNumber :value="gradient.focus[side]" :step="0.05" :aria-label="`${label}焦点 ${side}`" :disabled="gradientDisabled" @update:value="setFocus(side, $event)" />
+        </FormItem>
       </div>
       <div v-for="(stop, index) in gradient.stops" :key="index" class="chart-gradient-stop">
         <FormItem :label="`色标 ${index + 1} 颜色`">
@@ -82,7 +92,7 @@ function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: un
         <Button :aria-label="`删除${label}渐变色标 ${index + 1}`" :disabled="gradientDisabled || gradient.stops.length <= 2" @click="editGradient(color => removeChartGradientStop(color, index))">删除</Button>
       </div>
       <Button :aria-label="`添加${label}渐变色标`" :disabled="gradientDisabled || gradient.stops.length >= CHART_GRADIENT_MAX_STOPS" @click="editGradient(appendChartGradientStop)">添加色标</Button>
-      <Alert v-if="!gradientAllowed" type="info" message="该图型的此颜色只接受纯色。已有渐变会保留，切换填充方式可继续编辑。" show-icon />
+      <Alert v-if="!gradientAllowed && isChartLinearGradient(gradient)" type="info" message="该图型的此颜色只接受纯色。已有渐变会保留，切换填充方式可继续编辑。" show-icon />
     </template>
     <Alert v-if="error" type="error" :message="error" show-icon />
   </div>

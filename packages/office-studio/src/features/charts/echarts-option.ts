@@ -30,7 +30,7 @@ import { chartDateAxisCommands } from './chart-date-axis-draw'
 import { chartAxisPointerGeometry, chartAxisPointerPresentation, supportsChartAxisPointer, type ChartAxisPointerRuntime } from './chart-axis-pointer'
 import type { ChartRenderTheme } from './chart-theme'
 import { chartAutoGradientFill, chartEChartsAutomaticGradient } from './chart-auto-gradient'
-import { chartColorRepresentative, isChartLinearGradient } from './chart-color'
+import { chartColorRepresentative, isChartGradient, isChartPathGradient } from './chart-color'
 import { createChartMarkGradient, supportsChartExplicitGradient } from './chart-gradient'
 import { CHART_PARETO_CUMULATIVE_NAME, chartParetoBarStyle, chartParetoCumulativeExtent, chartParetoCumulativeMarkerStyle, chartParetoCumulativeStyle, chartParetoValuePercentages } from './chart-pareto'
 import { chartMarkerRequiresSharedGeometry, chartNativeMarkerSymbol } from './chart-markers'
@@ -281,6 +281,18 @@ function requiresGraphicLabel(label: ChartLabelOptions | undefined): boolean {
 }
 
 function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: readonly ChartBoxplotDistribution[], cumulativePercent?: readonly number[]): boolean {
+  // Native ECharts only has a point-focused circular radial paint. Office path
+  // focus rectangles and patterned strokes use the same bounded geometry as
+  // Canvas2D/WebGPU, including axes, markers and specialized chart types.
+  const pending: Array<{ value: unknown; key: string }> = [{ value: chart.options, key: 'options' }, { value: chart.xAxis, key: 'axis' }, { value: chart.yAxis, key: 'axis' }]
+  while (pending.length) {
+    const { value, key } = pending.pop()!
+    if (!value || typeof value !== 'object') continue
+    if (isChartPathGradient(value)) return true
+    if (!Array.isArray(value) && 'fillPattern' in value && value.fillPattern
+      && ['line', 'gridLine', 'tick', 'border', 'connector'].includes(key)) return true
+    for (const [key, item] of Object.entries(value)) pending.push({ value: item, key })
+  }
   // Marked hierarchy adapters provide complete labels/backgrounds and native
   // pattern tiles, retaining native hit/ancestor semantics for these styles.
   if (chart.type === 'treemap' || chart.type === 'sunburst') return false
@@ -290,7 +302,7 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
   const paretoGeometry = pareto && cumulativePercent?.some((value, index) => {
     if (cumulativeAxis?.scaleType === 'log' && value <= 0) return false
     const marker = chartParetoCumulativeMarkerStyle(pareto, index)
-    return isChartLinearGradient(pareto.color)
+    return isChartGradient(pareto.color)
       || Object.values(pareto.dataPoints?.[index] ?? {}).some(entry => entry !== undefined)
       || requiresGraphicLabel(pareto.label)
       || (marker.point?.size ?? 7) > 0 && chartMarkerRequiresSharedGeometry(marker.point?.shape)
@@ -326,7 +338,7 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
         // fragments; native paints cannot reproduce these segment coordinates.
         || ['line', 'area', 'combination'].includes(resolveChartType(chart.type).family)
           && (kind.type === 'line' || kind.type === 'area') && supportsChartExplicitGradient(chart.type)
-          && (isChartLinearGradient(style.color) || supportsChartExplicitGradient(chart.type, 'dataPoint') && Object.values(style.dataPoints ?? {}).some(point => isChartLinearGradient(point?.color)))
+          && (isChartGradient(style.color) || supportsChartExplicitGradient(chart.type, 'dataPoint') && Object.values(style.dataPoints ?? {}).some(point => isChartGradient(point?.color)))
         // Native line/area paints cannot vary per segment; use the common scene for authored point overrides.
         || ['line', 'area', 'combination'].includes(resolveChartType(chart.type).family)
           && chartAutoGradientFill(chart) && (kind.type === 'line' || kind.type === 'area') && Object.values(style.dataPoints ?? {}).some(point => point && (point.color !== undefined || point.fillOpacity !== undefined || point.border?.color !== undefined || point.border?.opacity !== undefined))
@@ -521,7 +533,7 @@ function categorySeries(data: ChartData, chart: ChartRenderInput, context: Chart
     const itemStyle = chart.type === 'pareto' ? chartEChartsIndependentItemStyle : chartEChartsItemStyle
     const axis: ChartAxisOptions = style.rightAxis ? chart.options?.rightYAxis ?? { scaleType: 'linear' } : chart.yAxis
     const isBar = kind.type === 'column' || kind.type === 'bar' || chart.type === 'histogram' || chart.type === 'pareto'
-    const markerGradient = createChartMarkGradient(chart, { ...style, color: isChartLinearGradient(style.color) ? style.color : style.point?.color ?? style.color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
+    const markerGradient = createChartMarkGradient(chart, { ...style, color: isChartGradient(style.color) ? style.color : style.point?.color ?? style.color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
     const order = context.dateAxis ? chartDateSeriesOrder(context.dateAxis, chart) : source.values.map((_value, categoryIndex) => categoryIndex)
     const values = order.map(categoryIndex => {
       const value = source.values[categoryIndex] ?? null, date = context.dateAxis?.coordinates[categoryIndex]
@@ -529,7 +541,7 @@ function categorySeries(data: ChartData, chart: ChartRenderInput, context: Chart
       const datum = context.dateAxis ? horizontal ? [value, date!] : [date!, value] : value
       const point = chartPointStyle(style, categoryIndex, chart.type)
       const gradient = isBar ? createChartMarkGradient(chart, point, horizontal ? 'bar' : 'column', { negative: value < 0, reverse: axis.reverse })
-        : createChartMarkGradient(chart, { ...point, color: isChartLinearGradient(point.color) ? point.color : point.point?.color ?? point.color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
+        : createChartMarkGradient(chart, { ...point, color: isChartGradient(point.color) ? point.color : point.point?.color ?? point.color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
       if (!context.dateAxis && !style.dataPoints?.[categoryIndex] && !style.label?.visible && !gradient) return datum
       return { ...(context.dateAxis ? { id: `${chart.id}:series:${index}:point:${categoryIndex}`, name: data.categories[categoryIndex] } : {}), value: datum,
         itemStyle: isBar ? itemStyle(point, gradient) : chartEChartsMarkerStyle(point, gradient), symbol: point.point?.shape === undefined ? undefined : chartNativeMarkerSymbol(point.point.shape), symbolSize: point.point?.size,

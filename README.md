@@ -6,7 +6,7 @@
 
 先按 [AGENTS.md](AGENTS.md) 顺序阅读项目标准、参考规则、功能清单与渲染计算标准。JavaScript 包管理只使用 pnpm。
 
-准备支持 `--experimental-strip-types` 的 Node.js、pnpm 与 Rust 工具链。`wasm-pack` 已固定为项目开发依赖，`pnpm install` 会安装对应工具，无需全局安装。`pnpm dev` 会先依次打包 parser、compute、writer 和 bridge 四个 WASM 模块，全部成功后再启动开发服务器：
+准备支持 `--experimental-strip-types` 的 Node.js、pnpm 与 Rust 工具链。`wasm-pack` 已固定为项目开发依赖，`pnpm install` 会安装对应工具，无需全局安装。`pnpm dev` 会先并行打包 parser、compute、writer 和 bridge 四个 WASM 模块，全部成功后再启动开发服务器：
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -15,6 +15,12 @@ pnpm dev
 ```
 
 PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。开发工作台位于 `examples/workbench`，默认端口 5174。WASM 输出分别放在 `public/wasm`、`public/compute`、`public/wasm-writer` 和 `public/wasm-bridge`；任一模块构建失败都会中止启动。单独打包全部 WASM 可运行 `pnpm build:wasm:all`，各模块原有独立构建命令仍可使用。
+
+## Netlify 示例站点
+
+仓库根目录的 [netlify.toml](netlify.toml) 已配置展示 `examples/workbench`。在 Netlify 导入此仓库并保留根目录作为 Base directory，即可使用文件中的构建命令和发布目录 `examples/workbench/dist`。
+
+Netlify 按根 `packageManager` 使用 pnpm 12.4.1，并安装 Rust 1.100.1 的 wasm32 target，依次生成四个 WASM 包后构建示例。Vite 直接引用本项目库源码，并将 `public/` 的 WASM 资源复制到发布目录。该站点运行浏览器中的工作台；协作服务仍通过工作台的服务连接配置使用。
 
 ## 代码位置
 

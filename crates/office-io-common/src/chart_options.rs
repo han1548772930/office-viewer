@@ -74,6 +74,8 @@ pub struct Line {
     pub opacity: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dash_type: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_fill_pattern", skip_serializing_if = "Option::is_none")]
+    pub fill_pattern: Option<Option<FillPattern>>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]

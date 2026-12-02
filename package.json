@@ -2,6 +2,7 @@
   "name": "office-viewer-workspace",
   "private": true,
   "version": "0.0.0",
+  "packageManager": "pnpm@12.4.1",
   "type": "module",
   "scripts": {
     "check:types": "pnpm --filter @office-studio/office-studio check:types && pnpm --filter @office-studio/workbench check:types",

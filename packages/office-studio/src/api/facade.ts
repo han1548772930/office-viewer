@@ -4,6 +4,7 @@ import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
+import { generateSheetRangeHtml, generateSheetRangeHtmlAsync, pasteIntoActiveSheet } from './sheet-clipboard-api'
 import { prepareOfficeUnitComparison } from '../features/history/unit-comparison'
 import type { IUnitComparisonInput, IUnitComparisonQuery, IUnitComparisonResult } from '../features/history/unit-comparison-types'
 import { UnitComparisonFidelity, UnitComparisonChangeKind, UnitComparisonDetailLevel, UnitComparisonSegmentKind,
@@ -470,6 +471,9 @@ export class FOffice {
   getCurrentLocale(): string { return this.studio.regionalSettings.locale.value.replace('-', '') }
   getCurrentRegion(): string { return this.studio.regionalSettings.region.value.replace('-', '') }
   getFormula(): FFormula { return new FFormula(this.studio) }
+  pasteIntoSheet(htmlContent?: string, textContent?: string, files?: File[]): Promise<boolean> {
+    return pasteIntoActiveSheet(this.studio, { htmlContent, textContent, files })
+  }
 
   generatePivotTable(data: GenericPivotSourceData, dataManager?: new () => GenericPivotDataManager): FGenericPivotTable {
     return new FGenericPivotTable(data, dataManager ? new dataManager() : undefined)
@@ -2279,6 +2283,10 @@ export class FRange {
   getUnitId(): string { return this.unitId }
   getSheetId(): string { return this.sheetId }
   getRange(): FRangeCoordinates { return { ...this.range } }
+  generateHTML(): string { return generateSheetRangeHtml(this.api, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }) }
+  generateHTMLAsync(options: { signal?: AbortSignal } = {}): Promise<string> {
+    return generateSheetRangeHtmlAsync(this.api, { unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) }, options.signal)
+  }
   getScreenshot(options: { includeHeaders?: boolean } = {}): string | false {
     if (!options || typeof options !== 'object' || Array.isArray(options) || ![Object.prototype, null].includes(Object.getPrototypeOf(options))
       || Object.getOwnPropertySymbols(options).length || Object.values(Object.getOwnPropertyDescriptors(options)).some(property => !property.enumerable || !('value' in property))

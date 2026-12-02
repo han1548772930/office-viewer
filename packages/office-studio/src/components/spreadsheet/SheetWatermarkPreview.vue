@@ -31,5 +31,5 @@ onUnmounted(() => { disposed = true; observer?.disconnect(); surface?.dispose() 
   <Alert v-if="error || watermark.error.value" type="error" :title="error || watermark.error.value" show-icon />
 </template>
 <style scoped>
-.watermark-preview { position: relative; height: 160px; overflow: hidden; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius); }
+.watermark-preview { position: relative; height: 160px; overflow: hidden; border: 1px solid v-bind('token.colorBorderSecondary'); border-radius: v-bind('`${token.borderRadius}px`'); }
 </style>

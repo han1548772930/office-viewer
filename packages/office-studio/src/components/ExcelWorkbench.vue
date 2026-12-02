@@ -4327,13 +4327,13 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 <style scoped>
 .quick-validation-progress { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .quick-validation-progress :deep(.ant-progress) { flex: 0 1 180px; min-width: 80px; }
-.excel-workbench { --ink: #172033; --muted: #718096; --line: #dfe5ee; --blue: #246bfd; display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; color: var(--ink); background: #fff; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 13px; }
-.excel-header { display: flex; flex: 0 0 53px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 0 18px; background: #fff; }
+.excel-workbench { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; color: v-bind('sheetThemeToken.colorText'); background: v-bind('sheetThemeToken.colorBgContainer'); font-family: v-bind('sheetThemeToken.fontFamily'); font-size: 13px; }
+.excel-header { display: flex; flex: 0 0 53px; align-items: center; justify-content: space-between; border-bottom: 1px solid v-bind('sheetThemeToken.colorBorderSecondary'); padding: 0 18px; background: v-bind('sheetThemeToken.colorBgContainer'); }
 .document-brand, .header-actions { display: flex; align-items: center; gap: 10px; }
-.excel-logo { display: grid; width: 30px; height: 30px; place-items: center; color: #fff; border-radius: 6px; background: #1f9d68; }
+.excel-logo { display: grid; width: 30px; height: 30px; place-items: center; color: v-bind('sheetThemeToken.colorTextLightSolid'); border-radius: 6px; background: v-bind('sheetThemeToken.colorSuccess'); }
 .document-title-wrap { display: grid; gap: 1px; }
-.document-title { color: #1c2535; font-size: 14px; font-weight: 600; line-height: 18px; }
-.document-status { color: #8994a6; font-size: 11px; }
+.document-title { color: v-bind('sheetThemeToken.colorTextHeading'); font-size: 14px; font-weight: 600; line-height: 18px; }
+.document-status { color: v-bind('sheetThemeToken.colorTextSecondary'); font-size: 11px; }
 .header-actions { gap: 3px; }
 .sheet-canvas-layout { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .sheet-canvas-layout:not(.has-sidebar) :deep(.ant-splitter-bar) { display: none; }
@@ -4345,8 +4345,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
 .chart-insert-form { display: flex; flex-direction: column; gap: 14px; padding: 12px 0 4px; }
 .chart-insert-form :deep(.ant-form-item) { margin-bottom: 0; }
 .hyperlink-actions { display: flex; justify-content: space-between; gap: 8px; }
-.chart-insert-error { margin: 8px 0 0; color: #c2413a; }
-.chart-insert-hint { margin: 0; color: #8490a0; font-size: 11px; }
+.chart-insert-error { margin: 8px 0 0; color: v-bind('sheetThemeToken.colorError'); }
+.chart-insert-hint { margin: 0; color: v-bind('sheetThemeToken.colorTextSecondary'); font-size: 11px; }
 .sheet-find-panel { display: flex; flex: 0 0 auto; flex-direction: column; gap: 5px; box-sizing: border-box; min-width: 0; border-bottom: 1px solid v-bind('sheetThemeToken.colorBorderSecondary'); padding: 6px 12px; color: v-bind('sheetThemeToken.colorTextSecondary'); background: v-bind('sheetThemeToken.colorBgContainer'); }
 .find-input-row, .find-options-row { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .find-input-row :deep(.ant-input) { width: min(300px, 32vw); min-width: 100px; }

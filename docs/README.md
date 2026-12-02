@@ -2,7 +2,7 @@
 
 开发前依次阅读 [项目执行标准](../PROJECT_EXECUTION_STANDARD.md)、[Univer 参考规则](UNIVER_REFERENCE_RULES.md)、[完整功能与 Pro 对齐清单](UNIVER_FEATURE_PARITY.md)、[渲染与计算标准](RENDERING_AND_COMPUTE_STANDARD.md)。这四份入口规范分别维护执行、来源、功能范围及技术边界。
 
-`pnpm run build:wasm:all` 通过 [聚合脚本](../scripts/build-wasm-all.js) 同时启动 parser、compute、writer、bridge 四个既有 pnpm 构建项，等待全部结束，任一失败使总命令失败；`pnpm dev` 继续在聚合成功后启动工作台。该实现不使用 pnpm 的递归正则选择器，避免遗漏工作区根包。`test-results/` 已由根 `.gitignore` 忽略，原先被跟踪的两个生成文件已取消跟踪并保留本地。用户最新要求恢复实现优先，后续不执行打包，测试及构建统一后置。
+`pnpm run build:wasm:all` 通过 [聚合脚本](../scripts/build-wasm-all.js) 同时启动 parser、compute、writer、bridge 四个既有 pnpm 构建项，等待全部结束，任一失败使总命令失败；`pnpm dev` 继续在聚合成功后启动工作台。该实现不使用 pnpm 的递归正则选择器，避免遗漏工作区根包。`test-results/` 已由根 `.gitignore` 忽略，原先被跟踪的两个生成文件已取消跟踪并保留本地。2026-12-02 按用户明确构建报错完成一次[定向 WASM 修复验证](feature-evidence/COMMON-11-wasm-performance.md#wasm-build-repair-2026-12-02)；后续功能实现仍按统一后置验证执行。Netlify 示例构建与发布目录见根 [部署配置](../netlify.toml) 和 [使用说明](../README.md#netlify-示例站点)，本轮未部署。
 
 | 查阅内容 | 文档 |
 | --- | --- |

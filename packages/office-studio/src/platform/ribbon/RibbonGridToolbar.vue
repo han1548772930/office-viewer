@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.ribbon-grid-toolbar { position: relative; display: flex; box-sizing: border-box; width: 100%; min-width: 0; height: var(--ribbon-grid-toolbar-height); align-items: stretch; overflow: hidden; border-bottom: 1px solid var(--ribbon-border, #e2e8f0); background: var(--ribbon-surface, #f9fafb); color: var(--ribbon-text, #334155); font-size: 12px; }
+.ribbon-grid-toolbar { position: relative; display: flex; box-sizing: border-box; width: 100%; min-width: 0; height: var(--ribbon-grid-toolbar-height); align-items: stretch; overflow: hidden; border-bottom: 1px solid var(--ribbon-border); background: var(--ribbon-surface); color: var(--ribbon-text); font-size: 12px; }
 .ribbon-grid-groups { display: flex; min-width: 0; overflow: hidden; }
 .ribbon-grid-group { position: relative; display: flex; box-sizing: border-box; width: max-content; flex: 0 0 auto; }
 .ribbon-grid-group.is-hidden { position: absolute; visibility: hidden; pointer-events: none; }
@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
 .ribbon-grid-cell.is-large { min-width: var(--ribbon-grid-large-button-size); }
 .ribbon-grid-cell > :deep(.workbench-ribbon-item) { width: 100%; }
 .ribbon-grid-custom-item { display: flex; width: 100%; min-width: 0; height: 100%; align-items: center; }
-.ribbon-grid-divider { flex: 0 0 auto; margin-block: 8px; border-inline-end: 1px solid var(--ribbon-border, #d1d5db); opacity: .5; pointer-events: none; }
+.ribbon-grid-divider { flex: 0 0 auto; margin-block: 8px; border-inline-end: 1px solid var(--ribbon-border); opacity: .5; pointer-events: none; }
 .ribbon-grid-more-anchor { display: flex; box-sizing: border-box; width: var(--ribbon-grid-more-width); flex: 0 0 var(--ribbon-grid-more-width); align-items: stretch; padding: 8px; }
 .ribbon-grid-more-anchor.is-hidden { position: absolute; visibility: hidden; pointer-events: none; }
 .ribbon-grid-more-button { display: inline-flex; box-sizing: border-box; width: 56px; min-width: 56px; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 2px; font-size: 12px; line-height: 16px; }
@@ -242,5 +242,5 @@ onBeforeUnmount(() => {
 .ribbon-grid-more-button[aria-expanded="true"]:not(:disabled),
 .ribbon-grid-more-button[aria-expanded="true"]:not(:disabled):hover,
 .ribbon-grid-more-button[aria-expanded="true"]:not(:disabled):active { background: var(--ribbon-active-background); color: var(--ribbon-primary); }
-.ribbon-grid-more-button:focus-visible { outline: 2px solid var(--ribbon-primary, #5274d7); outline-offset: -2px; }
+.ribbon-grid-more-button:focus-visible { outline: 2px solid var(--ribbon-primary); outline-offset: -2px; }
 </style>

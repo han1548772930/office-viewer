@@ -43,7 +43,7 @@ const fileMenuOpen = ref(false)
 const settingsOpen = ref(false)
 const { t } = useI18n()
 const { token } = theme.useToken()
-const headerTheme = computed(() => ({ '--shell-accent': token.value.colorPrimary, '--shell-text': token.value.colorText, '--shell-muted': token.value.colorTextSecondary, '--shell-bg': token.value.colorBgContainer, '--shell-hover': token.value.colorFillQuaternary, '--shell-border': token.value.colorBorderSecondary }))
+const headerTheme = computed(() => ({ '--shell-accent': token.value.colorPrimary, '--shell-text': token.value.colorText, '--shell-muted': token.value.colorTextSecondary, '--shell-bg': token.value.colorBgContainer, '--shell-hover': token.value.colorFillQuaternary, '--shell-active-background': token.value.colorPrimaryBg, '--shell-border': token.value.colorBorderSecondary }))
 const languageLabels: Record<OfficeLocale, string> = {
   'ar-SA': 'العربية', 'ca-ES': 'Català', 'de-DE': 'Deutsch', 'en-US': 'English', 'es-ES': 'Español', 'fa-IR': 'فارسی',
   'fr-FR': 'Français', 'id-ID': 'Bahasa Indonesia', 'it-IT': 'Italiano', 'ja-JP': '日本語', 'ko-KR': '한국어',

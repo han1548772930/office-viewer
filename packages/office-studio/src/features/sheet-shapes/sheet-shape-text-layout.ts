@@ -12,12 +12,14 @@ import { sheetShapeTextLeftToRightLines, sheetShapeTextVertical, sheetShapeTextW
 import { sheetShapeTextWarpMapping, sheetShapeTextWarpMesh, paintSheetShapeTextWarpMesh } from './sheet-shape-text-warp.ts'
 import { applySheetShapeSurfaceEffects, sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from './sheet-shape-surface-effects.ts'
 import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
+import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, type DrawingMLRasterStep } from './drawingml-effect-raster'
+import { drawingMLEffectSources } from './drawingml-effect-model'
 
 export interface SheetShapeTextLayout {
   lines: LayoutLine[]; width: number; height: number; contentWidth: number; contentHeight: number; scale: number; offsetX: number; offsetY: number; rotation: number; document?: DocumentModel
   flowWidth: number; flowHeight: number; glyphTransforms: Map<LayoutLine['glyphs'][number], DrawingAffineMatrix>; sourceKey: string
 }
-interface TextRasterOptions { dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout }
+interface TextRasterOptions { dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal }
 function sourceKey(text: SheetShapeText, width: number, height: number): string { return JSON.stringify([text, width, height]) }
 /** Shared Docs block/text/table measurement. Writing directions adapt only
  * the local flow frame and inline advances; they never create another model. */
@@ -77,6 +79,10 @@ function canvas(bounds: ShapeSurfaceBounds, options: TextRasterOptions, remainin
 }
 export function drawSheetShapeText(context: CanvasRenderingContext2D, text: SheetShapeText, rect: { left: number; top: number; width: number; height: number },
   fill?: (context: CanvasRenderingContext2D, text: SheetShapeText, width: number, height: number) => string | CanvasGradient | CanvasPattern, options: TextRasterOptions = {}): SheetShapeTextLayout {
+  return runRasterSteps(drawSheetShapeTextSteps(context, text, rect, fill, options))
+}
+export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text: SheetShapeText, rect: { left: number; top: number; width: number; height: number },
+  fill?: (context: CanvasRenderingContext2D, text: SheetShapeText, width: number, height: number) => string | CanvasGradient | CanvasPattern, options: TextRasterOptions = {}): Generator<DrawingMLRasterStep, SheetShapeTextLayout, void> {
   const layout = options.prepared ?? measureSheetShapeText(text, rect.width, rect.height, { measure(content, font) { context.font = font; return context.measureText(content).width } })
   if (layout.sourceKey !== sourceKey(text, rect.width, rect.height)) throw new SheetShapeError('SHEET_SHAPE_TEXT_STALE', '形状文字布局与当前作者配置不匹配。')
   const draw = (target: CanvasRenderingContext2D) => {
@@ -138,6 +144,17 @@ export function drawSheetShapeText(context: CanvasRenderingContext2D, text: Shee
       flat.canvas.width = flat.canvas.height = 1
       applySheetShapeSurfaceEffects(output.canvas, { width: layout.flowWidth, height: layout.flowHeight, originX: bounds.left, originY: bounds.top, ratioX, ratioY,
         rotation, budget: budget - output.bytes, createCanvas: options.createCanvas }, text.effects)
+      const graph = text.effects?.graph ?? (text.effects?.list?.length ? drawingMLEffectGraphForList(text.effects.list) : undefined)
+      if (graph) {
+        const source = output.canvas, empty = (options.createCanvas ?? (() => source.ownerDocument.createElement('canvas')))()
+        empty.width = source.width; empty.height = source.height
+        try {
+          const sources = Object.fromEntries([...drawingMLEffectSources(graph)].map(name => [name, name === 'fill' || name === 'fillLine' ? source : empty]))
+          yield () => applyDrawingMLEffectRaster(source, graph, { width: layout.flowWidth, height: layout.flowHeight, originX: bounds.left, originY: bounds.top, ratioX, ratioY,
+            rotation, budget: budget - output!.bytes, createCanvas: options.createCanvas, signal: options.signal, sources,
+            paintFill(target, value) { if (!fill) throw new Error('文字效果填充缺少宿主。'); target.fillStyle = fill(target, { ...text, fill: value }, layout.flowWidth, layout.flowHeight); target.fillRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top) } })
+        } finally { empty.width = empty.height = 1 }
+      }
       context.drawImage(output.canvas, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
     } finally { flat.canvas.width = flat.canvas.height = 1; if (output) output.canvas.width = output.canvas.height = 1 }
     return layout

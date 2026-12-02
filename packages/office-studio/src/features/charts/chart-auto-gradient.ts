@@ -1,4 +1,4 @@
-import type { ChartModel, ChartSeriesOptions, ChartType } from '../../domain/model'
+import type { ChartModel, ChartPathGradient, ChartSeriesOptions, ChartType } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import { resolveChartType } from './chart-catalog'
 import { chartColorChannels } from './chart-color'
@@ -14,6 +14,11 @@ export interface ChartAutomaticGradient {
   stops: ChartGradientStop[]
   /** Geometry fragments of one mark use one gradient coordinate space. */
   bounds?: RenderRect
+  path?: ChartPathGradient['path']
+  focus?: ChartPathGradient['focus']
+  /** Rotated text/background hosts retain an inverse affine sampling frame. */
+  transform?: { a: number; b: number; c: number; d: number; e: number; f: number }
+  shapeTriangles?: readonly (readonly ChartGradientPoint[])[]
 }
 export type ChartAutomaticGradientMark = 'column' | 'bar' | 'line' | 'area' | 'pie'
 
@@ -76,6 +81,16 @@ export function chartGradientColorAt(gradient: ChartAutomaticGradient, position:
 export function chartEChartsAutomaticGradient(gradient: ChartAutomaticGradient | undefined) {
   if (!gradient) return undefined
   const bounds = gradient.bounds
+  if (gradient.path) {
+    const focus = gradient.focus!
+    if (gradient.path !== 'circle' || focus.left !== focus.right || focus.top !== focus.bottom
+      || focus.left !== .5 || focus.top !== .5 || bounds && bounds.width !== bounds.height) {
+      throw new TypeError('此 Office 路径渐变须使用共享图表几何。')
+    }
+    return { type: 'radial' as const, x: bounds ? bounds.x + bounds.width / 2 : .5,
+      y: bounds ? bounds.y + bounds.height / 2 : .5, r: bounds ? bounds.width / 2 : .5,
+      colorStops: gradient.stops.map(stop => ({ offset: 1 - stop.offset, color: stop.color })).sort((a, b) => a.offset - b.offset), global: Boolean(bounds) }
+  }
   const color = { type: 'linear' as const,
     x: bounds ? bounds.x + gradient.start.x * bounds.width : gradient.start.x,
     y: bounds ? bounds.y + gradient.start.y * bounds.height : gradient.start.y,

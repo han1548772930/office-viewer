@@ -531,11 +531,22 @@ watch(pasteOptionsOpen, open => {
   if (open) return
   pasteOptionsFocusRequest++; cancelAnimationFrame(pasteOptionsFocusFrame); pasteOptionsFocusFrame = 0
 }, { flush: 'sync' })
+const formatPainterCursor = computed(() => {
+  const background = token.value.colorBgContainer, foreground = token.value.colorText
+  const cursor = `<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
+    <path d="M2 1v18l4-4 3 7 3-2-3-6h6z" fill="${background}" stroke="${foreground}"/>
+    <path d="m17 13 8-10 2 2-8 10z" fill="${background}" stroke="${foreground}"/>
+    <path d="M17 14c-4 0-2 5-6 6 5 2 10-1 8-5z" fill="${foreground}" stroke="${background}"/>
+  </svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(cursor)}") 2 1, crosshair`
+})
 const themeStyle = computed(() => ({
   '--sheet-canvas-background': token.value.colorBgContainer,
   '--sheet-canvas-text': token.value.colorText,
   '--sheet-canvas-primary': token.value.colorPrimary,
   '--sheet-canvas-border': token.value.colorBorder,
+  '--sheet-canvas-primary-text': token.value.colorTextLightSolid,
+  '--sheet-format-painter-cursor': formatPainterCursor.value,
 }))
 const editInputStyles = computed(() => ({
   root: {
@@ -2519,7 +2530,7 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
 <style scoped>
 .spreadsheet-canvas { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; outline: none; color: var(--sheet-canvas-text); background: var(--sheet-canvas-background); touch-action: none; user-select: none; }
 .spreadsheet-canvas:focus-visible { box-shadow: inset 0 0 0 1px var(--sheet-canvas-primary); }
-.spreadsheet-canvas.format-painter-active { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M2 1v18l4-4 3 7 3-2-3-6h6z' fill='white' stroke='black'/%3E%3Cpath d='m17 13 8-10 2 2-8 10z' fill='white' stroke='black'/%3E%3Cpath d='M17 14c-4 0-2 5-6 6 5 2 10-1 8-5z' fill='black' stroke='white'/%3E%3C/svg%3E") 2 1, crosshair !important; }
+.spreadsheet-canvas.format-painter-active { cursor: var(--sheet-format-painter-cursor) !important; }
 .canvas-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; direction: ltr; }
 .canvas-surface { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .canvas-hyperlink-tip-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
@@ -2532,7 +2543,7 @@ onUnmounted(() => { disposed = true; keepHyperlinkPopup(); clearValidationHover(
 .sheet-filter-header :deep(.ant-btn-icon) { display: inline-flex; align-items: center; justify-content: center; }
 .outline-control :deep(.ant-btn-icon) { display: inline-flex; align-items: center; justify-content: center; }
 .outline-level { font-size: 9px; }
-.outline-level.ant-btn-primary { color: var(--sheet-canvas-background); background: var(--sheet-canvas-primary); border-color: var(--sheet-canvas-primary); }
+.outline-level.ant-btn-primary { color: var(--sheet-canvas-primary-text); background: var(--sheet-canvas-primary); border-color: var(--sheet-canvas-primary); }
 .canvas-cell-input { position: absolute; z-index: 3; display: block; box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; background: transparent; user-select: text; touch-action: auto; }
 .canvas-cell-input :deep(.ant-select-input) { height: 100%; }
 .canvas-cell-input :deep(.ant-select-content) { height: 100%; min-height: 0; }

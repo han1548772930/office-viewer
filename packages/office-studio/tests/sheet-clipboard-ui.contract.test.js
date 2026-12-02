@@ -126,6 +126,100 @@ function clipboardEvent(content = {}) {
 function keyEvent(key, extra = {}) { return { key, ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false,
   keyCode: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, ...extra } }
 
+test('fixed range generateHTML projects rich content without changing clipboard, selection, history or firing copy events', t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  const range = api.getActiveWorkbook().getActiveSheet().getRange('A1:B2')
+  const existing = studio.executeCommandSync('sheet.command.copy', { range: { startRow: 3, endRow: 3, startCol: 3, endCol: 3 } })
+  const generation = studio.sheetClipboard.clipboardGeneration, selection = copy(studio.getSelections()), history = h.history()
+  let before = 0, after = 0
+  studio.events.addEvent(api.Event.BeforeClipboardChange, () => before++)
+  studio.events.addEvent(api.Event.ClipboardChanged, () => after++)
+  const html = range.generateHTML(), parsed = clipboardContent.parseSheetClipboardHtml(html)
+  assert.equal(parsed.cells['0:0'].value, 'rich')
+  assert.equal(parsed.cells['0:0'].richText[0].font.bold, true)
+  assert.equal(parsed.cells['0:1'].formula, '=A2+$A$2')
+  assert.equal(studio.sheetClipboard.getClipboard().id, existing.clipboard.id)
+  assert.equal(studio.sheetClipboard.clipboardGeneration, generation)
+  assert.deepEqual(copy(studio.getSelections()), selection)
+  assert.deepEqual(h.history(), history)
+  assert.deepEqual([before, after], [0, 0])
+})
+
+test('fixed root pasteIntoSheet shares rich planning, before/after events and one undo entry', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio), events = []
+  h.select(range(5, 4))
+  studio.events.addEvent(api.Event.BeforeClipboardPaste, event => {
+    events.push(['before', event.workbook.getId(), event.worksheet.getSheetId(), event.text, event.html])
+  })
+  studio.events.addEvent(api.Event.ClipboardPasted, event => events.push(['after', event.workbook.getId(), event.worksheet.getSheetId()]))
+  const html = '<table><tr><td style="font-weight:bold">from HTML</td><td>12</td></tr></table>'
+  const history = h.history()
+  assert.equal(await api.pasteIntoSheet(html, 'ignored text'), true)
+  assert.equal(h.cell(5, 4).value, 'from HTML')
+  assert.equal(h.cell(5, 5).value, 12)
+  assert.equal(h.cell(5, 4).style.font.bold, true)
+  assert.equal(h.history().undo, history.undo + 1)
+  assert.deepEqual(events.map(event => event[0]), ['before', 'after'])
+  assert.deepEqual(events[0].slice(1), [h.view.value.id, h.sheetId.value, 'ignored text', html])
+  studio.undo('workbook', h.view.value.id)
+  assert.equal(h.cell(5, 4)?.value ?? null, null)
+})
+
+test('cancellable clipboard events preserve cache and document and settled observers cannot undo a successful operation', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  h.select(range(0, 0))
+  const before = copy(studio.getWorkbookModel(h.view.value.id)), history = h.history(), generation = studio.sheetClipboard.clipboardGeneration
+  const copyCancel = studio.events.addEvent(api.Event.BeforeClipboardChange, event => { event.cancel = true })
+  assert.equal(studio.executeCommandSync('sheet.command.copy', {}).accepted, false)
+  assert.equal(studio.sheetClipboard.clipboardGeneration, generation)
+  copyCancel.dispose()
+  let delivered = 0
+  studio.events.addEvent(api.Event.ClipboardChanged, () => { throw new Error('observer failure') })
+  studio.events.addEvent(api.Event.ClipboardChanged, event => {
+    assert.equal(event.fromRange.getA1Notation(), 'A1')
+    assert.equal(event.fromSheet.getSheetId(), h.sheetId.value)
+    delivered++
+  })
+  assert.equal(studio.executeCommandSync('sheet.command.copy', {}).accepted, true)
+  assert.equal(delivered, 1)
+  const pasteCancel = studio.events.addEvent(api.Event.BeforeClipboardPaste, event => { event.cancel = true })
+  assert.equal(await api.pasteIntoSheet(undefined, 'replacement'), false)
+  pasteCancel.dispose()
+  assert.deepEqual(copy(studio.getWorkbookModel(h.view.value.id)), before)
+  assert.deepEqual(h.history(), history)
+  assert.equal(await api.pasteIntoSheet(undefined, 'replacement'), true)
+  assert.equal(h.cell(0, 0).value, 'replacement')
+})
+
+test('generateHTML async cancellation and copy-event reentrancy reject stale publication', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  const source = api.getActiveWorkbook().getActiveSheet().getRange('A1')
+  const controller = new AbortController(); controller.abort()
+  await assert.rejects(source.generateHTMLAsync({ signal: controller.signal }), error => error.code === 'COMPUTE_CANCELLED')
+  const generation = studio.sheetClipboard.clipboardGeneration
+  studio.events.addEvent(api.Event.BeforeClipboardChange, () => source.setValue('changed in before-copy'))
+  assert.throws(() => studio.executeCommandSync('sheet.command.copy', {}), error => error.code === 'COMPUTE_STALE_RESULT')
+  assert.equal(studio.sheetClipboard.clipboardGeneration, generation)
+  assert.equal(h.cell(0, 0).value, 'changed in before-copy')
+})
+
+test('pasteIntoSheet keeps fixed HTML/file precedence and a cancelled image paste never starts decoding', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  h.select(range(5, 4))
+  const file = new File([Uint8Array.from(atob(sheetImagePng.split(',')[1]), character => character.charCodeAt(0))], 'clipboard.png', { type: 'image/png' })
+  assert.equal(await api.pasteIntoSheet('<table><tr><td>HTML wins</td></tr></table>', 'text', [file]), true)
+  assert.equal(h.cell(5, 4).value, 'HTML wins')
+  assert.equal(h.current().sheets[0].images?.length ?? 0, 0)
+  let before = 0, after = 0
+  studio.events.addEvent(api.Event.BeforeClipboardPaste, event => { before++; event.cancel = true })
+  studio.events.addEvent(api.Event.ClipboardPasted, () => after++)
+  const snapshot = copy(h.current()), history = h.history()
+  assert.equal(await api.pasteIntoSheet('<img src="https://example.test/ignored-preview.png">', undefined, [file]), false)
+  assert.equal(before, 1); assert.equal(after, 0)
+  assert.deepEqual(copy(h.current()), snapshot)
+  assert.deepEqual(h.history(), history)
+})
+
 test('external forced strings keep their literal text and cannot become numbers or formula-only inputs', () => {
   const target = formatsModel().sheets[0].cells['4:4'], before = copy(target)
   for (const externalFormat of ['text', 'html']) for (const type of ['force_string', 'force-string', 'forcestring']) {

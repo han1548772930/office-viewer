@@ -261,6 +261,9 @@ const workbenchStyle = computed(() => ({
   '--document-info-background': themeToken.value.colorInfoBg,
   '--document-info-border': themeToken.value.colorInfoBorder,
   '--document-shadow': themeToken.value.boxShadowSecondary,
+  '--document-font-family': themeToken.value.fontFamily,
+  '--document-font-size': `${themeToken.value.fontSize}px`,
+  '--document-line-height': themeToken.value.lineHeight,
 }))
 const colorMemory = shallowRef<DocumentColorMemory>({})
 const inheritedCharacterPinia = getActivePinia()
@@ -4331,7 +4334,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
 </template>
 
 <style scoped>
-.document-workbench { position: relative; min-width: 0; height: 100%; min-height: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; color: var(--document-text); background: var(--document-background); font: 13px/1.45 "Microsoft YaHei", "Segoe UI", sans-serif; }
+.document-workbench { position: relative; min-width: 0; height: 100%; min-height: 0; flex: 1; display: flex; flex-direction: column; overflow: hidden; color: var(--document-text); background: var(--document-background); font: var(--document-font-size)/var(--document-line-height) var(--document-font-family); }
 .document-header { flex: 0 0 44px; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 12px; border-bottom: 1px solid var(--document-secondary-border); background: var(--document-surface); }
 .document-mark { flex-shrink: 0; color: var(--document-primary); }
 .document-name { min-width: 60px; flex: 1; }

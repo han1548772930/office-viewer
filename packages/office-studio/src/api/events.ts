@@ -6,7 +6,7 @@ import type { SheetCellShiftEdit } from '../domain/sheet-cell-shift.ts'
 import type { SheetCellShiftConfirmationRequest } from '../features/sheet-workbench/sheet-cell-shift-command.ts'
 import type { SheetSelectionCell } from '../features/sheet-workbench/sheet-selection.ts'
 import type { DocumentInputSession } from '../features/document/model/document-input-session.ts'
-import type { FWorkbook, FWorksheet } from './facade.ts'
+import type { FRange, FWorkbook, FWorksheet } from './facade.ts'
 import type { ISparklineGroup } from '../features/sparkline/sparkline-api-types.ts'
 import type { SheetSelectionRange } from '../features/sheet-workbench/sheet-selection.ts'
 import type { SheetTableSelectorRequest } from '../features/sheet-tables/sheet-table-create.ts'
@@ -23,6 +23,10 @@ export interface Disposable {
 }
 
 export interface ApiEventMap {
+  BeforeClipboardChange: { workbook: FWorkbook; worksheet: FWorksheet; fromSheet: FWorksheet; fromRange: FRange; text: string; html: string; cancel?: boolean }
+  ClipboardChanged: Omit<ApiEventMap['BeforeClipboardChange'], 'cancel'>
+  BeforeClipboardPaste: { workbook: FWorkbook; worksheet: FWorksheet; text?: string; html?: string; cancel?: boolean }
+  ClipboardPasted: Omit<ApiEventMap['BeforeClipboardPaste'], 'cancel'>
   FormulaCalculationStarted: { unitId: string; modelRevision: number; generation: number; forceCalculation: boolean }
   FormulaCalculationProgress: { unitId: string; modelRevision: number; generation: number; progress: ComputeProgress }
   FormulaCalculationEnded: { unitId: string; modelRevision: number; generation: number; status: 'applied' | 'cancelled' | 'failed'; error?: ComputeErrorData }
@@ -86,6 +90,10 @@ export interface ApiEventMap {
 }
 
 export class FEventName {
+  readonly BeforeClipboardChange = 'BeforeClipboardChange'
+  readonly ClipboardChanged = 'ClipboardChanged'
+  readonly BeforeClipboardPaste = 'BeforeClipboardPaste'
+  readonly ClipboardPasted = 'ClipboardPasted'
   readonly FormulaCalculationStarted = 'FormulaCalculationStarted'
   readonly FormulaCalculationProgress = 'FormulaCalculationProgress'
   readonly FormulaCalculationEnded = 'FormulaCalculationEnded'

@@ -253,6 +253,18 @@ eligible external HTML 用 `sheetCellRichTextRunView` 将整段字体应用于�
 
 本批实际声明数为 UI 合同 **57**、浏览器 **27**，本表专项合计 **118**；运行均为 **0**。本批仅修改上述 cell 工厂、两份既有草稿和本证据，统一静态收尾由主线执行；不运行产品、测试、类型检查、构建、Rust/WASM、dev、浏览器或基准。现有控件继续使用 ConfigProvider / `antdv-next`，合成剪贴板与 Canvas2D 场景不证明真实系统权限、Office p/RTF、IME、XLSX 独立重开、WebGPU 或性能。完整 run/body 分类与前述 SHEET-08 缺口保持 **未验收**。
 
+<a id="sheet-clipboard-public-facade-2026-12-02"></a>
+
+## 2026-12-02：公开 HTML、粘贴与四项剪贴板事件
+
+重新核对固定 Univer v1.6.0 的 `sheets-ui/src/facade/f-range.ts:261`、`f-univer.ts:1212`、`f-event.ts:29–86` 与 `services/clipboard/clipboard.service.ts:487`。本项目此前 UI 和区域异步复制/粘贴已有真实命令，但 `FRange.generateHTML`、根 Facade `pasteIntoSheet` 与四个公开剪贴板事件未导出，不能由 UI Ctrl+C/V 推断公开 API 已齐。
+
+- `FRange.generateHTML()` 复用真实范围捕获、可见行、局部富文本、公式/资源与 portable HTML；检查 View/Copy，捕获所选实时嵌入子内容，不修改剪贴板 store、copy mark、选区或保存点。远程附件同步路径明确要求新增本地扩展 `generateHTMLAsync({ signal })`，后者复用现有附件读取、校验与 portable 准备，取消、内容/历史 owner/用户变化均拒绝旧结果。
+- `FOffice.pasteIntoSheet(htmlContent?, textContent?, files?)` 返回 `Promise<boolean>`，冻结当前目标与版本，HTML/文件/文本优先级按固定 `legacyPaste`；真实 HTML 图片准备、图片文件命令与既有 `paste-by-short-key-async` 范围 planner 共用权限及内容历史。已有同步 shortcut alias 不改变返回类型或重复注册。对比上游，重操作在本项目异步命令执行，仍使用同一 planner/事务。
+- `BeforeClipboardChange`、`ClipboardChanged`、`BeforeClipboardPaste`、`ClipboardPasted` 的 payload 使用实际 FWorkbook/FWorksheet/FRange。成对 Before 可取消，发布前重新检查内容/历史/权限，copy observer 使用已发布的当前内容；after 通过既有 settled observer 机制隔离异常。普通范围、公式复制、选择性粘贴和已接入的图片对象命令共用这条边界。
+
+追加到既有 `sheet-clipboard-ui.contract.test.js` 的五项草稿覆盖纯 HTML 读取不改状态、富 HTML/文本优先级与一次历史、before 取消/after 异常、stale copy/abort、文件优先级和图片读取前取消。只做静态语法/引用，草稿未运行；真实系统剪贴板权限、图片文件实际解码、远程附件/跨文档完整往返与大样本仍待统一验证。独立无 Studio 工作台仍通过其组件接口提供复制结果，不虚构一个不存在的全局 Facade 事件宿主；原图形/内容保真缺口继续按当前实现核对。
+
 [sheet-schema]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-ui/src/menu/schema.ts
 [sheet-menu]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-ui/src/menu/menu.ts
 [formula-schema]: https://github.com/dream-num/univer/blob/eaf4cfa04fabdbcfc922c692f3450459f8a29546/packages/sheets-formula-ui/src/menu/schema.ts

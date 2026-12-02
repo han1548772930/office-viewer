@@ -94,6 +94,34 @@ async function chooseLayout(page: Page, name: '经典工具栏' | '双行工具�
   await page.getByRole('menuitem', { name, exact: true }).click()
 }
 
+test('the application shell follows Ant theme scopes while both editors retain their content', async ({ page }) => {
+  const before = await models(page)
+  const shell = page.locator('.app-shell')
+  const surfaceMatchesTheme = () => shell.evaluate(element => {
+    const style = getComputedStyle(element)
+    const probe = document.createElement('span')
+    probe.style.backgroundColor = 'var(--ant-color-bg-container)'
+    probe.style.color = 'var(--ant-color-text)'
+    element.append(probe)
+    const resolved = getComputedStyle(probe)
+    const matches = Boolean(style.getPropertyValue('--ant-color-bg-container').trim())
+      && style.backgroundColor === resolved.backgroundColor && style.color === resolved.color
+    probe.remove()
+    return matches
+  })
+  await expect.poll(surfaceMatchesTheme).toBe(true)
+  const light = await shell.evaluate(element => getComputedStyle(element).backgroundColor)
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('menuitem', { name: /^外观/ }).click()
+  await page.getByRole('menuitem', { name: '深色', exact: true }).click()
+  await expect.poll(() => shell.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(light)
+  await expect.poll(surfaceMatchesTheme).toBe(true)
+  await switchWorkspace(page, '文档')
+  await expect.poll(surfaceMatchesTheme).toBe(true)
+  await switchWorkspace(page, '表格')
+  expect(await models(page)).toEqual(before)
+})
+
 test('collapsed chooses a category in the toolbar; simple merges categories without changing selection', async ({ page }) => {
   await chooseLayout(page, '折叠分类工具栏')
   await expect(ribbon(page).getByRole('tablist')).toHaveCount(0)

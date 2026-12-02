@@ -63,6 +63,7 @@ pub enum TaskKind {
     DocumentSearch,
     DocumentBidi,
     DocumentShaping,
+    DrawingmlEffects,
     FormulaNumeric,
     FormulaRecalculation,
     SheetRange,

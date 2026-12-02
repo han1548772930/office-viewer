@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
-import { Button, Form, FormItem, Input, InputNumber, Modal, Switch , TextArea } from 'antdv-next'
+import { Button, Form, FormItem, Input, InputNumber, Modal, Switch, TextArea, theme } from 'antdv-next'
 import type { DocumentModel, DocumentSectionSetup } from '../../domain/model'
 import { DOCUMENT_STORY_KEYS, type DocumentStoryKey } from '../../features/document/model/document-story'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../../features/document/services/section-header-footer'
@@ -9,6 +9,8 @@ import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 const props = defineProps<{ open: boolean; model: DocumentModel; sectionId: string; setup: DocumentSectionSetup; readOnly?: boolean; editableStories?: readonly DocumentStoryKey[] }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; closed: []; position: [patch: Pick<DocumentSectionSetup, 'marginHeader' | 'marginFooter'>]; apply: [patch: SectionHeaderFooterPatch]; 'insert-page-field': [story: DocumentStoryKey, field: 'PAGE' | 'NUMPAGES'] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
+const { token } = theme.useToken()
+const panelStyle = computed(() => ({ '--header-footer-secondary-text': token.value.colorTextSecondary }))
 const section = computed(() => resolveSectionHeaderFooter(props.model, props.sectionId))
 const sections = computed(() => documentSectionIds(props.model))
 
@@ -47,7 +49,7 @@ function clearUnlinkedStories() {
 
 <template>
   <Modal :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
-    <Form layout="horizontal" label-align="start" :colon="false" class="header-footer-panel">
+    <Form layout="horizontal" label-align="start" :colon="false" class="header-footer-panel" :style="panelStyle">
       <FormItem class="header-footer-panel__row" :label="t('doc.header-footer.current-section', '当前节')"><Input :value="`${sections.indexOf(sectionId) + 1}`" readonly /></FormItem>
       <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-first', '首页不同')"><Switch :checked="section.differentFirstPage" :disabled="readOnly" @change="updateOption('differentFirstPage', $event)" /></FormItem>
       <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-odd-even', '奇偶页不同')"><Switch :checked="section.differentOddEven" :disabled="readOnly" @change="updateOption('differentOddEven', $event)" /></FormItem>
@@ -83,7 +85,7 @@ function clearUnlinkedStories() {
 .header-footer-panel :deep(.header-footer-panel__toggle .ant-form-item-control-input-content) { display: flex; justify-content: flex-start; }
 .header-footer-panel__story { display: grid; gap: 8px; min-width: 0; }
 .header-footer-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.header-footer-panel__field-list { font-size: 12px; color: var(--document-secondary-text, inherit); }
+.header-footer-panel__field-list { font-size: 12px; color: var(--header-footer-secondary-text); }
 .header-footer-panel :deep(textarea.ant-input) { min-height: 32px; font: inherit; }
 @media (max-width: 560px) { .header-footer-panel :deep(.ant-form-item-row) { grid-template-columns: minmax(0, 1fr); gap: 5px; } }
 </style>

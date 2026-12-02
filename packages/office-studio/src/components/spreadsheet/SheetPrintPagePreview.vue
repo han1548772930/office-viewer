@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Alert } from 'antdv-next'
+import { Alert, theme } from 'antdv-next'
 import type { RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import type { SheetPrintPage } from '../../features/sheet-print/sheet-print-layout.ts'
 import type { PreparedSheetPrint } from '../../features/sheet-print/sheet-print-preparation.ts'
 import { createSheetPrintPageScene, type SheetPrintPageScene } from '../../features/sheet-print/sheet-print-scene.ts'
 const props = defineProps<{ prepared: PreparedSheetPrint; page: SheetPrintPage; zoom: number }>()
+const { token } = theme.useToken()
 const host = ref<HTMLElement>(), error = ref(''), frameStyle = computed(() => ({ width: `${props.page.size.w * props.zoom}px`, height: `${props.page.size.h * props.zoom}px` })),
   hostStyle = computed(() => ({ width: `${props.page.size.w}px`, height: `${props.page.size.h}px`, transform: `scale(${props.zoom})` }))
 let surface: RenderSurface | undefined, product: SheetPrintPageScene | undefined, disposed = false
@@ -32,6 +33,7 @@ onUnmounted(() => { disposed = true; surface?.dispose(); product?.dispose() })
   <Alert v-if="error" type="error" :title="error" show-icon />
 </template>
 <style scoped>
-.print-page-frame { position: relative; flex: none; margin: 20px auto; box-shadow: var(--ant-box-shadow); background: #fff; overflow: hidden; }
+/* White is the printed paper content, independent of the workbench theme. */
+.print-page-frame { position: relative; flex: none; margin: 20px auto; box-shadow: v-bind('token.boxShadow'); background: #fff; overflow: hidden; }
 .print-page-canvas { position: relative; transform-origin: top left; }
 </style>

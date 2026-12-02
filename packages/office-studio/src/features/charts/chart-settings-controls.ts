@@ -3,7 +3,7 @@ import type { ChartConfig } from './chart-engine'
 import { chartPalette, chartSeriesStyle, definedChartStyleFields } from './chart-options'
 import { chartSeriesOverride, validateChartSeriesSelector } from './chart-series-selector'
 import { CHART_FILL_PATTERN_PRESETS } from './chart-fill-pattern'
-import { chartColorRepresentative, chartLinearGradient, isChartLinearGradient, validateChartColor } from './chart-color'
+import { chartColorRepresentative, cloneChartGradient, isChartGradient, isChartLinearGradient, validateChartColor } from './chart-color'
 import { supportsChartExplicitGradient } from './chart-gradient'
 import { CHART_POINT_SHAPE_CHOICES } from './chart-markers'
 import { CHART_LABEL_CONTENT_CHOICES, CHART_LABEL_POSITION_CHOICES, chartLabelContentFromValues, chartLabelContentMask, chartLabelContentValues } from './chart-labels'
@@ -38,7 +38,7 @@ export function chartColorControl(key: string, label: string, read: (config: Cha
   return { key, label, kind: 'chart-color', read, target, fallback, write: (config, value) => {
     if (value !== undefined) validateChartColor(value)
     if (isChartLinearGradient(value) && !supportsChartExplicitGradient(config.type, target)) throw new TypeError('该图型的此颜色只接受纯色。')
-    write(config, isChartLinearGradient(value) ? chartLinearGradient(value) : value)
+    write(config, isChartGradient(value) ? cloneChartGradient(value) : value)
   } }
 }
 export function switchControl(key: string, label: string, read: (config: ChartConfig) => boolean | undefined, write: (config: ChartConfig, value: boolean) => void, fallback = false): ChartSettingControl { return { key, label, kind: 'switch', read, write, fallback } }
@@ -101,6 +101,16 @@ export function chartLineControls(key: string, read: (config: ChartConfig) => Ch
     numberControl(`${key}.width`, '线宽', config => read(config)?.width, (config, value) => { write(config).width = value }, 0, 30),
     numberControl(`${key}.opacity`, '线条不透明度', config => read(config)?.opacity, (config, value) => { write(config).opacity = value }, 0, 1, 1),
     selectControl(`${key}.dashType`, '线型', [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']], config => read(config)?.dashType, (config, value) => { write(config).dashType = value }, 'solid'),
+    selectControl(`${key}.fillPattern.preset`, '线条纹理', [['solid', '纯色'], ...CHART_FILL_PATTERN_PRESETS],
+      config => read(config)?.fillPattern?.preset ?? 'solid', (config, value) => {
+        write(config).fillPattern = value === undefined ? undefined : value === 'solid' ? null
+          : { preset: value as ChartFillPatternPreset, foregroundColor: read(config)?.fillPattern?.foregroundColor ?? read(config)?.color ?? '#000000',
+            backgroundColor: read(config)?.fillPattern?.backgroundColor ?? '#ffffff' }
+      }, 'solid'),
+    colorControl(`${key}.fillPattern.foregroundColor`, '纹理前景', config => read(config)?.fillPattern?.foregroundColor,
+      (config, value) => { const pattern = write(config).fillPattern; if (pattern && value !== undefined) pattern.foregroundColor = value }),
+    colorControl(`${key}.fillPattern.backgroundColor`, '纹理背景', config => read(config)?.fillPattern?.backgroundColor,
+      (config, value) => { const pattern = write(config).fillPattern; if (pattern && value !== undefined) pattern.backgroundColor = value }),
   ]
 }
 

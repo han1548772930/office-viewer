@@ -38,6 +38,13 @@ import { readOfficeOleResource } from '../../attachments/office-ole-resource'
 import { officeOleCanvasCommands } from '../../attachments/office-ole-canvas'
 
 export interface DocumentViewport { width: number; height: number; scrollLeft: number; scrollTop: number; zoom: number }
+/** Resolved host tokens for editing chrome. Author colors and paper stay in the document model. */
+export interface DocumentSceneInteractionTheme {
+  background: string; pageBorder: string; pageShadow: string; primary: string; handle: string
+  selection: string; inactiveSelection: string; caret: string; search: string; composing: string; error: string
+  placeholderBackground: string; placeholderBorder: string; placeholderText: string; fontFamily: string
+}
+export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
 export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
@@ -49,6 +56,12 @@ export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentSha
 
 export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, options: DocumentSceneOptions): RenderScene {
   const commands: DrawCommand[] = []
+  const interaction = options.interactionTheme
+  const selectionFill = options.focused ? interaction?.selection ?? '#bdd8ff' : interaction?.inactiveSelection ?? '#dde6f2'
+  const primaryColor = interaction?.primary ?? options.tocPrimaryColor ?? '#1677ff'
+  const handleColor = interaction?.handle ?? options.imageHandleColor ?? '#ffffff'
+  const caretColor = interaction?.caret ?? '#24569c'
+  const errorColor = interaction?.error ?? options.formulaErrorColor ?? '#ff4d4f'
   options.glyphRaster?.beginFrame()
   const drawingProperties=documentDrawingEffectiveProperties(model)
   const drawingLayers=new Map<DrawCommand,{page:number;front:boolean}>(),pushDrawing=(command:DrawCommand,page:number,front:boolean)=>{commands.push(command);drawingLayers.set(command,{page,front})}
@@ -115,7 +128,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       pushDrawing({ ...command, matrix: multiplyDrawingAffine({ a: scale, b: 0, c: 0, d: scale, e: pageOffsetX, f: pageOffsetY }, matrix), clip },page,front)
     }
   }
-  const primary = parseColor(options.tocPrimaryColor ?? '#1677ff').slice(0, 3).map(value => Math.round(value * 255)).join(', ')
+  const primary = parseColor(primaryColor).slice(0, 3).map(value => Math.round(value * 255)).join(', ')
   const selectionModel = options.selectionModel ?? model, selectionLayout = options.selectionLayout ?? layout
   const tableView = options.story ? undefined : options.selection.tableSelection
   const tableBlock = tableView && findDocumentBlock(selectionModel, tableView.tableId), table = tableBlock && tableForBlock(tableBlock)
@@ -131,8 +144,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const page of layout.pages) {
     if (!visible(page)) continue
     visiblePages.add(page.index)
-    if (!options.printing) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: '#dce1e8' })
-    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(options.printing ? {} : { stroke: '#d9dfe7', strokeWidth: 1 }) })
+    if (!options.printing) commands.push({ kind: 'rect', ...rect({ ...page, x: page.x + 3, y: page.y + 4 }), fill: interaction?.pageShadow ?? '#dce1e8' })
+    commands.push({ kind: 'rect', ...rect(page), fill: '#ffffff', ...(options.printing ? {} : { stroke: interaction?.pageBorder ?? '#d9dfe7', strokeWidth: 1 }) })
     appendDocumentPageWatermarks(commands, page, rect(page), options.authorWatermarks, 'behindText')
     const headerFooter = layout.pageHeaderFooters?.[page.index]
     if (headerFooter && !headerFooter.isParityBlank) {
@@ -149,7 +162,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
             const color = documentTextColor(glyph.run.color)
             const baseline = line.baseline + (glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0)
             if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip: rect(page) })
-            if (active && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: options.focused ? '#bdd8ff' : '#dde6f2', clip: rect(page) })
+            if (active && glyph.end > selectedStart && glyph.offset < selectedEnd) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip: rect(page) })
             painter.append(glyph, baseline, color)
             if (glyph.run.underline) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color, width: Math.max(0.7, scale), clip: rect(page) })
             if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color, width: Math.max(0.7, scale), clip: rect(page) })
@@ -158,7 +171,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
         }
         if (active && options.focused && options.caretVisible && selectedStart === selectedEnd) {
           const caret = documentStoryCaretRect(lines, selectedStart)
-          if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: '#24569c', clip: rect(page) })
+          if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: caretColor, clip: rect(page) })
         }
       }
       if (!headerFooter.headerBlockLayout) append(headerFooter.headerLayoutLines ?? [], 'header')
@@ -211,8 +224,8 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
     else {
-      commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
-      commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px Arial`, color: '#738096', clip })
+      commands.push({ kind: 'rect', ...rect(image), fill: interaction?.placeholderBackground ?? '#f1f4f8', stroke: interaction?.placeholderBorder ?? '#ccd5e0', clip })
+      commands.push({ kind: 'text', x: x(image.x + 12), y: y(image.y + 22), text: image.alt || '图片', font: `${12 * scale}px ${interaction?.fontFamily ?? 'Arial'}`, color: interaction?.placeholderText ?? '#738096', clip })
     }
     }
     appendShapes(pageIndex, false)
@@ -290,11 +303,11 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const baselineOffset = glyph.run.verticalAlign === 'superscript' ? -glyph.run.fontSize * 0.4 : glyph.run.verticalAlign === 'subscript' ? glyph.run.fontSize * 0.2 : 0
       const baseline = line.baseline + baselineOffset
       if (glyph.run.highlight) commands.push({ kind: 'rect', ...rect(glyph), fill: glyph.run.highlight, clip })
-      if (overlapsSearchMatch(lineMatches, glyph.offset, glyph.end)) commands.push({ kind: 'rect', ...rect(glyph), fill: '#ffe58f', clip })
-      if (hasSelection && glyph.end > start && glyph.offset < end) commands.push({ kind: 'rect', ...rect(glyph), fill: options.focused ? '#bdd8ff' : '#dde6f2', clip })
+      if (overlapsSearchMatch(lineMatches, glyph.offset, glyph.end)) commands.push({ kind: 'rect', ...rect(glyph), fill: interaction?.search ?? '#ffe58f', clip })
+      if (hasSelection && glyph.end > start && glyph.offset < end) commands.push({ kind: 'rect', ...rect(glyph), fill: selectionFill, clip })
       if (glyph.latex) {
         painter.flush()
-        const formulaColor = glyph.latexError ? options.formulaErrorColor ?? '#ff4d4f' : textColor
+        const formulaColor = glyph.latexError ? errorColor : textColor
         if (glyph.latexError) commands.push({ kind: 'rect', ...rect(glyph), fill: 'rgba(0,0,0,0)', stroke: formulaColor, strokeWidth: Math.max(1, scale), clip })
         if (glyph.latex.math) {
           if (!options.glyphRaster) throw new Error('DOC_MATH_RASTER_MISSING: 数学场景缺少公式纹理宿主。')
@@ -320,10 +333,10 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       if (glyph.imageAtom || glyph.shapeAtom || glyph.chartAtom) continue
       if (glyph.run.underline || hyperlinkStyle) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline + 2), x2: x(glyph.x + glyph.width), y2: y(baseline + 2), color: hyperlinkColor, width: Math.max(0.7, scale), clip })
       if (glyph.run.strike) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(baseline - glyph.run.fontSize * 0.4), x2: x(glyph.x + glyph.width), y2: y(baseline - glyph.run.fontSize * 0.4), color: textColor, width: Math.max(0.7, scale), clip })
-      if (options.composing && sameTarget(line.target, options.selection.focus) && glyph.end <= options.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: '#3478df', width: 1, clip })
+      if (options.composing && sameTarget(line.target, options.selection.focus) && glyph.end <= options.selection.focus.offset) decorationCommands.push({ kind: 'line', x1: x(glyph.x), y1: y(line.baseline + 3), x2: x(glyph.x + glyph.width), y2: y(line.baseline + 3), color: interaction?.composing ?? '#3478df', width: 1, clip })
     }
     painter.flush(); commands.push(...textCommands, ...decorationCommands)
-    if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: '#bdd8ff', clip })
+    if (hasSelection && !line.glyphs.length && start <= line.start && end >= line.end) commands.push({ kind: 'rect', x: x(line.x), y: y(line.y), width: 5 * scale, height: line.height * scale, fill: selectionFill, clip })
   }
   const foregroundImages: LayoutImage[] = [...visiblePages].flatMap(page => [...(layout.pageContent[page]?.images ?? []),
     ...[...(layout.auxiliaryContent ?? []), ...(layout.noteDecorations ?? [])].filter(content => content.page === page).flatMap(content => content.images)])
@@ -335,7 +348,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const clip = image.clip ? intersectRect(rect(page), rect(image.clip)) : rect(page)
     if (appendOle(image, clip)) continue
     if (source?.complete && source.naturalWidth) appendImage(image, source, clip)
-    else commands.push({ kind: 'rect', ...rect(image), fill: '#f1f4f8', stroke: '#ccd5e0', clip })
+    else commands.push({ kind: 'rect', ...rect(image), fill: interaction?.placeholderBackground ?? '#f1f4f8', stroke: interaction?.placeholderBorder ?? '#ccd5e0', clip })
   }
   for (const page of visiblePages) appendShapes(page, true)
   for (const outline of tocHighlight?.outlines ?? []) {
@@ -349,14 +362,14 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   if (options.shapeSelection && !options.printing) {
     const selected = options.shapeSelection, geometry = options.shapePreview?.key === selected.key ? options.shapePreview.geometry : selected.geometry
     const corners = [[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy]) => drawingAffinePoint(geometry.matrix,cx!,cy!))
-    for (const [index,point] of corners.entries()) { const next = corners[(index+1)%4]!; commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:options.tocPrimaryColor??'#1677ff',width:1}) }
-    if (options.shapeHandles) for (const handle of documentShapeCanvasHandles({geometry},viewport.zoom)) commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:options.imageHandleColor??'#ffffff',stroke:options.tocPrimaryColor??'#1677ff',strokeWidth:1})
+    for (const [index,point] of corners.entries()) { const next = corners[(index+1)%4]!; commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:primaryColor,width:1}) }
+    if (options.shapeHandles) for (const handle of documentShapeCanvasHandles({geometry},viewport.zoom)) commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:handleColor,stroke:primaryColor,strokeWidth:1})
   }
   if (!options.story && !options.imageSelection && !options.shapeSelection && options.focused && options.caretVisible && selectionCollapsed(options.selection)) {
     const caret = caretRect(selectionLayout, options.selection.focus)
-    if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: '#24569c' })
+    if (caret && visible(caret)) commands.push({ kind: 'rect', ...rect(caret), width: Math.max(1, scale), fill: caretColor })
   }
-  const gesture = options.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : '#ff4d4f'
+  const gesture = options.tableGesture, guideColor = gesture?.available ? `rgba(${primary}, 0.9)` : errorColor
   if (gesture?.rectangle) commands.push({ kind: 'rect', ...rect(gesture.rectangle), fill: `rgba(${primary}, 0.08)`, stroke: guideColor, strokeWidth: Math.max(1, scale) })
   if (gesture?.guide) commands.push({ kind: 'line', x1: x(gesture.guide.x1), y1: y(gesture.guide.y1), x2: x(gesture.guide.x2), y2: y(gesture.guide.y2), color: guideColor, width: Math.max(1, scale) })
   const imageSelectionColor = `rgb(${primary})`
@@ -366,12 +379,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     for (const [index, point] of corners.entries()) {
       const next = corners[(index + 1) % corners.length]!
       commands.push({ kind: 'line', x1: x(point.x), y1: y(point.y), x2: x(next.x), y2: y(next.y), color, width: 1.5 })
-      if (handles) commands.push({ kind: 'rect', x: x(point.x) - 4, y: y(point.y) - 4, width: 8, height: 8, fill: options.imageHandleColor ?? '#fff', stroke: color, strokeWidth: 1 })
+      if (handles) commands.push({ kind: 'rect', x: x(point.x) - 4, y: y(point.y) - 4, width: 8, height: 8, fill: handleColor, stroke: color, strokeWidth: 1 })
     }
     if (handles) {
       const rotation = documentImageRotationHandle(frame, viewport.zoom)
       commands.push({ kind: 'line', x1: x(rotation.stemX), y1: y(rotation.stemY), x2: x(rotation.x), y2: y(rotation.y), color, width: 1 })
-      commands.push({ kind: 'rect', x: x(rotation.x) - 5, y: y(rotation.y) - 5, width: 10, height: 10, fill: options.imageHandleColor ?? '#fff', stroke: color, strokeWidth: 1 })
+      commands.push({ kind: 'rect', x: x(rotation.x) - 5, y: y(rotation.y) - 5, width: 10, height: 10, fill: handleColor, stroke: color, strokeWidth: 1 })
     }
   }
   for (const frame of options.imageSelections ?? []) appendImageOutline(frame, false)
@@ -380,9 +393,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
   if(options.drawingPreview){const preview=options.drawingPreview,graph=model.drawingState&&indexDrawingState(readDrawingState(model.drawingState)),refs=new Set((graph?drawingDescendants(graph,preview.refs):preview.refs).map(drawingRefKey)),scene=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},multiplyDrawingAffine(preview.transform,{a:1/scale,b:0,c:0,d:1/scale,e:-pageOffsetX/scale,f:-pageOffsetY/scale}))
     for(let i=0;i<commands.length;i++){const command=commands[i]!;if(command.drawingRef&&refs.has(drawingRefKey(command.drawingRef)))commands[i]={...command,matrix:command.matrix?multiplyDrawingAffine(scene,command.matrix):scene}}}
-  for(const selected of options.drawingSelection??[]){const geometry=options.drawingPreview?{...selected.geometry,matrix:multiplyDrawingAffine(options.drawingPreview.transform,selected.geometry.matrix)}:selected.geometry,corners=[[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy])=>drawingAffinePoint(geometry.matrix,cx!,cy!));for(const [i,point]of corners.entries()){const next=corners[(i+1)%4]!;commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:options.tocPrimaryColor??'#1677ff',width:1})}
-    if(options.drawingSelection?.length===1)for(const handle of documentShapeCanvasHandles({geometry},viewport.zoom))commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:options.imageHandleColor??'#ffffff',stroke:options.tocPrimaryColor??'#1677ff',strokeWidth:1})}
-  return { width: viewport.width, height: viewport.height, background: '#eef1f5', commands }
+  for(const selected of options.drawingSelection??[]){const geometry=options.drawingPreview?{...selected.geometry,matrix:multiplyDrawingAffine(options.drawingPreview.transform,selected.geometry.matrix)}:selected.geometry,corners=[[0,0],[geometry.width,0],[geometry.width,geometry.height],[0,geometry.height]].map(([cx,cy])=>drawingAffinePoint(geometry.matrix,cx!,cy!));for(const [i,point]of corners.entries()){const next=corners[(i+1)%4]!;commands.push({kind:'line',x1:x(point.x),y1:y(point.y),x2:x(next.x),y2:y(next.y),color:primaryColor,width:1})}
+    if(options.drawingSelection?.length===1)for(const handle of documentShapeCanvasHandles({geometry},viewport.zoom))commands.push({kind:'rect',x:x(handle.x)-4,y:y(handle.y)-4,width:8,height:8,fill:handleColor,stroke:primaryColor,strokeWidth:1})}
+  return { width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands }
 }
 
 function overlapsSearchMatch(matches: readonly { start: number; end: number }[], start: number, end: number): boolean {

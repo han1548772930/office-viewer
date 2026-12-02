@@ -48,7 +48,9 @@ pub(super) fn line(value: Option<&Line>, fallback_color: Option<&str>) -> Result
         None => "<a:ln>".into(),
     };
     if value.visible == Some(false) || width == Some(0.0) { out.push_str("<a:noFill/>"); }
-    else if let Some(value_color) = value.color.as_deref().or(fallback_color) {
+    else if let Some(pattern) = value.fill_pattern.as_ref().and_then(Option::as_ref) {
+        out.push_str(&super::paint::fill(&ChartColor::from(pattern.foreground_color.as_str()), value.opacity, Some(pattern))?);
+    } else if let Some(value_color) = value.color.as_deref().or(fallback_color) {
         out.push_str(&format!("<a:solidFill>{}</a:solidFill>", color(value_color, value.opacity)?));
     }
     if let Some(dash) = value.dash_type.as_deref() {
@@ -78,7 +80,8 @@ fn painted_line(value: &Line, fallback: &ChartColor) -> Result<String, ExportErr
     if value.visible == Some(false) || width == Some(0.0) { out.push_str("<a:noFill/>"); }
     else {
         let authored = value.color.as_deref().map(ChartColor::from);
-        out.push_str(&super::paint::fill(authored.as_ref().unwrap_or(fallback), value.opacity, None)?);
+        out.push_str(&super::paint::fill(authored.as_ref().unwrap_or(fallback), value.opacity,
+            value.fill_pattern.as_ref().and_then(Option::as_ref))?);
     }
     if let Some(dash) = value.dash_type.as_deref() {
         let dash = match dash { "solid" => "solid", "dashed" => "dash", "dotted" => "dot", _ => return Err(ExportError::invalid("chart line dash type is invalid")) };

@@ -5,7 +5,7 @@ import type { ChartStatisticsOutput } from '../../compute/chart-protocol.ts'
 import { CHART_PREPARATION_CHUNK, consumeChartPreparation, type ChartComputePreparationContext } from './chart-compute-lifecycle'
 import { CHART_DATE_AXIS_MAX_TICKS } from './chart-date-calendar'
 import { chartSunburstTotal } from './chart-sunburst'
-import { isChartLinearGradient } from './chart-color'
+import { isChartGradient } from './chart-color'
 import { CHART_GRADIENT_COMMAND_BUDGET, CHART_GRADIENT_MAX_STRIPS } from './chart-gradient-geometry'
 import { resolveChartChordOptions } from './chart-chord'
 
@@ -166,7 +166,7 @@ export function estimateChartFinalLayoutMemory(source: ChartData, chart: ChartRe
   const labelBackground = chart.options?.sunburst?.label?.backgroundColor
   // A rotated label quad can become two triangles, with up to three clipped
   // triangles per gradient band. This estimates both staging and final paint.
-  const sunburstLabelPaintBytes = isChartLinearGradient(labelBackground)
+  const sunburstLabelPaintBytes = isChartGradient(labelBackground)
     ? 6 * (CHART_GRADIENT_MAX_STRIPS + labelBackground.stops.length + 2) * 384 : 0
   const sunburstSectorBytes = (value: number): number => {
     const slices = Math.max(2, Math.ceil(Math.min(1, sunburstTotal > 0 ? value / sunburstTotal : 0) * 96))

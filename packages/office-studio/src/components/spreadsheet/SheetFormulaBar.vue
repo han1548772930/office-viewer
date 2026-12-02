@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { Alert, Button, Input, Tooltip, theme } from 'antdv-next'
-import type { InputTextAreaRef } from 'antdv-next'
+import type { InputProps, InputTextAreaRef, TextAreaProps } from 'antdv-next'
 import { Check, ChevronDown, ChevronUp, X } from 'lucide-vue-next'
 import { sheetCellInputActionForKey } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
 import { replaceSheetCellInputSelection } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
@@ -37,9 +37,26 @@ const nativeInput = createSheetCellNativeInputBridge({ host: 'formula', sessionI
 const { token } = theme.useToken()
 const colors = computed(() => ({
   '--formula-surface': token.value.colorBgContainer,
+  '--formula-text': token.value.colorText,
   '--formula-divider': token.value.colorBorderSecondary,
-  '--formula-accent': token.value.colorPrimary,
+  '--formula-focus-shadow': `inset 0 0 0 ${token.value.lineWidth}px ${token.value.colorPrimaryHover}, inset 0 0 0 ${token.value.lineWidth + token.value.controlOutlineWidth}px ${token.value.controlOutline}`,
+  '--formula-error-shadow': `inset 0 0 0 ${token.value.lineWidthFocus}px ${token.value.colorError}`,
   '--formula-muted': token.value.colorTextSecondary,
+}))
+// The bar owns its dividers and focus outline. Apply the borderless contract to
+// both semantic nodes: TextArea may wrap its native textarea in an affix root.
+const nameInputStyles = computed<InputProps['styles']>(() => ({
+  root: { height: '100%', minHeight: 0, border: 0, borderRadius: 0, padding: '2px 9px',
+    background: 'transparent', color: token.value.colorText, boxShadow: 'none', outline: 'none', fontSize: '12px' },
+  input: { minWidth: 0, padding: 0, background: 'transparent', color: token.value.colorText, outline: 'none', fontSize: '12px' },
+}))
+const formulaInputStyles = computed<TextAreaProps['styles']>(() => ({
+  root: { display: 'block', height: '100%', minHeight: 0, border: 0, borderRadius: 0,
+    background: 'transparent', boxShadow: 'none', outline: 'none' },
+  textarea: { boxSizing: 'border-box', height: '100%', minHeight: 0, border: 0, borderRadius: 0,
+    padding: '4px 10px', resize: 'none', background: 'transparent', boxShadow: 'none', outline: 'none',
+    color: token.value.colorText, caretColor: token.value.colorPrimary, fontFamily: 'Consolas, "Microsoft YaHei", monospace',
+    fontSize: '12px', lineHeight: '19px', whiteSpace: 'pre-wrap', overflowY: 'auto' },
 }))
 watch(() => props.address, address => { addressDraft.value = address })
 watch(() => props.editing, editing => { if (!editing) changeFormulaComposition(false) })
@@ -157,6 +174,7 @@ defineExpose({ focus })
 
 <template>
   <div ref="root" class="formula-toolbar" :class="{ expanded }" :style="colors" data-testid="sheet-formula-bar" @keydown.stop @keydown.capture="nativeInput.capture($event, 'selection')" @keyup.capture="nativeInput.capture($event, 'selection')" @beforeinput.capture="nativeInput.capture($event, 'beforeinput')" @input.capture="nativeInput.capture($event, 'input')" @compositionstart.capture="onFormulaComposition($event, true)" @compositionend.capture="onFormulaComposition($event, false)" @focusin.capture="nativeInput.capture($event, 'selection')" @select.capture="nativeInput.capture($event, 'selection')">
+    <div class="name-box-frame" :class="{ 'has-error': error }">
     <Input
       v-model:value="addressDraft"
       class="name-box"
@@ -164,23 +182,28 @@ defineExpose({ focus })
       :aria-invalid="Boolean(error)"
       :title="error || '输入单元格或范围，例如 A1 或 A1:C8'"
       :status="error ? 'error' : undefined"
+      :styles="nameInputStyles"
       variant="borderless"
       @keydown="onAddressKeydown"
       @compositionstart="addressComposing = true"
       @compositionend="addressComposing = false"
       @focus="($event.target as HTMLInputElement).select()"
     />
+    </div>
     <div class="formula-actions">
       <Tooltip title="取消编辑（Esc）"><Button type="text" size="small" aria-label="取消编辑" :disabled="!editing" @mousedown.prevent @click="emit('cancel')"><X :size="15" /></Button></Tooltip>
       <Tooltip title="确认编辑（Enter）"><Button type="text" size="small" aria-label="确认编辑" :disabled="!editing || formulaComposing || composing" @mousedown.prevent @click="emit('confirm')"><Check :size="15" /></Button></Tooltip>
       <Tooltip title="编辑公式"><Button type="text" size="small" aria-label="编辑公式" @mousedown.prevent @click="startFormula"><span class="formula-symbol">fx</span></Button></Tooltip>
     </div>
+    <div class="formula-editor-frame">
     <Input.TextArea
       :key="nativeEditorKey"
       ref="editor"
       class="formula-input"
       aria-label="公式编辑"
       :rows="expanded ? 3 : 1"
+      :auto-size="false"
+      :styles="formulaInputStyles"
       :change-on-composing="true"
       variant="borderless"
       spellcheck="false"
@@ -189,6 +212,7 @@ defineExpose({ focus })
       @keydown="onKeydown"
       :value="value"
     />
+    </div>
     <Tooltip :title="expanded ? '折叠公式栏' : '展开公式栏'">
       <Button class="formula-expand" type="text" size="small" :aria-label="expanded ? '折叠公式栏' : '展开公式栏'" :aria-expanded="expanded" @mousedown.prevent @click="toggleExpanded"><component :is="expanded ? ChevronUp : ChevronDown" :size="14" /></Button>
     </Tooltip>
@@ -197,15 +221,17 @@ defineExpose({ focus })
 </template>
 
 <style scoped>
-.formula-toolbar { position: relative; display: flex; box-sizing: border-box; flex: 0 0 28px; min-width: 0; height: 28px; align-items: flex-start; border-bottom: 1px solid var(--formula-divider); background: var(--formula-surface); }
+.formula-toolbar { position: relative; display: flex; box-sizing: border-box; flex: 0 0 28px; min-width: 0; height: 28px; align-items: flex-start; border-bottom: 1px solid var(--formula-divider); color: var(--formula-text); background: var(--formula-surface); }
 .formula-toolbar.expanded { flex-basis: 80px; height: 80px; }
-.formula-toolbar .name-box { flex: 0 0 100px; box-sizing: border-box; width: 100px; height: 27px; border-radius: 0; border-inline-end: 1px solid var(--formula-divider); padding: 2px 9px; font-size: 12px; }
+.name-box-frame { flex: 0 0 100px; box-sizing: border-box; width: 100px; height: 27px; min-width: 0; border-inline-end: 1px solid var(--formula-divider); }
+.name-box-frame:focus-within, .formula-editor-frame:focus-within { box-shadow: var(--formula-focus-shadow); }
+.name-box-frame.has-error { box-shadow: var(--formula-error-shadow); }
+.name-box { width: 100%; }
 .formula-actions { display: flex; flex: 0 0 88px; height: 27px; align-items: center; justify-content: center; border-inline-end: 1px solid var(--formula-divider); }
 .formula-actions :deep(.ant-btn) { display: inline-flex; width: 27px; height: 24px; align-items: center; justify-content: center; padding: 0; }
 .formula-symbol { color: var(--formula-muted); font-family: Georgia, serif; font-size: 16px; font-style: italic; }
-.formula-input { display: block; box-sizing: border-box; flex: 1; min-width: 0; height: 100%; }
-.formula-toolbar textarea.formula-input, .formula-input :deep(textarea) { box-sizing: border-box; height: 100%; resize: none; border: 0; border-radius: 0; padding: 4px 10px; background: transparent; font-family: Consolas, "Microsoft YaHei", monospace; font-size: 12px; line-height: 19px; white-space: pre-wrap; overflow-y: auto; }
-.formula-toolbar textarea.formula-input:focus, .formula-input :deep(textarea:focus) { box-shadow: inset 0 0 0 1px var(--formula-accent); }
+.formula-editor-frame { flex: 1; min-width: 0; height: 100%; }
+.formula-input { width: 100%; }
 .formula-expand { display: flex; flex: 0 0 26px; width: 26px; height: 100%; align-items: center; justify-content: center; padding: 0; }
 .formula-error { position: absolute; z-index: 8; top: 100%; inset-inline-start: 0; max-width: min(360px, 90vw); }
 </style>

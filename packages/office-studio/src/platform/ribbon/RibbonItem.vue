@@ -171,7 +171,7 @@ onBeforeUnmount(() => { open.value = false })
 <style scoped>
 .workbench-ribbon-item { display: inline-flex; box-sizing: border-box; flex: 0 0 auto; min-width: var(--ribbon-button-height); height: var(--ribbon-selector-height); align-items: center; vertical-align: middle; }
 .workbench-ribbon-item.is-grid { box-sizing: border-box; width: 100%; min-width: var(--ribbon-grid-button-size); height: 100%; }
-.ribbon-button { display: inline-flex; box-sizing: border-box; min-width: var(--ribbon-button-height); height: var(--ribbon-button-height); padding: 0; gap: 4px; align-items: center; justify-content: center; font-size: 14px; line-height: 20px; white-space: nowrap; color: var(--ribbon-text, #334155); border-radius: 4px; }
+.ribbon-button { display: inline-flex; box-sizing: border-box; min-width: var(--ribbon-button-height); height: var(--ribbon-button-height); padding: 0; gap: 4px; align-items: center; justify-content: center; font-size: 14px; line-height: 20px; white-space: nowrap; color: var(--ribbon-text); border-radius: 4px; }
 .workbench-ribbon-item.is-grid :deep(.ant-tooltip-trigger) { display: flex; width: 100%; height: 100%; }
 .workbench-ribbon-item.is-grid .ribbon-button { width: 100%; min-width: var(--ribbon-grid-button-size); height: 100%; padding-inline: 4px; font-size: 12px; line-height: 16px; }
 .ribbon-button-icon > :deep(svg) { display: block; width: var(--ribbon-icon-size); height: var(--ribbon-icon-size); }
@@ -189,7 +189,7 @@ onBeforeUnmount(() => { open.value = false })
 .ribbon-button-icon { position: relative; display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; }
 .ribbon-icon-color-bar { position: absolute; inset-inline: 0; bottom: -2px; height: 3px; border-radius: 1px; }
 .ribbon-button:disabled .ribbon-icon-color-bar { opacity: 0.35; }
-.ribbon-button:focus-visible { outline: 2px solid var(--ribbon-primary, #5274d7); outline-offset: -2px; }
+.ribbon-button:focus-visible { outline: 2px solid var(--ribbon-primary); outline-offset: -2px; }
 .ribbon-select-wrap { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 12px; }
 .workbench-ribbon-item.is-grid .ribbon-select-wrap { box-sizing: border-box; width: 100%; height: 100%; flex-direction: column; align-items: stretch; justify-content: center; gap: 2px; }
 .ribbon-grid-select-title { display: block; overflow: hidden; font-size: 11px; line-height: 14px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
@@ -207,27 +207,27 @@ onBeforeUnmount(() => { open.value = false })
 .ribbon-dropdown { display: flex; align-items: center; }
 .ribbon-split .ribbon-button:not(.ribbon-split-arrow) { min-width: var(--ribbon-selector-height); padding-inline: 4px; }
 .ribbon-dropdown .ribbon-button.ribbon-split-arrow { min-width: 24px; width: 24px; padding: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
-.ribbon-dropdown .ribbon-button.ribbon-split-arrow::before { position: absolute; inset-block: 0; inset-inline-start: 0; width: 1px; background: var(--ribbon-border, #e2e8f0); content: ''; pointer-events: none; }
+.ribbon-dropdown .ribbon-button.ribbon-split-arrow::before { position: absolute; inset-block: 0; inset-inline-start: 0; width: 1px; background: var(--ribbon-border); content: ''; pointer-events: none; }
 .workbench-ribbon-item.is-grid .ribbon-dropdown { width: 100%; height: 100%; }
 .workbench-ribbon-item.is-grid.has-icon .ribbon-dropdown { min-width: calc(var(--ribbon-icon-size) + 24px); }
 .workbench-ribbon-item.is-grid .ribbon-split .ribbon-button:not(.ribbon-split-arrow) { width: auto; min-width: calc(var(--ribbon-icon-size) + 8px); flex: 1 1 auto; }
 .workbench-ribbon-item.is-grid .ribbon-button.ribbon-split-arrow { width: 16px; min-width: 16px; flex: 0 0 16px; padding: 0; justify-content: center; }
 .workbench-ribbon-item.is-grid .ribbon-button.ribbon-split-arrow::before { display: none; }
 .workbench-ribbon-item.is-grid.is-grid-large .ribbon-split-arrow { flex-direction: row; gap: 0; padding: 0; }
-.ribbon-command-menu { box-sizing: border-box; min-width: min(180px, calc(100vw - 48px)); max-width: calc(100vw - 48px); max-height: min(460px, 65vh); overflow: auto; color: var(--ribbon-text, #334155); }
+.ribbon-command-menu { box-sizing: border-box; min-width: min(180px, calc(100vw - 48px)); max-width: calc(100vw - 48px); max-height: min(460px, 65vh); overflow: auto; color: var(--ribbon-text); }
 .ribbon-command-menu :deep(.ant-menu-item), .ribbon-command-menu :deep(.ant-menu-submenu-title) { min-height: 30px; height: auto; line-height: 22px; padding-block: 4px; white-space: normal; }
 .ribbon-command-menu :deep(.ribbon-menu-item-label) { display: flex; min-width: 0; align-items: center; gap: 12px; }
 .ribbon-command-menu :deep(.ribbon-menu-item-text) { min-width: 0; overflow-wrap: anywhere; }
-.ribbon-command-menu :deep(.ribbon-menu-item-shortcut) { flex: 0 0 auto; margin-inline-start: auto; color: var(--ribbon-text-secondary, #94a3b8); font-size: 11px; }
+.ribbon-command-menu :deep(.ribbon-menu-item-shortcut) { flex: 0 0 auto; margin-inline-start: auto; color: var(--ribbon-text-secondary); font-size: 11px; }
 .ribbon-component-popup { box-sizing: border-box; max-width: calc(100vw - 24px); max-height: min(520px, 70vh); overflow: auto; }
-.ribbon-button:not(:disabled):hover { background: var(--ribbon-hover-background, #f1f5f9); }
+.ribbon-button:not(:disabled):hover { background: var(--ribbon-hover-background); }
 .ribbon-button.is-active:not(:disabled),
 .ribbon-button[aria-expanded="true"]:not(:disabled),
 .ribbon-button.is-active:not(:disabled):hover,
 .ribbon-button[aria-expanded="true"]:not(:disabled):hover,
 .ribbon-button.is-active:not(:disabled):active,
-.ribbon-button[aria-expanded="true"]:not(:disabled):active { background: var(--ribbon-active-background, #e7edfa); color: var(--ribbon-primary, #315bc2); }
-.ribbon-button:disabled { color: var(--ribbon-disabled, #94a3b8); background: transparent; cursor: not-allowed; }
+.ribbon-button[aria-expanded="true"]:not(:disabled):active { background: var(--ribbon-active-background); color: var(--ribbon-primary); }
+.ribbon-button:disabled { color: var(--ribbon-disabled); background: transparent; cursor: not-allowed; }
 .workbench-ribbon-item.is-grid.is-overflow { width: auto; min-width: 28px; height: auto; min-height: 28px; }
 .is-overflow > :deep(span), .is-overflow .ribbon-dropdown, .is-overflow .ribbon-select-wrap { width: 100%; }
 .is-overflow .ribbon-button { width: 100%; height: auto; min-height: 28px; justify-content: flex-start; white-space: normal; text-align: start; }

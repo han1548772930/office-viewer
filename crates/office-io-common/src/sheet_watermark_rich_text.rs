@@ -58,7 +58,7 @@ pub(super) fn validate(value: &Value, content: Option<&Value>) -> Result<(),Stri
             if run.contains_key("paintGroup") {
                 let group = text(run,"paintGroup",1024)?;
                 if group.trim().is_empty() || !run.contains_key("paint") { return Err(fail("rich text paint group needs an owner and paint")); }
-                let signature = json!([run["paint"],run["opacity"]]);
+                let signature = serde_json::json!([run["paint"],run["opacity"]]);
                 if paint_groups.get(group).is_some_and(|previous| previous != &signature) { return Err(fail("rich text paint group has conflicting controls")); }
                 paint_groups.insert(group.to_owned(),signature);
             }

@@ -92,6 +92,7 @@ fn read_line(node: Option<&Node>, theme: &theme::Theme<'_>) -> Option<Line> {
         opacity: fill.map(|fill| fill.1),
         width: number(stroke.attrs.get("w").map(String::as_str)).map(|width| width / 9525.0),
         dash_type: stroke.value("prstDash").and_then(|value| match value { "solid" => Some("solid"), "dash" | "sysDash" | "lgDash" => Some("dashed"), "dot" | "sysDot" => Some("dotted"), _ => None }).map(str::to_owned),
+        fill_pattern: paint::read(Some(stroke), theme).ok().and_then(|paint| paint.pattern).map(Some),
     })
 }
 
@@ -181,6 +182,7 @@ fn plot_kind(plot: &Node) -> Option<String> { model_chart_kind(&plot.name, plot.
 fn series_options(series: &Node, plot: &Node, theme: &theme::Theme<'_>, secondary: bool) -> Result<Series, String> {
     let shape = series.child("spPr");
     let fill = paint::read(shape, theme)?;
+    let surface_pattern = fill.pattern.clone();
     let border = shape.and_then(|shape| read_line(shape.child("ln"), theme));
     let line = matches!(plot.name.as_str(), "lineChart" | "line3DChart" | "scatterChart" | "stockChart");
     let stroke = paint::read(shape.and_then(|shape| shape.child("ln")), theme)?;
@@ -196,7 +198,7 @@ fn series_options(series: &Node, plot: &Node, theme: &theme::Theme<'_>, secondar
         visible.map(|visible| Marker { visible: Some(visible), ..Default::default() })
     });
     let mut options = Series { name: series.child("tx").map(plain_text).filter(|name| !name.is_empty()), kind,
-        color: effective.color, fill_opacity: effective.opacity, fill_pattern: effective.pattern.map(Some), border, point: marker,
+        color: effective.color, fill_opacity: effective.opacity, fill_pattern: if line { surface_pattern.map(Some) } else { effective.pattern.map(Some) }, border, point: marker,
         right_axis: Some(secondary), label: read_label(series.child("dLbls").or_else(|| plot.child("dLbls")), theme), ..Default::default() };
     for point in series.children_named("dPt") {
         let Some(index) = point.value("idx").and_then(|index| index.parse::<usize>().ok()) else { continue; };

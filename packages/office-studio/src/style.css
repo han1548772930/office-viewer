@@ -1,25 +1,26 @@
-:root { font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif; font-size: 14px; color: #202634; background: #f6f7f9; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+:root { font-family: var(--ant-font-family, sans-serif); font-size: 14px; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
 * { box-sizing: border-box; }
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
-button:focus-visible, a:focus-visible { outline: 2px solid #436fea; outline-offset: 2px; }
-.app-shell { width: 100%; height: 100dvh; min-width: 360px; display: flex; flex-direction: column; background: #fff; }
-.app-header { height: 50px; flex: 0 0 50px; display: flex; align-items: center; gap: 18px; padding: 0 14px; border-bottom: 1px solid #e3e7ef; }
-.brand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: #26334c; white-space: nowrap; }
-.brand-mark { width: 28px; height: 28px; display: grid; place-items: center; color: #fff; background: #4269d5; border-radius: 6px; }
+/* Ant Layout carries the current ConfigProvider's CSS-variable scope. */
+.app-shell.ant-layout { width: 100%; height: 100dvh; min-width: 360px; display: flex; flex-direction: column; font-family: var(--ant-font-family); font-size: var(--ant-font-size); color: var(--ant-color-text); background: var(--ant-color-bg-container); }
+.app-shell :where(a:not(.ant-btn), button:not(.ant-btn)):focus-visible { outline: var(--ant-control-outline-width) solid var(--ant-color-primary); outline-offset: 2px; }
+.app-header { height: 50px; flex: 0 0 50px; display: flex; align-items: center; gap: 18px; padding: 0 14px; border-bottom: var(--ant-line-width) var(--ant-line-type) var(--ant-color-border-secondary); }
+.brand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ant-color-text); white-space: nowrap; }
+.brand-mark { width: 28px; height: 28px; display: grid; place-items: center; color: var(--ant-color-text-light-solid); background: var(--ant-color-primary); border-radius: var(--ant-border-radius); }
 .brand-name { font-size: 14px; font-weight: 650; }
 .workspace-tabs { display: flex; align-self: stretch; gap: 2px; }
-.workspace-tab { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 76px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #626c7d; }
-.workspace-tab.active { border-bottom-color: #4169d7; color: #345fcf; background: #f5f7fe; }
+.workspace-tab { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 76px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ant-color-text-secondary); }
+.workspace-tab.active { border-bottom-color: var(--ant-color-primary); color: var(--ant-color-primary-text); background: var(--ant-color-primary-bg); }
 .file-context { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 80px; }
 .file-context-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.file-context-status { color: #68748b; font-size: 12px; white-space: nowrap; }
-.file-context-status.modified { color: #ac7421; }
+.file-context-status { color: var(--ant-color-text-secondary); font-size: 12px; white-space: nowrap; }
+.file-context-status.modified { color: var(--ant-color-warning-text); }
 .header-actions { display: flex; align-items: center; gap: 5px; }
 .header-actions .ant-btn { height: 29px; padding-inline: 8px; font-size: 12px; box-shadow: none; }
-.header-divider { height: 18px; border-left: 1px solid #e1e5ed; margin: 0 4px; }
+.header-divider { height: 18px; border-inline-start: var(--ant-line-width) var(--ant-line-type) var(--ant-color-border-secondary); margin: 0 4px; }
 .workspace { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; }
 .workbench { flex: 1; min-width: 0; min-height: 0; }
 .parser-error { flex: 0 0 auto; padding: 8px 16px; }

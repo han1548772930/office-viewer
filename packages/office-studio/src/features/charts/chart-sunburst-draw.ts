@@ -1,3 +1,4 @@
+import { chartOfficePathPaint } from './chart-gradient.ts'
 import type { ChartRenderInput } from '../../domain/chart-render'
 import type { DrawCommand } from '../../rendering/contracts'
 
@@ -25,7 +26,7 @@ export function drawChartSunburst(commands: DrawCommand[], data: ChartData, char
     // paints one circle; cap only physical tessellation, retaining raw angles.
     drawChartSector(commands, center, sector.inner, sector.outer, sector.start, Math.min(sector.end, sector.start + Math.PI * 2),
       chartColorOpacity(style.color!, style.fillOpacity ?? 1), { color: background, width: 2, ...style.border }, layout.plot,
-      chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1))
+      chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1), chartOfficePathPaint(style))
   }
   for (const sector of sectors) {
     const style = chartHierarchyPointStyle(chart, source.field, sector, palette, source.sourceName ?? source.name), label = resolveChartSunburstLabel(chart, style.label)
@@ -42,9 +43,10 @@ export function drawChartSunburst(commands: DrawCommand[], data: ChartData, char
     const fill = chartLabelBackground(label.backgroundColor)
     if (fill !== undefined && width > 0) {
       const paint = chartLabelBackgroundPaint(fill, { x: left, y: top, width, height })
-      const gradient = paint && { ...paint, bounds: { x: 0, y: 0, width: 1, height: 1 },
+      const gradient = paint && (paint.path ? { ...paint, transform: { a: cosine, b: sine, c: -sine, d: cosine, e: anchor.x, f: anchor.y } }
+        : { ...paint, bounds: { x: 0, y: 0, width: 1, height: 1 },
         start: transform({ x: left + paint.start.x * width, y: top + paint.start.y * height }),
-        end: transform({ x: left + paint.end.x * width, y: top + paint.end.y * height }) }
+        end: transform({ x: left + paint.end.x * width, y: top + paint.end.y * height }) })
       chartPolygon(commands, [transform({ x: left, y: top }), transform({ x: left + width, y: top }),
         transform({ x: left + width, y: top + height }), transform({ x: left, y: top + height })], chartColorOpacity(fill), undefined, layout.frame, undefined, gradient)
     }

@@ -2,9 +2,11 @@
 import { computed, ref } from 'vue'
 import { Button, Form, FormItem, InputNumber } from 'antdv-next'
 import { listMarker, listPickerPresets, type ListKind, type ListPreset } from '../../features/document/model/document-lists'
+import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 
 const props = defineProps<{ kind: ListKind; active?: ListPreset; title: string; canRestart?: boolean; canContinue?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ insert: [value: ListPreset]; execute: [commandId: string, params?: Record<string, unknown>] }>()
+const themeStyle = useRibbonTheme()
 const numbering = ref<{ start: number | null }>({ start: 1 })
 const composing = ref(false)
 function restart() {
@@ -24,7 +26,7 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
 </script>
 
 <template>
-  <div class="doc-list-picker" role="group" :aria-label="title" @keydown.capture="onNumberingKeydown">
+  <div class="doc-list-picker" :style="themeStyle" role="group" :aria-label="title" @keydown.capture="onNumberingKeydown">
     <Button v-for="card in cards" :key="card.preset" class="doc-list-card" :disabled="disabled" :aria-pressed="active === card.preset"
       :aria-label="`${title}: ${card.preview.slice(0, 3).map(row => row.glyph).join(' ')}`" :data-list-preset="card.preset" @mousedown.prevent @click="emit('insert', card.preset)">
       <span class="doc-list-preview" aria-hidden="true">
@@ -47,7 +49,8 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
 <style scoped>
 .doc-list-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 72px)); gap: 8px; padding: 6px; }
 .doc-list-card { width: 100%; height: 80px; padding: 0; overflow: hidden; border-radius: 4px; background: var(--ribbon-surface); color: var(--ribbon-text); }
-.doc-list-card[aria-pressed="true"], .doc-list-card:not(:disabled):hover { border-color: var(--ribbon-primary); }
+.doc-list-card[aria-pressed="true"]:not(:disabled), .doc-list-card:not(:disabled):hover { border-color: var(--ribbon-primary); }
+.doc-list-card:disabled { color: var(--ribbon-disabled); }
 .doc-list-preview { box-sizing: border-box; width: 100%; height: 100%; padding: 8px; display: grid; grid-template-rows: repeat(4, 1fr); gap: 4px; }
 .doc-list-row { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 10px; line-height: 1; }
 .doc-list-row > span {

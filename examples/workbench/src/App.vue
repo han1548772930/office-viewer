@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, ConfigProvider, Form, FormItem, Input, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
+import { Alert, Button, ConfigProvider, Form, FormItem, Input, Layout, Modal, Result, Tooltip, theme, Upload } from 'antdv-next'
 import { UsersRound } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -121,7 +121,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 
 <template>
   <ConfigProvider :locale="componentLocale" :direction="direction" :theme="{ ...WORKBENCH_CONTROL_THEME, token: { colorPrimary: WORKBENCH_ACCENTS[preferences.accent] }, algorithm: preferences.dark ? theme.darkAlgorithm : theme.defaultAlgorithm }">
-  <div class="app-shell" @dragover="onDragOver" @drop="onDrop">
+  <Layout class="app-shell" @dragover="onDragOver" @drop="onDrop">
     <WorkspaceHeader
       :active-kind="editor.state.activeKind" :file-name="activeFileName" :modified="modified"
       :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage"
@@ -177,6 +177,6 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
     <Modal v-model:open="diagnosticsOpen" :title="t('workspace.diagnostics-title')" :footer="null">
       <WorkspaceDiagnostics :diagnostics="editor.state.diagnostics" />
     </Modal>
-  </div>
+  </Layout>
   </ConfigProvider>
 </template>

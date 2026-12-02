@@ -1,8 +1,8 @@
-import type { ChartCandlestickMappingOptions, ChartCandlestickOptions, ChartLineOptions, ChartModel, ChartPointShape, ChartSeriesOptions } from '../../domain/model'
+import type { ChartCandlestickMappingOptions, ChartCandlestickOptions, ChartLineOptions, ChartModel, ChartPathGradient, ChartPointShape, ChartSeriesOptions } from '../../domain/model'
 import type { ChartCandle } from './chart-data'
 import type { ChartConfig, ChartData } from './chart-engine'
 import { chartSeriesColorIsAuthored, chartSeriesStyle, definedChartStyleFields } from './chart-options'
-import { chartColorRepresentative, isChartLinearGradient } from './chart-color'
+import { chartColorRepresentative, isChartLinearGradient, isChartPathGradient } from './chart-color'
 
 export type ChartCandlestickState = 'rising' | 'falling' | 'doji'
 export type ChartCandlestickMode = 'hlc' | 'ohlc'
@@ -17,7 +17,7 @@ export const CHART_CANDLESTICK_MIN_AUTO_WIDTH = 8
 export const CHART_CANDLESTICK_MAX_AUTO_WIDTH = 32
 export const CHART_CANDLESTICK_CLOSE_MARKER_SIZE = 8
 export const CHART_CANDLESTICK_CLOSE_MARKER_LINE_WIDTH = 1
-export interface ChartCandlestickResolvedStyle extends ChartSeriesOptions { color?: string; hollow: boolean }
+export interface ChartCandlestickResolvedStyle extends ChartSeriesOptions { color?: string; hollow: boolean; nativePathPaint?: ChartPathGradient }
 export interface ChartCandlestickOverlayOptions {
   highLowLine: { visible: boolean; border: ChartLineOptions }
   closeMarker: { visible: boolean; point: { color: string; size: number; shape: ChartPointShape; visible?: boolean; border?: ChartLineOptions }; lineWidth: number }
@@ -62,9 +62,10 @@ export function chartCandlestickStyle(chart: Pick<ChartModel, 'options'>, field:
   const rawPoint = index === undefined ? undefined : base.dataPoints?.[index]
   const point = rawPoint && { ...rawPoint, color: isChartLinearGradient(rawPoint.color) ? undefined : rawPoint.color }
   const color = authored?.color ?? inheritedColor
+  const paint = isChartPathGradient(point?.color) ? point.color : authored?.color === undefined && isChartPathGradient(base.color) ? base.color : undefined
   return { ...base, color, fillOpacity: authored?.fillOpacity ?? base.fillOpacity ?? 1,
     hollow: authored?.hollow ?? (state === 'rising' ? options?.hollow : undefined) ?? false,
-    ...definedChartStyleFields(point),
+    ...definedChartStyleFields(point), ...(point?.color ? { color: chartColorRepresentative(point.color) } : {}), ...(paint ? { nativePathPaint: paint } : {}),
     border: { ...base.border, color: authored?.border?.color ?? base.border?.color ?? chartColorRepresentative(inheritedColor),
       width: authored?.border?.width ?? base.border?.width ?? 1, opacity: authored?.border?.opacity ?? base.border?.opacity ?? 1,
       ...definedChartStyleFields(point?.border) },

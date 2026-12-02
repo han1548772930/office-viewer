@@ -738,6 +738,7 @@ dependencies = [
 name = "office-parser"
 version = "0.1.0"
 dependencies = [
+ "cfb",
  "duke-pages",
  "js-sys",
  "office-io-common",
@@ -747,6 +748,7 @@ dependencies = [
  "rxls",
  "serde",
  "serde_json",
+ "sha2",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

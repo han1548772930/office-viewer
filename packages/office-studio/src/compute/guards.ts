@@ -19,6 +19,7 @@ import { readSheetRangeOutput } from './sheet-range-tasks.ts'
 import { sheetRangeOutputViews } from './sheet-range-protocol.ts'
 import { pivotOutputViews } from './pivot-protocol.ts'
 import { readPivotOutput } from './pivot-tasks.ts'
+import { readDrawingMLEffectOutput } from './drawingml-effect-tasks'
 
 function isFiniteOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isFinite(value))
@@ -35,6 +36,7 @@ function isMetrics(value: unknown, expected: Pick<ComputeMetrics, 'inputBytes' |
     && value.estimatedPeakBytes === expected.estimatedPeakBytes
 }
 export function progressUnits(task: ComputeTask): Pick<ComputeProgress, 'total' | 'unit'> {
+  if (task.kind === 'drawingmlEffects') return { total: task.params.width * task.params.height, unit: 'values' }
   if (task.kind === 'pivotReport') return { total: task.params.reports.length, unit: 'jobs' }
   if (task.kind === 'sheetRange') return { total: task.params.visitedCells, unit: 'cells' }
   if (task.kind === 'formulaBatch') return { total: task.params.expressionCount, unit: 'jobs' }
@@ -79,6 +81,14 @@ export function readResult(data: Record<string, unknown>, context: ComputeContex
     || !isRecord(data.output) || data.output.kind !== task.kind) return null
   const boundary = data.metrics.boundary
   const transport = data.metrics.transport
+  if (task.kind === 'drawingmlEffects') {
+    const output = readDrawingMLEffectOutput(data.output, task.params)
+    if (!output || boundary.inputCopies !== 1 || boundary.inputBytes !== memory.inputBytes || boundary.outputCopies !== 1 || boundary.outputBytes !== output.pixels.byteLength
+      || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0 || boundary.controlDtoConversions !== 2
+      || transport.inputBytes !== memory.inputBytes || transport.inputTransfers !== 1 || transport.outputBytes !== output.pixels.byteLength
+      || transport.outputTransfers !== 1 || transport.structuredResultMessages !== 1) return null
+    return { type: 'result', ...context, context: control, engineVersion: data.engineVersion, output, metrics: data.metrics }
+  }
   if (task.kind === 'pivotReport') {
     const output = readPivotOutput(data.output, task)
     if (!output) return null

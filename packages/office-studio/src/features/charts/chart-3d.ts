@@ -15,7 +15,7 @@ import { chartDateAxisLabel, chartDateCoordinate } from './chart-date-axis'
 import { chartXAxisSelection } from './chart-x-axis'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import type { ChartAutomaticGradient } from './chart-auto-gradient'
-import { isChartLinearGradient } from './chart-color'
+import { isChartGradient } from './chart-color'
 import { chartGradientPointBounds, createChartMarkGradient } from './chart-gradient'
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartLineSegment, type ChartLinePathPoint } from './chart-line-path'
@@ -70,7 +70,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
       const cx = 0.5 + Math.cos(middle) * explosion, cz = 0.5 + Math.sin(middle) * explosion
       const radial = (angle: number, level: number): ChartVector3 => ({ x: cx + Math.cos(angle) * 0.43, y: level, z: cz + Math.sin(angle) * 0.43 })
       const steps = Math.max(2, Math.ceil((end - start) / (Math.PI / 48)))
-      const markBounds = emitCommands && isChartLinearGradient(style.color) ? chartGradientPointBounds((function* (): Generator<ChartVector3> {
+      const markBounds = emitCommands && isChartGradient(style.color) ? chartGradientPointBounds((function* (): Generator<ChartVector3> {
         yield project({ x: cx, y: 0, z: cz }); yield project({ x: cx, y: height, z: cz })
         for (let index = 0; index <= steps; index++) {
           const angle = start + (end - start) * index / steps
@@ -229,7 +229,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
         const gradient = (shade = 1): ChartAutomaticGradient | undefined => {
           const mark = descriptor.family === 'area' ? 'area' : descriptor.family === 'line' ? 'line' : horizontal ? 'bar' : 'column'
           const paint = createChartMarkGradient(chart, { ...pointStyle, color: pointStyle.color ?? palette[seriesIndex % palette.length]! }, mark,
-            { reverse: axis.reverse, horizontal, shade }, isChartLinearGradient(pointStyle.color) ? markBounds : plot)
+            { reverse: axis.reverse, horizontal, shade }, isChartGradient(pointStyle.color) ? markBounds : plot)
           if (!paint || paint.authored || descriptor.family !== 'bar' && descriptor.family !== 'column') return paint
           // Projected base/tip anchors keep all six faces aligned as the camera changes.
           return { ...paint, start: { x: (basePoint.x - plot.x) / plot.width, y: (basePoint.y - plot.y) / plot.height },
@@ -239,7 +239,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           const a = world(center - width / 2, bottom, depth - depthWidth / 2), b = world(center + width / 2, bottom, depth - depthWidth / 2)
           const c = world(center + width / 2, top, depth - depthWidth / 2), d = world(center - width / 2, top, depth - depthWidth / 2)
           const e = { ...a, z: depth + depthWidth / 2 }, f = { ...b, z: depth + depthWidth / 2 }, g = { ...c, z: depth + depthWidth / 2 }, h = { ...d, z: depth + depthWidth / 2 }
-          if (isChartLinearGradient(pointStyle.color)) markBounds = chartGradientPointBounds([a, b, c, d, e, f, g, h].map(project))
+          if (isChartGradient(pointStyle.color)) markBounds = chartGradientPointBounds([a, b, c, d, e, f, g, h].map(project))
           addFace([a, b, c, d], color, pointStyle.border, pattern(), gradient())
           if (!extruded) return
           addFace([e, f, g, h], chartShade(color, 0.76), pointStyle.border, pattern(0.76), gradient(0.76))
@@ -280,7 +280,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           }
         }
         if (descriptor.family === 'line') faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(),
-          gradient: createChartMarkGradient(chart, { ...pointStyle, color: isChartLinearGradient(pointStyle.color) ? pointStyle.color : pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
+          gradient: createChartMarkGradient(chart, { ...pointStyle, color: isChartGradient(pointStyle.color) ? pointStyle.color : pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
           marker: { size: pointStyle.point?.size ?? 5, shape: pointStyle.point?.shape ?? 'circle' } })
       })
       if (descriptor.family === 'line' || descriptor.family === 'area') {

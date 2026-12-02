@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout } from '../layout/document-layout-types'
 import type { DocumentViewport } from '../rendering/document-scene'
 import { documentLayoutShapes, type DocumentLayoutShape } from '../layout/document-shape-layout'
-import { renderSheetShapeRaster, type SheetShapeRaster } from '../../sheet-shapes/sheet-shape-renderer'
+import { renderSheetShapeRasterAsync, type SheetShapeRaster } from '../../sheet-shapes/sheet-shape-renderer'
 import { sheetShapeMediaKey, sheetShapePictureResources } from '../../sheet-shapes/sheet-shape-media'
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { documentShapePermissionTargets } from './document-shape-permissions'
@@ -21,6 +21,8 @@ export class DocumentShapeRasterOwner {
   private mediaBytes = new Map<string, number>()
   private mediaErrors = new Map<string, string>()
   private rasterErrors = new Map<string, string>()
+  private rasterPending = new Map<string, { signature: string; controller: AbortController; promise: Promise<void> }>()
+  private rasterQueue = Promise.resolve()
   private pending = new Map<string, Promise<void>>()
   private finishMedia = new Map<string, () => void>()
   private generation = 0
@@ -81,28 +83,45 @@ export class DocumentShapeRasterOwner {
       if (!entry) {
         const resources = sheetShapePictureResources([projected])
         if (resources.some(resource => this.pending.has(sheetShapeMediaKey(resource)) || this.mediaErrors.has(sheetShapeMediaKey(resource)))) continue
-        try {
-          const raster = renderSheetShapeRaster(projected, { hostOffset: { x: 0, y: 0 }, dpr,
-            maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion: ++this.version, connectors: { shapes },
-            imageSource: resource => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } })
-          entry = { shape, raster, signature, rank: properties.get('shape:'+shape.shape.id)?.rank }; this.entries.set(shape.key, entry)
-        } catch (error) { const message = error instanceof Error ? error.message : String(error); this.rasterErrors.set(shape.key, message); this.failed(message); continue }
+        const previous = this.rasterPending.get(shape.key)
+        if (previous?.signature !== signature) {
+          previous?.controller.abort()
+          const controller = new AbortController()
+          const pending = { signature, controller, promise: Promise.resolve() }
+          const sourceVersion = ++this.version
+          pending.promise = this.rasterQueue.then(async () => {
+            if (controller.signal.aborted || this.disposed || generation !== this.generation) return
+            const raster = await renderSheetShapeRasterAsync(projected, { hostOffset: { x: 0, y: 0 }, dpr, signal: controller.signal,
+              maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion, connectors: { shapes },
+              imageSource: resource => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } })
+            if (controller.signal.aborted || this.disposed || generation !== this.generation || this.rasterPending.get(shape.key) !== pending) { raster.dispose(); return }
+            this.entries.set(shape.key, { shape, raster, signature, rank: properties.get('shape:'+shape.shape.id)?.rank })
+            this.rasterErrors.delete(shape.key); this.changed()
+          }).catch(error => {
+            if (controller.signal.aborted || this.disposed || generation !== this.generation) return
+            const message = error instanceof Error ? error.message : String(error); this.rasterErrors.set(shape.key, message); this.failed(message)
+          }).finally(() => { if (this.rasterPending.get(shape.key) === pending) this.rasterPending.delete(shape.key) })
+          this.rasterPending.set(shape.key, pending); this.rasterQueue = pending.promise
+        }
+        retained.add(shape.key)
+        continue
       }
       bytes += entry.raster.bytes + signatureBytes
       if (bytes > this.maximumBytes) { entry.raster.dispose(); this.entries.delete(shape.key); const message = '可见形状绘制超出内存预算。'; this.rasterErrors.set(shape.key, message); this.failed(message); continue }
       entry.shape = shape; entry.rank=properties.get('shape:'+shape.shape.id)?.rank; retained.add(shape.key)
     }
     for (const [key, entry] of this.entries) if (!retained.has(key)) { entry.raster.dispose(); this.entries.delete(key) }
+    for (const [key, pending] of this.rasterPending) if (!retained.has(key)) { pending.controller.abort(); this.rasterPending.delete(key) }
   }
   sources(): DocumentShapeRasterSources { return this.entries }
   get estimatedBytes(): number { return [...this.mediaBytes.values()].reduce((sum, value) => sum + value, 0) + [...this.entries.values()].reduce((sum, entry) => sum + entry.raster.bytes + entry.signature.length * 2, 0) }
   async ready(): Promise<void> {
-    while (this.pending.size) await Promise.all(this.pending.values())
+    while (this.pending.size || this.rasterPending.size) await Promise.all([...this.pending.values(), ...[...this.rasterPending.values()].map(pending => pending.promise)])
     if (this.disposed) throw new Error('文档形状绘制已释放。')
     const message = this.mediaErrors.values().next().value ?? this.rasterErrors.values().next().value
     if (message) throw new Error(message)
   }
-  private invalidate(): void { for (const entry of this.entries.values()) entry.raster.dispose(); this.entries.clear() }
+  private invalidate(): void { for (const pending of this.rasterPending.values()) pending.controller.abort(); this.rasterPending.clear(); for (const entry of this.entries.values()) entry.raster.dispose(); this.entries.clear() }
   clear(): void {
     this.generation++; this.invalidate()
     for (const image of this.media.values()) { image.onload = image.onerror = null; image.src = '' }

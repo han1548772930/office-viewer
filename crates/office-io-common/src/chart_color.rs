@@ -11,6 +11,7 @@ pub const MAX_GRADIENT_STOPS: usize = 256;
 pub enum ChartColor {
     Solid(String),
     LinearGradient(ChartLinearGradient),
+    PathGradient(ChartPathGradient),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -42,14 +43,39 @@ pub struct ChartLinearGradient {
     pub stops: Vec<GradientStop>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub enum PathGradientKind {
+    #[serde(rename = "path-gradient")]
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientPath { Circle, Rect, Shape }
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GradientFocus { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
+
+/// Office path colors run from the outer shade to the focus rectangle.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartPathGradient {
+    #[serde(rename = "type")]
+    pub kind: PathGradientKind,
+    pub path: GradientPath,
+    pub focus: GradientFocus,
+    pub stops: Vec<GradientStop>,
+}
+
 impl From<String> for ChartColor { fn from(value: String) -> Self { Self::Solid(value) } }
 impl From<&str> for ChartColor { fn from(value: &str) -> Self { Self::Solid(value.into()) } }
 
 impl ChartColor {
-    pub fn as_solid(&self) -> Option<&str> { match self { Self::Solid(value) => Some(value), Self::LinearGradient(_) => None } }
+    pub fn as_solid(&self) -> Option<&str> { match self { Self::Solid(value) => Some(value), Self::LinearGradient(_) | Self::PathGradient(_) => None } }
 
     pub fn validate(&self) -> Result<(), String> {
-        match self { Self::Solid(value) => rgba(value).map(|_| ()), Self::LinearGradient(value) => value.validate() }
+        match self { Self::Solid(value) => rgba(value).map(|_| ()), Self::LinearGradient(value) => value.validate(), Self::PathGradient(value) => value.validate() }
     }
 
     /// Legends and inherited plain marker/border colors use the first stop by
@@ -63,7 +89,24 @@ impl ChartColor {
                 let (rgb, alpha) = rgba(&stop.color)?;
                 Ok(css_rgba(rgb, alpha * stop.opacity.unwrap_or(1.0)))
             }
+            Self::PathGradient(value) => {
+                value.validate()?;
+                let stop = value.stops.iter().min_by(|left, right| left.offset.total_cmp(&right.offset)).ok_or("chart gradient is missing its stops")?;
+                let (rgb, alpha) = rgba(&stop.color)?;
+                Ok(css_rgba(rgb, alpha * stop.opacity.unwrap_or(1.0)))
+            }
         }
+    }
+}
+
+impl ChartPathGradient {
+    pub fn validate(&self) -> Result<(), String> {
+        let offsets = [self.focus.left, self.focus.top, self.focus.right, self.focus.bottom];
+        if !offsets.iter().all(|value| value.is_finite() && value.abs() <= 21_474.83647)
+            || self.focus.left + self.focus.right > 1.0 || self.focus.top + self.focus.bottom > 1.0 {
+            return Err("chart path focus must be an ordered finite Office percentage rectangle".into());
+        }
+        validate_stops(&self.stops)
     }
 }
 
@@ -72,10 +115,15 @@ impl ChartLinearGradient {
         if ![self.start.x, self.start.y, self.end.x, self.end.y].iter().all(|value| value.is_finite()) {
             return Err("chart gradient coordinates must be finite".into());
         }
-        if !(2..=MAX_GRADIENT_STOPS).contains(&self.stops.len()) {
+        validate_stops(&self.stops)
+    }
+}
+
+fn validate_stops(stops: &[GradientStop]) -> Result<(), String> {
+        if !(2..=MAX_GRADIENT_STOPS).contains(&stops.len()) {
             return Err(format!("chart gradient requires 2..{MAX_GRADIENT_STOPS} stops"));
         }
-        for stop in &self.stops {
+        for stop in stops {
             if !stop.offset.is_finite() || !(0.0..=1.0).contains(&stop.offset)
                 || stop.opacity.is_some_and(|opacity| !opacity.is_finite() || !(0.0..=1.0).contains(&opacity)) {
                 return Err("chart gradient stop offsets and opacity must be between 0 and 1".into());
@@ -83,7 +131,6 @@ impl ChartLinearGradient {
             rgba(&stop.color)?;
         }
         Ok(())
-    }
 }
 
 pub fn css_rgba(rgb: [u8; 3], alpha: f64) -> String {

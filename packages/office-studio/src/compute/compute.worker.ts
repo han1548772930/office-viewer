@@ -27,6 +27,7 @@ import type { BoundaryCopyStats, WasmTaskControl } from '../platform/wasm/task-p
 import { calculateSheetRange } from './sheet-range.worker.ts'
 import { calculatePivotReports } from './pivot.worker.ts'
 import { sheetRangeOutputViews } from './sheet-range-protocol.ts'
+import { calculateDrawingMLEffects } from './drawingml-effect.worker'
 
 interface WorkerScope {
   postMessage(message: ComputeWorkerEvent, transfer?: Transferable[]): void
@@ -83,6 +84,7 @@ async function calculate(loaded: LoadedComputeWasm, task: ComputeTask, context: 
   // Large creation/copy steps remain cancellable by the client's kill/recreate.
   await module.compute_yield()
   checkCancellation(context)
+  if (task.kind === 'drawingmlEffects') return calculateDrawingMLEffects(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'pivotReport') return calculatePivotReports(loaded,task,context,()=>checkCancellation(context),ratio=>progress(ratio))
   if (task.kind === 'sheetRange') return calculateSheetRange(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
   if (task.kind === 'documentBidi' || task.kind === 'documentShaping') return calculateDocumentText(loaded, task, context, () => checkCancellation(context), ratio => progress(ratio))
@@ -277,7 +279,7 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
     const memory = estimateTaskMemory(request.task)
     const { output, boundary, buffers, formulaFunctions } = await calculate(wasm, request.task, context)
     checkCancellation(context)
-    const outputBytes = output.kind === 'sheetRange' ? sheetRangeOutputViews(output).reduce((bytes, view) => bytes + view.byteLength, 0)
+    const outputBytes = output.kind === 'drawingmlEffects' ? output.pixels.byteLength : output.kind === 'sheetRange' ? sheetRangeOutputViews(output).reduce((bytes, view) => bytes + view.byteLength, 0)
       : output.kind === 'documentBidi' || output.kind === 'documentShaping' ? documentTextOutputBytes(output)
       : output.kind === 'aggregate' ? 0 : output.kind === 'formulaBatch' ? output.positions.byteLength + formulaValueBufferBytes(output.data) : output.kind === 'formulaRecalculation'
       ? formulaWorkbookByteLength(output.snapshot) + output.calculatedPositions.byteLength + output.detailsBytes.byteLength
@@ -290,7 +292,7 @@ async function handle(request: ComputeWorkerRequest): Promise<void> {
         outputTransfers: buffers.length, outputBytes,
         structuredResultMessages: output.kind === 'aggregate' || output.kind === 'chartStatistics' || output.kind === 'slicerMembers' || output.kind === 'checkboxCells'
           || output.kind === 'validationListQuery' || output.kind === 'formulaNumeric' || output.kind === 'formulaRecalculation' || output.kind === 'formulaBatch'
-          || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' ? 1 : 0 },
+          || output.kind === 'documentBidi' || output.kind === 'documentShaping' || output.kind === 'sheetRange' || output.kind === 'drawingmlEffects' ? 1 : 0 },
     } }, buffers)
   } catch (error) {
     const failure = normalizeComputeError(error)

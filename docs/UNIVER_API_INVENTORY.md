@@ -8,6 +8,8 @@ Reference commit: `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68`
 
 This inventory is a historical audit against the previous checkout. Its Facade signatures and row-level parity statuses have not yet been re-audited against the current Univer v1.6.0 checkout.
 
+2026-12-02 targeted v1.6.0 re-audit: `FRange.generateHTML(): string`, `FOffice.pasteIntoSheet(htmlContent?, textContent?, files?): Promise<boolean>` and the four clipboard events now use the shared clipboard model/commands, with a local `generateHTMLAsync` extension for remote attachments. Fixed sources, implementation differences and unrun contracts are recorded in the [clipboard evidence](feature-evidence/SHEET-08-clipboard-ui-2026-11-22.md#sheet-clipboard-public-facade-2026-12-02). This update does not revalidate the historical rows below.
+
 This inventory records the public Univer Facade surface that is relevant to the
 Sheets and Docs workbench, then maps it to the current project. It is an
 evidence document, not a declaration that the target feature set is complete.

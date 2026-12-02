@@ -11,6 +11,7 @@ import type { DocumentBidiParams } from './document-bidi-protocol.ts'
 import type { DocumentShapingParams } from './document-shaping-protocol.ts'
 import type { SheetRangeCursorParams } from './sheet-range-protocol.ts'
 import type { PivotAggregateParams } from './pivot-protocol.ts'
+import type { DrawingMLEffectParams } from './drawingml-effect-protocol'
 
 export interface WasmAggregate {
   step(budget: number): boolean
@@ -23,6 +24,7 @@ export interface WasmChartResult { copy_values(): Float64Array; copy_indices(): 
 export interface WasmSlicerMemberResult { copy_indices(): Uint32Array; copy_has_data(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmCheckboxCellsResult { copy_runs(): Uint32Array; metadata(): unknown; free(): void }
 export interface WasmFormulaNumericResult { copy_values(): Float64Array; metadata(): unknown; free(): void }
+export interface WasmDrawingMLEffectResult { copy_pixels(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmSheetRangeCursor { next_batch(cells: number): Uint32Array; metadata(): unknown; free(): void }
 export interface WasmPivotAggregateBatch { copy_values(): Float64Array; copy_states(): Uint8Array; metadata(): unknown; free(): void }
 export interface WasmPivotAggregateTable {
@@ -44,6 +46,7 @@ export interface ComputeWasmModule {
   compute_protocol_version(): number
   compute_version(): string
   compute_yield(): Promise<void>
+  create_drawingml_effects(layers: Uint8Array, control: { context: WasmTaskControl; params: DrawingMLEffectParams }): WasmStepper<WasmDrawingMLEffectResult>
   create_pivot_aggregate_table(values: Float64Array, states: Uint8Array, labels: Uint32Array,
     control: { context: WasmTaskControl; params: PivotAggregateParams }): WasmPivotAggregateTable
   create_sheet_range_cursor(rows: Uint32Array, columns: Uint32Array,
@@ -76,7 +79,7 @@ export function isComputeWasmModule(value: unknown): value is ComputeWasmModule 
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
     'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics',
     'create_slicer_members', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
-    'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'create_pivot_aggregate_table'].every((key) => typeof value[key] === 'function')
+    'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
 }
 export async function initializeComputeWasm(value: unknown): Promise<LoadedComputeWasm> {
   if (!isComputeWasmModule(value)) throw new ComputeError('COMPUTE_WASM_API_MISSING', 'Rust 计算模块缺少协议 2 接口，请执行 build:compute')

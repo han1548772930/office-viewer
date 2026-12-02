@@ -6,6 +6,7 @@ import { chartCandlestickOverlayOptions, chartCandlestickState, chartCandlestick
 import { chartAxisRatio, chartColorOpacity, chartFont, chartLabelText, chartLine, chartRect, chartSymbol } from './chart-geometry'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import { definedChartStyleFields } from './chart-options'
+import { createChartColorPaint } from './chart-gradient.ts'
 
 /** Both HLC range marks and OHLC overlays submit the same clipped Canvas scene.
  * HLC has no synthetic open/body; missing prices preserve an empty sample slot. */
@@ -33,7 +34,9 @@ export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, 
       if (candle.open === candle.close) chartLine(commands, { x: x - width / 2, y: close }, { x: x + width / 2, y: close }, border, style.color, plot)
       else chartRect(commands, { x: x - width / 2, y: top, width, height: bottom - top },
         style.hollow ? 'transparent' : chartColorOpacity(style.color!, style.fillOpacity), border, plot,
-        style.hollow ? undefined : chartFillPatternPaint(style.fillPattern, style.fillOpacity))
+        style.hollow ? undefined : chartFillPatternPaint(style.fillPattern, style.fillOpacity),
+        !style.hollow && style.nativePathPaint ? createChartColorPaint(style.nativePathPaint, style.fillOpacity,
+          { x: x - width / 2, y: top, width, height: bottom - top }) : undefined)
     }
     if (overlays.highLowLine.visible) chartLine(commands, { x, y: y(candle.high) }, { x, y: y(candle.low) },
       overlays.highLowLine.border, overlays.highLowLine.border.color, plot)

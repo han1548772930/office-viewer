@@ -8,6 +8,23 @@
 - [COMMON-11 宏任务调度与同数据计算基准](#common-11-scheduler-benchmark-2026-12-01)
 - [COMMON-11：WASM 打包与 Vite 重复导入修复](#common-11-wasm-build-and-vite-import-2026-11-29)
 - [COMMON-11 / SHEET-29 / DOC-22 WASM 依赖与编译适配](#common-11-wasm-dependency-compatibility)
+- [2026-12-02：wasm32 编译阻塞修复](#wasm-build-repair-2026-12-02)
+
+<a id="wasm-build-repair-2026-12-02"></a>
+
+## 2026-12-02：wasm32 编译阻塞修复
+
+用户明确报告当前 WASM 打包失败，本轮按该要求提前复现和修复。`pnpm.cmd run build:wasm:all` 首次失败于 parser 的 7 处类型、名称遮蔽和借用错误，以及 writer 的 run properties 渲染缺参；修正后又发现 PDF xref 的十位偏移上限被推断为 wasm32 的 `usize`，已将序列化偏移显式转换为 `u64`。
+
+- `document_shapes.rs` 的 Word drawing 判断改名 `is_word_drawing`，保留 Strict / Transitional 两种命名空间，消除与局部 `wp` 节点绑定冲突；补两个未运行语义草稿。
+- `sheet_native_embeds.rs` 按 `XmlName` 的实际 name/namespace 判断 worksheet 路径。
+- `sheet_shapes.rs` 在 owned XML 节点仍存活的闭包内读取并解析 native drawing ID，不返回借用字符串。
+- `docx_embeds.rs` 与现有正文写出路径一样调用 `render(None)`。
+- `pdf.rs` 只修当前既有 PDF writer 的 wasm32 兼容性；并非本轮新增 DOC 解析或新的 PDF 转换功能。
+
+随后四包聚合 release 构建退出 **0**，parser / compute / writer / bridge 均完成 wasm-bindgen、wasm-opt 和各自 `public/` 输出。Parser 仍有旧 `restore`、`OfficeInput`、`decode` 三个未使用警告，未通过删除产品能力或 `allow(dead_code)` 隐藏。一次中间运行出现对 `.wasm-opt.wasm` 临时文件的二次优化失败；同版本源码 `wasm-pack v0.15.1/src/wasm_opt.rs:23–34` 会扫描输出目录内所有 `.wasm` 再重命名临时文件，后续完整重跑通过，未关闭优化器。没有足够证据将该次临时文件错误归因于本项目四个独立输出目录之间的竞争。
+
+本结果只对应本轮修复后的当时源码。后续图表/效果内核改动仍需重新构建并验证，不继承本段通过结论。未运行功能测试、类型、前端构建、dev、浏览器、Office 或性能。现有两项用户在途改动（共享水印宏限定与 parser Cargo.lock）保留。
 
 <a id="common-11-compute-benchmark"></a>
 

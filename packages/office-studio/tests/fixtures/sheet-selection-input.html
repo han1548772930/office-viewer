@@ -39,7 +39,7 @@ studio.regionalSettings.setRegion('en-US')
 const standalone = new URLSearchParams(location.search).has('standalone')
 let base = copy(original)
 const view = ref(toExcelWorkbookView(studio.editor.workbook.model))
-const dark = ref(false), variant = ref('classic'), commands = [], notices = [], emitted = []
+const dark = ref(false), accent = ref('#3064c7'), variant = ref('classic'), commands = [], notices = [], emitted = []
 let canceled = false, observerMode = undefined
 watch(() => studio.editor.workbook.model, model => {
   if (!standalone) view.value = toExcelWorkbookView(model)
@@ -73,6 +73,7 @@ window.selectionInputFixture = {
     subUnitId: current().activeSheetId, ...params }),
   errors: () => studio.getEventListenerErrors().map(item => ({ name: item.eventName, error: String(item.error) })),
   appearance: (value, layout = 'classic') => { dark.value = value; variant.value = layout },
+  accent: value => { accent.value = value },
   cancel: value => { canceled = value }, observer: mode => { observerMode = mode },
   select: (addresses, options = {}) => {
     const sheet = api.getActiveWorkbook().getActiveSheet()
@@ -117,7 +118,7 @@ window.selectionInputFixture = {
   },
 }
 createApp({ render: () => h(ConfigProvider, {
-  theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } },
+  theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: accent.value } },
 }, { default: () => h(ExcelWorkbench, {
   modelValue: view.value, studio: standalone ? undefined : studio, ribbonVariant: variant.value,
   canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo,

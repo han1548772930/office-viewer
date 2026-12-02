@@ -2,7 +2,8 @@ import type { WorkbookModel } from '../domain/model'
 import { workbookWithPublicSheetImages, type UniverWorkbookData } from '../features/sheet-images/sheet-image-public'
 import { documentToPublicSnapshot } from './document-output'
 import { SHEET_SPARKLINE_PLUGIN, serializeWorkbookSparklineResource } from '../features/sparkline/sparkline-resources'
-import { SHEET_OUTLINE_PLUGIN, serializeWorkbookOutlineResource } from '../features/sheet-outline/sheet-outline-resources'
+import { serializeWorkbookOutlineResource } from '../features/sheet-outline/sheet-outline-resources'
+import { SHEET_OUTLINE_PLUGIN } from '../features/sheet-outline/sheet-outline-types'
 import { writeOfficeEmbedPublicResources, writeOfficeEmbedPublicWorkbookTabs } from '../features/embedding/office-embed-public'
 
 /** Pure projection shared by Facade and local conversion. The caller owns

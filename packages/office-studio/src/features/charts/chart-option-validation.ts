@@ -365,6 +365,7 @@ function line(value: ChartLineOptions | undefined, name: string): void {
   optionalObject(value, name)
   if (!value) return
   boolean(value.visible, `${name}显隐`); color(value.color, `${name}颜色`); optionalNumber(value.width, 0, 100, `${name}线宽`); optionalNumber(value.opacity, 0, 1, `${name}不透明度`); enumeration(value.dashType, ['solid', 'dashed', 'dotted'], `${name}线型`)
+  fillPattern(value.fillPattern, `${name}纹理`)
 }
 function label(value: ChartLabelOptions | undefined, name: string): void {
   font(value, name)

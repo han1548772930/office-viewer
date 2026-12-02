@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, shallowRef, watch } from 'vue'
-import { Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch } from 'antdv-next'
+import { Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Modal, Select, Switch, theme } from 'antdv-next'
 import { Plus, Trash2 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
 import { documentId, findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableCellMargin,
@@ -23,6 +23,7 @@ const props = defineProps<{
   layout?: DocumentLayout
 }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; submit: [command: DocumentTableCommand]; closed: [] }>()
+const { token } = theme.useToken()
 const requestModel = shallowRef<DocumentModel>()
 const requestRange = shallowRef<DocumentTableCellRange>()
 const requestWidths = shallowRef<number[]>()
@@ -181,7 +182,7 @@ function addOption() { form.options.push({ id: documentId('table-option'), label
 <template>
   <Modal :open="open" :title="titles[kind]" :width="kind === 'table' || kind === 'type' ? 560 : 440" :destroy-on-hidden="true"
     ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: !state.available }" @ok="submit" @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
-    <Form :model="form" layout="vertical" :disabled="composing" @finish="submit">
+    <Form :model="form" layout="vertical" :disabled="composing" :style="{ '--table-property-secondary-text': token.colorTextSecondary }" @finish="submit">
       <template v-if="kind === 'table'">
         <div class="table-property-grid">
           <FormItem name="width" label="表格宽度（px）"><InputNumber v-model:value="form.width" :min="1" /></FormItem>
@@ -265,6 +266,6 @@ function addOption() { form.options.push({ id: documentId('table-option'), label
 .table-property-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .table-property-grid :deep(.ant-input-number) { width: 100%; }
 .table-option-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; }
-.table-property-note { color: var(--ant-color-text-secondary); font-size: 12px; line-height: 1.5; }
+.table-property-note { color: var(--table-property-secondary-text); font-size: 12px; line-height: 1.5; }
 @media (max-width: 480px) { .table-property-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

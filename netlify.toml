@@ -1,0 +1,24 @@
+[build]
+  base = "."
+  publish = "examples/workbench/dist"
+  # Vite aliases the library to its source; the example needs the four WASM
+  # packages but does not require a separate library distribution build.
+  command = """
+    rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown &&
+    pnpm run build:wasm &&
+    pnpm run build:compute &&
+    pnpm run build:writer &&
+    pnpm run build:bridge &&
+    pnpm --filter @office-studio/workbench build
+  """
+
+[build.environment]
+  NODE_VERSION = "24.18.1"
+  RUSTUP_TOOLCHAIN = "1.100.1"
+  CARGO_BUILD_JOBS = "2"
+  PNPM_FLAGS = "--frozen-lockfile"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -5,6 +5,7 @@ import { chartInterpolate, chartLinearRatio, finiteChartValue } from './chart-ma
 import { appendChartFillPattern } from './chart-fill-pattern-geometry'
 import type { ChartAutomaticGradient } from './chart-auto-gradient'
 import { appendChartGradient, appendChartGradientLine } from './chart-gradient-geometry'
+import { chartFillPatternPaint } from './chart-fill-pattern.ts'
 import { chartLabelContentValues } from './chart-labels'
 import { chartMarkerPoints, chartMarkerShape } from './chart-markers'
 
@@ -153,7 +154,17 @@ export function chartLine(commands: DrawCommand[], start: ChartVector, end: Char
   const color = chartColorOpacity(style.color ?? fallback, style.opacity ?? 1), width = style.width ?? 1
   if (width <= 0) return
   const draw = (a: ChartVector, b: ChartVector): void => {
-    if (gradient) appendChartGradientLine(commands, a, b, width, gradient, clip)
+    if (style.fillPattern) {
+      const length = Math.hypot(b.x - a.x, b.y - a.y)
+      if (!length) return
+      const dx = (b.y - a.y) * width / length / 2, dy = (a.x - b.x) * width / length / 2
+      const p = { x: a.x + dx, y: a.y + dy }, q = { x: b.x + dx, y: b.y + dy },
+        r = { x: b.x - dx, y: b.y - dy }, s = { x: a.x - dx, y: a.y - dy }
+      const generated: DrawCommand[] = []
+      appendChartFillPattern(generated, [[p, q, r], [p, r, s]], chartFillPatternPaint(style.fillPattern, style.opacity ?? 1)!, clip)
+      if (commands.length + generated.length > 262_144) throw new RangeError('图表纹理线条超出绘制指令预算。')
+      for (const command of generated) commands.push(command)
+    } else if (gradient) appendChartGradientLine(commands, a, b, width, gradient, clip)
     else commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width, ...(clip ? { clip } : {}) })
   }
   if (!style.dashType || style.dashType === 'solid') {
@@ -213,10 +224,10 @@ export function chartCircle(commands: DrawCommand[], center: ChartVector, radius
 }
 
 export function chartRect(commands: DrawCommand[], rectangle: RenderRect, fill: string, border?: ChartPaintLineOptions, clip?: RenderRect, pattern?: ChartSeriesFillPattern, gradient?: ChartAutomaticGradient): void {
-  if (pattern || gradient || border?.dashType && border.dashType !== 'solid') {
+  if (pattern || gradient || border?.fillPattern || border?.dashType && border.dashType !== 'solid') {
     const { x, y, width, height } = rectangle
     chartPolygon(commands, [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }], fill,
-      border?.color !== undefined || border?.width !== undefined ? border : undefined, clip, pattern, gradient)
+      border?.color !== undefined || border?.width !== undefined || border?.fillPattern ? border : undefined, clip, pattern, gradient)
     return
   }
   commands.push({ kind: 'rect', ...rectangle, fill, ...(border?.visible === false || (border?.width ?? 1) <= 0 ? {} : { stroke: border?.color === undefined ? undefined : chartColorOpacity(border.color, border.opacity ?? 1), strokeWidth: border?.width }), ...(clip ? { clip } : {}) })

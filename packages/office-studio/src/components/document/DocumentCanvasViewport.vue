@@ -8,13 +8,14 @@ import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-
 import { officeEmbedClientPoint } from '../../features/embedding/office-embed-client-point'
 import type { RenderSurface } from '../../rendering/contracts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
+import { parseColor } from '../../rendering/geometry'
 import { blockAtPoint, documentTabCommand, graphemeOffsets, type DocumentCommand } from '../../features/document/commands/document-commands'
 import { applyDocumentEditorCommand } from '../../api/document-editor-commands'
 import { caretRect, createTextMeasurer, documentPhysicalLineNavigation, documentVisualHorizontalNavigation, documentStoryCaretRect, documentStoryLayoutLines, emptyLayout, hitTestDocument, hitTestDocumentStory, lineForPoint, type DocumentLayout } from '../../features/document/layout/document-layout'
 import { cloneDocument, collapsedSelection, orderedSelection, runText, runsForTarget, sameTarget, selectionCollapsed, type DocumentPoint, type DocumentSelection, type RunPatch, type TextTarget } from '../../features/document/model/document-model'
 import { documentSelectionForContextMenu } from '../../features/document/model/document-selection'
 import { isDocumentClipboardImageType, type DocumentClipboardData, type DocumentPasteMode } from '../../features/document/services/document-clipboard'
-import { sceneFromDocument, sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
+import { sceneFromDocument, sceneOffset, type DocumentSceneInteractionTheme, type DocumentViewport } from '../../features/document/rendering/document-scene'
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import { documentRectScrollOffset, documentViewportLocation, zoomedDocumentScrollOffset, type DocumentScrollOffset, type DocumentViewportLocation } from '../../features/document/layout/document-viewport'
 import { codeBlockData } from '../../features/document/code-blocks/code-blocks.ts'
@@ -148,6 +149,30 @@ const emit = defineEmits<{
   notify: [message: string]
 }>()
 const { token } = theme.useToken()
+const viewportStyle = computed(() => ({ '--document-viewport-background': token.value.colorBgLayout }))
+function interactionTint(color: string, opacity: number): string {
+  const [red, green, blue, alpha] = parseColor(color)
+  return `rgba(${Math.round(red * 255)}, ${Math.round(green * 255)}, ${Math.round(blue * 255)}, ${alpha * opacity})`
+}
+const interactionTheme = computed<DocumentSceneInteractionTheme>(() => ({
+  background: token.value.colorBgLayout,
+  pageBorder: token.value.colorBorderSecondary,
+  pageShadow: token.value.colorFillSecondary,
+  primary: token.value.colorPrimary,
+  handle: token.value.colorBgElevated,
+  // Paper retains the author's white background in dark themes; translucent
+  // host colors preserve authored text contrast instead of covering it.
+  selection: interactionTint(token.value.colorPrimary, 0.22),
+  inactiveSelection: interactionTint(token.value.colorPrimary, 0.12),
+  caret: token.value.colorPrimary,
+  search: interactionTint(token.value.colorWarning, 0.32),
+  composing: token.value.colorPrimary,
+  error: token.value.colorError,
+  placeholderBackground: token.value.colorFillAlter,
+  placeholderBorder: token.value.colorBorder,
+  placeholderText: token.value.colorTextSecondary,
+  fontFamily: token.value.fontFamily,
+}))
 const viewportRootRef = ref<HTMLDivElement | null>(null)
 const scrollRef = ref<HTMLDivElement | null>(null)
 const hostRef = ref<HTMLDivElement | null>(null)
@@ -737,8 +762,7 @@ watch(() => props.remotePresence, requestDraw)
 watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() }, { flush: 'sync' })
 watch(codeScrollOffsets, requestDraw)
 watch(() => props.model.id, () => { codeScrollOffsets.value = {} })
-watch(() => token.value.colorPrimary, requestDraw)
-watch(() => [token.value.colorBorder, token.value.colorText, token.value.colorError], requestDraw)
+watch(interactionTheme, requestDraw)
 watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)
   requestDraw()
@@ -976,6 +1000,7 @@ function requestDraw() {
     frame = 0
     if (layoutSource !== displayModel.value) return
     const scene = sceneFromDocument(displayModel.value, layout.value, viewport.value, { selection: displaySelection.value, focused: focused.value, caretVisible: caretVisible.value, composing: composing.value || storyComposing.value, images,
+      interactionTheme: interactionTheme.value,
       glyphRaster,
       remotePresence: displayModel.value === props.model ? props.remotePresence : undefined,
       authorWatermarks: authorWatermarkCanvas.sources.value,
@@ -1986,7 +2011,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 </script>
 
 <template>
-  <div ref="viewportRootRef" class="document-canvas-viewport">
+  <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
     <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="readOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
@@ -2050,7 +2075,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 </template>
 
 <style scoped>
-.document-canvas-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--document-background, #eef1f5); }
+.document-canvas-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--document-viewport-background); }
 .document-surface { position: absolute; inset: 0; pointer-events: none; }
 .document-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: none; direction: ltr; cursor: text; outline: none; }
 .document-scroll-spacer { pointer-events: none; }
