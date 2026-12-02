@@ -1,5 +1,5 @@
 import type { ChartColor, ChartGradient, ChartLinearGradient } from '../../domain/model'
-import { CHART_GRADIENT_MAX_STOPS, chartColorRepresentative, chartLinearGradient, chartPathGradient, cloneChartGradient, isChartGradient, isChartPathGradient, validateChartColor } from './chart-color'
+import { CHART_GRADIENT_MAX_STOPS, chartColorRepresentative, chartLinearGradient, chartPathGradient, cloneChartGradient, cloneChartGradientTile, isChartGradient, isChartPathGradient, validateChartColor } from './chart-color'
 
 export type ChartColorMode = 'inherit' | 'solid' | 'gradient' | 'circle' | 'rect' | 'shape'
 export function chartColorMode(color: ChartColor | undefined): ChartColorMode {
@@ -14,11 +14,12 @@ export function chartColorForMode(color: ChartColor | undefined, mode: ChartColo
   validateChartColor(effective)
   if (mode === 'solid') return chartColorRepresentative(effective)
   if (mode === 'circle' || mode === 'rect' || mode === 'shape') return chartPathGradient({ path: mode,
+    ...(isChartGradient(effective) ? cloneChartGradientTile(effective) : {}),
     focus: isChartPathGradient(effective) ? effective.focus : { left: .5, top: .5, right: .5, bottom: .5 },
     stops: isChartGradient(effective) ? effective.stops : [{ offset: 0, color: effective }, { offset: 1, color: effective, opacity: 0 }] })
   if (mode !== 'gradient') throw new TypeError('无效的图表颜色填充方式。')
   if (isChartGradient(effective)) return isChartPathGradient(effective)
-    ? chartLinearGradient({ start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, stops: effective.stops }) : chartLinearGradient(effective)
+    ? chartLinearGradient({ start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, stops: effective.stops, ...cloneChartGradientTile(effective) }) : chartLinearGradient(effective)
   return chartLinearGradient({ start: { x: 0, y: 0 }, end: { x: 1, y: 0 },
     stops: [{ offset: 0, color: effective }, { offset: 1, color: effective, opacity: 0 }] })
 }

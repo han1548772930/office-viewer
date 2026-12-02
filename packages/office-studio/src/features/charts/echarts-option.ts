@@ -288,7 +288,7 @@ function requiresGraphicChart(chart: ChartRenderInput, data: ChartData, boxes?: 
   while (pending.length) {
     const { value, key } = pending.pop()!
     if (!value || typeof value !== 'object') continue
-    if (isChartPathGradient(value)) return true
+    if (isChartPathGradient(value) || isChartGradient(value) && (value.tileRect || value.flip && value.flip !== 'none' || 'scaled' in value && value.scaled === false)) return true
     if (!Array.isArray(value) && 'fillPattern' in value && value.fillPattern
       && ['line', 'gridLine', 'tick', 'border', 'connector'].includes(key)) return true
     for (const [key, item] of Object.entries(value)) pending.push({ value: item, key })

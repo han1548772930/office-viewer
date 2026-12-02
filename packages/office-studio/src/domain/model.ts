@@ -625,6 +625,11 @@ export interface ChartLinearGradient {
   start: { x: number; y: number }
   end: { x: number; y: number }
   stops: Array<{ offset: number; color: string; opacity?: number }>
+  /** Office extension: false keeps the vector angle in physical mark space. */
+  scaled?: boolean
+  /** Office tile rectangle uses signed edge insets relative to the mark. */
+  tileRect?: { left: number; top: number; right: number; bottom: number }
+  flip?: 'none' | 'x' | 'y' | 'xy'
 }
 /** Office DrawingML extension. Stop zero is the outer shade; one is the focus shade. */
 export interface ChartPathGradient {
@@ -632,6 +637,8 @@ export interface ChartPathGradient {
   path: 'circle' | 'rect' | 'shape'
   focus: { left: number; top: number; right: number; bottom: number }
   stops: ChartLinearGradient['stops']
+  tileRect?: ChartLinearGradient['tileRect']
+  flip?: ChartLinearGradient['flip']
 }
 export type ChartGradient = ChartLinearGradient | ChartPathGradient
 export type ChartColor = string | ChartGradient

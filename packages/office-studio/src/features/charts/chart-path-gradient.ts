@@ -34,6 +34,11 @@ export function chartPathGradientPosition(point: Point, path: ChartPathGradient[
       const along = ((ax - center.x) * uy - (ay - center.y) * ux) / denominator
       if (distance >= 0 && along >= -1e-9 && along <= 1 + 1e-9) outerDistance = Math.max(outerDistance, distance)
     }
+  } else if (path === 'shape') {
+    // Open strokes have no filled triangle surface. Their mark rectangle is
+    // the available outer path; do not silently substitute a circular field.
+    outerDistance = Math.min(ux > 1e-12 ? (1 - center.x) / ux : ux < -1e-12 ? -center.x / ux : Infinity,
+      uy > 1e-12 ? (1 - center.y) / uy : uy < -1e-12 ? -center.y / uy : Infinity)
   } else {
     // The outer circle is an ellipse in physical mark space. An offset focus
     // casts rays to this ellipse rather than replacing it with a centered fade.

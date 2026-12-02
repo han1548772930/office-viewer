@@ -237,7 +237,7 @@ function estimateChartBoundedPaintMemory(chart: ChartRenderInput): number {
     const value = pending.pop()
     if (!value || typeof value !== 'object' || visited.has(value)) continue
     visited.add(value)
-    if (isChartPathGradient(value) || 'fillPattern' in value && value.fillPattern) return CHART_GRADIENT_COMMAND_BUDGET * 768
+    if (isChartPathGradient(value) || isChartGradient(value) && value.tileRect || 'fillPattern' in value && value.fillPattern) return CHART_GRADIENT_COMMAND_BUDGET * 768
     for (const item of Object.values(value)) if (item && typeof item === 'object') pending.push(item)
   }
   return 0

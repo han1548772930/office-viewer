@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Alert, Button, ColorPicker, FormItem, InputNumber, Select } from 'antdv-next'
+import { Alert, Button, Checkbox, ColorPicker, FormItem, InputNumber, Select } from 'antdv-next'
 import type { ChartColor, ChartGradient } from '../../../domain/model'
-import { CHART_GRADIENT_MAX_STOPS, isChartGradient, isChartLinearGradient, isChartPathGradient, chartPathGradient, validateChartColor } from '../chart-color'
+import { CHART_GRADIENT_MAX_STOPS, isChartGradient, isChartLinearGradient, isChartPathGradient, chartPathGradient, cloneChartGradient, validateChartColor } from '../chart-color'
 import { appendChartGradientStop, chartColorForMode, chartColorMode, patchChartGradientCoordinate, patchChartGradientStop, removeChartGradientStop, type ChartColorMode } from '../chart-color-editing'
 
 const props = withDefaults(defineProps<{ value?: ChartColor; fallback?: ChartColor; label: string; gradientAllowed: boolean; pathGradientAllowed?: boolean; disabled?: boolean }>(), { pathGradientAllowed: true })
@@ -18,6 +18,8 @@ const gradientDisabled = computed(() => props.disabled || !props.gradientAllowed
   || !props.pathGradientAllowed && isChartPathGradient(gradient.value))
 const endpoints = ['start', 'end'] as const
 const coordinates = ['x', 'y'] as const
+const sides = [['left', '左'], ['top', '上'], ['right', '右'], ['bottom', '下']] as const
+const flips = [{ value: 'none', label: '不翻转' }, { value: 'x', label: '交替水平翻转' }, { value: 'y', label: '交替垂直翻转' }, { value: 'xy', label: '交替双向翻转' }]
 
 function update(edit: () => ChartColor | undefined): void {
   if (props.disabled) return
@@ -52,6 +54,23 @@ function setCoordinate(endpoint: 'start' | 'end', coordinate: 'x' | 'y', value: 
 function setFocus(side: 'left' | 'top' | 'right' | 'bottom', value: unknown): void {
   editGradient(color => isChartPathGradient(color) ? chartPathGradient({ ...color, focus: { ...color.focus, [side]: finite(value) } }) : color)
 }
+function setTile(side: 'left' | 'top' | 'right' | 'bottom', value: unknown): void {
+  editGradient(color => cloneChartGradient({ ...color, tileRect: { left: 0, top: 0, right: 0, bottom: 0, ...color.tileRect, [side]: finite(value) } }))
+}
+function setTileEnabled(enabled: boolean): void {
+  editGradient(color => {
+    const next = cloneChartGradient(color)
+    if (enabled) next.tileRect = { left: 0, top: 0, right: 0, bottom: 0 }
+    else { delete next.tileRect; delete next.flip }
+    return next
+  })
+}
+function setFlip(value: unknown): void {
+  if (value === 'none' || value === 'x' || value === 'y' || value === 'xy') editGradient(color => cloneChartGradient({ ...color, flip: value }))
+}
+function setScaled(value: boolean): void {
+  editGradient(color => isChartLinearGradient(color) ? cloneChartGradient({ ...color, scaled: value }) : color)
+}
 function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: unknown): void {
   editGradient(color => {
     if (field === 'color') {
@@ -81,6 +100,22 @@ function setStop(index: number, field: 'offset' | 'color' | 'opacity', value: un
           <InputNumber :value="gradient.focus[side]" :step="0.05" :aria-label="`${label}焦点 ${side}`" :disabled="gradientDisabled" @update:value="setFocus(side, $event)" />
         </FormItem>
       </div>
+      <FormItem v-if="isChartLinearGradient(gradient)" label="渐变角度">
+        <Checkbox :checked="gradient.scaled !== false" :disabled="gradientDisabled" @update:checked="setScaled">角度随图形比例缩放</Checkbox>
+      </FormItem>
+      <FormItem label="渐变平铺">
+        <Checkbox :checked="!!gradient.tileRect" :disabled="gradientDisabled" @update:checked="setTileEnabled">自定义平铺区域</Checkbox>
+      </FormItem>
+      <template v-if="gradient.tileRect">
+        <div class="chart-gradient-coordinates">
+          <FormItem v-for="[side, title] in sides" :key="side" :label="`${title}边距比例`">
+            <InputNumber :value="gradient.tileRect[side]" :step="0.05" :disabled="gradientDisabled" :aria-label="`${label}平铺${title}边距比例`" @update:value="setTile(side, $event)" />
+          </FormItem>
+        </div>
+        <FormItem label="平铺翻转">
+          <Select :value="gradient.flip ?? 'none'" :options="flips" :disabled="gradientDisabled" :aria-label="`${label}平铺翻转`" @update:value="setFlip" />
+        </FormItem>
+      </template>
       <div v-for="(stop, index) in gradient.stops" :key="index" class="chart-gradient-stop">
         <FormItem :label="`色标 ${index + 1} 颜色`">
           <ColorPicker :value="stop.color" value-format="rgb" format="rgb" show-text :aria-label="`${label}色标 ${index + 1} 颜色`" :disabled="gradientDisabled" @update:value="setStop(index, 'color', $event)" />

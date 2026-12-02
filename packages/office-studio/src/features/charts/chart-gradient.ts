@@ -2,7 +2,7 @@ import type { ChartColor, ChartGradient, ChartSemanticOptions, ChartSeriesOption
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartSeriesLayout } from './chart-engine'
 import { resolveChartType } from './chart-catalog'
-import { chartColorChannels, chartSolidColorOpacity, isChartGradient, isChartLinearGradient, isChartPathGradient, validateChartColor } from './chart-color'
+import { chartColorChannels, chartSolidColorOpacity, cloneChartGradientTile, isChartGradient, isChartLinearGradient, isChartPathGradient, validateChartColor } from './chart-color'
 import { createChartAutomaticGradient, type ChartAutomaticGradient, type ChartAutomaticGradientMark } from './chart-auto-gradient'
 
 const FILL_FAMILIES = ['column', 'bar', 'line', 'area', 'combination', 'pie', 'waterfall', 'histogram', 'pareto']
@@ -73,7 +73,8 @@ export function createChartColorPaint(color: ChartGradient, opacity = 1, bounds?
     .sort((first, second) => first.offset - second.offset)
   return { authored: true, ...(isChartPathGradient(color)
     ? { path: color.path, focus: { ...color.focus }, start: { x: 0, y: 0 }, end: { x: 1, y: 1 } }
-    : { start: { ...color.start }, end: { ...color.end } }), stops, ...(bounds ? { bounds: { ...bounds } } : {}) }
+    : { start: { ...color.start }, end: { ...color.end }, ...(color.scaled === undefined ? {} : { scaled: color.scaled }) }),
+    ...cloneChartGradientTile(color), stops, ...(bounds ? { bounds: { ...bounds } } : {}) }
 }
 
 /** Office extension used by marks whose fixed public API accepts solid colors. */

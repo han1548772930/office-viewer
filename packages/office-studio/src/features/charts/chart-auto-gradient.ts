@@ -1,4 +1,4 @@
-import type { ChartModel, ChartPathGradient, ChartSeriesOptions, ChartType } from '../../domain/model'
+import type { ChartLinearGradient, ChartModel, ChartPathGradient, ChartSeriesOptions, ChartType } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import { resolveChartType } from './chart-catalog'
 import { chartColorChannels } from './chart-color'
@@ -16,6 +16,9 @@ export interface ChartAutomaticGradient {
   bounds?: RenderRect
   path?: ChartPathGradient['path']
   focus?: ChartPathGradient['focus']
+  scaled?: boolean
+  tileRect?: ChartLinearGradient['tileRect']
+  flip?: ChartLinearGradient['flip']
   /** Rotated text/background hosts retain an inverse affine sampling frame. */
   transform?: { a: number; b: number; c: number; d: number; e: number; f: number }
   shapeTriangles?: readonly (readonly ChartGradientPoint[])[]
@@ -80,6 +83,7 @@ export function chartGradientColorAt(gradient: ChartAutomaticGradient, position:
 /** Bounds keep fragmented geometry in chart coordinates; alpha is already in stops. */
 export function chartEChartsAutomaticGradient(gradient: ChartAutomaticGradient | undefined) {
   if (!gradient) return undefined
+  if (gradient.tileRect || gradient.flip && gradient.flip !== 'none' || gradient.scaled === false) throw new TypeError('此 Office 渐变几何须使用共享图表绘制。')
   const bounds = gradient.bounds
   if (gradient.path) {
     const focus = gradient.focus!

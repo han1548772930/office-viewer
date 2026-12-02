@@ -43,10 +43,7 @@ export function drawChartSunburst(commands: DrawCommand[], data: ChartData, char
     const fill = chartLabelBackground(label.backgroundColor)
     if (fill !== undefined && width > 0) {
       const paint = chartLabelBackgroundPaint(fill, { x: left, y: top, width, height })
-      const gradient = paint && (paint.path ? { ...paint, transform: { a: cosine, b: sine, c: -sine, d: cosine, e: anchor.x, f: anchor.y } }
-        : { ...paint, bounds: { x: 0, y: 0, width: 1, height: 1 },
-        start: transform({ x: left + paint.start.x * width, y: top + paint.start.y * height }),
-        end: transform({ x: left + paint.end.x * width, y: top + paint.end.y * height }) })
+      const gradient = paint && { ...paint, transform: { a: cosine, b: sine, c: -sine, d: cosine, e: anchor.x, f: anchor.y } }
       chartPolygon(commands, [transform({ x: left, y: top }), transform({ x: left + width, y: top }),
         transform({ x: left + width, y: top + height }), transform({ x: left, y: top + height })], chartColorOpacity(fill), undefined, layout.frame, undefined, gradient)
     }

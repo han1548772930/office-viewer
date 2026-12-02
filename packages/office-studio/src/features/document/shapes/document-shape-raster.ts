@@ -78,6 +78,13 @@ export class DocumentShapeRasterOwner {
       const signature = JSON.stringify([projected, shapes.filter(item => shape.shape.shapeData?.connector && item.id !== projected.id), scale, dpr])
       const signatureBytes = signature.length * 2
       if (signatureBytes + bytes > this.maximumBytes) { const message = '形状作者场景超过缓存预算。'; this.rasterErrors.set(shape.key, message); this.failed(message); continue }
+      // A replacement can use the synchronous renderer even when its previous
+      // appearance required a Worker. Retire that job before either path can
+      // publish, so its late pixels never replace the current author model.
+      const obsolete = this.rasterPending.get(shape.key)
+      if (obsolete && obsolete.signature !== signature) {
+        obsolete.controller.abort(); this.rasterPending.delete(shape.key)
+      }
       let entry = this.entries.get(shape.key)
       if (entry?.signature !== signature) { entry?.raster.dispose(); this.entries.delete(shape.key); entry = undefined }
       if (!entry) {
@@ -109,6 +116,7 @@ export class DocumentShapeRasterOwner {
               maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion, connectors: { shapes },
               imageSource: resource => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } })
             if (controller.signal.aborted || this.disposed || generation !== this.generation || this.rasterPending.get(shape.key) !== pending) { raster.dispose(); return }
+            this.entries.get(shape.key)?.raster.dispose()
             this.entries.set(shape.key, { shape, raster, signature, rank: properties.get('shape:'+shape.shape.id)?.rank })
             this.rasterErrors.delete(shape.key); this.changed()
           }).catch(error => {

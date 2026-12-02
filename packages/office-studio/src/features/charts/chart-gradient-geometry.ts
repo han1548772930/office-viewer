@@ -1,12 +1,15 @@
 import type { DrawCommand, RenderRect } from '../../rendering/contracts'
 import { chartGradientColorAt, type ChartAutomaticGradient, type ChartGradientPoint } from './chart-auto-gradient'
 import { chartPathGradientPosition } from './chart-path-gradient.ts'
+import { chartGradientLinearVector, chartGradientLocalPoint, chartGradientTilePaint, chartGradientTiles, chartGradientWorldPoint } from './chart-gradient-space'
 
 type Point = ChartGradientPoint
 export const CHART_GRADIENT_MAX_STRIPS = 48
 /** Gradient appends include the current target length in their budget. Borders,
  * other paint and separately generated scenes need their own whole-scene budget. */
 export const CHART_GRADIENT_COMMAND_BUDGET = 262_144
+/** Bound path-ray intersections as well as output allocation. */
+export const CHART_PATH_GRADIENT_SAMPLE_WORK_BUDGET = 16_777_216
 
 function gradientBounds(points: Iterable<Point>): RenderRect | undefined {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
@@ -20,15 +23,14 @@ function gradientBounds(points: Iterable<Point>): RenderRect | undefined {
 
 function gradientSpace(gradient: ChartAutomaticGradient, fallback: RenderRect) {
   const bounds = gradient.bounds ?? fallback
-  const start = { x: bounds.x + gradient.start.x * bounds.width, y: bounds.y + gradient.start.y * bounds.height }
-  const vector = { x: (gradient.end.x - gradient.start.x) * bounds.width, y: (gradient.end.y - gradient.start.y) * bounds.height }
+  const { start, vector } = chartGradientLinearVector(gradient, bounds)
   const length = Math.hypot(vector.x, vector.y)
   if (![start.x, start.y, vector.x, vector.y, length].every(Number.isFinite)) throw new RangeError('图表渐变坐标须为有限值。')
   const count = length < 1e-6 ? 1 : Math.max(2, Math.min(CHART_GRADIENT_MAX_STRIPS, Math.ceil(length / 4)))
   const cuts = length < 1e-6 ? [0, 1] : [...new Set([...Array.from({ length: count + 1 }, (_unused, index) => index / count), ...gradient.stops.map(stop => stop.offset)])].sort((a, b) => a - b)
   return { cuts,
     coordinate: length < 1e-6 ? (_point: Point) => 0.5
-      : (point: Point) => ((point.x - start.x) * (vector.x / length) + (point.y - start.y) * (vector.y / length)) / length }
+      : (world: Point) => { const point = chartGradientLocalPoint(world, gradient); return ((point.x - start.x) * (vector.x / length) + (point.y - start.y) * (vector.y / length)) / length } }
 }
 
 function gradientBandIndex(value: number, cuts: readonly number[]): number {
@@ -52,23 +54,59 @@ function commitGradientCommands(commands: DrawCommand[], generated: DrawCommand[
  * clamped endpoint bands per triangle. Narrow/hard stops retain their boundary.
  * A failed budget leaves the caller's command array unchanged for this append. */
 export function appendChartGradient(commands: DrawCommand[], triangles: readonly (readonly Point[])[], gradient: ChartAutomaticGradient, clip?: RenderRect): void {
+  appendGradient(commands, triangles, gradient, clip, { samples: 0 })
+}
+
+function appendGradient(commands: DrawCommand[], triangles: readonly (readonly Point[])[], gradient: ChartAutomaticGradient, clip: RenderRect | undefined, work: { samples: number }): void {
   if (!triangles.length) return
   const valid = triangles.filter(triangle => triangle.length === 3 && triangle.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)))
   const points = function* (): Generator<Point> { for (const triangle of valid) for (const point of triangle) yield point }
   const bounds = gradientBounds(points())
   if (!bounds) return
+  if (gradient.tileRect) {
+    const local = valid.map(triangle => triangle.map(point => chartGradientLocalPoint(point, gradient)))
+    const coverage = gradientBounds(local.flat())
+    if (!coverage || coverage.width === 0 || coverage.height === 0) return
+    const authoredSpace = gradient.bounds ?? coverage, generated: DrawCommand[] = []
+    const space = { x: authoredSpace.width > 0 ? authoredSpace.x : coverage.x, y: authoredSpace.height > 0 ? authoredSpace.y : coverage.y,
+      width: authoredSpace.width > 0 ? authoredSpace.width : coverage.width, height: authoredSpace.height > 0 ? authoredSpace.height : coverage.height }
+    const shape = (gradient.shapeTriangles ?? valid).map(triangle => triangle.map(point => chartGradientLocalPoint(point, gradient)))
+    for (const tile of chartGradientTiles(gradient, space, coverage, CHART_GRADIENT_COMMAND_BUDGET)) {
+      const fragments: Point[][] = []
+      for (const triangle of local) {
+        if (++work.samples > CHART_PATH_GRADIENT_SAMPLE_WORK_BUDGET) throw new RangeError('图表渐变平铺超出采样工作预算。')
+        let polygon = clipGradientHalfPlane(triangle, point => point.x, tile.bounds.x, true)
+        polygon = clipGradientHalfPlane(polygon, point => point.x, tile.bounds.x + tile.bounds.width, false)
+        polygon = clipGradientHalfPlane(polygon, point => point.y, tile.bounds.y, true)
+        polygon = clipGradientHalfPlane(polygon, point => point.y, tile.bounds.y + tile.bounds.height, false)
+        for (let index = 1; index + 1 < polygon.length; index++) {
+          const a = polygon[0]!, b = polygon[index]!, c = polygon[index + 1]!
+          if (Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) > 1e-10) fragments.push([a, b, c].map(point => chartGradientWorldPoint(point, gradient)))
+        }
+      }
+      if (!fragments.length) continue
+      const paint = chartGradientTilePaint(gradient, tile)
+      if (paint.path === 'shape') paint.shapeTriangles = shape.map(triangle => triangle.map(point => {
+        const x = (point.x - space.x) / (space.width || 1), y = (point.y - space.y) / (space.height || 1)
+        return chartGradientWorldPoint({ x: tile.bounds.x + (tile.flipX ? 1 - x : x) * tile.bounds.width,
+          y: tile.bounds.y + (tile.flipY ? 1 - y : y) * tile.bounds.height }, gradient)
+      }))
+      appendGradient(generated, fragments, paint, clip, work)
+      if (generated.length + commands.length > CHART_GRADIENT_COMMAND_BUDGET) throw new RangeError('图表渐变几何超出绘制指令预算。')
+    }
+    commitGradientCommands(commands, generated)
+    return
+  }
   if (gradient.path && gradient.focus) {
     const space = gradient.bounds ?? bounds, generated: DrawCommand[] = []
-    const untransform = (point: Point): Point => {
-      const matrix = gradient.transform
-      if (!matrix) return point
-      const determinant = matrix.a * matrix.d - matrix.b * matrix.c
-      if (!Number.isFinite(determinant) || Math.abs(determinant) < 1e-12) throw new RangeError('图表路径渐变变换不可逆。')
-      const x = point.x - matrix.e, y = point.y - matrix.f
-      return { x: (matrix.d * x - matrix.c * y) / determinant, y: (matrix.a * y - matrix.b * x) / determinant }
-    }
+    const untransform = (point: Point): Point => chartGradientLocalPoint(point, gradient)
     const shape = (gradient.shapeTriangles ?? valid).map(triangle => triangle.map(untransform))
-    const position = (point: Point) => chartPathGradientPosition(untransform(point), gradient.path!, gradient.focus!, space, shape)
+    const sampleCost = gradient.path === 'shape' ? shape.reduce((count, triangle) => count + triangle.length, 0) : 1
+    const position = (point: Point): number => {
+      work.samples += sampleCost
+      if (work.samples > CHART_PATH_GRADIENT_SAMPLE_WORK_BUDGET) throw new RangeError('图表路径渐变超出采样工作预算。')
+      return chartPathGradientPosition(untransform(point), gradient.path!, gradient.focus!, space, shape)
+    }
     const pending = valid.map(points => ({ points, depth: 0 }))
     while (pending.length) {
       const { points, depth } = pending.pop()!, a = points[0]!, b = points[1]!, c = points[2]!
@@ -109,6 +147,14 @@ export function appendChartGradient(commands: DrawCommand[], triangles: readonly
 export function appendChartGradientLine(commands: DrawCommand[], start: Point, end: Point, width: number, gradient: ChartAutomaticGradient, clip?: RenderRect): void {
   const bounds = gradientBounds([start, end])
   if (!bounds || width <= 0 || start.x === end.x && start.y === end.y) return
+  if (gradient.tileRect) {
+    const length = Math.hypot(end.x - start.x, end.y - start.y)
+    const dx = -(end.y - start.y) / length * width / 2, dy = (end.x - start.x) / length * width / 2
+    const a = { x: start.x + dx, y: start.y + dy }, b = { x: end.x + dx, y: end.y + dy },
+      c = { x: end.x - dx, y: end.y - dy }, d = { x: start.x - dx, y: start.y - dy }
+    appendChartGradient(commands, [[a, b, c], [a, c, d]], { ...gradient, bounds: gradient.bounds ?? gradientBounds([a, b, c, d]) }, clip)
+    return
+  }
   if (gradient.path && gradient.focus) {
     const distance = Math.hypot(end.x - start.x, end.y - start.y), count = Math.max(1, Math.ceil(distance / 2)), generated: DrawCommand[] = []
     if (count + commands.length > CHART_GRADIENT_COMMAND_BUDGET) throw new RangeError('图表路径渐变线条超出绘制指令预算。')
@@ -117,7 +163,7 @@ export function appendChartGradientLine(commands: DrawCommand[], start: Point, e
       const point = { x: start.x + (end.x - start.x) * middle, y: start.y + (end.y - start.y) * middle }
       appendWithinBudget(commands, generated, { kind: 'line', x1: start.x + (end.x - start.x) * a, y1: start.y + (end.y - start.y) * a,
         x2: start.x + (end.x - start.x) * b, y2: start.y + (end.y - start.y) * b, width,
-        color: chartGradientColorAt(gradient, chartPathGradientPosition(point, gradient.path, gradient.focus, gradient.bounds ?? bounds)), ...(clip ? { clip } : {}) })
+        color: chartGradientColorAt(gradient, chartPathGradientPosition(chartGradientLocalPoint(point, gradient), gradient.path, gradient.focus, gradient.bounds ?? bounds)), ...(clip ? { clip } : {}) })
     }
     commitGradientCommands(commands, generated)
     return

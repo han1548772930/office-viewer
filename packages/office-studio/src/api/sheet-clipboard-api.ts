@@ -12,7 +12,8 @@ import { ComputeError } from '../compute/errors'
 import { SHEET_IMAGE_COMMANDS } from '../features/sheet-images/sheet-image-commands'
 import { prepareSheetClipboardHtmlImages } from '../features/sheet-images/sheet-image-html-preparation'
 import { SHEET_IMAGE_MAX_COUNT } from '../features/sheet-images/sheet-image-model'
-import { sheetClipboardPasteEvent } from './sheet-clipboard-events'
+import { pasteSheetClipboardFiles } from './sheet-clipboard-events'
+import { sheetClipboardUsesFiles } from '../features/sheet-workbench/sheet-clipboard-input'
 
 export const SHEET_PASTE_BY_SHORT_KEY_COMMAND = 'sheet.command.paste-by-short-key'
 export interface SheetPasteByShortKeyInput { htmlContent?: string; textContent?: string; files?: readonly File[] }
@@ -95,16 +96,11 @@ export async function pasteIntoActiveSheet(api: OfficeStudio, input: SheetPasteB
     api.assertCanEditRange(unitId, sheetId, request.range)
   }
   assertCurrent()
-  const { htmlContent: html, textContent: text, files } = input
-  if (files?.length && (!html || /<img\b/i.test(html))) {
-    const before = sheetClipboardPasteEvent(api, request, { text, html })
-    api.events.emit('BeforeClipboardPaste', before)
-    if (before.cancel) return false
-    assertCurrent()
-    const changed = await api.executeCommand(SHEET_IMAGE_COMMANDS.insertFloat,
-      { ...request, files, row: request.range.startRow, column: request.range.startCol })
-    if (changed) api.publishObserverEvent('ClipboardPasted', () => sheetClipboardPasteEvent(api, request, { text, html }))
-    return changed
+  const { htmlContent: html, textContent: text } = input, files = input.files ? [...input.files] : undefined
+  if (files?.length && sheetClipboardUsesFiles(html, files.length)) {
+    return pasteSheetClipboardFiles(api, request, { text, html }, assertCurrent,
+      () => api.executeCommand(SHEET_IMAGE_COMMANDS.insertFloat,
+        { ...request, files, row: request.range.startRow, column: request.range.startCol }))
   }
   if (!html && !text) return false
   const prepared = html ? await prepareSheetClipboardHtmlImages(html, { current: () => { assertCurrent(); return true } }) : undefined

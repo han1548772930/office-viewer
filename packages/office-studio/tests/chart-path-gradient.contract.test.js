@@ -69,6 +69,7 @@ test('rectangular focus regions, ellipse boundaries and authored shape rays reta
     [{ x: 50, y: 0 }, { x: 50, y: 100 }, { x: 0, y: 50 }]]
   assert.equal(position({ x: 75, y: 25 }, 'shape', focus, shape), 0)
   assert.ok(position({ x: 75, y: 25 }, 'rect') > 0)
+  assert.equal(position({ x: 25, y: 25 }, 'shape'), position({ x: 25, y: 25 }, 'rect'))
 })
 
 test('actual shared polygon paint interpolates center and outer alpha without overlapping fill area or changing author stops', () => {

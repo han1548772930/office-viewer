@@ -103,6 +103,7 @@ test('Office path paint and independent stroke pattern use public builders, one 
   let reopened
   try {
     const color = api.chartPathGradient({ path: 'rect', focus: { left: .25, top: .25, right: .25, bottom: 0 },
+      tileRect: { left: .5, top: 0, right: 0, bottom: 0 }, flip: 'x',
       stops: [{ offset: 0, color: 'red', opacity: .5 }, { offset: 1, color: 'blue' }] })
     const initial = sheet.newChart('column').setSource('A1:C4').setValueFields([1]).setAutoGradientFill(false).build()
     const chart = await sheet.insertChart(initial), before = chart.getOptions()

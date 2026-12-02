@@ -220,6 +220,82 @@ test('pasteIntoSheet keeps fixed HTML/file precedence and a cancelled image past
   assert.deepEqual(h.history(), history)
 })
 
+test('Ribbon and native file paste honour cancellable events before reading files', async t => {
+  for (const native of [false, true]) {
+    const file = new File(['unused'], 'clipboard.png', { type: 'image/png' })
+    const content = { text: 'image fallback', html: '<img src="https://example.test/image.png">', files: [file] }
+    const h = host(t, { read: async () => content }), studio = h.owner.value, before = [], after = []
+    let decoded = 0
+    h.context.pasteImageFiles = async () => { decoded++; return true }
+    studio.events.addEvent('BeforeClipboardPaste', event => { before.push([event.text, event.html]); event.cancel = true })
+    studio.events.addEvent('ClipboardPasted', event => after.push(event))
+    const snapshot = copy(h.current()), history = h.history()
+    if (native) {
+      const event = clipboardEvent({ 'text/plain': content.text, 'text/html': content.html })
+      event.clipboardData.files = content.files; h.ui.handlePaste(event); await nextTick()
+    } else assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).accepted, false)
+    assert.deepEqual(before, [[content.text, content.html]])
+    assert.equal(decoded, 0); assert.equal(after.length, 0)
+    snapshotEqual(h.current(), snapshot); assert.deepEqual(h.history(), history)
+  }
+})
+
+test('file paste rejects a before-event source edit, host navigation or user replacement', async t => {
+  for (const change of ['content', 'navigation', 'user']) {
+    const file = new File(['unused'], 'clipboard.png', { type: 'image/png' })
+    const h = host(t, { read: async () => ({ files: [file] }) }), studio = h.owner.value
+    let decoded = 0, after = 0
+    h.context.pasteImageFiles = async () => { decoded++; return true }
+    studio.events.addEvent('BeforeClipboardPaste', () => {
+      if (change === 'content') sdk.FOffice.newAPI(studio).getActiveWorkbook().getActiveSheet().getRange('A1').setValue('observer edit')
+      else if (change === 'navigation') h.select(range(0, 0), h.current().sheets[1].id)
+      else h.currentUserId.value = 'replacement-user'
+    })
+    studio.events.addEvent('ClipboardPasted', () => after++)
+    assert.equal(await h.ui.runClipboardCommand('sheet.command.paste'), undefined)
+    assert.equal(decoded, 0); assert.equal(after, 0)
+    assert.equal(h.calls.notices.some(notice => notice.type === 'error') || change === 'navigation', true)
+  }
+})
+
+test('file paste notifies once for the committed target and preserves image undo, redo and save', async t => {
+  const file = new File(['prepared by host'], 'clipboard.png', { type: 'image/png' })
+  const h = host(t, { read: async () => ({ files: [file], text: 'image' }) }), studio = h.owner.value, seen = []
+  h.select(range(5, 4))
+  h.context.pasteImageFiles = async (files, input) => {
+    assert.equal(files[0], file); assert.equal(input.signal.aborted, false)
+    return studio.executeCommandSync('sheet.command.insert-sheet-image-drawings', { ...input,
+      row: input.range.startRow, column: input.range.startCol,
+      resources: [imageSource.sheetImageResourceFromDataUrl(sheetImagePng, 'clipboard.png', 'clipboard-file-image')] })
+  }
+  const targetId = h.sheetId.value
+  studio.events.addEvent('BeforeClipboardPaste', event => seen.push(['before', event.worksheet.getSheetId()]))
+  studio.events.addEvent('ClipboardPasted', () => { h.select(range(1, 1), h.current().sheets[1].id); throw new Error('observer failure') })
+  studio.events.addEvent('ClipboardPasted', event => seen.push(['after', event.worksheet.getSheetId()]))
+  assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).accepted, true)
+  assert.deepEqual(seen, [['before', targetId], ['after', targetId]])
+  assert.equal(h.current().sheets[0].images.length, 1); assert.equal(h.history().undo, 1)
+  const image = copy(h.current().sheets[0].images[0])
+  assert.equal(image.anchor.row, 5); assert.equal(image.anchor.column, 4)
+  studio.undo('workbook', h.current().id); assert.equal(h.current().sheets[0].images?.length ?? 0, 0)
+  studio.redo('workbook', h.current().id); snapshotEqual(h.current().sheets[0].images[0], image)
+  const api = sdk.FOffice.newAPI(studio), book = api.getActiveWorkbook()
+  const reopened = api.createWorkbook({ ...book.save(), id: 'clipboard-file-reopened' })
+  snapshotEqual(studio.getWorkbookModel(reopened.getId()).sheets[0].images[0], image)
+})
+
+test('system clipboard HTML tables win over unrelated image files in both hosts', async t => {
+  for (const standalone of [false, true]) {
+    const file = new File(['unused'], 'clipboard.png', { type: 'image/png' })
+    const h = host(t, { standalone, read: async () => ({ files: [file], text: 'text', html: '<table><tr><td>HTML table</td></tr></table>' }) })
+    let decoded = 0
+    h.context.pasteImageFiles = async () => { decoded++; return true }
+    h.select(range(5, 4))
+    assert.equal((await h.ui.runClipboardCommand('sheet.command.paste')).accepted, true)
+    assert.equal(h.cell(5, 4).value, 'HTML table'); assert.equal(decoded, 0)
+  }
+})
+
 test('external forced strings keep their literal text and cannot become numbers or formula-only inputs', () => {
   const target = formatsModel().sheets[0].cells['4:4'], before = copy(target)
   for (const externalFormat of ['text', 'html']) for (const type of ['force_string', 'force-string', 'forcestring']) {

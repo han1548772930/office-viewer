@@ -8,7 +8,7 @@ import { parseSheetClipboardHtml, parseSheetClipboardText, sheetClipboardContent
 import { useSheetClipboardStore } from '../../features/sheet-workbench/sheet-clipboard-store.ts'
 import { sheetClipboardCapabilities, sheetClipboardCommandCapability, type SheetClipboardCapabilitiesInput,
   type SheetClipboardCapabilityWorkbook, type SheetClipboardPermissionEvaluator } from '../../features/sheet-workbench/sheet-clipboard-capabilities.ts'
-import { normalizeSheetClipboardContentAliases } from '../../features/sheet-workbench/sheet-clipboard-input.ts'
+import { normalizeSheetClipboardContentAliases, sheetClipboardUsesFiles } from '../../features/sheet-workbench/sheet-clipboard-input.ts'
 import { parseSheetAddress } from '../../features/sheet-workbench/sheet-workbench.ts'
 import { applySheetClipboardPastePlan, assertSheetClipboardWorkbookChangesEditable, cloneSheetClipboardWorkbookResources,
   createSheetClipboardPastePlan, equivalentSheetClipboardWorkbooks, resolveSheetClipboardCommand, sheetClipboardPasteMode } from '../../features/sheet-workbench/sheet-clipboard.ts'
@@ -31,6 +31,7 @@ import type { SheetRangeDetails } from '../../compute/sheet-range-protocol.ts'
 import { ComputeError } from '../../compute/errors.ts'
 import { measureSheetClipboardText } from '../../features/sheet-workbench/sheet-clipboard-text-measure.ts'
 import { prepareSheetClipboardOle, sheetClipboardOleNeedsPreparation, sheetRangeHasOleClipboardDependencies } from '../../features/attachments/office-ole-clipboard-transport'
+import { pasteSheetClipboardFiles } from '../../api/sheet-clipboard-events'
 
 export interface SheetClipboardUiContext extends SheetClipboardHostContext {
   userId(): string
@@ -343,13 +344,26 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     return token && (clipboardId === undefined || token === clipboardId)
       ? clipboardStore().getImageClipboard(token) ?? sheetImageObjectClipboardFromHtml(content.html!) : undefined
   }
-  async function pasteFiles(host: SheetClipboardHost, files: readonly File[], task: number): Promise<SheetClipboardPasteResult> {
+  async function pasteFiles(host: SheetClipboardHost, files: readonly File[], task: number,
+    content: SheetSystemClipboardContent): Promise<SheetClipboardPasteResult> {
     if (!host.current() || task !== requestNumber) return stalePaste()
-    if (!context.pasteImageFiles) throw new Error('当前宿主没有注册图片文件粘贴接口。')
+    const paste = context.pasteImageFiles
+    if (!paste) throw new Error('当前宿主没有注册图片文件粘贴接口。')
+    const userId = context.userId(), navigation = host.studio?.workbenchNavigationGeneration, capturedFiles = [...files]
     const controller = new AbortController()
     imageRead = controller; pendingRead = task
+    const assertCurrent = () => {
+      if (controller.signal.aborted) throw new ComputeError('COMPUTE_CANCELLED', '图片粘贴已取消。')
+      if (!host.current() || task !== requestNumber || context.userId() !== userId
+        || host.studio?.workbenchNavigationGeneration !== navigation) {
+        throw new ComputeError('COMPUTE_STALE_RESULT', '图片粘贴宿主、内容或用户已更改。')
+      }
+    }
     try {
-      const changed = await context.pasteImageFiles(files, { ...host.request, signal: controller.signal })
+      const apply = () => { assertCurrent(); return paste(capturedFiles, { ...host.request, signal: controller.signal }) }
+      const changed = host.studio ? await pasteSheetClipboardFiles(host.studio,
+        { unitId: host.unitId, sheetId: host.sheetId, range: host.range },
+        { text: content.text, html: content.html }, assertCurrent, apply) : await apply()
       return { accepted: changed, changed, ranges: [], issues: [] }
     } finally {
       if (imageRead === controller) imageRead = undefined
@@ -674,7 +688,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         finally { if (pendingRead === task) pendingRead = undefined }
       }
       if (!host.current() || task !== requestNumber) return stalePaste()
-      if (content?.files?.length && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return pasteFiles(host, content.files, task)
+      if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
+        && !imageSource(content, input.clipboardId) && (mode === 'all' || mode === 'exceptBorders')) return pasteFiles(host, content.files, task, content)
       if (content?.html && /<img\b/i.test(content.html)) content = await prepareContent(host, content, task)
       if (!host.current() || task !== requestNumber) return stalePaste()
       const result = await paste(host, commandId, mode, task, content, clipboardId, input.value, input.clipboardId, type)
@@ -733,7 +748,8 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         const result = await paste(host, 'sheet.command.paste', mode, task, prepared, clipboardStore().imageClipboard?.id ?? clipboardStore().clipboard?.id)
         if (host.sameTarget() && task === requestNumber) report(result)
       }
-      if (content?.files?.length && !imageSource(content) && (mode === 'all' || mode === 'exceptBorders')) void pasteFiles(host, content.files, task).catch(failed)
+      if (content?.files?.length && sheetClipboardUsesFiles(content.html, content.files.length)
+        && !imageSource(content) && (mode === 'all' || mode === 'exceptBorders')) void pasteFiles(host, content.files, task, content).catch(failed)
       else if (content?.html && /<img\b/i.test(content.html)) void prepareContent(host, content, task).then(apply).catch(failed)
       else void apply(content).catch(failed)
     } catch (error) { failed(error) }

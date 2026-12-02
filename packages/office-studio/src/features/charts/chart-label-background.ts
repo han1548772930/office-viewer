@@ -1,7 +1,8 @@
 import type { ChartColor, ChartLabelPattern } from '../../domain/model'
 import type { RenderRect } from '../../rendering/contracts'
 import type { ChartAutomaticGradient } from './chart-auto-gradient'
-import { chartColorChannels, chartSolidColorOpacity, isChartGradient, isChartPathGradient } from './chart-color'
+import { chartColorChannels, isChartGradient } from './chart-color'
+import { createChartColorPaint } from './chart-gradient'
 
 /** Fixed wp reduces patterns to their mean paint and retains authored gradients. */
 export function chartLabelBackground(background: ChartColor | ChartLabelPattern | undefined): ChartColor | undefined {
@@ -14,8 +15,5 @@ export function chartLabelBackground(background: ChartColor | ChartLabelPattern 
 
 export function chartLabelBackgroundPaint(background: ChartColor | undefined, bounds: RenderRect): ChartAutomaticGradient | undefined {
   if (!isChartGradient(background)) return undefined
-  return { authored: true, ...(isChartPathGradient(background)
-    ? { path: background.path, focus: { ...background.focus }, start: { x: 0, y: 0 }, end: { x: 1, y: 1 } }
-    : { start: { ...background.start }, end: { ...background.end } }), bounds: { ...bounds },
-    stops: background.stops.map(stop => ({ offset: stop.offset, color: chartSolidColorOpacity(stop.color, stop.opacity ?? 1) })).sort((a, b) => a.offset - b.offset) }
+  return createChartColorPaint(background, 1, bounds)
 }
