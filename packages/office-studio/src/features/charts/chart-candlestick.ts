@@ -62,7 +62,7 @@ export function chartCandlestickStyle(chart: Pick<ChartModel, 'options'>, field:
   const rawPoint = index === undefined ? undefined : base.dataPoints?.[index]
   const point = rawPoint && { ...rawPoint, color: typeof rawPoint.color === 'string' ? rawPoint.color : undefined }
   const color = authored?.color ?? inheritedColor
-  const paint = isChartPathGradient(rawPoint?.color) ? rawPoint.color : authored?.color === undefined && isChartPathGradient(base.color) ? base.color : undefined
+  const paint = isChartPathGradient(rawPoint?.color) ? rawPoint.color : rawPoint?.color === undefined && authored?.color === undefined && isChartPathGradient(base.color) ? base.color : undefined
   return { ...base, color, fillOpacity: authored?.fillOpacity ?? base.fillOpacity ?? 1,
     hollow: authored?.hollow ?? (state === 'rising' ? options?.hollow : undefined) ?? false,
     ...definedChartStyleFields(point), ...(paint ? { nativePathPaint: paint } : {}),

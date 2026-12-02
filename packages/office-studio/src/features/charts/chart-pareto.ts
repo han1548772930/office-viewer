@@ -2,7 +2,7 @@ import type { ChartModel, ChartNullablePatch, ChartParetoBarStyleOptions, ChartP
 import { chartNullableValues } from './chart-cartesian-api'
 import { chartSeriesStyle, cloneChartOptions, definedChartStyleFields } from './chart-options'
 import { chartPointStyle, type ChartComputedStatistics } from './chart-derived'
-import { chartColorRepresentative } from './chart-color'
+import { chartColorRepresentative, isChartPathGradient } from './chart-color'
 import { chartAxisExtent } from './chart-geometry'
 import { chartMarkerShape } from './chart-markers'
 
@@ -65,8 +65,9 @@ export function chartParetoCumulativePointStyle(style: ChartSeriesOptions, index
 export function chartParetoCumulativeMarkerStyle(style: ChartSeriesOptions, index?: number): ChartSeriesOptions {
   const current = index === undefined ? style : chartParetoCumulativePointStyle(style, index)
   const color = current.point?.color ?? chartColorRepresentative(current.color ?? '#d97706')
+  const paint = current.point?.color === undefined && isChartPathGradient(current.color) ? current.color : color
   const border = index === undefined ? undefined : style.dataPoints?.[index]?.border
-  return { ...current, color, border: border ? { ...definedChartStyleFields(border), color: border.color ?? color,
+  return { ...current, color: paint, border: border ? { ...definedChartStyleFields(border), color: border.color ?? color,
     width: border.width ?? 1, opacity: border.opacity ?? current.fillOpacity ?? 1 }
     : chartMarkerShape(current.point?.shape ?? 'circle').hollow ? { color, width: 1, opacity: current.fillOpacity ?? 1 } : { visible: false, width: 0 } }
 }

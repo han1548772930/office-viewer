@@ -81,6 +81,12 @@ export function chartOfficePathPaint(style: Pick<ChartSeriesOptions, 'color' | '
   return isChartPathGradient(style.color) && !style.fillPattern ? createChartColorPaint(style.color, style.fillOpacity ?? 1, bounds) : undefined
 }
 
+/** Marker colors override the series fill. Path data-point colors keep their
+ * typed paint in style.color instead of installing a representative override. */
+export function chartMarkerPathPaint(style: Pick<ChartSeriesOptions, 'color' | 'fillOpacity' | 'fillPattern' | 'point'>): ChartAutomaticGradient | undefined {
+  return chartOfficePathPaint({ ...style, color: style.point?.color ?? style.color })
+}
+
 export function createChartMarkGradient(
   chart: { type: ChartType; options?: ChartSemanticOptions },
   style: Pick<ChartSeriesOptions, 'color' | 'fillOpacity' | 'fillPattern'>,

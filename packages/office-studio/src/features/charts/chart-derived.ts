@@ -9,7 +9,7 @@ import { validateChartNamedSeriesBindings } from './chart-series-selector'
 import { chartShade } from './chart-geometry'
 import { chartFiniteSum, chartInterpolate, finiteChartValue } from './chart-math'
 import { chartParetoDateValues, prepareChartDateData, type ChartDateAxisConfig } from './chart-date-axis'
-import { chartColorRepresentative, isChartLinearGradient } from './chart-color'
+import { chartColorRepresentative, isChartLinearGradient, isChartPathGradient } from './chart-color'
 import { chartHeatmapScaleColor, createChartHeatmapScale, type ChartHeatmapScale } from './chart-heatmap'
 import { supportsChartExplicitGradient } from './chart-gradient'
 import { chartHistogramCategories } from './chart-histogram'
@@ -167,7 +167,7 @@ export function chartPointStyle(style: ChartSeriesOptions, categoryIndex: number
     ? { ...authored, color: undefined } : authored
   return { ...style, ...definedChartStyleFields(point), border: { ...style.border, ...definedChartStyleFields(point?.border) }, point: { ...style.point,
     ...(style.point?.border || point?.border ? { border: { ...style.point?.border, ...definedChartStyleFields(point?.border) } } : {}),
-    ...(point?.color === undefined ? {} : { color: chartColorRepresentative(point.color) }),
+    ...(point?.color === undefined ? {} : { color: isChartPathGradient(point.color) ? undefined : chartColorRepresentative(point.color) }),
     ...(point?.size === undefined ? {} : { size: point.size }), ...(point?.shape === undefined ? {} : { shape: point.shape }) } }
 }
 

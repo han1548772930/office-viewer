@@ -1,4 +1,5 @@
 import { OfficeComputeClient } from '../../compute/client'
+import type { ComputeMetrics } from '../../compute/protocol'
 import type { DrawingMLEffectGraph, DrawingMLEffect } from '../../domain/drawingml-effects'
 import type { SheetShapeFill } from '../../domain/sheet-shapes'
 import { assertDrawingMLEffectGraph, drawingMLEffectSources } from './drawingml-effect-model'
@@ -9,6 +10,11 @@ export interface DrawingMLEffectRasterOptions extends ShapeSurfaceOptions {
   signal?: AbortSignal
   sources?: Partial<Record<'fill' | 'line' | 'fillLine' | 'children', HTMLCanvasElement>>
   paintFill?(target: CanvasRenderingContext2D, fill: SheetShapeFill): void
+  onMetrics?(metrics: DrawingMLEffectRasterMetrics): void
+}
+export interface DrawingMLEffectRasterMetrics {
+  canvasReadbacks: number; canvasReadbackBytes: number; packingCopies: number; packingBytes: number
+  presentationCopies: number; presentationBytes: number; canvasWrites: number; canvasWriteBytes: number; compute: ComputeMetrics
 }
 let sequence = 0
 let compute: OfficeComputeClient | undefined, owners = 0
@@ -58,20 +64,25 @@ export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, grap
     node.children?.forEach((child, index) => visit(child, `${path}/${index}`))
   }
   visit(normalized, '0')
-  const packed = new Uint8Array(bytes * layers.length)
+  const layerCount = layers.length, packed = new Uint8Array(bytes * layerCount)
   for (let index = 0; index < layers.length; index++) packed.set(layers[index]!, index * bytes)
+  // The packed input now owns the transport bytes. Release the readback views
+  // before yielding so they do not stay retained alongside the Worker input.
+  layers.length = 0
   const client = compute ??= new OfficeComputeClient({ memoryBudgetBytes: 256 * 1024 * 1024 }), documentId = `drawingml-raster-${++sequence}`
   owners++
   try {
     const result = await client.submit({ kind: 'drawingmlEffects', layers: packed, params: { schemaVersion: 1, width, height,
       shapeWidth: options.width, shapeHeight: options.height, originX: options.originX, originY: options.originY,
-      ratioX: options.ratioX, ratioY: options.ratioY, rotation: options.rotation ?? 0, layerCount: layers.length, sources, fills, graph: normalized } },
+      ratioX: options.ratioX, ratioY: options.ratioY, rotation: options.rotation ?? 0, layerCount, sources, fills, graph: normalized } },
     { documentId, modelRevision: 0, ownership: 'transfer', signal: options.signal, priority: 'interactive',
       memoryBudgetBytes: Math.min(client.memoryBudgetBytes, Math.max(1, options.budget)) }).promise
     if (options.signal?.aborted || canvas.width !== width || canvas.height !== height || !client.isCurrent(result)) throw new DOMException('效果宿主已失效。', 'AbortError')
     if (result.output.kind !== 'drawingmlEffects') throw new Error('效果计算结果类型不匹配。')
     const output = target.createImageData(width, height); output.data.set(result.output.pixels)
     target.putImageData(output, 0, 0)
+    options.onMetrics?.({ canvasReadbacks: layerCount, canvasReadbackBytes: bytes * layerCount, packingCopies: layerCount, packingBytes: bytes * layerCount,
+      presentationCopies: 1, presentationBytes: bytes, canvasWrites: 1, canvasWriteBytes: bytes, compute: result.metrics })
   } finally { client.forgetDocument(documentId); if (--owners === 0) { client.dispose(); compute = undefined } }
 }
 

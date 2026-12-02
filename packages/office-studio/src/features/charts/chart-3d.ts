@@ -16,7 +16,7 @@ import { chartXAxisSelection } from './chart-x-axis'
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import type { ChartAutomaticGradient } from './chart-auto-gradient'
 import { isChartGradient } from './chart-color'
-import { chartGradientPointBounds, createChartMarkGradient } from './chart-gradient'
+import { chartGradientPointBounds, chartMarkerPathPaint, createChartMarkGradient } from './chart-gradient'
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartLineSegment, type ChartLinePathPoint } from './chart-line-path'
 import { chartAxisBands, chartAxisGridLine } from './chart-axis-bands'
@@ -246,7 +246,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           addFace([a, e, h, d], chartShade(color, 0.68), pointStyle.border, pattern(0.68), gradient(0.68)); addFace([b, f, g, c], chartShade(color, 0.88), pointStyle.border, pattern(0.88), gradient(0.88))
           addFace([d, c, g, h], chartShade(color, 1.18), pointStyle.border, pattern(1.18), gradient(1.18)); addFace([a, b, f, e], chartShade(color, 0.6), pointStyle.border, pattern(0.6), gradient(0.6))
         } else if (descriptor.family === 'scatter') {
-          faces.push({ points: [point], color, border: chartMarkerBorder(pointStyle), pattern: pattern(), gradient: gradient(),
+          faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? palette[seriesIndex % palette.length]!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(), gradient: chartMarkerPathPaint(pointStyle),
             marker: { size: pointStyle.point?.size ?? 8, shape: pointStyle.point?.shape ?? 'circle' } })
         } else if (pointIndex > 0) {
           const path = chartLineSegment(seriesPoints, pointIndex, lineStyle, chart.options?.invalidValueStrategy)
@@ -280,7 +280,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           }
         }
         if (descriptor.family === 'line') faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(),
-          gradient: createChartMarkGradient(chart, { ...pointStyle, color: isChartGradient(pointStyle.color) ? pointStyle.color : pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
+          gradient: chartMarkerPathPaint(pointStyle) ?? createChartMarkGradient(chart, { ...pointStyle, color: pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
           marker: { size: pointStyle.point?.size ?? 5, shape: pointStyle.point?.shape ?? 'circle' } })
       })
       if (descriptor.family === 'line' || descriptor.family === 'area') {

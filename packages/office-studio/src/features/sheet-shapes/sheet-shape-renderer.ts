@@ -10,7 +10,7 @@ import { DRAWING_AFFINE_IDENTITY, drawingAffinePoint } from '../../domain/drawin
 import { sheetSmartArtFrameGeometry, sheetSmartArtPresentationShapes } from './sheet-smart-art-presentation.ts'
 import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
 import { applySheetShapeSurfaceEffects, sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from './sheet-shape-surface-effects.ts'
-import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, runRasterStepsAsync, type DrawingMLRasterStep } from './drawingml-effect-raster'
+import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, runRasterStepsAsync, type DrawingMLRasterStep, type DrawingMLEffectRasterMetrics } from './drawingml-effect-raster'
 import { drawingMLEffectSources, drawingMLEffectFills } from './drawingml-effect-model'
 
 export interface SheetShapeRasterOptions {
@@ -26,6 +26,7 @@ export interface SheetShapeRasterOptions {
   signal?: AbortSignal
   /** Prepared bitmap effects are host-derived and never enter author data. */
   preparedPictures?: ReadonlyMap<string, CanvasImageSource>
+  onEffectsMetrics?(metrics: DrawingMLEffectRasterMetrics): void
 }
 export interface SheetShapeRaster { canvas: HTMLCanvasElement; command: DrawCommand; bytes: number; geometry?: SheetShapeResolvedGeometry; dispose(): void }
 const patterns = new Map<string, HTMLCanvasElement>()
@@ -176,7 +177,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
       const target = bitmap.getContext('2d'); if (!target) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法准备图片效果。')
       target.drawImage(source, 0, 0, bitmap.width, bitmap.height)
       yield () => applyDrawingMLEffectRaster(bitmap, picture.effects!, { width: bitmap.width, height: bitmap.height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
-        budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes - pictureBytes, createCanvas: options.createCanvas, signal: options.signal })
+        budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes - pictureBytes, createCanvas: options.createCanvas, signal: options.signal, onMetrics: options.onEffectsMetrics })
       preparedPictures.set(key, bitmap)
     }
     options = { ...options, preparedPictures }
@@ -204,7 +205,9 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
       context.restore()
     }
     const ends = geometry && endpoints(geometry)
-    if (ends) { paintArrow(context, data.connector?.startArrow ?? stroke.startArrow, ends.start, ends.start.angle, stroke, options); paintArrow(context, data.connector?.endArrow ?? stroke.endArrow, ends.end, ends.end.angle, stroke, options) }
+    if (ends) for (const target of [context, effectSources.line?.getContext('2d'), effectSources.fillLine?.getContext('2d')]) if (target) {
+      paintArrow(target, data.connector?.startArrow ?? stroke.startArrow, ends.start, ends.start.angle, stroke, options); paintArrow(target, data.connector?.endArrow ?? stroke.endArrow, ends.end, ends.end.angle, stroke, options)
+    }
     context.setTransform(pixelWidth / extentWidth, 0, 0, pixelHeight / extentHeight, 0, 0); context.translate(-originX, -originY)
     context.transform(scene.matrix.a, scene.matrix.b, scene.matrix.c, scene.matrix.d, scene.matrix.e, scene.matrix.f)
     if (data.smartArt) {
@@ -235,22 +238,24 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
         children.restore() }
     }
     if (options.paintContent || options.paintContentSteps) {
-      context.save()
+      for (const target of [context, effectSources.children?.getContext('2d')]) if (target) {
+      target.save()
       try {
         if (options.clipContentToShape && paths.length) {
           const clip = new Path2D(); for (const path of paths) clip.addPath(path.path)
-          context.clip(clip, paths.some(path => path.fill === 'evenodd') ? 'evenodd' : 'nonzero')
+          target.clip(clip, paths.some(path => path.fill === 'evenodd') ? 'evenodd' : 'nonzero')
         }
         const rect = geometry?.textRect ?? { left: 0, top: 0, width, height }
-        if (options.paintContentSteps) yield* options.paintContentSteps(context, rect, options)
-        else options.paintContent?.(context, rect, options)
-      } finally { context.restore() }
+        if (options.paintContentSteps) yield* options.paintContentSteps(target, rect, options)
+        else options.paintContent?.(target, rect, options)
+      } finally { target.restore() }
+      }
     }
     applySheetShapeSurfaceEffects(canvas, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
       rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes }, data.effects)
     if (graph) yield () => applyDrawingMLEffectRaster(canvas, graph, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
       rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes * (1 + Object.keys(effectSources).length) - bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0),
-      signal: options.signal, sources: effectSources, paintFill(target, fill) { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options); target.fillRect(originX, originY, extentWidth, extentHeight) } })
+      signal: options.signal, sources: effectSources, onMetrics: options.onEffectsMetrics, paintFill(target, fill) { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options); target.fillRect(originX, originY, extentWidth, extentHeight) } })
     if (options.signal?.aborted) throw new DOMException('形状准备已取消。', 'AbortError')
     complete = true
     return { canvas, bytes, geometry, command: { kind: 'image', source: canvas, sourceVersion: options.sourceVersion, x: originX, y: originY, width: extentWidth, height: extentHeight,

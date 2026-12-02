@@ -1,5 +1,4 @@
-import { DOCUMENT_CODE_PRISM_CONFIG } from './document-code-prism-config'
-import Prism from 'prismjs'
+import Prism from './document-code-prism'
 import 'prismjs/components/prism-typescript'
 import 'prismjs/components/prism-json'
 import 'prismjs/components/prism-yaml'
@@ -20,10 +19,6 @@ import 'prismjs/components/prism-swift'
 import 'prismjs/components/prism-kotlin'
 import { DOCUMENT_STRUCTURED_CODE_LANGUAGES, type DocumentStructuredCodeLanguage } from './document-code-languages'
 import { normalizeDocumentCodeSource } from '../model/document-code-source'
-
-// Use only the lexical API. Canvas owns rendering and the existing Worker protocol owns messages.
-Prism.manual = DOCUMENT_CODE_PRISM_CONFIG.manual
-Prism.disableWorkerMessageHandler = DOCUMENT_CODE_PRISM_CONFIG.disableWorkerMessageHandler
 
 export type DocumentCodeLanguage = DocumentStructuredCodeLanguage | 'plain' | 'html'
 export type CodeTokenKind = 'keyword' | 'string' | 'number' | 'comment' | 'operator' | 'punctuation' | 'plain'

@@ -25,7 +25,7 @@ import { chartDateAxisLabel, chartDateCoordinate } from './chart-date-axis'
 import { chartDateAxisCommands } from './chart-date-axis-draw'
 import { chartXAxisSelection } from './chart-x-axis'
 import { chartFillPatternPaint } from './chart-fill-pattern'
-import { chartOfficePathPaint, chartSeriesGradientBounds, createChartMarkGradient } from './chart-gradient'
+import { chartMarkerPathPaint, chartOfficePathPaint, chartSeriesGradientBounds, createChartMarkGradient } from './chart-gradient'
 import { CHART_PARETO_CUMULATIVE_NAME, chartParetoBarStyle, chartParetoCumulativeMarkerStyle, chartParetoCumulativePointStyle, chartParetoCumulativeStyle, chartParetoValuePercentages } from './chart-pareto'
 import { chartPointLabelAnchor } from './chart-labels'
 import { createChartSankeyScene, type ChartSankeyScene } from './chart-sankey-draw'
@@ -285,7 +285,7 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
         const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
         const size = chart.type === 'bubble' ? chartBubblePointSize(pointStyle, point.size ?? 0, maxBubbleSize, chart.options, Math.min(plot.width, plot.height)) : pointStyle.point?.size ?? 8
         if (chart.type === 'bubble' && (point.size === undefined || point.size <= 0)) continue
-        chartSymbol(commands, point, size, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartOfficePathPaint(pointStyle))
+        chartSymbol(commands, point, size, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartMarkerPathPaint(pointStyle))
         tagChartCanvasElementCommands(commands, first, pointElement(point.categoryIndex))
       }
       return
@@ -328,7 +328,7 @@ function drawCartesian(commands: DrawCommand[], data: ChartData, chart: ChartRen
       const first = commands.length
       const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
       const color = pointStyle.point?.color ?? pointStyle.color ?? series.color
-      const gradient = createChartMarkGradient(chart, { ...pointStyle, color: isChartGradient(pointStyle.color) ? pointStyle.color : color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
+      const gradient = chartMarkerPathPaint(pointStyle) ?? createChartMarkGradient(chart, { ...pointStyle, color }, 'line', { reverse: axis.reverse, symbol: true }, plot)
       chartSymbol(commands, point, pointStyle.point?.size ?? 6, chartColorOpacity(color, pointStyle.fillOpacity ?? 1), pointStyle.point?.shape ?? 'circle', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), gradient)
       tagChartCanvasElementCommands(commands, first, pointElement(point.categoryIndex))
     })
@@ -375,7 +375,7 @@ function drawParetoCumulative(commands: DrawCommand[], chart: ChartRenderInput, 
   for (const point of series.points) {
     const current = chartParetoCumulativeMarkerStyle(style, point.categoryIndex), label = current.label
     chartSymbol(commands, point, current.point?.size ?? 7, chartColorOpacity(current.color!, current.fillOpacity ?? 1),
-      current.point?.shape ?? 'circle', chartMarkerBorder(current), layout.plot, chartFillPatternPaint(current.fillPattern, current.fillOpacity ?? 1))
+      current.point?.shape ?? 'circle', chartMarkerBorder(current), layout.plot, chartFillPatternPaint(current.fillPattern, current.fillOpacity ?? 1), chartMarkerPathPaint(current))
     if (!label?.visible) continue
     const anchor = chartPointLabelAnchor(label.position, point, false, label.fontSize ?? chart.options?.appearance?.font?.fontSize ?? 11)
     commands.push({ kind: 'text', ...anchor, text: chartLabelText(label, point.value, point.category, CHART_PARETO_CUMULATIVE_NAME, point.value),
@@ -487,7 +487,7 @@ function drawRadar(commands: DrawCommand[], data: ChartData, chart: ChartRenderI
       const pointStart = commands.length
       const pointStyle = chartPointStyle(style, point.categoryIndex, chart.type)
       chartSymbol(commands, point, pointStyle.point?.size ?? 4, chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? series.color, pointStyle.fillOpacity ?? 1),
-        pointStyle.point?.shape ?? 'none', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartOfficePathPaint(pointStyle))
+        pointStyle.point?.shape ?? 'none', chartMarkerBorder(pointStyle), plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartMarkerPathPaint(pointStyle))
       tagChartCanvasElementCommands(commands, pointStart, binding ? { kind: 'dataPoint', binding, dataIndex: point.categoryIndex } : undefined)
     })
   }
@@ -577,9 +577,9 @@ function drawBoxplot(commands: DrawCommand[], derived: ChartDerivedData, chart: 
         border = { color: markerColor, width: 1.5, ...chartMarkerBorder(pointStyle) }, marker = chartMarkerShape(shape)
       if (marker.base === 'rect' && !marker.hollow) {
         const half = size / 2, corners = [{ x: x - half, y: y - half }, { x: x + half, y: y - half }, { x: x + half, y: y + half }, { x: x - half, y: y + half }]
-        chartRect(commands, { x: x - half, y: y - half, width: size, height: size }, fill, undefined, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartOfficePathPaint(pointStyle))
+        chartRect(commands, { x: x - half, y: y - half, width: size, height: size }, fill, undefined, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartMarkerPathPaint(pointStyle))
         corners.forEach((point, position) => chartLine(commands, point, corners[(position + 1) % corners.length]!, border, markerColor, plot))
-      } else chartSymbol(commands, { x, y }, size, fill, shape, border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartOfficePathPaint(pointStyle))
+      } else chartSymbol(commands, { x, y }, size, fill, shape, border, plot, chartFillPatternPaint(pointStyle.fillPattern, pointStyle.fillOpacity ?? 1), chartMarkerPathPaint(pointStyle))
       tagChartCanvasElementCommands(commands, pointStart, binding ? { kind: 'dataPoint', binding, dataIndex: outlier.sourceIndex } : undefined)
     }
   })

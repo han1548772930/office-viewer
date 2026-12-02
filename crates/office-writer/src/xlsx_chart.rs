@@ -399,7 +399,13 @@ fn append_series(out: &mut String, context: &Context<'_>, chart: &ChartInput, sp
             let point_marker = office_io_common::chart_options::Marker {
                 shape: point.shape.clone().or_else(|| inherited_marker.and_then(|marker| marker.shape.clone())),
                 size: point.size.or_else(|| inherited_marker.and_then(|marker| marker.size)),
-                color: point.color.as_ref().map(ChartColor::representative).transpose().map_err(ExportError::invalid)?.or_else(|| inherited_marker.and_then(|marker| marker.color.clone())),
+                // Path colors are an actual marker fill. Keep the typed paint
+                // in point_color instead of replacing it with its solid sample.
+                color: match point.color.as_ref() {
+                    Some(ChartColor::PathGradient(_)) => None,
+                    Some(color) => Some(color.representative().map_err(ExportError::invalid)?),
+                    None => inherited_marker.and_then(|marker| marker.color.clone()),
+                },
                 visible: inherited_marker.and_then(|marker| marker.visible),
                 border: if marker_border.is_some() || point.border.is_some() { Some(style::overlay(marker_border, point.border.as_ref())?) } else { None },
             };

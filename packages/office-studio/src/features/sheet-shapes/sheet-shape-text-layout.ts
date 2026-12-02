@@ -12,14 +12,14 @@ import { sheetShapeTextLeftToRightLines, sheetShapeTextVertical, sheetShapeTextW
 import { sheetShapeTextWarpMapping, sheetShapeTextWarpMesh, paintSheetShapeTextWarpMesh } from './sheet-shape-text-warp.ts'
 import { applySheetShapeSurfaceEffects, sheetShapeSurfaceEffectBounds, type ShapeSurfaceBounds } from './sheet-shape-surface-effects.ts'
 import { sheetShapeSceneProjection } from './sheet-shape-effects.ts'
-import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, type DrawingMLRasterStep } from './drawingml-effect-raster'
+import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps, type DrawingMLRasterStep, type DrawingMLEffectRasterMetrics } from './drawingml-effect-raster'
 import { drawingMLEffectSources } from './drawingml-effect-model'
 
 export interface SheetShapeTextLayout {
   lines: LayoutLine[]; width: number; height: number; contentWidth: number; contentHeight: number; scale: number; offsetX: number; offsetY: number; rotation: number; document?: DocumentModel
   flowWidth: number; flowHeight: number; glyphTransforms: Map<LayoutLine['glyphs'][number], DrawingAffineMatrix>; sourceKey: string
 }
-interface TextRasterOptions { dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal }
+interface TextRasterOptions { dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal; onEffectsMetrics?: (metrics: DrawingMLEffectRasterMetrics) => void }
 function sourceKey(text: SheetShapeText, width: number, height: number): string { return JSON.stringify([text, width, height]) }
 /** Shared Docs block/text/table measurement. Writing directions adapt only
  * the local flow frame and inline advances; they never create another model. */
@@ -151,7 +151,7 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
         try {
           const sources = Object.fromEntries([...drawingMLEffectSources(graph)].map(name => [name, name === 'fill' || name === 'fillLine' ? source : empty]))
           yield () => applyDrawingMLEffectRaster(source, graph, { width: layout.flowWidth, height: layout.flowHeight, originX: bounds.left, originY: bounds.top, ratioX, ratioY,
-            rotation, budget: budget - output!.bytes, createCanvas: options.createCanvas, signal: options.signal, sources,
+            rotation, budget: budget - output!.bytes, createCanvas: options.createCanvas, signal: options.signal, sources, onMetrics: options.onEffectsMetrics,
             paintFill(target, value) { if (!fill) throw new Error('文字效果填充缺少宿主。'); target.fillStyle = fill(target, { ...text, fill: value }, layout.flowWidth, layout.flowHeight); target.fillRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top) } })
         } finally { empty.width = empty.height = 1 }
       }

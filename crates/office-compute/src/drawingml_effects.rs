@@ -660,4 +660,44 @@ mod tests {
             "working surfaces must fit the explicit task budget"
         );
     }
+
+    #[test]
+    fn referenced_source_blends_use_the_prepared_layer_and_not_the_owner() {
+        let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[
+            {"kind":"blend","attributes":{"blend":"mult"},"children":[{"kind":"cont","attributes":{},"children":[{"kind":"effect","attributes":{"ref":"fill"}}]}]}]});
+        let mut params = params(graph);
+        params.layer_count = 2;
+        params.sources.insert("fill".into(), 1);
+        let layers = vec![255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,128];
+        let mut kernel = DrawingMLEffects::new(layers, params, 1_000_000).expect("two prepared layers must be accepted");
+        while !kernel.step(1).expect("source-dependent graph must step") {}
+        assert_eq!(kernel.take_result().expect("complete blend result"), [0,0,0,255, 0,255,0,255]);
+    }
+
+    #[test]
+    fn affine_translation_moves_rgba_and_never_publishes_an_incomplete_pass() {
+        let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[
+            {"kind":"xfrm","attributes":{"tx":1,"ty":0}}]});
+        let mut kernel = DrawingMLEffects::new(vec![255,0,0,255, 0,255,0,255], params(graph), 1_000_000).expect("finite transform must initialize");
+        assert!(!kernel.step(1).expect("first step admits the source"));
+        assert!(kernel.take_result().is_err(), "partial pixels cannot be published on cancellation");
+        while !kernel.step(1).expect("remaining transform scanlines must complete") {}
+        assert_eq!(kernel.take_result().expect("complete shifted output"), [0,0,0,0, 255,0,0,255]);
+    }
+
+    #[test]
+    fn blur_retains_red_at_translucent_edges_instead_of_darkening_straight_rgb() {
+        let graph = serde_json::json!({"kind":"cont","attributes":{"type":"tree"},"children":[
+            {"kind":"blur","attributes":{"rad":3}}]});
+        let mut params = params(graph);
+        params.width = 7; params.height = 7; params.shape_width = 7.0; params.shape_height = 7.0;
+        let mut pixels = vec![0; 7*7*4];
+        let center = (3*7+3)*4;
+        pixels[center..center+4].copy_from_slice(&[255,0,0,255]);
+        let mut kernel = DrawingMLEffects::new(pixels, params, 1_000_000).expect("bounded blur must initialize");
+        while !kernel.step(2).expect("separable pass must make scanline progress") {}
+        let result = kernel.take_result().expect("complete blur output");
+        assert!(result.chunks_exact(4).filter(|pixel| pixel[3]>0).count()>1, "a real radius must spread alpha beyond its source pixel");
+        assert!(result.chunks_exact(4).filter(|pixel| pixel[3]>0).all(|pixel| pixel[0]==255&&pixel[1]==0&&pixel[2]==0), "premultiplied filtering preserves source hue at translucent edges");
+    }
 }

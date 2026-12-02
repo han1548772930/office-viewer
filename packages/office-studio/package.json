@@ -5,6 +5,7 @@
   "sideEffects": [
     "./dist/office-studio.css",
     "./src/features/document/code-blocks/document-code-prism-config.ts",
+    "./src/features/document/code-blocks/document-code-prism.ts",
     "./src/features/document/latex/latex-mathjax-fonts.ts"
   ],
   "files": [

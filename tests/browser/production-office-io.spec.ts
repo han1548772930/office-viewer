@@ -100,6 +100,29 @@ function expectRealParserAndWriter(resources: Resource[]): void {
   }
 }
 
+test('production workbench boots with the complete code lexer before language plugins run', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: '打开 Office 文件', exact: true })).toBeVisible()
+  const lexer = await page.evaluate(() => {
+    type PrismRuntime = { manual: boolean; disableWorkerMessageHandler: boolean; languages: Record<string, unknown>;
+      tokenize(source: string, grammar: unknown): unknown[] }
+    const prism = (globalThis as typeof globalThis & { Prism?: PrismRuntime }).Prism
+    if (!prism?.languages) return undefined
+    return { manual: prism.manual, disableWorkerMessageHandler: prism.disableWorkerMessageHandler,
+      languages: ['markup', 'javascript', 'typescript', 'json', 'yaml', 'markdown', 'sql', 'bash', 'python',
+        'java', 'c', 'cpp', 'csharp', 'go', 'rust', 'ruby', 'php', 'swift', 'kotlin'].filter(language => !!prism.languages[language]),
+      typescript: prism.tokenize('const answer: number = 42;', prism.languages.typescript) }
+  })
+  expect(lexer?.manual).toBe(true)
+  expect(lexer?.disableWorkerMessageHandler).toBe(true)
+  expect(lexer?.languages).toHaveLength(19)
+  expect(lexer?.typescript).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'keyword', content: 'const' }),
+    expect.objectContaining({ type: 'number', content: '42' })]))
+  expect(errors).toEqual([])
+})
+
 test('production DOCX import, Canvas edit, real file download and reimport retain edited text', async ({ page }, testInfo) => {
   const resources = trackResources(page)
   const errors: string[] = []

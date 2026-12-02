@@ -58,6 +58,32 @@ fn path_gradients_write_native_focus_geometry_and_composed_alpha_without_linear_
 }
 
 #[test]
+fn marker_path_colors_keep_typed_point_paint_and_respect_an_explicit_series_marker_color() {
+    let path = json!({"type":"path-gradient","path":"rect",
+        "focus":{"left":0.5,"top":0.5,"right":0.5,"bottom":0.5},
+        "stops":[{"offset":0,"color":"red"},{"offset":1,"color":"blue"}]});
+    for marker_color in [None, Some("#00ff00")] {
+        let mut marker = json!({"shape":"circle","size":8});
+        if let Some(color) = marker_color { marker["color"] = json!(color); }
+        let book = workbook("line", json!({"allSeriesStyle":{"color":path,"point":marker,
+            "dataPoints":{"0":{"color":path}}}}));
+        let native = chart(&book);
+        let series = native.descendants("ser")[0];
+        let inherited = series.child("marker").expect("series marker").child("spPr").expect("series marker paint");
+        if marker_color.is_some() {
+            assert_eq!(inherited.child("solidFill").expect("explicit solid marker").child("srgbClr").expect("marker color").attrs["val"], "00FF00");
+            assert!(inherited.child("gradFill").is_none());
+        } else {
+            assert_eq!(inherited.descendants("path")[0].attrs["path"], "rect");
+        }
+        let point = series.children_named("dPt").next().expect("authored point");
+        let painted = point.child("marker").expect("point marker").child("spPr").expect("point marker paint");
+        assert_eq!(painted.descendants("path")[0].attrs["path"], "rect", "point paint overrides the inherited marker color");
+        assert!(painted.child("solidFill").is_none());
+    }
+}
+
+#[test]
 fn stroke_patterns_are_owned_by_the_line_and_use_independent_alpha() {
     let line: office_io_common::chart_options::Line = serde_json::from_value(json!({"width":4.0,"opacity":0.5,"dashType":"dashed",
         "fillPattern":{"preset":"diagCross","foregroundColor":"rgba(255,0,0,0.5)","backgroundColor":"rgba(0,0,255,0.25)"}})).expect("line pattern DTO");
